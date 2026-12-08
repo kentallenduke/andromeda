@@ -1214,6 +1214,7 @@ const dynamicSource = read('features/dynamicColor.js');
 const colorHelpers = dynamicSource.slice(dynamicSource.indexOf('const hex ='), dynamicSource.indexOf('const DASH_ALPHA'));
 const colorRules = new Function('hexFromArgb', 'argbFromRgb', 'bubbleColors',
     colorHelpers + dynamicSource.match(/function rule\([\s\S]*?\n\}/)[0] +
+    dynamicSource.match(/function popupInk\([\s\S]*?\n\}/)[0] +
     dynamicSource.match(/function desksRules\([\s\S]*?\n\}/)[0] + '\nreturn desksRules;')(
     hexFromArgb, argbFromRgb, c => ({tile: c.surfaceContainerHigh}));
 const button = '.andromeda-desks-header-close', circle = '.andromeda-desks-header-close-circle';

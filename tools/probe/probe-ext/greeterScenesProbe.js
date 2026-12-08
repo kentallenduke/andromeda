@@ -1,7 +1,9 @@
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import St from 'gi://St';
+import System from 'system';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
@@ -76,8 +78,15 @@ export async function greeterUserScenes(ext, check,
     const parses = [];
     const install = colorsFeature._installShell;
     const prepareShell = colorsFeature._prepareGreeterShell;
+    const pacer = ext.stateObj._features.get('gc-pacing')?.pacer;
     let paintId = 0;
     let pauseSceneTiming = null;
+    let pickSpans = null;
+    const recordPickTiming = (name, start) => {
+        const end = GLib.get_monotonic_time();
+        pickSpans?.push({name, start, end});
+        return (end - start) / 1000;
+    };
     let releaseCold;
     let stalledRead;
     const coldGate = new Promise(resolve => { releaseCold = resolve; });
@@ -113,12 +122,88 @@ export async function greeterUserScenes(ext, check,
     const settle = () => poll(sceneSettled, 4500);
     const item = index => list.getItemFromUserName(users[index].get_user_name());
     const pick = index => dialog._onUserListActivated(item(index));
+    const panelLight = () => Main.panel.statusArea.quickSettings.has_style_class_name('chromeos-status-bar-light');
+    const themeReady = fixture => {
+        const set = colorsFeature._preparedSets.get(colorsFeature._greeterThemeKey(fixture.theme));
+        return installedSeed() === fixture.seed || set?.greeterTheme?.pending.length === 0;
+    };
+    let swapsAtUnmap = dynamicColorStats.themeSwaps;
+    const measurePick = (index, gcFirst = false) => {
+        const target = item(index);
+        const methods = [[prompt, 'show'], [prompt, 'grab_key_focus'], [prompt, 'setUser'], [prompt, 'begin'],
+            [login, '_finishPanelInk'], [login, '_prepareSceneChange']];
+        const descriptors = methods.map(([object, name]) => Object.getOwnPropertyDescriptor(object, name));
+        const pickTimings = {};
+        const styleChangesBy = Object.fromEntries(['show', 'grab_key_focus', 'rest']
+            .map(name => [name, {prompt: 0, item: 0, other: 0}]));
+        let activeMethod = 'rest';
+        let styleChanges = 0;
+        let styleHook = 0;
+        const styleSignal = GObject.signal_lookup('style-changed', St.Widget.$gtype);
+        try {
+            for (const [object, name] of methods) {
+                const original = object[name];
+                const calls = pickTimings[name] = [];
+                object[name] = function (...args) {
+                    const previousMethod = activeMethod;
+                    activeMethod = name;
+                    const started = GLib.get_monotonic_time();
+                    try {
+                        return original.apply(this, args);
+                    } finally {
+                        calls.push(recordPickTiming(name, started));
+                        activeMethod = previousMethod;
+                    }
+                };
+            }
+            if (gcFirst)
+                System.gc();
+            const swapsWhileHidden = dynamicColorStats.themeSwaps - swapsAtUnmap;
+            const focusFrom = global.stage.key_focus?.get_style_class_name?.() ?? null;
+            const userWidget = prompt._userWell.child;
+            const pickField = login._pickField;
+            // Catch restyles during insertion too, before a child-added handler could connect.
+            styleHook = GObject.signal_add_emission_hook(styleSignal, 0, (_hint, [actor]) => {
+                const group = actor === prompt || prompt.contains(actor) ? 'prompt'
+                    : actor === target || target.contains(actor) ? 'item' : 'other';
+                const counts = styleChangesBy[activeMethod] ?? styleChangesBy.rest;
+                counts[group]++;
+                if (group === 'prompt')
+                    styleChanges++;
+                return true;
+            });
+            const started = GLib.get_monotonic_time();
+            dialog._onUserListActivated(target);
+            const pickMs = recordPickTiming('_onUserListActivated', started);
+            const promptHasFocus = prompt.has_key_focus();
+            return {gcFirst, pickMs, swapsWhileHidden, focusFrom, promptHasFocus,
+                reusedUserWidget: userWidget === prompt._userWell.child,
+                reusedPickField: !!pickField && pickField === login._pickField, styleChanges, styleChangesBy, pickTimings};
+        } finally {
+            if (styleHook)
+                GObject.signal_remove_emission_hook(styleSignal, styleHook);
+            methods.forEach(([object, name], index) => {
+                const descriptor = descriptors[index];
+                if (descriptor)
+                    Object.defineProperty(object, name, descriptor);
+                else
+                    delete object[name];
+            });
+        }
+    };
     const ready = index => poll(() => login._preparedScene?.uid === fixtures[index].uid &&
         login._preparedScene.prepared && !!login._preparedScene.scene, 4000);
     const focus = index => {
         item(index).grab_key_focus();
         return ready(index);
     };
+    const promptStylesReady = index => poll(() => {
+        const scene = login._preparedScene?.scene;
+        const warm = login._warmedPromptStyles;
+        return warm && scene?.uid === fixtures[index].uid && warm.palette === scene.palette &&
+            warm.theme === login._themeContext.get_theme() && warm.user === users[index] &&
+            warm.widget === prompt._userWell.child && !login._promptStyleWarmId;
+    });
     const stallPreselected = () => {
         stalledRead = {uid: fixtures[0].uid};
         stalledRead.ready = new Promise(resolve => { stalledRead.release = resolve; });
@@ -163,17 +248,33 @@ export async function greeterUserScenes(ext, check,
             (bouncer ? login.theme.palette === palette && login._card.style === bouncerCardStyle(palette, true) &&
                 prompt._chromeosInk?.text === ink.text && prompt._passwordEntry.style === ink.fieldStyle &&
                 prompt._userWell.child._avatar.child.style.includes(palette.card) &&
-                Main.panel.has_style_class_name('chromeos-status-bar-light') === ink.sheet
+                panelLight() === ink.sheet
                 : login.theme.palette === login._devicePalette) &&
             dialog.style === saved.style && dialog.has_style_class_name('andromeda-login-light') === saved.rootLight;
+    };
+    const promptMappedId = prompt.connect('notify::mapped', () => {
+        if (!prompt.mapped)
+            swapsAtUnmap = dynamicColorStats.themeSwaps;
+    });
+    const warmPromptStyles = login._warmPromptStyles;
+    let warmSlices = 0, warmWorstMs = 0;
+    login._warmPromptStyles = function (...args) {
+        const started = GLib.get_monotonic_time();
+        try {
+            return warmPromptStyles.apply(this, args);
+        } finally {
+            warmSlices++;
+            warmWorstMs = Math.max(warmWorstMs, recordPickTiming('_warmPromptStyles', started));
+        }
     };
     try {
         const type = login._card._geometry ? 'card' : 'sheet';
         const scale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
         const label = `user scenes at ${scale} (${type})`;
-        const monitor = Main.layoutManager.primaryMonitor;
+        const {primaryMonitor: monitor, monitors} = Main.layoutManager;
         if (expectCard || monitor.width === 1366 && monitor.height === 768)
-            check(`${label}: dedicated monitor uses the expected bouncer layout`, type === (expectCard ? 'card' : 'sheet'));
+            check(`${label}: dedicated monitor uses the expected bouncer layout`, type === (expectCard ? 'card' : 'sheet'),
+                {width: monitor.width, height: monitor.height, monitors: monitors.length});
         const sheet = type === 'sheet';
         const rgb = argb => [24, 16, 8].map(shift => argb >>> shift & 255);
         const colors = new Map(fixtures.filter(fixture => fixture.color)
@@ -181,7 +282,6 @@ export async function greeterUserScenes(ext, check,
         const sharedPixel = login._sharedBackdrop?.pixbuf?.new_subpixbuf(0, 0, 1, 1).get_pixels().slice(0, 3);
         const sharedColor = sharedPixel ? [...sharedPixel] : [46, 52, 54]; // The greeter blur fallback color.
         const asColor = ([red, green, blue]) => ({red, green, blue});
-        const panelLight = () => Main.panel.has_style_class_name('chromeos-status-bar-light');
         const panelContrast = () => {
             const change = login._sceneChange;
             const color = (scene) => colors.get(scene?.uid) ?? sharedColor;
@@ -503,8 +603,9 @@ export async function greeterUserScenes(ext, check,
             const started = GLib.get_monotonic_time();
             try {
                 const parsed = prepareShell.apply(this, args);
+                const ms = recordPickTiming('_prepareGreeterShell', started);
                 if (parsed)
-                    parses.push((GLib.get_monotonic_time() - started) / 1000);
+                    parses.push(ms);
                 return parsed;
             } finally {
                 resume?.();
@@ -518,7 +619,7 @@ export async function greeterUserScenes(ext, check,
             try {
                 return install.apply(this, args);
             } finally {
-                installs.push({frame, moving, menu, ms: (GLib.get_monotonic_time() - started) / 1000});
+                installs.push({frame, moving, menu, ms: recordPickTiming('_installShell', started)});
                 resume?.();
             }
         };
@@ -566,12 +667,10 @@ export async function greeterUserScenes(ext, check,
             const holdMenu = target === 1;
             const previousSeed = holdMenu ? fixtures[0].seed : deviceTheme.seed;
             const previousTheme = await poll(() => installedSeed() === previousSeed, 4500);
-            const beforePick = installedSeed();
-            if (holdMenu) {
-                qs.open({animate: false});
-                await poll(() => qs.actor.mapped);
-            }
             await colorsFeature.whenIdle();
+            const preparedTheme = await poll(() => themeReady(fixture), 4500);
+            const stylesReady = await promptStylesReady(target);
+            const beforePick = installedSeed();
             const changes = [];
             const watched = [login._card, prompt, login.backButton, login.signInButton];
             const ids = watched.map((actor, index) => actor.connect('style-changed', () => {
@@ -597,12 +696,19 @@ export async function greeterUserScenes(ext, check,
                 sheetMixed ||= login._incomingVeil.opacity > 0 && login._incomingVeil.opacity < 255;
             });
             const timings = {};
-            let coldBuilds = 0;
+            const cssBuilds = dynamicColorStats.cssBuilds;
+            const spans = pickSpans = [];
             let stop = startDecodeHeartbeat();
-            let worst = 0;
+            // The budget pauses for separately measured work. Keep a continuous
+            // sample too so a slow install or parse can still be attributed.
+            const stopContinuous = startDecodeHeartbeat();
+            let worstGap, continuousGap;
             const stopTiming = () => {
                 if (stop) {
-                    worst = Math.max(worst, stop());
+                    stop((start, end) => {
+                        if (!worstGap || end - start > worstGap.end - worstGap.start)
+                            worstGap = {start, end};
+                    });
                     stop = null;
                 }
             };
@@ -614,43 +720,90 @@ export async function greeterUserScenes(ext, check,
             };
             const patches = [[login, '_wallpaperTexture'], [login, '_wallpaperSupportsDarkText'],
                 [login, '_applyBouncerPalette'], [ext.stateObj._wallpaperBlur, '_prepareTexture'],
-                [colorsFeature, '_renderShellCss']];
+                [login, '_startSceneFade'], [login, '_startSheetFade'], [login, '_glideUser'],
+                [login, '_finishSceneChange'], [login, '_finishUsersFade'], [login, '_finishPanelInk'],
+                [login, '_syncSceneInk'], [colorsFeature, '_setTheme']];
+            if (pacer)
+                patches.push([pacer, '_collectNow']);
+            const budgetMethods = new Set(['_onUserListActivated', '_wallpaperTexture', '_wallpaperSupportsDarkText',
+                '_applyBouncerPalette', '_prepareTexture', '_renderShellCss', '_startSceneFade', '_glideUser',
+                '_startSheetFade', '_finishUsersFade', '_finishSceneChange', '_finishPanelInk']);
+            for (const method of budgetMethods)
+                timings[method] = [];
             for (const [object, method] of patches) {
                 const original = object[method];
-                timings[method] = [];
                 object[method] = function (...args) {
-                    const cold = method === '_renderShellCss' && args[3].seed === fixture.seed && !coldBuilds;
-                    const builds = dynamicColorStats.cssBuilds;
-                    if (cold)
-                        args[5] = new Map();
                     const started = GLib.get_monotonic_time();
                     try {
                         return original.apply(this, args);
                     } finally {
-                        timings[method].push((GLib.get_monotonic_time() - started) / 1000);
-                        if (cold) {
-                            coldBuilds = dynamicColorStats.cssBuilds - builds;
-                            if (coldBuilds && sceneSettled())
-                                stopTiming();
-                        }
+                        const ms = recordPickTiming(method, started);
+                        if (budgetMethods.has(method))
+                            timings[method].push(ms);
                     }
                 };
             }
-            let settled, built;
-            try {
-                // Keep the decoded wallpaper warm while forcing a stylesheet
-                // miss in both the prepared-set cache and the renderer.
-                for (const [key, set] of colorsFeature._preparedSets) {
-                    if (set.data.seed === fixture.seed)
-                        colorsFeature._preparedSets.delete(key);
+            let updateAt, paintAt, updateView;
+            const stage = global.stage;
+            const frameIds = [
+                stage.connect('before-update', (_stage, view) => {
+                    updateView = view;
+                    updateAt = GLib.get_monotonic_time();
+                    paintAt = null;
+                }),
+                stage.connect('before-paint', (_stage, view) => {
+                    if (view !== updateView)
+                        return;
+                    paintAt = GLib.get_monotonic_time();
+                    recordPickTiming('stage.update', updateAt);
+                }),
+                stage.connect('after-paint', (_stage, view) => {
+                    if (view === updateView && paintAt)
+                        recordPickTiming('stage.paint', paintAt);
+                }),
+            ];
+            const renderCss = colorsFeature._renderShellCss;
+            colorsFeature._renderShellCss = function* (...args) {
+                const render = renderCss.apply(this, args);
+                // Time the work in each dispatch, excluding waits between slices.
+                for (;;) {
+                    const started = GLib.get_monotonic_time();
+                    const {value, done} = render.next();
+                    timings._renderShellCss.push(recordPickTiming('_renderShellCss', started));
+                    if (done)
+                        return value;
+                    yield;
                 }
-                pick(target);
-                [settled, built] = await Promise.all([settle(), poll(() => coldBuilds > 0, 4500)]);
+            };
+            let pickSample, settled;
+            try {
+                // Focus prefetch has already prepared the theme. The same
+                // pending work a real pick would see stays in this interval.
+                pickSample = measurePick(target);
+                if (holdMenu) {
+                    // The menu grab blocks a real grid pick. Open it after
+                    // timing the pick and before the incoming theme commits.
+                    const resume = pauseSceneTiming();
+                    const started = GLib.get_monotonic_time();
+                    try {
+                        qs.open({animate: false});
+                    } finally {
+                        recordPickTiming('quickSettings.open', started);
+                        resume?.();
+                    }
+                }
+                settled = await settle();
+                if (settled)
+                    await paintFrame();
             } finally {
                 stopTiming();
+                stopContinuous((start, end) => { continuousGap = {start, end}; });
+                pickSpans = null;
                 pauseSceneTiming = null;
+                delete colorsFeature._renderShellCss;
                 for (const [object, method] of patches)
                     delete object[method];
+                frameIds.forEach(id => stage.disconnect(id));
                 global.stage.disconnect(frames);
                 watched.forEach((actor, index) => actor.disconnect(ids[index]));
             }
@@ -663,11 +816,33 @@ export async function greeterUserScenes(ext, check,
                     panelFrames >= 2 && minimumPanelContrast >= 4.5 && !panelFlippedEarly &&
                     panelLight() && panelContrast() >= 4.5,
                     {panelFrames, minimumPanelContrast, panelFlippedEarly});
-            const measured = Object.values(timings).flat();
-            const totalMs = measured.reduce((sum, ms) => sum + ms, 0);
+            timings._onUserListActivated.push(pickSample.pickMs);
+            const measured = spans.filter(({name}) => budgetMethods.has(name)).sort((a, b) => a.start - b.start);
+            let measuredUntil = 0;
+            let totalUs = 0;
+            for (const {start, end} of measured) {
+                // Synchronous callbacks can call each other, including during the pick.
+                totalUs += Math.max(0, end - Math.max(start, measuredUntil));
+                measuredUntil = Math.max(measuredUntil, end);
+            }
+            const totalMs = totalUs / 1000;
+            const coldBuilds = dynamicColorStats.cssBuilds - cssBuilds;
+            const pickStart = spans.find(({name}) => name === '_onUserListActivated').start;
+            const sincePick = start => (start - pickStart) / 1000;
+            const block = ({start, end}) => ({startMs: sincePick(start), ms: (end - start) / 1000,
+                overlaps: spans.filter(span => span.start < end && span.end > start)
+                    .map(span => ({name: span.name, startMs: sincePick(span.start), ms: (span.end - span.start) / 1000}))});
+            const worstBlock = block(worstGap);
+            const worst = worstBlock.ms;
+            const continuousBlock = block(continuousGap);
+            const includesExcludedWork = continuousBlock.ms > worst && continuousBlock.overlaps.some(({name}) =>
+                name === '_installShell' || name === '_prepareGreeterShell' || name === 'quickSettings.open');
             check(`${label}: ${fixture.name} pick main-thread blocks stay within 50 ms and 80 ms total`,
-                previousTheme && settled && built && coldBuilds === 1 && measured.every(ms => ms <= 50) &&
-                worst <= 50 && totalMs <= 80, {previousTheme, coldBuilds, worst, totalMs, timings}, true);
+                previousTheme && preparedTheme && stylesReady && settled &&
+                Object.values(timings).flat().every(ms => ms <= 50) &&
+                pickSample.pickMs <= 50 && worst <= 50 && totalMs <= 80,
+                {previousTheme, preparedTheme, stylesReady, coldBuilds, ...pickSample, worst, worstBlock, warmWorstMs, totalMs, timings,
+                    ...(includesExcludedWork ? {worstBlockIncludingExcludedWork: continuousBlock} : {})}, true);
             if (holdMenu) {
                 check(`${label}: open Quick Settings defers the committed theme`,
                     qs.actor.mapped && installedSeed() === beforePick, {beforePick, installed: installedSeed()});
@@ -713,6 +888,47 @@ export async function greeterUserScenes(ext, check,
                 global.stage.disconnect(reverseFrames);
             }
         }
+        // Verify an actual render miss separately, during prefetch on the user grid.
+        const prepared = await focus(1);
+        const previousTheme = await poll(() => installedSeed() === fixtures[0].seed, 4500);
+        await colorsFeature.whenIdle();
+        const coldFixture = fixtures[1];
+        const renderCss = colorsFeature._renderShellCss;
+        const coldSlices = [];
+        const builds = dynamicColorStats.cssBuilds;
+        colorsFeature._renderShellCss = function* (...args) {
+            if (args[3].seed === coldFixture.seed)
+                args[5] = new Map();
+            const render = renderCss.apply(this, args);
+            for (;;) {
+                const started = GLib.get_monotonic_time();
+                const {done, value} = render.next();
+                if (args[3].seed === coldFixture.seed)
+                    coldSlices.push((GLib.get_monotonic_time() - started) / 1000);
+                if (done)
+                    return value;
+                yield;
+            }
+        };
+        try {
+            colorsFeature._preparedSets.delete(colorsFeature._greeterThemeKey(coldFixture.theme));
+            colorsFeature.queueGreeterTheme();
+            const ready = await poll(() =>
+                themeReady(coldFixture) && dynamicColorStats.cssBuilds > builds, 4500);
+            check(`${label}: a cold stylesheet prefetch renders in idle slices under 50 ms`,
+                ready && coldSlices.length > 1 && coldSlices.every(ms => ms <= 50),
+                {ready, coldSlices}, true);
+        } finally {
+            delete colorsFeature._renderShellCss;
+        }
+        // Replay the dark pick after both normal samples so the forced GC cannot affect them.
+        await colorsFeature.whenIdle();
+        const stylesReady = await promptStylesReady(1);
+        const sample = measurePick(1, true);
+        log(`${label}: ${fixtures[1].name} pick after GC ${JSON.stringify({prepared, previousTheme, stylesReady, ...sample})}`);
+        await settle();
+        login.goBack();
+        await settle();
         for (const target of [2, 3, 4]) {
             check(`${label}: ${fixtures[target].name} fades to the prepared shared backdrop`,
                 await sharedFade(() => pick(target)) && shared());
@@ -857,7 +1073,11 @@ export async function greeterUserScenes(ext, check,
         check(`${label}: at most one stylesheet install per frame and at most 200 ms per install`,
             new Set(installs.map(entry => entry.frame)).size === installs.length &&
             installs.every(({ms}) => ms <= 200) && parses.every(ms => ms <= 200), {installs, parses}, true);
+        check(`${label}: prompt style warm idle blocks stay within 50 ms`,
+            warmSlices > 0 && warmWorstMs <= 50, {warmSlices, warmWorstMs}, true);
     } finally {
+        delete login._warmPromptStyles;
+        prompt.disconnect(promptMappedId);
         if (paintId) {
             global.stage.disconnect(paintId);
             delete colorsFeature._installShell;

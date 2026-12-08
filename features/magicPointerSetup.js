@@ -2,6 +2,7 @@ import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
@@ -19,6 +20,13 @@ import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion
 import {setLabelLineHeight} from '../lib/textLayout.js';
 
 const PREFIX = 'andromeda-magic-setup';
+
+const SetupCard = GObject.registerClass(
+class SetupCard extends St.BoxLayout {
+    // The card holds focus until Tab reaches a control. St's default :focus
+    // would restyle all of its children when focus moves off the card.
+    vfunc_key_focus_in() {}
+});
 
 function box(properties = {}) {
     const actor = new St.BoxLayout(properties);
@@ -54,8 +62,9 @@ export class MagicPointerSetup {
         this._layer.add_child(shade);
         const width = 396 * this._scale;
         this._contentWidth = width - 48 * this._scale;
-        this.actor = box({orientation: Clutter.Orientation.VERTICAL, reactive: true, can_focus: true,
+        this.actor = new SetupCard({orientation: Clutter.Orientation.VERTICAL, reactive: true, can_focus: true,
             style_class: PREFIX, width, opacity: 0});
+        this.actor.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._syncStyle();
         this._layer.add_child(this.actor);
         this.actor.grab_key_focus();
@@ -68,28 +77,50 @@ export class MagicPointerSetup {
         this.actor.add_child(scroll);
         this._content = box({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
         scroll.set_child(this._content);
-        this.actor.connect('captured-event', (_actor, event) => {
-            if (this._dismissing)
-                return Clutter.EVENT_STOP;
-            if (event.type() === Clutter.EventType.KEY_PRESS) {
-                this.actor.add_style_class_name('keyboard');
-                if ([Clutter.KEY_Tab, Clutter.KEY_ISO_Left_Tab].includes(event.get_key_symbol())) {
-                    const backward = event.get_key_symbol() === Clutter.KEY_ISO_Left_Tab ||
-                        !!(event.get_state() & Clutter.ModifierType.SHIFT_MASK);
-                    this._content.navigate_focus(global.stage.key_focus,
-                        backward ? St.DirectionType.TAB_BACKWARD : St.DirectionType.TAB_FORWARD, true);
-                    return Clutter.EVENT_STOP;
-                }
-            } else if (event.type() === Clutter.EventType.BUTTON_PRESS) {
-                this.actor.remove_style_class_name('keyboard');
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
+        this._keyboard = false;
+        this.actor.connect('captured-event', (_actor, event) => this._captureEvent(event));
+        global.stage.connectObject('notify::key-focus', () => this._syncKeyboardFocus(), this);
         connectShellStyle(() => this._syncStyle(), this);
         this._settings.connectObject('changed::magic-pointer-assistant', () => {
             this._provider = ASSISTANTS.find(provider => provider.id === this._settings.get_string('magic-pointer-assistant')) ?? ASSISTANTS[0];
             this._banner?.setProvider(this._provider);
         }, this);
+    }
+
+    _captureEvent(event) {
+        if (this._dismissing)
+            return Clutter.EVENT_STOP;
+        const type = event.type();
+        if (type === Clutter.EventType.KEY_PRESS) {
+            const key = event.get_key_symbol();
+            const tab = key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab;
+            const switched = !this._keyboard;
+            this._keyboard = true;
+            if (tab) {
+                const backward = key === Clutter.KEY_ISO_Left_Tab || !!(event.get_state() & Clutter.ModifierType.SHIFT_MASK);
+                this._content.navigate_focus(global.stage.key_focus,
+                    backward ? St.DirectionType.TAB_BACKWARD : St.DirectionType.TAB_FORWARD, true);
+            }
+            if (switched)
+                this._syncKeyboardFocus();
+            return tab ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
+        }
+        if (type === Clutter.EventType.BUTTON_PRESS && this._keyboard) {
+            this._keyboard = false;
+            this._syncKeyboardFocus();
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _syncKeyboardFocus() {
+        const focus = global.stage.key_focus;
+        if (!focus || !this._content.contains(focus) || focus.has_style_class_name('keyboard') === this._keyboard)
+            return;
+        // Only :focus draws the ring, so unfocused controls can keep their class.
+        if (this._keyboard)
+            focus.add_style_class_name('keyboard');
+        else
+            focus.remove_style_class_name('keyboard');
     }
 
     show(step) {
@@ -414,6 +445,7 @@ export class MagicPointerSetup {
         this._stopWatching();
         disconnectShellStyle(this);
         this._settings.disconnectObject(this);
+        global.stage.disconnectObject(this);
         this.actor?.remove_all_transitions();
         stableTree(this._layer);
         this._layer.destroy();

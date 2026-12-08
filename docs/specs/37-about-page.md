@@ -571,3 +571,17 @@ Controllers are owned by the widget. No GLib sources. The fullscreen window hold
   on dev master and on public stable, and the GitHub release "Andromeda 1.0 Beta 8". The README screenshots and
   animations are recaptured on this build first.
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8`; `tools/tips-model-test.js` expects `Beta 8`.
+
+## *Rev 30* 1.0 Beta 8.0.1 (user request 2026-12-07: "do 8.0.1")
+
+- **metadata.json:** `"version": 27`, `"version-name": "1.0 Beta 8.0.1"`. It covers the pop-up banner swipe and
+  hover-pause fix (spec 03), Glint setup's first key press (spec 13), Quick Settings, calendar and drawer icons deferring
+  scale-driven texture swaps (spec 01), and the probe's second-display scale.
+  It also carries everything merged after the public Beta 8 build (22b52c5b): overview desk name fields and the desk
+  card menu, phone notification Open links, inset menu trays, the battery foreground color, hot corner ripples, faster
+  login picks, the desk switch gap, status icon order and the Beta 8 timing fixes.
+- **lib/whatsNew.js:** a `1.0 Beta 8.0.1` release dated `December 7, 2026` with eight items: desk names and card menu,
+  phone Open links, inset menu trays, banner swipe, battery color, hot corner ripple, faster sign-in, Glint setup keys.
+- Released from master with `tools/release-stable.sh`. It gets the git tag `v1.0-beta8.0.1` on dev master and on public
+  stable, and the GitHub release "Andromeda 1.0 Beta 8.0.1".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.1`; `tools/tips-model-test.js` expects `Beta 8.0.1`.

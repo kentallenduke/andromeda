@@ -25,7 +25,7 @@ Spec 103 (2026-11-30) adds Dictation (code name Rambler, after Gboard's feature 
 
 Spec 48 (2026-11-13) adds two toy widgets in a new Toys group: a red Bouncy ball that bounces over the whole desktop with real physics (gravity, restitution, spin, throws, ball-to-ball collisions) and stops animating at rest, and Eyes that follow the pointer through mutter's cursor tracker, never by polling. Check: `gjs -m tools/toys-test.js`.
 
-Spec 39 (2026-11-12) adds the phone pill after the launcher and a phone panel, backed by a bundled copy of GSConnect's daemon (KDE Connect protocol) under our own app ID. Section O (2026-11-30): a new phone notification fills the pill with its checked accent color for 1.2 s (150 ms in, 450 ms out) under spec 91's buzz and spec 85's glow.
+Spec 39 (2026-11-12) adds the phone pill after the launcher and a phone panel, backed by a bundled copy of GSConnect's daemon (KDE Connect protocol) under our own app ID. Section O (2026-11-30): a new phone notification fills the pill with its checked accent color for 1.2 s (150 ms in, 450 ms out) under spec 91's buzz and spec 85's glow. Section P (2026-12-07): a phone card whose text has exactly one web link gets an "Open <site>" button, and clicking the card opens it too, in the computer's browser.
 
 Specs 51–53 (2026-11-13) let other developers add desktop widgets without running code in the Shell: 51 is a declarative layout format rendered by Andromeda, local widget folders (with optional commands) and Install/Remove in the widget panel; 52 lets apps ship widgets in their .desktop file and push updates over D-Bus; 53 is the developer kit (docs, JSON schema, `andromeda-widget validate/pack/new`, live preview).
 
@@ -115,6 +115,8 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 [Spec 105](105-screen-keyboard-theme.md) (2026-11-30) restyles the stock on-screen keyboard in Andromeda's colors, like Android's Material You keyboard: a surfaceContainer panel docked with 28 px top corners, light letter keys, secondaryContainer function keys (Enter included), primary for Shift/Caps Lock on, 12 px key corners, regular-weight labels; suggestions strip, accent popup and emoji panel too. Session, lock and login screens; no key. Swipe typing is not part of it.
 
 [Spec 112](112-keyboard-shortcuts.md) (2026-12-06) adds a Keyboard page to preferences: Andromeda, desk, window, taskbar, system and accessibility shortcuts as keycap rows, an Edit shortcut dialog (add, remove, record with system shortcuts inhibited, conflict Replace, reset), GNOME custom shortcuts and Reset all. The typed shortcut entry rows on other pages become the same keycap rows.
+
+[Spec 117](117-right-to-left.md) (2026-12-07) fixes right-to-left reading order, spacing, alignment and input in the app drawer, notifications, end-session dialogs, Quick Settings, top bar, taskbar and system tray. Rev 2 mirrors the app grid, the widget gallery and the Up next widget, and aligns app-supplied text by its own direction.
 
 ## Workflow (per spec)
 

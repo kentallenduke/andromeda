@@ -617,7 +617,7 @@ class LockScreen {
                 meta.clutter_text.ellipsize = Pango.EllipsizeMode.END;
                 line.add_child(meta);
                 state.timestamps.push({notification, label: meta,
-                    prefix: ` · ${child ? '' : `${clean(source.title)} · `}`});
+                    prefix: child ? '' : `${clean(source.title)} · `});
             }
             const body = new St.Label({style_class: 'message-body',
                 text: notification ? clean(notification.body) :
@@ -732,7 +732,8 @@ class LockScreen {
             const minutes = Math.max(0, Math.floor(now.difference(notification.datetime) / GLib.TIME_SPAN_MINUTE));
             const time = minutes < 1 ? 'now' : minutes < 60 ? `${minutes}m` :
                 minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
-            const text = `${prefix}${time}`;
+            const separator = label.get_text_direction() === Clutter.TextDirection.RTL ? '\u200f· ' : ' · ';
+            const text = `${separator}${prefix}${time}`;
             if (label.text !== text)
                 label.text = text;
         }

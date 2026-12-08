@@ -57,6 +57,7 @@ class TaskbarPreviews extends St.BoxLayout {
         this._getWindows = null;
         this._hideId = 0;
         this._syncId = 0;
+        this._pendingSync = new Set();
         this._paintId = 0;
         this._hiding = false;
         this._closing = false;
@@ -273,21 +274,30 @@ class TaskbarPreviews extends St.BoxLayout {
         if (this._syncId)
             GLib.source_remove(this._syncId);
         this._syncId = 0;
+        this._pendingSync.clear();
     }
 
-    _queueSync() {
-        if (this._destroyed || !this._button || this._syncId)
+    _queueSync(window = null) {
+        if (this._destroyed || !this._button)
+            return;
+        this._pendingSync.add(window);
+        if (this._syncId)
             return;
         this._syncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._syncId = 0;
-            this._rebuild(this._getWindows());
+            const pending = this._pendingSync;
+            this._pendingSync = new Set();
+            this._rebuild(this._getWindows(), pending.has(null) ? null : pending);
             return GLib.SOURCE_REMOVE;
         });
     }
 
     _clearRows() {
         this._measuredStyle = null;
+        this._rowLengths = [];
+        this._widestRow = 0;
         this._nameLabel?.remove_all_transitions();
+        this._nameLabel?.disconnectObject(this._nameLabel);
         this._nameLabel = null;
         for (const window of this._windows)
             window.disconnectObject(this);
@@ -297,11 +307,54 @@ class TaskbarPreviews extends St.BoxLayout {
             child.destroy();
     }
 
-    _rebuild(windows) {
+    _rebuild(windows, resized = null) {
         const monitor = Main.layoutManager.monitors[this._button._bar.monitorIndex];
         if (windows.length < (this._pinned ? 2 : 1) || !monitor || !this._button.mapped) {
             this.dismiss();
             return false;
+        }
+        const scale = this._themeContext.scale_factor;
+        const spacing = SPACING * scale;
+        // Include the surface padding in the monitor/1000px width budget.
+        const bar = this._button._bar;
+        const maxWidth = Math.min(monitor.width - (bar._side ? bar.width + 16 * scale : 32 * scale),
+            1000 * scale) - 2 * PADDING * scale;
+        const rows = [];
+        let row = [];
+        let rowWidth = 0;
+        let widest = 0;
+        for (const window of windows) {
+            const frame = window.get_frame_rect();
+            const aspect = frame.width > 0 && frame.height > 0 ? frame.width / frame.height : 1;
+            const cardWidth = Math.round(Math.min(Math.clamp(PREVIEW_HEIGHT * scale * aspect,
+                168 * scale, 240 * scale), maxWidth));
+            if (!row.length || rowWidth + spacing + cardWidth > maxWidth) {
+                if (rows.length === 3)
+                    break;
+                row = [];
+                rows.push(row);
+                rowWidth = 0;
+            }
+            row.push({window, frame, width: cardWidth});
+            rowWidth += (rowWidth ? spacing : 0) + cardWidth;
+            widest = Math.max(widest, rowWidth);
+        }
+        if (resized && !this._closing && this._measuredStyle?.scale === scale &&
+            windows.length === this._windows.length && windows.every((window, i) => window === this._windows[i]) &&
+            rows.length === this._rowLengths.length && rows.every((cells, i) => cells.length === this._rowLengths[i])) {
+            let i = 0;
+            let changedWidth = false;
+            for (const cells of rows) {
+                for (const {window, frame, width} of cells) {
+                    const focus = this._cards[i++];
+                    if (resized.has(window) || width !== focus._previewWidth)
+                        changedWidth = focus._resizePreview(frame, width) || changedWidth;
+                }
+            }
+            if (widest !== this._widestRow)
+                this._layoutName(widest);
+            this._place(monitor, scale, changedWidth);
+            return true;
         }
         const focus = global.stage.get_key_focus();
         const appName = this._button.appName ?? this._button.accessible_name;
@@ -311,36 +364,16 @@ class TaskbarPreviews extends St.BoxLayout {
         this._clearRows();
         this._windows = windows;
         for (const window of windows)
-            window.connectObject('size-changed', () => this._queueSync(),
+            window.connectObject('size-changed', () => this._queueSync(window),
                 'workspace-changed', () => this._queueSync(),
                 'notify::skip-taskbar', () => this._queueSync(), this);
-        const scale = this._themeContext.scale_factor;
-        const spacing = SPACING * scale;
-        // Include the surface padding in the monitor/1000px width budget.
-        const bar = this._button._bar;
-        const maxWidth = Math.min(monitor.width - (bar._side ? bar.width + 16 * scale : 32 * scale),
-            1000 * scale) - 2 * PADDING * scale;
-        let row = null;
-        let rowWidth = 0;
-        let rowCount = 0;
-        let widest = 0;
-        for (const window of windows) {
-            const frame = window.get_frame_rect();
-            const aspect = frame.width > 0 && frame.height > 0 ? frame.width / frame.height : 1;
-            const cardWidth = Math.round(Math.min(Math.clamp(PREVIEW_HEIGHT * scale * aspect,
-                168 * scale, 240 * scale), maxWidth));
-            if (!row || rowWidth + spacing + cardWidth > maxWidth) {
-                if (rowCount === 3)
-                    break;
-                row = container(new St.BoxLayout({style_class: 'andromeda-taskbar-previews-row',
-                    x_align: Clutter.ActorAlign.CENTER}));
-                this.add_child(row);
-                rowCount++;
-                rowWidth = 0;
-            }
-            row.add_child(this._createCard(window, frame, cardWidth, scale));
-            rowWidth += (rowWidth ? spacing : 0) + cardWidth;
-            widest = Math.max(widest, rowWidth);
+        this._rowLengths = rows.map(cells => cells.length);
+        for (const cells of rows) {
+            const rowActor = container(new St.BoxLayout({style_class: 'andromeda-taskbar-previews-row',
+                x_align: Clutter.ActorAlign.CENTER}));
+            this.add_child(rowActor);
+            for (const {window, frame, width} of cells)
+                rowActor.add_child(this._createCard(window, frame, width, scale));
         }
         const name = container(new St.Widget({clip_to_allocation: true, min_width: 0,
             width: widest, x_align: Clutter.ActorAlign.CENTER,
@@ -353,29 +386,9 @@ class TaskbarPreviews extends St.BoxLayout {
         this._nameLabel = label;
         // Apply spacing and inherited fonts before measuring the hidden preview.
         ensureChildStyles(this);
-        const full = label.get_preferred_width(-1)[1];
-        if (full <= widest) {
-            name.layout_manager = new Clutter.BinLayout();
-            label.x_align = Clutter.ActorAlign.CENTER;
-            label.x_expand = true;
-        } else if (!largeTextEnabled() && animationsEnabled()) {
-            label.natural_width = full;
-            const syncPan = () => {
-                label.remove_all_transitions();
-                label.translation_x = 0;
-                if (label.mapped)
-                    panLabel(label, full - widest, label.text_direction === Clutter.TextDirection.RTL);
-            };
-            label.connectObject('notify::mapped', syncPan, label);
-            syncPan();
-        } else {
-            label.width = widest;
-            label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        }
-        // A fixed-height clip must request the same single text row as the old label.
-        name.height = label.get_preferred_height(widest)[1];
-        // Before its first show the box requests only its padding, though each
-        // child measures right; the 24 px box left its cards over the button.
+        this._nameWidth = label.get_preferred_width(-1)[1];
+        this._layoutName(widest);
+        label.connectObject('notify::mapped', () => this._panName(), label);
         const node = this.get_theme_node();
         this._measuredStyle = {
             padding: STYLE_SIDES.map(side => node.get_padding(side)),
@@ -383,14 +396,66 @@ class TaskbarPreviews extends St.BoxLayout {
             font: node.get_font().to_string(),
             scale,
         };
-        const children = this.get_children();
-        const contentWidth = Math.max(...children.map(child => child.get_preferred_width(-1)[1]));
-        const contentHeight = children.reduce((sum, child) => sum + child.get_preferred_height(contentWidth)[1],
-            spacing * (children.length - 1));
-        const width = contentWidth + node.get_horizontal_padding() +
-            node.get_border_width(St.Side.LEFT) + node.get_border_width(St.Side.RIGHT);
-        const height = contentHeight + node.get_vertical_padding() +
-            node.get_border_width(St.Side.TOP) + node.get_border_width(St.Side.BOTTOM);
+        this._place(monitor, scale, true);
+        if (this._pinned && focusedWindow) {
+            const target = this._cards.find(card => card._previewWindow === focusedWindow) ??
+                this._cards[Math.min(focusedIndex, this._cards.length - 1)];
+            target?.grab_key_focus();
+        }
+        return true;
+    }
+
+    _layoutName(widest) {
+        this._widestRow = widest;
+        const label = this._nameLabel;
+        const name = label.get_parent();
+        const full = this._nameWidth;
+        const centered = full <= widest;
+        this._namePans = !centered && !largeTextEnabled() && animationsEnabled();
+        if (centered && !(name.layout_manager instanceof Clutter.BinLayout))
+            name.layout_manager = new Clutter.BinLayout();
+        else if (!centered && !(name.layout_manager instanceof Clutter.FixedLayout))
+            name.layout_manager = new Clutter.FixedLayout();
+        name.width = widest;
+        label.x_align = centered ? Clutter.ActorAlign.CENTER : Clutter.ActorAlign.FILL;
+        label.x_expand = centered;
+        label.width = centered || this._namePans ? -1 : widest;
+        if (centered || this._namePans)
+            label.min_width = 0;
+        if (this._namePans)
+            label.natural_width = full;
+        label.clutter_text.ellipsize = centered || this._namePans ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END;
+        // A fixed-height clip must request the same single text row as the old label.
+        name.height = label.get_preferred_height(widest)[1];
+        this._panName();
+    }
+
+    _panName() {
+        const label = this._nameLabel;
+        label.remove_all_transitions();
+        label.translation_x = 0;
+        if (this._namePans && label.mapped)
+            panLabel(label, this._nameWidth - this._widestRow, label.text_direction === Clutter.TextDirection.RTL);
+    }
+
+    _place(monitor, scale, measure) {
+        let width, height;
+        if (measure) {
+            // Before first show the box itself requests only its padding.
+            const children = this.get_children();
+            const contentWidth = Math.max(...children.map(child => child.get_preferred_width(-1)[1]));
+            const contentHeight = children.reduce((sum, child) => sum + child.get_preferred_height(contentWidth)[1],
+                SPACING * scale * (children.length - 1));
+            const node = this.get_theme_node();
+            width = contentWidth + node.get_horizontal_padding() +
+                node.get_border_width(St.Side.LEFT) + node.get_border_width(St.Side.RIGHT);
+            height = contentHeight + node.get_vertical_padding() +
+                node.get_border_width(St.Side.TOP) + node.get_border_width(St.Side.BOTTOM);
+            this.set_size(width, height);
+        } else {
+            ({width, height} = this._geometry);
+        }
+        const bar = this._button._bar;
         const [x, y] = bar._restingButtonPosition(this._button);
         const inset = 8 * scale;
         let left = Math.round(Math.clamp(x + this._button.width / 2 - width / 2,
@@ -402,15 +467,9 @@ class TaskbarPreviews extends St.BoxLayout {
             top = Math.round(Math.clamp(y + this._button.height / 2 - height / 2,
                 monitor.y + inset, monitor.y + monitor.height - height - inset));
         }
-        this.set_size(width, height);
-        this.set_position(left, top);
-        this._geometry = {center: bar._side ? top + height / 2 : left + width / 2, top, width, height};
-        if (this._pinned && focusedWindow) {
-            const target = this._cards.find(card => card._previewWindow === focusedWindow) ??
-                this._cards[Math.min(focusedIndex, this._cards.length - 1)];
-            target?.grab_key_focus();
-        }
-        return true;
+        if (!this._geometry || this._geometry.left !== left || this._geometry.top !== top)
+            this.set_position(left, top);
+        this._geometry = {center: bar._side ? top + height / 2 : left + width / 2, left, top, width, height};
     }
 
     _createCard(window, frame, width, scale) {
@@ -421,6 +480,7 @@ class TaskbarPreviews extends St.BoxLayout {
             reactive: true, can_focus: this._pinned, width,
             accessible_name: window.title || (this._button.appName ?? this._button.accessible_name)});
         focus._previewWindow = window;
+        focus._previewWidth = width;
         this._cards.push(focus);
         const stack = container(new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
             style: 'spacing: 6px;'}));
@@ -439,23 +499,36 @@ class TaskbarPreviews extends St.BoxLayout {
             layout_manager: new Clutter.BinLayout(), width, height}));
         stack.add_child(content);
         focus.set_child(stack);
-        const source = window.get_compositor_private();
-        if (source && source.width > 0 && source.height > 0 && frame.width > 0 && frame.height > 0) {
-            const buffer = window.get_buffer_rect();
-            const ratio = Math.min(width / frame.width, height / frame.height);
-            const holder = container(new St.Widget({clip_to_allocation: true,
-                width: Math.round(frame.width * ratio), height: Math.round(frame.height * ratio),
-                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
-            holder.add_child(new Clutter.Clone({source,
-                width: source.width * ratio, height: source.height * ratio,
-                x: -(frame.x - buffer.x) * ratio, y: -(frame.y - buffer.y) * ratio}));
-            // Bound the input before RoundedClip's offscreen pre-paint sizes its FBO.
-            holder.add_effect_with_name('andromeda-taskbar-window-bounds', new RevealBounds());
-            holder.add_effect_with_name('andromeda-taskbar-window-clip', new RoundedClip(12 * scale));
-            content.add_child(holder);
-        }
         content.add_child(container(new St.Widget({style_class: 'andromeda-taskbar-window-focus',
             x_expand: true, y_expand: true})));
+        let holder = null;
+        let clone = null;
+        const syncClone = rect => {
+            const source = window.get_compositor_private();
+            if (!source || source.width <= 0 || source.height <= 0 || rect.width <= 0 || rect.height <= 0) {
+                holder?.destroy();
+                holder = clone = null;
+                return;
+            }
+            if (!holder) {
+                holder = container(new St.Widget({clip_to_allocation: true,
+                    x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+                clone = new Clutter.Clone({source});
+                holder.add_child(clone);
+                // Bound the input before RoundedClip sizes its offscreen buffer.
+                holder.add_effect_with_name('andromeda-taskbar-window-bounds', new RevealBounds());
+                holder.add_effect_with_name('andromeda-taskbar-window-clip', new RoundedClip(12 * scale));
+                content.insert_child_below(holder, content.get_first_child());
+            } else if (clone.source !== source) {
+                clone.source = source;
+            }
+            const buffer = window.get_buffer_rect();
+            const ratio = Math.min(width / rect.width, height / rect.height);
+            holder.set_size(Math.round(rect.width * ratio), Math.round(rect.height * ratio));
+            clone.set_size(source.width * ratio, source.height * ratio);
+            clone.set_position(-(rect.x - buffer.x) * ratio, -(rect.y - buffer.y) * ratio);
+        };
+        syncClone(frame);
         let panning = false;
         const stopPan = () => {
             title.remove_all_transitions();
@@ -507,6 +580,18 @@ class TaskbarPreviews extends St.BoxLayout {
         const overlay = container(new St.Widget({layout_manager: new Clutter.BinLayout(),
             width, height, x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.END}));
         card.add_child(overlay);
+        focus._resizePreview = (rect, nextWidth) => {
+            const changed = width !== nextWidth;
+            if (changed) {
+                width = focus._previewWidth = nextWidth;
+                card.width = focus.width = titleClip.width = content.width = overlay.width = width;
+                stopPan();
+                if (card.hover || focus.has_key_focus())
+                    syncPan();
+            }
+            syncClone(rect);
+            return changed;
+        };
         const close = new St.Button({style_class: 'andromeda-taskbar-window-close',
             reactive: true, can_focus: false, accessible_name: 'Close window', opacity: 0,
             x_expand: true, y_expand: true,

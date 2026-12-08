@@ -261,6 +261,7 @@ assert override.read_bytes() == (
     b"picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'\n"
 ), override
 assert not (override.parent / 'gschemas.compiled').exists(), 'DESTDIR must skip system schema compilation'
+assert not list(stage.rglob('install-manifest.json')), 'DESTDIR must skip the direct install manifest'
 print('PASS: DESTDIR stages the system window button and wallpaper defaults with mode 0644')
 
 stock_schemas = Path('/usr/share/glib-2.0/schemas')
@@ -304,6 +305,48 @@ assert (extension / 'build-info.json').is_file()
 assert stale_file.is_file()
 stale_file.unlink()
 print('PASS: An incomplete Meson install list keeps build-info.json and skips pruning')
+
+# Exercise live finalization with both system sound roots redirected into the stage.
+local_prefix = staged('/usr/local')
+local_sound = local_prefix / 'share' / sound_theme
+finalizer = temporary / 'compile-schemas.py'
+finalizer_source = (source / 'packaging/compile-schemas.py').read_text()
+assert finalizer_source.count("Path('/usr/local')") == 1
+finalizer.write_text(finalizer_source.replace("Path('/usr/local')", f'Path({str(local_prefix)!r})'))
+live_build = temporary / 'finalizer-build'
+live_list = live_build / 'meson-info/intro-installed.json'
+live_list.parent.mkdir(parents=True)
+live_list.write_text(json.dumps({src.replace(str(build), str(live_build), 1): str(staged(dest))
+                                 for src, dest in destinations.items()}))
+finalize_env = {**os.environ, 'MESON_BUILD_ROOT': str(live_build), 'MESON_SOURCE_ROOT': str(source)}
+finalize_env.pop('DESTDIR', None)
+finalize = [sys.executable, '-I', finalizer, 'glib-compile-schemas']
+finalize_live = [*finalize, extension, packaged_sound, staged(datadir / slideshow)]
+local_stereo = local_sound / 'stereo'
+local_stereo.mkdir(parents=True)
+(local_sound / 'index.theme').write_text('stale helper theme')
+local_marker = local_sound / '.andromeda-managed'
+removed = f'Removed stale {local_sound}'
+assert removed not in command(*finalize_live, env=finalize_env) and local_sound.is_dir()
+local_marker.write_text('helper copy')
+outside_sound = temporary / 'sound-stereo/outside-stage.oga'
+sound_link = local_stereo / 'linked.oga'
+sound_link.symlink_to(outside_sound)
+assert removed not in command(*finalize_live, env=finalize_env) and sound_link.is_symlink()
+sound_link.unlink()
+assert removed not in command(*finalize, paths['extension'], datadir / sound_theme, datadir / slideshow,
+                              env={**finalize_env, 'DESTDIR': str(stage), 'MESON_BUILD_ROOT': str(build)})
+assert local_marker.is_file()
+local_sound.chmod(0o555)
+try:
+    result = subprocess.run(finalize_live, env=finalize_env, capture_output=True, text=True, check=True)
+    assert removed not in result.stdout and local_marker.is_file()
+    assert f'Warning: could not remove stale {local_sound}: [Errno 13]' in result.stderr, result.stderr
+finally:
+    local_sound.chmod(0o755)
+assert removed in command(*finalize_live, env=finalize_env) and not local_sound.exists()
+assert (packaged_sound / 'index.theme').is_file() and outside_sound.is_file()
+print('PASS: live Meson finalization removes only a marked, link-free local sound theme and warns on removal failure')
 
 for relative in ('stash-browser-host.js', 'lib/browserHost.js', 'browser/stash-sandbox-host.py',
                  'browser/stashbus.py', 'browser/manifest.chromium.json', 'browser/manifest.firefox.json'):
@@ -605,6 +648,11 @@ assert setup.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") ==
 assert setup.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']") == 'setup'
 assert setup.findtext('defaults/allow_active') == 'auth_admin'
 assert all(text in setup.findtext('message') for text in ('login screen', 'boot animation', 'required apps', 'Swoop Share Wi-Fi Direct access'))
+uninstall = actions.find("action[@id='io.github.kentallenduke.Andromeda.uninstall']")
+assert uninstall.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == str(libexecdir / 'andromeda/andromeda-admin')
+assert uninstall.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']") == 'uninstall-session'
+assert [entry.text for entry in uninstall.find('defaults')] == ['no', 'no', 'auth_admin']
+assert uninstall.findtext('message') == 'Authentication is required to uninstall Andromeda'
 update = actions.find("action[@id='io.github.kentallenduke.Andromeda.install-update']")
 assert update.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == str(libexecdir / 'andromeda/andromeda-admin')
 assert update.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']") == 'install-update'

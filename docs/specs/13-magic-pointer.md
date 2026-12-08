@@ -1634,3 +1634,19 @@ the overlay's `captured-event` path, or `overlay._event` with an Escape key even
 set, `_hover` is still a visible child of it with `_hoverLight` visible and `_cutout` hidden,
 `_hoverEnergy.state.exitStart !== null`, and the hover level drops over the following frames; after
 `ENERGY_EXIT_MS` + margin, `_exitRoot` is null and the timeline stopped. No JS ERROR or CRITICAL.
+
+## Rev — Glint setup probe scale and frame timing (2026-12-07)
+
+The setup probe applies and verifies the requested monitor scale.
+Playback and the live trial must paint in under 8 ms at the median and under one output period at p90.
+The probe reports the maximum and checks seeks separately. Cairo averaged about 1 ms in the live trial,
+with occasional CPU-frequency outliers. This revision changes only the probe.
+
+## Rev — Glint setup updates focus rings on individual controls (2026-12-07)
+
+The first Tab changed the card's style and restyled every child. The `prof-s1-a` capture at scale 1 recorded
+about 110 ms in the key event and 353 ms in the next relayout.
+The card holds initial focus without a style change. Only focused controls update their keyboard class,
+and the same 2 px inset focus rings paint without changing control sizes.
+The setup probe sends a real Tab in both schemes and checks for a main-loop gap under 50 ms, paint within
+one output period, and zero illustration relayouts or repaints with playback paused.

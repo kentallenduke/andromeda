@@ -3,21 +3,25 @@ import System from 'system';
 
 export function startDecodeHeartbeat() {
     let last = GLib.get_monotonic_time();
-    let worstGapMs = 0;
+    let worstStart = last, worstEnd = last;
     const sample = () => {
         const now = GLib.get_monotonic_time();
-        worstGapMs = Math.max(worstGapMs, (now - last) / 1000);
+        if (now - last > worstEnd - worstStart) {
+            worstStart = last;
+            worstEnd = now;
+        }
         last = now;
     };
     const heartbeat = GLib.timeout_add(GLib.PRIORITY_HIGH, 5, () => {
         sample();
         return GLib.SOURCE_CONTINUE;
     });
-    return () => {
+    return report => {
         // Include the gap between the last tick and completion.
         sample();
         GLib.source_remove(heartbeat);
-        return worstGapMs;
+        report?.(worstStart, worstEnd);
+        return (worstEnd - worstStart) / 1000;
     };
 }
 

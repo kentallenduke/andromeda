@@ -156,8 +156,10 @@ class Sample {
 
     GetLayout(parent, depth, properties) {
         record(this.Id, 'GetLayout', [parent, depth, properties]);
-        const submenu = node(7, {label: '_More', 'children-display': 'submenu'}, [
-            node(8, {label: 'Preferences', 'icon-name': 'preferences-system'})]);
+        const submenuRows = [node(8, {label: 'Preferences', 'icon-name': 'preferences-system'})];
+        if (this.Id === 'Telegram')
+            submenuRows.push(node(11, {label: 'Help'}));
+        const submenu = node(7, {label: '_More', 'children-display': 'submenu'}, submenuRows);
         return [this._revision, node(0, {}, [
             node(1, {label: `_Open ${this.Id}`, 'icon-name': this.IconName || 'mail-unread'}),
             node(2, {type: 'separator'}),

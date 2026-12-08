@@ -573,3 +573,11 @@ Measured with a headless probe (2560x1600 at 1.667, two GTK header-bar fixtures,
   mid height and release → within 500 ms of the release `getTile` is `'right'`, the frame matches the tile rect and the
   window actor's allocation origin is the buffer rect's (x and y; not held at the drop position); the floating frame is unchanged and the
   divider is back for the pair.
+
+## Rev — Restore floating after keyboard quarter tiling (2026-12-07)
+
+The split-divider probe enabled keyboard quarters and expected one Super+Down press to restore a half.
+With quarters enabled, spec 21 Rev 3 moves the window to the bottom quarter on its current side first.
+The probe now checks that step after a swap and resize, then checks that a second press restores the
+original floating position and size while the other half stays in place. With quarters off, one press
+restores the floating frame from a half.

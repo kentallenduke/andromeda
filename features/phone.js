@@ -40,6 +40,7 @@ export const PhoneFeature = GObject.registerClass({
         this._notifications = new PhoneNotifications(this._settings);
         this._notifications.panelShowsPairing = () => this.panelOpen;
         this._notifications.buzzPhonePills = () => this._buzzPills();
+        this._notifications.expandPhoneStack = notification => this._extension._features.get('notifications')?.expandPhoneStack(notification);
         this._notifications.enable();
         this.devices = new PhoneDevices();
         this._drives = new PhoneDrives(this.devices, this._settings);

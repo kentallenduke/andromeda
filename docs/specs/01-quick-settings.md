@@ -694,3 +694,25 @@ accent: checked, not unavailable, and not a wide dual tile (wide dual tiles keep
 chip turns accent). On that class the bar takes the active tile's foreground: `-st-accent-fg-color` in the static
 CSS (dark and light) and `onPrimary` in the dynamic-color rules, the same color as the active tile's icon.
 Tests: unit — the class follows checked/unavailable/dual/small; the dynamic rule uses `onPrimary`.
+
+## Rev — Read the active overlay offsets in the edit probe (2026-12-07)
+
+Quick Settings detaches the stock position bindings while its allocation constraint is active.
+The slot geometry probe now reads the retained bindings in that state and the attached stock
+bindings after disabling the feature. It samples both after allocation and the queued offset
+updates, and requires finite positions and offsets before comparing them.
+
+## Rev — Icon refresh after display-scale changes (2026-12-07)
+
+At a new display scale, St could replace an icon's texture during Clutter's stage-view update,
+leaving the new texture without an allocation. Quick Settings defers those refreshes in the menu,
+its detail overlay, and Edit tiles, including icons added as the editor builds its catalog.
+The calendar panel, drawer search entry, and dash managed by the desks overview use the same
+deferred refresh. Rebuilding the editor or disabling a feature releases its icon watches.
+
+## Rev — Defer stock menu arrows on reopen (2026-12-07)
+
+Disabling the Quick Settings redesign brings back the stock menu arrows. Reopening the menu
+could then replace the Power Mode, Swoop Share, and Keep awake arrow textures during stage-view
+updates. The Shell menu keeps its deferred icon refresh through both layouts, including its detail
+overlay. Closing cancels the pending idle until the icons map again. Runtime teardown releases the watch.

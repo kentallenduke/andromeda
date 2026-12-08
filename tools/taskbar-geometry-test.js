@@ -614,12 +614,14 @@ console.log('taskbar touch swipe: left/right inward recognition, cross-axis reje
 const cardMethod = read('features/desksOverview.js').match(/^    _computeCardGeometry\([\s\S]*?^    }/m)[0];
 const switchMethods = read('features/quickSwitch.js').match(/^    (?:_place|_select|_move|_syncScroll)\([\s\S]*?^    }/gm);
 const aoiMethod = read('features/magicPointerOverlay.js').match(/^    _desktopAoi\([\s\S]*?^    }/m)[0];
-let currentBar, currentMonitor;
+let currentBar, currentMonitor, themeScale = 1;
 const main = {layoutManager: {primaryIndex: 0, get primaryMonitor() { return currentMonitor; },
-    get monitors() { return [currentMonitor]; }, getWorkAreaForMonitor: () => area,
+    get monitors() { return [currentMonitor, currentMonitor]; }, getWorkAreaForMonitor: () => area,
     panelBox: {y: 100}}, panel: {height: 32}};
-const card = new Function('Main', 'unit', 'subtractBar', 'taskbarEdge', 'boxAt', `return {${cardMethod}};`)(
-    main, () => 1, subtractBar, taskbarEdge, (x, y, width, height) => ({x, y, width, height}));
+const card = new Function('Main', 'unit', 'subtractBar', 'taskbarEdge', 'boxAt', `
+    const CARD_RING_OUTSET = 5, CARD_CLEARANCE = 8, THUMBNAIL_EXTRA_RAISE = 3, THUMBNAIL_LIFT = 4, NAME_GAP = 8;
+    return {${cardMethod}};`)(
+    main, () => themeScale, subtractBar, taskbarEdge, (x, y, width, height) => ({x, y, width, height}));
 const switcher = new Function('Main', 'subtractBar', 'taskbarEdge', `
     const CARD_WIDTH = 168, SPACING = 16, INSET = 17, CARD_HEIGHT = 276, BUTTON_WIDTH = 36, RING = 8;
     return {${switchMethods.join(',\n')}};`)(main, subtractBar, taskbarEdge);
@@ -667,6 +669,33 @@ for (const edge of ['bottom', 'left', 'right']) {
 }
 console.log('taskbar consumers: overview card, Glint AOI and Quick Switch exclude all edges with/without struts PASS');
 
+for (const [width, height, scale] of [[2560, 1600, 1], [1536, 960, 1], [1280, 800, 2]]) {
+    themeScale = scale;
+    currentMonitor = {x: 0, y: 100, width, height};
+    const workArea = {x: 0, y: 100 + 32 * scale, width, height: height - 92 * scale};
+    for (const index of [0, 1]) {
+        const thumbHeight = workArea.height * 0.09;
+        for (const fieldHeight of [28 * scale, 32 * scale]) {
+            const geometry = card._computeCardGeometry.call({
+                _workArea: () => workArea, _thumbnailHeight: () => thumbHeight,
+                _nameHeight: fieldHeight, _taskbarEnabled: true,
+                _settings: {get_string: () => 'bottom'}, _extension: {_features: new Map()},
+            }, index);
+            const stripTop = workArea.y + (index === 0 ? -7 * scale : Math.round(workArea.height * 0.1));
+            const fieldBottom = stripTop + Math.ceil(thumbHeight) + 8 * scale + fieldHeight;
+            const ringTop = (index === 0 ? currentMonitor.y : workArea.y) + geometry.box.y + 7 * scale;
+            const ringBottom = ringTop + geometry.height + 10 * scale;
+            assert(ringTop >= fieldBottom + 8 * scale);
+            assert(ringBottom <= workArea.y + workArea.height - 8 * scale);
+            if (index === 0 && width === 1536)
+                assert.equal(geometry.scale, 0.7);
+            if (index === 1 && scale === 2)
+                assert(geometry.scale < 0.6, 'vertical space takes priority over the old scale floor');
+        }
+    }
+}
+console.log('overview desk fields: card ring clearance and height-limited card scale PASS');
+
 const animateMethod = taskbar.match(/^    _animateButton\([\s\S]*?^    }/m)[0];
 const animations = new Function('easeActor', 'EMPHASIZED_DECELERATE', 'STANDARD_ACCELERATE', `
     const APP_ADD_DURATION = 250, APP_REMOVE_DURATION = 200;
@@ -698,13 +727,14 @@ console.log('taskbar slots: add/remove animation dimension, duration and complet
 const shownMethod = taskbar.match(/^    _setShown\([\s\S]*?^    }/m)[0];
 const tracked = new Set();
 const stashLayout = {monitors: [{}], addChrome(actor) { tracked.add(actor); }, untrackChrome() {}, trackChrome() {}};
+const overview = {visibleTarget: false};
 const shown = new Function('Main', 'St', 'global', 'easeActor', 'EMPHASIZED_DECELERATE', 'EMPHASIZED_ACCELERATE', `
     const TASKBAR_STASH_DURATION = 300;
     ${source.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
     return {${shownMethod},
         ${source.match(/^    _cancelPhoneAlertTimeout\([\s\S]*?^    }/m)[0]},
         ${source.match(/^    _stopPhoneAlert\([\s\S]*?^    }/m)[0]}};`)(
-    {layoutManager: stashLayout}, {Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1},
+    {layoutManager: stashLayout, overview}, {Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1},
         Widget: class { constructor(params) { Object.assign(this, params); } destroy() { tracked.delete(this); } }},
     {window_group: {visible: true}}, (target, params) => { target.animation = params; }, [], []);
 for (const edge of ['left', 'right', 'bottom']) {
@@ -749,8 +779,25 @@ for (const edge of ['left', 'right', 'bottom']) {
         bar._setShown(true, false);
         assert(!bar._strut && !tracked.size);
     }
+    bar._alwaysShow = false;
+    bar._setShown(false, false);
+    const calls = [];
+    bar.syncDeskPill = () => {
+        assert(bar._hidden && !bar.visible, 'the overview sync still sees a stashed bar');
+        calls.push('sync');
+    };
+    bar.deskPill = {sliding: true, finishMotion(collapse) {
+        assert(collapse);
+        calls.push('finish');
+    }};
+    bar._updateInput = () => calls.push('input');
+    overview.visibleTarget = true;
+    bar._setShown(true);
+    overview.visibleTarget = false;
+    assert.deepEqual(calls, ['sync', 'finish', 'input'], 'the pill is gone before the incoming bar updates input');
+    assert.equal(bar.animation[bar._stashTranslation], 0);
 }
-console.log('taskbar autohide: stash axis/sign, reveal lifecycle, 300ms timing and resting startup struts PASS');
+console.log('taskbar autohide: stash axis/sign, reveal lifecycle, 300ms timing, resting startup struts and overview pill PASS');
 
 const pullMethods = ['pullTo', '_setPullTranslation', '_stopPull', '_finishPull'].map(name =>
     taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');

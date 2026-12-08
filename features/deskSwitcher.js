@@ -558,8 +558,11 @@ export class DeskSheet {
         const all = [...this.items, this.newDesk];
         let nameHeight = Math.round(NAME_HEIGHT * scale);
         this.items.forEach((item, i) => {
-            item.label.text = this.feature._desks.getName(i);
-            item.column.accessible_name = `${item.label.text}, desk ${i + 1} of ${this.items.length}`;
+            const name = this.feature._desks.getName(i);
+            item.label.text = name;
+            if (this.editable)
+                item.nameButton.accessible_name = `Rename ${name}`;
+            item.column.accessible_name = `${name}, desk ${i + 1} of ${this.items.length}`;
             item.label[i === active ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('active');
             item.label.ensure_style();
             nameHeight = Math.max(nameHeight,
@@ -664,9 +667,13 @@ export class DeskSheet {
         column.insert_child_at_index(item.pill, 0);
         column.add_child(item.ring);
         column.remove_child(label);
-        item.nameButton = new St.Button({child: label, can_focus: false, style_class: 'andromeda-desk-label-name-button'});
+        const nameButton = new St.Button({child: label, can_focus: false, track_hover: true,
+            style_class: 'andromeda-desk-label-name-button'});
+        item.nameButton = nameButton;
+        nameButton.set_cursor_type(Clutter.CursorType.TEXT);
         column.add_child(item.nameButton);
-        item.nameButton.connectObject('clicked', () => this._startRename(item), column);
+        nameButton.connectObject('clicked', () => this._startRename(item),
+            'notify::hover', () => this.menu.tooltip(nameButton, this._editing ? '' : nameButton.accessible_name), column);
         for (const kind of ['merge', 'close']) {
             const button = accessible(new St.Button({style_class: `andromeda-desk-label-${kind}`,
                 opacity: 0, reactive: false, can_focus: false, track_hover: true, child: new St.Icon(kind === 'close'
@@ -737,6 +744,7 @@ export class DeskSheet {
             this._workspaceIndex(item.workspace) < 0 || this._editing === item)
             return;
         this._finishRename();
+        this.menu.tooltip(item.nameButton, '');
         if (!item.entry) {
             item.entry = new St.Entry({style_class: 'andromeda-desk-label-entry', can_focus: true, visible: false});
             const text = item.entry.clutter_text;

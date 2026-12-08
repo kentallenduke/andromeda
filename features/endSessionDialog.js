@@ -184,6 +184,9 @@ export class EndSessionDialogFeature {
         this._set(layout.layout_manager, 'homogeneous', false, layout);
         this._set(layout.layout_manager, 'spacing', 8, layout);
         this._set(layout, 'x_align', Clutter.ActorAlign.END);
+        if (dialog instanceof EndSessionDialog &&
+            dialog.dialogLayout._dialog.get_text_direction() === Clutter.TextDirection.RTL)
+            this._set(layout, 'text_direction', Clutter.TextDirection.RTL);
         for (const button of layout.get_children()) {
             this._set(button, 'x_expand', false);
             this._set(button, 'y_expand', false);

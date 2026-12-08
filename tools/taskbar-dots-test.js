@@ -160,13 +160,73 @@ for (const [shape, scale, x, y] of [['circle', 1, 28, 29], ['circle', 2, 56, 57]
         `Scale ${scale}, ${shape}: clamp both axes to whole pixels inside the button`);
 }
 
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const source = new TextDecoder().decode(root.resolve_relative_path('features/taskbar.js').load_contents(null)[1]);
+const method = name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
+
+{
+    const signals = (properties = {}) => {
+        const handlers = new Map();
+        return {...properties, connectObject(...args) {
+            for (let i = 0; i < args.length - 1; i += 2)
+                handlers.set(args[i], args[i + 1]);
+        }, disconnectObject() {
+            handlers.clear();
+        }, emit(name) {
+            handlers.get(name)?.();
+        }};
+    };
+    let preference = false, starts = 0;
+    const st = signals({high_contrast: false, enable_animations: true, reducedMotion: 0});
+    const a11y = signals({get_boolean: () => preference});
+    const notificationSettings = signals({get_boolean: () => true});
+    const St = {Settings: {get: () => st}, ReducedMotion: {REDUCE: 1}};
+    const settings = {Settings: function ({schema_id: name}) {
+        return name === 'org.gnome.desktop.a11y.interface' ? a11y : notificationSettings;
+    }};
+    const tray = signals({getSources: () => []});
+    const methods = ['_enableNotificationDots', '_disableNotificationDots', '_notificationHighContrast',
+        '_notificationGlowSettings', '_syncNotificationDots'].map(method).join(',\n');
+    const feature = new Function('Gio', 'St', 'Main', 'taskbarDotShown', 'taskbarNotificationCounts',
+        `return {${methods}};`)(settings, St, {messageTray: tray}, taskbarDotShown, () => new Map());
+    const button = new Function('taskbarNotificationGlowAllowed', 'startNotificationGlow', 'stopNotificationGlow',
+        `return {${['queueNotificationGlow', 'playNotificationGlow', '_stopNotificationGlow'].map(method).join(',\n')}};`)(
+        taskbarNotificationGlowAllowed, () => starts++, () => {});
+    Object.assign(button, {_notificationDotCount: 1, mapped: true, _removing: false, _inOverflow: false,
+        _bar: {visible: true, mapped: true, _hidden: false}, syncNotificationDot() {}});
+    Object.assign(feature, {_settings: signals({get_boolean: () => true, get_int64: () => 0}),
+        _bars: [{_allButtons: () => [button], _removingButtons: new Map(),
+            _stopNotificationGlows: () => button._stopNotificationGlow()}]});
+    const queue = () => button.queueNotificationGlow({...feature._notificationGlowSettings(), focused: false});
+    feature._enableNotificationDots();
+    queue();
+    preference = true;
+    feature._syncNotificationDots();
+    assert(starts === 0 && !button._notificationGlowPending, 'Recheck High Contrast before playing queued arrivals');
+    queue();
+    assert(!button._notificationGlowPending, 'A notification arriving before St catches up stays quiet');
+    a11y.emit('changed::high-contrast');
+    st.high_contrast = true;
+    st.emit('notify::high-contrast');
+    preference = false;
+    a11y.emit('changed::high-contrast');
+    queue();
+    assert(!button._notificationGlowPending, 'Keep suppressing arrivals while the High Contrast theme is active');
+    st.high_contrast = false;
+    button._notificationGlowPending = true;
+    st.emit('notify::high-contrast');
+    feature._syncNotificationDots();
+    assert(starts === 0 && !button._notificationGlowPending, 'The theme completion clears any pending arrival');
+    queue();
+    feature._syncNotificationDots();
+    assert(starts === 1, 'New arrivals can glow after High Contrast is off');
+    feature._disableNotificationDots();
+}
+
 {
     // Exercise the feature's signal handlers without loading Shell or waiting on a real timer.
-    const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
-    const source = new TextDecoder().decode(root.resolve_relative_path('features/taskbar.js').load_contents(null)[1]);
     const methods = ['_superModifierDown', '_shortcutSuperChanged', '_shortcutNumbersAllowed', '_shortcutGrabBegan',
-        '_hideShortcutNumbers', '_setShortcutNumbersShown'].map(name =>
-        source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
+        '_hideShortcutNumbers', '_setShortcutNumbersShown'].map(method).join(',\n');
     const hold = source.match(/^const SHORTCUT_NUMBER_HOLD = \d+;/m)[0];
     const ModifierType = {MOD4_MASK: 1 << 6, SUPER_MASK: 1 << 26, SHIFT_MASK: 1};
     const {MOD4_MASK, SUPER_MASK, SHIFT_MASK} = ModifierType;
@@ -235,7 +295,7 @@ for (const [shape, scale, x, y] of [['circle', 1, 28, 29], ['circle', 2, 56, 57]
     advance(500);
     assert(feature._shortcutNumbersShown && syncs === 3, 'A fresh Super press clears the grab cancellation');
     change(0);
-    assert(!feature._shortcutNumbersShown && syncs === 4, 'Releasing Super hides the badges immediately');
+    assert(!feature._shortcutNumbersShown && syncs === 4, 'Releasing Super starts hiding the badges immediately');
 
     main.actionMode = ActionMode.POPUP;
     change(SUPER_MASK);
@@ -248,4 +308,82 @@ for (const [shape, scale, x, y] of [['circle', 1, 28, 29], ['circle', 2, 56, 57]
     assert(feature._shortcutNumbersShown && syncs === 5, 'The overview shows the badges like the desktop');
     change(0);
 }
-console.log('Taskbar shortcut numbers: numbering, geometry and Super edges PASS');
+
+{
+    const settings = {enable_animations: true, reducedMotion: 0};
+    const REDUCE = 1, EASE_OUT_QUAD = 2;
+    const fade = source.match(/^const SHORTCUT_NUMBER_FADE = \d+;/m)[0];
+    const button = new Function('St', 'Clutter', `${fade} return {${method('syncShortcutNumber')}};`)(
+        {Settings: {get: () => settings}, ReducedMotion: {REDUCE}}, {AnimationMode: {EASE_OUT_QUAD}});
+    let opacity = 255, duration = 0, mode, transition = null;
+    const badge = {
+        visible: true, mapped: true, text: '1',
+        get opacity() { return opacity; },
+        set opacity(value) {
+            if (duration)
+                this.ease({opacity: value, duration, mode});
+            else
+                opacity = value;
+        },
+        ease(params) { transition = {...params, from: opacity}; },
+        remove_transition(name) {
+            assert(name === 'opacity', 'Only the opacity transition is replaced');
+            transition = null;
+        },
+        hide() { this.visible = false; },
+        show() { this.visible = true; },
+        ensure_style() {},
+        save_easing_state() {},
+        restore_easing_state() { duration = 0; },
+        set_easing_duration(value) { duration = value; },
+        set_easing_mode(value) { mode = value; },
+    };
+    Object.assign(button, {_shortcutNumber: badge, _shortcutNumberHiding: false, _positionShortcutNumber() {}});
+    const finish = () => {
+        const {opacity: target, onComplete} = transition;
+        transition = null;
+        badge.opacity = target;
+        onComplete?.();
+    };
+
+    button.syncShortcutNumber();
+    const fadeOut = transition;
+    assert(badge.visible && fadeOut?.opacity === 0 && fadeOut.duration === 150 && fadeOut.mode === EASE_OUT_QUAD,
+        'Hiding a shown badge starts a 150 ms fade to zero');
+    badge.opacity = 96;
+    button.syncShortcutNumber();
+    assert(badge.visible && badge.text === '1' && transition === fadeOut,
+        'Repeated hides keep the transition and text');
+    finish();
+    assert(!badge.visible && badge.opacity === 0 && !button._shortcutNumberHiding,
+        'Completing the fade hides the badge and clears the fade state');
+
+    button.syncShortcutNumber(1);
+    finish();
+    button.syncShortcutNumber();
+    badge.opacity = 96;
+    button.syncShortcutNumber(2);
+    assert(badge.visible && badge.text === '2' && transition?.from === 96 && transition.opacity === 255 &&
+        !button._shortcutNumberHiding, 'Showing a new number reverses the fade from its current opacity');
+    finish();
+    assert(badge.visible && badge.opacity === 255, 'The reversed fade finishes with the badge fully shown');
+
+    button.syncShortcutNumber();
+    settings.reducedMotion = REDUCE;
+    button.syncShortcutNumber();
+    assert(!badge.visible && badge.opacity === 0 && !transition && !button._shortcutNumberHiding,
+        'Reduced motion cancels the fade and hides immediately');
+
+    settings.reducedMotion = 0;
+    for (const [mapped, instantHide] of [[false, false], [true, true]]) {
+        badge.mapped = true;
+        button.syncShortcutNumber(2);
+        finish();
+        button.syncShortcutNumber();
+        badge.mapped = mapped;
+        button.syncShortcutNumber(undefined, instantHide);
+        assert(!badge.visible && badge.opacity === 0 && !transition && !button._shortcutNumberHiding,
+            'An unmapped badge or an instant hide request cuts an in-flight fade short');
+    }
+}
+console.log('Taskbar shortcut numbers: numbering, geometry, Super edges and badge fades PASS');

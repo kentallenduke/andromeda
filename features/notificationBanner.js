@@ -48,7 +48,11 @@ export class NotificationBanner {
         tray._resetNotificationLeftTimeout();
         tray._pointerInNotification = false;
         tray._updateNotificationTimeout(0);
-        bin.connectObject('notify::hover', () => this._syncTimer(), this);
+        bin.connectObject('notify::hover', () => {
+            if (!bin.hover)
+                this._hoverWaived = false;
+            this._syncTimer();
+        }, this);
         tray.connectObject('queue-changed', () => this._syncTimer(), this);
         global.stage.connectObject('notify::key-focus', () => this._syncTimer(), this);
 
@@ -113,6 +117,7 @@ export class NotificationBanner {
         if (banner === this._banner)
             return;
         this._banner = banner;
+        this._hoverWaived = false;
         const notification = this._notification = banner.notification;
         notification.connectObject('notify::urgency', () => {
             if (this._tray._notificationState !== State.HIDING)
@@ -129,7 +134,16 @@ export class NotificationBanner {
         const focus = global.stage.get_key_focus();
         const replying = focus instanceof Clutter.Text && this._banner?.contains(focus) &&
             (focus.editable || focus.get_parent() instanceof St.Entry);
-        return !this._tray._userActiveWhileNotificationShown || this._bin.hover || replying;
+        return !this._tray._userActiveWhileNotificationShown || (this._bin.hover && !this._hoverWaived) || replying;
+    }
+
+    // A swipe that springs back leaves the pointer on the banner. Until the pointer
+    // leaves, that hover no longer pauses the timer, so the banner still times out.
+    swipeReleased() {
+        if (!this._banner)
+            return;
+        this._hoverWaived = this._bin.hover;
+        this._syncTimer();
     }
 
     _budget() {

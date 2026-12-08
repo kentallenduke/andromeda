@@ -21,6 +21,7 @@ import {loadRemoteSearchProviders} from 'resource:///org/gnome/shell/ui/remoteSe
 
 import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {stableTree} from '../lib/a11y.js';
+import {deferIconScales} from '../lib/deskIcon.js';
 import {ensureAboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {parseRequirements, requirementsMet, settingsSearchItems} from '../lib/settingsIndex.js';
@@ -106,6 +107,11 @@ function label(text, styleClass = '') {
     actor.clutter_text.set_single_line_mode(true);
     actor.clutter_text.ellipsize = Pango.EllipsizeMode.END;
     return actor;
+}
+
+function resultSubtitle(subtitle, container) {
+    const rtl = container.get_text_direction() === Clutter.TextDirection.RTL;
+    return `${rtl ? '\u200f• ' : ' • '}${subtitle}`;
 }
 
 const DrawerRoot = GObject.registerClass(
@@ -229,6 +235,7 @@ class DrawerFastScroller extends St.Widget {
     _init(drawer) {
         super._init({reactive: true, style_class: 'andromeda-drawer-fast-scroll', visible: false});
         this._drawer = drawer;
+        this._scale = drawer._themeContext.scale_factor;
         this._targetSection = null;
         this._highlightedButton = null;
         this._highlightId = 0;
@@ -355,15 +362,18 @@ class DrawerFastScroller extends St.Widget {
     }
 
     configure(width, height, scale) {
+        const trackHeight = Math.max(0, height - (14 + 28) * scale);
+        if (this._grab && trackHeight !== this.height)
+            this.stop(false);
         this._scale = scale;
         // Keep the 58px touch target. The idle thumb ends 8px inside
         // the straight card edge; the track stops before its bottom radius.
         this.set_position(width - (8 + 34) * scale, 14 * scale);
-        this.set_size(58 * scale, Math.max(0, height - (14 + 28) * scale));
+        this.set_size(58 * scale, trackHeight);
         this._track.set_position(27 * scale, 0);
         this._track.set_size(6 * scale, this.height);
         this._thumb.set_position(26 * scale, 0);
-        this._thumb.set_size(8 * scale, Math.min(52 * scale, this.height));
+        this._thumb.width = 8 * scale;
         this._popup.set_position(-40 * scale, 0);
         this._popup.set_size(58 * scale, 48 * scale);
         this.queueSync();
@@ -374,8 +384,9 @@ class DrawerFastScroller extends St.Widget {
             return;
         this._syncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._syncId = 0;
-            const adjustment = this._drawer._scroll.vadjustment;
-            const max = adjustment.upper - adjustment.page_size - adjustment.lower;
+            const {lower, upper, page_size: pageSize, value} = this._drawer._scroll.vadjustment;
+            const range = upper - lower;
+            const max = range - pageSize;
             this.visible = this._drawer._grid.visible && max > 0 && this.height > 0;
             this.opacity = this._drawer._folderView ? this._drawer._browse.opacity : this._drawer._grid.opacity;
             this.reactive = this.visible && this.opacity === 255 &&
@@ -383,9 +394,12 @@ class DrawerFastScroller extends St.Widget {
             if (!this.reactive)
                 this.stop();
             // The adjustment advances on every frame during drag auto-scroll.
-            if (!this._grab)
+            if (!this._grab) {
+                const height = range > 0 ? Math.round(this.height * pageSize / range) : this.height;
+                this._thumb.height = Math.min(this.height, Math.max(52 * this._scale, height));
                 this._thumb.translation_y = Math.round(Math.max(0, this.height - this._thumb.height) *
-                    (max > 0 ? (adjustment.value - adjustment.lower) / max : 0));
+                    (max > 0 ? (value - lower) / max : 0));
+            }
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -770,6 +784,7 @@ export class AppDrawerFeature {
         secondary.add_accessible_state(Atk.StateType.HORIZONTAL);
         secondary.add_child(this._clearIcon);
         this._entry.set_secondary_icon(secondary);
+        this._releaseSearchIconScales = deferIconScales(this._entry);
         this._syncSearchIcon();
         this._clearIcon.connectObject('clicked', () => {
             this._entry.grab_key_focus();
@@ -3100,9 +3115,11 @@ export class AppDrawerFeature {
             if (key.startsWith('applications:'))
                 button.width = cellWidth;
         }
+        const launcherBar = this._taskbar?.getBarActor(this._monitorIndex);
+        const rtl = (launcherBar ?? this._panel).get_text_direction() === Clutter.TextDirection.RTL;
+        const centered = rtl && launcherBar ? launcherBar._centered : this._settings.get_boolean('taskbar-centered');
         const panelX = this._side ? this._sideGeometry.x : bottomDrawerX(monitor, width,
-            this._edge !== 'bottom' || this._settings.get_boolean('taskbar-centered'),
-            this._panel.get_text_direction() === Clutter.TextDirection.RTL, scale);
+            this._edge !== 'bottom' || centered, rtl, scale);
         const panelY = this._side ? this._sideGeometry.y : bottom - height;
         this._sheetRect = {x: panelX, y: panelY, width, height};
         this._panel.set_size(width, height);
@@ -4146,17 +4163,20 @@ export class AppDrawerFeature {
         }
         if (header.can_focus)
             this._resultButtons.push(header);
+        const rtl = this._results.get_text_direction() === Clutter.TextDirection.RTL;
         rows.forEach((row, index) => {
             this._syncResultClass(row, 'andromeda-drawer-first', index === 0);
             this._syncResultClass(row, 'andromeda-drawer-last', index === rows.length - 1);
             if (icons) {
                 const layout = group.layout_manager;
+                // GridLayout's explicit columns are physical. Keep actor and focus order by rank.
+                const column = rtl ? rows.length - 1 - index : index;
                 if (!row.get_parent()) {
-                    layout.attach(row, index, 0, 1, 1);
+                    layout.attach(row, column, 0, 1, 1);
                 } else {
                     const meta = layout.get_child_meta(group, row);
-                    if (meta.left_attach !== index)
-                        meta.set_property('left-attach', index);
+                    if (meta.left_attach !== column)
+                        meta.set_property('left-attach', column);
                 }
             }
             this._placeResultActor(group, row, index);
@@ -4210,7 +4230,7 @@ export class AppDrawerFeature {
         row._drawerTitleLabel = label(name);
         text.add_child(row._drawerTitleLabel);
         if (subtitle) {
-            row._drawerSubtitleLabel = label(` • ${subtitle}`, 'andromeda-drawer-subtitle');
+            row._drawerSubtitleLabel = label(resultSubtitle(subtitle, this._results), 'andromeda-drawer-subtitle');
             text.add_child(row._drawerSubtitleLabel);
         }
         box.add_child(text);
@@ -4233,7 +4253,7 @@ export class AppDrawerFeature {
     }
 
     _updateResultText(row, title, subtitle = '') {
-        const subtitleText = ` • ${subtitle}`;
+        const subtitleText = resultSubtitle(subtitle, this._results);
         if (row._drawerTitleLabel.text === title &&
             (!row._drawerSubtitleLabel || row._drawerSubtitleLabel.text === subtitleText))
             return;
@@ -4843,6 +4863,8 @@ export class AppDrawerFeature {
         this._wheelScroll = null;
         this._fastScroller.destroy();
         this._actor.destroy();
+        this._releaseSearchIconScales();
+        this._releaseSearchIconScales = null;
         this._retiredGridDragSource = null;
         this._scrim.destroy();
         this._scrim = null;

@@ -14,7 +14,7 @@ class Actor {
         this.signals = new Map();
         this.children = [];
         this.visible = true;
-        Object.assign(this, props);
+        Object.assign(this, {allocation: {x1: 0}}, props);
     }
     connect(name, callback) { this.signals.set(name, callback); }
     connectObject(...args) {
@@ -25,10 +25,12 @@ class Actor {
     disconnectObject() { this.signals.clear(); }
     emit(name, ...args) { return this.signals.get(name)?.(this, ...args); }
     add_child(actor) { this.children.push(actor); actor.parent = this; }
+    remove_child(actor) { this.children.splice(this.children.indexOf(actor), 1); actor.parent = null; }
     get_parent() { return this.parent; }
-    get_children() { return this.children; }
+    get_children() { return [...this.children]; }
     get_child() { return this.children[0] ?? null; }
     get_first_child() { return this.get_child(); }
+    get_text_direction() { return this.text_direction ?? 0; }
     has_allocation() { return true; }
     add_style_class_name() {}
     remove_style_class_name() {}
@@ -106,7 +108,8 @@ const signals = new Actor();
 const bindings = {
     Gio: {FileIcon: class { constructor(params) { Object.assign(this, params); } }, File: {new_for_path: path => ({path})}},
     GLib: glib, Atk: {StateType: {HORIZONTAL: 1}},
-    Clutter: {ActorAlign: {}, BinLayout: class {}, GridLayout: class {}, KEY_Menu: 10, EVENT_STOP: true},
+    Clutter: {ActorAlign: {}, BinLayout: class {}, GridLayout: class {}, KEY_Menu: 10, KEY_Left: 11, KEY_Right: 12,
+        KEY_Down: 13, TextDirection: {RTL: 1}, EVENT_STOP: true},
     St: {Widget: Actor, Icon: Actor, Label: Actor, ThemeContext: {get_for_stage: () => signals},
         Settings: {get: () => signals}},
     PanelMenu: {Button: Panel}, PopupMenu: {PopupBaseMenuItem: Actor, PopupMenuItem: Actor,
@@ -118,7 +121,7 @@ const bindings = {
     easeActor(actor, props) { eases.push({actor, props}); }, STANDARD: {}, addSoftShadow() {}, placeInStatusArea() {},
 };
 const SystemTrayFeature = new Function(...Object.keys(bindings),
-    source.slice(source.indexOf('export class SystemTrayFeature')).replace('export class', 'return class'))
+    source.slice(source.indexOf('const CATEGORIES')).replace('export class', 'return class'))
     (...Object.values(bindings));
 const feature = new SystemTrayFeature({uuid: 'test'}, {});
 feature.enable();
@@ -128,6 +131,34 @@ const telegram = makeItem('Telegram');
 const signal = makeItem('Signal');
 for (const item of [telegram, signal])
     feature._items.set(item.key, {item, button: new Actor()});
+{
+    const tray = new SystemTrayFeature({}, {});
+    const grid = tray._grid = new Actor();
+    grid.layout_manager = {attach(button, x, y) { grid.add_child(button); Object.assign(button, {x, y}); }};
+    tray._panel = new Panel();
+    tray._items = new Map();
+    const items = Array.from({length: 6}, (_, index) => makeItem(`Icon ${index}`));
+    for (const [order, item] of items.entries()) {
+        item.properties.Status = 'Active';
+        tray._items.set(item.key, {item, order, button: new Actor()});
+    }
+    for (const rtl of [false, true]) {
+        grid.text_direction = Number(rtl);
+        tray._sync();
+        assert(JSON.stringify(grid.children.map(({x, y}) => [x, y])) === JSON.stringify(rtl
+            ? [[3, 0], [2, 0], [1, 0], [0, 0], [3, 1], [2, 1]] : [[0, 0], [1, 0], [2, 0], [3, 0], [0, 1], [1, 1]]),
+        'grid columns follow reading order and the short last row stays at the reading start');
+        tray._key(items[0], {get_key_symbol: () => rtl ? 11 : 12});
+        assert(stage.key_focus === grid.children[1], 'the physical arrow focuses the next visible tray icon');
+        tray._key(items[1], {get_key_symbol: () => 13});
+        assert(stage.key_focus === grid.children[5], 'Down stays in the same column');
+    }
+    for (const item of items.slice(2))
+        item.properties.Status = 'Passive';
+    tray._sync();
+    assert(JSON.stringify(grid.children.map(({x, y}) => [x, y])) === '[[1,0],[0,0]]',
+        'a two-icon tray mirrors within its natural width');
+}
 const popup = feature._panel.menu;
 popup.open();
 const turn = angle => eases.some(({actor, props}) => actor === feature._chevron &&
@@ -275,7 +306,7 @@ for (const stalled of [false, true]) {
         {Settings: class { constructor() { return settings; } }, Subprocess: {new: subprocess},
             SubprocessFlags: {NONE: 0}, DBus: {session: {}}}, GLib, {ImageContent: class {}, Icon: class {}},
         {sessionMode: {currentMode: 'user'}, overview, panel},
-        {InputDeviceType: {}, KeyState: {}, ScrollDirection: {}, ScrollSource: {}, PickMode: {},
+        {InputDeviceType: {}, KeyState: {}, ScrollDirection: {}, ScrollSource: {}, PickMode: {}, TextDirection: {RTL: 1},
             ButtonState: {PRESSED: 1, RELEASED: 0}},
         {stage, window_group: {visible: true}, get_pointer: () => position},
         async () => [], value => value, 'watcher-test');

@@ -31,7 +31,7 @@ export class MagicPointerFeature {
         this._desktopEntryCancellable = new Gio.Cancellable();
         this._desktopEntryId = 0;
         this._desktopEntryPromise = Promise.resolve();
-        this._pointerLater = 0;
+        this._wiggleSampleId = 0;
         this._touchpad = false;
         this._detector = new WiggleDetector(this._settings.get_int('magic-pointer-sensitivity'));
         this._detector.connect('triggered', () => {
@@ -88,26 +88,14 @@ export class MagicPointerFeature {
             Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP, () => this.toggle());
         this._settings.connectObject('changed::magic-pointer-sensitivity', () =>
             this._detector.setSensitivity(this._settings.get_int('magic-pointer-sensitivity')),
-        'changed::magic-pointer-wiggle', () => this._detector.reset(),
-        'changed::cursor-shake-enabled', () => this._detector.reset(),
+        'changed::magic-pointer-wiggle', () => this._resetWiggle(),
+        'changed::cursor-shake-enabled', () => this._resetWiggle(),
         'changed::magic-pointer-web-engine', () => this._queueDesktopEntry(),
         'changed::magic-pointer-assistant', () => this._syncAssistant(), this);
         this._deviceChanged(global.backend.get_last_input_device());
         global.backend.connectObject('last-device-changed', (_backend, device) => this._deviceChanged(device),
             'keymap-layout-group-changed', () => this._detector.reset(), this);
-        global.backend.get_cursor_tracker().connectObject('position-invalidated', () => {
-            if (this._pointerLater || !this._wiggleEnabled())
-                return;
-            this._pointerLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
-                this._pointerLater = 0;
-                if (!this._wiggleEnabled())
-                    return GLib.SOURCE_REMOVE;
-                const [x, y] = global.get_pointer();
-                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-                this._detector.feed(x / scale, y / scale, GLib.get_monotonic_time() / 1000, this._touchpad);
-                return GLib.SOURCE_REMOVE;
-            });
-        }, this);
+        global.backend.get_cursor_tracker().connectObject('position-invalidated', () => this._queueWiggleSample(), this);
         global.stage.connectObject('captured-event', (_stage, event) => {
             const type = event.type();
             if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE)
@@ -185,6 +173,30 @@ export class MagicPointerFeature {
             !this._settings.get_boolean('cursor-shake-enabled');
     }
 
+    _queueWiggleSample() {
+        if (this._wiggleSampleId || !this._enabled || !this._wiggleEnabled())
+            return;
+        // Sample at up to the 120 Hz frame cadence without requesting a compositor update.
+        this._wiggleSampleId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 8, () => {
+            this._wiggleSampleId = 0;
+            const [x, y] = global.get_pointer();
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            this._detector.feed(x / scale, y / scale, GLib.get_monotonic_time() / 1000, this._touchpad);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _cancelWiggleSample() {
+        if (this._wiggleSampleId)
+            GLib.source_remove(this._wiggleSampleId);
+        this._wiggleSampleId = 0;
+    }
+
+    _resetWiggle() {
+        this._cancelWiggleSample();
+        this._detector.reset();
+    }
+
     get active() {
         return this._active;
     }
@@ -210,7 +222,7 @@ export class MagicPointerFeature {
         const circle = this._buttonEnergy?.get_actor();
         circle?.queue_redraw();
         this._icon?.[active ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('active');
-        this._detector.reset();
+        this._resetWiggle();
         if (active) {
             this._extension._features.get('cursor-shake')?.stop();
             this._opening = this._overlay.open().then(opened => {
@@ -234,6 +246,7 @@ export class MagicPointerFeature {
 
     disable() {
         this._enabled = false;
+        this._cancelWiggleSample();
         this._active = false;
         this._opening = null;
         this._desktopEntryCancellable.cancel();
@@ -252,9 +265,6 @@ export class MagicPointerFeature {
             console.warn(`Glint close: ${error.message}`);
         }
         this._overlay = null;
-        if (this._pointerLater)
-            global.compositor.get_laters().remove(this._pointerLater);
-        this._pointerLater = 0;
         global.backend.get_cursor_tracker().disconnectObject(this);
         global.backend.disconnectObject(this);
         global.stage.disconnectObject(this);

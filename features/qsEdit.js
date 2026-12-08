@@ -14,6 +14,7 @@ import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUti
 
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {holdStable} from '../lib/a11y.js';
+import {deferIconScales} from '../lib/deskIcon.js';
 import {tileLabelsBox} from '../lib/labelMarquee.js';
 import {TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, placeTile, resetTiles} from '../lib/qsTiles.js';
 import {motionTime} from '../lib/motion.js';
@@ -1401,6 +1402,7 @@ export class QSEdit {
         this._pageGeometryDirty = true;
         const content = new EditContent({orientation: Clutter.Orientation.VERTICAL,
             style_class: 'andromeda-qs-edit', x_expand: true});
+        this._releasePageIconScales = deferIconScales(content);
         this._page.add_child(content);
         const top = new St.BoxLayout({style_class: 'andromeda-qs-edit-top'});
         this._back = this._button('go-previous-symbolic', 'Back', () => this.leave());
@@ -2386,6 +2388,8 @@ export class QSEdit {
             this._deadActors.has(this._menu.actor);
         if (this._page && !(parentDying && this._pageMounted) && !this._deadActors.has(this._page))
             this._page.destroy();
+        this._releasePageIconScales?.();
+        this._releasePageIconScales = null;
         this._page = null;
         this._pageMounted = false;
         this._pageInvalid = false;

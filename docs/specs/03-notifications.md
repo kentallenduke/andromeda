@@ -397,3 +397,26 @@ top bar's own 24 px side padding, so the tray and banner line up with the last t
 - New step check `tray sits 24 px from the screen edge with an item right of the bell`: add a 60 px wide dummy
   `PanelMenu.Button` to the right box after the bell, open the tray, check the same edge, remove the dummy. Before this
   revision the tray followed the bell and this check would fail.
+
+## *Rev (2026-12-07)* Banners swipe away with a shorter stroke and still time out after a spring-back (user report)
+The user found pop-up banners "sticking": a swipe sprang back, and the banner then stayed up like a persistent
+notification. A nested-shell repro showed both. Banners used Android's phone thresholds (dismiss past **60%** of the
+width or above **500 dp/s**), so a relaxed touchpad or mouse stroke of 130-170 px on a 400 px banner sprang back.
+The spring-back left the pointer on the banner, and the hover pause (Rev "Hover pauses, leave resumes") held it there
+until the pointer left.
+
+- **Banners only:** dismiss past **35%** of the banner's width or above **300 dp/s** (×scale) in the swipe's direction,
+  for mouse drags and touchpad swipes. Tray cards, expanded rows and Phone Link cards keep 60% / 500 dp/s and the
+  magnetic motion. The fade still ends at 60% of the width.
+- **Spring-back releases the hover pause:** when a banner swipe ends without dismissing, the timer resumes even though
+  the pointer is still on the banner, the same as a hover leave (post time moved forward by the paused time, 500 ms
+  minimum). It stays that way until the pointer leaves; a later re-entry pauses again. A new banner starts with the
+  normal hover pause. Hovering without swiping still pauses as before.
+- `makeSwipeDismissable` takes `farEnough`, `escapeVelocity` and `onSnapBack`; `notificationSwipe.js` passes the banner
+  values, and `onSnapBack` calls `NotificationBanner.swipeReleased()`.
+
+### Checks
+- `gjs -m tools/notification-swipe-test.js`: a slow 140 px drag (39%) and a 60 px stroke at ~440 px/s dismiss a 360 px
+  banner; a slow 100 px drag springs back and releases the hover pause once; a tray card springs back from the same 140 px.
+- Nested shell (1280x800): a resting pointer still holds a banner for 8 s; after a 100 px spring-back with the pointer on
+  it the banner hides within the normal budget; slow 160 px mouse and touchpad swipes dismiss.

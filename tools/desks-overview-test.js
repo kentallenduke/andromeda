@@ -642,10 +642,12 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
             }
         }
         emit(name, ...args) {
+            let result;
             for (const record of [...this.signals.values()]) {
                 if (record.name === name)
-                    record.callback(this, ...args);
+                    result = record.callback(this, ...args);
             }
+            return result;
         }
     }
     class SignalHolder extends Signals {
@@ -664,8 +666,18 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     class Actor extends Signals {
         constructor(props = {}) { super(); this._init(props); }
         _init(props = {}) {
-            Object.assign(this, {children: [], opacity: 255, visible: true, mapped: true, text: ''}, props);
+            Object.assign(this, {children: [], actions: new Set(), opacity: 255, visible: true, mapped: true, text: ''}, props);
             this.clutter_text = new Signals();
+        }
+        add_action(action) { this.actions.add(action); }
+        remove_action(action) { this.actions.delete(action); }
+        bind_property(source, target, property, flags) {
+            assert.equal(flags, GObject.BindingFlags.SYNC_CREATE);
+            const sync = () => { target[property] = this[source]; };
+            const binding = {unbind: () => this.disconnectObject(binding)};
+            this.connectObject(`notify::${source}`, sync, binding);
+            sync();
+            return binding;
         }
         add_accessible_state() {}
         add_style_class_name() {}
@@ -719,25 +731,62 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         }, remove: id => laters.delete(id)})}};
     const overview = Object.assign(new Signals(), {visible: true, visibleTarget: true});
     const layoutManager = Object.assign(new Signals(), {primaryIndex: 0, monitors: [{width: 1920, height: 1200}],
-        getWorkAreaForMonitor: () => ({width: 1920, height: 1168}), overviewGroup: new Signals(), removeChrome() {}});
+        getWorkAreaForMonitor: () => ({width: 1920, height: 1168}), overviewGroup: new Signals(), removeChrome() {},
+        dummyCursor: new Actor(), setDummyCursorGeometry(...geometry) { this.dummyCursor.geometry = geometry; }});
     const uiGroup = new Actor();
     class Menu extends Signals {
-        constructor() { super(); menuCount++; this.actor = new Actor(); }
-        addAction(label, action) { return {label: {text: label}, action}; }
-        toggle() { this.isOpen = !this.isOpen; }
+        constructor(sourceActor, alignment, side) {
+            super();
+            menuCount++;
+            Object.assign(this, {sourceActor, alignment, side, isOpen: false, actor: new Actor(), items: [],
+                _boxPointer: {setPosition: (actor, align) => { this.anchor = [actor, align]; }}});
+        }
+        addAction(label, action) {
+            const item = {label: {text: label}, action, actor: new Actor()};
+            this.items.push(item);
+            return item;
+        }
+        open({triggerEvent} = {}) {
+            this.isOpen = true;
+            this.emit('open-state-changed', true);
+            if (triggerEvent?.type() === EventType.KEY_PRESS)
+                stage.set_key_focus(this.items[0].actor);
+            this._boxPointer.setPosition(this.sourceActor, this.alignment);
+        }
+        close() {
+            this.isOpen = false;
+            this.emit('open-state-changed', false);
+            this.emit('menu-closed');
+        }
         destroy() { this.destroyed = true; }
     }
+    class ClickGesture extends Signals {
+        constructor(props) { super(); Object.assign(this, props); }
+    }
+    const EventType = {KEY_PRESS: 1, BUTTON_RELEASE: 2};
     const themeContext = {scale_factor: 1};
+    let watchedDash = null;
     let rtl = false;
     const deps = {...bindings, Main: {overview, layoutManager, uiGroup}, global: world, DeskIcon: Actor,
+        deferIconScales(dash) {
+            assert(!watchedDash);
+            watchedDash = dash;
+            return () => {
+                assert.equal(watchedDash, dash);
+                watchedDash = null;
+            };
+        },
         St: {Widget: Actor, Button: Actor, Label: Actor, Icon: Actor, BoxLayout: Actor, Entry: Actor,
             Settings: {get: () => settings},
             Side: {TOP: 1}, ThemeContext: {get_for_stage: () => themeContext}},
-        Clutter: {ActorBox, ActorAlign: {CENTER: 1}, BindCoordinate: {ALL: 1}, BindConstraint: class {},
+        Clutter: {...Clutter, ClickGesture, EventType, BUTTON_SECONDARY: 3, PickMode: {REACTIVE: 1},
+            KEY_Menu: 0xff67, KEY_F10: 0xffc7, ModifierType: {SHIFT_MASK: 1},
+            ActorBox, ActorAlign: {CENTER: 1}, BindCoordinate: {ALL: 1}, BindConstraint: class {},
             TextDirection: {RTL: 1}, get_default_text_direction: () => rtl ? 1 : 0},
         Shell: {util_set_hidden_from_pick: (actor, hidden) => { actor.hiddenFromPick = hidden; }},
-        Gio: {icon_new_for_string: path => path}, Atk: {StateType: {HORIZONTAL: 1}}, Pango: {EllipsizeMode: {END: 1}},
-        GObject: {registerClass: klass => klass, ConnectFlags: GObject.ConnectFlags}, TransientSignalHolder: SignalHolder,
+        Gio: {Settings: Signals, icon_new_for_string: path => path}, Atk: {StateType: {HORIZONTAL: 1}}, Pango: {EllipsizeMode: {END: 1}},
+        GObject: {registerClass: klass => klass, ConnectFlags: GObject.ConnectFlags,
+            BindingFlags: GObject.BindingFlags}, TransientSignalHolder: SignalHolder,
         Meta: {LaterType: {BEFORE_REDRAW: 1}},
         GLib: {SOURCE_REMOVE: false, PRIORITY_DEFAULT_IDLE: 1,
             idle_add: (_priority, callback) => { const id = nextSource++; idles.set(id, callback); return id; },
@@ -746,8 +795,9 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
             addMenu() {} removeMenu() {}
         }}, motionTime: ms => ms, setTimelineBezier() {}, destroyFromStockParent: actor => actor.destroy()};
     const PerfOverview = new Function(...Object.keys(deps), `${plain(source)}\nreturn DesksOverview;`)(...Object.values(deps));
+    const deskWindows = [];
     const desks = {_wmSettings: wm, _mutterSettings: mutter, count: 2, getName: index => ['One', 'Two'][index],
-        _deskWindows() { windowScans++; return []; }};
+        _deskWindows() { windowScans++; return deskWindows; }};
     const p = new PerfOverview(desks, {path: '/test', _features: new Map()}, routing);
     let interceptorWrites = 0;
     const controller = Object.assign(new Actor(), {_text: {set_input_interceptor() { interceptorWrites++; }},
@@ -769,12 +819,14 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         _closing: false, _later: 0, _workspacesOnlyOnPrimary: false, _windowDrags: new Map(),
         _syncNames() { names++; }, _syncClips() {}, _syncCardButtons() {}, _settleChrome() {}, _hideChrome() {}, _appGridActive: () => false});
     p._patch = (target, name, create) => { target[name] = create(target[name]); };
-    const wire = (start, end) => {
+    const wire = (start, end, target = p) => {
         const a = source.indexOf(start), b = source.indexOf(end, a);
         assert(a >= 0 && b > a);
-        new Function(...Object.keys(deps), 'feature', 'OVERVIEW_SNAP_KEY', source.slice(a, b))
-            .call(p, ...Object.values(deps), p, OVERVIEW_SNAP_KEY);
+        new Function(...Object.keys(deps), 'feature', 'OVERVIEW_SNAP_KEY', 'display', source.slice(a, b))
+            .call(target, ...Object.values(deps), target, OVERVIEW_SNAP_KEY, target._controls._workspacesDisplay);
     };
+    wire('        this._dashVisible = this._extension', '        // ControlsManagerLayout.vfunc_allocate');
+    assert.equal(watchedDash, controls.dash, 'the desks overview watches its dash independently of the taskbar');
     wire("        this._patch(this._controls._searchController._text, 'set_input_interceptor'", '        this._syncSearch(true);');
     p._cacheSearchSettings();
     p._searchShown = false;
@@ -890,11 +942,15 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     assert(p.cardGeometry(0) !== endpoint, 'thumbnail scale invalidates endpoint without allocation getters');
     assert(computations === 2 && heightComputations === 2, 'scale changes recompute both endpoints once');
     p._theme = new Signals();
+    p._invalidateNameHeight = () => { p._nameHeightDirty = true; };
     wire("        this._theme.connectObject('notify::scale-factor'", "        this._controls.connectObject('destroy'");
+    p._interfaceSettings.emit('changed::text-scaling-factor');
+    assert(p._nameHeightDirty, 'text scale invalidates the cached name measurement');
     wire("        this._feature._mutterSettings.connectObject('changed::workspaces-only-on-primary'", '        Main.layoutManager.connectObject');
     p._releaseFirstFrame = p._finishHide = p._rebuildBackdrop = () => {};
     wire("        Main.layoutManager.connectObject('monitors-changed'", '        this._theme =');
     for (const [object, signal] of [[p._theme, 'changed'], [p._theme, 'notify::scale-factor'],
+        [p._interfaceSettings, 'changed::text-scaling-factor'],
         [world.display, 'workareas-changed'], [mutter, 'changed::workspaces-only-on-primary'],
         [layoutManager, 'monitors-changed']]) {
         const old = p.cardGeometry(0);
@@ -902,6 +958,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         assert(p.cardGeometry(0) !== old, `${signal} invalidates endpoint`);
     }
     p._clipFrame = 0;
+    p._hoverFrame = p._hoverSampleId = 0;
     wire("        global.stage.connectObject('before-update'", '        // Each open rebuilds');
     const beforeFrame = p.cardGeometry(0);
     stage.emit('before-update');
@@ -912,6 +969,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     workspaces = [new Signals(), new Signals()];
     for (let i = 0; i < 2; i++) {
         const workspace = Object.assign(new Actor(), {metaWorkspace: workspaces[i], _windows: [],
+            _container: new Actor(),
             _background: Object.assign(new Actor({left: i * 100}), {_backgroundGroup: {opacity: 255}})});
         p._attachCard(workspace);
     }
@@ -951,11 +1009,14 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     Object.defineProperty(one.chrome.chip, 'accessible_name', {get: () => accessibleName, set: () => { accessibleWrites++; }});
     p._refreshCard(one);
     assert(!labelWrites && !accessibleWrites, 'unchanged metadata avoids text and accessible-name writes');
+    one.chrome.chip.reactive = true;
     one.chrome.chip.emit('clicked');
     assert.equal(menuCount, 1);
     assert.equal(windowScans, 1, 'opening evaluates Combine availability');
+    assert(one.menu.isOpen && one.chrome.chip.checked, 'the chip is checked while its menu is open');
     one.chrome.chip.emit('clicked');
     assert.equal(menuCount, 1, 'menu is reused on later toggles');
+    assert(!one.menu.isOpen && !one.chrome.chip.checked, 'the chip is unchecked when its menu closes');
     p._beginRename(one);
     assert(one.entry && !one.entry.clutter_text.editable && !one.label.visible, 'rename entry is lazy and waits for IM focus');
     assert.equal(one.chrome.chip.child.children.indexOf(one.entry), 2, 'lazy entry preserves chip child order');
@@ -1001,6 +1062,85 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     one.entry.clutter_text.contains = actor => actor === one.entry.clutter_text;
     one.entry.add_child(one.entry.clutter_text);
     one.entry.grab_key_focus = () => stage.set_key_focus(one.entry.clutter_text);
+
+    const {menu, menuClick} = one;
+    const {workspace: cardWorkspace} = one;
+    const container = cardWorkspace._container;
+    assert(container.actions.has(menuClick) && menuClick.required_button === deps.Clutter.BUTTON_SECONDARY,
+        'the container has a secondary-only click gesture');
+    assert(menuClick.enabled, 'the gesture starts enabled on the mapped container');
+    container.mapped = false;
+    container.emit('notify::mapped');
+    assert(!menuClick.enabled, 'the gesture disables on unmap');
+    container.mapped = true;
+    container.emit('notify::mapped');
+    assert(menuClick.enabled, 'the gesture reenables on map');
+    const press = [114.6, 87.2], release = [123.6, 87.2];
+    menuClick.get_point_event = point => {
+        assert.equal(point, 0);
+        return {get_coords: () => release, type: () => EventType.BUTTON_RELEASE};
+    };
+    const clickCard = (releaseActor, pressActor = releaseActor) => {
+        stage.get_actor_at_pos = (mode, x, y) => {
+            assert.equal(mode, deps.Clutter.PickMode.REACTIVE);
+            assert.equal(y, release[1]);
+            if (x === press[0])
+                return pressActor;
+            assert.equal(x, release[0]);
+            return releaseActor;
+        };
+        if (menuClick.emit('should-handle-sequence', {get_coords: () => press}) !== false)
+            menuClick.emit('recognize');
+    };
+    deskWindows.push(preview);
+    for (const actor of [container, cardWorkspace, one.background]) {
+        clickCard(actor);
+        assert(one.menu === menu && menuCount === 1 && menu.isOpen && !one.chrome.chip.checked,
+            'empty card area opens the existing menu with an unchecked chip');
+        assert(menu.items[0].label.text === 'Rename' && one.combine.visible && one.combine.label.text === 'Combine with Two' &&
+            one.closeItem.visible && one.closeItem.label.text === 'Close desk and windows',
+            'secondary click refreshes the menu items');
+        assert.equal(menu.side, deps.St.Side.TOP);
+        assert(menu.anchor[0] === layoutManager.dummyCursor && menu.anchor[1] === 0);
+        assert.equal(layoutManager.dummyCursor.geometry.join(','), '124,87,0,0');
+        menu.close();
+    }
+    deskWindows.pop();
+    one.chrome.chip.reactive = false;
+    clickCard(container);
+    assert(!menu.isOpen, 'a nonreactive chip gates secondary click');
+    one.chrome.chip.reactive = true;
+    p._beginRename(one);
+    clickCard(container);
+    assert(!menu.isOpen, 'rename gates secondary click');
+    p._finishRename(one, false);
+    for (const actor of [preview, one.chrome.chip, one.chrome.close, one.chrome.add, one.entry]) {
+        clickCard(actor, container);
+        assert(!menu.isOpen, 'secondary click only opens on empty card area');
+    }
+    clickCard(container, preview);
+    assert(!menu.isOpen, 'a secondary press on a preview cannot open the menu by releasing on the container');
+    one.chrome.chip.emit('clicked');
+    assert(menu.isOpen && menu.anchor[0] === one.chrome.chip && one.chrome.chip.checked && !one.combine.visible,
+        'the chip reopens its refreshed menu at the chip after a pointer open');
+    menu.close();
+
+    const {KEY_Menu, KEY_F10, ModifierType} = deps.Clutter;
+    const menuKey = (symbol, state = 0) => cardWorkspace.emit('key-press-event', {
+        get_key_symbol: () => symbol, get_state: () => state, type: () => EventType.KEY_PRESS,
+    });
+    assert.equal(menuKey(KEY_Menu), Clutter.EVENT_PROPAGATE, 'Menu requires workspace focus');
+    stage.key_focus = cardWorkspace;
+    assert.equal(menuKey(KEY_F10), Clutter.EVENT_PROPAGATE, 'F10 alone propagates');
+    for (const [symbol, state] of [[KEY_Menu, 0], [KEY_F10, ModifierType.SHIFT_MASK]]) {
+        assert.equal(menuKey(symbol, state), Clutter.EVENT_STOP);
+        assert(menu.isOpen && menu.anchor[0] === one.chrome.chip && one.chrome.chip.checked &&
+            stage.key_focus === menu.items[0].actor, 'menu shortcut opens at the chip and focuses Rename');
+        menu.close();
+        stage.key_focus = cardWorkspace;
+    }
+    stage.key_focus = null;
+
     const runAction = () => {
         const [id, callback] = idles.entries().next().value;
         idles.delete(id);
@@ -1134,6 +1274,40 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     flush();
     assert.equal(hoverUpdates, 2, 'only old/new hover cards refresh');
     assert.equal(refreshes, 0, 'hover does not refresh names, menus or progress');
+    let transforms = 0;
+    two.background.get_transformed_position = () => { transforms++; return [two.background.left, 0]; };
+    stage.emit('after-paint');
+    pointer = [110, 5];
+    for (let i = 0; i < 12; i++)
+        p._queueHoverSample();
+    assert.equal(idles.size, 1, 'pointer events share one sample without redrawing the stage');
+    runAction();
+    assert(transforms === 1 && !laters.size, 'motion within the same card reuses its painted bounds');
+    two.background.mapped = false;
+    p._queueHoverSample();
+    runAction();
+    assert(!two.hover && p._hoveredCard === null, 'motion before the next paint clears an unmapped card');
+    flush();
+    two.background.mapped = true;
+    const removed = workspaces.pop();
+    manager.n_workspaces--;
+    p._queueHoverSample();
+    runAction();
+    assert(p._hoveredCard === null && !laters.size, 'cached bounds cannot pick a card for a removed workspace');
+    workspaces.push(removed);
+    manager.n_workspaces++;
+    p._queueHoverSample();
+    runAction();
+    flush();
+    assert(two.hover && transforms === 1, 'a valid, mapped card still reuses its painted bounds');
+    two.background.left = 220;
+    one.background.left = 100;
+    stage.emit('after-paint');
+    flush();
+    assert(one.hover && !two.hover, 'a real paint resamples cards moving below a stationary pointer');
+    p._queueHoverSample();
+    p._cancelHoverSample();
+    assert(!idles.size, 'hiding can cancel a pending hover sample');
     p._queueHover(one); p._queueRefresh(); flush();
     assert.equal(refreshes, 1, 'structural refresh subsumes queued hover work');
     two.windowHover = true;
@@ -1161,7 +1335,11 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         _tooltip: Object.assign(new Actor(), {hide() {}}), _windowParents: {destroy() {}}, _powerSaver: {destroy() {}}, _unsubscribe() {},
         stopRemovalAnimations() {}, _stopClips() {}, _removeSwipeFilter() {}, _hideTooltip() {}});
     const background = new Actor({opacity: 180, _backgroundGroup: {opacity: 255}});
-    const workspace = new Actor({metaWorkspace: workspaces[0], monitorIndex: 0, _windows: [], _background: background});
+    const stockClick = new ClickGesture({required_button: 1});
+    const liveContainer = new Actor();
+    liveContainer.add_action(stockClick);
+    const workspace = new Actor({metaWorkspace: workspaces[0], monitorIndex: 0, _windows: [],
+        _background: background, _container: liveContainer});
     const half = p._half = {window: new Signals(), workspace: workspace.metaWorkspace, monitor: 0, chrome: new Map()};
     p._pendingCards.add(workspace);
     p._syncHalfChrome();
@@ -1213,6 +1391,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     };
     const dragLater = half.dragLater = world.compositor.get_laters().add(0, () => assert.fail('ran a disabled half drag'));
     p.disable();
+    assert.equal(watchedDash, null, 'disabling the desks overview releases its dash icon watch');
     assert(!half.dragLater && !laters.has(dragLater), 'disable removes the queued half drag');
     assert(injectionsCleared && stage.key_focus === focusedDisplay && focusedDisplay.pseudo === 'last-child focus',
         'disable restores :focus on the display that still holds key focus');
@@ -1225,6 +1404,11 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     assert.equal(background._backgroundGroup.opacity, 255, 'disable restores wallpaper inside the background');
     assert(Object.values(disableName).every(actor => actor.destroyed), 'disable destroys name, close, merge and drop ring');
     assert(!disableCard.windowHover, 'disable clears window hover on surviving cards');
+    assert(liveContainer.actions.size === 1 && liveContainer.actions.has(stockClick),
+        'disable removes the secondary action from surviving cards and leaves the stock action');
+    liveContainer.mapped = false;
+    liveContainer.emit('notify::mapped');
+    assert(disableCard.menuClick.enabled, 'disable unbinds the surviving container from the removed gesture');
     assert.equal(overviewTracker._endGesture, stockEnd, 'disable restores stock tracker end');
     assert(!Object.hasOwn(overviewTracker, '_endGesture'), 'disable restores inherited method ownership');
     assert.equal(retainedEnd.call(overviewTracker), 'stock end', 'retained tracker callback uses stock after disable');
@@ -1236,8 +1420,21 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     assert([...routing.signals.values(), ...mutter.signals.values(), ...layoutManager.signals.values(),
         ...stage.signals.values(), ...box.signals.values()].every(record => record.owner !== p),
     'disable disconnects the new settings, monitor, stage and membership signals');
+
+    const destroyed = Object.assign(new PerfOverview(desks, p._extension, routing), {
+        _enabled: true, _adjustment: {value: 1}, _closing: false, _hoverSampleId: 0,
+        _controls: new Actor({_workspacesDisplay: new Actor({_swipeTracker: new Signals()})}),
+        _theme: new Signals(), _interfaceSettings: new Signals(), _dragPeek: null, _windowDrags: new Map(), _deskExits: new Map(),
+        _deskEntries: new Set(), _removalGlides: new Set(),
+    });
+    wire("        this._controls.connectObject('destroy'", '        // Keep the entry out of the idle picker', destroyed);
+    destroyed._queueHoverSample();
+    assert(destroyed._hoverSampleId && idles.size === 1, 'controls have a queued hover sample');
+    destroyed._controls.destroy();
+    assert(!destroyed._enabled && !destroyed._hoverSampleId && !idles.size,
+        'controls destruction removes the pending hover source immediately');
 }
-print('desks-overview: PASS (lazy controls, rename focus, header fallback wiring, generations, routing, geometry caches, targeted hover, teardown)');
+print('desks-overview: PASS (lazy controls, card menus, rename focus, header fallback wiring, generations, routing, geometry caches, targeted hover, teardown)');
 
 // Workspace objects, windows and raw names travel together. Default labels follow position.
 {
@@ -1469,7 +1666,8 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
             this.children = [];
             this.transitions = new Map();
             this.bindings = [];
-            this.clutter_text = {};
+            this.classes = new Set();
+            this.clutter_text = new Signals();
             Object.assign(this, {translation_x: 0, scale_x: 1, scale_y: 1, opacity: 255}, props);
         }
         get translation_x() { return this._translationX; }
@@ -1487,9 +1685,16 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
             return {unbind: () => this.bindings.splice(this.bindings.indexOf(binding), 1)};
         }
         allocate(box) { this.allocation = box; }
+        _init(props) { Object.assign(this, props); }
+        get has_clip() { return Boolean(this.clip); }
+        set_clip(...clip) { this.clip = clip; }
+        remove_clip() { this.clip = null; }
         add_accessible_state() {}
-        add_style_class_name() {}
-        remove_style_class_name() {}
+        add_style_class_name(name) { this.classes.add(name); }
+        remove_style_class_name(name) { this.classes.delete(name); }
+        has_style_class_name(name) { return this.classes.has(name); }
+        has_key_focus() { return Boolean(this.focused); }
+        set_cursor_type(cursor) { this.cursor = cursor; }
         set_pivot_point() {}
         set_scale(x, y) { this.scale_x = x; this.scale_y = y; }
         grab_key_focus() { this.focused = true; }
@@ -1555,39 +1760,65 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
             transition.emit('stopped', true);
         }
     }
+    class NameAdjustment extends Signals {
+        _value = 0;
+        get value() { return this._value; }
+        set value(value) {
+            if (this._value === value)
+                return;
+            this._value = value;
+            this.emit('notify::value');
+        }
+        remove_transition() { this.target = null; }
+        tick(value) { this.value = value; }
+    }
     const Shell = {util_set_hidden_from_pick(actor, hidden) { actor.hiddenFromPick = hidden; }};
+    const registerClass = klass => class extends klass {
+        constructor(...args) { super(); this._init(...args); }
+    };
     // Create the actual strip controls, allocate them, exercise hover/click routing,
     // and destroy their thumbnail. Both integer St scales and Large Text are covered.
     for (const scale of [1, 2]) {
         for (const rtl of [false, true]) {
             for (const textScale of [1, 1.5]) {
                 const workspaces = Array.from({length: 3}, (_, id) => Object.assign(new Signals(), {id}));
-                let count = 3, refreshes = 0, switches = 0;
+                let count = 3, refreshes = 0, switches = 0, relayouts = 0;
                 const merged = [], removed = [];
                 const model = {get count() { return count; }, _removals: new Map(),
                     _deskWindows: workspace => workspace === workspaces[2] ? [] : [{}],
                     combineDesk: index => merged.push(index), removeDesk: index => removed.push(index)};
-                const manager = {get n_workspaces() { return count; }, get_workspace_by_index: index => workspaces[index]};
+                const manager = {get n_workspaces() { return count; }, get_workspace_by_index: index => workspaces[index],
+                    get_active_workspace: () => workspaces[0]};
                 const dependencies = {...bindings, global: {stage: {}, workspace_manager: manager}, DeskIcon: Actor, Shell,
                     St: {...St, Widget: Actor, Button: Actor, Label: Actor, Icon: Actor, BoxLayout: Actor,
+                        Adjustment: NameAdjustment,
                         Side: {LEFT: 0, TOP: 1, RIGHT: 2, BOTTOM: 3},
                         ThemeContext: {get_for_stage: () => ({scale_factor: scale})}},
-                    Clutter: {...Clutter, ActorAlign: {CENTER: 0}, TextDirection: {RTL: 1},
+                    Clutter: {...Clutter, ActorAlign: {CENTER: 0}, TextDirection: {RTL: 1}, CursorType: {TEXT: 1},
                         get_default_text_direction: () => rtl ? 1 : 0,
                         ActorBox: class { constructor(values) { Object.assign(this, values); } }},
                     Gio: {icon_new_for_string: path => path}, Atk: {StateType: {HORIZONTAL: 0}},
-                    GObject: {...bindings.GObject, BindingFlags: {SYNC_CREATE: 1}}, Pango: {EllipsizeMode: {END: 0}},
+                    GObject: {registerClass, BindingFlags: {SYNC_CREATE: 1}, ConnectFlags: {AFTER: 1}},
+                    Pango: {EllipsizeMode: {END: 0}},
+                    EMPHASIZED_DECELERATE: [0.05, 0.7, 0.1, 1],
+                    easeAdjustment: (adjustment, target, {duration}) => {
+                        adjustment.target = target;
+                        adjustment.duration = duration;
+                        if (!duration)
+                            adjustment.tick(target);
+                    },
                     destroyFromStockParent(actor) { actor.get_parent()?.remove_child(actor); actor.destroy(); }};
                 const UI = new Function(...Object.keys(dependencies), `${plain(source)}\nreturn DesksOverview;`)(...Object.values(dependencies));
                 const ui = new UI(model, {path: '/test'}, {});
                 Object.assign(ui, {_enabled: true, _names: new Map(), _deskNames: ['A', 'B', 'C'],
                     _strips: new Map(), _thumbnailAdds: new Map(), _deskExits: new Map(),
                     _deskEntries: new Set(), _removalGlides: new Set(), _centreThumbnails() {},
-                    _queueRefresh() { refreshes++; }, _invalidateThumbnails() {}, _hideTooltip() {},
+                    _queueRefresh() { refreshes++; }, _invalidateThumbnails() {}, _hideTooltip() {}, _showTooltip() {},
                     _patch(target, name, create) { target[name] = create(target[name]); }});
                 class Box extends Actor {
                     vfunc_allocate() {}
                     get_theme_node() { return {get_length: () => 16 * scale}; }
+                    queue_relayout() { relayouts++; }
                     _activateThumbnailAtPoint() { switches++; }
                 }
                 const thumbnails = workspaces.map(metaWorkspace => new Actor({metaWorkspace, slide_position: 0}));
@@ -1599,6 +1830,8 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     thumbnail.allocation = {x1: i * 200 * scale, x2: (i * 200 + 160) * scale, y1: 0, y2: 90 * scale};
                     box.add_child(thumbnail);
                 }
+                indicator.allocation = thumbnails[0].allocation;
+                indicator.get_theme_node = () => ({get_border_width: () => scale, get_padding: () => 2 * scale});
                 box.add_child(indicator);
                 ui._syncNames(box);
                 ui._syncNames(box);
@@ -1606,8 +1839,11 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                 for (const data of ui._names.values()) {
                     for (const control of [data.button, data.close, data.merge])
                         control.visible = true;
-                    data.button.get_preferred_width = () => [0, 100 * scale];
-                    data.button.get_preferred_height = () => [0, 20 * scale * textScale];
+                    data.button.mapped = true;
+                    assert(data.button.child.x_expand && data.button.child.y_expand, 'name contents fill the button');
+                    data.button.get_preferred_width = () => assert.fail('name width comes from the thumbnail');
+                    data.button.get_preferred_height = () => [0, (Math.max(24, 20 * textScale) + 2) * scale];
+                    data.button.get_theme_node = () => ({get_border_width: () => scale});
                     data.drop.get_theme_node = () => ({get_border_width: () => 3 * scale});
                     assert(!data.drop.reactive && data.drop.hiddenFromPick && data.drop.opacity === 0,
                         'drop ring starts transparent and does not affect drag picking');
@@ -1622,9 +1858,49 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     assert.equal(data.merge.child.gicon, '/test/icons/desk-merge-symbolic.svg');
                 }
                 install(ui, "ThumbnailsBox.prototype, 'vfunc_allocate'", {...dependencies, ThumbnailsBox: Box,
-                    unit: () => scale, NAME_HEIGHT: 20, NAME_GAP: 4, THUMBNAIL_LIFT: 4, THUMBNAIL_CLOSE: 20, THUMBNAIL_ADD_RATIO: 0.47,
+                    unit: () => scale, NAME_GAP: 8, NAME_GROWTH: 8, THUMBNAIL_CLOSE: 20, THUMBNAIL_ADD_RATIO: 0.47,
                     boxAt: (x, y, width, height) => ({x1: x, y1: y, x2: x + width, y2: y + height})});
                 install(ui, "ThumbnailsBox.prototype, '_activateThumbnailAtPoint'", {...dependencies, ThumbnailsBox: Box});
+                box.vfunc_allocate({});
+                const [first, second] = [...ui._names.values()];
+                first.button.hover = true;
+                first.button.emit('notify::hover');
+                assert.equal(first.growth.duration, 150);
+                const beforeGrowth = relayouts;
+                first.growth.tick(1);
+                assert.equal(relayouts, beforeGrowth + 1, 'mapped growth queues a strip relayout');
+                box.vfunc_allocate({});
+                assert.equal(first.button.allocation.x1, first.thumbnail.allocation.x1 - 8 * scale);
+                assert.equal(first.button.allocation.x2, first.thumbnail.allocation.x2 + 8 * scale);
+                assert.equal(first.pencil.opacity, 191);
+                second.button.emit('key-focus-in');
+                second.growth.tick(1);
+                box.vfunc_allocate({});
+                assert.equal(second.button.allocation.x1 - first.button.allocation.x2, (40 - 8) * scale,
+                    'adjacent animated fields share their growth budget');
+                ui._clipStrip(box, {viewport: [8 * scale, 352 * scale], arrows: [new Actor(), new Actor()], offset: 1, max: 2});
+                assert.equal(first.thumbnail.clip[0], 5 * scale, 'thumbnail clipping allows only the ring outset');
+                assert.equal(first.button.allocation.x1 + first.button.clip[0], scale,
+                    'name clipping allows the ring outset plus the allocated growth');
+                ui._editing = first;
+                ui._syncNameGrowth(first);
+                box.vfunc_allocate({});
+                assert.equal(first.pencil.opacity, 0);
+                assert.equal(first.button.allocation.x1, first.thumbnail.allocation.x1 - 8 * scale);
+                ui._editing = null;
+                first.button.hover = false;
+                first.button.emit('notify::hover');
+                assert.equal(first.growth.duration, 100);
+                const beforeUnmap = relayouts;
+                first.button.mapped = false;
+                first.button.emit('key-focus-out');
+                assert.equal(first.growth.target, null, 'unmapping cancels a transition even if its target is unchanged');
+                assert.equal(first.growth.value, 0, 'unmapping snaps the growth to its target');
+                assert.equal(first.pencil.opacity, 0);
+                assert.equal(relayouts, beforeUnmap, 'unmapped growth does not queue a strip relayout');
+                first.button.mapped = true;
+                second.button.emit('key-focus-out');
+                second.growth.tick(0);
                 box.vfunc_allocate({});
                 assert.equal(add.allocation.y1, thumbnails[0].allocation.y1, 'New desk aligns with the thumbnail top');
                 assert.equal(add.allocation.y2 - add.allocation.y1, 90 * scale, 'New desk is as tall as a thumbnail');
@@ -1637,9 +1913,14 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     assert.equal(close.x2 - close.x1, 20 * scale);
                     assert.equal(rtl ? close.x1 - a.x1 : a.x2 - close.x2, 4 * scale);
                     assert.equal(rtl ? merge.x1 - close.x2 : close.x1 - merge.x2, 4 * scale);
-                    assert.equal(data.button.allocation.y2 - data.button.allocation.y1, 20 * scale * textScale,
+                    assert.equal(data.button.allocation.x1, a.x1);
+                    assert.equal(data.button.allocation.x2, a.x2, 'name matches the full thumbnail width');
+                    assert.equal(data.button.allocation.y1 - a.y2, 8 * scale);
+                    assert.equal(data.button.allocation.y2 - data.button.allocation.y1, (Math.max(24, 20 * textScale) + 4) * scale,
                         'preferred text height grows the name under Large Text');
                     const index = workspaces.indexOf(data.thumbnail.metaWorkspace);
+                    assert.equal(data.button.cursor, dependencies.Clutter.CursorType.TEXT);
+                    assert.equal(data.button.has_style_class_name('andromeda-desks-name-active'), index === 0);
                     assert.equal(data.merge.accessible_name, index === 0 ? 'Combine with B' : `Combine with ${index === 1 ? 'A' : 'B'}`);
                     ui._syncThumbnailClose(data, true);
                     assert(data.close.reactive && data.close.opacity === 255);
@@ -1801,6 +2082,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     let nextLater = 1;
                     const manager = {get n_workspaces() { return workspaces.length; },
                         get_workspace_by_index: index => workspaces[index],
+                        get_active_workspace: () => current,
                         get_active_workspace_index: () => current.index(),
                         reorder_workspace(workspace, to) {
                             reorderCalls++;
@@ -1818,12 +2100,13 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                         remove(id) { laters.delete(id); }})}};
                     const motionSettings = {enable_animations: animations !== false, reducedMotion: animations === 'reduced' ? 1 : 0};
                     const st = {...St, Widget: Actor, Label: Actor, BoxLayout: Actor, Button: Actor, Icon: Actor,
+                        Adjustment: NameAdjustment,
                         Settings: {get: () => motionSettings}, ReducedMotion: {REDUCE: 1}};
-                    const clutter = {...Clutter, ActorAlign: {CENTER: 0}, ModifierType: {CONTROL_MASK: 4},
+                    const clutter = {...Clutter, ActorAlign: {CENTER: 0}, ModifierType: {CONTROL_MASK: 4}, CursorType: {TEXT: 1},
                         KEY_Left: 1, KEY_Right: 2, TextDirection: {RTL: 1},
                         get_default_text_direction: () => input.startsWith('RTL') ? 1 : 0};
                     const dependencies = {...bindings, St: st, Clutter: clutter, global: world, DeskIcon: Actor, Shell,
-                        GObject: {...bindings.GObject, BindingFlags: {SYNC_CREATE: 1}},
+                        GObject: {registerClass, BindingFlags: {SYNC_CREATE: 1}, ConnectFlags: {AFTER: 1}},
                         Atk: {StateType: {HORIZONTAL: 0}}, Pango: {EllipsizeMode: {END: 0}},
                         Gio: {icon_new_for_string: path => path}, GLib: {SOURCE_REMOVE: false}, Meta: {LaterType: {BEFORE_REDRAW: 0}}, ThumbnailState: {NORMAL: 1},
                         easeActor: (actor, params) => actor.ease(params),
@@ -3332,7 +3615,7 @@ for (const [monitorScale, monitorWidth, monitorHeight] of [[1, 2560, 1600], [1, 
                 assert.equal(strip.viewport[0], 6 * s + reserve);
                 assert.equal(strip.viewport[1], area.width - 6 * s - reserve - 40 * s);
                 const cappedWidth = Math.round(Math.round(area.height * actor._maxThumbnailScale - 12 * s) * area.width / area.height);
-                assert(Math.abs(width - Math.min(72 * s, cappedWidth)) <= Math.ceil(area.width / area.height / 2),
+                assert(Math.abs(width - Math.min(76 * s, cappedWidth)) <= Math.ceil(area.width / area.height / 2),
                     'overflow thumbnails keep their minimum width unless the stock height cap is smaller');
                 edge = strip.viewport[1] + 40 * s;
             } else {

@@ -175,9 +175,20 @@ export function calendarTests(loadClass, assert) {
     const main = {panel: {statusArea: {dateMenu}}, sessionMode: Object.assign(new Signals(), {allowSettings: true}),
         getStyleVariant: () => 'dark'};
     const style = shellStyleTestApi(main, {Settings: {get: () => settings}}, GLib);
+    let watchedArea = null;
+    const deferIconScales = actor => {
+        assert(actor === area && actor.contains(calendar) && !watchedArea,
+            'watch the calendar area after moving the calendar into the sheet');
+        watchedArea = actor;
+        return () => {
+            assert(watchedArea === actor, 'release the calendar icon watch once');
+            watchedArea = null;
+        };
+    };
     const Calendar = loadClass('features/calendar.js',
         ['Atk', 'Clutter', 'Gio', 'GLib', 'GWeather', 'Pango', 'Shell', 'St', 'Main', 'formatTime',
-            'addDeviceHairline', 'addSoftShadow', 'removeSoftShadow', 'weatherGicon', 'weatherCondition', 'global', ...Object.keys(style)],
+            'deferIconScales', 'addDeviceHairline', 'addSoftShadow', 'removeSoftShadow', 'weatherGicon', 'weatherCondition',
+            'global', ...Object.keys(style)],
         [{StateType: {HORIZONTAL: 1}}, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, BoxLayout: Layout,
             BinLayout: Layout, GridLayout: Layout, ActorAlign: {START: 1, CENTER: 2},
             TextDirection: {RTL: 1}, AnimationMode: {EASE_OUT_QUAD: 1}},
@@ -185,7 +196,7 @@ export function calendarTests(loadClass, assert) {
         {EllipsizeMode: {END: 1}}, {util_translate_time_string: text => text},
         {BoxLayout: Actor, Bin: Actor, Widget: Actor, Label: Actor, Icon: Actor, Button: Actor, ScrollView: Actor,
             PolicyType: {NEVER: 0, AUTOMATIC: 1}, Settings: {get: () => settings}},
-        main, now => now.format('%H:%M'), () => {},
+        main, now => now.format('%H:%M'), deferIconScales, () => {},
         actor => actor.effects.set('andromeda-soft-shadow', true),
         actor => actor.effects.delete('andromeda-soft-shadow'), () => 'weather-icon',
         info => [info.get_conditions(), info.get_sky()].map(value => value?.trim() ?? '')
@@ -196,6 +207,7 @@ export function calendarTests(loadClass, assert) {
     const only = name => Object.entries(feature._views).every(([key, view]) => view.visible === (key === name)) &&
         feature._views[name].opacity === 255;
     assert(only('day') && content.layout_manager.frozen, 'start in Day without changing stock frozen layout');
+    assert(watchedArea === area, 'enabling the calendar watches its icon tree');
     assert(feature._panel.has_style_class_name('chromeos-calendar-weeks'),
         'enable fits an already enabled week-number column');
     const beforeWeekSync = calendar._settings.connect('changed::show-weekdate', () => {
@@ -342,6 +354,7 @@ export function calendarTests(loadClass, assert) {
     const retainedSetDate = calendar.setDate;
     const panel = feature._panel;
     feature.disable();
+    assert(!watchedArea, 'disable releases the calendar icon watch');
     abandoned();
     assert(watched.every(([object, id]) => !object.signals.has(id)) && source.signals.size === 0 &&
         calendar._settings.signals.size === 1, 'disable disconnects owned signals and retains stock settings handlers');

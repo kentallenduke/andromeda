@@ -132,6 +132,7 @@ install_data('data/70-andromeda-logitech-bolt.rules',
 stash_host_name = 'io.github.kentallenduke.andromeda_stash.json'
 stash_chromium_id = 'capgaddkbamplhgooopknikmbilgjdgd'
 stash_firefox_id = 'andromeda-stash@kentallenduke.github.io'
+shared_install_sources = []
 configure_file(input: 'packaging/stash-host.in', output: 'andromeda-stash-host',
   configuration: paths, install_dir: '/usr/libexec/andromeda', install_mode: 'rwxr-xr-x')
 chromium_host = configure_file(input: 'packaging/stash-host.json.in', output: 'stash-chromium-host.json',
@@ -139,6 +140,7 @@ chromium_host = configure_file(input: 'packaging/stash-host.json.in', output: 's
 foreach dir : ['/etc/chromium/native-messaging-hosts', '/etc/opt/chrome/native-messaging-hosts',
                '/etc/opt/edge/native-messaging-hosts']
   install_data(chromium_host, rename: stash_host_name, install_dir: dir, install_mode: 'rw-r--r--')
+  shared_install_sources += [dir / stash_host_name]
 endforeach
 firefox_host = configure_file(input: 'packaging/stash-host.json.in', output: 'stash-firefox-host.json',
   configuration: {'ALLOW_KEY': 'allowed_extensions', 'ALLOW_VALUE': stash_firefox_id})
@@ -155,18 +157,22 @@ if fs.is_file('browser/andromeda-stash.crx')
   install_data('browser/andromeda-stash.crx', install_dir: '/usr/share/andromeda/browser', install_mode: 'rw-r--r--')
   foreach dir : ['/usr/share/chromium/extensions', '/usr/share/microsoft-edge/extensions']
     install_data(external, install_dir: dir, install_mode: 'rw-r--r--')
+    shared_install_sources += [dir / (stash_chromium_id + '.json')]
   endforeach
 endif
 configure_file(input: 'packaging/stash-chrome-policy.json.in', output: '00-andromeda-stash.json',
   configuration: {'ID': stash_chromium_id},
   install_dir: '/etc/opt/chrome/policies/managed', install_mode: 'rw-r--r--')
+firefox_policy_source = ['']
 if fs.is_file('browser/andromeda-stash.xpi')
   install_data('browser/andromeda-stash.xpi', install_dir: '/usr/share/andromeda/browser', install_mode: 'rw-r--r--')
   firefox_policy = configure_file(input: 'packaging/stash-firefox-policy.json.in', output: 'policies.json',
     configuration: {'ID': stash_firefox_id, 'XPI': '/usr/share/andromeda/browser/andromeda-stash.xpi'})
   meson.add_install_script(python, '-I', files('packaging/firefox-policy.py'),
-    firefox_policy, '/etc/firefox/policies/policies.json')
+    firefox_policy, '/etc/firefox/policies/policies.json', '--destdir-only')
+  firefox_policy_source = [firefox_policy]
 endif
+
 
 install_data('helper/andromeda-admin', install_dir: helper_dir,
   install_mode: 'rwxr-xr-x')
@@ -229,6 +235,7 @@ if not connect_option.disabled()
 endif
 
 cursors_option = get_option('cursors')
+installed_cursors = []
 if not cursors_option.disabled()
   cursor_manifest = files('cursors/cursors.json')
   cursor_sources = run_command(python, '-I', '-c', '''
@@ -252,6 +259,7 @@ print('\n'.join(str(path) for path in sorted(svg_dir.glob('*.svg'))))
       build_by_default: true)
     meson.add_install_script(python, '-I', files('packaging/install-cursors.py'),
       cursor_theme, datadir / 'icons/Andromeda')
+    installed_cursors = ['--tree', datadir / 'icons/Andromeda']
   else
     cursor_error = 'The Andromeda cursor theme needs python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow.'
     if cursors_option.enabled()
@@ -260,3 +268,10 @@ print('\n'.join(str(path) for path in sorted(svg_dir.glob('*.svg'))))
     warning('Skipping the cursor theme. ' + cursor_error)
   endif
 endif
+
+# Run last, after the generated files have been installed.
+meson.add_install_script(python, '-I', files('packaging/install-manifest.py'),
+  helper_dir, '--tree', extension_dir, '--tree', datadir / 'sounds/andromeda-os',
+  installed_cursors, shared_install_sources,
+  wallpaper_xml, '--firefox-source', firefox_policy_source,
+  skip_if_destdir: true)

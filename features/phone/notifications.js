@@ -10,8 +10,11 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as NotificationDaemon from 'resource:///org/gnome/shell/ui/notificationDaemon.js';
 
-import {wrapNotificationAddAction} from '../../lib/notificationOverflow.js';
-import {HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp} from '../../lib/phoneNotificationSections.js';
+import {holdStable} from '../../lib/a11y.js';
+import {styleNotificationCardAction} from '../../lib/notificationCardContent.js';
+import {addOverflowButton, removeEmptyNotificationButtonRow, wrapNotificationAddAction} from '../../lib/notificationOverflow.js';
+import {findPhoneNotificationLink, HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp} from '../../lib/phoneNotificationSections.js';
+import {canOpenQuickShareLink} from '../../lib/quickShare.js';
 
 const APP_ID = 'org.gnome.Andromeda.Phone';
 const APP_PATH = '/org/gnome/Andromeda/Phone';
@@ -23,6 +26,7 @@ const ICON_CACHE_SIZE = 64;
 const BUZZ_INTERVAL_US = 1500 * 1000;
 const WITHDRAWAL_WINDOW_US = 1000 * 1000;
 const WITHDRAWAL_CACHE_SIZE = 256;
+const STOCK_BUTTONS = 3;
 
 function decodeIcon(bytes, cancellable, done) {
     const loader = Gly.Loader.new_for_bytes(bytes);
@@ -67,6 +71,7 @@ export class PhoneNotifications {
         // Set by PhoneFeature: true while its panel shows pairing requests itself.
         this.panelShowsPairing = null;
         this.buzzPhonePills = null;
+        this.expandPhoneStack = null;
     }
 
     enable() {
@@ -78,9 +83,9 @@ export class PhoneNotifications {
         // Andromeda wraps addNotification on source instances. Observe the public
         // signal instead; adding an action updates cards already in its tray too.
         this._unhookAction = wrapNotificationAddAction(original => function (action) {
-            if (!feature._active || !this.notification?.requestReplyId || action.label !== 'Reply')
+            if (!feature._active)
                 return original.call(this, action);
-            return feature._addReply(this, action);
+            return feature._addAction(this, action, original);
         });
         Main.messageTray.connectObject('source-added', (_tray, source) => this._watchSource(source), this);
         for (const source of Main.messageTray.getSources())
@@ -111,7 +116,8 @@ export class PhoneNotifications {
             notification.gicon.get_names().every(name => /^(smartphone|phone|tablet)(-symbolic)?$/.test(name)))
             notification.gicon = PHONE_ICON;
         const match = own && (REPLY_REGEX.exec(notification.id) ?? DEVICE_REGEX.exec(notification.id));
-        const record = {reply: null, destroy: 0, hide: 0, phoneApp: notification.phoneApp, iconCheck: null};
+        const record = {reply: null, link: null, linkIdle: 0, addingLink: false,
+            destroy: 0, hide: 0, phoneApp: notification.phoneApp, iconCheck: null};
         let key, buzz;
         if (match) {
             if (isHiddenPhoneNotification(notification.body))
@@ -132,6 +138,7 @@ export class PhoneNotifications {
         this._notifications.set(notification, record);
         record.destroy = notification.connect('destroy', (_notification, reason) => {
             this._notifications.delete(notification);
+            this._unwatchLink(notification, record, false);
             record.iconCheck?.notifications.delete(notification);
             if (record.hide)
                 GLib.source_remove(record.hide);
@@ -152,6 +159,8 @@ export class PhoneNotifications {
                     this._openReply(notification);
             });
         }
+        if (match && notification.remoteId !== 'pair-request' && notification.remoteId !== 'call')
+            this._watchLink(notification, record);
         if (notification.remoteId === 'pair-request' && this.panelShowsPairing?.())
             this._hide(notification);
         if (own && notification.gicon instanceof Gio.BytesIcon)
@@ -162,6 +171,163 @@ export class PhoneNotifications {
                 this._bannerSettings.get_boolean('show-banners') && this.buzzPhonePills?.())
                 this._lastBuzz = now;
         }
+    }
+
+    _watchLink(notification, record) {
+        const queue = () => this._queueLink(notification, record);
+        notification.connectObject('notify::title', queue, 'notify::body', queue,
+            'action-removed', (_notification, action) => {
+                if (!record.link)
+                    return;
+                if (action === record.link.action)
+                    record.link.action = null;
+                queue();
+            }, this);
+        this._syncLink(notification, record);
+    }
+
+    _queueLink(notification, record) {
+        if (record.linkIdle)
+            return;
+        record.linkIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            record.linkIdle = 0;
+            this._syncLink(notification, record);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _findLink(notification) {
+        const {title, body} = notification;
+        if (body === HIDDEN_PHONE_CODE_BODY || isHiddenPhoneNotification(body))
+            return null;
+        return findPhoneNotificationLink(title, body);
+    }
+
+    _syncLink(notification, record) {
+        const found = this._findLink(notification);
+        const current = record.link;
+        const overflow = notification.actions.length - Number(Boolean(current?.action)) >= STOCK_BUTTONS;
+        if (current?.action && found?.uri === current.uri && overflow === current.overflow)
+            return;
+
+        this._removeLink(notification, record, true);
+        if (!found)
+            return;
+
+        const {uri, host} = found;
+        const link = record.link = {uri, host, action: null, overflow};
+        record.addingLink = true;
+        try {
+            const action = notification.addAction(host.length > 30 ? 'Open link' : `Open ${host}`,
+                () => this._openLink(notification));
+            link.action = action;
+            action.andromedaAccessibleName = `Open link to ${host}`;
+        } finally {
+            record.addingLink = false;
+        }
+        this._overrideLinkActivation(notification);
+    }
+
+    _overrideLinkActivation(notification) {
+        const feature = this;
+        const original = notification.activate;
+        notification.activate = function activate() {
+            if (feature._active && this.activate === activate && Main.sessionMode.currentMode === 'user') {
+                if (feature._expandLinkStack(this))
+                    return;
+                if (feature._openLink(this))
+                    return MessageTray.Notification.prototype.activate.call(this);
+            }
+            return original.call(this);
+        };
+    }
+
+    _expandLinkStack(notification) {
+        return this.expandPhoneStack?.(notification);
+    }
+
+    _openLink(notification) {
+        if (!this._active || Main.sessionMode.currentMode !== 'user')
+            return false;
+        const record = this._notifications.get(notification);
+        const uri = record?.link?.uri;
+        if (!uri || !canOpenQuickShareLink(uri) ||
+            (record.linkIdle && this._findLink(notification)?.uri !== uri))
+            return false;
+        Gio.AppInfo.launch_default_for_uri_async(uri, global.create_app_launch_context(0, -1), null,
+            (_source, result) => {
+                try { Gio.AppInfo.launch_default_for_uri_finish(result); } catch {
+                    console.warn('andromeda: Phone Link could not open a link');
+                }
+            });
+        return true;
+    }
+
+    _removeLink(notification, record, removeAction) {
+        const link = record.link;
+        if (!link)
+            return;
+        record.link = null;
+        delete notification.activate;
+        if (removeAction && link.action)
+            notification.removeAction(link.action);
+    }
+
+    _unwatchLink(notification, record, removeAction) {
+        notification.disconnectObject(this);
+        if (record.linkIdle)
+            GLib.source_remove(record.linkIdle);
+        record.linkIdle = 0;
+        this._removeLink(notification, record, removeAction);
+    }
+
+    _addAction(message, action, original) {
+        const notification = message.notification;
+        const record = this._notifications.get(notification);
+        const link = record?.link;
+        if (link && record.addingLink && !link.action && action === notification.actions.at(-1)) {
+            link.action = action;
+            action.andromedaAccessibleName = `Open link to ${link.host}`;
+        }
+        const overflow = link && notification.actions.length > STOCK_BUTTONS;
+        const existing = link && message._actions.get(link.action);
+        if (overflow && existing && existing.get_parent() === message._buttonBox) {
+            // Make room before stock handles a late phone action.
+            addOverflowButton(message, link.action, {position: 'after-copy'});
+            link.overflow = true;
+        }
+        if (notification?.requestReplyId && action.label === 'Reply')
+            return this._addReply(message, action);
+
+        const result = original.call(message, action);
+        if (link?.action !== action)
+            return result;
+
+        let button;
+        if (overflow) {
+            button = addOverflowButton(message, action, {position: 'after-copy'});
+        } else {
+            const row = message._buttonBox;
+            button = message._actions.get(action);
+            const first = row.get_first_child();
+            const copyFirst = notification.actions.some(item => item.andromedaPrimary && message._actions.get(item) === first);
+            row.set_child_at_index(button, copyFirst ? 1 : 0);
+            const releaseRow = holdStable(row);
+            // Copy also listens for removal with the stock row as its owner.
+            const owner = {};
+            const destroyId = row.connect('destroy', () => notification.disconnectObject(owner));
+            notification.connectObject('action-removed', (_notification, removed) => {
+                if (removed !== action)
+                    return;
+                notification.disconnectObject(owner);
+                row.disconnect(destroyId);
+                releaseRow();
+                removeEmptyNotificationButtonRow(message);
+            }, owner);
+        }
+        button.can_focus = true;
+        styleNotificationCardAction(button, false, action.andromedaAccessibleName);
+        return result;
     }
 
     _rememberWithdrawal(key) {
@@ -362,6 +528,7 @@ export class PhoneNotifications {
         this._active = false;
         this.panelShowsPairing = null;
         this.buzzPhonePills = null;
+        this.expandPhoneStack = null;
         this._bannerSettings = null;
         this._lastBuzz = -Infinity;
         for (const check of this._iconChecks.values()) {
@@ -378,14 +545,16 @@ export class PhoneNotifications {
         this._sources.clear();
         for (const [notification, record] of this._notifications) {
             notification.disconnect(record.destroy);
+            // Open's removal cleans up the row once Reply is gone.
+            if (record.reply && notification.actions.includes(record.reply))
+                notification.removeAction(record.reply);
+            this._unwatchLink(notification, record, true);
             if (record.phoneApp === undefined)
                 delete notification.phoneApp;
             else
                 notification.phoneApp = record.phoneApp;
             if (record.hide)
                 GLib.source_remove(record.hide);
-            if (record.reply)
-                notification.removeAction(record.reply);
         }
         this._notifications.clear();
         this._remote.clear();

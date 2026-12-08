@@ -89,8 +89,12 @@ class Group extends Signals {
     hiddenFromPick = false;
     relayouts = 0;
     _container = {ease() {}, get_transition() { return null; }, remove_all_transitions() {}};
-    _monitor = {width: 1000, height: 800};
-    _workspaceGroups = workspaces.map((workspace, index) => ({workspace, position: index * this.baseDistance}));
+    constructor(monitor = {width: 1000, height: 800}) {
+        super();
+        this._monitor = monitor;
+        this._workspaceGroups = workspaces.map((workspace, index) => ({workspace, position: index * this.baseDistance}));
+    }
+
     get baseDistance() {
         const length = manager.layout_rows === -1 ? this._monitor.height : this._monitor.width;
         return length + 100 * theme.scale_factor;
@@ -194,15 +198,18 @@ wall._workspacesDisplay = () => display;
     controller._finishWorkspaceSwitch(stockSwitch);
 
     tracker.emit('begin', true);
-    const wideSwitch = controller._switchData;
-    const wideGroup = wideSwitch.baseMonitorGroup;
-    assert(wideGroup.baseDistance === 1200 && wideGroup._workspaceGroups[1].position === 1200,
-        'new horizontal groups place desks with a 200 px gap');
+    const deskSwitch = controller._switchData;
+    const group = deskSwitch.baseMonitorGroup;
+    assert(group.baseDistance === 1130 && group._workspaceGroups[1].position === 1130,
+        'new horizontal groups on a 1000 px monitor place desks with a 130 px gap');
+    const wideGroup = new Group({width: 2560, height: 1600});
+    assert(wideGroup.baseDistance === 2893 && wideGroup._workspaceGroups[1].position === 2893,
+        'a wider monitor places desks with its own rounded 333 px gap');
     theme.scale_factor = 2;
-    assert(new Group().baseDistance === 1400 && wideGroup.baseDistance === 1200,
-        'each group caches its own scaled spacing');
+    assert(new Group().baseDistance === 1130 && wideGroup.baseDistance === 2893,
+        'theme scaling keeps the 130 px gap on a new group and the cached 333 px gap on the wider group');
     manager.layout_rows = -1;
-    assert(new Group().baseDistance === 1000 && wideGroup.baseDistance === 1000,
+    assert(new Group().baseDistance === 1000 && group.baseDistance === 1000,
         'vertical layouts use the stock getter even if a horizontal gap was cached');
     manager.layout_rows = 1;
 
@@ -210,11 +217,12 @@ wall._workspacesDisplay = () => display;
     const restored = Object.getOwnPropertyDescriptor(Group.prototype, 'baseDistance');
     assert(Object.keys(original).every(key => restored[key] === original[key]), 'disable restores the original descriptor');
     theme.scale_factor = 1;
-    assert(wideGroup.baseDistance === 1200, 'disabling mid-swipe preserves the wide spacing');
+    assert(group.baseDistance === 1130 && wideGroup.baseDistance === 2893,
+        'disabling mid-swipe preserves the cached spacing for both groups');
     const stockGroup = new Group();
     assert(stockGroup.baseDistance === 1100 && override.call(stockGroup) === 1100,
         'new groups and retained getters use stock spacing while disabled');
-    controller._finishWorkspaceSwitch(wideSwitch);
+    controller._finishWorkspaceSwitch(deskSwitch);
 }
 
 {

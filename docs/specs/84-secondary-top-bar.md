@@ -166,3 +166,10 @@ status bar. Check that flag against the newest AOSP release tag before quoting i
 - The bar uses tabular digits (`font-feature-settings: "tnum"`, as stock `#panel` does), so the
   clock is as wide as the panel's and the items after it no longer sit a few px to the left.
 - The `secondaryTopBar` probe checks the pill height and the clock width against the panel clock.
+
+## Rev — Status icon scale refreshes (2026-12-07)
+
+Indicators moved out of the primary panel used to retain their scale watches. Removing an indicator
+now releases the whole subtree and drops pending refreshes for icons that have left the stage.
+Mirrored icons on the secondary bar defer texture swaps until after Clutter updates stage views.
+The copies still follow the source icon, fallback, size, and inline style.

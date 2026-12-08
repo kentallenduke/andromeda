@@ -41,7 +41,8 @@ function fingerDirection() {
 
 export function makeSwipeDismissable(actor, {
     canDismiss = () => true, canSwipe = canDismiss, onDismiss, target = actor, gestures = true,
-    trayMotion = null,
+    trayMotion = null, farEnough = SWIPED_FAR_ENOUGH_SIZE_FRACTION, escapeVelocity = SWIPE_ESCAPE_VELOCITY,
+    onSnapBack = null,
 }) {
     const owner = {};
     let dead = false;
@@ -156,9 +157,11 @@ export function makeSwipeDismissable(actor, {
         const velocity = clicked ? 0 : (x - position) * 1000 / Math.max(1, now() - time);
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const dismiss = !cancelled && allowed() &&
-            (clicked || Math.abs(x) > SWIPED_FAR_ENOUGH_SIZE_FRACTION * actor.width ||
-             (Math.abs(velocity) > SWIPE_ESCAPE_VELOCITY * scale && velocity * x > 0));
+            (clicked || Math.abs(x) > farEnough * actor.width ||
+             (Math.abs(velocity) > escapeVelocity * scale && velocity * x > 0));
         escaping = dismiss;
+        if (!dismiss)
+            onSnapBack?.();
         const direction = Math.sign(x) || (actor.get_text_direction() === Clutter.TextDirection.RTL ? -1 : 1);
         const destination = dismiss ? direction * Math.max(actor.width, Math.abs(x)) : 0;
         const settings = St.Settings.get();

@@ -227,3 +227,9 @@ already runs the encoder in 34 ms, and AMD's Linux stack is ~8.5 GB, Ubuntu-only
   logits upscale Pillow vs numpy within a stated `atol` and the same `> 0` mask on a smooth test field (allow a 1-px
   boundary difference if needed, and say so). The existing classifier tests must still pass unchanged.
 - Measure the preprocessing before and after on a 4K capture and report both.
+
+## Rev — Trace taskbar idle paints with Large Text (2026-12-07)
+
+At scale 1.667 with Large Text, the taskbar idle probe recorded short bursts of stage paints while the clock text stayed fixed.
+Set `PROBE_TASKBAR_IDLE_TRACE=1` to record repaint regions and actor changes during wallpaper settling and the idle sample.
+The trace marks the start of each two-second sample so it can distinguish a late transition from a new redraw.

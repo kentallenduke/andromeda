@@ -165,7 +165,10 @@ class Widget extends Signals {
     }
 }
 class Icon extends Widget {
+    scaleRefreshes = 0;
+
     set icon_name(name) { this.setProperty('gicon', {name}); }
+    vfunc_resource_scale_changed() { this.scaleRefreshes++; }
 }
 class Label extends Widget {}
 class BoxLayout extends Widget {}
@@ -201,11 +204,13 @@ const flush = () => {
     }
     const leftBox = new Widget();
     const rightBox = new Widget();
-    const panel = {_leftBox: leftBox, _rightBox: rightBox, get_text_direction: () => 0, queue_relayout() {}};
-    const PanelEdges = new Function('Clutter', 'GLib', 'St', 'InjectionManager', 'Main', 'PanelMenu', 'holdStable',
+    const panel = {_leftBox: leftBox, _rightBox: rightBox, get_text_direction: () => 0, queue_relayout() {},
+        add_effect() {}, remove_effect() {}, connectObject() {}, disconnectObject() {}, contains: () => false};
+    const PanelEdges = new Function('Clutter', 'GLib', 'GObject', 'St', 'InjectionManager', 'Main', 'PanelMenu', 'holdStable',
         'stable', `${readModule('panelEdges')}\nreturn PanelEdges;`)(
-        {...Clutter, TextDirection: {RTL: 1}}, GLib, St, InjectionManager, {panel, sessionMode: new Signals()},
-        {ButtonBox}, () => () => {}, stable);
+        {...Clutter, TextDirection: {RTL: 1}, Effect: class { constructor(...args) { this._init(...args); } _init() {} vfunc_pick() {} }},
+        GLib, {registerClass: klass => klass}, St, InjectionManager, {panel, sessionMode: new Signals()},
+        {ButtonBox, Button: class { _onMenuKeyPress() {} }}, () => () => {}, stable);
     const button = new ButtonBox({reactive: true, child: new Label({text: 'Edge'})});
     const container = new Widget({child: button, opacity: 255, allocation: {x1: 0, x2: 40, get_width: () => 40}});
     rightBox.add_child(container);
@@ -228,8 +233,31 @@ const flush = () => {
     print('panel edges: PASS (right-to-left signal handoff)');
 }
 
-const StatusMirror = new Function('St', 'GLib', 'GObject', 'stable',
-    `${readModule('statusMirror')}\nreturn StatusMirror;`)(St, GLib, {BindingFlags: {SYNC_CREATE: 1}}, actor => actor);
+const manager = Main.panel.menuManager = {activeMenu: null};
+let hit = null;
+const stage = {get_grab_actor: () => manager.activeMenu?.actor, get_actor_at_pos: () => hit};
+const display = new Signals();
+const rebuilds = new Set();
+const Meta = {LaterType: {BEFORE_REDRAW: 0}};
+const laters = {
+    add(when, callback) {
+        assert(when === Meta.LaterType.BEFORE_REDRAW, 'the update is scheduled before redraw');
+        rebuilds.add(callback);
+        return callback;
+    },
+    remove(id) { rebuilds.delete(id); },
+};
+const shell = {stage, display, compositor: {get_laters: () => laters}};
+const redraw = () => {
+    for (const callback of [...rebuilds].reverse()) {
+        rebuilds.delete(callback);
+        assert(!callback(), 'the redraw callback runs once');
+    }
+};
+
+const {StatusMirror, notifyStatusOrderChanged} = new Function('St', 'GLib', 'GObject', 'Meta', 'global', 'stable',
+    `${readModule('deskIcon')}\n${readModule('statusMirror')}\nreturn {StatusMirror, notifyStatusOrderChanged};`)(
+    St, GLib, {...GObject, BindingFlags: {SYNC_CREATE: 1}}, Meta, shell, stable);
 const icon = new Icon({icon_name: 'network-offline-symbolic', 'style-class': 'system-status-icon'});
 const label = new Label({text: '70%', visible: false});
 const group = new BoxLayout({'style-class': 'power-status'});
@@ -243,9 +271,21 @@ const [mirroredIcon, mirroredLabel] = mirroredGroup.children;
 assert(mirroredIcon.gicon === icon.gicon && !mirroredLabel.visible && mirroredLabel.text === '70%' &&
     mirroredGroup['style-class'] === 'power-status' &&
     mirror.actor['style-class'] === indicators['style-class'], 'the mirror copies the live tree and its initial properties');
+mirroredIcon.vfunc_resource_scale_changed();
+mirroredIcon.vfunc_resource_scale_changed();
+assert(mirroredIcon.scaleRefreshes === 0, 'a mirror icon defers the native texture refresh');
+flush();
+assert(mirroredIcon.scaleRefreshes === 1, 'the mirror coalesces scale changes into one idle refresh');
+
 const customIcon = {file: 'custom-symbolic.svg'};
+const fallbackIcon = {name: 'network-error-symbolic'};
 icon.setProperty('gicon', customIcon);
-assert(mirroredIcon.gicon === customIcon, 'a replacement GIcon is bound live');
+icon.setProperty('fallback-gicon', fallbackIcon);
+icon.setProperty('icon-size', 18);
+icon.setProperty('style', 'padding: 2px;');
+assert(mirroredIcon.gicon === customIcon && mirroredIcon['fallback-gicon'] === fallbackIcon &&
+    mirroredIcon['icon-size'] === 18 && mirroredIcon.style === 'padding: 2px;',
+    'the GIcon, fallback, size and inline style are bound live');
 icon.icon_name = 'network-wireless-symbolic';
 icon.setProperty('visible', false);
 icon.setProperty('style-class', 'system-status-icon custom');
@@ -258,18 +298,20 @@ assert(mirroredIcon.gicon.name === 'network-wireless-symbolic' && !mirroredIcon.
 'icon name, visibility, style classes, and percentage follow their source without a rebuild');
 
 const added = new Icon({icon_name: 'volume-symbolic'});
+mirroredIcon.vfunc_resource_scale_changed();
 group.add_child(added);
+redraw();
 flush();
 assert(mirror.actor.children[0].children[2].gicon === added.gicon && mirroredIcon.destroyed,
     'adding an icon inside a group rebuilds the mirror in tree order');
+assert(mirroredIcon.scaleRefreshes === 1, 'rebuilding the mirror cancels the pending refresh for its old icon');
 group.remove_child(icon);
-flush();
+redraw();
 assert(mirror.actor.children[0].children.length === 2 && !icon.bindings.size && icon.listenerCount === 0,
     'removing an icon releases its bindings and removes it from the mirror');
 group.add_child(icon);
 mirror.actor.destroy();
-flush();
-assert(!indicators.listenerCount && !group.listenerCount && !added.bindings.size &&
+assert(!rebuilds.size && !indicators.listenerCount && !group.listenerCount && !added.bindings.size &&
     !label.bindings.size && !mirror.actor, 'destroy cancels a queued rebuild and drops all watches and bindings');
 
 const wrapper = new Widget({visible: false, opacity: 0});
@@ -281,7 +323,7 @@ indicators.add_child(wrapper);
 const staticMirror = new StatusMirror(indicators);
 wrapper.add_child(glyph);
 wrapper.add_child(overlay);
-flush();
+redraw();
 const staticGlyph = staticMirror.actor.children.at(-1);
 assert(staticGlyph instanceof Icon && staticGlyph.gicon === glyph.gicon && !staticGlyph.visible,
     'the mirror picks up a wrapped glyph and follows its slot visibility');
@@ -289,7 +331,7 @@ wrapper.setProperty('visible', true);
 assert(staticGlyph.visible && staticGlyph.opacity !== 0 && staticGlyph.children.length === 0,
     'the wrapped glyph mirrors statically without copying opacity or drawing helpers');
 wrapper.remove_child(glyph);
-flush();
+redraw();
 assert(staticGlyph.destroyed && !glyph.bindings.size && staticMirror.actor.children.length === 1,
     'removing the wrapped glyph removes its mirror even when the wrapper remains in the row');
 staticMirror.actor.destroy();
@@ -301,13 +343,6 @@ layout.getWorkAreaForMonitor = index => {
     workAreaQueries.push(index);
     return {y: 30, height: workAreaHeights[index]};
 };
-const manager = Main.panel.menuManager = {activeMenu: null};
-let hit = null;
-const stage = {get_grab_actor: () => manager.activeMenu?.actor, get_actor_at_pos: () => hit};
-const display = new Signals();
-const rebuilds = new Set();
-const laters = {add(_when, callback) { rebuilds.add(callback); return callback; }, remove(id) { rebuilds.delete(id); }};
-const shell = {stage, display, compositor: {get_laters: () => laters}};
 const isDisposed = actor => !actor || actor.destroyed;
 const {PopupAnchor, resetPopupAnchor} = new Function('Main', 'Clutter', 'GLib', 'GObject', 'St', 'global', 'stable', 'isDisposed',
     `${readModule('popupAnchor')}\nreturn {PopupAnchor, resetPopupAnchor};`)(Main, Clutter, GLib, GObject, St, shell, stable, isDisposed);
@@ -416,21 +451,33 @@ const SecondaryTopBarFeature = new Function('Main', 'PopupAnchor', 'secondaryMon
     'clearSecondaryBars', 'isDisposed', 'Clutter', 'GLib', 'Meta', 'global', 'removeTopBarTooltip',
     `${featureSource.slice(featureSource.indexOf('export class SecondaryTopBarFeature')).replace('export ', '')}
     return SecondaryTopBarFeature;`)(Main, PopupAnchor, secondaryMonitors, setSecondaryBar, clearSecondaryBars,
-    isDisposed, Clutter, GLib, {LaterType: {BEFORE_REDRAW: 0}}, shell, () => {});
+    isDisposed, Clutter, GLib, Meta, shell, () => {});
 const settings = {disconnectObject() {}};
 layout.disconnectObject = () => {};
 
 const teardownFeature = new SecondaryTopBarFeature({_features: new Map()}, settings);
 const teardownIndicators = new BoxLayout();
 const teardownIcon = new Icon({icon_name: 'network-offline-symbolic'});
+const volumeIcon = new Icon({icon_name: 'volume-symbolic'});
 teardownIndicators.add_child(teardownIcon);
+teardownIndicators.add_child(volumeIcon);
 const teardownBar = new SecondaryBar(secondary, {box: new Widget()}, teardownIndicators);
 const mirrorActor = teardownBar.statusPill.child;
 teardownFeature._bars.set(secondary, teardownBar);
-teardownIndicators.add_child(new Icon({icon_name: 'volume-symbolic'}));
+for (const first of [volumeIcon, teardownIcon]) {
+    // Clutter's in-place reorder emits neither child-added nor child-removed.
+    teardownIndicators.children.reverse();
+    notifyStatusOrderChanged(teardownIndicators);
+    notifyStatusOrderChanged(teardownIndicators);
+    assert(rebuilds.size === 1, 'in-place order changes share one redraw callback');
+    redraw();
+    assert(mirrorActor.get_first_child().gicon === first.gicon,
+        'the secondary pill uses the new order on the first redraw');
+}
+notifyStatusOrderChanged(teardownIndicators);
 teardownBar.destroy();
 assert(teardownBar.clockButton === null && teardownBar.statusPill === null && teardownBar.surface === null &&
-    mirrorActor.destroyed, 'a destroyed bar disposes its mirror actor and drops its child references');
+    mirrorActor.destroyed && !rebuilds.size, 'a destroyed bar disposes its mirror and cancels its pending rebuild');
 teardownIcon.setProperty('gicon', {name: 'network-wireless-symbolic'});
 teardownIndicators.add_child(new Icon({icon_name: 'bluetooth-symbolic'}));
 teardownFeature.disable();

@@ -4,7 +4,7 @@
 import argparse
 import ast
 from collections import deque
-from contextlib import contextmanager, ExitStack, nullcontext, redirect_stderr, suppress
+from contextlib import contextmanager, ExitStack, nullcontext, redirect_stderr, redirect_stdout, suppress
 import errno
 import fcntl
 import fnmatch
@@ -112,6 +112,8 @@ BUNDLE_REPAIR = ('Login screen helper is damaged. Run sudo ./gdm-install.sh '
 SOUND_THEME = Path('sounds/andromeda-os')
 SOUND_MARKER = '.andromeda-managed'
 SOUND_FILES = re.compile(r'[\w-]+\.(oga|disabled)', re.ASCII)
+INSTALL_MANIFEST = 'install-manifest.json'
+FIREFOX_POLICY = Path('/etc/firefox/policies/policies.json')
 # Keep these roles in sync with lib/greeterTheme.js.
 GREETER_ROLES = {'primary', 'onPrimary', 'onSurface', 'onSurfaceVariant', 'surfaceContainerHigh', 'error'}
 GREETER_OPTIONAL_ROLES = {
@@ -160,8 +162,8 @@ def reject_linked_parents(path):
             raise ValueError(f'Refusing to follow a symlink: {parent}')
 
 
-def run_command(command):
-    result = subprocess.run(command, stderr=subprocess.PIPE, text=True, check=False)
+def run_command(command, *, stdout=None):
+    result = subprocess.run(command, stdout=stdout, stderr=subprocess.PIPE, text=True, check=False)
     if result.returncode:
         reason = result.stderr.strip() or f'exited with status {result.returncode}'
         raise RuntimeError(f'{command[0]}: {reason}')
@@ -752,14 +754,22 @@ def wifi_direct_paths(destination, test_mode):
             root / WIFI_DIRECT_CLEANUP_PENDING.relative_to('/'))
 
 
-def reload_wifi_direct(test_mode):
-    if not test_mode:
+def network_manager_active():
+    try:
+        return subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'NetworkManager'],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except FileNotFoundError:
+        return False
+
+
+def reload_wifi_direct(test_mode, *, active_only=False):
+    if not test_mode and (not active_only or network_manager_active()):
         run_command(['/usr/bin/nmcli', 'general', 'reload', 'conf'])
 
 
-def restore_wifi_direct_config(test_mode):
+def restore_wifi_direct_config(test_mode, *, active_only=False):
     try:
-        reload_wifi_direct(test_mode)
+        reload_wifi_direct(test_mode, active_only=active_only)
     except (OSError, RuntimeError) as error:
         print(f'Cannot reload restored NetworkManager configuration: {error}', file=sys.stderr)
 
@@ -789,11 +799,11 @@ def uninstall_wifi_direct(destination, test_mode):
                 transaction.delete(drop_in)
                 transaction.apply()
                 changed = True
-                reload_wifi_direct(test_mode)
+                reload_wifi_direct(test_mode, active_only=True)
             yield
     except (OSError, ValueError, RuntimeError):
         if changed:
-            restore_wifi_direct_config(test_mode)
+            restore_wifi_direct_config(test_mode, active_only=True)
         raise
 
 
@@ -1488,6 +1498,16 @@ def open_gdm_config(state, test_mode):
         yield directory
 
 
+def remove_greeter_config(state, test_mode):
+    try:
+        with open_gdm_config(state, test_mode) as config:
+            remove_entry_at(config, 'andromeda', tree=True)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as error:
+        greeter_warning('Greeter config', error)
+
+
 def monitor_file_exists(directory, name):
     try:
         info = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -1606,7 +1626,7 @@ def update_greeter_monitors(state, record, test_mode, data=None):
         greeter_warning('Greeter displays', error)
 
 
-def read_session_dconf(user, keys):
+def read_session_dconf(user, keys, *, max_bytes=256):
     def send(writer):
         values = []
         environment = {'HOME': user.pw_dir, 'USER': user.pw_name,
@@ -1616,13 +1636,15 @@ def read_session_dconf(user, keys):
                 ['/usr/bin/dconf', 'read', key],
                 env=environment, capture_output=True, timeout=5, check=True)
             # An oversized value is invalid, rather than an unset preference.
-            values.append(result.stdout.decode('utf-8').strip() if len(result.stdout) <= 256 else '\n')
+            values.append(result.stdout.decode('utf-8').strip() if len(result.stdout) <= max_bytes else '\n')
         writer.write(json.dumps(values, ensure_ascii=False).encode('utf-8'))
 
-    data = read_as_installing_user(user, send, lambda reader: reader.read(4097))
+    # JSON can escape a byte as six characters, plus quotes and separators.
+    limit = len(keys) * (6 * max_bytes + 4) + 2
+    data = read_as_installing_user(user, send, lambda reader: reader.read(limit + 1))
     values = json.loads(data)
-    if len(data) > 4096 or not isinstance(values, list) or len(values) != len(keys) or \
-            any(not isinstance(value, str) or len(value) > 256 for value in values):
+    if len(data) > limit or not isinstance(values, list) or len(values) != len(keys) or \
+            any(not isinstance(value, str) or len(value.encode('utf-8')) > max_bytes for value in values):
         raise ValueError('invalid dconf settings from the installing user')
     return values
 
@@ -1987,8 +2009,8 @@ def prepare_live_directory(transaction, directory, test_mode, *, reset=False):
         os.chown(target, uid, user.pw_gid)
 
 
-def human_uid_range():
-    limits = {'UID_MIN': 1000, 'UID_MAX': 60000}
+def human_uid_range(default_max=60000):
+    limits = {'UID_MIN': 1000, 'UID_MAX': default_max}
     with suppress(OSError, UnicodeError):
         for line in LOGIN_DEFS.read_text(encoding='utf-8').splitlines():
             fields = line.partition('#')[0].split()
@@ -2284,6 +2306,207 @@ def login_configured(paths):
     return paths.dconf.is_file() and paths.locks.is_file() and paths.assets.is_dir()
 
 
+def install_manifest_path(destination, test_mode):
+    if test_mode:
+        return bundle_paths(destination, True)[0] / INSTALL_MANIFEST
+    entrypoint = Path(PATHS.get('helper', ADMIN_ENTRYPOINT))
+    return entrypoint.parent / 'andromeda' / INSTALL_MANIFEST
+
+
+def rpm_owns(rpm, path):
+    return bool(rpm and subprocess.run([rpm, '-qf', '--quiet', str(path)],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0)
+
+
+def direct_install_manifest(destination, test_mode):
+    manifest = install_manifest_path(destination, test_mode)
+    try:
+        with open_directory_path(manifest.parent, trusted=True, test_mode=test_mode) as parent, \
+                open_regular_at(parent, manifest.name) as (stream, info):
+            if info.st_uid != (os.geteuid() if test_mode else 0) or info.st_mode & 0o022:
+                return None
+            data = json.load(stream)
+        digest = data['firefoxPolicySha256']
+        if type(data['version']) is not int or data['version'] != 1 or \
+                not isinstance(data['files'], list) or \
+                (digest is not None and (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest))):
+            return None
+        if not rpm_owns(shutil.which('rpm'), destination / 'metadata.json'):
+            return data
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return None
+
+
+def remove_entry_at(parent, name, *, tree=False):
+    mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+    if tree and stat.S_ISDIR(mode):
+        shutil.rmtree(name, dir_fd=parent)
+    elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+        os.unlink(name, dir_fd=parent)
+    else:
+        raise ValueError('Unexpected file type')
+
+
+def erase_install(destination, test_mode):
+    manifest = direct_install_manifest(destination, test_mode)
+    if manifest is None:
+        return ['No trusted direct install manifest or the extension is owned by RPM']
+
+    root = destination.with_name(f'{destination.name}-system') if test_mode else Path('/')
+    helper_dir = install_manifest_path(destination, test_mode).parent
+    trees = [root / path for path in (
+        'usr/share/gnome-shell/extensions/andromeda@kent', 'usr/share/sounds/andromeda-os',
+        'usr/share/icons/Andromeda', 'usr/share/backgrounds/andromeda', 'usr/share/andromeda',
+        'var/lib/andromeda', 'usr/libexec/andromeda')]
+    retained_trees = (destination, helper_dir)
+    retry_entries = {helper_dir.parent / ADMIN_ENTRYPOINT.name, wifi_direct_paths(destination, test_mode)[1]}
+    deferred = []
+    failures = []
+    rpm = shutil.which('rpm')
+
+    def erase_tree(path):
+        try:
+            with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as parent:
+                remove_entry_at(parent, path.name, tree=True)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as error:
+            failures.append(f'{path}: {error}')
+
+    for tree in trees:
+        if tree not in retained_trees:
+            erase_tree(tree)
+
+    for entry in manifest['files']:
+        try:
+            if not isinstance(entry, str) or not entry.startswith('/') or '\0' in entry or \
+                    entry != '/' + os.path.normpath(entry).lstrip('/'):
+                raise ValueError('Invalid absolute path')
+            logical = Path(entry)
+            path = root / entry[1:]
+            if any(path.is_relative_to(tree) for tree in (*trees, *retained_trees)):
+                continue
+            firefox = logical == FIREFOX_POLICY
+            if not (firefox or 'andromeda' in entry.lower() or logical.name == f'{CHROMIUM_ID}.json'):
+                raise ValueError('Path is outside the Andromeda install')
+            if path in retry_entries:
+                deferred.append(path)
+                continue
+            with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as parent:
+                if firefox:
+                    with open_regular_at(parent, path.name) as (contents, _):
+                        if hashlib.file_digest(contents, 'sha256').hexdigest() != manifest['firefoxPolicySha256']:
+                            raise ValueError('Firefox policy has changed')
+                remove_entry_at(parent, path.name)
+            if logical.parent != Path('/') and (rpm or 'andromeda' in str(logical.parent).lower()) and \
+                    not rpm_owns(rpm, path.parent):
+                with open_directory_path(path.parent.parent, trusted=True, test_mode=test_mode) as grandparent:
+                    try:
+                        os.rmdir(path.parent.name, dir_fd=grandparent)
+                    except OSError as error:
+                        if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.EBUSY):
+                            raise
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as error:
+            failures.append(f'{entry!r}: {error}')
+
+    if not failures:
+        # Keep the code, authorization and manifest retryable until every other
+        # removal has succeeded. Rename them in order and roll back a failed rename.
+        try:
+            with Transaction() as transaction:
+                for path in [*dict.fromkeys(deferred), *retained_trees]:
+                    try:
+                        with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as parent:
+                            mode = os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode
+                    except FileNotFoundError:
+                        continue
+                    if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode) or
+                            (path in retained_trees and stat.S_ISDIR(mode))):
+                        raise ValueError(f'{path}: Unexpected file type')
+                    transaction.delete(path)
+                transaction.apply()
+        except (OSError, ValueError) as error:
+            failures.append(str(error))
+    if not test_mode:
+        for command in (['glib-compile-schemas', '/usr/share/glib-2.0/schemas'],
+                        ['systemctl', 'daemon-reload'], ['udevadm', 'control', '--reload'],
+                        ['firewall-cmd', '--reload'], ['nmcli', 'general', 'reload', 'conf']):
+            try:
+                if command[0] == 'firewall-cmd' and command_output(['firewall-cmd', '--state']) != 'running':
+                    continue
+                if command[0] == 'nmcli' and not network_manager_active():
+                    continue
+                run_command(command, stdout=sys.stderr)
+            except (OSError, RuntimeError) as error:
+                greeter_warning('Uninstall reload', error)
+    return failures
+
+
+def other_andromeda_accounts(caller):
+    names = []
+    key = '/org/gnome/shell/enabled-extensions'
+    minimum, maximum = human_uid_range(default_max=59999)
+    for user in pwd.getpwall():
+        home = Path(user.pw_dir)
+        if user.pw_uid in (caller, 65534) or not minimum <= user.pw_uid <= maximum or \
+                not user.pw_shell or Path(user.pw_shell).name in ('nologin', 'false') or \
+                not user.pw_dir or not os.path.isdir(home):
+            continue
+        try:
+            try:
+                (home / '.local/share/andromeda').lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                names.append(user.pw_name)
+                continue
+            [enabled] = read_session_dconf(user, [key], max_bytes=4096)
+            if enabled == '\n':
+                continue
+            enabled = ast.literal_eval(enabled.removeprefix('@as ')) if enabled else []
+            if not isinstance(enabled, list):
+                raise ValueError('Invalid enabled extensions')
+            if UUID not in enabled:
+                continue
+        except (OSError, ValueError, SyntaxError, RuntimeError):
+            pass
+        names.append(user.pw_name)
+    return sorted(names)
+
+
+def uninstall_session(destination, test_mode):
+    def send(line):
+        print(' '.join(line.splitlines()), flush=True)
+
+    caller = int(os.environ.get('PKEXEC_UID', '0'))
+    send(f'OTHERS {",".join(other_andromeda_accounts(caller))}')
+    choice = sys.stdin.readline(32).rstrip('\n')
+    if choice == 'account':
+        send('DONE')
+    if choice != 'machine':
+        return 0
+
+    command = [sys.executable, '-I', str(HELPER), 'purge']
+    if test_mode:
+        command += ['--dest', str(destination), '--no-dconf', '--no-greeter']
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end='')
+    if result.returncode:
+        send(f'FAILED {result.stderr.strip() or f"Purge exited with status {result.returncode}"}')
+        return 1
+    send('PURGED')
+    if sys.stdin.readline(32).rstrip('\n') == 'erase':
+        with redirect_stdout(sys.stderr):
+            failures = erase_install(destination, test_mode)
+        send(f'ERASE-FAILED {"; ".join(failures)}' if failures else 'ERASED')
+        return int(bool(failures))
+    return 0
+
+
 def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False):
     installed = destination.is_dir()
     helper_owned = installed and (destination / COPY_MARKER).is_file()
@@ -2300,6 +2523,7 @@ def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False):
               'plymouth': plymouth_status(themes)}
     if as_json:
         result['wifiDirect'] = wifi_direct_status(destination, test_mode)
+        result['directInstall'] = direct_install_manifest(destination, test_mode) is not None
         print(json.dumps(result))
     else:
         print(f'{destination}: ' + (f'installed (version {version})' if installed else 'not installed') +
@@ -2329,6 +2553,21 @@ def package_present(package_id):
     return False
 
 
+def package_installed(manager, name):
+    command = {'dnf': ['rpm', '-q', '--quiet'],
+               'pacman': ['pacman', '-Qq'],
+               'apt-get': ['dpkg-query', '-W', '-f=${db:Status-Status}']}[manager]
+    if not shutil.which(command[0]):
+        return None
+    try:
+        result = subprocess.run([*command, '--', name], capture_output=True, text=True)
+    except OSError:
+        return None
+    if result.returncode not in (0, 1):
+        return None
+    return result.returncode == 0 and (manager != 'apt-get' or result.stdout == 'installed')
+
+
 def packages_install(ids, test_mode, destination):
     remaining = [package_id for package_id in ids if not package_present(package_id)]
     commands = [('dnf', ['install', '-y']), ('pacman', ['-S', '--noconfirm', '--needed']),
@@ -2355,6 +2594,7 @@ def packages_install(ids, test_mode, destination):
         return [], ''
     if not manager:
         return remaining, 'No supported package manager'
+    missing = [name for name in names if package_installed(manager, name) is False]
     if manager == 'apt-get':
         try:
             run_command(recorded[0])
@@ -2372,6 +2612,9 @@ def packages_install(ids, test_mode, destination):
                 run_command([manager, *options, *PACKAGES[package_id][manager]])
             except (OSError, RuntimeError) as retry_error:
                 message = str(retry_error)
+    installed = [name for name in dict.fromkeys(missing) if package_installed(manager, name)]
+    if installed:
+        print(f'INSTALLED packages {",".join(installed)}', flush=True)
     return [package_id for package_id in remaining if not package_present(package_id)], ' '.join(message.splitlines())
 
 
@@ -2543,7 +2786,7 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
                         choices=('install', 'configure', 'uninstall', 'remove', 'purge', 'status',
                                  'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install',
                                  'migrate-wifi-direct', 'wifi-direct-install', 'browser', 'install-update',
-                                 'refresh-login'))
+                                 'refresh-login', 'uninstall-session'))
     parser.add_argument('settings', nargs='*', metavar='ARG',
                         help='Package ids for packages-install, or KEY=true|false settings')
     parser.add_argument('--source', type=Path,
@@ -2612,7 +2855,7 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         browser_action = args.settings.pop()
     if args.action == 'remove':
         args.action = 'uninstall'
-    if args.settings and args.action in ('status', 'purge', 'plymouth-enable', 'plymouth-disable',
+    if args.settings and args.action in ('status', 'purge', 'uninstall-session', 'plymouth-enable', 'plymouth-disable',
                                          'packages-install', 'migrate-wifi-direct', 'wifi-direct-install'):
         parser.error(f'{args.action} does not accept settings')
     settings = {}
@@ -2641,6 +2884,8 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         raise PermissionError('Administrator privileges are required (run as root through pkexec or sudo)')
     if has_test_flags and not test_mode:
         parser.error('Test mode requires --dest DIR --no-dconf --no-greeter together')
+    if args.action == 'uninstall-session':
+        return uninstall_session(destination, test_mode)
     if browser_action:
         browser_command(browser_action, destination, args.source, test_mode)
         return 0
@@ -2855,6 +3100,7 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
             with suppress(OSError):
                 browser.archive.parent.rmdir()
         if purging:
+            remove_greeter_config(paths.state, test_mode)
             if previous.parent.is_symlink():
                 raise ValueError('The Plymouth state directory must not be a symlink')
             # The display cleanup may have kept its record for a retry.

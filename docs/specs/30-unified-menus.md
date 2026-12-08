@@ -234,3 +234,8 @@ menu surface (child notification rows have their own Right binding), Activities 
 and final modal-count checks. Failures include menu, focus, pointer, dummy-open and grab details.
 Included in the full run, shots and dedicated `qs-note` mode.
 Runtime validation is pending; no probe was run inside the sandbox.
+
+## Rev 11 — submenus use the inset tray (user, 2026-12-07)
+
+Expanded submenu rows sit in the inset tray defined in spec 16 Rev 17 (rounded translucent
+surface under the header, shorter child rows, shared icon column only when a row has an icon).

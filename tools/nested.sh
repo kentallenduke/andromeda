@@ -55,6 +55,7 @@
 #
 # The window receives the shell's picture over PipeWire, so it uses the session's PipeWire socket; sounds go to
 # the session's Pulse socket (PULSE_SERVER), since the private runtime dir has none.
+# Pulse caches samples by event name, so a nested shell must use the session's sound theme.
 # Everything writable lives in a throwaway home with a private session bus: settings come from
 # a keyfile (never dconf), and your real settings are only read, to copy them in.
 # The system bus is real by default, so Suspend in the nested power menu suspends this laptop.
@@ -334,6 +335,40 @@ ${NESTED_TEXT_SCALE:+text-scaling-factor=$NESTED_TEXT_SCALE}
 button-layout='appmenu:minimize,maximize,close'
 [org/gnome/shell/extensions/andromeda]
 KF
+if ! SOUND_THEME=$(gsettings get org.gnome.desktop.sound theme-name 2>/dev/null); then
+  SOUND_THEME=
+  if [ -f /usr/share/sounds/andromeda-os/index.theme ]; then
+    SOUND_THEME="'andromeda-os'"
+  fi
+fi
+NESTED_DATA_DIRS=/usr/local/share:/usr/share
+if [ -n "$USER_APPS" ]; then
+  NESTED_DATA_DIRS=${XDG_DATA_DIRS:-$NESTED_DATA_DIRS}
+fi
+THEME_NAME=$SOUND_THEME
+case "$THEME_NAME" in
+  \'*\'|\"*\") THEME_NAME=${THEME_NAME:1:-1} ;;
+esac
+if [[ $THEME_NAME =~ ^[[:alnum:]_.-]+$ && $THEME_NAME != . && $THEME_NAME != .. ]]; then
+  SOUND_THEME="'$THEME_NAME'"
+  USER_SOUND_THEME=${XDG_DATA_HOME:-$HOME/.local/share}/sounds/$THEME_NAME
+  if [[ ! -L $USER_SOUND_THEME && -d $USER_SOUND_THEME ]]; then
+    IFS=: read -r -a SOUND_DIRS <<< "$NESTED_DATA_DIRS"
+    SYSTEM_SOUND_THEME=
+    for DIR in "${SOUND_DIRS[@]}"; do
+      if [[ $DIR == /* && -f $DIR/sounds/$THEME_NAME/index.theme ]]; then
+        SYSTEM_SOUND_THEME=$DIR
+        break
+      fi
+    done
+    if [ -z "$SYSTEM_SOUND_THEME" ]; then
+      mkdir -p "$H/.local/share/sounds"
+      cp -a -- "$USER_SOUND_THEME" "$H/.local/share/sounds/"
+    fi
+  fi
+else
+  SOUND_THEME=
+fi
 # Stash's lists hold private file paths and aren't needed here.
 # dconf dump lists child paths (e.g. [phone/messaging]) after the top-level keys. They are held
 # back until the end, so the overrides echoed below still land in the andromeda group.
@@ -369,6 +404,17 @@ for pair in "${SETS[@]}"; do
   echo "$pair" >> "$KEYFILE"
 done
 cat "$SUBGROUPS" >> "$KEYFILE"
+if [[ -n $SOUND_THEME || $MODE == gdm ]]; then
+  {
+    printf '\n[org/gnome/desktop/sound]\n'
+    if [ -n "$SOUND_THEME" ]; then
+      printf 'theme-name=%s\n' "$SOUND_THEME"
+    fi
+    if [ "$MODE" = gdm ]; then
+      printf 'event-sounds=false\n'
+    fi
+  } >> "$KEYFILE"
+fi
 # A fixed sample location: automatic location needs a geolocation permission the private
 # permission store doesn't have.
 if [ -n "$SAMPLE_DATA" ]; then
@@ -515,7 +561,7 @@ run_shell() {
     ${NESTED_DEBUG:+SHELL_DEBUG=backtrace-warnings} ${FAKE_FINGERPRINT_OUT:+FAKE_FINGERPRINT_OUT="$FAKE_FINGERPRINT_OUT"} \
     ${FAKE_FINGERPRINT_DEMO:+FAKE_FINGERPRINT_DEMO="$FAKE_FINGERPRINT_DEMO"} \
     ${FAKE_FINGERPRINT_WINDOW:+FAKE_FINGERPRINT_WINDOW="$FAKE_FINGERPRINT_WINDOW"} \
-    ${CAPTURE_DEMO_OUT:+CAPTURE_DEMO_OUT="$CAPTURE_DEMO_OUT"} ${TEXT_PASTE_OUT:+TEXT_PASTE_OUT="$TEXT_PASTE_OUT"} ${USER_APPS:+XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"} \
+    ${CAPTURE_DEMO_OUT:+CAPTURE_DEMO_OUT="$CAPTURE_DEMO_OUT"} ${TEXT_PASTE_OUT:+TEXT_PASTE_OUT="$TEXT_PASTE_OUT"} ${USER_APPS:+XDG_DATA_DIRS="$NESTED_DATA_DIRS"} \
     ANDROMEDA_UNINSTALL_FAKE=1 ANDROMEDA_UNINSTALL_FAKE_APPS="${ANDROMEDA_UNINSTALL_FAKE_APPS:-}" \
     ANDROMEDA_UNINSTALL_FAKE_RESULT="${ANDROMEDA_UNINSTALL_FAKE_RESULT:-success}" \
     "${SHELL_PREFIX[@]}" dbus-run-session -- bash -c '

@@ -1344,3 +1344,70 @@ Amends Rev 34 G's "Device theme stays: menus ..." line.
 **Fix (2026-12-01).** The GDM keyboard-focus probe checks that the separate Rev 36 ring is mapped,
 fully opaque, and paints a 3 px border in the greeter's primary color. The avatar's immediate
 parent is now the inset that holds the avatar.
+
+## Rev — Faster greeter scene changes (2026-12-07)
+
+St restyled the entire greeter when the scene theme changed, then did it again when the menu variant class flipped.
+The prepared greeter stylesheet now includes the active variant and omits desktop-only rules. The user grid
+resolves its hidden styles when it is needed again, and the three-entry theme cache keeps prepared scenes until
+another scene needs the space. The separate card probe uses a primary output large enough to fit the 1600×900
+logical-pixel cutoff at its configured scale.
+
+## Rev — Yield while preparing login scene colors (2026-12-07)
+
+A user pick with a cold stylesheet could stall the greeter even when its wallpaper was ready.
+The greeter keeps preparing likely scenes ahead of time and renders misses in small idle slices.
+The shared stylesheet sources are filtered once per variant, and rules for features absent from GDM are omitted.
+Changing the user list or closing the greeter cancels pending preparation. The prepared cache still holds three
+themes, and the selected theme installs after motion and open menus have cleared.
+
+## Rev — Measure and streamline the account pick (2026-12-07)
+
+Selecting a listed account called prompt setup twice. The greeter now prepares the selected user once and starts
+stock verification with that prompt. It sets the prompt's focus style before the users-page transition maps it
+and clears the style if verification leaves focus elsewhere. The scene probe records theme swaps while the prompt
+was hidden, synchronous restyles and time within the pick, with a separate sample after a forced garbage collection.
+
+## Rev — Warm password styles before an account pick (2026-12-07)
+
+Showing the password prompt could match its styles from scratch, and leaving an account tile could restyle it twice.
+When the account grid is idle, the hidden prompt resolves the likely account's focused styles in small slices and
+restores its live styles after each slice. The tile clears both focus and selection styles together and keeps its
+existing focus ring. The probe times picks with Quick Settings closed and checks menu deferral and idle warming separately.
+
+## Rev — Keep login style warming on stage (2026-12-07)
+
+The prompt warm-up could rebuild an avatar mid-walk and style its detached children, or ask an empty QR widget to render.
+It now warms visible, stage-attached St children and skips subtrees with JavaScript style handlers. The prompt stays hidden.
+The scene probe records when its largest heartbeat gap starts relative to the pick, the work it overlaps, and the longest
+warm slice. The performance limits stay at 50 ms per block and 80 ms of measured work after the pick.
+
+## Rev — Skip Avatar and QR code branches while warming (2026-12-07)
+
+The login prompt warm-up threw when GJS exposed an St style handler as an object, leaving account picks to resolve
+styles on demand. The walk now warms visible, stage-attached St widgets and skips the stock Avatar and QR code
+branches, whose style handlers rebuild children or generate a code. If a warm slice throws, it restores the prompt
+styles, logs the error once, and removes that idle source.
+
+## Rev — Warm the selected account before opening its prompt (2026-12-07)
+
+Stock prompt setup replaced the avatar after warm-up. The grid now prepares the likely account widget and empty
+password field, resolves the avatar before visiting its current children, and still skips QR codes.
+A theme swap restarts warming for the hidden prompt and the tile's focus-out style. Clock ink samples are
+reused at the same wallpaper crop, and the light sheet updates panel buttons after the final fade frame.
+The scene probe times picks with prefetched themes and checks a forced cold render separately on the grid.
+
+## Rev — Settle greeter ink and grid changes before redraw (2026-12-07)
+
+The light sheet could stall after the last fade frame while St restyled the panel buttons together.
+The greeter warms Quick Settings for likely light picks and switches the buttons in two dispatches before redraw,
+so the contrast strip and ink change together on screen. A scroll to a newly added distant account commits the
+destination during repack, and hidden prompt warming leaves the grid alone through its first layout.
+Hidden row styles refresh outside the theme install, and the generated greeter sheet omits desktop panel selectors.
+
+## Rev — Measure the painted grid clip during a distant account jump (2026-12-07)
+
+A pending relayout could make the distant account probe read the viewport's zero preferred width.
+The narrow login layout had already placed the destination items inside its 570 px clip.
+The probe now samples the stored clip and item bounds from the first painted frame until the viewport has a current
+allocation. A zero-width frame or a destination item outside the clip still fails the check.

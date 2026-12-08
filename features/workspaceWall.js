@@ -12,8 +12,8 @@ import {rubberBand} from '../lib/easing.js';
 
 let loggedMissingBaseDistance = false;
 
-// Spec 12 Rev 57: the horizontal gap between desks, in logical px.
-const DESK_SPACING = 200;
+// Spec 12 Rev 69 sets the horizontal desk gap as a share of the monitor width in stage px.
+const DESK_SPACING_RATIO = 0.13;
 // Swiping toward a workspace that doesn't exist pulls the workspaces after the fingers into a
 // black edge, like ChromeOS's RootWindowDeskSwitchAnimator::UpdateSwipeAnimation, then springs
 // back over kContinuousAnimationDuration with FAST_OUT_SLOW_IN. The pull is rubber-banded so it
@@ -195,7 +195,7 @@ export class WorkspaceWallFeature {
                 const width = this._monitor.width;
                 if (this._andromedaDeskSpacing === undefined) {
                     this._andromedaDeskSpacing = feature._baseDistanceDescriptor === original
-                        ? DESK_SPACING * St.ThemeContext.get_for_stage(global.stage).scale_factor
+                        ? Math.round(DESK_SPACING_RATIO * width)
                         : original.get.call(this) - width;
                     // Keep the spacing when disable() restores the prototype getter.
                     Object.defineProperty(this, 'baseDistance', override);

@@ -10,7 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
 import {clearSoundThemeCache} from '../../lib/soundTheme.js';
-import {installBundledSoundTheme} from '../../setup/soundTheme.js';
+import {syncBundledSoundTheme} from '../../setup/soundTheme.js';
 
 function bounds(actor) {
     const rect = actor.get_transformed_extents();
@@ -909,7 +909,7 @@ export async function quickShareProbe(ext, check, {
     let panel = null;
     try {
         if (feature) {
-            installBundledSoundTheme(ext.path, {systemData: []});
+            await syncBundledSoundTheme(ext.path, {systemData: []});
             sound.set_string('theme-name', 'andromeda-os');
             clearSoundThemeCache();
             sound.set_boolean('event-sounds', true);

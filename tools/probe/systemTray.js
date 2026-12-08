@@ -274,8 +274,12 @@ export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featur
         pointer.notify_discrete_scroll(GLib.get_monotonic_time(), Clutter.ScrollDirection.UP, Clutter.ScrollSource.WHEEL);
         await until('scroll calls Scroll', () => calls('Telegram').some(call =>
             call.method === 'Scroll' && call.args[0] === 120 && call.args[1] === 'vertical'));
+        const rtl = feature._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const telegramX = find('Telegram')?.button.allocation.x1;
+        const signalX = find('Signal')?.button.allocation.x1;
+        check('system-tray: icons follow reading order', rtl ? telegramX > signalX : telegramX < signalX, state());
         find('Telegram')?.button.grab_key_focus();
-        await key(Clutter.KEY_Right);
+        await key(rtl ? Clutter.KEY_Left : Clutter.KEY_Right);
         check('system-tray: keyboard arrows move focus', global.stage.key_focus === find('Signal')?.button, state());
         const beforeEnter = count('Signal', 'Activate');
         await key(Clutter.KEY_Return);
@@ -326,7 +330,10 @@ export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featur
             const layouts = count('Telegram', 'GetLayout');
             await control('Telegram', 'Changed');
             await until('live LayoutUpdated refreshes', () => count('Telegram', 'GetLayout') > layouts);
-            await until('submenu remains open after update', () => feature._appMenu?._rows?.get(7)?.menu.isOpen);
+            await until('submenu remains open in an inset tray after update', () => {
+                const submenu = feature._appMenu?._rows?.get(7)?.menu;
+                return submenu?.isOpen && submenu.actor.has_style_class_name('andromeda-menu-tray');
+            });
             await click(() => feature._appMenu?._rows?.get(3));
             await until('menu click delivers Event clicked', () => calls('Telegram').some(call =>
                 call.method === 'Event' && call.args[0] === 3 && call.args[1] === 'clicked'));
@@ -370,6 +377,16 @@ export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featur
             await click(() => find('Telegram')?.button, 3);
             await until(`${name} Telegram menu ready for screenshot`, () => menuReady('Telegram') &&
                 count('Telegram', 'GetLayout') > beforeMenu && !!bounds(feature._appMenu?._rows?.get(9)));
+            await click(() => feature._appMenu?._rows?.get(7));
+            let hasTray, labelXs;
+            await until(`${name} Telegram submenu has an inset tray with aligned labels`, () => {
+                const submenu = feature._appMenu?._rows?.get(7)?.menu;
+                if (!submenu?.isOpen || submenu.actor.get_transition('height'))
+                    return false;
+                hasTray = submenu.actor.has_style_class_name('andromeda-menu-tray');
+                labelXs = submenu._getMenuItems().map(row => bounds(row.label)?.[0]);
+                return hasTray && labelXs.length > 1 && Math.max(...labelXs) - Math.min(...labelXs) <= 1;
+            }, 5000, () => ({hasTray, labelXs}));
             await shot(`tray-menu-${name}`, feature._panel.menu._boxPointer, 80);
             feature._panel.menu.close({animate: false});
             await until(`${name} screenshot popup cleaned up`, () => !feature._appMenu && !feature._resetId &&

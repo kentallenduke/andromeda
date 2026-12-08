@@ -2,9 +2,11 @@
 // or connecting to a real session bus. Called by phone-devices-test.js.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp} from '../lib/phoneNotificationSections.js';
+import {findCode} from '../lib/copyCode.js';
+import {findPhoneNotificationLink, HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp} from '../lib/phoneNotificationSections.js';
 import {PhonePairing} from '../lib/phoneState.js';
 import {notificationSound} from '../lib/alertSounds.js';
+import {canOpenQuickShareLink} from '../lib/quickShare.js';
 
 function load(root, path, names, values, className) {
     const file = root.resolve_relative_path(path);
@@ -121,16 +123,36 @@ export async function phoneShellTests(root, assert, Signals) {
             Object.assign(this, params);
             this.children = [];
         }
-        add_child(child) { this.children.push(child); }
+        add_child(child) { this.insert_child_at_index(child, this.children.length); }
+        insert_child_at_index(child, index) { this.children.splice(index, 0, child); child.parent = this; }
+        insert_child_below(child, sibling) { this.insert_child_at_index(child, this.children.indexOf(sibling)); }
+        set_child_at_index(child, index) { this.remove_child(child); this.insert_child_at_index(child, index); }
+        remove_child(child) { this.children.splice(this.children.indexOf(child), 1); child.parent = null; }
+        get_first_child() { return this.children[0]; }
+        get_n_children() { return this.children.length; }
+        get_parent() { return this.parent; }
+        set_child(child) {
+            for (const previous of [...this.children])
+                this.remove_child(previous);
+            if (child)
+                this.add_child(child);
+        }
         hide() { this.visible = false; }
         show() { this.visible = true; }
-        destroy() { this.destroyed = true; }
+        destroy() {
+            this.parent?.remove_child(this);
+            for (const child of [...this.children])
+                child.destroy();
+            this.emit('destroy');
+            this.destroyed = true;
+        }
     }
     class Entry extends Widget {
         constructor(params) { super(params); this.clutter_text = new ObjectSignals(); this.text = ''; }
         grab_key_focus() { this.clutter_text.emit('key-focus-in'); }
     }
-    class Notification extends ObjectSignals {
+    const NotificationDestroyedReason = {DISMISSED: 2, SOURCE_CLOSED: 3, REPLACED: 4};
+    class BaseNotification extends ObjectSignals {
         constructor(id, source) { super(); this.id = id; this.source = source; this.actions = []; }
         addAction(label, callback) {
             const action = {label, activate: callback};
@@ -138,23 +160,55 @@ export async function phoneShellTests(root, assert, Signals) {
             this.emit('action-added', action);
             return action;
         }
-        removeAction(action) { this.actions.splice(this.actions.indexOf(action), 1); this.emit('action-removed', action); }
-        destroy(reason) { this.emit('destroy', reason); }
+        removeAction(action) {
+            assert(this.actions.includes(action), 'removes an owned action once');
+            this.actions.splice(this.actions.indexOf(action), 1);
+            this.emit('action-removed', action);
+        }
+        clearActions() {
+            for (const action of this.actions)
+                this.emit('action-removed', action);
+            this.actions = [];
+        }
+        activate() { this.emit('activated'); this.destroy(); }
+        destroy(reason = NotificationDestroyedReason.DISMISSED) { this.destroyed = reason; this.emit('destroy', reason); }
+    }
+    class Notification extends BaseNotification {
+        activate() { this.source.open(); super.activate(); }
     }
     class Source extends ObjectSignals {
         constructor(appId) { super(); this._appId = appId; this.notifications = []; this.policy = {enableSound: true}; }
         addNotification(notification) { this.notifications.push(notification); this.emit('notification-added', notification); }
+        open() { stockOpens++; }
     }
-    let stockActions = 0;
+    let stockActions = 0, stockOpens = 0;
     class Message {
         constructor(notification) {
             this.notification = notification;
             this._actions = new Map();
+            this._actionBin = new Widget();
             notification.connect('action-added', (_notification, action) => this._addAction(action));
-            notification.connect('action-removed', (_notification, action) => this._actions.get(action)?.destroy());
+            notification.connect('action-removed', (_notification, action) => {
+                this._actions.get(action)?.destroy();
+                this._actions.delete(action);
+            });
+            for (const action of notification.actions)
+                this._addAction(action);
         }
-        _addAction() { stockActions++; }
-        setActionArea(area) { this.area = area; }
+        _addAction(action) {
+            stockActions++;
+            if (!this._buttonBox) {
+                this._buttonBox = new Widget();
+                this.setActionArea(this._buttonBox);
+            }
+            if (this._buttonBox.get_n_children() >= 3)
+                return;
+            const button = new Widget({label: action.label});
+            button.connect('clicked', () => action.activate());
+            this._actions.set(action, button);
+            this._buttonBox.add_child(button);
+        }
+        setActionArea(area) { this.area = area; this._actionBin.set_child(area); }
         close() { this.closed = true; }
         emit() {}
     }
@@ -167,15 +221,34 @@ export async function phoneShellTests(root, assert, Signals) {
     const other = new Source('org.example.App');
     tray.getSources = () => [own, other];
     const sent = [];
+    const launches = [];
+    const warnings = [];
+    const launchContext = {};
+    const sessionMode = {currentMode: 'user'};
     let showBanners = true, now = 0, buzzes = 0;
     const fakeGio = {DBus: {session: {
         call(...args) { sent.push(args); args.at(-1)({call_finish() {}}, {}); },
-    }}, DBusCallFlags: Gio.DBusCallFlags, File: Gio.File, FileIcon: Gio.FileIcon, ThemedIcon: Gio.ThemedIcon,
+    }}, AppInfo: {
+        launch_default_for_uri_async(uri, context, cancellable, callback) { launches.push({uri, context, cancellable, callback}); },
+        launch_default_for_uri_finish(ok) { if (!ok) throw new Error('Handler failure'); },
+    }, DBusCallFlags: Gio.DBusCallFlags, File: Gio.File, FileIcon: Gio.FileIcon, ThemedIcon: Gio.ThemedIcon,
         BytesIcon: Gio.BytesIcon, Cancellable: Gio.Cancellable, Settings: class {
             constructor({schema_id}) { assert(schema_id === 'org.gnome.desktop.notifications', 'checks the banner schema'); }
             get_boolean(key) { return key === 'show-banners' && showBanners; }
         }};
-    const glib = Object.create(GLib, {get_monotonic_time: {value: () => now}});
+    const idles = new Map();
+    let nextIdle = 0;
+    const glib = Object.create(GLib, {
+        get_monotonic_time: {value: () => now},
+        idle_add: {value: (_priority, callback) => { idles.set(++nextIdle, callback); return nextIdle; }},
+        source_remove: {value: id => { if (!idles.delete(id)) GLib.source_remove(id); }},
+    });
+    const flushIdles = () => {
+        for (const [id, flush] of idles) {
+            idles.delete(id);
+            assert(flush() === GLib.SOURCE_REMOVE, 'a notification rescan is a one-shot idle');
+        }
+    };
     const loads = [], frames = [];
     const image = {
         next_frame_async(cancellable, callback) { frames.push({cancellable, finish: ok => callback(image, ok)}); },
@@ -193,17 +266,37 @@ export async function phoneShellTests(root, assert, Signals) {
             return image;
         },
     };
-    const NotificationDestroyedReason = {DISMISSED: 2, SOURCE_CLOSED: 3, REPLACED: 4};
-    const wrapNotificationAddAction = load(root, 'lib/notificationOverflow.js',
-        ['NotificationMessage'], [Message], 'wrapNotificationAddAction');
+    const st = {BoxLayout: Widget, Button: Widget, Entry, ClipboardType: {CLIPBOARD: 1}};
+    const main = {messageTray: tray, sessionMode};
+    const focusGroups = new Set();
+    const shellGlobal = {
+        get_current_time: () => 10,
+        focus_manager: {
+            add_group: row => focusGroups.add(row),
+            remove_group: row => focusGroups.delete(row),
+        },
+        create_app_launch_context(timestamp, workspace) {
+            assert(timestamp === 0 && workspace === -1, 'link activation uses the current desk launch context');
+            return launchContext;
+        },
+    };
+    const holdStable = () => () => {};
+    const styleNotificationCardAction = (button, primary, accessibleName) => Object.assign(button, {primary, accessibleName});
+    const {wrapNotificationAddAction, addOverflowButton, removeEmptyNotificationButtonRow} = load(root,
+        'lib/notificationOverflow.js', ['NotificationMessage', 'Clutter', 'St', 'global', 'holdStable', 'stable'],
+        [Message, {Orientation: {VERTICAL: 1}, ActorAlign: {END: 1}}, st, shellGlobal, holdStable, actor => actor],
+        '({wrapNotificationAddAction, addOverflowButton, removeEmptyNotificationButtonRow})');
     const featureClass = load(root, 'features/phone/notifications.js',
         ['Gio', 'GLib', 'Gly', 'St', 'Main', 'MessageTray', 'NotificationDaemon', 'global',
-            'wrapNotificationAddAction', 'HIDDEN_PHONE_CODE_BODY', 'isHiddenPhoneNotification', 'phoneNotificationApp'],
-        [fakeGio, glib, {Loader: {new_for_bytes: () => loader}}, {BoxLayout: Widget, Button: Widget, Entry},
-            {messageTray: tray}, {NotificationDestroyedReason},
-            {GtkNotificationDaemonAppSource: Source},
-            {get_current_time: () => 10, focus_manager: {add_group() {}}},
-            wrapNotificationAddAction, HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp], 'PhoneNotifications');
+            'wrapNotificationAddAction', 'HIDDEN_PHONE_CODE_BODY', 'isHiddenPhoneNotification', 'phoneNotificationApp',
+            'findPhoneNotificationLink', 'canOpenQuickShareLink', 'styleNotificationCardAction',
+            'addOverflowButton', 'removeEmptyNotificationButtonRow', 'holdStable', 'console'],
+        [fakeGio, glib, {Loader: {new_for_bytes: () => loader}}, st, main,
+            {Notification: BaseNotification, NotificationDestroyedReason}, {GtkNotificationDaemonAppSource: Source}, shellGlobal,
+            wrapNotificationAddAction, HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp,
+            findPhoneNotificationLink, canOpenQuickShareLink,
+            styleNotificationCardAction, addOverflowButton, removeEmptyNotificationButtonRow, holdStable,
+            {warn: message => warnings.push(message)}], 'PhoneNotifications');
     // This is Andromeda's existing per-instance tray wrapper, capturing stock.
     const stockAdd = own.addNotification;
     let resized = 0;
@@ -405,4 +498,196 @@ export async function phoneShellTests(root, assert, Signals) {
         pendingFrame.gicon instanceof Gio.BytesIcon && !feature._iconResults.size,
     'cancelled callbacks cannot decode another frame, cache a result or change a notification');
     print('Phone notification icons: async frame failure, deduplication, destruction, cache bound and cancellation PASS');
+
+    own.notifications.length = other.notifications.length = 0;
+    class LinkNotification extends Notification {
+        addAction(label, callback) {
+            const action = super.addAction(label, () => {
+                callback();
+                this.destroy();
+            });
+            action.callback = callback;
+            return action;
+        }
+    }
+    const uri = 'https://www.example.com/a';
+    const openAction = item => item.actions.find(action => action.label.startsWith('Open '));
+    const makeLink = (id, body = uri) => Object.assign(new LinkNotification(id, own), {body});
+    const post = (id, body) => {
+        const item = makeLink(id, body);
+        own.addNotification(item);
+        return item;
+    };
+    const stockLabels = view => view._buttonBox.children.map(button => button.label);
+    const viewRows = view => view.area.children.map(row => row.children.map(button => button.label).join(','));
+    const copyClass = load(root, 'features/copyCode.js',
+        ['St', 'Main', 'GLib', 'FdoNotificationDaemonSource', 'GtkNotificationDaemonAppSource', 'findCode',
+            'wrapNotificationAddAction', 'addOverflowButton', 'removeEmptyNotificationButtonRow', 'holdStable',
+            'styleNotificationCardAction', 'HIDDEN_PHONE_CODE_BODY', 'isHiddenPhoneNotification'],
+        [st, main, glib, class {}, Source, findCode, wrapNotificationAddAction, addOverflowButton,
+            removeEmptyNotificationButtonRow, holdStable, styleNotificationCardAction, HIDDEN_PHONE_CODE_BODY,
+            isHiddenPhoneNotification], 'CopyCodeFeature');
+    const copy = new copyClass();
+
+    copy.enable();
+    const copyFirst = post('device|copy-first', `Your sign-in code is 482913. See ${uri}`);
+    copyFirst.addAction('Phone action', () => {});
+    const copyView = new Message(copyFirst);
+    flushIdles();
+    feature.enable();
+    flushIdles();
+    const copyFirstOpen = openAction(copyFirst);
+    const openButton = copyView._actions.get(copyFirstOpen);
+    assert(stockLabels(copyView).join(',') === 'Copy 482913,Open example.com,Phone action' &&
+        openButton.accessibleName === 'Open link to example.com' && !openButton.primary && openButton.can_focus,
+    'Open is focusable and secondary between the existing Copy and phone actions');
+    const latePhoneAction = copyFirst.addAction('Late phone action', () => {});
+    flushIdles();
+    assert(viewRows(copyView).join('|') === 'Copy 482913|Open example.com|Phone action,Late phone action',
+        'a late fourth action moves Open and Copy to overflow in the right order');
+    const copyNewView = new Message(copyFirst);
+    assert(viewRows(copyNewView).join('|') === viewRows(copyView).join('|'), 'new views preserve overflow order');
+    copyFirst.removeAction(latePhoneAction);
+    flushIdles();
+    assert(stockLabels(copyView).join(',') === 'Copy 482913,Open example.com,Phone action' &&
+        copyView.area === copyView._buttonBox, 'dropping below overflow capacity restores the stock row');
+    copyFirst.removeAction(copyFirst.actions.find(action => action.label === 'Phone action'));
+    copyFirst.body = 'Your sign-in code is 482913.';
+    copyFirst.emit('notify::body');
+    flushIdles();
+    assert(stockLabels(copyView).join() === 'Copy 482913', 'removing Open preserves the Copy chip');
+
+    copy.disable();
+    assert(!copyView.area && !copyNewView.area, 'Copy still removes its empty stock rows after Open is removed');
+    const openFirst = post('device|open-first', `Your sign-in code is 482913. See ${uri}`);
+    openFirst.addAction('Phone action', () => {});
+    const openView = new Message(openFirst);
+    copy.enable();
+    flushIdles();
+    assert(stockLabels(openView).join(',') === 'Copy 482913,Open example.com,Phone action',
+        'a late Copy button moves in front of Open');
+    copy.disable();
+    flushIdles();
+    const overflow = makeLink('device|overflow');
+    for (let i = 1; i <= 3; i++)
+        overflow.addAction(`Phone action ${i}`, () => {});
+    const overflowView = new Message(overflow);
+    own.addNotification(overflow);
+    assert(viewRows(overflowView).join('|') === 'Open example.com|Phone action 1,Phone action 2,Phone action 3',
+        'Open gets the leading overflow row when stock already has three buttons');
+    const replyWithLink = post('device|with-reply|12345678-1234-4123-8123-123456789abc');
+    const replyView = new Message(replyWithLink);
+    assert(replyView._buttonBox.children[0] === replyView._actions.get(openAction(replyWithLink)) &&
+        replyView._buttonBox.children[1] === replyView._actions.get(replyWithLink.actions[0]), 'Open precedes Reply');
+    const clearedOpen = openAction(replyWithLink);
+    replyWithLink.clearActions();
+    flushIdles();
+    assert(replyWithLink.actions.length === 1 && openAction(replyWithLink) !== clearedOpen && openAction(replyWithLink),
+        'stock action clearing alone restores exactly one Open action');
+
+    for (const item of [makeLink('device|pair-request'), makeLink('device|call'),
+        Object.assign(makeLink('device|hidden', HIDDEN_PHONE_CODE_BODY), {title: uri}),
+        Object.assign(new LinkNotification('device|local', other), {body: uri}), makeLink('phone-link-local')]) {
+        item.source.addNotification(item);
+        assert(!openAction(item) && !Object.hasOwn(item, 'activate'), 'excluded and computer cards have no link affordance');
+    }
+
+    const updated = post('device|updated');
+    const updateView = new Message(updated);
+    const oldAction = openAction(updated);
+    updated.title = 'Updated title';
+    updated.emit('notify::title');
+    updated.clearActions();
+    updated.addAction('Phone action', () => {});
+    updated.body = `https://${'a'.repeat(31)}.example/a`;
+    updated.emit('notify::body');
+    assert(idles.size === 1, 'title, body and stock action clearing share a single rescan');
+    flushIdles();
+    const updatedAction = openAction(updated);
+    assert(updated.actions.length === 2 && updatedAction !== oldAction && updatedAction.label === 'Open link' &&
+        updateView._actions.get(updatedAction).accessibleName === `Open link to ${'a'.repeat(31)}.example`,
+    'the repost replaces the old button and retains the long host in its accessible name');
+    const removedActivate = updated.activate.bind(updated);
+    updated.body = 'Plain notification';
+    updated.emit('notify::body');
+    flushIdles();
+    assert(!openAction(updated) && !Object.hasOwn(updated, 'activate') && stockLabels(updateView).join() === 'Phone action',
+        'removing a link removes its action and instance override');
+    oldAction.callback();
+    assert(!launches.length && !updated.destroyed, 'the old callback does nothing after its link is removed');
+    removedActivate();
+    assert(stockOpens === 1 && !launches.length && updated.destroyed === NotificationDestroyedReason.DISMISSED,
+        'a retained activation invokes stock after link removal');
+    const plain = post('device|plain', 'A plain notification');
+    plain.activate();
+    assert(stockOpens === 2 && !launches.length, 'a plain card keeps stock activation');
+
+    const locked = post('device|locked');
+    const lockedButton = post('device|locked-button');
+    sessionMode.currentMode = 'unlock-dialog';
+    openAction(locked).callback();
+    assert(!launches.length && !locked.destroyed, 'the Open callback does nothing while locked');
+    openAction(lockedButton).activate();
+    assert(!launches.length && lockedButton.destroyed === NotificationDestroyedReason.DISMISSED,
+        'the Open action uses stock dismissal while locked without launching');
+    locked.activate();
+    assert(stockOpens === 3 && !launches.length && locked.destroyed === NotificationDestroyedReason.DISMISSED,
+        'the card uses stock activation while locked');
+    sessionMode.currentMode = 'user';
+
+    const byCard = post('device|by-card');
+    let activated = 0;
+    byCard.connect('activated', () => activated++);
+    const beforeCard = sent.length;
+    const expanded = [];
+    let stackCollapsed = true;
+    feature.expandPhoneStack = notification => {
+        expanded.push(notification);
+        return notification === byCard && stackCollapsed;
+    };
+    byCard.activate();
+    assert(expanded.length === 1 && expanded[0] === byCard && !launches.length && !byCard.destroyed,
+        'activating the face of a collapsed stack expands it');
+    tray._banner = {mapped: true, notification: byCard};
+    byCard.activate();
+    assert(expanded.length === 2 && expanded[1] === byCard && !launches.length && !byCard.destroyed,
+        'a collapsed tray stack expands even when its notification has a mapped banner');
+    stackCollapsed = false;
+    byCard.activate();
+    tray._banner = null;
+    assert(expanded.length === 3 && expanded[2] === byCard &&
+        launches.length === 1 && launches[0].uri === uri && launches[0].context === launchContext &&
+        launches[0].cancellable === null && stockOpens === 3 && activated === 1 &&
+        byCard.destroyed === NotificationDestroyedReason.DISMISSED && sent.length === beforeCard + 1 &&
+        sent.at(-1)[4].deep_unpack()[1][0].deep_unpack()[1] === 'closeNotification',
+    'a linked card launches once, skips the application, and dismisses the phone notification');
+    launches[0].callback(null, true);
+    const byButton = post('device|by-button');
+    const buttonView = new Message(byButton);
+    buttonView._actions.get(openAction(byButton)).emit('clicked');
+    assert(launches.length === 2 && launches[1].uri === uri && byButton.destroyed === NotificationDestroyedReason.DISMISSED &&
+        sent.length === beforeCard + 2, 'the Open button shares the launch and stock dismissal');
+    launches[1].callback(null, false);
+    assert(warnings.join() === 'andromeda: Phone Link could not open a link', 'launch failures log only the fixed message');
+
+    const pendingDestroy = post('device|pending-destroy');
+    pendingDestroy.emit('notify::body');
+    pendingDestroy.destroy(NotificationDestroyedReason.REPLACED);
+    assert(!idles.size && !Object.hasOwn(pendingDestroy, 'activate'), 'destroy cancels idle and clears the override');
+    const pendingDisable = post('device|pending-disable|12345678-1234-4123-8123-123456789abc');
+    const disableView = new Message(pendingDisable);
+    const disableRow = disableView._buttonBox;
+    assert(disableRow.get_n_children() === 2 && focusGroups.has(disableRow),
+        'the Open and Reply card has a registered button row before disable');
+    const retainedActivate = pendingDisable.activate.bind(pendingDisable);
+    pendingDisable.emit('notify::body');
+    feature.disable();
+    assert(!disableView._buttonBox && !disableView.area && !focusGroups.has(disableRow),
+        'disable removes the Open and Reply row and its focus group');
+    assert(!idles.size && feature.expandPhoneStack === null && !openAction(pendingDisable) && !Object.hasOwn(pendingDisable, 'activate') &&
+        overflowView.area === overflowView._buttonBox && !openAction(openFirst),
+    'disable clears pending rescans, the stack hook, actions and card overrides');
+    retainedActivate();
+    assert(stockOpens === 4 && launches.length === 2, 'a retained activation falls back to stock after disable');
+    print('Phone links: placement with Copy and Reply, overflow, updates, stack expansion, launch, dismissal and cleanup PASS');
 }

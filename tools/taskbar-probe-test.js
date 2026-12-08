@@ -40,6 +40,39 @@ async function main() {
         box.visible = false;
     }
 
+    for (const litMs of [34, 302, null]) {
+        let time = 1000;
+        const watchGlow = new Function('GLib', `${between(source, 'function watchTaskbarGlow(',
+            'async function taskbarDots(')} return watchTaskbarGlow;`)({get_monotonic_time: () => time * 1000});
+        const signals = new Map();
+        const glow = {visible: false, opacity: 0,
+            connect(name, callback) { signals.set(name, callback); return name; },
+            disconnect(name) { assert(signals.delete(name)); }};
+        const dot = {visible: true, get_transition: name => name === 'scale-x'};
+        const arrival = watchGlow(dot, glow);
+        time = 1016;
+        glow.visible = true;
+        signals.get('notify::visible')();
+        if (litMs !== null) {
+            time = 1000 + litMs;
+            glow.opacity = 3;
+            signals.get('notify::opacity')();
+            time = 1250 + litMs;
+            glow.opacity = 255;
+            signals.get('notify::opacity')();
+        }
+        time = 2275;
+        glow.opacity = 0;
+        glow.visible = false;
+        signals.get('notify::visible')();
+        time = 2550;
+        assert.deepEqual(arrival.timing, {shownMs: 16, litMs, hiddenMs: 1275, startedTogether: true},
+            'timestamp the first opacity change and hide even when the probe wakes after both deadlines');
+        assert.equal(arrival.age(), 1550);
+        arrival.disconnect();
+        assert.equal(signals.size, 0);
+    }
+
     for (const clockChanges of [false, true]) {
         const clock = {text: '08:12'};
         let handler, time = 0;
@@ -66,6 +99,63 @@ async function main() {
         assert.deepEqual(await sampleIdle(clock), {idleFrames: 1, frameMs: [500], clockPainted: clockChanges},
             'an unaccounted paint must remain distinguishable from a clock update');
         assert.equal(handler, null);
+    }
+
+    {
+        const emitter = () => {
+            const handlers = new Map();
+            return {handlers, connectObject(...args) {
+                for (let i = 0; i < args.length - 1; i += 2)
+                    handlers.set(args[i], args[i + 1]);
+            }, disconnectObject() {
+                handlers.clear();
+            }};
+        };
+        let detailed = true, time = 0;
+        const traces = [];
+        const theme = emitter();
+        const stage = {...emitter(), name: 'stage', mapped: true};
+        const group = {...emitter(), name: 'uiGroup', mapped: true, get_parent: () => stage};
+        const bar = {...emitter(), name: 'taskbar', mapped: true, get_parent: () => group,
+            get_children: () => [], get_transition: property => property === 'opacity'};
+        const menu = {...emitter(), style_class: 'popup-menu background-menu', mapped: false, get_parent: () => group};
+        stage.get_children = () => [group];
+        group.get_children = () => [bar, menu];
+        const tracePaints = new Function('global', 'Main', 'GObject', 'St', 'GLib', 'log',
+            `${between(source, 'async function traceTaskbarIdlePaints(', 'async function taskbarIdleStageSample(')}
+            return traceTaskbarIdlePaints;`)({stage}, {layoutManager: {uiGroup: group}}, {Object},
+            {Widget: class {}, ThemeContext: {get_for_stage: () => theme}},
+            {get_monotonic_time: () => time, getenv: () => detailed ? '1' : null},
+            line => traces.push(JSON.parse(line.slice(line.indexOf('{')))));
+        await tracePaints(async markSample => {
+            time = 1500000;
+            markSample();
+            bar.handlers.get('notify')(bar, {name: 'opacity'});
+            theme.handlers.get('changed')();
+            time += 16000;
+            stage.handlers.get('paint-view')(stage, null, {get_extents: () => ({x: 0, y: 904, width: 1536, height: 56})});
+            return {idleFrames: 1};
+        }, () => true);
+        assert.deepEqual(traces.pop(), {samples: [1500], frames: [{ms: 1516, clip: [0, 904, 1536, 56],
+            changes: ['uiGroup/taskbar opacity transition', 'St.ThemeContext changed']}]});
+
+        detailed = false;
+        const passed = ({idleFrames}) => idleFrames === 0;
+        const result = await tracePaints(async markSample => {
+            time += 1500000;
+            markSample();
+            assert(!bar.handlers.has('notify') && !theme.handlers.size, 'the default trace only watches top-level relayouts');
+            menu.handlers.get('queue-relayout')();
+            time += 16000;
+            stage.handlers.get('paint-view')(stage, null, null);
+            return {idleFrames: 1};
+        }, passed);
+        assert.deepEqual(result, {idleFrames: 1});
+        assert.deepEqual(traces.pop(), {samples: [1500], frames: [{ms: 1516, clip: null,
+            changes: ['uiGroup/popup-menu background-menu relayout']}]}, 'a failure logs hidden popup relayouts without the env var');
+        await tracePaints(async () => ({idleFrames: 0}), passed);
+        assert.equal(traces.length, 0, 'a successful default sample stays quiet');
+        assert([stage, group, bar, menu, theme].every(actor => actor.handlers.size === 0));
     }
 
     let motions = 0;

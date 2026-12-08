@@ -25,6 +25,7 @@
 # Use PROBE_SCALE=1|1.6666667|2 and PROBE_TEXT_SCALE=1|1.5 on MONITOR=2560x1600.
 # PROBE_STEPS=pixelShift PROBE_SCALE=1|2 checks OLED pixel shift with a synthetic detection result.
 # PROBE_STEPS=name,name runs only those steps of the full run (step names as the log prints them).
+# PROBE_TASKBAR_IDLE_TRACE=1 records paint clips and actor changes around the taskbar idle sample.
 # PROBE_STEPS=liveLockscreen MONITOR=3840x2160 PROBE_SCALE=1 or 2 checks live lock backgrounds and hidden windows.
 # New focused steps: mediaScroll,widgetLimit,desktopClearFade,qsNightLightLayout.
 # PROBE_SKIP=name,name leaves those steps out of the full run.
@@ -48,7 +49,9 @@
 # PROBE_MODE=qs-note checks shared Notes, the contrast icon, click-only panel switching and
 # QS/OSD pointer drags with stub targets; saves qs-quick-note.png and qs-high-contrast-tile.png.
 # Use PROBE_SCALE=1.6666667 and SCHEME=prefer-dark for the other variants.
-# PROBE_SCALE=1|1.6666666|2 is passed to probeScale() callers for a temporary DisplayConfig scale.
+# PROBE_SCALE=1|1.6666667|2 is passed to probeScale() callers for a temporary DisplayConfig scale.
+# With MONITOR2, PROBE_SCALE2 sets the preferred secondary scale (default 1, nearest advertised
+# scale if unavailable) for steps that scale the primary. Steps that scale both outputs use PROBE_SCALE.
 # PROBE_MODE=taskbar PROBE_SCALE=1.667 checks the maximized seam and saves taskbar-maximized-seam.png.
 # PROBE_MODE=taskbar-titles MONITOR=2560x1600 checks window labels, grouping, overflow and desk switches
 # with isolated pinnable apps and saves taskbar-rev4-*.png. Use PROBE_SCALE=1, 1.6666667 or 2.
@@ -497,7 +500,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
   XDG_RUNTIME_DIR="$RT" GSETTINGS_BACKEND=keyfile PATH=/usr/bin:/bin PROBE_OUT="$OUT" PROBE_MODE="$PROBE_MODE" \
   PROBE_SOFTWARE_RENDERER="${PROBE_SOFTWARE_RENDERER:-}" PROBE_COGL_DEBUG="${PROBE_COGL_DEBUG:-}" \
   USER="$USER" LANG="${PROBE_LANG:-en_US.UTF-8}" ${CLUTTER_TEXT_DIRECTION:+CLUTTER_TEXT_DIRECTION="$CLUTTER_TEXT_DIRECTION"} PROBE_SESSION="${SESSION_MODE:-user}" PROBE_GREETER_THEME="${PROBE_GREETER_THEME:-}" PROBE_LATE_ENABLE="${PROBE_LATE_ENABLE:-}" PROBE_APPS="${PROBE_APPS:-}" PROBE_SCALE="${PROBE_SCALE:-1}" PROBE_CONTINUE="${PROBE_CONTINUE:-}" PROBE_STEPS="${PROBE_STEPS:-}" PROBE_SKIP="${PROBE_SKIP:-}" \
-  PROBE_TEXT_SCALE="$PROBE_TEXT_SCALE" \
+  PROBE_SCALE2="${PROBE_SCALE2:-1}" PROBE_TEXT_SCALE="$PROBE_TEXT_SCALE" PROBE_TASKBAR_IDLE_TRACE="${PROBE_TASKBAR_IDLE_TRACE:-}" \
   ANDROMEDA_RAMBLER_FAKE="${ANDROMEDA_RAMBLER_FAKE-$RAMBLER_FAKE_DEFAULT}" \
   ANDROMEDA_UNINSTALL_FAKE=1 \
   ANDROMEDA_UPDATE_TESTING=1 ANDROMEDA_UPDATE_FORCE_RECEIVE=1 ANDROMEDA_UPDATE_WORKER=/usr/bin/true \
@@ -511,7 +514,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
   ANDROMEDA_PROBE_GREETER_USERS_DIR="$GREETER_USERS_DIR" \
   ANDROMEDA_PROBE_LOCK_GEOMETRY="${ANDROMEDA_PROBE_LOCK_GEOMETRY:-}" \
   "${MONITOR_ENV[@]}" "${SETUP_ENV[@]}" ${PROBE_G_DEBUG:+G_DEBUG="$PROBE_G_DEBUG"} \
-  PROBE_GC_PROFILE="${PROBE_GC_PROFILE:-}" \
+  PROBE_GC_PROFILE="${PROBE_GC_PROFILE:-}" PROBE_PERF_MARKS="${PROBE_PERF_MARKS:-}" \
   timeout --kill-after=5 "$LIMIT" dbus-run-session -- sh -c '
     /usr/libexec/at-spi-bus-launcher --launch-immediately &
     a11y_bus_pid=$!

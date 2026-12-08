@@ -314,6 +314,14 @@ class ProbeRunnerTest(unittest.TestCase):
         self.assertEqual(sheet['PROBE_STEPS'].split(',')[0], 'startupModules')
         self.assertEqual((card['MONITOR'], card['PROBE_STEPS']), ('2560x1600', 'startupModules,greeterUserScenesCard'))
 
+    def test_greeter_card_fixture_fits_at_each_scale(self):
+        for lane in ('s1', 's1667', 's2', 'lt'):
+            env = probe_lanes.environment(lane, 'gdm-card', ['greeterUserScenesCard'])
+            width, height = map(int, env['MONITOR'].split('x'))
+            scale = float(env['PROBE_SCALE'])
+            self.assertGreaterEqual(width / scale, 1600)
+            self.assertGreaterEqual(height / scale, 900)
+
     def test_only_text_scale_steps_without_checks_are_skipped(self):
         log = self.out / 'log.txt'
         log.write_text('extension: state=1 error=\nlargeTextSurfaces: START\nlargeTextSurfaces: SKIP text-scaling-factor=1\n'

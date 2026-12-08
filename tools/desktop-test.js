@@ -29,6 +29,7 @@ import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../l
 import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, arrange, defaultLayout, DesktopStore, enumerate, freeCell, fromDisplay, toDisplay, gridSize, legacyGridSize, groupDragCells, io, keepBothName, nearestFreeCells, overlaps, placeDrives, spans, surfaceToStage}
     from '../lib/desktopStore.js';
 import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
+import {desktopComputerIcon} from '../lib/desktopComputerIcon.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {shelfOutsideMonitor} from '../lib/screenCapture.js';
 const {motionTime, EMPHASIZED_DECELERATE} = globalThis;
@@ -119,13 +120,17 @@ class Signals {
         return result;
     }
 }
-class App extends Signals {
+class NativeApp extends Signals {
+    static find_property(property) { return property === 'icon'; }
+}
+class App extends NativeApp {
     constructor(id) { super(); this.id = id; }
     get_id() { return this.id; }
     get_name() { return this.id; }
     get_app_info() { return {get_icon: () => new Gio.ThemedIcon({name: 'application-x-executable'})}; }
     is_window_backed() { return this.id.startsWith('window:'); }
     create_icon_texture(size) { return new Actor({icon_size: size}); }
+    bind_property(_source, actor, property) { actor[property] = this.get_app_info()?.get_icon() ?? null; }
 }
 class Actor extends Signals {
     constructor(...args) { super(); this._init(...args); }
@@ -417,7 +422,10 @@ const launchData = pid => new GLib.Variant('a{sv}', {pid: new GLib.Variant('i', 
 const defaultOpens = [];
 let defaultOpenApp = null;
 let launcherBackend = null;
+let hostnameBus;
 const hostIo = (target, ...args) => {
+    if (target === hostGio && args[0] === 'bus_get')
+        return Promise.resolve(hostnameBus);
     if (target === Gio.AppInfo) {
         if (defaultOpenApp) {
             args[3].emit('launch-started', defaultOpenApp);
@@ -434,6 +442,7 @@ const hostIo = (target, ...args) => {
     return io(target, ...args);
 };
 const plateSource = new TextDecoder().decode(root.resolve_relative_path('lib/iconPlate.js').load_contents(null)[1]);
+const deskIconSource = new TextDecoder().decode(root.resolve_relative_path('lib/deskIcon.js').load_contents(null)[1]);
 const plateTheme = new Signals({scale_factor: 1});
 const plateSt = {...st, SystemColorScheme: {PREFER_DARK: 2}, ThemeContext: {get_for_stage: () => plateTheme},
     TextureCache: {get_default: () => ({connect: () => 1, disconnect() {}})}};
@@ -441,10 +450,10 @@ const plateSt = {...st, SystemColorScheme: {PREFER_DARK: 2}, ThemeContext: {get_
 // live circles switch without loading Shell's icon theme or a display.
 const plates = new Function('Atk', 'Clutter', 'Cogl', 'Gio', 'GdkPixbuf', 'GLib', 'GObject', 'St', 'global', 'Main', 'appIcon',
     'currentApp', 'watchAppIdentity', 'cancelImage', 'iconShapeRadii',
-    shellStyleBindings + plateSource.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') +
+    shellStyleBindings + `${deskIconSource}\n${plateSource}`.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') +
     '\nreturn {IconPlate, IconPlateBackground, setIconCircles, setIconShape, setThemedIcons};')(
     {StateType: {HORIZONTAL: 0}}, {...clutter, ContentGravity: {RESIZE_FILL: 1}}, {}, Gio, {},
-    {idle_add: () => 1, source_remove() {}}, {registerClass: klass => klass}, plateSt, shell, main, appIcon, app => app, () => {},
+    {idle_add: () => 1, source_remove() {}}, {Object: NativeApp, registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}}, plateSt, shell, main, appIcon, app => app, () => {},
     token => token.cancel(), iconShapeRadii);
 let dialogTypes;
 const busRequests = [];
@@ -591,7 +600,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     'desktopCall', 'deleteTree', 'validName', 'nearestFreeCells', 'DesktopDropTarget', 'DesktopSnackbar', 'ShellMountOperation', 'widgetResize', 'groupDragCells', 'subtractBar', 'taskbarEdge', 'showClockFaces', 'disposeSoundTheme', 'ShortcutChooser', 'syncDesktop', 'toDisplay', 'fromDisplay', 'appIcon', 'quickShareAvailable', 'shareWithQuickShare', 'DesktopDragSurface', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount',
     'ABOUT_COMPUTER_DESKTOP_ID', 'aboutComputerDesktopEntry',
     'acquireWindowEffects', 'WindowIconMotion', 'monitorForIconRect', 'isIconMotionWindow', 'physicalPixelNudge',
-    'appLauncherName', 'planAppFiles',
+    'appLauncherName', 'planAppFiles', 'desktopComputerIcon',
     shellStyleBindings + folderValues + '\n' + widgetGeometrySource + '\n' +
     source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0] + '\n' +
     source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'class') +
@@ -629,7 +638,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry,
     () => ({hasMap: false, release() {}}),
     class { finishFullscreen() {} finishAll() {} }, monitorForIconRect, window => window.eligible !== false, physicalPixelNudge,
-    appLauncherName, planAppFiles);
+    appLauncherName, planAppFiles, desktopComputerIcon);
 const Item = new Function('GObject', 'St', 'Clutter', 'DND', 'global', 'accessible', 'unit', 'guardAppDrag', 'watchAppIdentity',
     `${new TextDecoder().decode(root.resolve_relative_path('lib/widgetDrag.js').load_contents(null)[1])
         .replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')}
@@ -970,6 +979,52 @@ workArea = null;
     feature._snapDesktopIcon(icon, icon, layer, monitor, 2, 2);
     assert(icon.translation_x === 0.25 && icon.translation_y === -0.25,
         'snapping a never-allocated desktop icon preserves its translation');
+}
+{
+    const feature = new Host({}, {});
+    let viewScale = 5 / 3;
+    Object.assign(feature, {_enabled: true, _areaMonitor: monitor, _actors: new Map(),
+        _stageViewScale: () => viewScale, _layer: new Actor(), _pinnedLayer: new Actor()});
+    const visits = [];
+    feature._pixelSnapIcons = actor => [actor._content];
+    feature._snapDesktopIcon = (_icon, actor) => visits.push(actor);
+    const add = layer => {
+        const actor = new Actor({item: {}, _content: new Actor()});
+        feature._actors.set(actor.item, actor);
+        feature._watchPixelSnapItem(actor);
+        layer.add_child(actor);
+        return actor;
+    };
+    const flush = () => {
+        const context = GLib.MainContext.default();
+        while (feature._pixelSnapIdle)
+            context.iteration(false);
+        return visits.splice(0);
+    };
+    feature._watchPixelSnapLayer(feature._pinnedLayer);
+    const first = add(feature._layer);
+    const second = add(feature._layer);
+    const pinned = add(feature._pinnedLayer);
+    assert(flush().length === 3, 'the first view flush snaps every plate');
+    first.emit('notify::allocation');
+    first._content.emit('notify::allocation');
+    const changed = flush();
+    assert(changed.length === 1 && changed[0] === first, 'item and descendant allocation dirty only their plate');
+    feature._pinnedLayer.emit('notify::translation-x');
+    const shifted = flush();
+    assert(shifted.length === 1 && shifted[0] === pinned, 'a layer shift snaps only that layer');
+    first.emit('notify::allocation');
+    first.destroy();
+    feature._actors.delete(first.item);
+    assert(flush().length === 0, 'a destroyed item is removed before its snap runs');
+    viewScale = 1;
+    feature._queuePixelSnap();
+    const rescaled = flush();
+    assert(rescaled.length === 2 && rescaled.includes(second) && rescaled.includes(pinned),
+        'a view scale change revisits every remaining plate');
+    second.emit('notify::allocation');
+    feature._cancelPixelSnap();
+    assert(!feature._pixelSnapIdle && !feature._pixelSnapItems.size, 'teardown clears pending plate work');
 }
 // Side bars exclude their physical edge even without a Mutter strut.
 {
@@ -1758,6 +1813,62 @@ for (const [type, width, col, anchor, savedCol] of [
     nested.delete(null); folder.delete(null); target.delete(null); directory.delete(null);
 }
 
+// A hostnamed reply replaces only the Computer icon plates after the first paint.
+{
+    const feature = new Host({path: root.get_path()}, new Signals({get_boolean: () => true}));
+    const marker = new Gio.ThemedIcon({name: 'folder-documents'});
+    const places = ['computer:///', 'file:///', 'file:///documents'].map(uri => ({type: 'place', uri, label: uri}));
+    Object.assign(feature, {_enabled: true, _cancellable: new Gio.Cancellable(), _queuePixelSnap() {},
+        _places: new Map([[places[2].uri, {get_icon: () => marker}]])});
+    const contents = places.map(item => feature.content(item));
+    const firstIcons = contents.map(content => content._desktopIcon);
+    feature._actors = new Map(places.map((item, index) => [item, {_content: contents[index]}]));
+    let calls = 0, reply;
+    hostnameBus = {
+        call(service, path, iface, method, params, _type, _flags, _timeout, cancellable, callback) {
+            calls++;
+            assert(service === 'org.freedesktop.hostname1' && path === '/org/freedesktop/hostname1' &&
+                iface === 'org.freedesktop.DBus.Properties' && method === 'GetAll' &&
+                params.deepUnpack()[0] === service && cancellable === feature._cancellable,
+            'Computer requests both hostnamed properties together with the desktop cancellable');
+            reply = () => callback(this, new GLib.Variant('(a{sv})', [{Chassis: new GLib.Variant('s', 'laptop'),
+                IconName: new GLib.Variant('s', 'computer-laptop')}]));
+        },
+        call_finish: result => result,
+    };
+    const cancelled = feature._readComputerIcon();
+    await Promise.resolve();
+    assert(firstIcons.slice(0, 2).every(icon => icon._plateGicon.get_names()[0] === 'computer'),
+        'both Computer shortcuts paint the fallback while hostnamed is pending');
+    feature._cancellable.cancel();
+    reply();
+    await cancelled;
+    assert(contents.every((content, index) => content._desktopIcon === firstIcons[index]),
+        'a cancelled hostnamed reply leaves all icons alone');
+
+    feature._cancellable = new Gio.Cancellable();
+    const pending = feature._readComputerIcon();
+    await Promise.resolve();
+    reply();
+    await pending;
+    for (const [index, content] of contents.slice(0, 2).entries()) {
+        const plate = content._desktopIcon;
+        const expected = root.resolve_relative_path('icons/andromeda-laptop.svg');
+        assert(firstIcons[index].destroyed && plate._plateGicon instanceof Gio.FileIcon &&
+            plate._plateGicon.get_file().equal(expected) && plate._themable && plate._plate.visible &&
+            content.children[0] === plate && content._desktopLabel.text === places[index].label,
+        'each Computer shortcut replaces its plate with full-color laptop art and keeps its label');
+        plates.setThemedIcons(true);
+        assert(plate._glyphKey, 'laptop art enters the shared themed-icon path');
+        plates.setThemedIcons(false);
+    }
+    assert(calls === 2 && contents[2]._desktopIcon === firstIcons[2] && firstIcons[2]._plateGicon.equal(marker) &&
+        feature._pixelSnapItems.size === 2, 'hostnamed updates and re-snaps only the Computer icons');
+    for (const content of contents)
+        content.destroy();
+    hostnameBus = null;
+}
+
 // Andromeda artwork reaches shortcuts and folder miniatures; GNOME keeps its icon.
 {
     setAppColorIconSessionCheck(() => true);
@@ -1766,7 +1877,7 @@ for (const [type, width, col, anchor, savedCol] of [
     delete feature.content; delete feature.name;
     const app = {get_id: () => 'org.gnome.Andromeda.Settings.desktop', get_name: () => 'Andromeda Settings',
         get_app_info: () => ({get_icon: () => new Gio.ThemedIcon({name: 'org.gnome.Settings'})}),
-        create_icon_texture() { throw new Error('Settings must use its override'); }};
+        bind_property() { throw new Error('Settings must use its override'); }};
     feature._appSystem = new Signals({lookup_app: () => app});
     for (const item of [{type: 'app', app: app.get_id()}, {type: 'folder', name: 'Apps', apps: [app.get_id()]}]) {
         const content = feature.content(item), icon = content.children[0];
@@ -1777,10 +1888,10 @@ for (const [type, width, col, anchor, savedCol] of [
         content.destroy();
     }
     const stock = new Gio.ThemedIcon({name: 'org.gnome.Settings'});
-    let nativeTextures = 0;
-    const gnomeSettings = {get_id: () => 'org.gnome.Settings.desktop', get_name: () => 'Settings',
-        get_app_info: () => ({get_icon: () => stock}),
-        create_icon_texture(size) { nativeTextures++; return new Actor({gicon: stock, icon_size: size}); }};
+    let nativeBindings = 0;
+    const gnomeSettings = new NativeApp({get_id: () => 'org.gnome.Settings.desktop', get_name: () => 'Settings',
+        get_app_info: () => ({get_icon: () => stock}), is_window_backed: () => false,
+        bind_property(_source, actor, property) { nativeBindings++; actor[property] = stock; }});
     feature._appSystem.lookup_app = () => gnomeSettings;
     for (const item of [{type: 'app', app: gnomeSettings.get_id()}, {type: 'folder', name: 'Apps', apps: [gnomeSettings.get_id()]}]) {
         const content = feature.content(item), icon = content.children[0];
@@ -1789,7 +1900,7 @@ for (const [type, width, col, anchor, savedCol] of [
             'GNOME Settings shortcut and folder miniature use the stock icon');
         content.destroy();
     }
-    assert(nativeTextures === 2, 'GNOME Settings retains native Shell.App textures on both home surfaces');
+    assert(nativeBindings === 2, 'GNOME Settings retains the Shell.App icon binding on both home surfaces');
     feature.disable();
 }
 
@@ -3679,9 +3790,7 @@ function folderFixture(count = 2) {
     feature._actors.clear();
     Object.assign(item, {type: 'folder', name: 'Folder', apps: Array.from({length: count}, (_, i) => `${i}.desktop`)});
     let launches = 0, saves = 0;
-    const apps = item.apps.map(id => ({get_id: () => id, get_name: () => `App ${id}`,
-        get_app_info: () => ({get_icon: () => new Gio.ThemedIcon({name: 'application-x-executable'})}),
-        create_icon_texture: size => new Actor({icon_size: size}), activate: () => launches++}));
+    const apps = item.apps.map(id => Object.assign(new App(id), {get_name: () => `App ${id}`, activate: () => launches++}));
     feature._appSystem = {lookup_app: id => apps.find(app => app.get_id() === id), disconnectObject() {}};
     feature._store.changed = () => saves++;
     for (const method of ['content', 'contentKey', 'name', 'open', 'drop'])
@@ -3948,9 +4057,7 @@ function folderAnimationFixture(count = 0) {
     const result = dragging();
     const {feature, actor, visual} = result;
     const apps = Array.from({length: 7}, (_, i) => i === 0 ? 'one.desktop' : `${i}.desktop`)
-        .map(id => ({get_id: () => id, get_name: () => id,
-            get_app_info: () => ({get_icon: () => new Gio.ThemedIcon({name: 'application-x-executable'})}),
-            create_icon_texture: size => new Actor({icon_size: size})}));
+        .map(id => new App(id));
     feature._appSystem = {lookup_app: id => apps.find(app => app.get_id() === id), disconnectObject() {}};
     feature._settings.get_boolean = () => true;
     feature._store.changed = () => {};
@@ -5155,8 +5262,8 @@ function testMount(rootFile, props = {}) {
     const geometry = {...feature._geometry(), columns: 3, rows: 2};
     Object.assign(feature, {_settings: settings, directory: Gio.File.new_for_path('/tmp/andromeda-drive-test/Desktop'),
         _drives: new Map(), _mountOperations: new Set(), _cancellable: new Gio.Cancellable(),
-        _ready: true, _appSystem: new Signals({lookup_app: id => ({get_name: () => id, get_app_info: () => null,
-            create_icon_texture: () => new Actor()})}), _geometry: () => geometry});
+        _ready: true, _appSystem: new Signals({lookup_app: id => Object.assign(new App(id), {get_app_info: () => null})}),
+        _geometry: () => geometry});
     feature._store.items = [];
     feature._store.changed = () => saves++;
     new Function('Gio', source.match(/        this\._volumeMonitor = Gio\.VolumeMonitor\.get\(\);[\s\S]*?this\);/)[0])
@@ -5220,8 +5327,13 @@ function testMount(rootFile, props = {}) {
     for (const key of ['desktop-drives-enabled', 'desktop-icons-enabled']) {
         values.set(key, false);
         assert(!feature._visibleItems().some(item => item.type === 'drive'), `${key} off hides drives`);
+        feature._queueRender();
+        flushLaters();
+        assert(![...feature._actors.keys()].some(item => item.type === 'drive'), `${key} off removes mounted-drive actors`);
         values.set(key, true);
-        assert(feature._visibleItems().some(item => item.type === 'drive') && JSON.stringify(feature._store.items) === snapshot,
+        feature._queueRender();
+        flushLaters();
+        assert([...feature._actors.keys()].some(item => item.type === 'drive') && JSON.stringify(feature._store.items) === snapshot,
             `${key} on restores drives without altering stored positions`);
     }
     volume.mounts = mounts.slice(0, 2);
@@ -5740,27 +5852,32 @@ try {
         {Effect, ShaderEffect: Effect}, {registerClass: klass => klass}, {});
     menuClutter.ShaderEffect = Effect;
     const previewValues = new Function(`${menuSource.match(/const MENU_WIDTH = [\s\S]*?const CAROUSEL = [^;]+;/u)[0]}
-        return {MENU_WIDTH, ROW_HEIGHT, SECTION_VISIBLE_ROWS, CAROUSEL};`)();
+        return {MENU_WIDTH, TRAY_ROW_HEIGHT, TRAY_WIDTH_INSET, TRAY_HEIGHT_INSET, HOME_CARD_BOTTOM_PADDING,
+            SECTION_VISIBLE_ROWS, CAROUSEL};`)();
     const {CAROUSEL} = previewValues;
     const spring = new Function(menuSource.match(/function popupSpring\([\s\S]*?\n\}/u)[0] + '\nreturn popupSpring;')();
     const SectionClip = new Function('GObject', 'Clutter', 'St', 'Atk',
         menuSource.slice(menuSource.indexOf('const MenuSectionClip ='), menuSource.indexOf('// Clutter 51')) +
         '\nreturn MenuSectionClip;')({registerClass: klass => klass}, menuClutter, menuSt, atk);
     const Reveal = new Function('GObject', 'St', 'Clutter', 'Atk',
-        menuSource.slice(menuSource.indexOf('const SectionReveal ='), menuSource.indexOf('// Clutter 51')) +
+        menuSource.slice(menuSource.indexOf('const SectionReveal ='), menuSource.indexOf('const DesktopTrayScroll =')) +
         '\nreturn SectionReveal;')({registerClass: klass => klass}, menuSt, menuClutter, atk);
+    const TrayRowsLayout = class {};
+    const DesktopTrayScroll = new Function('GObject', 'St', 'TrayRowsLayout',
+        menuSource.slice(menuSource.indexOf('const DesktopTrayScroll ='), menuSource.indexOf('// Clutter 51')) +
+        '\nreturn DesktopTrayScroll;')({registerClass: klass => klass}, menuSt, TrayRowsLayout);
     const SectionBounds = new Function('GObject', 'RevealBounds',
         menuSource.slice(menuSource.indexOf('const MenuSectionBounds ='), menuSource.indexOf('// Stock/foreign rows')) +
         '\nreturn MenuSectionBounds;')({registerClass: klass => klass}, clips.RevealBounds);
-    for (const scale of [1, 1.667, 2]) {
+    for (const [monitorScale, scale] of [[1, 1], [1.667, 1], [2, 2]]) {
         const content = new MenuActor(), reveal = new Reveal(content);
-        const width = 296 * scale, height = Math.round(7 * 52 * scale);
+        const width = 296 * scale, height = (7 * 46 + 14) * scale;
         reveal.setContentHeight(height);
         for (const viewport of [0, 1, 37, Math.round(height / 2), height, 37, 0]) {
             reveal.allocate(new Box({x1: 0, y1: 0, x2: width, y2: viewport}));
             assert(content.allocation.x1 === 0 && content.allocation.y1 === 0 &&
                 content.allocation.get_size().join() === [width, height].join() && reveal.clip_to_allocation,
-            `${scale}: revealing and reversing the viewport never squeezes or shifts its content`);
+            `${monitorScale}: revealing and reversing the viewport never squeezes or shifts its content`);
         }
         reveal.height = -1;
         assert(reveal.get_preferred_height(width).every(value => value === height),
@@ -5784,9 +5901,9 @@ try {
     pendingIcon.hide();
     pendingIcon.get_first_child().opacity = 0;
     assert(menuIconsReady(pendingIcon), 'intentionally hidden icons never hold opening');
-    const WarmPaint = new Function('GObject', 'St', 'Clutter', 'Atk', 'unit', 'ROW_HEIGHT', 'iconsReady',
+    const WarmPaint = new Function('GObject', 'St', 'Clutter', 'Atk', 'iconsReady',
         menuSource.slice(menuSource.indexOf('const SectionWarmPaint ='), menuSource.indexOf('// Keep every stock')) +
-        '\nreturn SectionWarmPaint;')({registerClass: klass => klass}, menuSt, menuClutter, atk, () => menuScale, previewValues.ROW_HEIGHT, menuIconsReady);
+        '\nreturn SectionWarmPaint;')({registerClass: klass => klass}, menuSt, menuClutter, atk, menuIconsReady);
     const warmPaints = new Set();
     class TrackedWarmPaint extends WarmPaint {
         _init(...args) {
@@ -5897,7 +6014,7 @@ try {
         [...token.matchAll(/([.:])([\w-]+)/gu)].every(([, kind, name]) =>
             (kind === '.' ? actor.classes : actor.pseudos).includes(name));
     const rowStyle = (css, {light, keyboard, hover = false, active = false, selected = false, separator = false,
-        shape = [], home = false, toggle = false, placeholder = false}) => {
+        shape = [], home = false, tray = false, placeholder = false}) => {
         const chain = [
             {classes: ['andromeda-runtime', ...(light ? ['andromeda-menus-light'] : [])], pseudos: []},
             {classes: ['andromeda-desktop-rev2', ...(keyboard ? ['andromeda-desktop-keyfocus'] : [])], pseudos: []},
@@ -5906,8 +6023,8 @@ try {
                 ...(home ? ['andromeda-desktop-home-row'] : []), ...(selected ? ['selected'] : [])],
                 pseudos: ['focus', ...(hover ? ['hover'] : []), ...(active ? ['active'] : []), ...(selected ? ['selected'] : [])]},
         ];
-        if (toggle)
-            chain.splice(3, 0, {classes: ['andromeda-desktop-home-toggles'], pseudos: []});
+        if (tray)
+            chain.push({classes: ['andromeda-menu-tray'], pseudos: []});
         if (placeholder)
             chain[3] = {classes: ['andromeda-desktop-wallpaper-placeholder'], pseudos: []};
         if (separator) {
@@ -5956,14 +6073,15 @@ try {
             assert(rowStyle(css, {light, placeholder: true})['background-color'] === fill &&
                 rowStyle(css, {light, placeholder: true})['border-radius'] === '28px',
             `${light}/${dynamic}: loading previews have a rounded surfaceVariant placeholder`);
-            assert(rowStyle(css, {light, home: true}).padding === '0 12px' &&
-                rowStyle(css, {light, toggle: true}).padding === '0 12px 0 44px',
-            'Home settings and toggle labels align after the source 12 dp padding, 24 dp slot and 8 dp gap');
-            const newActionStyle = rowStyle(css, {light, shape: ['andromeda-desktop-new-action',
-                'andromeda-desktop-rev2-no-icon']});
-            assert(newActionStyle['padding-left'] === '44px' && newActionStyle.height === 'auto' &&
-                newActionStyle['min-height'] === '52px',
-            `${light}/${dynamic}: iconless New actions align with Home toggles and grow for Large Text`);
+            const tray = rowStyle(css, {light, tray: true});
+            assert(tray.margin === '2px 4px 4px' && tray.padding === '4px' && tray['border-radius'] === '22px' &&
+                tray['background-color'] === (light ? 'rgba(27, 28, 23, 0.06)' : 'rgba(0, 0, 0, 0.28)'),
+            `${light}/${dynamic}: the inset surface has shared tray geometry and fill`);
+            assert(rowStyle(css, {light, home: true}).padding === '0 12px', 'Home settings header keeps its padding');
+            const childStyle = rowStyle(css, {light, shape: ['andromeda-desktop-tray-row']});
+            assert(childStyle.padding === '0 12px' && childStyle.height === 'auto' && !childStyle['padding-left'] &&
+                childStyle['min-height'] === '46px' && childStyle['border-radius'] === '18px' && childStyle['font-size'] === '9pt',
+            `${light}/${dynamic}: tray rows have symmetric padding and grow for Large Text`);
             for (const [first, last, radius] of [[false, false, '4px'], [true, false, '24px 24px 4px 4px'],
                 [false, true, '4px 4px 24px 24px'], [true, true, '24px']]) {
                 const actor = new Actor();
@@ -6009,6 +6127,10 @@ try {
                 this.add_child(this.label);
             }
         }
+        get_preferred_height(width) {
+            return this.has_style_class_name('andromeda-desktop-tray-row') ? [46 * menuScale, 46 * menuScale] :
+                super.get_preferred_height(width);
+        }
         setSensitive(value) { this.sensitive = value; this.emit('notify::sensitive'); }
     }
     class MenuSection {
@@ -6022,10 +6144,23 @@ try {
         destroy() { this.actor.destroy(); }
     }
     const popup = {PopupBaseMenuItem: MenuRow, PopupSeparatorMenuItem: class extends MenuRow {},
-        PopupSubMenuMenuItem: class extends MenuRow {}, PopupMenuItem: MenuRow, PopupMenuSection: MenuSection};
+        PopupSubMenuMenuItem: class extends MenuRow {}, PopupMenuItem: MenuRow, PopupMenuSection: MenuSection,
+        PopupSwitchMenuItem: class extends MenuRow {
+            _init(label, active) {
+                super._init(label);
+                this.setToggleState(active);
+                this.switchActor = new MenuActor();
+                this.add_child(this.switchActor);
+            }
+            setToggleState(active) { this.active = active; }
+            toggle() { this.active = !this.active; this.emit('toggled', this.active); }
+        }};
     const Expand = new Function('GObject', 'PopupMenu', 'St', 'Clutter',
         menuSource.slice(menuSource.indexOf('const ExpandRow ='), menuSource.indexOf('const HomeSwitch =')) +
         '\nreturn ExpandRow;')({registerClass: klass => klass}, popup, menuSt, menuClutter);
+    const HomeSwitch = new Function('GObject', 'PopupMenu', 'St',
+        menuSource.slice(menuSource.indexOf('const HomeSwitch ='), menuSource.indexOf('function uri(')) +
+        '\nreturn HomeSwitch;')({registerClass: klass => klass}, popup, menuSt);
     let templatesPath = templatesDirectory.get_path(), templateRead = templateHelpers.readTemplates;
     let menuHost = {_ready: true};
     let menuNow = 0, manualWarmup = false, warmIdleId = 200000;
@@ -6047,12 +6182,14 @@ try {
             if (warmIdles.delete(id)) return true;
             return GLib.source_remove(id);
         }}});
-    const menuItem = (label, _icon, callback) => Object.assign(new MenuRow(label), {callback});
+    const menuItem = new Function('PopupMenu', 'St', 'Gio',
+        source.match(/export function desktopMenuItem\([\s\S]*?\n\}/u)[0].replace('export ', '') +
+        '\nreturn desktopMenuItem;')(popup, menuSt, Gio);
     const classes = new Function(`${menuSource.match(/const CLASSES = [\s\S]*?;/)[0]} return CLASSES;`)();
     const cleanupErrors = [];
     const focusScrolls = [];
     let warmGrab = null;
-    const menuStage = new Signals({...shell.stage, queue_redraw() {}, get_grab_actor: () => warmGrab,
+    const menuStage = new Signals({...shell.stage, redraws: 0, queue_redraw() { this.redraws++; }, get_grab_actor: () => warmGrab,
         disconnectObject: Signals.prototype.disconnectObject});
     menuStage.connect = function (name, callback) {
         this.signals.push({name, callback});
@@ -6073,18 +6210,21 @@ try {
         '\nreturn {MenuMotion, holdFirstPaint, cancelFirstPaint};')(menuClutter, menuGLib, menuSt,
         {...shell, stage: menuStage}, (transition, ...curve) => { transition.curve = curve; }, motionTime);
     const Menu = new Function('io', 'Gio', 'GLib', 'GnomeBG', 'St', 'Clutter', 'Atk', 'WallpaperThumbnail',
-        'PopupMenu', 'Main', 'desktopHost', 'CLASSES', 'unit', 'console', 'MENU_WIDTH', 'CAROUSEL', 'ROW_HEIGHT', 'SECTION_VISIBLE_ROWS', 'Pango',
+        'PopupMenu', 'Main', 'desktopHost', 'CLASSES', 'unit', 'console', 'MENU_WIDTH', 'CAROUSEL',
+        'TRAY_ROW_HEIGHT', 'TRAY_WIDTH_INSET', 'TRAY_HEIGHT_INSET', 'HOME_CARD_BOTTOM_PADDING', 'SECTION_VISIBLE_ROWS', 'Pango',
         'WallpaperCarousel', 'popupSpring', 'setDesktopMenuRowShape', 'MenuMotion', 'holdFirstPaint', 'cancelFirstPaint',
-        'ExpandRow', 'readTemplates', 'desktopMenuItem', 'clipboardFiles', 'global', 'ensureActorVisibleInScrollView', 'SectionWarmPaint', 'iconsReady', 'SectionReveal',
-        'pushRecentWallpaper', 'readRecentWallpapers', 'wallpaperEntries', 'wallpaperVariant', 'prepareShadowAtlas',
+        'ExpandRow', 'readTemplates', 'desktopMenuItem', 'clipboardFiles', 'global', 'ensureActorVisibleInScrollView', 'SectionWarmPaint', 'iconsReady', 'SectionReveal', 'DesktopTrayScroll',
+        'pushRecentWallpaper', 'readRecentWallpapers', 'wallpaperEntries', 'wallpaperVariant', 'prepareShadowAtlas', 'deferIconScales',
         menuSource.slice(menuSource.indexOf('export class DesktopMenuFeature')).replace('export class', 'return class'))(
         thumbnailIo, Gio, menuGLib, slideshow, menuSt, menuClutter, atk, Thumbnail,
         popup, main, () => menuHost, classes, () => menuScale,
-        {warn: message => cleanupErrors.push(message)}, previewValues.MENU_WIDTH, CAROUSEL, previewValues.ROW_HEIGHT, previewValues.SECTION_VISIBLE_ROWS, Pango,
+        {warn: message => cleanupErrors.push(message)}, previewValues.MENU_WIDTH, CAROUSEL, previewValues.TRAY_ROW_HEIGHT,
+        previewValues.TRAY_WIDTH_INSET, previewValues.TRAY_HEIGHT_INSET, previewValues.HOME_CARD_BOTTOM_PADDING,
+        previewValues.SECTION_VISIBLE_ROWS, Pango,
         carousel.WallpaperCarousel, spring, shapeRow, menuMotion.MenuMotion, menuMotion.holdFirstPaint, menuMotion.cancelFirstPaint,
         Expand, (...args) => templateRead(...args), menuItem, async () => [], {...shell, stage: menuStage},
-        (scroll, actor) => focusScrolls.push({scroll, actor}), TrackedWarmPaint, menuIconsReady, Reveal,
-        pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant, prepareShadow);
+        (scroll, actor) => focusScrolls.push({scroll, actor}), TrackedWarmPaint, menuIconsReady, Reveal, DesktopTrayScroll,
+        pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant, prepareShadow, () => () => {});
     const iconMenu = new Menu({path: root.get_path()}, {});
     for (const name of ['note-add', 'widgets', 'palette', 'paste', 'settings']) {
         const basename = `andromeda-${name}-symbolic`;
@@ -6176,7 +6316,7 @@ try {
         assert(volume.height === inputHeight, 'the effect before the mask reserves its full input paint volume');
         surface.resetHeight();
         surface._contentBounds.vfunc_modify_paint_volume(volume);
-        assert(volume.height === box.height, 'close releases the reserved mask extent');
+        assert(volume.height === box.height && !box.relayouts, 'close releases the reserved mask extent without queuing layout');
     }
     menuScale = 1;
     for (const name of ['open', 'copy', 'rename', 'trash', 'remove', 'resize', 'clock']) {
@@ -6205,10 +6345,10 @@ try {
     'one New header and its collapsed section replace all four create rows before Paste and the wallpaper anchor');
     assert(iconState.templates.items.map(item => item.label.text).join('|') ===
         'Folder|Shortcut to file…|Shortcut to folder…' && iconState.templates.items.every(item =>
-            item.get_children().length === 1 && item.label.line_wrap && item.label.ellipsize === Pango.EllipsizeMode.NONE),
-    'fixed New actions have no icons and wrap with Large Text');
+            item.get_first_child().child.icon_size === 20 && item.label.line_wrap && item.label.ellipsize === Pango.EllipsizeMode.NONE),
+    'fixed New actions have 20 dp icons and wrap with Large Text');
     for (const item of iconState.templates.items)
-        item.callback();
+        item.emit('activate');
     assert(newActions.join() === 'close,run,folder,close,run,false,close,run,true',
         'Folder and both shortcuts close the menu before dispatching their existing host actions');
     assert(rows.at(-1) === wallpaperAnchor && [iconState.newRow, iconState.paste, iconState.widgets].map(row =>
@@ -6346,7 +6486,7 @@ try {
     assert(positioner._updateFlip(untouched) === 'stock flip' && positioner.flipCalls === ++stockFlips &&
         untouched.x1 === 0 && untouched.y1 === 0, 'retained positioning and flip hooks delegate to stock after disable');
     menuScale = 1;
-    const styled = new Menu({}, new Signals({get_boolean: () => true}));
+    const styled = new Menu({path: root.get_path()}, new Signals({get_boolean: () => true}));
     Object.assign(styled, {_enabled: true, _menus: new Map(), _queueGroups() {}, _wallpaperRow() {}, _hasIcon: () => true});
     const menuState = () => {
         const box = new Actor(), surface = new Actor({reserveHeight() {}, resetHeight() {}}), bin = new Actor();
@@ -6426,9 +6566,10 @@ try {
     shaped.toggles.actor.show();
     toggleRows.at(-1).hide();
     styled._regroup(shaped);
-    assert(!shaped.homeRow.has_style_class_name(classes[2]) && toggleRows[1].has_style_class_name(classes[2]) &&
-        !toggleRows[0].has_style_class_name(classes[2]) && !toggleRows[2].has_style_class_name(classes[2]),
-    'expanded Home keeps top corners and only its last visible toggle gets bottom corners');
+    assert(!shaped.homeRow.has_style_class_name(classes[2]) && toggleRows.every(row => !row.has_style_class_name(classes[2])) &&
+        shaped.toggles.actor.get_first_child().child === shaped.toggles.box &&
+        shaped.toggles.box.has_style_class_name('andromeda-menu-tray'),
+    'expanded Home keeps its top corners and reveals one tray around the toggle rows');
     const originalSettings = styled._settings;
     styled._settings = {get_boolean: key => key !== 'desktop-widgets-enabled'};
     styled._regroup(shaped);
@@ -6461,18 +6602,20 @@ try {
         templateRows()[0].get_first_child().style_class === 'andromeda-desktop-rev2-icon',
     'template rows use 20 px MIME icons in the ordinary icon bin');
     const templateSection = shaped.templates, templateScroll = templateSection.scroll;
-    assert(templateScroll instanceof menuSt.ScrollView && templateSection.actor.get_first_child() === templateScroll &&
+    const templateTray = templateSection.actor.get_first_child();
+    assert(templateScroll instanceof menuSt.ScrollView && templateTray.child === templateScroll &&
         templateScroll.child === templateSection.box && templateScroll.reactive && templateScroll.overlay_scrollbars &&
         templateScroll.hscrollbar_policy === menuSt.PolicyType.NEVER &&
-        templateScroll.vscrollbar_policy === menuSt.PolicyType.AUTOMATIC &&
-        templateScroll.style === 'max-height: 364px;' && templateSection.items.every(item => item.parent === templateSection.box),
-    'fixed actions and templates share one reactive scroll view with a seven-row CSS cap');
+        templateScroll.vscrollbar_policy === menuSt.PolicyType.AUTOMATIC && templateSection.box.layout_manager instanceof TrayRowsLayout &&
+        templateTray.has_style_class_name('andromeda-menu-tray') && templateSection.items.every(item => item.parent === templateSection.box),
+    'the reveal clips the fixed tray surface and its scrollable rows together');
     fixedRows[2].grab_key_focus();
     assert(focusScrolls.at(-1).scroll === templateScroll && focusScrolls.at(-1).actor === fixedRows[2],
         'keyboard focus scrolls fixed New actions through the same viewport as templates');
-    assert(fixedRows.every(item => !iconMenu._hasIcon(item) && item.has_style_class_name('andromeda-desktop-new-action')) &&
-        /\.andromeda-desktop-rev2 \.andromeda-desktop-new-action \{ height: auto; min-height: 52px; \}/u.test(stylesheet),
-    'fixed actions use the existing 44 dp no-icon indent and can grow past the 52 dp minimum');
+    assert(fixedRows.map(row => row.get_first_child().child.gicon.get_file().get_basename()).join() ===
+        'andromeda-folder-new-symbolic.svg,andromeda-file-shortcut-symbolic.svg,andromeda-folder-shortcut-symbolic.svg' &&
+        templateSection.items.every(row => iconMenu._hasIcon(row) && row.has_style_class_name('andromeda-desktop-tray-row')),
+    'every New row has an icon and uses the tray row geometry');
     shaped.newRow.grab_key_focus();
     assert(pressExpand(shaped.newRow, menuClutter.KEY_Right) === menuClutter.EVENT_STOP &&
         templateSection.expanded && shell.stage.get_key_focus() === fixedRows[0] &&
@@ -6515,26 +6658,29 @@ try {
     const changedTimeline = templateSection.expandTimeline;
     await paintMenu();
     changedTimeline.tick(100);
-    assert(Math.abs(templateSection.toggleHeight - spring(100, 1, unchangedHeight, 6 * 52, unchangedVelocity)[0]) < 0.0001,
+    assert(Math.abs(templateSection.toggleHeight - spring(100, 1, unchangedHeight, 6 * 46 + 14, unchangedVelocity)[0]) < 0.0001,
         'the replacement spring retargets the expanded section from its current height and velocity');
     changedTimeline.tick(900);
-    assert(templateSection.expanded && !templateSection.expandTimeline && templateSection.toggleHeight === 6 * 52,
+    assert(templateSection.expanded && !templateSection.expandTimeline && templateSection.toggleHeight === 6 * 46 + 14,
         'three refreshed templates and the three fixed actions settle at their natural six-row height');
-    for (const scale of [1, 1.667, 2]) {
+    for (const [monitorScale, scale] of [[1, 1], [1.667, 1], [2, 2]]) {
         menuScale = scale;
         stSettings.reducedMotion = menuSt.ReducedMotion.REDUCE;
         for (const count of [20, 4, 3]) {
             templateRead = async () => cappedTemplates.slice(0, count);
             await styled._refreshTemplates(shaped);
             assert(templateSection.expanded && !templateSection.expandTimeline &&
-                templateSection.toggleHeight === Math.round(Math.min(count + 3, 7) * 52 * scale),
-            `${scale}: reduced-motion refresh caps the combined New list at seven rows and leaves six at natural height`);
+                templateSection.toggleHeight === (Math.min(count + 3, 7) * 46 + 14) * scale,
+            `${monitorScale}: reduced-motion refresh caps the combined New list at seven rows plus tray insets`);
+            fixedRows[0].get_preferred_height = width => {
+                assert(width === 280 * scale, 'row height is measured at the tray’s inner width');
+                return [0, 104 * scale];
+            };
+            styled._expand(shaped, templateSection, true);
+            assert(templateSection.toggleHeight === (104 + Math.min(count + 2, 6) * 46 + 14) * scale,
+                `${monitorScale}: a wrapped Large Text action grows the page without cutting a row`);
+            delete fixedRows[0].get_preferred_height;
         }
-        fixedRows[0].get_preferred_height = () => [0, 104 * scale];
-        styled._expand(shaped, templateSection, true);
-        assert(templateSection.toggleHeight === Math.round(7 * 52 * scale),
-            `${scale}: a wrapped Large Text action grows the natural height up to the same scroll cap`);
-        delete fixedRows[0].get_preferred_height;
     }
     menuScale = 1;
     let changedEntries = cappedTemplates.slice(0, 3);
@@ -6561,7 +6707,7 @@ try {
     styled._regroup(shaped);
     assert(templateSection.expanded && templateSection.actor.visible && shaped.newRow.visible &&
         templateSection.items.length === 3 && fixedRows.every((item, i) => templateSection.items[i] === item) &&
-        templateSection.toggleHeight === 3 * 52 && shell.stage.get_key_focus() === shaped.newRow,
+        templateSection.toggleHeight === 3 * 46 + 14 && shell.stage.get_key_focus() === shaped.newRow,
     'removing every template keeps New expanded at the three fixed actions and returns focus to New');
     stSettings.reducedMotion = 0;
     fixedRows[1].grab_key_focus();
@@ -6589,7 +6735,7 @@ try {
     menuHost = {_ready: true, run: action => { templateCalls.push('run'); action(); },
         newFromTemplate: file => templateCalls.push(file)};
     shaped.menu.close = () => templateCalls.push('close');
-    templateRows()[0].callback();
+    templateRows()[0].emit('activate');
     assert(templateCalls[0] === 'close' && templateCalls[1] === 'run' &&
         templateCalls[2].equal(cappedTemplates[0].file), 'template activation closes the menu before running the file action');
     for (const path of [null, GLib.get_home_dir()]) {
@@ -6630,7 +6776,7 @@ try {
     assert(templateRows()[0].get_first_child().child.gicon.to_string() === 'text-x-generic-symbolic',
         'a missing MIME icon falls back to text-x-generic-symbolic');
     templateRead = templateHelpers.readTemplates;
-    // Template rows join the main group; their container never becomes a group boundary.
+    // The tray leaves the main group's shape alone and owns its own row corners.
     const templateRow = templateRows()[0];
     shaped.menu.box.destroy_all_children();
     for (const child of [shaped.newRow, shaped.templates.actor])
@@ -6640,22 +6786,28 @@ try {
         !templateRow.has_style_class_name(classes[2]), 'collapsed template rows do not affect main-group ends');
     shaped.templates.actor.show();
     styled._regroup(shaped);
-    assert(shaped.newRow.has_style_class_name(classes[1]) && !shaped.newRow.has_style_class_name(classes[2]) &&
-        templateRow.has_style_class_name(classes[2]) && !templateRow.has_style_class_name(classes[1]),
-    'expanding templates rounds the last visible template as part of the main group');
-    const homeActionOrder = [], moreState = {toggles: {addMenuItem: row => homeActionOrder.push(row)}};
-    const moreFeature = {_icon: name => name,
-        _settings: {set_string: (...args) => homeActionOrder.push(args)},
+    assert(shaped.newRow.has_style_class_name(classes[1]) && shaped.newRow.has_style_class_name(classes[2]) &&
+        !templateRow.has_style_class_name(classes[2]) && !templateRow.has_style_class_name(classes[1]),
+    'expanding the tray leaves the main group corners in place');
+    const homeActionOrder = [], moreState = {toggles: new MenuSection()};
+    const moreFeature = {_icon: name => iconMenu._icon(name),
+        _settings: {get_boolean: () => true, set_string: (...args) => homeActionOrder.push(args)},
         _extension: {openPreferences: () => homeActionOrder.push('open')}};
-    new Function('state', 'menu', 'desktopMenuItem',
-        menuSource.slice(menuSource.indexOf('        state.more = desktopMenuItem'), menuSource.indexOf('        menu.addMenuItem(state.home);'))
-    ).call(moreFeature, moreState, {close: () => homeActionOrder.push('close')},
-        (label, icon, callback) => new Actor({label, icon, callback}));
-    assert(moreState.more.label === 'More home settings' && moreState.more.icon === 'andromeda-settings-symbolic' &&
-        homeActionOrder[0] === moreState.more, 'expanded Home settings ends with its settings action and filled icon');
-    moreState.more.callback();
-    assert(homeActionOrder[1] === 'close' && homeActionOrder[2].join() === 'prefs-initial-page,home-screen' &&
-        homeActionOrder[3] === 'open', 'More home settings closes the menu before requesting and opening the Home screen page');
+    new Function('state', 'menu', 'desktopMenuItem', 'HomeSwitch', 'Pango',
+        menuSource.slice(menuSource.indexOf('        state.switches = new Map();'), menuSource.indexOf('        menu.addMenuItem(state.home);'))
+    ).call(moreFeature, moreState, {actor: new MenuActor(), close: () => homeActionOrder.push('close')}, menuItem, HomeSwitch, Pango);
+    assert(moreState.toggles.items.map(row => row.get_first_child().child.gicon.get_file().get_basename()).join() ===
+        'andromeda-desktop-symbolic.svg,andromeda-drive-symbolic.svg,andromeda-bottom-panel-open-symbolic.svg,andromeda-widgets-symbolic.svg,andromeda-open-symbolic.svg' &&
+        moreState.toggles.items.every(row => row.has_style_class_name('andromeda-desktop-tray-row') && iconMenu._hasIcon(row)) &&
+        moreState.toggles.items.at(-1) === moreState.more && moreState.more.label.text === 'More home settings' &&
+        [...moreState.switches.values()].every(row => row.get_children().at(-1) === row.switchActor),
+    'Home settings gives each row its own icon, keeps switches at the end and finishes with the open-in-new action');
+    styled._initSection(moreState.toggles, shaped.homeRow);
+    assert(styled._sectionHeight(shaped, moreState.toggles, moreState.toggles.items) === 5 * 46 + 14 + 6,
+        'Home settings reveals the tray, its five rows, and the card’s bottom padding together');
+    moreState.more.emit('activate');
+    assert(homeActionOrder[0] === 'close' && homeActionOrder[1].join() === 'prefs-initial-page,home-screen' &&
+        homeActionOrder[2] === 'open', 'More home settings closes the menu before requesting and opening the Home screen page');
     // Regroup assigns only complete changed sets, preserving unrelated classes.
     const classRows = [shaped.newRow, templateRow, shaped.homeRow, ...shaped.switches.values()];
     let classWrites = [];
@@ -6667,27 +6819,25 @@ try {
     classWrites = [];
     styled._regroup(shaped);
     assert(!classWrites.length, 'unchanged regroup does not assign any managed row classes');
-    templateRow.add_style_class_name('foreign-template-class');
+    shaped.newRow.add_style_class_name('foreign-row-class');
     const hadIcon = styled._hasIcon;
-    styled._hasIcon = row => row !== templateRow;
+    styled._hasIcon = row => row !== shaped.newRow;
     styled._regroup(shaped);
-    assert(classWrites.length === 1 && classWrites[0].row === templateRow &&
-        templateRow.has_style_class_name('foreign-template-class') &&
+    assert(classWrites.length === 1 && classWrites[0].row === shaped.newRow &&
+        shaped.newRow.has_style_class_name('foreign-row-class') &&
         ['row', 'main', 'last', 'no-icon'].every(name =>
             classWrites[0].names.includes(`andromeda-desktop-rev2-${name}`)),
     'one final assignment adds iconless styling without removing row/main/corners or foreign classes');
     styled._hasIcon = hadIcon;
     styled._regroup(shaped);
 
-    // Drive one-shot idles and actual clone paints deterministically.
+    // Drive atlas readiness and popup suspension without a Shell or a display.
     manualWarmup = true;
     const warmState = menuState(), warmMenu = warmState.menu;
     styled._menus.delete(warmMenu);
     warmMenu.isOpen = false;
     warmMenu.actor.hide();
     warmState.background = new Signals({get_resource_scale: () => 1.667});
-    warmState.menu.box.get_preferred_height = () => [0, 260];
-    warmState.surface.get_preferred_height = () => [0, 260];
     const warmRow = new MenuRow('Warm row'), warmIcon = new MenuIcon({icon_name: 'folder-symbolic'});
     warmRow.add_child(warmIcon);
     warmMenu.box.add_child(warmRow);
@@ -6695,213 +6845,119 @@ try {
     warmState.toggles.addMenuItem(hiddenRow);
     warmMenu.box.add_child(warmState.toggles.actor);
     warmMenu.box.add_child(warmState.templates.actor);
-    const unifiedCalls = [];
-    const warmFeature = new Menu({_unifiedMenus: {
-        watch: (...args) => unifiedCalls.push(['watch', ...args]),
-        _sharpenSeparators: (...args) => unifiedCalls.push(['separators', ...args]),
-    }}, new Signals());
-    Object.assign(warmFeature, {_enabled: true, _desktopReady: true, _menus: new Map([[warmMenu, warmState]]),
+    const warmFeature = new Menu({}, new Signals());
+    Object.assign(warmFeature, {_enabled: true, _desktopReady: false, _menus: new Map([[warmMenu, warmState]]),
         _queueGroups() {}, _cancellable: new Gio.Cancellable()});
     const qsPopup = {actor: new MenuActor({visible: false}), isOpen: false};
     main.panel.statusArea.quickSettings = {menu: qsPopup};
     warmFeature._watchWarmup();
     warmFeature._syncWarmWatches(warmState);
-    const originalFindMonitor = main.layoutManager.findMonitorForActor;
-    main.layoutManager.findMonitorForActor = () => ({x: 2560, y: 0});
-    const warmTick = (paint = true) => {
-        if (warmIdles.size) {
-            const [id, callback] = warmIdles.entries().next().value;
-            warmIdles.delete(id);
-            assert(callback() === GLib.SOURCE_REMOVE, 'menu preparation idle is one-shot');
-        }
-        if (warmState.menuWarmPaintId) {
-            const actor = warmState.menuWarmPaint;
-            if (paint) {
-                actor.allocate(new Box({x1: 0, y1: 0, x2: actor._width, y2: actor._height}));
-                actor.vfunc_paint();
-            }
-            menuStage.emit('after-paint');
-        }
-    };
-    const warmDrain = (paint = true) => {
-        let steps = 0;
-        while (warmIdles.size || warmState.menuWarmPaintId) {
-            assert(++steps < 1000, 'menu warmup terminates without an at-rest source');
-            warmTick(paint);
-        }
-        return steps;
-    };
-    warmFeature._desktopReady = false;
-    warmFeature._queueMenuWarmup(warmState);
-    assert(!warmIdles.size, 'preparation waits for desktop readiness');
+    warmFeature._queueShadowWarmup(warmState);
+    assert(!preparedShadows.length && !warmIdles.size, 'preparation waits for desktop readiness');
     const previousHost = menuHost;
     let finishDesktopReady;
     menuHost = {ready: new Promise(resolve => { finishDesktopReady = resolve; })};
     main.layoutManager._startingUp = true;
     warmFeature._awaitDesktop();
-    assert(!warmFeature._readyHost && !warmIdles.size, 'warmup waits for Shell startup to settle');
+    assert(!warmFeature._readyHost && !preparedShadows.length, 'warmup waits for Shell startup to settle');
     main.layoutManager._startingUp = false;
     warmFeature._awaitDesktop();
     warmFeature._awaitDesktop();
-    assert(!warmFeature._desktopReady && !warmIdles.size, 'warmup awaits the desktop ready promise without polling');
+    assert(!warmFeature._desktopReady && !preparedShadows.length, 'warmup awaits the desktop ready promise without polling');
+    const redrawsBeforeWarmup = menuStage.redraws;
+    const focusBeforeWarm = keyFocus, grabsBeforeWarm = modalGrabs.size;
     finishDesktopReady();
     await Promise.resolve();
-    assert(warmFeature._desktopReady && warmIdles.size === 1, 'desktop readiness schedules the first idle preparation');
-    assert(warmPriorities.get(warmState.menuWarmIdle) === GLib.PRIORITY_LOW,
-        'render preparation yields to QS completion idles and stage redraws');
-    menuHost = previousHost;
-    for (let i = 0; i < 5; i++) warmFeature._queueMenuWarmup(warmState);
-    assert(warmIdles.size === 1, 'a burst of preparation requests coalesces into one idle');
-    warmTick();
-    assert(!warmIdles.size && preparedShadows.length === 2 && preparedShadows.every(request =>
+    assert(warmFeature._desktopReady && preparedShadows.length === 2 && preparedShadows.every(request =>
         request.sigma === 25 && request.scale === 1.667) &&
         preparedShadows.map(request => request.radius).join() === '24,28',
-    'desktop readiness prepares both exact shadow keys before rendering');
-    preparedShadows[0].ready();
-    assert(!warmIdles.size, 'menu render waits for both shadow atlases');
-    preparedShadows[1].ready();
-    const focusBeforeWarm = keyFocus, grabsBeforeWarm = modalGrabs.size;
-    warmDrain();
-    assert(warmState.renderWarm && warmState.toggles.rowsPaintedWidth === 296 &&
-        warmState.templates.rowsPaintedWidth === 296 && hiddenRow.styleChecks > 0 && warmRow.styleChecks > 0 &&
-        unifiedCalls[0][0] === 'watch' && unifiedCalls[1][0] === 'separators',
-    'prewarm registers final menu styling, measures incrementally and paints main/hidden sources');
+    'desktop readiness prepares both exact shadow keys at fractional scale');
+    preparedShadows.forEach(request => request.ready());
+    for (let frame = 0; frame < 10; frame++) {
+        menuStage.emit('after-paint');
+        warmFeature._queueShadowWarmup(warmState);
+    }
+    assert(preparedShadows.length === 2 && warmState.shadowsPending === 0 &&
+        !warmPaints.size && !warmIdles.size && !menuStage.signals.some(signal => signal.name === 'after-paint') &&
+        menuStage.redraws === redrawsBeforeWarmup && !warmMenu.box.relayouts && !warmRow.styleChecks && !hiddenRow.styleChecks,
+    'closed warmup requests zero redraws or relayouts and never starts a clone paint chain');
     assert(!warmMenu.isOpen && !warmMenu.actor.visible && keyFocus === focusBeforeWarm &&
-        modalGrabs.size === grabsBeforeWarm && !warmState.menuWarmPaint && !warmState.menuWarmPaintId &&
-        !main.layoutManager.uiGroup.children.some(actor => actor instanceof TrackedWarmPaint),
-    'prewarm leaves no actor, grab, focus change or artificial open');
-    warmFeature._queueMenuWarmup(warmState);
-    assert(!warmIdles.size, 'a fully warm menu schedules no work at rest');
+        modalGrabs.size === grabsBeforeWarm, 'shadow preparation leaves the menu closed without changing focus or grabs');
+
+    warmState.toggles.rowsPaintedWidth = 296;
     warmFeature._resetSection(warmState.toggles);
     warmState.toggles.actor.emit('notify::visible');
-    assert(warmState.toggles.rowsPaintedWidth === 296 && !warmIdles.size,
-        'collapse and reopen preserve hidden-row warmth without invalidating the viewport');
+    assert(warmState.toggles.rowsPaintedWidth === 296,
+        'closing a section retains the width remembered from a real open');
     hiddenRow.add_style_class_name(classes[2]);
     hiddenRow.emit('notify::style-class');
     assert(warmState.toggles.rowsPaintedWidth === 296,
         'collapse-driven managed corner changes retain hidden glyph/icon warmth');
-    warmDrain();
     for (const [actor, signal, sectionChanged] of [[hiddenRow, 'notify::text', true], [warmIcon, 'notify::gicon', false],
         [warmIcon.get_first_child(), 'notify::content', false], [warmRow, 'notify::style-class', false]]) {
+        warmState.toggles.rowsPaintedWidth = 296;
         actor.emit(signal);
-        actor.emit(signal);
-        assert(warmIdles.size === 1 && !warmState.renderWarm && warmState.toggles.rowsPaintedWidth === (sectionChanged ? null : 296),
-            `${signal} invalidates affected row warmth and coalesces the next preparation`);
-        warmDrain();
-        assert(warmState.renderWarm && warmState.toggles.rowsPaintedWidth === 296,
-            `${signal} warms fresh content`);
+        assert(warmState.toggles.rowsPaintedWidth === (sectionChanged ? null : 296) && !warmIdles.size,
+            `${signal} invalidates only affected row warmth without scheduling a closed-menu paint`);
     }
     const removedTexture = warmIcon.get_first_child();
     warmIcon.remove_child(removedTexture);
-    warmIcon.emit('child-removed', removedTexture);
     warmFeature._syncWarmWatches(warmState);
     assert(!removedTexture.signals.some(signal => signal.owner === warmState.warmWatches),
         'removed row descendants release their invalidation watches');
-    warmFeature._invalidateWarm(warmState);
-    warmDrain(false);
-    assert(!warmState.renderWarm && !warmState.toggles.rowsPaintedWidth && !warmIdles.size,
-        'an unrelated stage paint does not certify warm rows and causes no readiness polling');
-    warmIcon.add_child(removedTexture);
-    warmIcon.emit('child-added', removedTexture);
-    warmFeature._syncWarmWatches(warmState);
-    warmDrain();
+
     menuScale = 2;
-    warmFeature._invalidateWarm(warmState); // ThemeContext::changed / scale invalidation.
-    warmTick();
+    warmFeature._invalidateWarm(warmState);
+    warmFeature._awaitDesktop();
     assert(preparedShadows.slice(0, 2).every(request => request.canceled) &&
         preparedShadows.slice(-2).map(request => `${request.sigma}:${request.radius}:${request.scale}`).join() ===
-        '50:48:1.667,50:56:1.667', 'scale changes release old preparations and prepare new exact keys');
-    preparedShadows.slice(-2).forEach(request => request.ready());
-    warmDrain();
-    assert(warmState.renderWidth === 592 && warmState.toggles.rowsPaintedWidth === 592,
-        'theme/width invalidation measures and paints at the new stage width');
+        '50:48:1.667,50:56:1.667' && !warmState.toggles.rowsPaintedWidth && menuStage.redraws === redrawsBeforeWarmup,
+    'a layout scale change replaces the shadow keys and invalidates section warmth without requesting a frame');
     menuScale = 1;
-    warmFeature._invalidateWarm(warmState);
-    warmTick();
-    preparedShadows.slice(-2).forEach(request => request.ready());
-    for (let step = 0; !warmState.menuWarmPaintId; step++) {
-        assert(step < 1000 && warmIdles.size, 'menu reaches a cancelable paint');
-        const [id, callback] = warmIdles.entries().next().value;
-        warmIdles.delete(id);
-        callback();
-    }
-    const canceledClone = warmState.menuWarmPaint;
-    warmFeature._cancelMenuWarmup(warmState);
-    assert(canceledClone.destroyed && !warmIdles.size && !warmState.menuWarmPaintId,
-        'a real opening cancels clone paint and its stage handler before animation');
 
-    // A probe re-enable starts a fresh warmup immediately before the next QS
-    // detail toggle. It must not compete with the page's after-paint/idle chain.
-    const interrupt = () => {
+    const syncPopup = () => {
         const id = warmFeature._warmSyncIdle;
-        assert(warmPriorities.get(id) === GLib.PRIORITY_DEFAULT,
-            'popup synchronization precedes both warmup work and another frame');
+        assert(warmPriorities.get(id) === GLib.PRIORITY_DEFAULT, 'popup synchronization precedes low-priority atlas work');
         const callback = warmIdles.get(id);
         warmIdles.delete(id);
         assert(callback() === GLib.SOURCE_REMOVE, 'popup synchronization is one-shot');
     };
     for (const kind of ['Quick Settings', 'another popup']) {
-        warmFeature._invalidateWarm(warmState);
-        for (let step = 0; !warmState.menuWarmPaintId; step++) {
-            assert(step < 1000 && warmIdles.size, 'warmup reaches a paint before popup interruption');
-            const [id, callback] = warmIdles.entries().next().value;
-            warmIdles.delete(id);
-            callback();
-        }
-        const paint = warmState.menuWarmPaint;
+        warmFeature._queueShadowWarmup(warmState);
+        const interrupted = preparedShadows.slice(-2);
         const popup = kind === 'Quick Settings' ? qsPopup : {actor: new MenuActor({visible: true})};
-        popup.actor.visible = true;
-        popup.isOpen = true;
+        popup.actor.visible = popup.isOpen = true;
         warmGrab = popup.actor;
         // Main.modalCount has not been incremented on this signal yet.
         menuStage.emit('notify::is-grabbed');
-        warmFeature._invalidateWarm(warmState);
-        interrupt();
-        assert(paint.destroyed && !warmState.menuWarmPaintId && !warmState.menuWarmIdle && !warmIdles.size,
-            `${kind} cancels the offscreen paint, stage handler and queued work`);
+        syncPopup();
+        assert(interrupted.every(request => request.canceled) && !warmIdles.size && !warmState.shadowKey,
+            `${kind} cancels unfinished atlas work`);
+        const previousCount = preparedShadows.length;
         warmGrab = null;
         popup.isOpen = false;
         menuStage.emit('notify::is-grabbed');
-        interrupt();
-        warmFeature._queueMenuWarmup(warmState);
-        assert(!warmIdles.size, `${kind} remains protected after ungrab during its closing animation`);
+        syncPopup();
+        assert(preparedShadows.length === previousCount, `${kind} blocks preparation through its closing animation`);
         popup.actor.visible = false;
         popup.actor.emit('notify::visible');
-        interrupt();
-        assert(warmIdles.size === 1, `${kind} resumes preparation only when its actor is hidden`);
-        warmDrain();
-        assert(warmState.renderWarm && !warmIdles.size,
-            `${kind} preserves cold-start gains and leaves no polling source`);
+        syncPopup();
+        assert(preparedShadows.length === previousCount + 2 && !warmIdles.size && menuStage.redraws === redrawsBeforeWarmup,
+            `${kind} resumes atlas preparation once hidden without requesting a frame`);
         if (popup !== qsPopup)
             assert(!warmFeature._warmPopups.has(popup.actor) && !popup.actor.signals.length,
                 'closed transient popup watches are released');
     }
-    // Cancellation while CPU shadow work is pending must remove those jobs too.
-    warmFeature._releaseShadows(warmState);
-    warmFeature._invalidateWarm(warmState);
-    warmTick();
-    const lockedPlans = preparedShadows.slice(-2);
-    qsPopup.actor.visible = qsPopup.isOpen = true;
-    qsPopup.actor.emit('notify::visible');
-    interrupt();
-    assert(lockedPlans.every(request => request.canceled) && !warmIdles.size && !warmState.shadowKey,
-        'opening QS cancels unfinished atlas preparation as well as render work');
-    qsPopup.actor.visible = qsPopup.isOpen = false;
-    qsPopup.actor.emit('notify::visible');
-    interrupt();
-    warmTick();
     const lockPreparations = preparedShadows.slice(-2);
     main.sessionMode.currentMode = 'unlock-dialog';
     warmFeature._queueWarmupSync();
     assert(!warmIdles.size && !warmFeature._warmSyncIdle && lockPreparations.every(request => request.canceled),
-        'lock removes pending idle work and atlas jobs without scheduling a retry');
+        'lock removes pending atlas work without scheduling a retry');
     warmFeature.disable();
-    lockedPlans.forEach(request => request.ready());
-    menuStage.emit('after-paint');
+    lockPreparations.forEach(request => request.ready());
     assert(!warmIdles.size && !warmFeature._menus.size && !warmState.warmWatches.size &&
-        preparedShadows.every(request => request.canceled) && !warmState.menuWarmPaintId &&
-        !warmState.menuWarmPaint && !warmState.warmPlan,
-    'disable/lock releases preparations, clones, queued idles and content watches; late callbacks cannot restart');
+        preparedShadows.every(request => request.canceled) && menuStage.redraws === redrawsBeforeWarmup,
+    'disable releases preparations and watches, including after late readiness callbacks');
     assert(!menuStage.signals.some(signal => signal.owner === warmFeature) &&
         !qsPopup.actor.signals.length && !warmFeature._warmPopups.size,
     'disable releases popup and stage grab watches');
@@ -6918,7 +6974,6 @@ try {
     assert(!lateReadyFeature._desktopReady && !warmIdles.size,
         'a desktop ready promise completed after disable cannot schedule work');
     menuHost = previousHost;
-    main.layoutManager.findMonitorForActor = originalFindMonitor;
     manualWarmup = false;
 
     const motionFeature = new Menu({}, {});
@@ -7105,6 +7160,7 @@ try {
     const pointer = new Pointer(), animatedMenu = {_boxPointer: pointer, isOpen: true, box: new Actor()};
     const motion = {menu: animatedMenu, surface: new MenuActor({reserveHeight() {}}), toggles: new MenuSection(), templates: new MenuSection()};
     const coldSwitch = new MenuRow('Wrapped home switch');
+    coldSwitch.add_style_class_name('andromeda-desktop-tray-row');
     motion.toggles.addMenuItem(coldSwitch);
     motionFeature._menus.set(animatedMenu, motion);
     motionFeature._installMotion(motion);
@@ -7140,8 +7196,8 @@ try {
         'measurement alone leaves an actual row paint pending after the menu opens');
     await paintMenu();
     assert(idleRowsPaint.destroyed && motion.toggles.rowsPaintedWidth === 296 &&
-        coldSwitch.allocation.get_size().join() === '296,52',
-    'the post-open warm frame allocates full-width rows and frees the clones after painting');
+        coldSwitch.allocation.get_size().join() === '280,46',
+    'the post-open warm frame allocates the tray row width and frees the clones after painting');
     for (const cancelAfterPaint of [false, true]) {
         motion.toggles.rowsPaintedWidth = null;
         motionFeature._paintSection(motion, motion.toggles);
@@ -7747,22 +7803,22 @@ try {
         fallbackPlate._icon.gicon.equal(launcherGicon) && fallbackPlate._icon.icon_size === 34,
     'uninstalled launcher uses the same white circle plate and inset glyph through its Gio.FileIcon path');
     const appSystem = host._appSystem;
-    let textureCalls = 0;
-    const resolvedApp = {get_app_info: () => ({get_icon: () => launcherGicon}),
-        get_name: () => 'Installed web app', create_icon_texture(size) {
-            textureCalls++;
-            return new Actor({gicon: launcherGicon, icon_size: size});
-        }};
+    let bindings = 0;
+    const resolvedApp = new NativeApp({get_app_info: () => ({get_icon: () => launcherGicon}),
+        get_name: () => 'Installed web app', is_window_backed: () => false, bind_property(_source, actor, property) {
+            bindings++;
+            actor[property] = launcherGicon;
+        }});
     host._appSystem = {lookup_app: id => id === launcherItem.name ? resolvedApp : null};
     const installedPlate = host.content(launcherItem).children[0];
-    assert(installedPlate instanceof plates.IconPlate && textureCalls === 1,
+    assert(installedPlate instanceof plates.IconPlate && bindings === 1,
         'launcher resolved by desktop basename uses the installed Shell.App plate directly');
     host._launchers.set(launcherItem.name, {...parsed, appInfo: {get_icon: () => launcherGicon,
         get_name: () => 'Web app', get_startup_wm_class: () => 'Brave-web-app'}});
     host._appSystem = {lookup_app: () => null,
         lookup_startup_wmclass: value => value === 'Brave-web-app' ? resolvedApp : null};
     const wmClassPlate = host.content(launcherItem).children[0];
-    assert(wmClassPlate instanceof plates.IconPlate && textureCalls === 2,
+    assert(wmClassPlate instanceof plates.IconPlate && bindings === 2,
         'launcher can also resolve an installed Shell.App through StartupWMClass');
     for (const kind of ['plate', 'full']) {
         for (const plate of [fallbackPlate, installedPlate]) {
@@ -8841,7 +8897,7 @@ try {
             .lookup('org.gnome.shell.extensions.andromeda', false);
         const settings = new Gio.Settings({settings_schema: schema, backend: Gio.memory_settings_backend_new()});
         const menuSource = new TextDecoder().decode(root.resolve_relative_path('features/desktopMenu.js').load_contents(null)[1]);
-        const homeSwitches = new Function(`return ${menuSource.match(/for \(const \[key, label\] of (\[\['desktop-icons-enabled'[\s\S]*?\]\])\)/)[1]};`)();
+        const homeSwitches = new Function(`return ${menuSource.match(/for \(const \[key, label, icon\] of (\[\['desktop-icons-enabled'[\s\S]*?\]\])\)/)[1]};`)();
         assert(homeSwitches[0][0] === 'desktop-icons-enabled' && homeSwitches[1][0] === 'desktop-drives-enabled' &&
             homeSwitches[1][1] === 'Mounted drives' && homeSwitches[2][0] === 'taskbar-always-show',
         'Mounted drives is the second Home settings switch, between Desktop icons and Always show Taskbar');
@@ -8917,7 +8973,7 @@ try {
         const page = pages._createHomePage(settings);
         assert(page.title === 'Home screen' && page.name === 'home-screen' && page.icon_name === 'user-desktop-symbolic',
             'preferences exposes the named Home screen page and desktop icon');
-        assert(page.children.map(group => group.title).join() === 'Desktop,Appearance,Taskbar',
+        assert(page.children.map(group => group.title).join() === 'Desktop,Icons,Taskbar',
             'Home screen groups appear in the requested order');
         const rows = page.children.flatMap(group => group.children);
         const rowKeys = new Map([
@@ -9812,23 +9868,27 @@ for (const kind of ['system-monitor', 'disk-space']) {
     feature._enabled = true; home.destroy(); feature.disable(); widgets.pop(); keyFocus = pickedActor = null;
 }
 
-// Desktop note edits, file startup and calendar changes share Up next's frame.
+// Desktop note edits, file startup and calendar changes share Up next's idle.
 {
     const pending = new Map();
     let serial = 0;
-    const compositor = {get_laters: () => ({
-        add(type, callback) { assert(type === 1, 'dashboard uses BEFORE_REDRAW'); pending.set(++serial, callback); return serial; },
-        remove(id) { assert(pending.delete(id), 'dashboard removes its owned later'); },
-    })};
+    const glib = Object.create(GLib, {
+        idle_add: {value(priority, callback) {
+            assert(priority === GLib.PRIORITY_HIGH_IDLE, 'dashboard uses a high-priority idle');
+            pending.set(++serial, callback);
+            return serial;
+        }},
+        source_remove: {value(id) { assert(pending.delete(id), 'dashboard removes its owned idle'); }},
+    });
     class Card {
         _release() { for (const release of this._releases.splice(0)) release?.(); }
     }
     const dashboard = new TextDecoder().decode(root.resolve_relative_path('lib/widgets/dashboard.js').load_contents(null)[1])
         .replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')
         .replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/dashboard.js').get_uri()));
-    const UpNext = new Function('LocalCard', 'St', 'GObject', 'GLib', 'Meta', 'global', 'watchClock', 'shareCalendarRange',
-        'dayStart', 'addDays', `${dashboard}; return UpNextWidget;`)(Card, {Widget: Actor}, {registerClass: klass => klass}, GLib,
-        {LaterType: {BEFORE_REDRAW: 1}}, {compositor}, () => () => {}, () => () => {},
+    const UpNext = new Function('LocalCard', 'St', 'GObject', 'GLib', 'watchClock', 'shareCalendarRange',
+        'dayStart', 'addDays', `${dashboard}; return UpNextWidget;`)(Card, {Widget: Actor}, {registerClass: klass => klass}, glib,
+        () => () => {}, () => () => {},
         date => date, (date, days) => new Date(+date + days * 86400000));
     const store = new DesktopStore(Gio.File.new_for_path('/tmp/andromeda-dashboard-unused.json'));
     const note = store.createNote();
@@ -9839,25 +9899,24 @@ for (const kind of ['system-monitor', 'disk-space']) {
     }});
     const card = Object.assign(Object.create(UpNext.prototype), {_alive: true, mapped: true, visible: true, _releases: [],
         _store: store, _context: {eventSource: calendar, filesSource: () => files}});
-    const frames = [];
-    card._render = () => frames.push([store.notes.text(note.id), card._files.records[0]?.name]);
-    const paint = () => {
+    const renders = [];
+    card._render = () => renders.push([store.notes.text(note.id), card._files.records[0]?.name]);
+    const render = () => {
         const [id, callback] = [...pending][0]; pending.delete(id);
-        assert(callback() === GLib.SOURCE_REMOVE, 'dashboard frame callback is one-shot');
+        assert(callback() === GLib.SOURCE_REMOVE, 'dashboard idle callback is one-shot');
     };
     card._watch();
     store.updateNote(note.id, {text: 'First draft'});
     store.updateNote(note.id, {text: 'Latest draft'});
     files.loading = false; files.records = [{name: 'Latest file'}]; files._emit(); calendar.emit('changed');
-    assert(pending.size === 1 && !frames.length, 'desktop notes, calendar and completed file startup queue one first frame');
-    paint();
-    assert(frames.length === 1 && frames[0].join() === 'Latest draft,Latest file', 'first dashboard frame sees the latest real desktop note and file state');
-    store.updateNote(note.id, {text: 'Changed after paint'});
-    assert(pending.size === 1, 'desktop note edit invalidates the next dashboard frame');
-    const stale = [...pending.values()][0];
-    card.mapped = false; card._release(); stale();
-    assert(!pending.size && !store._noteListeners.size && !files._users.size && !calendar.signals.length && frames.length === 1,
-        'lock/unmap releases desktop notes and sources and rejects late dashboard rendering');
+    assert(pending.size === 1 && !renders.length, 'desktop notes, calendar and completed file startup queue one update');
+    render();
+    assert(renders.length === 1 && renders[0].join() === 'Latest draft,Latest file', 'first dashboard update sees the latest real desktop note and file state');
+    store.updateNote(note.id, {text: 'Changed after render'});
+    assert(pending.size === 1, 'desktop note edit queues the next dashboard update');
+    card.mapped = false; card._release();
+    assert(!pending.size && !store._noteListeners.size && !files._users.size && !calendar.signals.length && renders.length === 1,
+        'lock/unmap releases desktop notes and sources and cancels pending dashboard rendering');
     store.flush();
 }
 

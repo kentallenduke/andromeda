@@ -579,10 +579,8 @@ export class PhonePanel {
             };
             batteryIcon.connect('repaint', () => {
                 const cr = batteryIcon.get_context();
-                const fg = batteryIcon.get_theme_node().get_foreground_color();
                 const [, height] = batteryIcon.get_surface_size();
-                paintBattery(cr, state,
-                    0.2126 * fg.red + 0.7152 * fg.green + 0.0722 * fg.blue > 127, height);
+                paintBattery(cr, state, batteryIcon.get_theme_node().get_foreground_color(), height);
                 cr.$dispose();
             });
             batteryIcon.connect('style-changed', repaint);

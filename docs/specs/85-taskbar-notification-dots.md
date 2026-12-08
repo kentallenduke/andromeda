@@ -216,3 +216,17 @@ scale.
 ## Rev 4 (2026-11-30): moved
 
 The phone pill's notification fill lives in spec 39 section O (Rev 2026-11-30). The Rev 3 glow above still plays with it.
+
+## Rev — Measure the arrival glow on a settled taskbar (2026-12-07)
+
+At scale 2 the probe could start timing while its newly pinned button was still laying out or animating in.
+The probe waits for the pin and a stage paint, then measures when the glow first has opacity and when it hides.
+The 300 ms onset and 1.5 s hide deadlines are measured from the notification using the actor's signals.
+The probe also records when the glow became visible, so a slow initial fade can be distinguished from a late update.
+
+## Rev — Keep notification arrivals quiet across High Contrast changes (2026-12-07)
+
+An arrival during High Contrast updates the dot and accessible count while the glow stays hidden.
+Switching High Contrast clears queued glows and stops any glow still running.
+The taskbar checks both the accessibility preference and the active Shell theme before playing a glow.
+The probe adds a notification just before switching High Contrast off and watches the glow through the theme rebuild.

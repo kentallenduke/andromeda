@@ -413,3 +413,149 @@ On the user's laptop, the AndromedaOS branding script had left one without the m
 - `tools/uninstall-test.js` Andromeda OS matrix: the `unmanaged` row now expects the user copy gone. A new row (or
   case) puts a symlink at `sounds/andromeda-os` pointing to a directory outside the data root. The link goes and its
   target directory and contents survive. A user copy with files the user added goes whole. A system-only copy stays.
+
+## Rev 6: Uninstall removes everything Andromeda installed and changed (user request 2026-12-07)
+User, after a stale sound theme copy hid the installed sounds (spec 93 Rev 10): "make sure ... the uninstaller wipes the
+sound files and all andromeda edits entirely ... this is pretty important". An audit of every change Andromeda makes outside
+its own folder found these gaps. Decisions: fable-solver, 2026-12-07 (the user's standing order is to send decisions there).
+
+What still stayed after Uninstall on a one-line (`install.sh`) install:
+- every installed file in `/usr` and `/etc` (extension, `/usr/share/sounds/andromeda-os`, cursors, wallpapers, schemas
+  override, units, policies). The finish dialog only named `sudo ninja -C build uninstall`, and that is weaker than the
+  README says: `meson-logs/install-log.txt` is rewritten by every `meson install`, lists no directories and no
+  install-script outputs, and is user-writable, so it must never drive a root delete;
+- `~/.local/share/andromeda-source` (the installer's clone and build, ~620 MB);
+- the greeter's `last-uid` (written by the greeter into GDM's config home, `lib/greeterCover.js` via
+  `features/loginScreen.js`), the cursor theme when setup's original was the default, Desktop launchers,
+  the Files size column, `show-banners` left off by Do Not Disturb, `color-scheme` left dark by Power Saver,
+  wallpapers picked from Andromeda's folder, and keys dropped from the schema in older versions.
+
+Rules from the top of this spec still hold: never follow a symlink, delete only fixed paths, tests never touch the real system.
+
+### A. Proof of a direct install: the install manifest (`meson.build`, new `packaging/install-manifest.py`)
+- A final `meson.add_install_script(..., skip_if_destdir: true)`, after every other install script, writes a root-owned
+  0644 `/usr/libexec/andromeda/install-manifest.json` (use the configured libexecdir):
+  `{"version": 1, "files": [...], "firefoxPolicySha256": "<hex>" | null}`.
+  - `files`: every destination from `meson-info/intro-installed.json`, normalized (`os.path.normpath`, absolute, no
+    `$DESTDIR`), plus the outputs of the install scripts that Meson doesn't list (the extension tree's generated files,
+    `schemas/gschemas.compiled`, `/usr/share/icons/Andromeda`, the generated `andromeda-prism-ember.xml`, the Firefox
+    policy). Sorted, unique.
+  - `firefoxPolicySha256`: the sha256 of `/etc/firefox/policies/policies.json` when `packaging/firefox-policy.py` wrote it
+    during this install (it only writes when the file is absent); otherwise keep the value from the previous manifest if
+    the file still has that hash, else `null`.
+- RPM and other `DESTDIR` builds never get one. So the manifest's presence, plus `rpm -qf` not owning the extension's
+  `metadata.json`, is what "direct install" means from here on, on any distro.
+- `status --json` (helper) gains `"directInstall": true|false` (manifest present, a regular root-owned file not writable
+  by others, parsed, version 1, and `rpm -qf --quiet` on the extension's `metadata.json` fails or `rpm` is absent).
+
+### B. One administrator prompt for the whole uninstall (`helper/andromeda-admin`, polkit policy, `lib/uninstall.js`)
+- New polkit action `io.github.kentallenduke.Andromeda.uninstall`, message "Authentication is required to uninstall
+  Andromeda", `auth_admin` (same defaults as the existing action), matching argv1 `uninstall-session`. Check the policy
+  file the way the existing action is matched.
+- New helper action `uninstall-session` (root only outside test mode). It talks line by line on stdin/stdout:
+  1. It prints `OTHERS <comma-separated user names>` (empty after the space when none): every account other than the
+     caller (`PKEXEC_UID`) with a home under `/home` or a UID ≥ 1000 from `pwd.getpwall()`, that has `andromeda@kent` in
+     its `enabled-extensions` (the existing `read_session_dconf`) or has `~/.local/share/andromeda`. An account it can't
+     read counts as using Andromeda.
+  2. It reads one line: `machine` or `account`. `account` → print `DONE` and exit 0 (nothing system-wide changes).
+  3. `machine` → run today's `purge` (on an RPM install too). Print `PURGED` or `FAILED <reason>` and exit 1 on failure:
+     nothing else changes, as today.
+  4. It reads one line. `erase` → run C, print `ERASED` or `ERASE-FAILED <reasons>`. EOF or anything else → exit 0 without
+     erasing. Prefs sends `erase` only after step 3 of the Order (user state) had no failures and the user link is gone, so
+     a retry still has the code and schema.
+- `lib/uninstall.js` `run()` starts this session through `pkexec <helper> uninstall-session` with stdin/stdout pipes
+  (Gio.Subprocess) when anything system-wide exists (today's test, or `directInstall`). It replaces the separate `purge`
+  call. Nothing there and not a direct install → no prompt, as today.
+- **Other accounts.** No other accounts → send `machine` at once. Otherwise a second `Adw.AlertDialog`:
+  > **Other accounts use Andromeda**
+  > `<names>` still use Andromeda on this computer. You can keep it installed for them, or remove it for everyone.
+  Responses: "Cancel", "Keep for Them" (default; `account`: only this account is restored, and the login screen, boot
+  animation and installed files stay), "Remove for Everyone" (`DESTRUCTIVE`; `machine`: purge and erase run; those accounts
+  lose Andromeda at their next login and keep their own per-account leftovers). Cancel closes the session before anything
+  changed. The names go in one template string.
+  This changes Rev 1 on multi-user machines only, where purge used to run always.
+
+### C. Erase: deleting a direct install's files (helper, step 4 of B)
+Runs only when the manifest is trusted (A), `rpm -qf` doesn't own `metadata.json`, and the choice was `machine`.
+- Delete these trees whole (no symlink followed; a linked parent is refused): `/usr/share/gnome-shell/extensions/andromeda@kent`,
+  `/usr/share/sounds/andromeda-os`, `/usr/share/icons/Andromeda`, `/usr/share/backgrounds/andromeda`, `/usr/share/andromeda`,
+  `/var/lib/andromeda`, and `/usr/libexec/andromeda` last (the helper is running from there: it already holds its code).
+- Then every manifest file outside those trees, only if it is absolute, has no linked parent, is a regular file or
+  symlink (a link is removed, never followed), and its path contains `andromeda` (any case) or ends in the Stash id
+  `capgaddkbamplhgooopknikmbilgjdgd.json`. Any other manifest entry is skipped and reported, never deleted.
+- `/etc/firefox/policies/policies.json` only if its sha256 equals `firefoxPolicySha256`.
+- A manifest file's parent directory goes only if it is now empty and `rpm -qf` owns no file in it (no `rpm`: only if
+  empty and its path contains `andromeda`).
+- Then, best effort, each failure reported but not fatal: `glib-compile-schemas /usr/share/glib-2.0/schemas`,
+  `systemctl daemon-reload`, `udevadm control --reload`, `firewall-cmd --reload` when firewalld runs,
+  `nmcli general reload conf`. Prefs then runs `systemctl --user daemon-reload`, best effort.
+- An RPM-owned install never erases and never runs dnf: the finish dialog keeps "To delete its files, run: sudo dnf remove
+  andromeda". Other packages (pacman, deb) without a manifest get the README fallback line.
+
+### D. The installer's source folder (`lib/uninstall.js`)
+Delete `~/.local/share/andromeda-source` (fixed path, `removeTree`, a link is removed not followed) only when no system
+copy of the extension is left after this run (erase succeeded, or there never was one) and
+`GIT_OPTIONAL_LOCKS=0 git -C <dir> status --porcelain` printed nothing. Otherwise keep it and name it in the finish
+dialog. Don't test for unpushed commits: the installer's own clone is ahead of `origin/stable`.
+
+### E. User settings and files (`lib/uninstall.js` `restoreUser`)
+- **Cursor:** when the user value of `org.gnome.desktop.interface cursor-theme` is `Andromeda`: `reset()` if the saved
+  original is unset, empty, `Andromeda` or the schema default; otherwise set the original. Today a missing original
+  leaves `Andromeda` selected.
+- **Files size column:** remove exactly `AndromedaFilesComputer::folder_size` from
+  `org.gnome.nautilus.list-view default-visible-columns` (skip when the schema is missing).
+- **Banners:** set `org.gnome.desktop.notifications show-banners` to true only if Andromeda's `focus-dnd-owned` is true
+  and banners are off. A Do Not Disturb the user turned on outside Andromeda stays.
+- **Power Saver dark theme:** if `dark-theme-power-saver-restore` is non-empty and `color-scheme` is `prefer-dark`, set it
+  back (`default` means `reset()`). Read it before the settings reset erases it.
+- **Wallpapers:** reset `picture-uri`, `picture-uri-dark` and the screensaver `picture-uri` when the user value starts
+  with `file:///usr/share/backgrounds/andromeda/`, not only when it equals the slideshow XML.
+- **Desktop launchers:** in the Desktop folder (`xdg-user-dir DESKTOP` / `GLib.get_user_special_dir`), delete regular,
+  non-symlink direct children named `*.desktop` that have an `X-Andromeda-App-Id` key, and `.andromeda-launcher-*.tmp`.
+  They are generated copies, not user content.
+- **Swoop Share folder:** `rmdir` `~/Downloads/Swoop Share` (the folder `install.sh` and spec 59 use) only if empty.
+- **Config folder:** own the whole `~/.config/andromeda`, not only `andromeda/phone`.
+- **Old schema keys:** after the settings reset, and only with no failures, `dconf reset -f /org/gnome/shell/extensions/andromeda/`
+  through `command`, best effort.
+- **Packages:** never removed. From now on setup records the package names it actually installed
+  (`~/.local/state/andromeda/installed-packages`, one per line, written by the setup step that installs them); the
+  finish dialog lists them with a copyable `sudo dnf remove <names>` line. Read the list before the state folder goes.
+- Kept on purpose (unchanged): `color-scheme`, `text-scaling-factor` and `enable-animations` chosen in setup; a manual Do
+  Not Disturb; custom media-keys shortcuts (GNOME's own list); wallpapers outside Andromeda's folder; the Plymouth rule
+  of Rev 1 (bgrt, user decision 2026-11-07).
+- **Greeter:** purge removes `andromeda/` in GDM's config home (`/var/lib/gdm/seat0/config/andromeda`, or
+  `/var/lib/gdm/.config/andromeda` before GDM 49), through the helper's existing GDM config access, no link followed.
+
+### F. Sound
+- Erase removes `/usr/share/sounds/andromeda-os`; Rev 5/5 b already reset `theme-name` and remove any user copy. A marked
+  `/usr/local/share/sounds/andromeda-os` goes with purge as today.
+- No cache step: gsd-sound watches every `sounds` directory and the sound settings and removes libcanberra's samples on a
+  change. Never delete `~/.cache/event-sound-cache.tdb.*` (shared by all themes).
+
+### G. Finish dialog
+Four bodies, each one template string:
+- erased: "Log out to finish returning to stock GNOME."
+- kept for others: "Andromeda is still installed for `<names>`. Log out to finish returning to stock GNOME."
+- RPM: today's text with `sudo dnf remove andromeda`.
+- erase failed or no manifest: today's manual-steps text.
+Plus, when they apply: "The installer's source folder was kept: `<path>`." and "Andromeda installed these packages: `sudo dnf
+remove <names>`." Update `USER_STEPS` for the progress meter (Rev 3) and the README Uninstall section (the button, the RPM
+line, the manual fallback).
+
+### Testing
+- `tools/uninstall-test.js`: stub the root session (scripted stdin/stdout). `erase` is never sent after a user-step failure,
+  after "Keep for Them", or after Cancel; `account` restores this account only; each rule in D and E (cursor reset vs set,
+  size column removed exactly, banners only when owned, power-saver scheme, wallpaper prefix, launchers with and without
+  the key and a symlinked one, Swoop Share empty vs not, whole config folder, package list read before the state folder
+  goes); every finish-dialog body.
+- `tools/helper-test.sh` (test mode, fake root): `OTHERS` lists a fake account with Andromeda enabled and one with an
+  unreadable dconf; `account` changes nothing; EOF after `PURGED` erases nothing; erase deletes the trees and only
+  manifest paths containing `andromeda`; a planted manifest entry like `/usr/bin/bash` is skipped and reported; an edited
+  Firefox policy stays; no manifest or an RPM-owned `metadata.json` → no erase; a linked parent is refused; greeter
+  `andromeda/` config removed.
+- `tools/install-test.py` and `tools/package-test.sh`: a direct install writes the manifest (normalized, script outputs
+  included, Firefox hash only when written); a `DESTDIR` build writes none; `status --json` reports `directInstall`.
+- Checks: `tools/run-unit-tests.sh && tools/lint.sh`, `tools/helper-test.sh`, `tools/package-test.sh`,
+  `python3 -I tools/install-test.py`, `glib-compile-schemas --strict --dry-run schemas/` if a key is added.
+- Owed, manager with the user: one real uninstall on a spare account or VM (nothing in B/C was run live), then
+  `ls /usr/share/sounds /usr/share/gnome-shell/extensions` and `pactl list samples`.

@@ -9,6 +9,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {acquireOutputIcons, outputHeadphoneKind} from '../lib/audioIcons.js';
+import {deferIconScales} from '../lib/deskIcon.js';
 import {PanelLeaveCopy} from '../lib/leaveCopy.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {AXB35_POWER_UUID, placeInStatusArea} from '../lib/panelOrder.js';
@@ -18,6 +19,7 @@ import {arrivalAnchor, arrivalChildSlot, arrivalGapChanges, arrivalGapSize, arri
     STATUS_ARRIVAL_DURATION, STATUS_LEAVE_FADE_DURATION, STATUS_SLOT_DURATION} from '../lib/statusIconArrival.js';
 import {statusBoxGap, visibleStatusLeaves} from '../lib/statusIconGaps.js';
 import {loadStatusIconRenderer, measureStatusSvg, NO_ICON_INK_INSETS} from '../lib/statusIconInk.js';
+import {notifyStatusOrderChanged} from '../lib/statusMirror.js';
 import {heldIconLeaveFrame} from '../lib/topBarIconMotion.js';
 import {canAnimateChip} from './quickSharePanelBase.js';
 
@@ -28,6 +30,7 @@ export class StatusIconsFeature {
     }
 
     enable() {
+        this._releaseIconScales = deferIconScales(Main.panel._rightBox);
         this._actors = new Set();
         this._deadActors = new WeakSet();
         this._actorOwner = {};
@@ -78,6 +81,8 @@ export class StatusIconsFeature {
         }
         if (qs?._network && !this._network)
             this._patchNetwork(qs._network);
+        if (this._alive(this._network) && !this._networkStockNext)
+            this._moveNetwork(qs);
         if (qs?._bluetooth?._indicator && !this._bluetoothIndicator)
             this._patchBluetooth(qs._bluetooth._indicator);
         if (qs?._powerProfiles && !this._powerIndicator)
@@ -946,6 +951,21 @@ export class StatusIconsFeature {
         this._syncNetwork();
     }
 
+    _moveNetwork(qs) {
+        const row = this._indicators;
+        if (!row || this._network.get_parent() !== row || qs._unsafeMode.get_parent() !== row)
+            return;
+        this._networkStockNext = qs._darkMode;
+        this._watchActors(this._networkStockNext);
+        this._placeNetworkBefore(qs._unsafeMode);
+        this._queueGaps();
+    }
+
+    _placeNetworkBefore(sibling) {
+        this._indicators.set_child_below_sibling(this._network, sibling);
+        notifyStatusOrderChanged(this._indicators);
+    }
+
     _syncNetwork() {
         const network = this._network;
         if (!this._alive(network) || !this._alive(network._wirelessToggle) || !this._alive(network._primaryIndicator))
@@ -1131,6 +1151,10 @@ export class StatusIconsFeature {
         if (!network)
             return;
         if (this._alive(network)) {
+            const stockNext = this._networkStockNext;
+            if (this._alive(stockNext) && this._alive(this._indicators) &&
+                network.get_parent() === this._indicators && stockNext.get_parent() === this._indicators)
+                this._placeNetworkBefore(stockNext);
             delete network._updateIcon;
             if (this._alive(network._wirelessToggle))
                 network._wirelessToggle.disconnectObject(this);
@@ -1140,6 +1164,7 @@ export class StatusIconsFeature {
             this._alive(network._primaryIndicator) && network._client)
             network._updateIcon();
         this._network = null;
+        this._networkStockNext = null;
         this._client = null;
         this._offlineIcon = null;
     }
@@ -1149,9 +1174,10 @@ export class StatusIconsFeature {
             return;
         const {actor, parent, index, following} = this._hidden;
         if (this._alive(actor) && this._alive(parent) && !actor.get_parent()) {
-            // Another feature may also have removed an earlier indicator.
             const children = parent.get_children();
-            const next = following.find(child => this._alive(child) && child.get_parent() === parent);
+            // The network may have moved here while the volume indicator was hidden.
+            const next = this._networkStockNext && children.includes(this._network)
+                ? this._network : following.find(child => this._alive(child) && child.get_parent() === parent);
             parent.insert_child_at_index(actor, next ? children.indexOf(next) : Math.min(index, children.length));
         }
         this._hidden = null;
@@ -1183,8 +1209,8 @@ export class StatusIconsFeature {
         this._unpatchVolume();
         if (this._alive(this._indicators))
             this._indicators.remove_style_class_name('andromeda-status-indicators');
-        this._indicators = null;
         this._unpatchNetwork();
+        this._indicators = null;
         this._unpatchBluetooth();
         this._unpatchPowerProfiles();
         for (const actor of this._actors) {
@@ -1192,6 +1218,8 @@ export class StatusIconsFeature {
             actor.disconnectObject(this._actorOwner);
         }
         this._actors.clear();
+        this._releaseIconScales?.();
+        this._releaseIconScales = null;
         this._signal = 0;
         this._settings = null;
         this._extension = null;
@@ -1221,11 +1249,13 @@ class StatusArrivalLayout extends Clutter.BoxLayout {
 
     vfunc_get_preferred_width(container, forHeight) {
         const [minimum, natural] = super.vfunc_get_preferred_width(container, forHeight);
-        const deficit = this._arrivalDeficit;
-        if (!deficit || !canReserveArrivalSpace(this, Clutter.Orientation.HORIZONTAL))
+        if (!this._arrivalSlots.size || !canReserveArrivalSpace(this, Clutter.Orientation.HORIZONTAL))
             return [minimum, natural];
-        const width = Math.max(0, minimum - deficit);
-        return [width, Math.max(width, natural - deficit)];
+        // The animated allocator uses natural widths. A stock parent can otherwise
+        // squeeze an arriving group's labels down to their ellipsized minimum and
+        // shift the group's screen-edge anchor until the slots are gone.
+        const width = Math.max(0, Math.round(natural - this._arrivalDeficit));
+        return [width, width];
     }
 
     vfunc_allocate(container, box) {
@@ -1234,11 +1264,14 @@ class StatusArrivalLayout extends Clutter.BoxLayout {
             return;
         }
 
-        // The pill is end-aligned at natural width. Walk inward from that
-        // edge, reserving the animated span while allocating each child full size.
+        // Stock BoxLayout allocates at least the children's minimum widths,
+        // even when their occupied span extends beyond the content box. Use
+        // that same edge while an outer slot opens around a nested arrival.
         const rtl = container.get_text_direction() === Clutter.TextDirection.RTL;
+        const [minimum] = super.vfunc_get_preferred_width(container, box.get_height());
+        const overflow = Math.max(0, Math.round(minimum - this._arrivalDeficit - box.get_width()));
         const edgeSlot = this._arrivalSlots.get(container)?.slot ?? 0;
-        let edge = Math.round(rtl ? box.x1 - edgeSlot : box.x2 + edgeSlot);
+        let edge = Math.round(rtl ? box.x1 - edgeSlot - overflow : box.x2 + edgeSlot + overflow);
         for (const child of container.get_children().reverse()) {
             if (!child.visible)
                 continue;

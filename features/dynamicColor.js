@@ -174,7 +174,6 @@ let snapshotWrites = Promise.resolve();
 const seedCache = new Map();
 const schemeCache = new Map();
 const cssCache = new Map();
-const dotFiles = new Map();
 export const dynamicColorStats = {quantizations: 0, schemeBuilds: 0, cssBuilds: 0, themeSwaps: 0};
 
 function remember(cache, key, value, limit = 16) {
@@ -455,25 +454,61 @@ const splitValues = lastResult(css => {
 
 // Keep comments, selectors, duplicate declarations and non-color values intact. Many values
 // repeat, so each is recolored once.
-function recolorStylesheet(css, transform) {
+function* recolorStylesheet(css, transform, batchSize = Infinity) {
     const recolored = new Map();
-    return splitValues(css).map((part, index) => {
-        if (index % 2 === 0)
-            return part;
+    const parts = splitValues(css).slice();
+    for (let index = 1; index < parts.length; index += 2) {
+        const part = parts[index];
         let out = recolored.get(part);
         if (out === undefined) {
             out = part.split(/(\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g)
                 .map((piece, i) => i % 2 ? piece : transform(piece)).join('');
             recolored.set(part, out);
         }
-        return out;
-    }).join('');
+        parts[index] = out;
+        if ((index + 1) % batchSize === 0)
+            yield;
+    }
+    return parts.join('');
 }
 
 // St parses the whole generated theme on every rebuild; without comments and indentation it
 // parses about a fifth faster. GNOME's sheet has no strings with significant whitespace.
 function minify(css) {
     return css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').replace(/ ?([{};]) ?/g, '$1');
+}
+
+// These feature classes belong to the desktop, which GDM never constructs.
+const DESKTOP_ONLY_SELECTOR = /\.(?:andromeda-(?:taskbar|drawer|desktop|widget|desk|quick-switch|magic|setup|nudge|screen-capture|phone|quick-share|window|focus|icon-plate|themed-icon)|chromeos-(?:clipboard|tote|calendar|media)|quick-insert)\b/;
+// GDM uses the ink class on individual buttons and has no secondary bar.
+const DESKTOP_STATUS_BAR_SELECTOR = /\.chromeos-status-bar(?![\w-])|\.chromeos-status-bar-opaque\b|#panel(?:\.[\w-]+)*\.chromeos-status-bar-light\b|\.andromeda-secondary-(?:bar|status)\b/;
+const FALLBACK_SELECTOR = /\.andromeda-static-(?:light|dark)\b/;
+const LIGHT_MENU_SELECTOR = /\.andromeda-menus-light\b/g;
+
+function greeterStylesheet(css, light) {
+    // Keep the specificity and order of the light rules without changing the
+    // uiGroup classes after a swap. St would rematch the entire stage again.
+    return minify(css).replace(/([^{}]+)\{([^}]*)\}/g, (_rule, list, declarations) => {
+        const active = [];
+        for (let selector of list.split(',')) {
+            if (DESKTOP_ONLY_SELECTOR.test(selector) || DESKTOP_STATUS_BAR_SELECTOR.test(selector) ||
+                FALLBACK_SELECTOR.test(selector))
+                continue;
+            if (light)
+                selector = selector.replace(LIGHT_MENU_SELECTOR, '.andromeda-shell');
+            else if (/\.andromeda-menus-light\b/.test(selector))
+                continue;
+            active.push(selector.trim());
+        }
+        return active.length ? `${active.join(',')}{${declarations}}` : '';
+    });
+}
+
+// The stock and extension sources are shared by every palette of a variant.
+const greeterSources = [new Map(), new Map()];
+function greeterSourceStylesheet(css, light) {
+    const cache = greeterSources[Number(light)];
+    return cache.get(css) ?? remember(cache, css, greeterStylesheet(css, light), 2);
 }
 
 function rule(selector, declarations) {
@@ -511,14 +546,14 @@ function popupInk(scheme) {
 // GNOME marks days with events with a fixed white or gray dot image, which can't follow
 // the day's text color, so the stock dot is redrawn in the given role. Each color gets its
 // own file, since St caches images by path.
-function eventDot(argb) {
+function eventDot(argb, dotFiles) {
     const name = `${EVENT_DOT_PREFIX}${hex(argb).slice(1)}.svg`;
     dotFiles.set(name, '<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg">' +
         `<circle fill="${hex(argb)}" cx="16" cy="28" r="2"/></svg>`);
     return `url("${name}")`;
 }
 
-function shellRoleRules(c, scheme, style) {
+function shellRoleRules(c, scheme, style, dotFiles = new Map()) {
     const {panel, tile, iconContainer} = bubbleColors(c, scheme);
     const ink = popupInk(scheme);
     let css = '';
@@ -600,6 +635,9 @@ function shellRoleRules(c, scheme, style) {
         'border-color': ink.divider,
     });
     css += menuRule('.popup-sub-menu', {'background-color': hex(tile)});
+    css += menuRule('.popup-sub-menu.andromeda-menu-tray.andromeda-menu-tray', {
+        'background-color': scheme.isDark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(27, 28, 23, 0.06)',
+    });
     // The screenshot, settings, lock and power buttons, and the battery pill beside them:
     // flat icons on the panel, like Android's toolbar (qs/panels/ui/compose/toolbar).
     const systemButtons = ['.icon-button', '.button'].map(b => `.quick-settings-system-item ${b}`);
@@ -768,10 +806,10 @@ function shellRoleRules(c, scheme, style) {
         'background-color': hex(c.primary),
     });
     css += rule('.calendar .calendar-day.calendar-day-with-events', {
-        'background-image': eventDot(ink.text),
+        'background-image': eventDot(ink.text, dotFiles),
     });
     css += rule('.calendar .calendar-day.calendar-today.calendar-day-with-events', {
-        'background-image': `${eventDot(c.onPrimary)} !important`,
+        'background-image': `${eventDot(c.onPrimary, dotFiles)} !important`,
     });
 
     css += rule('.osd-window', {
@@ -1272,6 +1310,7 @@ function widgetRules(c, scheme) {
 
 function desksRules(c, scheme) {
     const {tile} = bubbleColors(c, scheme);
+    const ink = popupInk(scheme);
     const chip = c.surfaceBright;
     // Outrank the fallback colors: this sheet loads before stylesheet.css.
     const prefix = '.andromeda-desks';
@@ -1285,17 +1324,22 @@ function desksRules(c, scheme) {
     css += rule(`${prefix}-tooltip`, {
         'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface),
     });
-    for (const control of ['chip', 'name', 'strip-arrow']) {
+    const chipSelector = `${prefix}-chip${prefix}-chip`;
+    css += rule(chipSelector, {'background-color': hex(chip), 'color': hex(c.onSurface)});
+    css += rule(`${chipSelector}:hover`, {'background-color': layer(chip, c.onSurface, 0.08)});
+    css += rule(`${chipSelector}:active`, {'background-color': layer(chip, c.onSurface, 0.12)});
+    for (const control of ['name', 'strip-arrow']) {
         const selector = `${prefix}-${control}${prefix}-${control}`;
-        css += rule(selector, {'background-color': hex(chip), 'color': hex(c.onSurface)});
-        css += rule(`${selector}:hover`, {'background-color': hex(layer(chip, c.onSurface, 0.08))});
-        css += rule(`${selector}:active`, {'background-color': hex(layer(chip, c.onSurface, 0.12))});
+        css += rule(selector, {'background-color': tile, 'color': ink.text, 'border-color': ink.divider});
+        css += rule(`${selector}:hover`, {'background-color': tileLayer(tile, ink.text, scheme, 0.08)});
+        css += rule(`${selector}:active`, {'background-color': tileLayer(tile, ink.text, scheme, 0.12)});
     }
     css += rule(`${prefix}-chip${prefix}-chip:checked`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule(`${prefix}-chip${prefix}-chip:checked:hover`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
     css += rule(`${prefix}-chip${prefix}-chip:checked:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
-    css += rule(`${prefix}-name${prefix}-name:focus, ${prefix}-name-editing${prefix}-name-editing`,
-        {'box-shadow': `inset 0 0 0 1.5px ${hex(c.primary)}`});
+    const field = `${prefix}-name${prefix}-name`;
+    css += rule(`${field}:focus, ${field}${prefix}-name-editing`,
+        {'background-color': tile, 'border-color': hex(c.primary)});
     css += rule(`${prefix}-add${prefix}-add`, {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
     css += rule(`${prefix}-rename${prefix}-rename`, {'border-color': hex(c.primary)});
     css += rule(`${prefix}-card-close${prefix}-card-close, ${prefix}-thumbnail-close${prefix}-thumbnail-close, ${prefix}-thumbnail-merge${prefix}-thumbnail-merge`,
@@ -1306,7 +1350,7 @@ function desksRules(c, scheme) {
     css += rule(`${add}:hover`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
     css += rule(`${add}:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
     css += rule(`${add}:focus`, {'box-shadow': `0 0 0 2px ${hex(c.onSurface)}`});
-    css += rule(`${prefix}-strip-arrow${prefix}-strip-arrow:focus`, {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule(`${prefix}-strip-arrow${prefix}-strip-arrow:focus`, {'border-color': hex(c.primary)});
     // Overview outlines match the New desk pill's primary fill.
     css += rule(`${prefix}-card-ring${prefix}-card-ring:hover`, {'border-color': hex(c.primary)});
     css += rule(`${prefix}-card-ring${prefix}-card-ring:focus`, {'border-color': hex(c.primary)});
@@ -1659,7 +1703,7 @@ function screenKeyboardRules(c, scheme) {
     return css;
 }
 
-function extensionRoleRules(c, scheme, light, dark) {
+function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     const {panel, tile, iconContainer} = bubbleColors(c, scheme);
     const ink = popupInk(scheme);
     let css = screenCaptureRules(c, scheme) + screenKeyboardRules(c, scheme);
@@ -1830,7 +1874,7 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += rule(setup('radio-dot'), {'background-color': hex(c.primary)});
     css += rule(setup('adjust'), {'color': hex(c.onSurfaceVariant)});
     css += rule(['button', 'provider', 'settings', 'adjust', 'slider'].map(part =>
-        `${setupRoot}.keyboard .andromeda-magic-setup-${part}:focus`).join(', '),
+        setup(`${part}.keyboard:focus`)).join(', '),
     {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
     css += rule('.andromeda-magic-entry', {'color': hex(c.onSurface)});
     css += rule('.andromeda-magic-entry .hint-text', {'color': hex(c.onSurfaceVariant)});
@@ -1964,7 +2008,7 @@ function extensionRoleRules(c, scheme, light, dark) {
         'background-color': hex(c.secondaryContainer),
     });
     css += rule(`${calendarDay}:selected.calendar-day-with-events`, {
-        'background-image': `${eventDot(c.onSecondaryContainer)} !important`,
+        'background-image': `${eventDot(c.onSecondaryContainer, dotFiles)} !important`,
     });
     css += rule(['', ':selected', ':hover', ':focus', ':active'].map(state =>
         `${calendarDay}.calendar-today${state}`).join(', '), {
@@ -1973,7 +2017,7 @@ function extensionRoleRules(c, scheme, light, dark) {
     });
     css += rule(`${calendarDay}.calendar-today.calendar-day-with-events, ` +
         `${calendarDay}.calendar-today:selected.calendar-day-with-events`, {
-        'background-image': `${eventDot(c.onPrimary)} !important`,
+        'background-image': `${eventDot(c.onPrimary, dotFiles)} !important`,
     });
     const auth = '.modal-dialog.prompt-dialog.andromeda-auth-dialog';
     const dialog = '.modal-dialog.andromeda-dialog';
@@ -2237,9 +2281,14 @@ function extensionRoleRules(c, scheme, light, dark) {
         css += rule(`${target}:hover`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
         css += rule(`${target}:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
     }
+    const nameButton = `${deskMenu} .andromeda-desk-label-name-button`;
+    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]])
+        css += rule(`${nameButton}:${state}`, {'background-color': rgba(argbOf(ink.text), alpha)});
+    const nameEntry = `${deskMenu} .andromeda-desk-label-entry`;
+    css += rule(`${nameEntry}, ${nameEntry}:hover, ${nameEntry}:focus`,
+        {'background-color': tile, 'border-color': hex(c.primary)});
     css += rule('.andromeda-desk-label-menu .andromeda-desk-label-card:focus .andromeda-desk-switcher-card, ' +
-        '.andromeda-desk-label-menu .andromeda-desk-label-new:focus, ' +
-        '.andromeda-desk-label-menu .andromeda-desk-label-entry', {'border-color': hex(c.primary)});
+        '.andromeda-desk-label-menu .andromeda-desk-label-new:focus', {'border-color': hex(c.primary)});
     const picker = '.andromeda-layout-picker.andromeda-layout-picker.andromeda-layout-picker';
     css += rule(picker, {'background-color': hex(c.surfaceContainer)});
     css += rule(`${picker} .andromeda-layout-picker-target`,
@@ -2323,15 +2372,18 @@ function extensionRoleRules(c, scheme, light, dark) {
     }
     if (scheme.isDark) {
         const submenu = '.andromeda-owned-menu .popup-sub-menu';
-        css += rule('.andromeda-owned-menu .andromeda-unified-menu .popup-sub-menu, ' +
-            '.andromeda-owned-menu .andromeda-system-tray .popup-sub-menu',
-        {'background-color': tile});
         const item = `${submenu} .popup-menu-item`;
         css += rule([':hover', ':focus', ':selected', '.selected'].map(state => item + state).join(', '),
             {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
         css += rule([':active', ':active:hover', ':active:focus'].map(state => item + state).join(', '),
             {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
     }
+    const trayRows = ['.andromeda-owned-menu .andromeda-unified-tray .popup-menu-item.andromeda-menu-tray-row',
+        '.andromeda-system-tray .popup-sub-menu .popup-menu-item.andromeda-menu-tray-row'];
+    css += rule(trayRows.flatMap(row => [':hover', ':focus', ':selected', '.selected', ':checked'].map(state => row + state)).join(', '),
+        {'background-color': rgba(c.onSurface, 0.08)});
+    css += rule(trayRows.flatMap(row => [':active', ':active:hover', ':active:focus'].map(state => row + state)).join(', '),
+        {'background-color': rgba(c.onSurface, 0.12)});
     css += rule('.andromeda-tray-item.andromeda-tray-item:focus', {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
     // Same surface as the taskbar tooltip, so top bar and taskbar tooltips match.
     css += rule('.andromeda-tray-tooltip.andromeda-tray-tooltip',
@@ -2700,6 +2752,7 @@ export class DynamicColorFeature {
         this._greeterThemePending = this._greeter && !highContrast && !!(this._shellTheme || this._greeterLogin());
         if (this._greeter) {
             this._greeterActors = new Set();
+            this._greeterRender = null;
             Main.keyboard?.connectObject('visibility-changed', () => this.queueGreeterTheme(), this);
         }
         if (!this._greeter) {
@@ -2712,6 +2765,7 @@ export class DynamicColorFeature {
         }
         this._installedTheme = null;
         this._installedSet = null;
+        this._greeterStockTheme = null;
         this._stockThemeChanged = false;
         this._seed = null;
         this._generatorIdentity = generatorIdentity(this._extension);
@@ -2797,8 +2851,14 @@ export class DynamicColorFeature {
 
     // Scene, animation and menu callbacks only wake this idle. Read the current
     // state there so navigation can replace a target while its files are written.
-    queueGreeterTheme() {
-        if (!this._enabled || !this._greeter || this._applyId)
+    queueGreeterTheme(usersChanged = false) {
+        if (!this._enabled || !this._greeter)
+            return;
+        if (usersChanged) {
+            this._applyGeneration = null;
+            this._cancelGreeterRender();
+        }
+        if (this._applyId)
             return;
         if (this._greeterThemeWork) {
             this._greeterThemeDirty = true;
@@ -2891,6 +2951,7 @@ export class DynamicColorFeature {
         const sameContent = set && installed?.shell.equal(set.shell);
         const ready = set?.greeterTheme?.pending.length === 0;
         const moving = login?.greeterThemeMotion;
+        const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
         if (!this._greeterMenusOpen() && !moving) {
             if (!target)
                 this._removeGreeterTheme();
@@ -2898,21 +2959,16 @@ export class DynamicColorFeature {
                 set.greeterTheme = installed.greeterTheme;
                 this._installedSet = set;
             } else if (ready && !sameSeed) {
-                this._installShell(prev, set, null);
+                this._installShell(prev, set, ownSheet);
+                this._greeterThemePending = false;
+                return true; // Leave other preparations to a later idle after the swap.
             }
             if (!target || sameSeed || sameContent || ready)
                 this._greeterThemePending = false;
         }
 
-        for (const cached of this._preparedSets.keys()) {
-            if (!wanted.has(cached)) {
-                this._preparedSets.delete(cached);
-                this._queueRuntimePrune();
-            }
-        }
         if (moving)
             return false;
-        const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
         for (const [id, theme] of wanted) {
             if (installedSeed === theme.seed || id === targetKey && sameContent)
                 continue;
@@ -2932,6 +2988,8 @@ export class DynamicColorFeature {
             const dark = buildScheme(inputs.seed, true, inputs.shellStyle, inputs.contrast, inputs.wallpaperKey);
             const generated = await this._buildShell(inputs.isLight ? light : dark, light.roles, dark.roles, inputs);
             const prepared = generated && await this._writeShellSet(generated, inputs);
+            if (generated)
+                this._queueRuntimePrune();
             if (!this._current(inputs))
                 return false;
             const currentLogin = this._greeterLogin();
@@ -2942,8 +3000,11 @@ export class DynamicColorFeature {
                     this._greeterThemePending = false;
                 return false;
             }
+            if (this._preparedSets.size === 3) {
+                const unused = [...this._preparedSets.keys()].find(key => !current.wanted.has(key));
+                this._preparedSets.delete(unused);
+            }
             this._preparedSets.set(id, prepared);
-            this._queueRuntimePrune();
             return true;
         }
         return false;
@@ -2952,14 +3013,22 @@ export class DynamicColorFeature {
     _removeGreeterTheme() {
         if (!this._installedSet)
             return;
-        // GNOME's reload copies custom sheets from the previous theme.
         this._installing = true;
         try {
-            if (this._themeContext.get_theme() === this._installedTheme)
-                Main.loadTheme();
-            this._themeContext.get_theme().unload_stylesheet(this._installedSet.extension);
+            const prev = this._themeContext.get_theme();
+            if (prev === this._installedTheme && this._greeterStockTheme) {
+                this._themeContext.set_theme(this._greeterStockTheme);
+            } else {
+                // GNOME's reload can carry our generated sheet into a stock theme.
+                // Restore the extension's own sheet before publishing the replacement.
+                const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
+                const defaultSheet = prev === this._installedTheme ? this._stockSheet : prev.default_stylesheet;
+                const theme = this._createShellTheme(prev, defaultSheet, null, ownSheet);
+                this._themeContext.set_theme(theme);
+            }
             setShellVariant(null);
             this._installedTheme = this._installedSet = null;
+            this._greeterStockTheme = null;
         } finally {
             this._installing = false;
         }
@@ -3240,7 +3309,10 @@ export class DynamicColorFeature {
             // the parsed copies. The generated files can still be reused.
             for (const set of this._preparedSets.values())
                 set.greeterTheme = null;
+            this._greeterStockTheme = null;
             if (highContrast) {
+                this._applyGeneration = null;
+                this._cancelGreeterRender();
                 this._removeGreeterTheme();
                 this._greeterThemePending = false;
             }
@@ -3420,48 +3492,97 @@ export class DynamicColorFeature {
         const shellCss = source && await readText(source);
         if (shellCss == null)
             return null;
-        const ownCss = inputs.ownSheet ? await readText(inputs.ownSheet) ?? '' : '';
+        const ownCss = inputs.ownSheet ? await readText(inputs.ownSheet) : '';
+        if (this._greeter && ownCss === null)
+            return null;
         // Comparing with the dark sheet tells which rules GNOME keeps dark in both.
         const darkCss = darkSource ? await readText(darkSource) : null;
         if (!this._current(inputs))
             return null;
-        // Navigation can start and finish while the stylesheet reads are pending.
-        if (this._greeter) {
-            const login = this._greeterLogin();
-            if (St.Settings.get().high_contrast || login?.greeterThemeMotion ||
-                !this._wantedGreeterThemes(login).wanted.has(inputs.greeterThemeKey))
-                return null;
-        }
-        const generated = this._renderShellCss(colors, light, dark, inputs, {shellCss, ownCss, darkCss});
-        return {...generated, stock: this._greeter ? null :
+        const render = this._renderShellCss(colors, light, dark, inputs, {shellCss, ownCss: ownCss ?? '', darkCss});
+        const generated = this._greeter ? await this._runGreeterRender(render, inputs) : render.next().value;
+        return generated && {...generated, stock: this._greeter ? null :
             [stockIdentity(source, shellCss), stockIdentity(darkSource, darkCss)]};
     }
 
-    _renderShellCss({scheme, roles}, light, dark, inputs, {shellCss, ownCss, darkCss}, cache = cssCache) {
+    _runGreeterRender(render, inputs) {
+        return new Promise((resolve, reject) => {
+            // A cold pick can finish before its palette is ready. Let input and
+            // redraw run between batches and check that the palette is still wanted.
+            const id = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                try {
+                    const login = this._greeterLogin();
+                    if (this._current(inputs) && !St.Settings.get().high_contrast && !login?.greeterThemeMotion &&
+                        this._wantedGreeterThemes(login).wanted.has(inputs.greeterThemeKey)) {
+                        const {done, value} = render.next();
+                        if (!done)
+                            return GLib.SOURCE_CONTINUE;
+                        resolve(value);
+                    } else {
+                        resolve(null);
+                    }
+                } catch (error) {
+                    reject(error);
+                }
+                this._greeterRender = null;
+                return GLib.SOURCE_REMOVE;
+            });
+            this._greeterRender = {id, resolve};
+        });
+    }
+
+    _cancelGreeterRender() {
+        const work = this._greeterRender;
+        if (work) {
+            this._greeterRender = null;
+            GLib.source_remove(work.id);
+            work.resolve(null);
+        }
+    }
+
+    *_renderShellCss({scheme, roles}, light, dark, inputs, {shellCss, ownCss, darkCss}, cache = cssCache) {
         const accent = hex(roles.primary);
         const accentFg = hex(roles.onPrimary);
+        const isLight = !scheme.isDark;
         const lightOverview = !scheme.isDark && inputs.lightOverview;
         const key = JSON.stringify([inputs.wallpaperKey, inputs.seed, inputs.shellStyle,
             inputs.contrast, scheme.isDark, lightOverview,
             shellCss, ownCss, darkCss, inputs.config.generator]);
-        let generated = cache.get(key);
-        if (!generated) {
-            dotFiles.clear();
-            dynamicColorStats.cssBuilds++;
-            generated = remember(cache, key, {
-                shell: minify(recolorStylesheet(shellCss,
-                    value => recolorValue(value, scheme.neutralPalette, accent, accentFg)) +
-                    (darkCss ? lightSurfaceRules(shellCss, darkCss, roles, accent, accentFg) : '') +
-                    shellRoleRules(roles, scheme, inputs.shellStyle)),
-                extension: recolorRules(ownCss, value => value
-                    .replaceAll('-st-accent-fg-color', accentFg)
-                    .replaceAll('-st-accent-color', accent)) + extensionRoleRules(roles, scheme, light, dark) +
-                    dashRule(shellCss, scheme, roles, lightOverview),
-                dots: [...dotFiles],
-            }, 8);
-            dotFiles.clear();
+        const cached = cache.get(key);
+        if (cached)
+            return cached;
+
+        const greeter = this._greeter;
+        if (greeter) {
+            shellCss = greeterSourceStylesheet(shellCss, isLight);
+            yield;
+            ownCss = greeterSourceStylesheet(ownCss, isLight);
+            yield;
         }
-        return generated;
+        const stock = yield* recolorStylesheet(shellCss,
+            value => recolorValue(value, scheme.neutralPalette, accent, accentFg), greeter ? 1024 : Infinity);
+        if (greeter)
+            yield;
+        const dotFiles = new Map();
+        const shellRoles = shellRoleRules(roles, scheme, inputs.shellStyle, dotFiles);
+        const ownColors = recolorRules(ownCss, value => value
+            .replaceAll('-st-accent-fg-color', accentFg)
+            .replaceAll('-st-accent-color', accent));
+        if (greeter)
+            yield;
+        const extensionRoles = extensionRoleRules(roles, scheme, light, dark, dotFiles);
+        if (greeter)
+            yield;
+        const dash = dashRule(shellCss, scheme, roles, lightOverview);
+        dynamicColorStats.cssBuilds++;
+        return remember(cache, key, {
+            shell: greeter ? stock + greeterStylesheet(shellRoles, isLight) : minify(stock +
+                (darkCss ? lightSurfaceRules(shellCss, darkCss, roles, accent, accentFg) : '') + shellRoles),
+            // St visits the original custom sheet before the generated one.
+            extension: greeter ? ownCss + greeterStylesheet(ownColors + extensionRoles + dash, isLight) :
+                ownColors + extensionRoles + dash,
+            dots: [...dotFiles],
+        }, 8);
     }
 
     async _writeShellSet(generated, inputs) {
@@ -3591,9 +3712,10 @@ export class DynamicColorFeature {
         if (extensionSheet) {
             // St gives the first custom stylesheet precedence on equal specificity.
             sheets.push(extensionSheet);
-            if (ownSheet)
+            if (ownSheet && !this._greeter)
                 sheets.push(ownSheet);
-        }
+        } else if (ownSheet && !sheets.some(sheet => ownSheet.equal(sheet)))
+            sheets.push(ownSheet);
         return sheets;
     }
 
@@ -3627,6 +3749,9 @@ export class DynamicColorFeature {
 
     _installShell(prev, set, ownSheet) {
         const previous = this._installedSet;
+        if (this._greeter && !previous && (!ownSheet ||
+            prev.get_custom_stylesheets().some(sheet => ownSheet.equal(sheet))))
+            this._greeterStockTheme = prev;
         const theme = set.greeterTheme?.theme ?? this._createShellTheme(prev, set.shell, set.extension, ownSheet);
         this._setTheme(theme, set);
         this._installedSet = set;
@@ -4063,6 +4188,7 @@ export class DynamicColorFeature {
         this._greeterActors?.clear();
         this._liveGreeter?.disable();
         this._applyGeneration = null;
+        this._cancelGreeterRender();
         this._cancelPrepare();
         for (const [id, finish] of this._snapshotSources ?? []) {
             GLib.source_remove(id);
@@ -4098,13 +4224,16 @@ export class DynamicColorFeature {
         this._themeContext?.disconnectObject(this);
         if (!this._themeContext)
             return;
-        if (this._installedSet)
+        if (this._greeter && !this._extension._shuttingDown)
+            this._removeGreeterTheme();
+        else if (this._installedSet)
             this._themeContext.get_theme().unload_stylesheet(this._installedSet.extension);
         this._setLightOverview(false);
         // At logout nothing paints again: skip the full St restyle of the stock theme.
-        if (!this._extension._shuttingDown && (!this._greeter || this._installedSet))
+        if (!this._extension._shuttingDown && !this._greeter)
             Main.loadTheme();
         this._installedTheme = this._installedSet = this._highContrastSheet = null;
+        this._greeterStockTheme = null;
         this._preparedSets.clear();
         // Serialize teardown with in-flight writes and the next instance's enable.
         const interfaceSettings = this._interface;

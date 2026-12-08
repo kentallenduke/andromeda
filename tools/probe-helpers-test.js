@@ -27,6 +27,134 @@ async function main() {
     assert.deepEqual([tile.x + tile.width / 2, tile.y + tile.height / 2],
         [icon.x + icon.width / 2, icon.y + icon.height / 2], 'icon and tile use allocated bounds for centering');
 
+    const loadProbeScale = new Function('displayConfigCall', 'GLib', 'St', 'global', 'log', `
+        ${between('function selectProbeScale(', '\nfunction windowMenuPillGeometry(')}
+        return probeScale;`);
+    class Variant {
+        constructor(type, value) {
+            this.type = type;
+            this.value = value;
+        }
+
+        unpack() {
+            return this.value;
+        }
+    }
+    const currentMode = (id, width, height, scales) =>
+        [id, width, height, 60, 1, scales, {'is-current': new Variant('b', true)}];
+    const spec = connector => [connector, '', '', ''];
+    const laptopScale = Math.fround(1.6666667);
+    const monitors = [[spec('laptop'), [currentMode('2560x1600', 2560, 1600, [1, laptopScale, 2])]],
+        [spec('external'), [currentMode('1920x1080', 1920, 1080, [1, 1.25, 1.5, 2])]]];
+    const laptop = ['laptop', '2560x1600', {}], external = ['external', '1920x1080', {}];
+    const original = [[0, 0, 1, 0, true, [laptop]], [2560, 320, 1, 0, false, [external]]];
+    const scaleFixture = ({secondary, failReadback = false} = {}) => {
+        const calls = [];
+        const originalLayout = new Variant('u', 1);
+        let layout = originalLayout, rows = original, serial = 19;
+        const displayConfigCall = async (method, args) => {
+            if (method === 'GetCurrentState') {
+                if (failReadback && calls.length === 1) {
+                    failReadback = false;
+                    throw new Error('readback failed');
+                }
+                const logical = rows.map(row => [...row.slice(0, 5), row[5].map(([connector]) => spec(connector)), {}]);
+                // The readback may list the secondary before the primary.
+                if (calls.length === 1)
+                    logical.reverse();
+                return [serial, monitors, logical, {'layout-mode': layout}];
+            }
+            assert.equal(method, 'ApplyMonitorsConfig');
+            assert.equal(args.type, '(uua(iiduba(ssa{sv}))a{sv})');
+            const [configSerial, kind, next, properties] = args.unpack();
+            assert.equal(configSerial, serial++, 'apply using the current serial');
+            assert.equal(kind, 1, 'use a temporary configuration');
+            layout = properties['layout-mode'];
+            rows = next;
+            calls.push([layout.unpack(), rows]);
+        };
+        const probeScale = loadProbeScale(displayConfigCall, {Variant, getenv: () => secondary},
+            {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, {stage: {}}, () => {});
+        return {probeScale, calls};
+    };
+    const check = (label, passed) => assert(passed, label);
+    for (const [requested, layoutMode, secondary, allMonitors, targetLayout, secondaryX, appliedSecondary] of [
+        [1.6666667, null, undefined, false, 1, 1536, 1],
+        [1.6666667, null, '1.6666667', false, 1, 1536, 1.5],
+        [2, 2, undefined, false, 2, 2560, 1],
+        [2, 2, '1.75', false, 2, 2560, 2],
+        [2, 2, '1.5', true, 1, 1280, 2],
+    ]) {
+        const {probeScale, calls} = scaleFixture({secondary});
+        const restore = await probeScale(check, requested, allMonitors, layoutMode);
+        const appliedPrimary = requested === 2 ? 2 : laptopScale;
+        const expected = [[0, 0, appliedPrimary, 0, true, [laptop]], [secondaryX, 0, appliedSecondary, 0, false, [external]]];
+        assert.equal(restore.scale, appliedPrimary, 'report the applied primary scale');
+        assert.deepEqual(calls, [[targetLayout, expected]], 'apply the selected scales in a side-by-side layout');
+        await restore();
+        assert.deepEqual(calls[1], [1, original], 'restore the original layout, positions and scales');
+    }
+    const unscaled = scaleFixture();
+    assert.equal(await unscaled.probeScale(check, 1), null);
+    assert.deepEqual(unscaled.calls, [], 'keep a scale-1 multi-monitor session as configured');
+    const unsupported = scaleFixture();
+    assert.equal(await unsupported.probeScale(check, 3), null);
+    assert.deepEqual(unsupported.calls, [], 'keep the original layout when the primary cannot use the requested scale');
+    const failed = scaleFixture({failReadback: true});
+    await assert.rejects(failed.probeScale(check, 2, false, 2), /readback failed/);
+    assert.deepEqual(failed.calls[1], [1, original], 'restore the original layout after verification fails');
+
+    const seekFrame = new Function('banner', 'frame', 'timeline', 'paintFrame', 'check', `
+        return (async () => {
+            const tag = 'fixture', scene = 'pointer';
+            ${between('                                const beforeSeek = banner.paintCount', "                                if (mode === 'shots')")}
+        })();`);
+    for (const [draws, displayed, playing, passes] of [[0, 20, false, false], [1, 20, false, true],
+        [2, 20, false, true], [1, 19, false, false], [1, 20, true, false]]) {
+        const banner = {drawFrame() {
+            this._frame = displayed;
+            if (draws)
+                this.paintCount = 1;
+        }};
+        await seekFrame(banner, 20, {is_playing: () => playing}, async () => {
+            if (draws === 2)
+                banner.paintCount++;
+        }, (label, passed, detail, showDetail) => {
+            assert.equal(passed, passes, label);
+            assert.equal(detail.paints, draws, 'seek diagnostics include any allocation repaint');
+            assert(showDetail, 'report draw counts on successful seeks');
+        });
+    }
+
+    const checkPausedSensitivity = new Function('banner', 'slider', 'pausedFrame', 'pausedPips', 'paintFrame', 'wait', 'check', `
+        return (async () => {
+            const tag = 'fixture';
+            ${between("                // Let the pause's own repaint settle", '                slider.level = 0;')}
+        })();`);
+    for (const [redraw, fillsChange, passes] of [[null, false, false], ['sync', false, true],
+        ['deferred', false, true], ['sync', true, false]]) {
+        const pausedPips = [1, 1, 1, 1, 0, 0];
+        const frame = {turns: 6, stroke: 12, pips: [...pausedPips]};
+        const banner = {_frame: 42, _tryFrame: frame};
+        const repaint = () => banner.paintCount = (banner.paintCount ?? 0) + 1;
+        const slider = {set level(level) {
+            assert.equal(level, 3);
+            frame.turns = 3;
+            frame.stroke = 24;
+            if (fillsChange)
+                frame.pips[3] = 0;
+            if (redraw === 'sync')
+                repaint();
+        }};
+        await checkPausedSensitivity(banner, slider, 42, pausedPips, async () => repaint(), async () => {
+            if (redraw === 'deferred')
+                repaint();
+        }, (label, passed, detail) => {
+            assert.equal(passed, passes, label);
+            assert.equal(detail.paints, redraw ? 1 : 0, 'do not count the repaint from pausing');
+        });
+    }
+
     const detectRenderer = new Function(`${between('function detectProbeRenderer(', '\nlet probeRenderer;')}
         return detectProbeRenderer;`)();
     const unusedCogl = () => assert.fail('prefer the actual GL renderer or explicit override');
@@ -430,6 +558,22 @@ async function main() {
     // post-motion teardown. Slow/fast motion must still fail the same tolerance.
     const overviewTiming = new Function(`${between('function overviewMotionTiming(',
         'function desksPreviewInMotion(')} return overviewMotionTiming;`)();
+    const {overviewMotionOnTimeline, desksPaintedProgress} = new Function(`${between('function overviewMotionOnTimeline(',
+        'function desksPreviewInMotion(')} return {overviewMotionOnTimeline, desksPaintedProgress};`)();
+    const stalledOpen = [{elapsed: 0, progress: 0, paintProgress: 0, tick: 66},
+        {elapsed: 282, progress: 0.96, paintProgress: 0.96, tick: 348},
+        {elapsed: 380, progress: 1, paintProgress: 1, tick: 702}];
+    assert(overviewMotionOnTimeline(stalledOpen, 380, true), 'a scheduler gap can delay the correct final frame');
+    assert(!overviewMotionOnTimeline(stalledOpen, 300, true), 'a wrong timeline duration still fails');
+    assert(!overviewMotionOnTimeline(stalledOpen.slice(0, -1), 380, true), 'the final paint is required');
+    stalledOpen[1].paintProgress = 0.5;
+    assert(!overviewMotionOnTimeline(stalledOpen, 380, true), 'a painted frame must follow the timeline');
+    const missedBand = [{p: 0.036, t: 46, paint: 2}, {p: 0.587, t: 192, paint: 3}];
+    assert(desksPaintedProgress(missedBand, 0.25, 16.67, false), 'accept a skipped band bracketed by two delayed paints');
+    assert(!desksPaintedProgress(missedBand, 0.25, 16.67, true), 'gesture samples still need exact progress');
+    assert(!desksPaintedProgress([missedBand[0], {...missedBand[1], t: 62}], 0.25, 16.67, false), 'an on-time jump still fails');
+    assert(!desksPaintedProgress([missedBand[0], {...missedBand[1], paint: 8}], 0.25, 16.67, false),
+        'a preview missing from intervening paints still fails');
     const easing = fs.readFileSync(path.join(__dirname, '../lib/easing.js'), 'utf8');
     const bezier = new Function(`${between('export function cubicBezier(', '// Clutter evaluates', easing)
         .replace('export ', '')} return cubicBezier;`)()(0.2, 0, 0, 1);
@@ -1048,17 +1192,26 @@ async function main() {
         new Function('menu', 'check', shadowCheck)(menu, (label, passed) => assert.equal(passed, !missing));
     }
 
-    // Wrapped toggle rows are allowed by spec 16 Rev 4. The expanded viewport
-    // must contain their entire natural height, and every row keeps its minimum.
-    const expansionCheck = between('            check(`desktop-menu rev2: Home settings expands scale',
+    // Spec 16 Rev 17: Home settings opens to a tray of five 46 dp rows with icons. Wrapped rows
+    // (Large Text) are measured; the section must hold rows, tray insets and card padding exactly.
+    const expansionCheck = between('            const homeRows = current.toggles._getMenuItems()',
         '            for (const [key, item] of current.switches)');
-    for (const height of [260, 274]) {
-        const current = {toggles: {expanded: true, actor: {visible: true, height},
-            box: {width: 296, get_preferred_height: () => [274, 274]},
-            _getMenuItems: () => [66, 52, 52, 52, 52].map(h => ({visible: true, height: h}))},
-        switches: new Map(Array.from({length: 4}, (_, i) => [i, {}])), more: {}};
-        new Function('current', 'scale', 'check', expansionCheck)(current, 1,
-            (label, passed) => assert.equal(passed, height === 274));
+    const icons = ['andromeda-desktop-symbolic', 'andromeda-drive-symbolic', 'andromeda-bottom-panel-open-symbolic',
+        'andromeda-widgets-symbolic', 'andromeda-open-symbolic'];
+    for (const [textScale, heights, sectionHeight, passes] of [[1, [46, 46, 46, 46, 46], 250, true],
+        [1, [46, 46, 46, 46, 46], 260, false], [1.25, [66, 52, 52, 52, 52], 294, true],
+        [1.25, [66, 52, 52, 52, 52], 250, false]]) {
+        const rows = heights.map((height, i) => ({visible: true, height, icon: icons[i],
+            get_preferred_height: () => [height, height]}));
+        const switches = new Map(rows.slice(0, 4).map((row, i) => [i, row]));
+        const current = {toggles: {expanded: true, actor: {visible: true, height: sectionHeight},
+            box: {has_style_class_name: name => name === 'andromeda-menu-tray'}, _getMenuItems: () => rows},
+        switches, more: rows[4]};
+        const trayRowsHeight = (items, scale) => items.reduce((sum, item) =>
+            sum + Math.max(46, item.get_preferred_height(item.width)[1] / scale), 0);
+        new Function('current', 'scale', 'check', 'rowIconName', 'trayRowsHeight', 'textScale', expansionCheck)(
+            current, 1, (label, passed) => assert.equal(passed, passes, `${label} ${sectionHeight}`),
+            item => item.icon, trayRowsHeight, textScale);
     }
 
     // The unmatched app must stay excluded through teardown. A queued re-add
@@ -1198,7 +1351,7 @@ async function main() {
             `return (async () => {${call}})();`)(async (label, run) => run(),
             (ext, check, deps) => assert.equal(typeof deps.log, 'function'), {}, () => {}, () => {}, () => {});
     }
-    console.log('Probe helpers: main-thread logging, lifetime-safe diagnostics, lock cleanup, lazy cards, fly instances, shadows, wrapping, callback timing, budgets and dependency wiring PASS');
+    console.log('Probe helpers: monitor scaling, main-thread logging, lifetime-safe diagnostics, lock cleanup, lazy cards, fly instances, shadows, wrapping, callback timing, budgets and dependency wiring PASS');
 
 }
 main().catch(error => { throw error; });

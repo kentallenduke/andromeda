@@ -140,12 +140,13 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         return true;
     };
     const loadFeature = path => new Promise(resolve => requests.push({path, resolve}));
-    const ExtensionClass = new Function('Gio', 'St', 'Extension', 'Main', 'ExtensionState',
+    const glib = {idle_add: () => 1, source_remove() {}};
+    const ExtensionClass = new Function('Gio', 'GLib', 'St', 'Extension', 'Main', 'ExtensionState',
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
         'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold',
-        loaderSource)(Gio, St, Base, main, {DEACTIVATING: 7},
+        loaderSource)(Gio, glib, St, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
         class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
@@ -353,6 +354,8 @@ const shellIconThemeSource = read('lib/shellIconTheme.js').replace(/^import[^;]+
 const iconThemeReloadSource = appColorSource.slice(
     appColorSource.indexOf('export class IconThemeReload'), appColorSource.indexOf('export async function removeReloadIconTheme'));
 const colorHelpers = colorSource.slice(colorSource.indexOf('const RUNTIME_DIR'), colorSource.indexOf('// GNOME 47'));
+const greeterCssSource = colorSource.slice(colorSource.indexOf('const DESKTOP_ONLY_SELECTOR'),
+    colorSource.indexOf('function rule('));
 const customSeedSource = colorSource.slice(colorSource.indexOf('export function customSeed'),
     colorSource.indexOf('export function buildScheme')).replace('export ', '');
 const colorQueues = colorSource.slice(colorSource.indexOf('let appReachWrites'), colorSource.indexOf('const seedCache'));
@@ -555,12 +558,17 @@ function colorFixture(holdWrites = false) {
             writes.set(file.get_uri(), contents);
             GLib.file_set_contents(file.get_path(), contents);
         },
-        hex: value => value, cssCache: css, dotFiles: new Map(), dynamicColorStats: stats,
+        hex: value => value, cssCache: css, dynamicColorStats: stats,
         remember(cache, key, value) { cache.set(key, value); return value; },
-        minify: value => value, recolorStylesheet: value => value,
-        shellRoleRules(roles, scheme, style) {
+        minify: value => value,
+        *recolorStylesheet(value, _transform, batchSize) {
+            if (batchSize !== Infinity)
+                yield;
+            return value;
+        },
+        shellRoleRules(roles, scheme, style, dots) {
             const file = JSON.parse(scheme.marker)[3] === 'dot-change' ? otherDot : dot;
-            deps.dotFiles.set(file.get_basename(), '<svg/>');
+            dots.set(file.get_basename(), '<svg/>');
             return `${roles.primary}:${style}`;
         },
         recolorRules: value => value, extensionRoleRules: roles => roles.primary, dashRule: () => '',
@@ -572,7 +580,7 @@ function colorFixture(holdWrites = false) {
         shellStyleBindings + 'setDynamicShell(true);\n' +
         colorQueues +
         'const seedCache = new Map();\n' +
-        colorHelpers + customSeedSource + colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
+        colorHelpers + customSeedSource + greeterCssSource + colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
             .replace('export class DynamicColorFeature', 'class DynamicColorFeature') +
         '\nreturn {Feature: DynamicColorFeature, isLightShell, generatorIdentity, seedCache, colorIdle: () => colorWrites.pending};')(...Object.values(deps));
     const apps = [];
@@ -1153,6 +1161,8 @@ await coveredGreeter.whenIdle();
 const greeter = colorFixture();
 greeter.main.sessionMode.currentMode = 'gdm';
 greeter.main.greeterAutoRead = true;
+const ownGreeterSheet = greeter.main.ownSheet = greeter.put('stylesheet.css', 'stage { color: white; }');
+greeter.ctx.get_theme().load_stylesheet(ownGreeterSheet);
 const device = greeter.main.greeterTheme = {seed: 3, light: false, style: 'standard', contrast: 'standard'};
 const violet = {...device, seed: 4, light: true};
 const green = {...device, seed: 5};
@@ -1177,6 +1187,9 @@ await greeterFeature.whenIdle();
 const greeterTheme = greeter.ctx.get_theme();
 assert(greeterFeature._installedSet.data.seed === device.seed && greeterFeature._preparedSets.size === 3 &&
     greeter.stats.cssBuilds === 3, 'GDM prepares the device, preselected and next likely palette once');
+assert(greeterTheme.custom.length === 1 && greeterTheme.custom[0].equal(greeterFeature._installedSet.extension) &&
+    fileText(greeterTheme.custom[0]).includes('stage{ color: white; }'),
+'The generated greeter stylesheet replaces the original custom sheet and retains its rules');
 greeter.ctx.set_theme(greeter.stock('light'));
 await greeterFeature.whenIdle();
 assert(greeter.ctx.get_theme().default_stylesheet.equal(greeterTheme.default_stylesheet) &&
@@ -1194,12 +1207,15 @@ const initialSwaps = greeter.stats.themeSwaps;
 const installedDeviceTheme = greeter.ctx.get_theme();
 const pageThemes = loginState._themePrefetch;
 const violetSet = [...greeterFeature._preparedSets.values()].find(set => set.data.seed === violet.seed);
+const greenSet = [...greeterFeature._preparedSets.values()].find(set => set.data.seed === green.seed);
 loginState._sceneChange = {scene: {shellTheme: violet}};
 loginState._themePrefetch = [];
 await updateGreeter(null, true);
 assert([...greeterFeature._preparedSets.values()].includes(violetSet) &&
     violetSet.shell.query_exists(null) && greeter.stats.themeSwaps === initialSwaps,
 'The incoming stylesheet survives cache pruning when the users page stops prefetching during the glide');
+assert(greeterFeature._preparedSets.size === 3 && [...greeterFeature._preparedSets.values()].includes(greenSet),
+    'Leaving the user grid keeps other prepared scenes until another scene needs their cache slot');
 loginState._sceneChange = null;
 loginState._themePrefetch = pageThemes;
 await updateGreeter(violet, true);
@@ -1293,7 +1309,10 @@ menu.isOpen = menu.actor.mapped = true;
 loginState.greeterThemeMotion = true;
 greeter.system.high_contrast = true;
 greeter.ctx.set_theme(highContrastStock);
-assert(greeter.ctx.get_theme() === highContrastStock && !highContrastStock.custom.length && !greeterFeature._installedSet,
+const installedHighContrast = greeter.ctx.get_theme();
+assert(installedHighContrast.default_stylesheet.equal(highContrastStock.default_stylesheet) &&
+    installedHighContrast.custom.length === 1 && installedHighContrast.custom[0].equal(ownGreeterSheet) &&
+    !greeterFeature._installedSet,
     'Entering high contrast immediately removes the copied generated stylesheet during an open menu and login motion');
 greeter.system.high_contrast = false;
 greeter.ctx.set_theme(greeter.stock('dark'));
@@ -1303,10 +1322,39 @@ menu.isOpen = menu.actor.mapped = false;
 await updateGreeter(null, false);
 assert(greeterFeature._installedSet.data.seed === device.seed, 'Leaving high contrast restores the shared palette');
 
-greeterFeature.disable();
-await greeterFeature.whenIdle();
+const renderGreeter = greeterFeature._renderShellCss;
+const cancelDuringRender = async (seed, cancel) => {
+    let started = false;
+    let resumed = false;
+    greeterFeature._renderShellCss = function* (...args) {
+        started = true;
+        const render = renderGreeter.apply(this, args);
+        assert(!render.next().done, 'A cold greeter render yields before generating its complete set');
+        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            cancel();
+            return GLib.SOURCE_REMOVE;
+        });
+        yield;
+        resumed = true;
+        return yield* render;
+    };
+    const beforeBuilds = greeter.stats.cssBuilds;
+    loginState._themePrefetch = [{...device, seed}];
+    greeterFeature.queueGreeterTheme();
+    await greeterFeature.whenIdle();
+    delete greeterFeature._renderShellCss;
+    assert(started && !resumed && greeter.stats.cssBuilds === beforeBuilds && !greeterFeature._greeterRender &&
+        ![...greeterFeature._preparedSets.values()].some(set => set.data.seed === seed),
+    'Canceling an in-progress greeter render removes its idle and never caches an incomplete theme');
+};
+await cancelDuringRender(10, () => {
+    loginState._themePrefetch = [];
+    greeterFeature.queueGreeterTheme(true);
+});
+await cancelDuringRender(11, () => greeterFeature.disable());
 assert(!greeterFeature._installedSet && !greeterFeature._preparedSets.size &&
-    greeter.ctx.get_theme().default_stylesheet.equal(greeter.stockFiles.get(greeter.main.getStyleVariant())),
+    greeter.ctx.get_theme().default_stylesheet.equal(greeter.stockFiles.get(greeter.main.getStyleVariant())) &&
+    greeter.ctx.get_theme().custom.some(file => file.equal(ownGreeterSheet)),
     'Disabling GDM colors restores the stock theme and clears prepared sets');
 
 greeter.system.high_contrast = true;
@@ -1957,8 +2005,8 @@ try {
     const installSource = (dir, path, text) => readers.write(dir.resolve_relative_path(`icons/Adwaita/scalable/${path}.svg`), text);
     installSource(iconSources[0], 'places/folder', iconFixture);
     installSource(iconSources[0], 'devices/computer', iconFixture);
-    installSource(iconSources[1], 'devices/computer', '<svg fill="#1c71d8"/>');
-    installSource(iconSources[1], 'places/folder-documents', iconFixture);
+    installSource(iconSources[0], 'places/folder-documents', iconFixture);
+    installSource(iconSources[1], 'places/folder-documents', '<svg fill="#1c71d8"/>');
 
     GLib.mkdir_with_parents(reachDirectory.get_child('flatpak').get_path(), 0o700);
     const feature = reachFixture();
@@ -1987,17 +2035,16 @@ try {
         'xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro' && JSON.parse(reachRead(reachState)).added.length === 2 &&
         reachRead(reachDirectory.resolve_relative_path('gtk-4.0/gtk.css')).includes('@import'),
     'idle must cover the fresh Flatpak file, committed ownership and GTK imports');
-    assert(reachRead(folder) === 'user folder' && reachRead(computer) === tintedIcon('#739561') &&
-        reachRead(documents) === reachRead(computer) &&
-        reachRead(tintManifest) === 'scalable/devices/computer.svg\nscalable/places/folder-documents.svg\n',
-    'apply retints and adopts the marker-only orphan, uses the first system source and preserves the user override');
+    assert(reachRead(folder) === 'user folder' && !computer.query_exists(null) &&
+        reachRead(documents) === tintedIcon('#739561') &&
+        reachRead(tintManifest) === 'scalable/places/folder-documents.svg\n',
+    'apply removes the retired marker-only Computer tint, tints folders and preserves the user override');
     assert(iconsMatch() && JSON.stringify(feature.reloads) === '[[true,true]]',
         'GTK CSS, folder icons and the About tint request one shared reload while Settings stays stock');
     assert(shellRestyles === 2 && iconRescans === 0 && iconRefreshes === 0,
         'one user wallpaper apply publishes CSS and accent once each and relies on the queued GTK alias for icons');
 
     const manifestIdentity = identitySync(tintManifest);
-    const computerIdentity = identitySync(computer);
     const appIconIdentities = appIcons.map(({file}) => identitySync(file));
     const applyAgain = async () => {
         feature._queueApply();
@@ -2009,14 +2056,14 @@ try {
     assert(!stagingFile.query_exists(null), 'an unchanged apply removes a leftover staging file');
     assert(feature.reloads.length === 1 && iconRescans === 0 && shellRestyles === 2 &&
         iconRefreshes === 0 && identitySync(tintManifest) === manifestIdentity &&
-        identitySync(computer) === computerIdentity &&
+        !computer.query_exists(null) &&
         appIcons.every(({file}, index) => identitySync(file) === appIconIdentities[index]),
     'unchanged SVGs and manifest are reused without a reload');
     reachSessionMode.currentMode = 'unlock-dialog';
     feature.appsStyle = 'vivid';
     await applyAgain();
-    assert(JSON.stringify(feature.reloads) === '[[true,true],[false,true]]' && reachRead(computer) === tintedIcon('#5a9b3d'),
-        'an icon-only change triggers the shared reload');
+    assert(JSON.stringify(feature.reloads) === '[[true,true],[false,true]]' && !computer.query_exists(null) &&
+        reachRead(documents) === tintedIcon('#5a9b3d'), 'a folder-only tint change triggers the shared reload');
     assert(!signalCalls.length, `the cache refresh must leave GObject signal delivery alone: ${signalCalls}`);
     await until(() => iconRefreshes > 0);
     assert(iconRescans === 1 && iconRefreshes === 1 && shellRestyles === 3,
@@ -2033,6 +2080,17 @@ try {
             feature.reloads.length === reloads + 1 && iconRescans === reloads,
         `a change to ${file.get_basename()} alone triggers one reload`);
     }
+    const reloads = feature.reloads.length;
+    readers.write(computer, 'user computer');
+    await applyAgain();
+    assert(reachRead(computer) === 'user computer' && feature.reloads.length === reloads,
+        'an unowned Computer overlay survives an apply');
+    readers.write(computer, tintedIcon('#438de6'));
+    readers.write(tintManifest, 'scalable/devices/computer.svg\nscalable/places/folder-documents.svg\n');
+    await applyAgain();
+    assert(!computer.query_exists(null) && reachRead(tintManifest) === 'scalable/places/folder-documents.svg\n' &&
+        feature.reloads.length === reloads + 1 && JSON.stringify(feature.reloads.at(-1)) === '[false,true]',
+    'removing the retired Computer tint alone requests one icon reload');
     const restyles = shellRestyles;
     reachCache.emit('icon-theme-changed');
     assert(shellRestyles === restyles + 1, 'an independent icon theme change still restyles the Shell after the apply');

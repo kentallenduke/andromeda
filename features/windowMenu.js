@@ -17,6 +17,7 @@ import {liveAppIcon, watchAppIdentity} from '../lib/appIdentity.js';
 import {appMenuIcon} from '../lib/appIconMenu.js';
 import {MenuMotion} from '../lib/menuMotion.js';
 import {MenuCardShadows} from '../lib/menuCardShadows.js';
+import {TrayRowsLayout} from '../lib/menuTray.js';
 import {RevealBounds} from '../lib/roundedClip.js';
 import {windowMenuDeskLayout, windowMenuDesks, windowMenuFitY, windowMenuItems,
     windowMenuShortcut, windowMenuTileSide} from '../lib/windowMenu.js';
@@ -480,13 +481,14 @@ export class WindowMenuFeature {
         const chevron = glyph('expand-more');
         chevron.set_pivot_point(0.5, 0.5);
         item._triangleBin.add_child(chevron);
-        item.menu.actor.add_style_class_name('andromeda-window-desks');
         const scroll = item.menu.actor;
+        scroll.add_style_class_name('andromeda-window-desks');
+        scroll.add_style_class_name('andromeda-menu-tray');
         scroll.overlay_scrollbars = true;
         scroll.hscrollbar_policy = St.PolicyType.NEVER;
-        scroll.set_style('max-height: 260px;');
-        const state = data.desks = {item, rows: [], visibleRows: Math.min(5, desks.length),
-            rowHeight: 52 * St.ThemeContext.get_for_stage(global.stage).scale_factor,
+        item.menu.box.layout_manager = new TrayRowsLayout();
+        scroll.set_style('max-height: 238px;');
+        const state = data.desks = {item, rows: [], visibleRows: 0, rowHeights: [], rowsHeight: 0,
             y: null, needsScrollbar: item.menu._needsScrollbar,
             hadNeedsScrollbar: Object.hasOwn(item.menu, '_needsScrollbar')};
         const feature = this;
@@ -527,8 +529,9 @@ export class WindowMenuFeature {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const pills = data.pills.filter(pill => pill.actor.visible);
         const width = Math.ceil(Math.max(218 * scale, ...pills.map(pill => pill.actor.allocation.get_width())));
-        desks.rowHeight = Math.ceil(Math.max(52 * scale,
-            ...desks.rows.map(row => row.get_preferred_height(width)[1])));
+        // The row viewport excludes the tray's 4 dp margin and 4 dp padding on each side.
+        const innerWidth = width - 16 * scale;
+        desks.rowHeights = desks.rows.map(row => row.get_preferred_height(innerWidth)[1]);
         // Sum only the ordinary rows: the submenu can still be finishing a close animation.
         const rowsHeight = pills.reduce((height, pill) => height + pill._getMenuItems()
             .filter(row => row.visible).reduce((sum, row) => sum + row.get_preferred_height(width)[1], 0), 0);
@@ -540,14 +543,18 @@ export class WindowMenuFeature {
         const workArea = Main.layoutManager.getWorkAreaForMonitor(index < 0 ? Main.layoutManager.primaryIndex : index);
         const parent = menu.actor.get_parent();
         const [, menuY] = parent.get_transformed_position();
-        const layout = windowMenuDeskLayout(desks.rows.length, {
-            menuY: menuY + menu.actor.allocation.y1, baseHeight, workArea, rowHeight: desks.rowHeight,
+        const layout = windowMenuDeskLayout(desks.rowHeights, {
+            menuY: menuY + menu.actor.allocation.y1, baseHeight, workArea, trayInset: 14 * scale,
         });
         desks.visibleRows = layout.visibleRows;
+        desks.rowsHeight = layout.rowsHeight;
         const [valid, _x, y] = parent.transform_stage_point(workArea.x, layout.y);
         desks.y = valid ? y : null;
         // Rev 1: long desk names ellipsize within the existing column.
-        desks.item.menu.actor.set_style(`max-height: ${layout.height / scale}px; max-width: ${width / scale}px;`);
+        // The scroll view's CSS caps its content box, which includes the viewport's 4 dp padding.
+        const viewportHeight = layout.visibleRows ? desks.rowsHeight / scale + 8 : 0;
+        const insets = layout.visibleRows ? '' : ' padding: 0;';
+        desks.item.menu.actor.set_style(`max-height: ${viewportHeight}px; max-width: ${innerWidth / scale + 8}px;${insets}`);
         menu.actor.queue_relayout();
     }
 
@@ -557,10 +564,11 @@ export class WindowMenuFeature {
         if (index < 0 || !state.item.menu.isOpen)
             return;
         const adjustment = state.item.menu.actor.vadjustment;
-        const top = index * state.rowHeight;
-        const page = adjustment.page_size || state.visibleRows * state.rowHeight;
-        // Fixed row geometry avoids ensureActorVisibleInScrollView's synchronous allocation reads.
-        adjustment.value = Math.max(0, Math.min(top, Math.max(adjustment.value, top + state.rowHeight - page)));
+        // The measured row heights also work before the scroll view is allocated.
+        const top = state.rowHeights.slice(0, index).reduce((height, row) => height + row, 0);
+        const bottom = Math.round(top + state.rowHeights[index]);
+        const page = adjustment.page_size || state.rowsHeight;
+        adjustment.value = Math.max(0, Math.min(Math.round(top), Math.max(adjustment.value, bottom - page)));
     }
 
     _roundRows(section) {

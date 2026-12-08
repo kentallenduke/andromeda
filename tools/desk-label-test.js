@@ -130,6 +130,8 @@ class PanelButton extends Widget {
 Clutter.KeyController = Widget;
 Clutter.EventPhase = {CAPTURE: 0};
 const Pango = {EllipsizeMode: {NONE: 0, END: 3}, WrapMode: {WORD_CHAR: 2}};
+const PopupAnimation = {NONE: 0, FULL: 3};
+let popupOpen, popupClose;
 const GObject = {BindingFlags: {SYNC_CREATE: 1}, registerClass: klass => class extends klass {
     constructor(...args) { super(...args); this._init(...args); }
 }};
@@ -160,6 +162,7 @@ const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Functio
     'GObject', 'St', 'Clutter', 'GLib', 'Graphene', 'Main', 'global', 'DeskSheet', 'PanelMenu', 'Pango', 'Atk',
     'Gio', 'PopupMenu', 'addSoftShadow', 'PopupAnchor', 'secondaryMonitors', 'topBarActor',
     'effectiveDeskSwitcherPlacement', 'taskbarEdge', 'isDisposed', 'InjectionManager', 'getShadeReveal',
+    'PopupAnimation', 'openAnchoredPopup', 'closeAnchoredPopup', 'cancelAnchoredPopupMotion',
     `${plain(read('features/deskLabel.js'))}\nreturn {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature};`)(
     GObject, St,
     Clutter, GLib, {Point3D: class { constructor(coords) { Object.assign(this, coords); } }}, Main,
@@ -167,7 +170,68 @@ const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Functio
     {StateType: {HORIZONTAL: 1}, Role: {MENU: 1}},
     {Settings: class { constructor({schema_id: schema}) { return schema === 'org.gnome.mutter' ? mutter : new Widget(); } }},
     {PopupBaseMenuItem: Widget}, () => {}, PopupAnchor, () => [secondary], () => secondaryBar,
-    effectiveDeskSwitcherPlacement, taskbarEdge, actor => !actor || actor.destroyed, InjectionManager, () => null);
+    effectiveDeskSwitcherPlacement, taskbarEdge, actor => !actor || actor.destroyed, InjectionManager, () => null,
+    PopupAnimation, (actor, edge, completed, ready) => { popupOpen = {actor, edge, completed, ready}; },
+    (actor, edge, completed, waitForPaint) => { popupClose = {actor, edge, completed, waitForPaint}; }, actor => {
+        if (popupClose?.actor !== actor)
+            return false;
+        popupClose = null;
+        return true;
+    });
+
+{
+    const feature = new DeskLabelFeature();
+    const pointer = {
+        pivot_point: {x: 0, y: 0}, allocated: false,
+        _muteInput: {enabled: false}, _muteKeys: {enabled: false},
+        remove_all_transitions() {}, has_allocation() { return this.allocated; },
+        open(animation) { this.animation = animation; },
+        close(animation, completed) { this.animation = animation; completed(); },
+        set_scale(x, y) { this.scale = [x, y]; }, set_pivot_point(x, y) { this.pivot_point = {x, y}; },
+    };
+    feature._installTaskbarPopup(pointer);
+    pointer.open(PopupAnimation.FULL);
+    assert.equal(pointer.animation, PopupAnimation.FULL, 'a top-bar open uses stock motion');
+    assert.equal(popupOpen, undefined);
+    feature._taskbarAnchor = {anchor: {}};
+    feature._taskbarPlacement = {edge: 'bottom'};
+    feature._sheet = {_scrollArrowsIdle: 1};
+    feature._focusOnOpen = true;
+    pointer.open(PopupAnimation.FULL);
+    assert.equal(pointer.animation, PopupAnimation.NONE, 'the taskbar opens the stock pointer without a competing ease');
+    assert.equal(popupOpen.actor, pointer);
+    assert.equal(popupOpen.edge, 'bottom');
+    assert(!popupOpen.ready());
+    pointer.allocated = true;
+    feature._sheet._scrollArrowsIdle = 0;
+    assert(!popupOpen.ready(), 'initial card focus is still pending');
+    feature._focusOnOpen = false;
+    feature._sheet._scrollArrowsIdle = 2;
+    assert(!popupOpen.ready(), 'scroll-arrow layout is still pending');
+    feature._sheet._scrollArrowsIdle = 0;
+    assert(popupOpen.ready());
+    popupOpen.completed();
+    assert(pointer.opacity === 255 && pointer.scale.every(value => value === 1));
+
+    let closed = false;
+    pointer.close(PopupAnimation.FULL, () => { closed = true; });
+    assert(popupClose.actor === pointer && popupClose.edge === 'bottom' && popupClose.waitForPaint);
+    assert(pointer._muteInput.enabled && pointer._muteKeys.enabled && !closed,
+        'closing mutes input at once and keeps the close callback with the fade');
+    pointer.opacity = 0;
+    pointer.set_scale(0.96, 0.96);
+    pointer.set_pivot_point(0.5, 1);
+    popupClose.completed();
+    assert(closed && pointer.opacity === 255 && pointer.scale.every(value => value === 1));
+    assert.deepEqual(pointer.pivot_point, {x: 0, y: 0});
+
+    pointer.close(PopupAnimation.FULL, () => assert.fail('a canceled close must not complete'));
+    pointer.set_pivot_point(0.5, 1);
+    feature._taskbarAnchor.anchor = null;
+    pointer.open(PopupAnimation.FULL);
+    assert(!popupClose && pointer.animation === PopupAnimation.FULL, 'a stock reopen cancels the pending taskbar close');
+    assert.deepEqual(pointer.pivot_point, {x: 0, y: 0});
+}
 
 const sized = (width, height) => ({child: {}, visible: true, opacity: 255, pseudoClasses: new Set(),
     get_preferred_width: () => [width, width], get_preferred_height: () => [height, height],

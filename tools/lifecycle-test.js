@@ -1,5 +1,6 @@
 // Run without a display or session bus: gjs -m tools/lifecycle-test.js
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import Graphene from 'gi://Graphene';
 
 import {setupTests} from './setup-test.js';
@@ -31,11 +32,40 @@ const exit = {play: () => source,
     connectObject(_signal, callback) { exitSignal = callback; },
     disconnectObject() { exitSignal = null; }};
 const originalPlay = exit.play;
+const CalendarSource = GObject.registerClass({
+    Properties: {
+        'has-calendars': GObject.ParamSpec.boolean('has-calendars', null, null, GObject.ParamFlags.READABLE, true),
+        'is-loading': GObject.ParamSpec.boolean('is-loading', null, null, GObject.ParamFlags.READABLE, false),
+    },
+    Signals: {'changed': {}},
+}, class CalendarSource extends GObject.Object {});
+const calendarSource = new CalendarSource();
+let calendarUpdates = 0;
+let otherUpdates = 0;
+let stockDestroyed = false;
+for (const signal of ['changed', 'changed', 'notify::has-calendars'])
+    calendarSource.connect(signal, () => {
+        assert(!stockDestroyed, 'late CalendarServer updates must never reach destroyed actors');
+        calendarUpdates++;
+    });
+calendarSource.connect('notify::is-loading', () => otherUpdates++);
+const panelBox = {
+    visible: true, pendingLayouts: 0,
+    hide() { this.visible = false; },
+    queue_relayout() { this.pendingLayouts++; },
+    get_allocation_box() {
+        assert(disabled && !this.visible && !stockDestroyed && this.pendingLayouts > 1,
+            'drain duplicate panel relayouts after feature restore and before stock destruction');
+        this.pendingLayouts = 0;
+    },
+};
 let stabilized = null;
 const group = {destroy() {
     assert(!open && extension._shuttingDown && disabled,
         'input and feature callbacks must stop before stock destroys actors');
     assert(stabilized === group, 'every widget gets an accessible state before stock destroys them');
+    assert(!panelBox.pendingLayouts, 'the stock panel must leave the stage with no pending relayouts');
+    stockDestroyed = true;
     return 42;
 }};
 const originalDestroy = group.destroy;
@@ -51,7 +81,7 @@ class Widget {
         this.parent.children = this.parent.children.filter(actor => actor !== this);
     }
 }
-const main = {layoutManager: {uiGroup: group}, panel: {statusArea: {}},
+const main = {layoutManager: {uiGroup: group, panelBox}, panel: {statusArea: {dateMenu: {_eventSource: calendarSource}}},
     overview: {_modal: true, _grab: {}, _syncGrab() { this._modal = true; }},
     popModal(grab) { assert(!!grab, 'only pop an owned grab'); },
     wm: {_windowMenuManager: {showWindowMenuForWindow() {}}}, sessionMode: {hasWmMenus: true}};
@@ -64,16 +94,22 @@ const extension = {_features: new Map([['quick-insert', {close(animate) {
     assert(stage.children.length === 1 && exit.shuttingDown,
         'the opaque stage cover and shutdown restore must precede feature disable');
     disabled = true;
+    panelBox.pendingLayouts = 2;
     cleanup.disable();
 }};
 const SessionCleanup = loadClass('lib/sessionCleanup.js',
-    ['Main', 'sessionExit', 'stable', 'stableTree', 'resetSwipeDismissals', 'logError', 'St', 'Clutter', 'global'],
+    ['Main', 'sessionExit', 'stable', 'stableTree', 'resetSwipeDismissals', 'logError', 'St', 'Clutter', 'global', 'GObject'],
     [main, exit, actor => { actor.stable = true; return actor; }, actor => (stabilized = actor),
         () => resets++, error => errors.push(error), {Widget},
-        {BindConstraint: class { constructor(props) { Object.assign(this, props); } }, BindCoordinate: {SIZE: 0}}, {stage}]);
+        {BindConstraint: class { constructor(props) { Object.assign(this, props); } }, BindCoordinate: {SIZE: 0}}, {stage}, GObject]);
 const cleanup = new SessionCleanup(extension);
 // Desk menus are created only after their chip is clicked.
 extension._features.get('desks')._overview._cards.set(1, {});
+cleanup.enable();
+cleanup.disable();
+calendarSource.emit('changed');
+calendarSource.notify('has-calendars');
+assert(calendarUpdates === 3 && panelBox.visible, 'regular disable keeps stock calendar updates and the panel');
 cleanup.enable();
 assert(!cleanup.coverShutdown() && !stage.children.length, 'a shutdown without an exit has no cover');
 const wrapper = exit.play;
@@ -108,6 +144,10 @@ assert(!open && errors.length === 1, 'cleanup must continue after a popup failur
 open = true;
 exit.ending = true;
 assert(group.destroy() === 42, 'shutdown must still call stock destroy');
+calendarSource.emit('changed');
+calendarSource.notify('has-calendars');
+calendarSource.notify('is-loading');
+assert(calendarUpdates === 3 && otherUpdates === 1, 'shutdown disconnects calendar UI callbacks only');
 const cover = stage.children[0];
 assert(cover.name === 'andromeda-exit-cover' && cover.opacity === 255 && !cover.reactive && cover.stable &&
     cover.width === stage.width && cover.height === stage.height && !cover.destroyed,

@@ -36,6 +36,7 @@ import {setTimelineBezier} from '../lib/easing.js';
 import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, desktopChanged, desktopStore, ensureDirectory, enumerate, freeCell, fromDisplay, gridSize, legacyGridSize, groupDragCells,
     defaultLayout, io, keepBothName, nearestFreeCells, overlaps, placeDrives, setDesktopHost, spans, toDisplay} from '../lib/desktopStore.js';
 import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
+import {desktopComputerIcon} from '../lib/desktopComputerIcon.js';
 import {allWidgets, widgetDefinition, widgetResize} from '../lib/desktopWidgets.js';
 import {ShortcutChooser} from '../lib/desktopShortcutChooser.js';
 import {syncDesktop} from '../lib/toteScripts.js';
@@ -736,6 +737,11 @@ export class DesktopFeature {
     constructor(extension, settings) {
         this._extension = extension;
         this._settings = settings;
+        this._computerIcon = null;
+        this._pixelSnapIdle = 0;
+        this._pixelSnapItems = new Set();
+        this._pixelSnapLayers = new Set();
+        this._pixelSnapView = null;
     }
 
     enable() {
@@ -743,6 +749,7 @@ export class DesktopFeature {
         this._interactive = Main.sessionMode.currentMode === 'user';
         this._generation = (this._generation ?? 0) + 1;
         this._cancellable = new Gio.Cancellable();
+        this._computerIcon = null;
         this._actors = new Map();
         this._pendingLaunches = new Map();
         this._iconReturnWindows = new Map();
@@ -777,7 +784,6 @@ export class DesktopFeature {
         this._drives = new Map();
         this._mountOperations = new Set();
         this._later = 0;
-        this._pixelSnapIdle = 0;
         this._area = this._areaMonitor = null;
         this._scanIdle = 0;
         this._scanAgain = false;
@@ -948,6 +954,44 @@ export class DesktopFeature {
         this._queueRender();
         this.ready = this._start();
         setDesktopHost(this);
+        this._readComputerIcon();
+    }
+
+    async _readComputerIcon() {
+        const cancellable = this._cancellable;
+        const service = 'org.freedesktop.hostname1';
+        let properties;
+        try {
+            const bus = await io(Gio, 'bus_get', 'bus_get_finish', Gio.BusType.SYSTEM, cancellable);
+            const result = await io(bus, 'call', 'call_finish', service, '/org/freedesktop/hostname1',
+                'org.freedesktop.DBus.Properties', 'GetAll', new GLib.Variant('(s)', [service]),
+                new GLib.VariantType('(a{sv})'), Gio.DBusCallFlags.NONE, -1, cancellable);
+            [properties] = result.recursiveUnpack();
+        } catch {
+            return; // No hostnamed: keep the default Computer icon.
+        }
+        if (cancellable.is_cancelled())
+            return;
+
+        const path = `${this._extension.path}/icons/andromeda-laptop.svg`;
+        const file = Gio.File.new_for_path(path);
+        const laptopPath = file.query_file_type(Gio.FileQueryInfoFlags.NONE, cancellable) === Gio.FileType.REGULAR ? path : null;
+        const name = desktopComputerIcon(properties.Chassis, properties.IconName, laptopPath,
+            name => St.IconTheme.new().has_icon(name));
+        if (name === 'computer')
+            return;
+        this._computerIcon = name === path ? new Gio.FileIcon({file}) : new Gio.ThemedIcon({name});
+        for (const [item, actor] of this._actors) {
+            if (!this._isComputerPlace(item))
+                continue;
+            const content = actor._content;
+            const previous = content._desktopIcon;
+            const icon = content._desktopIcon = this._placeIcon(item);
+            content.insert_child_below(icon, previous);
+            previous.destroy();
+            icon.connectObject('notify::allocation', () => this._queuePixelSnapItem(actor), this);
+            this._queuePixelSnapItem(actor);
+        }
     }
 
     _syncFiles() {
@@ -2041,9 +2085,7 @@ export class DesktopFeature {
             }
             if (!actor) {
                 actor = new DesktopItem(this, item);
-                const queue = () => this._queuePixelSnap();
-                for (const watched of [actor, actor._content, ...this._pixelSnapIcons(actor)])
-                    watched.connectObject('notify::allocation', queue, this);
+                this._watchPixelSnapItem(actor);
                 this._actors.set(item, actor);
                 this._layer.add_child(actor);
             }
@@ -2097,9 +2139,34 @@ export class DesktopFeature {
     }
 
     _watchPixelSnapLayer(layer) {
-        const queue = () => this._queuePixelSnap();
+        const queue = () => {
+            if (!this._enabled)
+                return;
+            this._pixelSnapLayers.add(layer);
+            this._queuePixelSnap();
+        };
         layer.connectObject('notify::translation-x', queue, 'notify::translation-y', queue,
-            'notify::allocation', queue, 'notify::mapped', queue, this);
+            'notify::allocation', queue, 'notify::mapped', queue,
+            'destroy', () => this._pixelSnapLayers.delete(layer), this);
+    }
+
+    _watchPixelSnapItem(actor) {
+        const icons = [...this._pixelSnapIcons(actor)];
+        if (!icons.length)
+            return;
+        const queue = () => this._queuePixelSnapItem(actor);
+        for (const watched of [actor, actor._content, ...icons])
+            watched.connectObject('notify::allocation', queue, this);
+        actor.connectObject('notify::mapped', queue, 'parent-set', queue,
+            'destroy', () => this._pixelSnapItems.delete(actor), this);
+        queue();
+    }
+
+    _queuePixelSnapItem(actor) {
+        if (!this._enabled)
+            return;
+        this._pixelSnapItems.add(actor);
+        this._queuePixelSnap();
     }
 
     _queuePixelSnap() {
@@ -2116,6 +2183,9 @@ export class DesktopFeature {
         if (this._pixelSnapIdle)
             GLib.source_remove(this._pixelSnapIdle);
         this._pixelSnapIdle = 0;
+        this._pixelSnapItems.clear();
+        this._pixelSnapLayers.clear();
+        this._pixelSnapView = null;
     }
 
     *_pixelSnapIcons(itemActor) {
@@ -2131,15 +2201,32 @@ export class DesktopFeature {
     }
 
     _snapDesktopIcons() {
+        const items = this._pixelSnapItems;
+        this._pixelSnapItems = new Set();
+        const layers = this._pixelSnapLayers;
+        this._pixelSnapLayers = new Set();
         const monitor = Main.layoutManager.primaryMonitor;
-        if (!monitor || monitor !== this._areaMonitor)
+        const viewScale = monitor && monitor === this._areaMonitor ? this._stageViewScale(monitor) : 0;
+        if (!Number.isFinite(viewScale) || viewScale <= 0) {
+            this._pixelSnapView = null;
             return;
-        const viewScale = this._stageViewScale(monitor);
-        if (!Number.isFinite(viewScale) || viewScale <= 0)
-            return;
+        }
         // In Mutter's physical layout the view scale is 1 and St scales the plate.
         const deviceScale = viewScale * unit();
-        for (const itemActor of this._actors.values()) {
+        const previous = this._pixelSnapView;
+        const viewChanged = !previous || previous.monitor !== monitor || previous.x !== monitor.x ||
+            previous.y !== monitor.y || previous.viewScale !== viewScale || previous.deviceScale !== deviceScale;
+        if (viewChanged) {
+            this._pixelSnapView = {monitor, x: monitor.x, y: monitor.y, viewScale, deviceScale};
+        } else {
+            for (const layer of layers) {
+                for (const actor of layer.get_children()) {
+                    if (this._actors.get(actor.item) === actor)
+                        items.add(actor);
+                }
+            }
+        }
+        for (const itemActor of viewChanged ? this._actors.values() : items) {
             const layer = itemActor.get_parent();
             if (!layer || (layer !== this._layer && layer !== this._pinnedLayer))
                 continue;
@@ -2174,8 +2261,12 @@ export class DesktopFeature {
         // infinite box. Its first allocation queues this snap again.
         if (!Number.isFinite(x) || !Number.isFinite(y))
             return;
-        icon.translation_x = physicalPixelNudge(x, monitor.x, viewScale);
-        icon.translation_y = physicalPixelNudge(y, monitor.y, viewScale);
+        const dx = physicalPixelNudge(x, monitor.x, viewScale);
+        const dy = physicalPixelNudge(y, monitor.y, viewScale);
+        if (icon.translation_x !== dx)
+            icon.translation_x = dx;
+        if (icon.translation_y !== dy)
+            icon.translation_y = dy;
     }
 
     _clearSnap() {
@@ -2341,6 +2432,17 @@ export class DesktopFeature {
         return this._toyLayer;
     }
 
+    _isComputerPlace(item) {
+        return item.type === 'place' && ['file:///', 'computer:///'].includes(item.uri);
+    }
+
+    _placeIcon(item) {
+        const gicon = this._isComputerPlace(item)
+            ? this._computerIcon ?? new Gio.ThemedIcon({names: ['computer', 'drive-harddisk-system', 'drive-harddisk']})
+            : this._places.get(item.uri)?.get_icon() ?? new Gio.ThemedIcon({name: 'folder'});
+        return new IconPlate(gicon, 48, {themable: true, allowThemedGicon: true});
+    }
+
     content(item) {
         if (item.type === 'widget') {
             const g = this._geometry();
@@ -2384,10 +2486,7 @@ export class DesktopFeature {
                 icon.add_child(mini);
             });
         } else if (item.type === 'place') {
-            const gicon = ['file:///', 'computer:///'].includes(item.uri)
-                ? new Gio.ThemedIcon({names: ['computer', 'drive-harddisk-system', 'drive-harddisk']})
-                : this._places.get(item.uri)?.get_icon() ?? new Gio.ThemedIcon({name: 'folder'});
-            icon = new IconPlate(gicon, 48, {themable: true, allowThemedGicon: true});
+            icon = this._placeIcon(item);
         } else if (item.type === 'drive') {
             icon = new St.Icon({icon_size: 48, x_align: Clutter.ActorAlign.CENTER,
                 gicon: this._drives.get(item.uri)?.mount.get_icon()});

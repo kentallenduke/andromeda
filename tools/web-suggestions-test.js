@@ -154,6 +154,8 @@ const paint = () => {
     }
 };
 class Actor {
+    get_text_direction() { return 0; }
+
     constructor(params = {}) {
         this.children = [];
         this.signals = new Map();
@@ -334,6 +336,7 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
     'DrawerDictionaryCard', 'parseDictionaryQuery', 'indexText', 'indexItem', 'matchIndex', 'markUsed',
     `${plain('lib/quickSettingsOpen.js')}\n${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
     source.match(/^export (function compareApps[\s\S]*?^})/m)[1] + '\n' +
+    source.match(/^function resultSubtitle[\s\S]*?^}/m)[0] + '\n' +
     source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'return class'))(
     {Cancellable: Gio.Cancellable, Settings: ForeignSettings, File: Gio.File, FileIcon: Gio.FileIcon,
         AppInfo: {async get_default_for_uri_scheme_async(scheme, cancellable) {

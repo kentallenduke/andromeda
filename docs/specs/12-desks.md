@@ -2551,3 +2551,174 @@ Review fixes (Codex review 2026-12-06): no ring while the box's stock `_dragCanc
 before Escape fires during the snap back, after `_endDrag()` already cleared it); `removeThumbnails` clears the box's
 ring. Not a bug: with desks on several monitors, a window's own desk on another monitor's strip does get the ring;
 stock accepts that drop and moves the window to that monitor.
+
+## Rev — Start the desk exit after its setup frame (2026-12-07)
+
+The overview exit into another desk could jump on its first moving frame. The state and scroll clocks
+were running during the workspace switch and the first hide paint, while Shell was settling layout and input.
+Activate the desk on the click, let the first chrome fade tick and pending layout paint, then start both
+300 ms transitions together before the next redraw. `overviewDeskExit` keeps its 25 ms step limit at 60 Hz.
+
+## Rev — Sample repeated exits and minimized previews (2026-12-07)
+
+The repeated desk exit kept zoom and scroll together. Its clone width varied by 1/256 logical pixel in the
+transformed extents, so the probe allows 0.01 logical pixel below the largest width already painted.
+The minimized-preview geometry fixture slows timed motion to sample the steep part of the curve near 0.75.
+The regular desk exit probe still checks timing at normal speed, and the host test runs two exits through one overview.
+
+## Rev — Start the desk exit after one paint (2026-12-07)
+
+A click into another desk could leave the picker still for several paints while the chrome faded and layout settled.
+Paint the click once, then start zoom and scroll together before the next redraw with their original 300 ms duration.
+An ordinary close or an exit with the scroll already in place starts immediately. The 25 ms frame-step limit at 60 Hz stays in force.
+The slow scale-1 ordinary close had a 99 ms gap before its final tick, after the 300 ms motion was already underway.
+
+## *Rev 67* Right-click a desk card for its menu (user request 2026-12-07)
+User: "If you right-click the virtual desk in overview, there should be a popup next to the cursor that has the same
+menu items as clicking on the 'Desktop 1' chip." ChromeOS opens the desk's context menu from a secondary click on the
+desk too. Today a right-click on a card does nothing.
+
+Behavior:
+- A secondary click (press + release of `Clutter.BUTTON_SECONDARY`) on a card's empty area opens **that card's chip
+  menu** (`data.menu` from `_ensureCardMenu`, refreshed with `_refreshCardMenu`): Rename, Combine with …, Close desk
+  and windows, with the same visibility rules. It is the same menu object, so items, actions, styling and the deferred
+  `_afterMenu` work stay identical. Works on the current card and on the neighbor cards.
+- The menu opens **at the pointer**: its top-left corner at the release point, arrow side TOP, alignment 0, as the
+  desktop menu does (`features/desktop.js` `_openMenu` near "PopupMenu.open() resets its anchor": `menu.open()`, then
+  `Main.layoutManager.setDummyCursorGeometry(x, y, 0, 0)` and `menu._boxPointer.setPosition(Main.layoutManager.dummyCursor, 0)`).
+  BoxPointer keeps it on the monitor. A later chip click still opens it under the chip (open() resets the anchor).
+- Empty area = the card's wallpaper and the space between window previews. A right-click on a window preview, the chip,
+  the close button, New desk, or a rename entry does nothing new.
+- Only while the card is interactive: exactly when its chip is reactive (`_syncHover`'s `chip` gate: valid, not exiting,
+  interactive), and not while a rename is open (`this._editing`, as the chip's `clicked`). While the menu is open its
+  grab takes the next click, which closes it (as any popup); the right-click after that opens it at the new point.
+- The chip doesn't turn `:checked` while the menu is opened from the pointer: the menu isn't attached to it. Keep a
+  per-card flag set by the pointer path and cleared by the chip path; `open-state-changed` sets
+  `chip.checked = open && !pointer`.
+- Keyboard: with a card focused (the stock Workspace has key focus, as for Delete/BackSpace in `_attachCard`), the
+  Menu key or Shift+F10 opens the same menu under the chip, as a chip click does, and focuses its first item.
+- Primary clicks are untouched: stock's primary-only `ClickGesture` on `workspace._container` still switches or leaves.
+
+Build (features/desksOverview.js only):
+- In `_attachCard`, add a `Clutter.ClickGesture({required_button: Clutter.BUTTON_SECONDARY})` to `workspace._container`,
+  the stock idiom (stock `Workspace` adds its primary one there). Bind its `enabled` to the container's `mapped` like
+  stock, and remove it in `_destroyCard` when the card chrome is torn down without the workspace (disable()).
+- On `recognize`: read the point's stage coords from the gesture, pick the actor there
+  (`global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y)`), and return unless it is `workspace._container`,
+  `workspace`, or the background (not inside a `WindowPreview`, not the chrome's buttons). Round the coords.
+- Factor the chip's open path into one method (ensure + refresh + open/toggle) used by the chip, the gesture and the key.
+
+Checks:
+- Unit (`tools/desks-overview-test.js`): secondary recognize on the container opens the menu with refreshed items and
+  sets the dummy cursor to the point; not when the chip isn't reactive, while editing, or when the picked actor is a
+  window preview; the chip stays unchecked for a pointer open and checks for a chip open; Menu and Shift+F10 open it;
+  `disable()` removes the gesture.
+- Probe: in the `desks rev3` step after the chip-menu loop, a real virtual-pointer right-click on an empty spot of the
+  active card (between the card edge and its window previews) opens `card.menu`, mapped, with its top-left within 2 px
+  (× scale_factor allowed for rounding) of the pointer and `chip.checked` false; Escape closes it; a right-click on a
+  window preview doesn't open it. `PROBE_MODE=shots`: `desks-card-context-menu.png`. Run at s1, s1667 and s2.
+- OWED: user logout check, right-click in the overview, both themes.
+
+**Review fixes (2026-12-07).** The secondary press and release must both pick empty space on the same card.
+The probe confirms the menu stays closed and unmapped after a preview click, records whether the overview closed,
+and reopens the picker and reacquires the card and preview when needed before checking Enter activation.
+
+## Rev 68 — Desk names are card-width fields (2026-12-07)
+
+The pill under each overview thumbnail (`.andromeda-desks-name`) used the brightest surface color and shrank to its
+text, so on dark wallpapers it read as a sticker. The user also wants the name to look editable and to pass contrast on
+any wallpaper, black included, so text-only (ChromeOS) is out. Mockups: board "Desk name label: mockups", option E
+(Round 2 and "Text only vs E"); decision by fable-solver. The keyboard switcher popup (spec 42) and the top-bar desk
+button (spec 69) keep their look; the desk button's menu gets the same hover and rename states (spec 69 Rev 12-07).
+
+Rule: a name gets a resting fill only where the wallpaper is behind it. The ring marks the active desk everywhere.
+
+### Look (`features/dynamicColor.js` `desksRules`, fallbacks in `stylesheet.css`)
+- `.andromeda-desks-name`: fill `tile` from `bubbleColors(c, scheme)` (opaque; the cards are already `rgba(tile, 0.7)`),
+  text `popupInk(scheme).text`, a 1 px `popupInk(scheme).divider` border (without it the field is 1.3:1 against a black
+  wallpaper in dark, or white in light, and its edge disappears). Radius 8, padding `0 4px`, `min-height: 24px`,
+  9pt, weight 500, `text-align: center`.
+- `:hover` `tileLayer(tile, ink.text, scheme, 0.08)`, `:active` 0.12.
+- `:focus` and `.andromeda-desks-name-editing`: the border becomes 2 px `c.primary` (replace today's 1.5 px inset
+  box-shadow), padding `0 3px` so the text doesn't move or ellipsize on focus. The fill stays `tile`.
+- Active desk: class `andromeda-desks-name-active` gives weight 600. Set it from the active-workspace handler and from
+  `_refresh()`, never from allocation.
+- `.andromeda-desks-strip-arrow` shares the names' loop at `desksRules`: give it the same `tile` / `ink.text` /
+  hairline / state layers, so nothing over the wallpaper uses `surfaceBright` except the card chip, which stays as is
+  (it sits on the card, not the wallpaper).
+- Fallbacks in `stylesheet.css` for the static schemes: fill `#f4f4e0`, text `#1F1F1F`, border `rgba(0,0,0,0.14)`,
+  hover `#e8e8d4`, active `#dfdfcb`, focus border `#596400`; under `.andromeda-menus-dark` (or whatever the existing
+  dark fallback selector is) fill `#2b2c22`, text `#E3E3E3`, border `rgba(255,255,255,0.16)`.
+- Contrast (fable-solver, repo color library, 4 seeds): ink on `tile` 12.7:1 light / 12.6:1 dark; ink on hover 10.9 / 9.1;
+  primary ring on `tile` 4.9 / 9.5.
+
+### Geometry (`ThumbnailsBox` `vfunc_allocate` patch, `_syncNames`, `_computeCardGeometry`)
+- Width is exactly the thumbnail's: `Math.round(x2 - x1)`, x = `Math.round(x1)`. Drop the `get_preferred_width` call.
+  Keep the preferred-height call: height = `Math.round(Math.max(NAME_HEIGHT * s, preferred height))`, `NAME_HEIGHT = 24`,
+  so Large Text grows the field.
+- The label inside is centered (`x_align: CENTER`) with END ellipsis; the row stays full width.
+- Gap: 8 px between the thumbnail's bottom and the field on every monitor. Primary already gets
+  `NAME_GAP + lift = 8`; secondary gets 4 today. Make it 8 on both (keep the primary position unchanged).
+- The name row reserve in `_computeCardGeometry` (`thumbnailHeight + 24 * s`) becomes gap + field height + today's
+  clearance between the name's bottom and the card's hover ring. Measure the field height from a name label's preferred
+  height outside allocation (cache it; invalidate the cached geometry on `text-scaling-factor` and theme changes), never
+  from `get_preferred_*` inside allocate on a uiGroup child (AGENTS.md). On 2560x1600 at 1.667 the card may move down a
+  few px; scale stays 0.7.
+- `THUMBNAIL_MIN_WIDTH` 72 → 76, so "Desktop 16" at weight 600 fits (76 − 2·(1+4) = 66 ≥ 64 px, Pango at 96 dpi). Fix
+  the comment above it. With Large Text it ellipsizes and the tooltip covers it.
+- The rename entry fills the field: drop `width: 120px` from `.andromeda-desks-name-entry`; allocation sizes it.
+
+### Vertical space and the overview card (user, 2026-12-07)
+Space between the strip and the giant overview card is short, so these are invariants at scale 1, 1.667 and 2,
+on 2560x1600, primary and secondary monitors, with and without Large Text (1.25):
+- Nothing of the card or its chrome (the card's hover/focus ring, the chip, close button, window rings) starts less
+  than 8 px below the bottom of the name fields, and no ring is painted over a field. Thumbnail rings (active
+  indicator, drop ring, 3 px outset) keep at least 5 px clear of the field's top.
+- The card and its ring stay inside the available height (above the taskbar) with at least 8 px to spare. When the
+  name reserve and the card don't both fit at the 0.6 scale floor, the card shrinks below 0.6 instead of overlapping
+  the names or the taskbar.
+- Add a probe assertion for both: field bottom + 8 ≤ the card ring's outer top (from its allocation, `Number.isFinite`
+  checked), and the card ring's outer bottom ≤ available bottom − 8.
+
+### Behavior
+- Text cursor: `button.set_cursor_type(Clutter.CursorType.TEXT)` once in `_syncNames`.
+- Tooltip: hovering a name shows its accessible name `Rename ${name}` through `_showTooltip` (500 ms), placed below the
+  field; none while editing. This carries the full name when it is ellipsized.
+- Hover animation (user, 2026-12-07): on hover (and keyboard focus) the field grows 8 px on each side beyond the
+  card's width and a 12 px pencil (`document-edit-symbolic`, `ink.text` at 0.75 opacity) fades in at its end (right
+  in LTR, left in RTL), inset 6 px from the edge; out reverses. 150 ms in / 100 ms out, `EMPHASIZED_DECELERATE`
+  through `lib/motion.js` (`motionTime`, so reduced motion snaps). Text stays centered on the card and never moves;
+  while the pencil shows, the label's width is the field width minus `2 * (6 + 12 + 4)` px (symmetric, so it stays
+  centered) and ellipsizes earlier; the tooltip carries the full name. Growth is horizontal only. Neighbors keep at
+  least 8 px between fields (strip spacing 16). Implementation: one `St.Adjustment` per name eased with
+  `easeAdjustment`; its `notify::value` sets the pencil's opacity and queues a relayout of the box; the allocate patch
+  reads the value. No inline style, class change or `set_size` per frame, and nothing written from allocation. Ending
+  a hover mid-ease reverses from the current value. While renaming, the field stays at the grown width with no pencil.
+- Add/remove desk motion: the fields already follow the thumbnail's opacity and translation; card-wide opaque fields
+  may overlap neighbors mid-slide where narrow pills rarely did. Check it in the probe's add/remove steps.
+
+### Checks
+`tools/run-unit-tests.sh && tools/lint.sh`; host tests or probe assertions that read the name's width or surfaceBright
+color are updated. Overview probe at `PROBE_SCALE=1|1.6666667|2 MONITOR=2560x1600`, both schemes; Large Text.
+
+## Rev — Overview motion and lock under load (2026-12-07)
+
+An opening measured at 636 ms had a 354 ms gap between Clutter ticks, followed by a 1 ms landing callback.
+The probe checks the 380 ms entry and 300 ms exit on Clutter's timeline and compares each rendered state with its tick.
+The minimized preview check accepts a progress band crossed between consecutive late paints and still checks their geometry.
+The lock fixture waits for the desktop to settle and locks on the first running tick after the setup hold.
+Turning animations off during a panel icon chip's hold now restores the icon without starting a zero-duration timeline.
+
+## *Rev 69* Desk gap follows the monitor width (user request 2026-12-07, Beta 8)
+User asked how wide 300 px would look, then chose a proportional gap: Rev 57's fixed 200 px is 13% of the laptop
+(1536 logical px at 1.667) but only 7.8% of the 2560-wide external monitor, so it looks thin there. ChromeOS uses a
+fixed 50 dp (`kDesksSpacing`, ash/wm/desks/desks_constants.h); Andromeda keeps its wider gap on purpose (Rev 57).
+- The black gap between neighboring desks during a switch is **`DESK_SPACING_RATIO = 0.13`** of that monitor's width,
+  rounded to whole px: `baseDistance` = width + `Math.round(0.13 * width)`. About 200 px on the laptop (unchanged),
+  333 px on a 2560-wide monitor, 250 px at 1920. Each monitor's group uses its own width, as stock does for its desks.
+- No `scale_factor` multiply: the gap and `monitor.width` are both stage px, so the share holds at scale 1, 1.667
+  and 2, like the edge pull (`EDGE_PADDING_RATIO`), which is screen-relative already.
+- Everything else in Rev 57 stays: each group caches its spacing for its whole life (disabling mid-switch can't move
+  desks under the fingers), groups built while the feature is off get stock's spacing, vertical layouts keep stock's,
+  and `disable()` restores the original getter. The swipe distance and the shortcut/click switch follow from
+  `baseDistance` with no other change.

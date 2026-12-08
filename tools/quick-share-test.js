@@ -1290,6 +1290,10 @@ const standardCurve = [0.2, 0, 0, 1];
         }
     }
     class Timeline extends Signals {
+        constructor({duration}) {
+            super();
+            assert(duration >= 1, 'Clutter timelines need a positive duration');
+        }
         start() { this.running = true; }
         stop() { this.running = false; }
     }
@@ -1297,9 +1301,9 @@ const standardCurve = [0.2, 0, 0, 1];
     const loadIconChip = new Function('Clutter', 'GLib', 'GObject', 'Meta', 'St', 'adjustAnimationTime', 'Main',
         'APPEAR_ANIMATION_DURATION', 'DISAPPEAR_ANIMATION_DURATION', 'CHIP_HEIGHT', 'CHIP_CORNER_RADIUS',
         'CHIP_MIN_ANIMATION_WIDTH', 'MOVE_IN', 'MOVE_OUT', 'animationProgress', 'frames', 'cubicBezier',
-        'motionTime', 'STANDARD_DECELERATE', 'STANDARD_ACCELERATE', 'global', 'isDisposed',
+        'motionTime', 'STANDARD_DECELERATE', 'STANDARD_ACCELERATE', 'global', 'isDisposed', 'DeskIcon',
         `${strip(read('features/iconChip.js'))}\nreturn IconChip;`);
-    for (const [first, runPending] of [['uiGroup', false], ['uiGroup', true], ['panel', true], ['owner', false]]) {
+    for (const [first, runPending] of [['uiGroup', false], ['uiGroup', true], ['panel', true], ['owner', false], ['animations-off', false]]) {
         const uiGroup = new ChipActor();
         const panelBox = new ChipActor();
         const rightBox = new ChipActor();
@@ -1331,13 +1335,14 @@ const standardCurve = [0.2, 0, 0, 1];
         const linear = value => value;
         const progress = (elapsed, delay, duration, easing = linear) =>
             easing(Math.max(0, Math.min(1, (elapsed - delay) / duration)));
+        const settings = {enable_animations: true, reducedMotion: 0};
         const IconChip = loadIconChip(
             {...clutter, Timeline}, fakeGLib, GObject, {LaterType: {BEFORE_REDRAW: 0}},
             {Widget: ChipActor, DrawingArea: ChipActor, Icon: ChipActor, ThemeContext: {get_for_stage: () => chipTheme},
-                Settings: {get: () => ({enable_animations: true, reducedMotion: 0})}, ReducedMotion: reducedMotion},
-            linear, {layoutManager: layout, panel}, 500, 500, 24, 28, 10, linear, linear, progress,
+                Settings: {get: () => settings}, ReducedMotion: reducedMotion},
+            ms => settings.enable_animations ? ms : 0, {layoutManager: layout, panel}, 500, 500, 24, 28, 10, linear, linear, progress,
             n => Math.round(n * 1000 / 60), () => linear, linear, standardCurve, standardCurve,
-            {...shellGlobal, compositor: {get_laters: () => fakeLaters}}, actor => !actor || actor.dead);
+            {...shellGlobal, compositor: {get_laters: () => fakeLaters}}, actor => !actor || actor.dead, ChipActor);
         const chip = new IconChip(button, source);
         const icon = chip.icon;
         const actor = uiGroup.get_children().at(-1);
@@ -1346,6 +1351,16 @@ const standardCurve = [0.2, 0, 0, 1];
         chip.swing([0, 15], [300]);
         const {_timeline: animation, _swingTimeline: swing} = chip;
         animation.emit('new-frame', 150);
+        if (first === 'animations-off') {
+            animation.emit('completed');
+            assert(chip._state === 'holding' && timers.has(chip._holdId), 'the chip is waiting to disappear');
+            settings.enable_animations = false;
+            advance(1000);
+            assert(chip._state === 'idle' && !chip._timeline && source.opacity === 255 && actor.opacity === 0 &&
+                Number.isFinite(chip._pillWidth) && !timers.size, 'the pending hold restores the icon without starting a zero-length exit');
+            chip.destroy();
+            continue;
+        }
         for (const x of [3, 9, 12.5]) {
             container.allocatedX = x;
             container.emit('notify::allocation');
@@ -1405,10 +1420,16 @@ return {NotificationCardContent, NotificationIconLayout, notificationIconCircle,
     styleNotificationCardAction, notificationDismissButton, watchNotificationDismissButton};`)(
     atk, panelClutter, {registerClass: klass => klass}, pango, panelSt, () => () => {}, stable, createQuickShareFileTile,
     quickShareTileIcon, shellGlobal);
+const popupLaters = new Map();
+let popupLaterId = 0;
+const popupCompositor = {get_laters: () => ({
+    add(_type, callback) { popupLaters.set(++popupLaterId, callback); return popupLaterId; },
+    remove(id) { assert(popupLaters.delete(id), 'cancel a live popup later'); },
+})};
 const {openAnchoredPopup, closeAnchoredPopup, isAnchoredPopupOpenHeld} = new Function(
-    'Clutter', 'St', 'POPUP_ANIMATION_TIME', 'global',
+    'Clutter', 'GLib', 'Meta', 'St', 'POPUP_ANIMATION_TIME', 'global',
     `${strip(read('lib/popupMotion.js'))}\nreturn {openAnchoredPopup, closeAnchoredPopup, isAnchoredPopupOpenHeld};`)(
-    panelClutter, panelSt, 150, shellGlobal);
+    panelClutter, fakeGLib, {LaterType: {BEFORE_REDRAW: 0}}, panelSt, 150, {...shellGlobal, compositor: popupCompositor});
 const {QuickSharePanelBase, QuickShareChip, canAnimateChip, easeChipWidth, leavingChips, releaseChipWidth,
     box, label, scroll, finishQuickShareChipLeaves, finishQuickSharePanelLeaves} = new Function(
     'Atk', 'Clutter', 'GLib', 'GObject', 'Pango', 'Shell', 'St', 'Main', 'PanelMenu',
@@ -3285,6 +3306,84 @@ assert(!quickShareAvailable() && !feature._sendPanel && !timers.size, 'registry 
         shellGlobal.stage.paint();
         assert(!isAnchoredPopupOpenHeld(popup) && popup.get_opacity_override() === 17 &&
             shellGlobal.stage.signals.size === handlers && !timers.size, 'destroy cancels the held open and its stage callback');
+    }
+    {
+        const popup = new Actor({visible: false});
+        const handlers = shellGlobal.stage.signals.size;
+        let ready = false;
+        const open = () => openAnchoredPopup(popup, 'left', null, () => ready);
+        const redraw = () => {
+            assert(popupLaters.size === 1, 'one handoff after a ready paint');
+            const [[id, callback]] = popupLaters;
+            popupLaters.delete(id);
+            assert(callback() === GLib.SOURCE_REMOVE);
+        };
+        open();
+        shellGlobal.stage.paint();
+        assert(isAnchoredPopupOpenHeld(popup) && !popupLaters.size, 'pending sheet layout holds the popup');
+        ready = true;
+        shellGlobal.stage.paint({});
+        assert(!popupLaters.size, 'only the popup view can release the hold');
+        shellGlobal.stage.paint();
+        assert(!popup.get_transition('opacity'), 'the clock stays stopped during the warm paint');
+        ready = false;
+        redraw();
+        assert(isAnchoredPopupOpenHeld(popup), 'layout queued after paint requires another warm frame');
+        ready = true;
+        shellGlobal.stage.paint();
+        redraw();
+        assert(popup.get_transition('opacity')?.target === 255 && popup.get_opacity_override() === -1 &&
+            !isAnchoredPopupOpenHeld(popup), 'the clock starts before the next redraw after layout settles');
+        advance(150);
+        let closes = 0;
+        const close = () => closeAnchoredPopup(popup, 'left', () => { closes++; }, true);
+        close();
+        shellGlobal.stage.paint({});
+        assert(!popupLaters.size, 'only a paint on the popup view can start its close');
+        shellGlobal.stage.paint();
+        assert(popup.mapped && popup.opacity === 255 && !popup.get_transition('opacity') && !closes,
+            'the close paints its starting pose before starting the fade');
+        redraw();
+        assert(popup.get_transition('opacity')?.target === 0 && !isAnchoredPopupOpenHeld(popup),
+            'the close starts its own fade after the open has completed');
+        advance(150);
+        assert(!popup.mapped && closes === 1 && !timers.size && shellGlobal.stage.signals.size === handlers,
+            'the fade hides the popup and delivers its close callback once');
+
+        open();
+        shellGlobal.stage.paint();
+        redraw();
+        advance(150);
+        close();
+        shellGlobal.stage.paint();
+        open();
+        assert(!popupLaters.size && !timers.size && isAnchoredPopupOpenHeld(popup),
+            'reopening cancels the pending close and its fallback');
+        shellGlobal.stage.paint();
+        redraw();
+        advance(150);
+        assert(popup.mapped && popup.opacity === 255 && closes === 1);
+        close();
+        advance(150);
+        assert(popup.mapped && !popup.get_transition('opacity'), 'the close clock stays stopped through a slow setup frame');
+        advance(350);
+        assert(!popup.mapped && closes === 2 && !timers.size && !popupLaters.size,
+            'the close finishes even without another paint');
+
+        open();
+        shellGlobal.stage.paint();
+        popup.hide();
+        assert(!popupLaters.size && !isAnchoredPopupOpenHeld(popup) && shellGlobal.stage.signals.size === handlers,
+            'hiding cancels a queued handoff');
+
+        const previousMotion = animationSettings.reducedMotion;
+        animationSettings.reducedMotion = reducedMotion.REDUCE;
+        open();
+        assert(isAnchoredPopupOpenHeld(popup) && popup.scale_x === 1 && popup.scale_y === 1,
+            'reduced motion waits for the sheet but opens at unit scale');
+        popup.hide();
+        animationSettings.reducedMotion = previousMotion;
+        popup.destroy();
     }
     for (const [name, object, key, value] of [
         ['animations off', animationSettings, 'enable_animations', false],

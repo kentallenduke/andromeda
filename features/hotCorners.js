@@ -154,8 +154,10 @@ export class HotCornersFeature {
             return;
         const menu = this._menu(corner.action);
         if (Main.actionMode === Shell.ActionMode.POPUP) {
-            if (menu?.isOpen && Main.panel.menuManager.activeMenu === menu)
+            if (menu?.isOpen && Main.panel.menuManager.activeMenu === menu) {
                 menu.close();
+                corner.ripples.playAnimation(corner.x, corner.y);
+            }
             return;
         }
         switch (corner.action) {
@@ -167,26 +169,34 @@ export class HotCornersFeature {
                 window.minimize();
             break;
         case 'overview':
-            if (Main.overview.shouldToggleByCornerOrButton()) {
-                Main.overview.toggle();
-                if (Main.overview.animationInProgress)
-                    corner.ripples.playAnimation(corner.x, corner.y);
-            }
+            if (!Main.overview.shouldToggleByCornerOrButton())
+                return;
+            Main.overview.toggle();
+            if (!Main.overview.animationInProgress)
+                return;
             break;
         case 'notifications':
         case 'quick-settings':
             if (Main.overview.visible)
                 Main.overview.hide();
-            menu?.toggle();
+            if (!menu)
+                return;
+            menu.toggle();
             break;
-        case 'lock':
-            if (SystemActions.getDefault().canLockScreen)
-                SystemActions.getDefault().activateLockScreen();
+        case 'lock': {
+            const actions = SystemActions.getDefault();
+            if (!actions.canLockScreen)
+                return;
+            actions.activateLockScreen();
             break;
+        }
         case 'peek-desktop':
             this._togglePeek();
             break;
+        default:
+            return;
         }
+        corner.ripples.playAnimation(corner.x, corner.y);
     }
 
     _normalWindows() {

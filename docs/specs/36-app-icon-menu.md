@@ -534,3 +534,8 @@ context menu". Asked which menus: **taskbar only**; the app drawer keeps all of 
   the four items (`customizeApp`, the app-uninstall feature, its D-Bus API and Files' Storage › Apps page).
 - Tests: the taskbar menu's visible rows no longer include the four items (unit test and probe expectations);
   the drawer menu still shows them for an eligible app.
+
+## Rev 11 — submenus use the inset tray (user, 2026-12-07)
+
+Expanded submenu rows sit in the inset tray defined in spec 16 Rev 17 (rounded translucent
+surface under the header, shorter child rows, shared icon column only when a row has an icon).

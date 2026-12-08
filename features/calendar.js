@@ -11,6 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {formatTime} from 'resource:///org/gnome/shell/misc/dateUtils.js';
 
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {deferIconScales} from '../lib/deskIcon.js';
 import {addDeviceHairline} from '../lib/hairline.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {weatherGicon} from '../lib/weather.js';
@@ -64,6 +65,7 @@ export class CalendarFeature {
         this._panel.add_child(this._stable(new St.Bin({
             style_class: 'chromeos-calendar-month', child: this._calendar,
         })));
+        this._releaseIconScales = deferIconScales(this._calendarArea);
         this._panel.add_child(this._stable(new St.Widget({
             style_class: 'chromeos-calendar-column-divider', y_expand: true,
         })));
@@ -622,6 +624,7 @@ export class CalendarFeature {
     disable() {
         disconnectShellStyle(this);
         this._enabled = false;
+        this._releaseIconScales();
         ++this._fadeSerial;
         for (const view of Object.values(this._views))
             view.remove_transition('opacity');

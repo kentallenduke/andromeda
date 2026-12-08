@@ -421,3 +421,17 @@ including on secondary displays. The wallpaper palette still supplies the checke
 
 The static popup probe checks the mapped Quick Settings glyphs for 3:1 contrast against their painted surfaces
 and the open desk pill for a neutral or accent fill in both schemes.
+
+## Rev — Desk menu names get the overview's field states (2026-12-07)
+
+Spec 12 Rev 68 turns overview desk names into card-width fields. The desk button's menu sits on its own opaque
+panel, so its names keep their resting look (plain names, ring, pill and weight 600 on the active desk); only
+interaction changes, so a menu name reads as the same editable field:
+- `.andromeda-desk-label-name-button` (`features/deskSwitcher.js`, already card width by name height): `track_hover:
+  true`; `:hover` radius 8 with `rgba(ink.text, 0.08)`, `:active` 0.12 (`popupInk(scheme).text`, in the desk-label rules
+  of `features/dynamicColor.js`, with static fallbacks in `stylesheet.css` for both menu schemes).
+- Text cursor: `set_cursor_type(Clutter.CursorType.TEXT)` on the name button; tooltip `Rename ${name}` through
+  `this.menu.tooltip(button, ...)` on hover, cleared on click and while renaming.
+- Rename: `.andromeda-desk-label-entry` (already card width, radius 8, 2 px primary border) gets the `tile` fill from
+  `bubbleColors` instead of transparent, so it is the same field as the overview's. Static fallbacks as spec 12 Rev 68.
+- The keyboard switcher popup (spec 42, not editable) and the top-bar button itself don't change.

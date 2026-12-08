@@ -19,6 +19,43 @@ const source = readFileSync(new URL('../lib/wiggleDetector.js', import.meta.url)
 const WiggleDetector = new Function('EventEmitter',
     source.replace(/^import [^\n]+\n/mu, '').replace(/^export /mu, '') + '\nreturn WiggleDetector;')(EventEmitter);
 
+{
+    const featureSource = readFileSync(new URL('../features/magicPointer.js', import.meta.url), 'utf8');
+    const pending = new Map();
+    const samples = [];
+    let now = 0, pointer = [0, 0], nextId = 0, enabled = true;
+    const glib = {
+        PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
+        timeout_add(_priority, delay, callback) {
+            assert.equal(delay, 8);
+            pending.set(++nextId, callback);
+            return nextId;
+        },
+        source_remove: id => pending.delete(id),
+        get_monotonic_time: () => now,
+    };
+    const methods = featureSource.slice(featureSource.indexOf('    _queueWiggleSample()'),
+        featureSource.indexOf('    get active()')).replace(/^    }$/gm, '    },');
+    const sampler = new Function('GLib', 'St', 'global', `return {${methods}};`)(glib,
+        {ThemeContext: {get_for_stage: () => ({scale_factor: 2})}}, {get_pointer: () => pointer});
+    Object.assign(sampler, {_enabled: true, _wiggleSampleId: 0, _touchpad: true, _wiggleEnabled: () => enabled,
+        _detector: {feed: (...args) => samples.push(args), reset() {}}});
+    for (let i = 0; i < 10; i++)
+        sampler._queueWiggleSample();
+    assert.equal(pending.size, 1, 'cursor invalidations share a single timer');
+    pointer = [60, 90];
+    now = 8000;
+    const id = sampler._wiggleSampleId;
+    assert.equal(pending.get(id)(), false, 'sampling leaves no repeating source');
+    pending.delete(id);
+    assert.deepEqual(samples, [[30, 45, 8, true]], 'the timer feeds the latest logical position, time and device');
+    sampler._queueWiggleSample();
+    sampler._resetWiggle();
+    enabled = false;
+    sampler._queueWiggleSample();
+    assert.equal(pending.size, 0, 'an opt-out cancels the pending sample and blocks rearming');
+}
+
 function fixture(level, touchpad = false, options) {
     const detector = new WiggleDetector(level, options);
     let triggers = 0;

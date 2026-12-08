@@ -594,6 +594,7 @@ assert((source.match(/^    isNativelyVisible\(/gmu) ?? []).length === 1,
     'the editor must define its native visibility accessor only once');
 const visibilityChanges = [];
 let workAreaHeight = 800;
+const iconScaleRoots = new WeakSet();
 const bindings = {Gio: gio, GLib: {PRIORITY_DEFAULT: 0, PRIORITY_LOW: 300, SOURCE_REMOVE: 0, SOURCE_CONTINUE: 1,
     get_monotonic_time: GLib.get_monotonic_time,
     timeout_add(_priority, delay, callback) {
@@ -617,6 +618,11 @@ const bindings = {Gio: gio, GLib: {PRIORITY_DEFAULT: 0, PRIORITY_LOW: 300, SOURC
     EditGridLayout: Layout, QuickToggle, QuickMenuToggle,
     TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, placeTile, resetTiles,
     notifyTileVisibility: actor => visibilityChanges.push(actor),
+    deferIconScales(root) {
+        assert(!iconScaleRoots.has(root), 'watch each editor page once');
+        iconScaleRoots.add(root);
+        return () => assert(iconScaleRoots.delete(root), 'release each editor icon watch once');
+    },
     adjustAnimationTime: ms => (animationsEnabled ? ms : 0), cubicBezier: () => t => t,
     holdStable, isDisposed: actor => !actor || actor.dead, tileLabelsBox: contents => contents._title.get_parent(),
     setTimelineBezier: (timeline, ...points) => (timeline.bezier = points),
@@ -1125,6 +1131,8 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
         assert(edit._prebuildSlice() && !edit._page.get_parent() && !edit._previews.size && !edit._resetButton,
             'when the budget expires, the skeleton must wait detached for the next slice');
         const page = edit._page;
+        const content = page.get_first_child();
+        assert(iconScaleRoots.has(content), 'the detached editor content is watched before catalogue icons are built');
         allowBuild = false;
         assert(!edit._prebuildSlice() && edit._page === page && !edit._previews.size,
             'a closed gate must pause the same build');
@@ -1185,7 +1193,8 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
         'the next entry must apply tile and monitor changes to the existing page');
         edit.leave(false);
         grid.destroy();
-        assert(page.dead && !edit._page, 'grid-first logout must destroy the parked page');
+        assert(page.dead && !edit._page && !iconScaleRoots.has(content),
+            'grid-first logout must destroy the parked page and release its icon watch');
     } finally {
         bindings.GLib.get_monotonic_time = monotonicTime;
         workAreaHeight = 800;
@@ -1235,14 +1244,19 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
         redraw();
     }
     const ltr = edit._page;
+    const ltrContent = ltr.get_first_child();
     menu.box.text_direction = clutter.TextDirection.RTL;
     menu.box.notify('text-direction');
     buildWhileClosed();
     assert(ltr.dead && edit._page.get_text_direction() === clutter.TextDirection.RTL &&
         edit._body.style === 'padding-left: 16px;', 'a direction change must rebuild the page at idle');
     const rtl = edit._page;
+    const rtlContent = rtl.get_first_child();
+    assert(!iconScaleRoots.has(ltrContent) && iconScaleRoots.has(rtlContent),
+        'rebuilding the editor releases the old watch and watches the new content');
     edit.destroy();
-    assert(rtl.dead && !edit._page && !edit._slot, 'disable must destroy the parked page');
+    assert(rtl.dead && !edit._page && !edit._slot && !iconScaleRoots.has(rtlContent),
+        'disable must destroy the parked page and release its icon watch');
 }
 
 {
@@ -2086,6 +2100,8 @@ const filterEvent = event => [...eventFilters.values()].some(filter => filter(ev
     redraw();
     assert(filterEvent(escapePress) === clutter.EVENT_STOP && eventFilters.size === 1 && !edit.editing,
         're-entry must register a new filter and treat the first Escape as a fresh press');
+    menu._overlay = new Actor();
+    menu.actor.add_child(menu._overlay);
     Object.assign(owner, {_pendingTileWraps: new Set(), _tiles: new Map(), _tileMarquees: new Set(),
         _pullDown: {destroy() {}}, _shadeReveal: {destroy() {}}});
     owner.disable();

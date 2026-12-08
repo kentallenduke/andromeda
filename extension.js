@@ -191,6 +191,9 @@ export default class Andromeda extends Extension {
         this._loadedFeatureModules = new Set();
         this._loadingFeatures = new Map();
         this._featureErrors = new Set();
+        this._soundThemeIdle = 0;
+        this._soundThemeStartupId = 0;
+        this._soundThemeModeId = 0;
         const mode = Main.sessionMode.currentMode;
         this._compatibility = startup && startup.mode === mode ? startup.result : checks(mode);
         if (!hardRequirementsMet(this._compatibility) || runtimeError) {
@@ -204,8 +207,11 @@ export default class Andromeda extends Extension {
             return;
         }
         const generation = this._loadGeneration;
-        if (mode === 'user' && shouldDisableCursorShake(this._settings))
-            this._settings.set_boolean('cursor-shake-enabled', false);
+        if (mode === 'user') {
+            this._syncSoundThemeAfterStartup();
+            if (shouldDisableCursorShake(this._settings))
+                this._settings.set_boolean('cursor-shake-enabled', false);
+        }
         if (mode === 'gdm') {
             try {
                 releaseGreeterSoundTheme(this._settings, this._soundSettings);
@@ -411,6 +417,45 @@ export default class Andromeda extends Extension {
         // Keep only the gate alive after tearing down any partially loaded runtime.
         this._loadGeneration = {};
         this._showTurnedOff("Andromeda couldn't start. See the system log for details.");
+    }
+
+    _syncSoundThemeAfterStartup() {
+        const generation = this._loadGeneration;
+        const reportError = error => logError(error, 'Syncing the Andromeda OS sound theme');
+        const whenUser = callback => {
+            if (Main.sessionMode.currentMode === 'user') {
+                callback();
+                return;
+            }
+            this._soundThemeModeId = Main.sessionMode.connect('updated', () => {
+                if (Main.sessionMode.currentMode !== 'user')
+                    return;
+                Main.sessionMode.disconnect(this._soundThemeModeId);
+                this._soundThemeModeId = 0;
+                callback();
+            });
+        };
+        const queue = () => {
+            this._soundThemeIdle = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                this._soundThemeIdle = 0;
+                whenUser(() => {
+                    import('./setup/soundTheme.js').then(({syncBundledSoundTheme}) => {
+                        if (this._loadGeneration === generation)
+                            whenUser(() => syncBundledSoundTheme(this.path, {create: false}).catch(reportError));
+                    }).catch(reportError);
+                });
+                return GLib.SOURCE_REMOVE;
+            });
+        };
+        if (Main.layoutManager._startingUp) {
+            this._soundThemeStartupId = Main.layoutManager.connect('startup-complete', () => {
+                Main.layoutManager.disconnect(this._soundThemeStartupId);
+                this._soundThemeStartupId = 0;
+                queue();
+            });
+        } else {
+            queue();
+        }
     }
 
     _showTurnedOff(body) {
@@ -766,6 +811,15 @@ export default class Andromeda extends Extension {
         this._loadGeneration = null;
         Main.layoutManager.disconnectObject(this);
         Main.sessionMode.disconnectObject(this);
+        if (this._soundThemeStartupId)
+            Main.layoutManager.disconnect(this._soundThemeStartupId);
+        this._soundThemeStartupId = 0;
+        if (this._soundThemeModeId)
+            Main.sessionMode.disconnect(this._soundThemeModeId);
+        this._soundThemeModeId = 0;
+        if (this._soundThemeIdle)
+            GLib.source_remove(this._soundThemeIdle);
+        this._soundThemeIdle = 0;
         if (this._compatibilityIdle)
             GLib.source_remove(this._compatibilityIdle);
         this._compatibilityIdle = 0;

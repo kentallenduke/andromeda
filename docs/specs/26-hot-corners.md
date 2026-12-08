@@ -96,7 +96,7 @@ Googlebook's settings and choices; GNOME's trigger and overview. Differences fro
   `pressureBarrier.destroy()`).
 - **Ripples:** one stock `Ripples` (`resource:///org/gnome/shell/ui/ripples.js`, style
   `'ripple-box'`) per built corner, pivot `(right ? 1 : 0, bottom ? 1 : 0)`, `addTo(Main.layoutManager.uiGroup)`,
-  destroyed with the corner. Played only for Overview, exactly like stock.
+  destroyed with the corner. See Rev 5 for when the ripple plays.
 - **Firing:**
   - Ignore when `Main.sessionMode.currentMode !== 'user'`, and when the corner's monitor is
     `inFullscreen` and the overview isn't visible (stock).
@@ -193,8 +193,8 @@ hot-corner lines are re-added into it.
   `tools/probe/systemTray.js`, `tools/probe/recentFeatures.js`, `tools/nested.sh`,
   `tools/desktop-test.js`), plus any probe step added since 2026-11-18 that turns stock hot corners
   off. `tools/settings-index-test.js` and `tools/web-suggestions-test.js` count the entry again.
-- **Fullscreen guard (spec 24 Rev 15):** barriers paint nothing; the only actors are the overview
-  ripples, which play only when the overview toggles. A corner on a fullscreen monitor stays ignored
+- **Fullscreen guard (spec 24 Rev 15):** barriers paint nothing. The only actors are the stock
+  ripples, which play when a corner acts. A corner on a fullscreen monitor stays ignored
   unless the overview is visible (Rev 1). No `disable_unredirect()`.
 - **Side taskbar (spec 38):** corners stay at the monitor's corners whatever the taskbar position;
   barrier length stays `panelBox.height`.
@@ -212,3 +212,28 @@ hot-corner lines are re-added into it.
   part), so a pure rightward push may land on the stock barrier; upward pressure still fires. (b) After a
   real panel allocation, stock's new barrier exists until our next `BEFORE_REDRAW` later (about one frame);
   pressure in that frame may be lost, delaying the trigger slightly. Stock `_updatePanelBarrier` isn't patched.
+
+## *Rev 5* Every corner plays GNOME's ripple (user request 2026-12-07)
+User: "When a hotcorner gets activated, it should play the same effect as GNOME's stock wave when putting
+the cursor to the top left." Until now only Overview played the stock ripple (Rev 1).
+
+- **When:** the corner's existing stock `Ripples` plays at the corner point
+  (`corner.ripples.playAnimation(corner.x, corner.y)`) every time a trigger makes the corner act:
+  - `overview`: unchanged, stock rule (only when `Main.overview.animationInProgress` after the toggle).
+  - `home`: always when it fires (it hides the overview and/or minimizes; an empty desk still answers).
+  - `notifications` / `quick-settings`: when the menu exists and is toggled, open or close; also when a
+    trigger during a popup grab closes its own open menu.
+  - `lock`: when `canLockScreen` and the lock is requested (the ripple may show briefly over the
+    shield's fade-in; accepted).
+  - `peek-desktop`: on both the peek and the restore.
+- **No ripple** when the push is ignored: not in the `user` session mode, the corner's monitor is in
+  fullscreen with the overview hidden, a popup grab that the corner doesn't close, no menu for the
+  action, or locking not allowed.
+- Same actor, style, pivot and timing as stock; nothing new is created. The ripple plays after the
+  action call, as stock does for the overview.
+- **Fullscreen guard:** unchanged. A corner on a fullscreen monitor still ignores pushes unless the
+  overview is visible, so no ripple paints over a fullscreen window and no `disable_unredirect()` is
+  needed.
+- **Probe:** the `hotCorners` step counts `playAnimation` calls on the corner's ripples (wrap it for the
+  step and restore it) and checks one play for each Quick settings trigger (open and close) and each
+  peek trigger (peek and restore), with the corner point as arguments.

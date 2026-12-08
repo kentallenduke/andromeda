@@ -1,3 +1,5 @@
+import {plain} from './widget-test-utils.js';
+
 import {arrivalAnchor, arrivalChildSlot, arrivalGapChanges, arrivalGapSize, arrivalSlotSize,
     canReserveArrivalSpace, statusArrivalFrame, statusLeaveFrame,
     STATUS_ARRIVAL_DURATION, STATUS_LEAVE_FADE_DURATION, STATUS_SLOT_DURATION} from '../lib/statusIconArrival.js';
@@ -97,6 +99,87 @@ check('a regular horizontal box supports arrival space',
     canReserveArrivalSpace({orientation: horizontal, homogeneous: false}, horizontal), true);
 check('a homogeneous box snaps', canReserveArrivalSpace({orientation: horizontal, homogeneous: true}, horizontal), false);
 check('a vertical box snaps', canReserveArrivalSpace({orientation: 1, homogeneous: false}, horizontal), false);
+
+const layoutSource = plain('features/statusIcons.js');
+const horizontalBox = (x1, x2) => ({x1, x2, y1: 0, y2: 72,
+    get_width() { return this.x2 - this.x1; },
+    get_height() { return this.y2 - this.y1; },
+});
+const StatusArrivalLayout = new Function('GObject', 'Clutter', 'canReserveArrivalSpace', 'arrivalChildSlot',
+    layoutSource.slice(layoutSource.indexOf('const StatusArrivalLayout ='))
+        .replace('const StatusArrivalLayout =', 'return'))(
+    {registerClass: klass => klass}, {
+        Orientation: {HORIZONTAL: horizontal}, TextDirection: {RTL: true},
+        ActorBox: class { constructor(box) { Object.assign(this, box); } },
+        BoxLayout: class {
+            constructor(props) { Object.assign(this, props); }
+            vfunc_get_preferred_width(container) { return container.widths; }
+            layout_changed() {}
+
+            vfunc_allocate(container, box) {
+                // The nested fixture has at most one flexible child and no spacing.
+                const children = container.get_children();
+                const widths = children.map(child => child.get_preferred_width(box.get_height()));
+                const minimum = widths.reduce((sum, [min]) => sum + min, 0);
+                const extra = Math.max(0, box.get_width() - minimum);
+                const rtl = container.get_text_direction();
+                let edge = rtl ? box.x2 : box.x1;
+                for (const [i, child] of children.entries()) {
+                    const [min, nat] = widths[i];
+                    const width = Math.min(nat, min + extra);
+                    const x = rtl ? edge - width : edge;
+                    child.allocate(horizontalBox(x, x + width));
+                    edge += rtl ? -width : width;
+                }
+            }
+        },
+    }, canReserveArrivalSpace, arrivalChildSlot);
+const groupLayout = new StatusArrivalLayout({orientation: horizontal, spacing: 0, homogeneous: false});
+for (const [labelNatural, groupNatural] of [[16, 54], [32, 108], [46, 122]]) {
+    const group = {widths: [groupNatural - labelNatural + 1, groupNatural]};
+    groupLayout.setArrivalSlots(new Map([[{}, {slot: labelNatural, anchor: 0}]]));
+    const [min, nat] = groupLayout.vfunc_get_preferred_width(group, -1);
+    check('the parent gives the group its full occupied span from the first frame', min, groupNatural - labelNatural);
+    check('minimum and natural match the animated allocation', min, nat);
+    groupLayout.setArrivalSlots(new Map());
+    check('a settled group restores its stock minimum', groupLayout.vfunc_get_preferred_width(group, -1)[0], group.widths[0]);
+}
+
+for (const [rtl, shortage] of [[false, 0], [false, 31], [true, 31]]) {
+    const side = rtl ? 'RTL' : 'LTR';
+    const rowLayout = new StatusArrivalLayout({orientation: horizontal, spacing: 0, homogeneous: false});
+    const leafWidth = 48, neighborWidth = 64, edgeWidth = 80;
+    const screenEdge = 2400;
+    const childWithWidth = (width, minimum = width) => ({visible: true, get_preferred_width: () => [minimum, width],
+        allocate(box) { this.allocation = box; }});
+    const joining = childWithWidth(leafWidth);
+    const neighbor = childWithWidth(neighborWidth, 1);
+    const group = {
+        ...childWithWidth(0),
+        widths: [leafWidth + 1, leafWidth + neighborWidth],
+        get_children: () => [joining, neighbor],
+        get_text_direction: () => rtl,
+        get_preferred_width: height => groupLayout.vfunc_get_preferred_width(group, height),
+    };
+    const edgeIcon = childWithWidth(edgeWidth);
+    const row = {get_children: () => [group, edgeIcon], get_text_direction: () => rtl};
+    const finalWidth = leafWidth + neighborWidth + edgeWidth - shortage;
+    const finalX = rtl ? screenEdge + finalWidth - leafWidth : screenEdge - finalWidth;
+
+    for (const elapsed of [0, 50, 67, 83, 150, 250]) {
+        const outer = statusArrivalFrame(100 + elapsed, neighborWidth, 255);
+        const inner = statusArrivalFrame(elapsed, leafWidth, 255);
+        groupLayout.setArrivalSlots(new Map(inner.deficit ? [[joining, {slot: inner.deficit, anchor: 0}]] : []));
+        rowLayout.setArrivalSlots(new Map(outer.deficit ? [[group, {slot: outer.deficit, anchor: 0}]] : []));
+        row.widths = group.get_preferred_width(72).map(width => width + edgeWidth);
+        const rowWidth = finalWidth - inner.deficit - outer.deficit;
+        rowLayout.vfunc_allocate(row, horizontalBox(0, rowWidth));
+        groupLayout.vfunc_allocate(group, horizontalBox(0, group.allocation.x2 - group.allocation.x1));
+        const rowX = rtl ? screenEdge : screenEdge - rowWidth;
+        check(`${side} scale 2 with ${shortage} px shortage: joining x at ${elapsed} ms (opacity ${inner.opacity})`,
+            rowX + group.allocation.x1 + joining.allocation.x1, finalX);
+    }
+}
 
 for (const rtl of [false, true]) {
     const direction = rtl ? 1 : -1;

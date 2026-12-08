@@ -334,3 +334,113 @@ builds `andromeda-connectd` with cargo), so it looked stuck. Long silent steps n
   and a time appears; the output ends with the status line cleared and the cursor shown. The same stub exiting 7
   makes `install.sh` fail with the same status, and its last lines are visible. A narrow terminal (e.g. 20 columns)
   never gets a status line longer than 19 columns. The existing pipe-based tests and `--dry-run` output are unchanged.
+
+## Rev 10 (2026-12-07): one current copy of the sound theme after every install and update
+
+User report: "not all andromeda sounds are being used. I'm hearing the freedesktop one when hitting the backspace on an
+empty field." Then: "make sure the installer installs the new sound files cleanly". This must ship in the next release.
+
+Two causes were found on the user's laptop:
+1. **An old user copy hid the installed one.** `~/.local/share/sounds/andromeda-os` (2026-11-28, from before installs
+   went system-wide) sat in front of `/usr/share/sounds/andromeda-os` (2026-12-06), because sound lookup checks
+   `XDG_DATA_HOME` before `XDG_DATA_DIRS`. Four sounds were old (`audio-volume-change`, `battery-caution`,
+   `desktop-login`, `desktop-logout`) and four `.disabled` markers the repo no longer ships (`charging-started-high`,
+   `-low`, `-medium`, `trash-empty`) still muted those sounds. `installBundledSoundTheme` (`setup/soundTheme.js`)
+   returns early when any user copy exists, so it never refreshes one, and it never removes one when a packaged copy
+   is installed. Nothing else touches it.
+2. **A test shell put the wrong bell in the session's sound cache.** Mutter plays `bell-window-system` (the error bell
+   GTK rings on Backspace in an empty field) from libcanberra's sample cache in PipeWire. The cache entry is keyed by
+   event name only, not by theme. `tools/nested.sh` deliberately points the nested shell at the session's Pulse socket
+   (`PULSE_SERVER`), but its settings keyfile has no `[org/gnome/desktop/sound]` group, so the nested Mutter used
+   `freedesktop` and uploaded `freedesktop/stereo/bell.oga` as `bell-window-system`. The real Mutter then played that
+   sample until PipeWire restarted. After removing the sample, the real Mutter uploaded Andromeda's bell again.
+   `tools/probe/runprobe.sh` is not affected: its private runtime dir has no Pulse socket.
+
+### A. One copy, always current (`setup/soundTheme.js`)
+`installBundledSoundTheme(path, {data, systemData})` becomes `syncBundledSoundTheme(path, {data, systemData})` (update
+every caller: `setupSoundTheme`, `tools/probe/probe-ext/soundToggles.js`, `tools/probe/quickShare.js`,
+`tools/setup-test.js`). The name `andromeda-os` belongs to Andromeda (spec 28 Rev 5 b), so any user copy is ours.
+- **A packaged copy is installed** (`andromedaSoundThemeInstalled(systemData, {packagedOnly: true})`): remove
+  `${data}/sounds/andromeda-os`, marked or not. Use the same safety as uninstall's `removeBundledSoundTheme`
+  (`fixedFile`/`removeTree` in `lib/uninstall.js`; move them to a module both can import, or import them, whichever
+  keeps `tools/desktop-test.js`-style extraction working): a symlink at that path is removed as a link and never
+  followed, and a linked parent (`sounds` or the data dir is a symlink) is refused with an error.
+- **No packaged copy** (the extension runs from `~/.local/share/gnome-shell/extensions`, or only the helper's marked
+  `/usr/local` copy exists): the user copy must be an exact mirror of the extension's bundled `sounds/andromeda-os`.
+  The expected set is `index.theme`, `index.theme.license`, `.andromeda-managed`, and every regular
+  `stereo/*.oga` / `stereo/*.disabled` in the bundle (the same name filter as today). The copy is current when it is a
+  real directory (not a link), it holds exactly those names (nothing extra, nothing missing, no subdirectories besides
+  `stereo`) and every file except the marker is byte-identical to the bundle. Otherwise build a fresh copy in a staging
+  directory beside it (today's stage code), then swap: move the old copy to `.andromeda-os-old-<uuid>`, move the stage
+  into place, then delete the old copy. If any step before the final move fails, the old copy stays in place and the
+  stage is deleted (today's cleanup). A link at the target is unlinked, never followed, before the stage moves in.
+- A current copy is left untouched (no write, same mtimes), so a normal login writes nothing.
+- After it removes or replaces a copy, clear Andromeda's own theme lookup cache (`clearSoundThemeCache()` in
+  `lib/soundTheme.js`): `theme-name` doesn't change, so nothing else would drop a cached path or mute marker.
+- Comparing reads about 0.6 MB; keep it to one pass with `load_contents` and a byte comparison. No checksums, no
+  manifest file.
+
+### B. When it runs
+- **First-run setup**, as today (`setupSoundTheme` → `syncBundledSoundTheme`). `setupSoundTheme`'s check for a usable copy
+  and `selectSoundTheme` don't change.
+- **Every start of the extension in the `user` session mode** (not `unlock-dialog`, not `gdm`), once per `enable()`, from
+  a low-priority idle after `Main.layoutManager` startup is complete (the existing startup-complete pattern in
+  `extension.js`), so login isn't slowed. The idle is removed in `disable()`. Errors go to `logError(error, 'Syncing the
+  Andromeda OS sound theme')` and never stop the extension. It runs whether or not setup has finished. If setup never
+  ran, there is no user copy to fix and none is created (only setup creates the first user copy): so on this path,
+  with no packaged copy and no user copy, do nothing.
+  This covers updates through the in-extension updater (`install-update`), RPM upgrades and `install.sh` alike.
+- gsd-sound flushes libcanberra's cached samples when a `sounds` directory changes, and an install ends by asking for a
+  log out (Rev 8), which restarts PipeWire. So nothing here flushes the cache itself. The manager checks this on the
+  laptop (see Testing).
+
+### C. `install.sh` and the login-screen copy
+- **`install.sh`**, right after a successful `sudo meson install`: if `/usr/share/sounds/andromeda-os/index.theme` exists
+  and `${XDG_DATA_HOME:-$HOME/.local/share}/sounds/andromeda-os` exists (as a directory or a link), remove it with
+  `rm -rf --` (removes a link, never its target), unless `${XDG_DATA_HOME:-$HOME/.local/share}/sounds` or the data
+  directory itself is a link (then print a warning and leave it). Print `Removed the old Andromeda OS sounds from your home folder`.
+  `--dry-run` prints the command. This makes the new sounds take effect at the log out the installer asks for, even
+  before the extension's own pass (B) runs.
+- **Marked `/usr/local` copy** (made by `andromeda-admin setup --login` when no `/usr/share` copy existed, spec 29 Rev 5).
+  `/usr/local/share` comes before `/usr/share` in the default `XDG_DATA_DIRS`, so a stale marked copy there hides a newer
+  installed one from every user and the greeter. `packaging/compile-schemas.py` (the finalizer that already removes the
+  helper markers) deletes `/usr/local/share/sounds/andromeda-os` after an install whose sound theme was not installed
+  under `/usr/local`, but only when that directory has the `.andromeda-managed` marker, is a real directory (not a link)
+  and contains no links. It skips this under `$DESTDIR` (RPM builds) and never touches an unmarked copy. Print
+  `Removed stale <path>` as the prune does.
+
+### D. Test shells (`tools/nested.sh`)
+- The keyfile gets an `[org/gnome/desktop/sound]` group with `theme-name` copied from the session
+  (`gsettings get org.gnome.desktop.sound theme-name`) in every mode, `--gdm` and `NESTED_SYSTEM_BUS` included,
+  because the sample cache is shared with the real session in every mode. If the read fails, use `'andromeda-os'`
+  when `/usr/share/sounds/andromeda-os/index.theme` exists, else leave the group out.
+- `--gdm`: Andromeda's greeter mode resets `theme-name` (`releaseGreeterSoundTheme`), so the copied value would be lost
+  and the greeter would fall back to `freedesktop`. In that mode also write `event-sounds=false` in the same group: the
+  nested greeter plays no event sounds at all.
+- When the session's theme has no system copy but has a user copy (`${XDG_DATA_HOME:-~/.local/share}/sounds/<theme>`, a
+  per-user install), copy it (`cp -a`, never through a link) into the nested home's `.local/share/sounds/`, so the nested
+  Mutter finds the same files and never falls back to `freedesktop`.
+- Add one line to the header comment that says why: sounds go to the session's Pulse server, where samples are cached
+  by event name, so a nested shell must use the session's sound theme.
+
+### Testing
+- `tools/setup-test.js` (`syncBundledSoundTheme`, temporary data dirs):
+  - packaged copy present: a marked user copy, an unmarked one and a symlink to a directory outside the data root are
+    each removed; the link target and its files survive; a linked `sounds` parent makes it throw and changes nothing.
+  - no packaged copy: a missing user copy is created exactly (marker included); a copy with one changed byte, an extra
+    `.disabled`, a missing `.oga`, an extra file at the top level, or a `stereo` that is a symlink is replaced by an exact
+    mirror; a current copy keeps its inodes and mtimes; a copy failure part-way (inject one) leaves the old copy byte-for-byte
+    intact and no `.andromeda-os-*` directory behind.
+  - the enable-time path (B) with no packaged copy and no user copy creates nothing.
+- `tools/install-test.py`: with a fake `/usr/share` copy present (use whatever root override the test already uses, or
+  add one), a stale user copy is removed after the stub install and the message prints; a linked `sounds` parent is left
+  with the warning; `--dry-run` prints the command and changes nothing.
+- `tools/package-test.sh`: a staged marked `/usr/local/share/sounds/andromeda-os` is removed by the finalizer; an unmarked one
+  and a marked one containing a symlink are kept; nothing happens under `DESTDIR`.
+- `tools/nested.sh`: `bash -n`; the generated keyfile (print it in a dry mode if one exists, else check by reading the
+  script) has `theme-name` under `[org/gnome/desktop/sound]`.
+- Checks: `tools/run-unit-tests.sh && tools/lint.sh`, `tools/package-test.sh`, `python3 -I tools/install-test.py`.
+- Manager, on the laptop after merge and a log out: `pactl list samples` shows `bell-window-system` and
+  `audio-volume-change` loaded from `/usr/share/sounds/andromeda-os`, no `~/.local/share/sounds/andromeda-os` exists, and
+  Backspace in an empty GTK field plays Andromeda's bell. Then run a nested shell, make it ring a bell, and check the
+  session's `bell-window-system` sample still comes from `andromeda-os`.

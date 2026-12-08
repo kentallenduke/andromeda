@@ -553,7 +553,7 @@ Track and thumb are centered on one line (x = 30: track 6 wide, thumb 8; pressed
 rules give every St scroll view a 6 px neutral track (`rgba(128,128,128,.24)`) and an accent thumb sized to the visible
 fraction of the content, with a 52 px minimum. A no-blur 1 px spread paints the thumb 8 px wide because St gives the
 trough and handle the same content box. The thumb is 10 px wide on hover and press. The drawer's letter fast scroller
-keeps its fixed 52 px thumb. `.andromeda-card-scroll` bars end 8 px inside the card.
+sizes its thumb the same way (Rev of 2026-12-07). `.andromeda-card-scroll` bars end 8 px inside the card.
 
 ## *Rev 18* Tab and app menu (user report 2026-11-06)
 Tab was moving focus all along: St doesn't paint an inset shadow on a transparent, borderless cell, so nothing showed. `:focus` also gets a 12% tint, and the focused cell scrolls fully into view. The right-click menu is anchored to the icon plate with a 4 px gap (taskbar menus keep 8).
@@ -1456,3 +1456,17 @@ horizontal `smoothWheelScroll` stays wheel-only) or any other scroller.
   a fast sequence then finish keeps moving for at least 300 ms after the finish, decelerates, stops, and travels
   within 10% of the spline distance for the measured velocity; a slow drag that pauses 60 ms before finish doesn't
   fling; a new scroll event during a fling stops it. Holds at s1, s1667, s2.
+
+## Rev — drawer fast scroller thumb sized to the view (user, 2026-12-07)
+> Like we did for the scrollbar in the notification tray, do the same for the app drawer
+
+Supersedes "keeps its fixed 52 px thumb" in the 2026-12-06 Rev. `DrawerFastScroller`'s thumb follows the visible fraction
+of the content like the St scrollbars: height = `round(track height × page_size / (upper − lower))`, at least
+`52 × scale`, at most the track height. Width, x, colors, the 8/10 px press easing, the letter popup and the
+fraction-to-section drag mapping are unchanged; travel stays `track height − thumb height`.
+- The height is set in the idle sync that already places the thumb (`queueSync`, run on `notify::upper`,
+  `notify::page-size`, `notify::value` and from `configure`), never from allocation. While a drag holds the grab the
+  height stays put, like the position, so the grab offset stays valid; the sync after release applies the new height.
+  A track height change from `configure()` during a drag ends the drag.
+- Probe: the `app-drawer` "source scrollbar dimensions" check expects the proportional height (±1 px) and reports the
+  expected height and the adjustment values. Holds at s1, s1667, s2.

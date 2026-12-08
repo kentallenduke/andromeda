@@ -211,13 +211,20 @@ An RPM spec is in `packaging/andromeda.spec`.
 
 ## Uninstall
 
-Open Andromeda's preferences and use **Uninstall**. This restores stock GNOME, including the login
-screen and boot animation, and removes the extension. It also deletes your clipboard history, Stash
-pins, Glint sign-ins and downloaded models, and desk names. The files you pinned aren't touched.
+Open **About** in Andromeda Settings and choose **Uninstall**. It restores your GNOME settings and
+deletes your Andromeda data, including clipboard history, Stash pins, Glint sign-ins and downloaded
+models, and desk names. It keeps the files you pinned.
 
-Use **Uninstall** in every account first. The button goes away when you delete the installed files.
-For the RPM package, run `sudo dnf remove andromeda`. For a Meson install, run
-`sudo ninja -C build uninstall` in the folder you installed from. The one-line install uses
+If other accounts use Andromeda, choose **Keep for Them** to clean up just your account, or
+**Remove for Everyone** to restore the login screen and boot animation and remove a direct install.
+Use **Uninstall** in each account that wants its data and settings restored before removing the
+system files. On a direct install with a manifest, the button also removes the system files,
+including the Andromeda OS sound theme. Setup packages stay installed, and the finish dialog
+lists any packages setup recorded.
+
+For the RPM package, run `sudo dnf remove andromeda` after using the button. For other packages,
+use the package manager that installed them. If a Meson install has no manifest or automatic
+cleanup fails, run `sudo ninja -C build uninstall` in the folder you installed from. The one-line install uses
 `~/.local/share/andromeda-source/build` as its Meson build folder. After Ninja removes the
 window button and wallpaper defaults, rebuild the system schema cache with
 `sudo glib-compile-schemas /usr/share/glib-2.0/schemas`. Then remove

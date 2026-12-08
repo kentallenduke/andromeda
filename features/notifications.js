@@ -874,10 +874,11 @@ export class NotificationsFeature {
             minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
         const app = message.notification?.phoneApp;
         const sourceName = state.appName ?? message.notification?.source.title ?? '';
+        const separator = state.meta.get_text_direction() === Clutter.TextDirection.RTL ? '\u200f· ' : ' · ';
         state.meta.text = state.card ? `${sourceName} · ${time}`
             : this._phoneSections?.device(message.notification)
-            ? ` · ${app && app !== message.notification.title ? `${app} · ` : ''}${time}`
-            : ` · ${sourceName} · ${time}`;
+            ? `${separator}${app && app !== message.notification.title ? `${app} · ` : ''}${time}`
+            : `${separator}${sourceName} · ${time}`;
     }
 
     setPhoneFeature(phone) {
@@ -885,6 +886,11 @@ export class NotificationsFeature {
             this._phoneSections?.setPhone(phone);
             phone?._notifications?.setBannerTimerOwned(true);
         }
+    }
+
+    expandPhoneStack(notification) {
+        const message = this._phoneSections?.messages.get(notification);
+        return message?.mapped ? this._phoneSections.expandStack(message) : false;
     }
 
     _computerNotifications(group) {

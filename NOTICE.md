@@ -157,7 +157,7 @@ Princeton University and LICENSEE agrees to preserve same.
 ### Material Symbols
 
 Copyright Google LLC. The symbolic SVGs below adapt Material Symbols under Apache-2.0.
-Unmodified weight 400 source SVGs are included in
+The vendored weight 400 source SVGs are in
 `tools/icons/vendor/material-symbols-svg-400-0.48.3/`.
 [License text](lib/material-color-utilities/LICENSE) (Apache-2.0; the same text is in the vendored source set)
 
@@ -179,8 +179,12 @@ Unmodified weight 400 source SVGs are included in
 | `icons/andromeda-copy-symbolic.svg` | `outlined/file_copy-fill.svg` |
 | `icons/andromeda-desks-symbolic.svg` | `outlined/desktop_windows-fill.svg` |
 | `icons/andromeda-desktop-symbolic.svg` | `rounded/desktop_windows.svg` |
+| `icons/andromeda-drive-symbolic.svg` | `rounded/hard_drive.svg` |
 | `icons/andromeda-expand-less-symbolic.svg` | `outlined/keyboard_arrow_up-fill.svg` |
 | `icons/andromeda-expand-more-symbolic.svg` | `outlined/keyboard_arrow_down-fill.svg` |
+| `icons/andromeda-file-shortcut-symbolic.svg` | `rounded/file_open.svg` |
+| `icons/andromeda-folder-new-symbolic.svg` | `rounded/create_new_folder.svg` |
+| `icons/andromeda-folder-shortcut-symbolic.svg` | `rounded/drive_file_move.svg` |
 | `icons/andromeda-fullscreen-symbolic.svg` | `outlined/fullscreen-fill.svg` |
 | `icons/andromeda-laptop-symbolic.svg` | `rounded/laptop_chromebook.svg` |
 | `icons/andromeda-left-panel-open-symbolic.svg` | `outlined/left_panel_open-fill.svg` |

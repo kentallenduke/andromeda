@@ -6,7 +6,7 @@ import Gettext from 'gettext';
 import {BoltReceiver, boltConnection, boltPairingInfo, boltPairingName, boltRegisterRequest,
     hasHidppReports, hidppBatteryReading, hidppFeatureRequest, hidppReply, hidppReport} from '../lib/hidppBattery.js';
 import {gsdPowerWarning, mergePeripherals, peripheralAlert, peripheralAlertDecision, peripheralAlertKey,
-    peripheralBatteryText, peripheralIcon, upowerPeripheral} from '../lib/peripheralBattery.js';
+    peripheralBatteryText, peripheralChipScrollValue, peripheralIcon, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {notificationSound, peripheralPowerBatteryKind} from '../lib/alertSounds.js';
 
 let checks = 0;
@@ -14,6 +14,23 @@ function assert(ok, description) {
     if (!ok)
         throw new Error(description);
     checks++;
+}
+
+for (const scale of [1, 2]) {
+    for (const rtl of [false, true]) {
+        const adjustment = {lower: 0, value: 0, upper: 320 * scale, page_size: 92 * scale};
+        const bounds = (start, end) => rtl
+            ? {x1: adjustment.upper - end * scale, x2: adjustment.upper - start * scale}
+            : {x1: start * scale, x2: end * scale};
+        const focus = (start, end, value = 0, page = adjustment.page_size) =>
+            peripheralChipScrollValue(bounds(start, end), {...adjustment, value, page_size: page}, 12 * scale, rtl);
+        assert(focus(235, 320) === 228 * scale, 'focus reveals the full last charging chip');
+        assert(focus(0, 78, 228 * scale) === 0, 'focus scrolls back to the first chip');
+        assert(focus(90, 155) === 75 * scale, 'an interior chip clears the trailing fade');
+        assert(focus(90, 155, 77 * scale) === 77 * scale, 'focus leaves a visible chip in place');
+        assert(focus(155, 260, 155 * scale) === 155 * scale, 'a chip wider than the viewport shows its leading edge');
+        assert(focus(240, 320, 0, adjustment.upper) === 0, 'a fitting strip needs no scroll');
+    }
 }
 
 const upower = {IsPresent: true, PowerSupply: false, State: 2, Percentage: 53,

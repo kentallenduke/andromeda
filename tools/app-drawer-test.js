@@ -362,6 +362,32 @@ const source = read('features/appDrawer.js');
         'the pending refresh preserves the keyboard changes');
 }
 console.log('app drawer: installed-change actor reuse, provider requery and keyboard moves during refresh PASS');
+{
+    const sectionSource = source.slice(source.indexOf('    _section('), source.indexOf('    _syncResultSections('));
+    const subtitleSource = source.slice(source.indexOf('function resultSubtitle('), source.indexOf('const DrawerRoot'));
+    const {section, resultSubtitle} = new Function('Clutter', `${subtitleSource}
+        return {section: ({${sectionSource}})._section, resultSubtitle};`)({TextDirection: {RTL: 1}});
+    const header = {_drawerSectionTitle: 'Apps'};
+    const layout = {
+        attach(row, column) { row.parent = group; row.left_attach = column; },
+        get_child_meta(_group, row) { return row; },
+    };
+    const group = {layout_manager: layout};
+    const rows = Array.from({length: 5}, () => ({get_parent() { return this.parent; },
+        set_property(property, value) { assert.equal(property, 'left-attach'); this.left_attach = value; }}));
+    for (const rtl of [false, true]) {
+        const drawer = {_resultSections: new Map([['applications', {header, group}]]),
+            _results: {get_text_direction: () => Number(rtl)}, _syncResultClass() {}, _placeResultActor() {}};
+        for (const shown of [rows, rows.slice(0, 2), [rows[1], rows[0], rows[2]]]) {
+            drawer._resultButtons = [];
+            section.call(drawer, 'applications', 'Apps', shown, true);
+            const indices = shown.map((_row, i) => rtl ? shown.length - 1 - i : i);
+            assert.deepEqual(shown.map(row => row.left_attach), indices);
+            assert.deepEqual(drawer._resultButtons, shown, 'keyboard order remains ranked when results are reused');
+        }
+        assert.equal(resultSubtitle('Settings', drawer._results), rtl ? '\u200f• Settings' : ' • Settings');
+    }
+}
 // Result rows also host the settings switches/choice pills. Odd line and row
 // heights must not put either text label on a half pixel.
 {
@@ -596,6 +622,18 @@ settings.slow_down_factor = 1;
         }
     };
     const disable = d => {
+        const start = source.indexOf('        this._releaseSearchIconScales =');
+        assert(start >= 0);
+        const watchEntry = new Function('deferIconScales', source.slice(start, source.indexOf('\n', start)));
+        let watchedEntry;
+        watchEntry.call(d, entry => {
+            assert.equal(entry, d._entry, 'watch the search entry and its icons');
+            watchedEntry = entry;
+            return () => {
+                assert.equal(watchedEntry, entry);
+                watchedEntry = null;
+            };
+        });
         for (const name of ['_appInfoMonitor', '_settings', '_backgroundGroup', '_themeContext', '_appSystem',
             '_searchSettings', '_parentalControls', '_clearIcon', '_handleBand'])
             d[name] = {disconnectObject};
@@ -615,6 +653,7 @@ settings.slow_down_factor = 1;
         }
         d._scrim.destroy ??= () => {};
         d.disable();
+        assert.equal(watchedEntry, null, 'disabling the drawer releases the search entry icon watch');
     };
 
     {

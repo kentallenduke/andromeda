@@ -19,7 +19,8 @@ class Actor {
     connectObject(...args) {
         const owner = args.pop();
         for (let i = 0; i < args.length; i += 2) {
-            assert(['notify::style-class', 'destroy', 'child-added', 'child-removed'].includes(args[i]), `valid actor signal: ${args[i]}`);
+            assert(['notify::style-class', 'destroy', 'child-added', 'child-removed',
+                'resource-scale-changed', 'notify::mapped'].includes(args[i]), `valid actor signal: ${args[i]}`);
             this.signals.push({name: args[i], callback: args[i + 1], owner});
         }
     }
@@ -29,6 +30,8 @@ class Actor {
             callback(this, ...args);
     }
     has_style_class_name(name) { return this.classes.has(name); }
+    get style_class() { return [...this.classes].join(' '); }
+    set style_class(names) { this.classes = new Set(names.split(' ')); this.emit('notify::style-class'); }
     add_style_class_name(name) {
         if (!this.classes.has(name)) { this.classes.add(name); this.emit('notify::style-class'); }
     }
@@ -75,18 +78,31 @@ class Menu extends BaseMenu {
     open(...args) { this.openArgs = args; return 'opened'; }
 }
 class Section extends BaseMenu {}
+class SubMenu extends BaseMenu {
+    constructor(top) {
+        super();
+        this.top = top;
+        this.actor = new Actor('popup-sub-menu');
+        this.actor._delegate = this;
+        top.box.add_child(this.actor);
+        this.isOpen = false;
+    }
+    _getTopMenu() { return this.top; }
+    open() { this.isOpen = true; return 'submenu opened'; }
+}
 class SubMenuMenuItem {
     constructor() { this.menu = new Menu(); }
 }
-class Panel {
-    constructor() { this.statusArea = {}; }
+class Panel extends Actor {
+    constructor() { super(); this.statusArea = {}; }
     addToStatusArea(role, indicator) { this.statusArea[role] = indicator; return indicator; }
 }
 const panel = new Panel();
 const uiGroup = new Actor('andromeda-runtime');
-const Main = {panel, layoutManager: {uiGroup}};
+const Main = {panel, layoutManager: {uiGroup}, sessionMode: {currentMode: 'user'}};
 const PopupMenu = {PopupMenuBase: BaseMenu, PopupMenuSection: Section, PopupMenu: Menu,
-    PopupSubMenuMenuItem: SubMenuMenuItem};
+    PopupSubMenu: SubMenu, PopupSubMenuMenuItem: SubMenuMenuItem};
+const stockSubmenuOpen = SubMenu.prototype.open;
 const own = 'andromeda@kent', other = 'system-monitor-panel@naimur';
 const companionUuid = 'axb35-power@kentallenduke.github.io';
 const frame = (uuid, base = '/home/person/.local/share', file = 'extension.js') =>
@@ -241,6 +257,19 @@ delete panel.statusArea['andromeda-indicator'];
 const oldMenu = new Menu(earlyChild);
 uiGroup.add_child(oldMenu.actor);
 oldMenu.box.add_style_class_name('andromeda-unified-menu');
+const panelSource = panel.statusArea.dateMenu;
+panel.add_child(panelSource.container);
+const panelMenu = new Menu(panelSource);
+const alreadyOpen = new SubMenu(panelMenu);
+const closed = new SubMenu(panelMenu);
+const explicit = new SubMenu(panelMenu);
+explicit.actor.add_style_class_name('andromeda-menu-tray');
+alreadyOpen.open();
+explicit.open();
+uiGroup.add_child(panelMenu.actor);
+const desktopMenu = new Menu(new Actor());
+const desktopSubmenu = new SubMenu(desktopMenu);
+uiGroup.add_child(desktopMenu.actor);
 let hairlines = 0;
 const automaticForOpacity = 1;
 function makeOsd(shadow = null) {
@@ -253,19 +282,130 @@ function makeOsd(shadow = null) {
     return {container, card};
 }
 const earlyOsd = makeOsd();
+class MenuTray {
+    constructor(menu, name) {
+        this.actor = menu.actor;
+        this.name = name;
+        this.actor.add_style_class_name('andromeda-menu-tray');
+        this.actor.add_style_class_name(name);
+    }
+    destroy() {
+        this.actor.remove_style_class_name('andromeda-menu-tray');
+        this.actor.remove_style_class_name(this.name);
+    }
+}
+class Icon extends Actor {
+    mapped = false;
+    refreshes = 0;
+
+    get_stage() { return uiGroup.contains(this) ? uiGroup : null; }
+    emit(name, ...args) {
+        this.stopped = false;
+        super.emit(name, ...args);
+        if (name === 'resource-scale-changed' && !this.stopped)
+            this.refreshes++;
+    }
+}
+const iconIdles = new Map();
+let nextIdle = 0;
+const deferIconScales = new Function('GLib', 'GObject', 'St', `${plain(read('lib/deskIcon.js'))}\nreturn deferIconScales;`)(
+    {PRIORITY_HIGH_IDLE: 100, SOURCE_REMOVE: false,
+        idle_add(_priority, callback) { iconIdles.set(++nextIdle, callback); return nextIdle; },
+        source_remove(id) { assert(iconIdles.delete(id), 'cancel only pending icon refreshes'); }},
+    {registerClass: klass => klass, signal_stop_emission_by_name: icon => (icon.stopped = true)},
+    {Icon, Label: class extends Actor {}});
+const quickSettings = panel.statusArea.quickSettings;
+const qs = quickSettings.menu = new Menu(quickSettings);
+qs.box.add_style_class_name('quick-settings');
+const grid = new Actor();
+const overlay = new Actor();
+qs.box.add_child(grid);
+qs.actor.add_child(overlay);
+uiGroup.add_child(qs.actor);
+class QuickMenuToggle extends Actor {
+    constructor() {
+        super();
+        const box = new Actor();
+        const menuButton = new Actor('quick-toggle-menu-button');
+        this.arrow = new Icon();
+        this.add_child(box);
+        box.add_child(menuButton);
+        menuButton.add_child(this.arrow);
+    }
+}
+class PowerProfilesToggle extends QuickMenuToggle {}
+class QuickShareToggle extends QuickMenuToggle {}
+class KeepDisplayOnToggle extends QuickMenuToggle {}
+const power = new PowerProfilesToggle();
+grid.add_child(power);
+
 const UnifiedMenus = new Function('Main', 'St', 'PopupMenu', 'MenuOwner', 'isForeignMenu', 'PANEL_CLASSES',
     'isLightShell', 'usesStaticColors', 'connectShellStyle', 'disconnectShellStyle', 'addDeviceHairline', 'removeDeviceHairline',
-    'addSoftShadow', 'removeSoftShadow',
+    'addSoftShadow', 'removeSoftShadow', 'MenuTray', 'deferIconScales',
     `${plain(read('lib/unifiedMenus.js'))}\nreturn UnifiedMenus;`)(Main, {Widget: Actor}, PopupMenu,
     MenuOwner, isForeignMenu, PANEL_CLASSES, () => true, () => false, () => {}, () => {},
     actor => { actor.hairline = true; hairlines++; }, actor => { actor.hairline = false; hairlines--; },
     (actor, params) => (actor.shadow = params), actor => {
         assert(!actor.disposed, 'never remove an effect from a disposed actor');
         actor.shadow = null;
-    });
+    }, MenuTray, deferIconScales);
 const originalOpen = Menu.prototype.open;
 const unified = new UnifiedMenus({uuid: own});
 unified.enable();
+
+// The editor moves the grid into a slot and restores it when Quick Settings is disabled.
+const slot = new Actor();
+qs.box.add_child(slot);
+qs.box.remove_child(grid);
+slot.add_child(grid);
+const share = new QuickShareToggle(), awake = new KeepDisplayOnToggle();
+grid.add_child(share);
+grid.add_child(awake);
+slot.remove_child(grid);
+qs.box.add_child(grid);
+slot.destroy();
+const overlayIcon = new Icon();
+overlay.add_child(overlayIcon);
+const reopenIcons = [power.arrow, share.arrow, awake.arrow, overlayIcon];
+qs.open();
+for (const icon of reopenIcons) {
+    icon.mapped = true;
+    icon.emit('resource-scale-changed');
+    icon.emit('resource-scale-changed');
+}
+assert(iconIdles.size === reopenIcons.length && reopenIcons.every(icon => !icon.refreshes),
+    'stock reopening defers the Power Mode, Swoop Share and Keep awake arrows and detail icons');
+for (const icon of reopenIcons) {
+    icon.mapped = false;
+    icon.emit('notify::mapped');
+}
+assert(!iconIdles.size, 'closing the stock menu cancels pending icon idles');
+qs.open();
+for (const icon of reopenIcons) {
+    icon.mapped = true;
+    icon.emit('notify::mapped');
+}
+assert(iconIdles.size === reopenIcons.length, 'reopening resumes the canceled refreshes');
+for (const [id, callback] of iconIdles) {
+    iconIdles.delete(id);
+    callback();
+}
+assert(reopenIcons.every(icon => icon.refreshes === 1), 'each icon refreshes once outside stage-view updates');
+overlayIcon.emit('resource-scale-changed');
+overlay.destroy();
+assert(!iconIdles.size && overlayIcon.refreshes === 1, 'destroying an overlay cancels its queued icon refresh');
+
+assert(alreadyOpen.actor.has_style_class_name('andromeda-unified-tray') &&
+    !closed.actor.has_style_class_name('andromeda-menu-tray') && !explicit.actor.has_style_class_name('andromeda-unified-tray'),
+'discovery trays an already-open panel submenu and leaves closed and explicit trays alone');
+assert(closed.open() === 'submenu opened' && closed.actor.has_style_class_name('andromeda-unified-tray'),
+    'opening an eligible panel submenu applies the tray');
+stack = frame(other);
+desktopSubmenu.addMenuItem({});
+assert(desktopMenu.box.has_style_class_name('andromeda-unified-menu') &&
+    desktopMenu.actor.has_style_class_name('andromeda-owned-menu') && isForeignMenu(desktopSubmenu) &&
+    desktopSubmenu.open() === 'submenu opened' && !desktopSubmenu.actor.has_style_class_name('andromeda-menu-tray'),
+'a foreign desktop submenu keeps its stock contents even when its parent uses unified styling');
 const lateOsd = makeOsd();
 const ownShadow = {radius: 12};
 const foreignOsd = makeOsd(ownShadow);
@@ -349,12 +489,20 @@ assert(!andromeda.box.has_style_class_name('andromeda-unified-menu') &&
     andromeda.actor.has_style_class_name('andromeda-owned-menu'), 'panel class swaps preserve color opt-in');
 const dying = new Menu(); dying.open(); dying.actor.destroy();
 const capturedOpen = Menu.prototype.open;
+power.arrow.emit('resource-scale-changed');
 unified.disable();
+assert(!iconIdles.size && power.arrow.refreshes === 2 && reopenIcons.every(icon => !icon.signals.length),
+    'runtime shutdown releases the menu watch and applies a pending stock refresh');
+power.arrow.emit('resource-scale-changed');
+assert(!iconIdles.size && power.arrow.refreshes === 3, 'stock arrows refresh normally after runtime shutdown');
+assert(!alreadyOpen.actor.has_style_class_name('andromeda-menu-tray') &&
+    !closed.actor.has_style_class_name('andromeda-menu-tray') && explicit.actor.has_style_class_name('andromeda-menu-tray'),
+'disable removes discovered and opened trays and preserves explicitly styled trays');
 assert(!earlyOsd.card.shadow && !earlyOsd.card.signals.length && earlyOsd.card.get_offscreen_redirect() === automaticForOpacity &&
     foreignOsd.card.shadow === ownShadow && !uiGroup.signals.length,
     'disable releases owned OSD shadows and watchers and restores their redirects');
 assert(Menu.prototype.open === originalOpen && BaseMenu.prototype.addMenuItem === originalAdd &&
-    Panel.prototype.addToStatusArea === originalPanel, 'all hooks restored');
+    Panel.prototype.addToStatusArea === originalPanel && SubMenu.prototype.open === stockSubmenuOpen, 'all hooks restored');
 assert(oldMenu.box.has_style_class_name('andromeda-unified-menu') &&
     !oldMenu.box.has_style_class_name('andromeda-foreign-menu'), 'pre-existing classes round-trip');
 assert(!andromeda.actor.has_style_class_name('andromeda-owned-menu') &&

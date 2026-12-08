@@ -498,6 +498,73 @@ const showFor = read('features/taskbarPreviews.js').match(/^    showFor\([\s\S]*
 new Function('Main', `return {${showFor}};`)(Main).showFor({_bar: {monitorIndex: 1}});
 console.log('stale monitors: taskbar sync/capacity/overflow, drawer layout and previews return before lookup PASS');
 
+{
+    const source = read('features/taskbarPreviews.js');
+    const methods = ['_queueSync', '_cancelSync', '_rebuild'].map(name =>
+        source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
+    const constants = source.match(/^const (PREVIEW_HEIGHT|SPACING|PADDING) = .*;$/gm).join('\n');
+    const monitor = {width: 500};
+    const pending = new Map();
+    let sourceId = 0;
+    const glib = {PRIORITY_DEFAULT_IDLE: 0, SOURCE_REMOVE: false,
+        idle_add(_priority, callback) { pending.set(++sourceId, callback); return sourceId; },
+        source_remove: id => pending.delete(id)};
+    const viewport = {layoutManager: {monitors: [monitor]}};
+    const host = new Function('Main', 'global', 'GLib', `${constants}\nreturn {${methods}};`)(viewport,
+        {stage: {get_key_focus: () => null}}, glib);
+    const frame = width => ({width, height: 120});
+    const windows = [180, 180, 180].map(width => ({
+        frame: frame(width), get_frame_rect() { return this.frame; },
+    }));
+    const updates = [], placement = [];
+    const fallback = new Error('rebuild rows');
+    const cards = windows.map(window => ({
+        _previewWindow: window, _previewWidth: 180,
+        _resizePreview(rect, width) {
+            updates.push([window, rect, width]);
+            const changed = width !== this._previewWidth;
+            this._previewWidth = width;
+            return changed;
+        },
+    }));
+    Object.assign(host, {_button: {mapped: true, _bar: {monitorIndex: 0}}, _pinned: true,
+        _syncId: 0, _pendingSync: new Set(), _getWindows: () => [...windows],
+        _themeContext: {scale_factor: 1}, _measuredStyle: {scale: 1}, _windows: [...windows],
+        _rowLengths: [2, 1], _cards: cards, _widestRow: 368,
+        _layoutName(width) { this._widestRow = width; },
+        _place(_monitor, _scale, measure) { placement.push(measure); },
+        _clearRows() { throw fallback; },
+    });
+    const flush = () => {
+        assert.equal(pending.size, 1, 'resize events coalesce');
+        const [id, callback] = pending.entries().next().value;
+        pending.delete(id);
+        return callback();
+    };
+    windows[0].frame = {width: 360, height: 240};
+    host._queueSync(windows[0]);
+    host._queueSync(windows[0]);
+    assert.equal(flush(), false);
+    assert.deepEqual(updates.splice(0), [[windows[0], windows[0].frame, 180]]);
+    assert.deepEqual(placement.splice(0), [false], 'same-width resize updates only the affected clone');
+    windows[0].frame = frame(195);
+    host._queueSync(windows[0]);
+    flush();
+    assert.deepEqual(updates.splice(0), [[windows[0], windows[0].frame, 195]]);
+    assert.deepEqual(placement.splice(0), [true], 'changed width keeps cards and remeasures the sheet');
+    assert.equal(host._widestRow, 383);
+    monitor.width = 400;
+    host._queueSync(windows[0]);
+    assert.throws(flush, error => error === fallback, 'different row breaks rebuild the sheet');
+    monitor.width = 500;
+    host._queueSync(windows[0]);
+    host._queueSync();
+    assert.throws(flush, error => error === fallback, 'a full sync takes priority over resize updates');
+    host._queueSync(windows[0]);
+    host._cancelSync();
+    assert.equal(pending.size, 0, 'dismissal cancels queued resize work');
+}
+
 const popupMethods = ['_openOverflow', '_syncOverflowGrid']
     .map(name => barClass.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
 let destroyed = [];

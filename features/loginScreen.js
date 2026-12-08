@@ -16,6 +16,8 @@ import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js'
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {LoginDialog} from 'resource:///org/gnome/shell/gdm/loginDialog.js';
 import {AuthPromptStatus} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
+import * as Batch from 'resource:///org/gnome/shell/gdm/batch.js';
+import {QrCode} from 'resource:///org/gnome/shell/ui/qrCode.js';
 import {Avatar} from 'resource:///org/gnome/shell/ui/userWidget.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -94,11 +96,33 @@ function setClass(actor, name, enabled) {
         actor[enabled ? 'add_style_class_name' : 'remove_style_class_name'](name);
 }
 
-function ensureGridItemStyle(actor) {
+function visitStyleWidgets(actor, visit) {
     if (actor instanceof St.Widget)
-        actor.ensure_style();
+        visit(actor);
     for (const child of actor.get_children())
-        ensureGridItemStyle(child);
+        visitStyleWidgets(child, visit);
+}
+
+function ensureGridItemStyle(actor) {
+    visitStyleWidgets(actor, widget => widget.ensure_style());
+}
+
+function gridFocusOutStyle(pseudoClass) {
+    const names = (pseudoClass || '').split(/\s+/).filter(name => name && name !== 'focus' && name !== 'selected');
+    return names.join(' ') || null;
+}
+
+function* promptStyleWidgets(parent) {
+    for (const actor of parent.get_children()) {
+        if (!actor.visible || !actor.get_stage())
+            continue;
+        if (actor instanceof QrCode)
+            continue;
+        if (actor instanceof St.Widget)
+            yield actor;
+        // Avatar.ensure_style() can replace its child while the iterator is paused.
+        yield* promptStyleWidgets(actor);
+    }
 }
 
 // All login children share the dialog's coordinates. Read the boxes from the
@@ -166,6 +190,13 @@ export class LoginScreen {
     constructor(dialog, feature) {
         this.dialog = dialog;
         this._feature = feature;
+        this._promptStyleWarmId = 0;
+        this._gridStyleWarmId = 0;
+        this._panelInkIdle = 0;
+        this._warmedPanelStyle = null;
+        this._warmedPromptStyles = null;
+        this._primedPromptWidget = null;
+        this._clockWallpaperSamples = new WeakMap();
     }
 
     enable() {
@@ -186,7 +217,6 @@ export class LoginScreen {
         this._loginSettings = new Gio.Settings({schema_id: 'org.gnome.login-screen'});
         this._loginSettings.connectObject('changed::disable-user-list', () => this.queueSync(), this);
         St.Settings.get().connectObject('notify::high-contrast', () => this.queueSync(), this);
-        this._panelLight = Main.panel.has_style_class_name(PANEL_LIGHT);
         this._restoreAccessible = [dialog, dialog._userSelectionBox, dialog._bottomButtonGroup,
             dialog._userList._box].map(holdStable);
         dialog.add_style_class_name('andromeda-login');
@@ -204,8 +234,6 @@ export class LoginScreen {
         this._otherStyle = dialog._notListedButton.style;
         dialog._notListedButton.style = `background-color: ${palette.dropdown}; color: ${palette.onPill};`;
         this._moveA11y();
-        this._bottomStyle = dialog._bottomButtonGroup.style;
-        dialog._bottomButtonGroup.style = `color: ${palette.onPill};`;
 
         // Keep the black fallback beneath the wallpaper textures.
         this._blackBackdrop = new St.Widget({style: 'background-color: black;'});
@@ -218,7 +246,7 @@ export class LoginScreen {
         this._veil = new St.Widget({visible: false, opacity: 0});
         this._panelContrast = ['black', 'white'].map(color => new St.Widget({opacity: 0,
             style: `background-color: ${color};`}));
-        this._panelInkLight = this._panelLight;
+        this._panelInkLight = false;
         this._incomingVeil = new St.Widget({opacity: 0});
         for (const [index, actor] of [this._blackBackdrop, this._background, this._incomingBackground,
             this._scrim, this._veil, this._incomingVeil, ...this._panelContrast].entries()) {
@@ -258,8 +286,13 @@ export class LoginScreen {
         });
         this._patch(prompt, 'setUser', original => function (...args) {
             original.apply(this, args);
-            if (login._enabled)
-                login.queueSync(); // setUser also runs inside AuthPrompt.vfunc_hide().
+            if (login._enabled) {
+                login._warmedPromptStyles = null;
+                login._primedPromptWidget = null;
+                // A hidden prompt can change accounts while the grid is paging.
+                if (login.page !== 'users' || this.visible)
+                    login.queueSync(); // setUser also runs inside AuthPrompt.vfunc_hide().
+            }
         });
         this._patch(prompt, '_onVerificationComplete', original => function (...args) {
             const result = original.apply(this, args);
@@ -420,9 +453,9 @@ export class LoginScreen {
             this._avatarsDirty = true;
             this.queueSync();
         }, 'changed', () => {
-            this._grid.get_children().forEach(ensureGridItemStyle);
-            this._grid.queue_relayout();
-        }, this);
+            this._invalidatePromptStyles();
+            this._queueGridStyleWarm();
+        }, GObject.ConnectFlags.AFTER, this);
         dialog._ensureUserListLoaded();
         this.showCurtain(false);
         this.sync();
@@ -476,8 +509,9 @@ export class LoginScreen {
                 if (login.page !== 'users')
                     return;
                 if (login._gridDirty && login._grid.get_children().includes(item)) {
+                    const added = !login._pages.some(items => items.includes(item));
                     login._syncPods();
-                    login._syncGrid();
+                    login._syncGrid(true, added ? item : null);
                 }
                 const page = login._pages.findIndex(items => items.includes(item));
                 if (page >= 0 && page !== login._gridPage)
@@ -489,6 +523,7 @@ export class LoginScreen {
             item.hide();
             this._dressItem(item);
             this.queueSync();
+            this._queueGreeterTheme(true);
         }, 'child-removed', (_grid, item) => {
             // The stock list destroys the item synchronously. Layout and motion
             // callbacks may run before the idle repacks the remaining pages.
@@ -500,6 +535,7 @@ export class LoginScreen {
             this._gridSlots?.delete(item);
             this._gridDirty = true;
             this.queueSync();
+            this._queueGreeterTheme(true);
         },
         'notify::text-direction', () => {
             this._finishPageSlide();
@@ -559,10 +595,11 @@ export class LoginScreen {
         return preferred;
     }
 
-    _syncGrid() {
+    _syncGrid(warm = this.page === 'users' || this.dialog._userSelectionBox.visible, addedTarget = null) {
         const items = this._grid.get_children();
         // Allocation measures hidden pages too. Resolve their spacing and fonts before that pass.
-        items.forEach(ensureGridItemStyle);
+        if (warm)
+            items.forEach(ensureGridItemStyle);
         const width = this._gridWidth ?? Main.layoutManager.primaryMonitor?.width ?? global.stage.width;
         const columns = loginGridColumns(width, scale(), this._wideGrid);
         const oldItems = this._pages.flat();
@@ -571,18 +608,42 @@ export class LoginScreen {
             return;
         const anchor = this._gridAnchor(new Set(items));
         const {pages, page} = loginRepack(items, columns, this._gridPage, anchor);
+        // A scroll request for a newly added distant account can arrive before
+        // the repack idle. Commit its page without remapping the anchor first.
+        const targetPage = addedTarget ? pages.findIndex(group => group.includes(addedTarget)) : -1;
+        const jump = targetPage >= 0 && Math.abs(targetPage - page) > 1;
         this._gridDirty = false;
         this._gridColumns = columns;
         this._pages = pages;
         this._gridPage = page;
         this._finishPageSlide(page);
         this._finishUsersFade();
+        if (jump && this._changeGridPage(targetPage, false, addedTarget))
+            return;
         this._syncGridPage();
         const focus = global.stage.key_focus;
         if (this.page === 'users' && (!focus || focus === global.stage))
             this._pageItems()[0]?.grab_key_focus();
         if (this.page === 'curtain' && !this._returning)
             this._userBackdropChanged(this.dialog._disableUserList ? null : this._preselectedItem()?.user ?? null, 0);
+    }
+
+    _queueGridStyleWarm() {
+        if (this._gridStyleWarmId || !this.dialog._userSelectionBox.visible)
+            return;
+        // St refreshes mapped actors during the theme change. Measure the hidden
+        // pages before the next layout, outside the stylesheet install dispatch.
+        this._gridStyleWarmId = GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
+            this._gridStyleWarmId = 0;
+            if (this.dialog._userSelectionBox.visible) {
+                for (const item of this._grid.get_children()) {
+                    if (!item.mapped)
+                        ensureGridItemStyle(item);
+                }
+                this._grid.queue_relayout();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _gridAnchor(children) {
@@ -917,18 +978,140 @@ export class LoginScreen {
         if (!prompt._chromeosTitle)
             return;
         const {palette} = this.theme;
-        const ink = bouncerInk(this._card, palette);
-        prompt._chromeosInk = ink;
+        const ink = prompt._chromeosInk = bouncerInk(this._card, palette);
+        this._applyPromptInk(ink, palette.light);
+        prompt._chromeosSyncSubmit();
+    }
+
+    _applyPromptInk(ink, light, stageOnly = false) {
+        const prompt = this.dialog._authPrompt;
         setStyle(prompt, `color: ${ink.text};`);
-        setClass(prompt, 'andromeda-bouncer-on-light', palette.light);
-        syncBouncerFieldInk(prompt, ink);
-        if (this._pickField) {
+        setClass(prompt, 'andromeda-bouncer-on-light', light);
+        syncBouncerFieldInk(prompt, ink, stageOnly);
+        if (this._pickField && (!stageOnly || (this._pickField.get_stage() && prompt._passwordEntry.get_stage()))) {
             setStyle(this._pickField, prompt._passwordEntry.style);
             if (this._pickField.style_class !== prompt._passwordEntry.style_class)
                 this._pickField.style_class = prompt._passwordEntry.style_class;
         }
-        syncBouncerMessageInk(prompt);
-        prompt._chromeosSyncSubmit();
+        if (!stageOnly || prompt._message.get_stage())
+            syncBouncerMessageInk(prompt, ink);
+    }
+
+    _queuePromptStyleWarm() {
+        if (!this._enabled || this.page !== 'users' || this._signingIn ||
+            this._promptStyleWarmId || this.dialog._authPrompt.visible)
+            return;
+        let warm = null;
+        this._promptStyleWarmId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            try {
+                warm = this._warmPromptStyles(warm);
+                if (warm)
+                    return GLib.SOURCE_CONTINUE;
+            } catch (error) {
+                logError(error, 'Failed to warm login prompt styles');
+            }
+            this._promptStyleWarmId = 0;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _cancelPromptStyleWarm() {
+        if (this._promptStyleWarmId)
+            GLib.source_remove(this._promptStyleWarmId);
+        this._promptStyleWarmId = 0;
+    }
+
+    _invalidatePromptStyles() {
+        this._warmedPromptStyles = null;
+        this._warmedPanelStyle = null;
+        this._cancelPromptStyleWarm();
+        this._queuePromptStyleWarm();
+    }
+
+    _warmPromptStyles(warm) {
+        if (!this._enabled || this.page !== 'users')
+            return null;
+        const prompt = this.dialog._authPrompt;
+        if (prompt.visible || !prompt.get_stage() || this.greeterThemeMotion)
+            return null;
+        const item = this._sceneFocusItem;
+        const user = item?.user;
+        const scene = this._preparedScene?.scene;
+        const palette = (user && scene?.uid !== this._greeterUid(user) ? null : scene?.palette) ?? this._devicePalette;
+        const theme = this._themeContext.get_theme();
+        const card = !!this._card._geometry;
+        const matches = entry => entry && entry.palette === palette && entry.theme === theme &&
+            entry.card === card && entry.user === user && entry.widget === prompt._userWell?.child;
+        const ink = bouncerInk(this._card, palette);
+        if (matches(this._warmedPromptStyles)) {
+            if (ink.sheet)
+                this._warmQuickSettingsInk(theme);
+            return null;
+        }
+        if (!matches(warm)) {
+            if (user) {
+                // Stock setUser replaces the whole user well contents. Warm the
+                // selected account's widget and the placeholder the pick can reuse.
+                if (prompt._userWell.child?._user !== user) {
+                    prompt.setUser(user);
+                    this._primedPromptWidget = prompt._userWell.child;
+                }
+                this._dressPromptUser(palette, ink.text);
+                this._showPickField();
+            }
+            warm = {palette, theme, card, user, widget: prompt._userWell?.child, seen: new Set()};
+            if (item?.mapped && this._gridSlots?.has(item)) {
+                const focused = item.get_style_pseudo_class();
+                const unfocused = gridFocusOutStyle(focused);
+                if (unfocused !== focused) {
+                    // Prime the focus-out style on a tile already laid out. A
+                    // newly jumped-to page still needs its first allocation.
+                    item.set_style_pseudo_class(unfocused);
+                    item.set_style_pseudo_class(focused);
+                    return warm;
+                }
+            }
+        }
+        const inkActors = [prompt, prompt._textEntry, prompt._passwordEntry, prompt._message];
+        if (this._pickField)
+            inkActors.push(this._pickField);
+        const saved = inkActors.filter(actor => actor.get_stage()).map(actor => [actor, actor.style, actor.style_class]);
+        const pseudoClass = prompt.get_style_pseudo_class();
+        const deadline = GLib.get_monotonic_time() + 16000;
+        let count = 0;
+        try {
+            prompt.add_style_pseudo_class('focus');
+            this._applyPromptInk(ink, palette.light, true);
+            // The prompt stays hidden. Its visible children resolve their inherited styles on stage.
+            for (const actor of promptStyleWidgets(prompt)) {
+                if (warm.seen.has(actor))
+                    continue;
+                if (count === 12 || (count > 0 && GLib.get_monotonic_time() >= deadline))
+                    return warm;
+                actor.ensure_style();
+                warm.seen.add(actor);
+                count++;
+            }
+        } finally {
+            // The theme context retains the resolved nodes. Restore the exact
+            // inline styles and class lists before another dispatch can pick.
+            for (const [actor, style, styleClass] of saved) {
+                setStyle(actor, style);
+                if (actor.style_class !== styleClass)
+                    actor.style_class = styleClass;
+            }
+            prompt.set_style_pseudo_class(pseudoClass);
+        }
+        const area = this._curtain?.area;
+        const key = scene?.pixbuf && this._clockSampleKey(area);
+        if (key) {
+            if (count > 0)
+                return warm; // Sample the wallpaper in its own slice.
+            this._wallpaperClockInk(scene.pixbuf, area, key);
+        }
+        this._warmedPromptStyles = {palette, theme, card, user, widget: warm.widget};
+        // Keep the prompt ready first, then warm the panel in its own dispatch.
+        return ink.sheet && Main.panel.statusArea.quickSettings.mapped ? warm : null;
     }
 
     get _wallpaperSettled() {
@@ -1019,6 +1202,7 @@ export class LoginScreen {
             syncCurtainVeil(this._veil, this._sceneChange?.outgoingPalette ?? this.theme.palette, this._card._geometry);
             // Let a sheet-to-card resize hand the banner back at its current opacity.
             this._syncPromptInk();
+            this._queuePromptStyleWarm();
             this._clearUsernameFade();
             this._gridWidth = primaryMonitor?.width;
             if (this._dressed)
@@ -1196,6 +1380,7 @@ export class LoginScreen {
                     login._otherUser = true;
                     login._otherUsername = '';
                     login._selectedGridUser = null;
+                    login._clearPickField();
                     if (login.page !== 'users')
                         login._userBackdropChanged(null, SCENE_FADE_TIME, true);
                 }
@@ -1229,15 +1414,27 @@ export class LoginScreen {
             this._updateCancelButton();
             this._conflictingSessionNotification?.destroy();
             const prompt = this._authPrompt;
-            prompt.setUser(item.user);
+            if (!fromUsers || prompt._userWell.child?._user !== item.user)
+                prompt.setUser(item.user);
+            login._primedPromptWidget = null;
             login._showPickField();
             prompt._chromeosTitle.text = ENTER_PASSWORD;
-            login._selectedGridUser = item.user.get_user_name();
-            if (fromUsers)
-                login._showBouncerFromUsers(item);
-            else
-                login.page = 'bouncer';
-            this._beginVerificationForItem(item);
+            const userName = item.user.get_user_name();
+            login._selectedGridUser = userName;
+            const primeFocus = fromUsers && !prompt.mapped;
+            // Match the initial focus style on the prompt's first map.
+            if (primeFocus)
+                prompt.add_style_pseudo_class('focus');
+            try {
+                if (fromUsers)
+                    login._showBouncerFromUsers(item);
+                else
+                    login.page = 'bouncer';
+                prompt.begin({userName, hold: new Batch.Hold()});
+            } finally {
+                if (primeFocus && !prompt.has_key_focus())
+                    prompt.remove_style_pseudo_class('focus');
+            }
         });
         this._patch(dialog, '_showPrompt', original => function (...args) {
             if (!login._enabled)
@@ -1467,6 +1664,7 @@ export class LoginScreen {
         if (this._returningUsers)
             this._easeSheetBackdrop(false);
         this.page = 'curtain';
+        this._cancelPromptStyleWarm();
         this._initialGridFocus = null;
         this._selectedGridUser = null;
         this._gridSwipe.enabled = false;
@@ -1555,7 +1753,7 @@ export class LoginScreen {
         const several = this._severalUsers;
         let item, page = -1;
         if (this.page === 'bouncer' && several && this._selectedGridUser) {
-            this._syncGrid();
+            this._syncGrid(true);
             item = this.dialog._userList.getItemFromUserName(this._selectedGridUser);
             page = this._pages.findIndex(items => items.includes(item));
         }
@@ -1578,9 +1776,12 @@ export class LoginScreen {
     }
 
     _showPickField() {
-        this._clearPickField();
         const prompt = this.dialog._authPrompt;
-        if ([prompt._entryArea, prompt._authButton, prompt._authList, prompt._webLoginDialog].some(actor => actor.visible))
+        if ([prompt._entryArea, prompt._authButton, prompt._authList, prompt._webLoginDialog].some(actor => actor.visible)) {
+            this._clearPickField();
+            return;
+        }
+        if (this._pickField)
             return;
         // AuthPrompt shows the real entry when PAM asks a question or offers
         // preemptive input. Only the empty field and eye paint before then.
@@ -1634,8 +1835,11 @@ export class LoginScreen {
             [...this._items.values()].some(({ring}) => ring.get_transition('opacity')));
     }
 
-    _queueGreeterTheme() {
-        this._feature._extension?._features?.get('dynamic-color')?.queueGreeterTheme();
+    _queueGreeterTheme(usersChanged = false) {
+        if (usersChanged)
+            this._themePrefetch = [];
+        this._feature._extension?._features?.get('dynamic-color')?.queueGreeterTheme(usersChanged);
+        this._queuePromptStyleWarm();
     }
 
     _prefetchGreeterScenes() {
@@ -1784,6 +1988,8 @@ export class LoginScreen {
                 console.warn(`andromeda login wallpaper: ${error.message}`);
         }).finally(() => {
             warm.prepared = true;
+            if (this._preparedScene === warm)
+                this._queuePromptStyleWarm();
         });
         return warm;
     }
@@ -1918,25 +2124,78 @@ export class LoginScreen {
         this._syncSceneInk();
     }
 
-    _syncSceneInk() {
-        if (!this._devicePalette)
-            return;
+    _scenePanelLight() {
         const ink = this.dialog._authPrompt._chromeosInk;
         const bouncer = this.page === 'bouncer' || this._userTransition?.reverse || this._returning && !this._returningUsers;
-        const sheet = !!(bouncer && ink?.sheet);
-        if (!this._holdPanelInk) {
-            setClass(Main.panel, PANEL_LIGHT, sheet);
-            this._panelInkLight = sheet;
-        }
-        setStyle(this.dialog._bottomButtonGroup, `color: ${sheet ? ink.text : this._devicePalette.onPill};`);
+        return !!(bouncer && ink?.sheet);
     }
 
-    _finishPanelInk(afterPaint = false, dying = false) {
+    _panelInkButtons() {
+        return [...Object.values(Main.panel.statusArea), this._a11y].filter(Boolean);
+    }
+
+    _warmQuickSettingsInk(theme) {
+        const button = Main.panel.statusArea.quickSettings;
+        if (!button.mapped || this._panelInkLight)
+            return;
+        const {pseudo_class: pseudoClass, style_class: styleClass} = button;
+        const warmed = this._warmedPanelStyle;
+        if (warmed?.theme === theme && warmed.button === button &&
+            warmed.pseudoClass === pseudoClass && warmed.styleClass === styleClass)
+            return;
+        // Resolve the alternate styles on the real button and restore the ink
+        // in the same idle, before the stage can paint it.
+        try {
+            setClass(button, PANEL_LIGHT, true);
+        } finally {
+            setClass(button, PANEL_LIGHT, false);
+        }
+        this._warmedPanelStyle = {theme, button, pseudoClass, styleClass};
+    }
+
+    _syncSceneInk() {
+        if (!this._devicePalette || this._holdPanelInk)
+            return;
+        const sheet = this._scenePanelLight();
+        for (const button of this._panelInkButtons())
+            setClass(button, PANEL_LIGHT, sheet);
+        this._panelInkLight = sheet;
+    }
+
+    _finishPanelInk(afterPaint = false, dying = false, beforeQuickSettings = false) {
+        if (beforeQuickSettings) {
+            const sheet = this._scenePanelLight();
+            const quickSettings = Main.panel.statusArea.quickSettings;
+            for (const button of this._panelInkButtons()) {
+                if (button !== quickSettings)
+                    setClass(button, PANEL_LIGHT, sheet);
+            }
+            return;
+        }
         if (this._panelInkPaint)
             global.stage.disconnect(this._panelInkPaint);
         this._panelInkPaint = 0;
+        if (this._panelInkIdle)
+            GLib.source_remove(this._panelInkIdle);
+        this._panelInkIdle = 0;
         if (afterPaint && this._holdPanelInk) {
-            this._panelInkPaint = global.stage.connect('after-paint', () => this._finishPanelInk());
+            this._panelInkPaint = global.stage.connect('after-paint', () => {
+                if (this._panelInkIdle)
+                    return;
+                let split = this._scenePanelLight() !== this._panelInkLight;
+                // Let input run between the restyles. Both slices have higher
+                // priority than Clutter redraw, so the strip and ink paint together.
+                this._panelInkIdle = GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
+                    if (split) {
+                        split = false;
+                        this._finishPanelInk(false, false, true);
+                        return GLib.SOURCE_CONTINUE;
+                    }
+                    this._panelInkIdle = 0;
+                    this._finishPanelInk();
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
             global.stage.queue_redraw();
             return;
         }
@@ -1975,6 +2234,8 @@ export class LoginScreen {
         const animated = motionEnabled();
         const transition = this._userTransition = {item, reverse, bouncerActors, faded: []};
         this.page = reverse ? 'users' : 'bouncer';
+        if (!reverse)
+            this._cancelPromptStyleWarm();
         dialog._notListedButton.reactive = false;
         for (const actor of [...bouncerActors, selection]) {
             actor.remove_transition('opacity');
@@ -2010,6 +2271,7 @@ export class LoginScreen {
         };
         const warmUp = () => {
             stage();
+            this._dressPromptUser();
             prompt.show();
             if (reverse)
                 this._hideBanner();
@@ -2453,7 +2715,10 @@ export class LoginScreen {
         this._scenes.clear();
         this._loginSettings.disconnectObject(this);
         St.Settings.get().disconnectObject(this);
-        setClass(Main.panel, PANEL_LIGHT, this._panelLight);
+        for (const button of Object.values(Main.panel.statusArea))
+            setClass(button, PANEL_LIGHT, false);
+        if (!dying && this._a11y)
+            setClass(this._a11y, PANEL_LIGHT, false);
         this._scene = this._sceneRequest = this._sharedBackdrop = null;
         this._focus.destroy();
         releaseGreeterImage(this._wallpaperLoad?.image, this);
@@ -2621,6 +2886,8 @@ export class LoginScreen {
             syncRing();
             this._prefetchGreeterScenes();
         }, 'key-focus-out', () => {
+            // All four tile states share a style. Clear both stock flags in one restyle.
+            item.set_style_pseudo_class(gridFocusOutStyle(item.get_style_pseudo_class()));
             if (this._sceneFocusItem === item && !item.hover)
                 this._sceneFocusItem = null;
             syncRing();
@@ -2634,12 +2901,13 @@ export class LoginScreen {
         ensureGridItemStyle(item);
     }
 
-    _dressPromptUser() {
+    _dressPromptUser(palette, ink) {
         const prompt = this.dialog._authPrompt;
         const widget = prompt._userWell.child;
         if (!widget)
             return;
-        const {palette} = this.theme;
+        palette ??= this.theme.palette;
+        ink ??= prompt._chromeosInk?.text ?? palette.onSurface;
         this._dressAvatar(widget._avatar, palette, true);
         let saved = this._promptUsers.get(widget);
         if (!saved) {
@@ -2647,7 +2915,7 @@ export class LoginScreen {
             this._promptUsers.set(widget, saved);
             widget.connectObject('destroy', () => this._promptUsers.delete(widget), this);
         }
-        syncBouncerUser(saved, false, palette, prompt._chromeosInk?.text ?? palette.onSurface);
+        syncBouncerUser(saved, false, palette, ink);
     }
 
     _syncPods() {
@@ -2794,8 +3062,25 @@ export class LoginScreen {
         });
     }
 
-    _wallpaperSupportsDarkText(area) {
-        return supportsDarkText(wallpaperRegion(this._wallpaper, 'zoom', Main.layoutManager.primaryMonitor, area));
+    _clockSampleKey(area) {
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!area || !monitor)
+            return null;
+        const {width, height} = monitor;
+        return JSON.stringify([width, height, area]);
+    }
+
+    _wallpaperClockInk(pixbuf, area, key) {
+        const cached = this._clockWallpaperSamples.get(pixbuf);
+        if (cached?.key === key)
+            return cached.darkInk;
+        const darkInk = this._wallpaperSupportsDarkText(pixbuf, area);
+        this._clockWallpaperSamples.set(pixbuf, {key, darkInk});
+        return darkInk;
+    }
+
+    _wallpaperSupportsDarkText(pixbuf, area) {
+        return supportsDarkText(wallpaperRegion(pixbuf, 'zoom', Main.layoutManager.primaryMonitor, area));
     }
 
     _syncGreeterScene() {
@@ -2855,18 +3140,18 @@ export class LoginScreen {
         this._gridSwipe.enabled = this._gridSwipeAvailable();
         if (dialog._disableUserList)
             dialog._notListedButton.hide();
-        if (!this._userTransition?.running)
+        if (this.page !== 'users' && !this._userTransition?.running)
             this._dressPromptUser();
         this._syncOtherUser();
         const area = this._curtain.area;
-        const sampleKey = JSON.stringify(area);
+        const sampleKey = this._clockSampleKey(area);
         const clockPalette = this._scene?.palette ?? this._devicePalette ?? palette;
         if (!moving && (this._sampleArea !== sampleKey || this._sampleWallpaper !== this._wallpaper ||
             this._sampleClockPalette !== clockPalette)) {
             this._sampleArea = sampleKey;
             this._sampleWallpaper = this._wallpaper;
             this._sampleClockPalette = clockPalette;
-            const light = this._wallpaper && area && this._wallpaperSupportsDarkText(area);
+            const light = this._wallpaper && sampleKey && this._wallpaperClockInk(this._wallpaper, area, sampleKey);
             const clockColor = light ? clockPalette.clockLight : clockPalette.clock;
             this._curtain.face.setColor(clockColor);
             setStyle(this._curtain.date, `color: ${light ? '#1f1f1f' : '#ffffff'};`);
@@ -2961,6 +3246,13 @@ export class LoginScreen {
         if (!this._enabled)
             return;
         this._enabled = false;
+        this._cancelPromptStyleWarm();
+        if (this._gridStyleWarmId)
+            GLib.source_remove(this._gridStyleWarmId);
+        this._gridStyleWarmId = 0;
+        this._warmedPanelStyle = null;
+        this._warmedPromptStyles = null;
+        this._queueGreeterTheme(true);
         if (!dying) {
             this._clearPickField();
             this._clearUsernameFade();
@@ -2975,6 +3267,9 @@ export class LoginScreen {
         this._themeContext.disconnectObject(this);
         const dialog = this.dialog;
         const prompt = dialog._authPrompt;
+        if (!dying && this._primedPromptWidget && this._primedPromptWidget === prompt._userWell.child)
+            prompt.setUser(null);
+        this._primedPromptWidget = null;
         this._injections.clear();
         for (const [target, name, descriptor] of this._savedMethods) {
             if (descriptor)
@@ -3037,7 +3332,6 @@ export class LoginScreen {
         dialog.remove_style_class_name('andromeda-login-light');
         dialog.remove_style_class_name('andromeda-login-many');
         dialog.remove_style_class_name('andromeda-login-wide');
-        dialog._bottomButtonGroup.style = this._bottomStyle;
         dialog.style = this._style;
         this._restoreUserGrid();
         dialog._notListedButton.child.text = this._otherText;

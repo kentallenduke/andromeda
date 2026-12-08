@@ -10,7 +10,7 @@ import sys
 
 
 @contextmanager
-def open_directory(path):
+def open_directory(path, *, owner=None, create=True):
     # Walk from / so O_NOFOLLOW applies to each component of the path.
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as stack:
@@ -19,10 +19,16 @@ def open_directory(path):
             try:
                 directory = os.open(part, flags, dir_fd=directory)
             except FileNotFoundError:
+                if not create:
+                    raise
                 with suppress(FileExistsError):
                     os.mkdir(part, 0o755, dir_fd=directory)
                 directory = os.open(part, flags, dir_fd=directory)
             stack.callback(os.close, directory)
+            if owner is not None:
+                info = os.fstat(directory)
+                if info.st_uid != owner or info.st_mode & 0o022:
+                    raise PermissionError(f'Untrusted system directory: {path}')
         yield directory
 
 
@@ -63,9 +69,7 @@ def publish(directory, name, contents, *, replace):
             os.unlink(staged, dir_fd=directory)
 
 
-def main():
-    source, target = sys.argv[1:]
-    destdir = os.environ.get('DESTDIR', '')
+def install(source, target, destdir):
     destination = Path(destdir + target).absolute()
     contents = Path(source).read_bytes()
     os.umask(0o022)
@@ -89,7 +93,7 @@ def main():
         if matches is None:
             try:
                 if publish(directory, name, contents, replace=False):
-                    return
+                    return contents
             except OSError as error:
                 # A read-only or full policy folder must not stop the rest of the install.
                 print(f'Warning: could not install {target} ({error}); '
@@ -103,4 +107,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    source, target, *options = sys.argv[1:]
+    destdir = os.environ.get('DESTDIR', '')
+    if destdir or not options:
+        install(source, target, destdir)

@@ -15,9 +15,11 @@ import {BackgroundMenu} from 'resource:///org/gnome/shell/ui/backgroundMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {deferIconScales} from '../lib/deskIcon.js';
 import {addSoftShadow, prepareShadowAtlas, removeSoftShadow} from '../lib/softShadow.js';
 import {RevealBounds, RevealClip} from '../lib/roundedClip.js';
 import {cancelFirstPaint, holdFirstPaint, iconsReady, MenuMotion} from '../lib/menuMotion.js';
+import {TrayRowsLayout} from '../lib/menuTray.js';
 import {trackDesktopMenuFocus} from '../lib/desktopMenuFocus.js';
 import {desktopHost, enumerate, io, watchDesktop} from '../lib/desktopStore.js';
 import {pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant} from '../lib/desktopWallpapers.js';
@@ -34,7 +36,11 @@ const unit = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 // shrank the wallpaper previews to pills and cut the toggle labels: 296 dp keeps the
 // previews' proportions legible and fits the labels (user, 2026-11-10).
 const MENU_WIDTH = 296;
-const ROW_HEIGHT = 52;
+const TRAY_ROW_HEIGHT = 46;
+// The tray adds 4 dp padding on each side, plus 2/4/4 dp top/side/bottom margins.
+const TRAY_WIDTH_INSET = 16;
+const TRAY_HEIGHT_INSET = 14;
+const HOME_CARD_BOTTOM_PADDING = 6;
 const SECTION_VISIBLE_ROWS = 7;
 // Material 3 Expressive multi-browse carousel: one large, one medium and one small item, 8 dp
 // apart, with 28 dp (extra-large) corners. 144 + 72 + 40 + 2 * 8 = 272 = MENU_WIDTH - 2 * 12.
@@ -165,6 +171,16 @@ class SectionReveal extends St.Widget {
     }
 });
 
+const DesktopTrayScroll = GObject.registerClass(
+class DesktopTrayScroll extends St.ScrollView {
+    _init(box) {
+        // Keep PopupMenuBase's row box and give its scrollbar full-height rows.
+        box.layout_manager = new TrayRowsLayout();
+        super._init({child: box, reactive: true, overlay_scrollbars: true,
+            hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC});
+    }
+});
+
 // Clutter 51 only has aspect-fit gravity. Allocate the cached texture to cover
 // this rounded viewport, without resizing/restyling from allocation signals.
 const WallpaperThumbnail = GObject.registerClass(
@@ -290,7 +306,7 @@ class SectionWarmPaint extends St.Widget {
         this.add_accessible_state(Atk.StateType.HORIZONTAL);
         this.set_opacity_override(1);
         this.set_offscreen_redirect(Clutter.OffscreenRedirect.ALWAYS);
-        this._rows = rows.map(row => ({row, height: Math.max(ROW_HEIGHT * unit(), row.get_preferred_height(width)[1]),
+        this._rows = rows.map(row => ({row, height: Math.ceil(row.get_preferred_height(width)[1]),
             clone: new Clutter.Clone({source: row})}));
         this._width = width;
         this._height = Math.max(1, ...this._rows.map(item => item.height));
@@ -313,7 +329,6 @@ class SectionWarmPaint extends St.Widget {
 
     vfunc_paint(context) {
         super.vfunc_paint(context);
-        this.visited = true;
         this.painted = this._rows.every(({row}) => iconsReady(row));
         this._traceWork?.(this.painted ? 'section-rows-paint' : 'section-icons-pending');
     }
@@ -372,7 +387,6 @@ class MenuSurface extends St.Widget {
     resetHeight() {
         this._contentBounds.height = 0;
         this._state.menu.box.invalidate_paint_volume();
-        this._state.menu.box.queue_relayout();
     }
 
     vfunc_allocate(box) {
@@ -643,6 +657,12 @@ class ExpandRow extends PopupMenu.PopupMenuItem {
 
 const HomeSwitch = GObject.registerClass(
 class HomeSwitch extends PopupMenu.PopupSwitchMenuItem {
+    _init(label, active, gicon) {
+        super._init(label, active);
+        this.insert_child_below(new St.Bin({style_class: 'andromeda-desktop-rev2-icon',
+            child: new St.Icon({gicon, icon_size: 20})}), this.label);
+    }
+
     activate() {
         this.toggle();
     }
@@ -863,8 +883,7 @@ export class DesktopMenuFeature {
             'notify::width', () => {
                 const width = menu.box.width;
                 if ([state.toggles, state.templates].some(owner =>
-                    owner.rowsPaintedWidth && owner.rowsPaintedWidth !== width) ||
-                    state.renderWidth && state.renderWidth !== width)
+                    owner.rowsPaintedWidth && owner.rowsPaintedWidth !== width))
                     this._invalidateWarm(state);
             }, this);
         background.connectObject('resource-scale-changed', () => {
@@ -894,7 +913,6 @@ export class DesktopMenuFeature {
                 }
             }, 'destroy', () => {
                 state.anchor = null;
-                this._cancelMenuWarmup(state, true);
                 this._releaseShadows(state);
                 this._clearWarmWatches(state, true);
                 state.background?.disconnectObject(state);
@@ -912,6 +930,7 @@ export class DesktopMenuFeature {
                 menu.disconnectObject(this);
             }, this);
         const wallpaper = menu._settingsActions['gnome-background-panel.desktop'];
+        state.releaseIconScales = deferIconScales(menu.box);
         for (const [id, item] of Object.entries(menu._settingsActions)) {
             const saved = this._watchChild(state, item);
             saved.visible = item.visible;
@@ -974,16 +993,16 @@ export class DesktopMenuFeature {
             this._icon('andromeda-expand-more-symbolic'));
         state.home.addMenuItem(state.homeRow);
         state.toggles = new PopupMenu.PopupMenuSection();
-        state.toggles.actor.add_style_class_name('andromeda-desktop-home-toggles');
         this._initSection(state.toggles, state.homeRow);
         state.home.addMenuItem(state.toggles);
         state.switches = new Map();
-        for (const [key, label] of [['desktop-icons-enabled', 'Desktop icons'],
-            ['desktop-drives-enabled', 'Mounted drives'],
-            ['taskbar-always-show', 'Always show Taskbar'], ['desktop-widgets-enabled', 'Show widgets']]) {
-            const item = new HomeSwitch(label, this._settings.get_boolean(key));
+        for (const [key, label, icon] of [['desktop-icons-enabled', 'Desktop icons', 'andromeda-desktop-symbolic'],
+            ['desktop-drives-enabled', 'Mounted drives', 'andromeda-drive-symbolic'],
+            ['taskbar-always-show', 'Always show Taskbar', 'andromeda-bottom-panel-open-symbolic'],
+            ['desktop-widgets-enabled', 'Show widgets', 'andromeda-widgets-symbolic']]) {
+            const item = new HomeSwitch(label, this._settings.get_boolean(key), this._icon(icon));
             item.add_style_class_name('andromeda-desktop-rev2-row');
-            item.add_style_class_name('andromeda-desktop-toggle-row');
+            item.add_style_class_name('andromeda-desktop-tray-row');
             // Long labels wrap to a second line instead of ellipsizing.
             item.label.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
                 ellipsize: Pango.EllipsizeMode.NONE});
@@ -995,12 +1014,12 @@ export class DesktopMenuFeature {
             state.toggles.addMenuItem(item);
             state.switches.set(key, item);
         }
-        state.more = desktopMenuItem('More home settings', this._icon('andromeda-settings-symbolic'), () => {
+        state.more = desktopMenuItem('More home settings', this._icon('andromeda-open-symbolic'), () => {
             menu.close();
             this._settings.set_string('prefs-initial-page', 'home-screen');
             this._extension.openPreferences();
         });
-        state.more.add_style_class_name('andromeda-desktop-more-settings');
+        state.more.add_style_class_name('andromeda-desktop-tray-row');
         state.toggles.addMenuItem(state.more);
         menu.addMenuItem(state.home);
         state.own.push(state.home);
@@ -1026,11 +1045,11 @@ export class DesktopMenuFeature {
                     return;
                 this._desktopReady = true;
                 for (const state of this._menus.values())
-                    this._queueMenuWarmup(state);
+                    this._queueShadowWarmup(state);
             });
         } else if (this._desktopReady) {
             for (const state of this._menus.values())
-                this._queueMenuWarmup(state);
+                this._queueShadowWarmup(state);
         }
     }
 
@@ -1079,7 +1098,6 @@ export class DesktopMenuFeature {
 
     _suspendWarmup() {
         for (const state of this._menus.values()) {
-            this._cancelMenuWarmup(state);
             if (state.shadowsPending || Main.sessionMode.currentMode !== 'user')
                 this._releaseShadows(state);
         }
@@ -1095,8 +1113,7 @@ export class DesktopMenuFeature {
             this._suspendWarmup();
             return;
         }
-        // Visibility/grab signals may arrive on an unmap stack. Cleanup must
-        // leave it, but run before either the next frame or low-priority work.
+        // Run before low-priority atlas jobs and after visibility/grab changes settle.
         this._warmSyncIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             this._warmSyncIdle = 0;
             for (const actor of this._warmPopups) {
@@ -1110,13 +1127,16 @@ export class DesktopMenuFeature {
                 this._suspendWarmup();
             } else {
                 for (const state of this._menus.values())
-                    this._queueMenuWarmup(state);
+                    this._queueShadowWarmup(state);
             }
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _prepareShadows(state) {
+    _queueShadowWarmup(state) {
+        if (!this._enabled || !this._desktopReady || this._menus.get(state.menu) !== state ||
+            state.menu.isOpen || state.menu.actor.visible || this._warmupBlocked())
+            return;
         const scale = unit(), resourceScale = state.background.get_resource_scale();
         const key = `${scale}:${resourceScale}`;
         if (state.shadowKey === key)
@@ -1124,28 +1144,26 @@ export class DesktopMenuFeature {
         this._releaseShadows(state);
         state.shadowKey = key;
         state.shadowsPending = 2;
+        // Warm only the atlases while closed. Cloning live rows allocates the
+        // hidden menu's content and queues stage frames when the clones are removed.
         // These are the effective POPUP_SHADOW sigma and the two fixed radii,
         // in stage coordinates; resource scale controls only atlas resolution.
         state.shadowPreparations = [24, 28].map(radius => prepareShadowAtlas(
             Math.max(25 * scale, 0.5 / resourceScale), radius * scale, resourceScale, () => {
                 if (!this._enabled || this._menus.get(state.menu) !== state || state.shadowKey !== key)
                     return;
-                if (--state.shadowsPending === 0)
-                    this._queueMenuWarmup(state);
+                state.shadowsPending--;
             }));
     }
 
     _invalidateWarm(state, sections = [state.toggles, state.templates]) {
         if (!this._enabled || this._menus.get(state.menu) !== state)
             return;
-        state.warmDirty = true;
-        state.renderWarm = false;
         for (const section of sections) {
             section.rowsPaintedWidth = null;
             section.warmVersion = (section.warmVersion ?? 0) + 1;
         }
         this._queueGroups(state);
-        this._queueMenuWarmup(state);
     }
 
     _clearWarmWatches(state, gone = false) {
@@ -1212,117 +1230,19 @@ export class DesktopMenuFeature {
         }
     }
 
-    _cancelMenuWarmup(state, gone = false) {
-        if (state.menuWarmIdle)
-            GLib.source_remove(state.menuWarmIdle);
-        if (state.menuWarmPaintId)
-            global.stage.disconnect(state.menuWarmPaintId);
-        state.menuWarmIdle = state.menuWarmPaintId = 0;
-        if (state.menuWarmPaint && !state.menuWarmPaint.gone) {
-            state.menuWarmPaint.destroy();
-            if (!gone)
-                state.menu.box.queue_relayout();
-        }
-        state.menuWarmPaint = state.warmPlan = null;
-    }
-
-    _queueMenuWarmup(state) {
-        if (!this._enabled || !this._desktopReady || this._menus.get(state.menu) !== state ||
-            state.menuWarmIdle || state.menuWarmPaintId || state.menu.isOpen || state.menu.actor.visible ||
-            this._warmupBlocked())
-            return;
-        const width = MENU_WIDTH * unit();
-        if (state.renderWarm && state.renderWidth === width && !state.warmDirty)
-            return;
-        state.menuWarmIdle = GLib.idle_add(GLib.PRIORITY_LOW, () => {
-            state.menuWarmIdle = 0;
-            if (!this._enabled || this._menus.get(state.menu) !== state ||
-                this._warmupBlocked() || state.menu.isOpen || state.menu.actor.visible)
-                return GLib.SOURCE_REMOVE;
-            this._prepareShadows(state);
-            if (state.shadowsPending)
-                return GLib.SOURCE_REMOVE;
-            if (state.warmDirty || state.warmPlan?.width !== width) {
-                this._cancelMenuWarmup(state);
-                state.warmDirty = false;
-            }
-            if (state.menuWarmPaint) {
-                state.menuWarmPaint.destroy();
-                state.menuWarmPaint = null;
-                state.menu.box.queue_relayout();
-            }
-            if (!state.warmPlan) {
-                const unified = this._extension._unifiedMenus;
-                unified?.watch(state.menu);
-                unified?._sharpenSeparators(state.menu.box);
-                const sections = [state.toggles, state.templates].filter(section => section.rowsPaintedWidth !== width);
-                const actors = [];
-                const walk = actor => {
-                    if ([state.toggles, state.templates].some(section => section.actor === actor && !sections.includes(section)))
-                        return;
-                    actors.push(actor);
-                    for (const child of actor.get_children())
-                        walk(child);
-                };
-                walk(state.surface);
-                const hidden = sections.flatMap(section => section._getMenuItems().filter(row => row.visible));
-                state.warmPlan = {width, styles: actors, sizes: [...actors].reverse(),
-                    paints: [state.surface, ...hidden], sections, painted: true};
-            }
-            const plan = state.warmPlan;
-            // Bound JS work and let each native style/size query finish separately.
-            // No menu open, mapping, grab, focus or animation state is synthesized.
-            const actor = plan.styles.shift();
-            const sizeActor = actor ? null : plan.sizes.shift();
-            if (actor instanceof St.Widget)
-                actor.ensure_style();
-            if (sizeActor) {
-                sizeActor.get_preferred_width(-1);
-                sizeActor.get_preferred_height(width);
-            }
-            if (actor || sizeActor) {
-                this._queueMenuWarmup(state);
-                return GLib.SOURCE_REMOVE;
-            }
-            const source = plan.paints.shift();
-            if (source) {
-                const paint = state.menuWarmPaint = new SectionWarmPaint([source], width, event => state.traceWork?.(event));
-                paint.set_size(width, paint._height);
-                const monitor = Main.layoutManager.findMonitorForActor(state.background);
-                paint.set_position((monitor?.x ?? 0) + 8 * unit(), (monitor?.y ?? 0) + 8 * unit());
-                Main.layoutManager.uiGroup.add_child(paint);
-                state.menuWarmPaintId = global.stage.connect('after-paint', () => {
-                    global.stage.disconnect(state.menuWarmPaintId);
-                    state.menuWarmPaintId = 0;
-                    plan.painted &&= !!paint.visited;
-                    // One actual paint per source. Async icon/content notifications
-                    // invalidate and schedule another pass; never poll for readiness.
-                    this._queueMenuWarmup(state);
-                });
-                global.stage.queue_redraw();
-            } else {
-                state.renderWarm = plan.painted;
-                state.renderWidth = width;
-                for (const section of plan.sections) {
-                    if (plan.painted && section._getMenuItems().every(iconsReady))
-                        section.rowsPaintedWidth = width;
-                }
-                state.warmPlan = null;
-            }
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
     _initSection(section, row, scrollable = false) {
         section.row = row;
-        if (scrollable) {
-            // Keep PopupMenuBase's row box, as stock PopupSubMenu does.
-            section.box.add_accessible_state(Atk.StateType.HORIZONTAL);
-            section.scroll = new St.ScrollView({child: section.box, reactive: true,
-                hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
-                overlay_scrollbars: true, style: `max-height: ${SECTION_VISIBLE_ROWS * ROW_HEIGHT}px;`});
-        }
-        section.actor = new SectionReveal(section.scroll ?? section.box);
+        section.box.add_accessible_state(Atk.StateType.HORIZONTAL);
+        section.scroll = null;
+        if (scrollable)
+            section.scroll = new DesktopTrayScroll(section.box);
+        // Keep tray padding outside the scroll view's keyboard-focus coordinates.
+        const tray = scrollable ? new St.Bin({child: section.scroll}) : section.box;
+        tray.add_style_class_name('andromeda-menu-tray');
+        const content = scrollable ? tray : new St.Bin({child: tray,
+            style_class: 'andromeda-desktop-home-tray-frame'});
+        content.add_accessible_state(Atk.StateType.HORIZONTAL);
+        section.actor = new SectionReveal(content);
         section.actor._delegate = section;
         section.actor.connect('destroy', () => {
             section.gone = true;
@@ -1336,15 +1256,15 @@ export class DesktopMenuFeature {
 
     _addNewActions(state) {
         const section = state.templates;
-        for (const [label, action] of [['Folder', host => host.newFolder()],
-            ['Shortcut to file…', host => host.addShortcut(false)],
-            ['Shortcut to folder…', host => host.addShortcut(true)]]) {
-            const item = desktopMenuItem(label, null, () => {
+        for (const [label, icon, action] of [['Folder', 'andromeda-folder-new-symbolic', host => host.newFolder()],
+            ['Shortcut to file…', 'andromeda-file-shortcut-symbolic', host => host.addShortcut(false)],
+            ['Shortcut to folder…', 'andromeda-folder-shortcut-symbolic', host => host.addShortcut(true)]]) {
+            const item = desktopMenuItem(label, this._icon(icon), () => {
                 state.menu.close();
                 const host = desktopHost();
                 host?.run(() => action(host));
             });
-            item.add_style_class_name('andromeda-desktop-new-action');
+            item.add_style_class_name('andromeda-desktop-tray-row');
             item.label.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
                 ellipsize: Pango.EllipsizeMode.NONE});
             item.label.x_expand = true;
@@ -1385,24 +1305,21 @@ export class DesktopMenuFeature {
         holdFirstPaint(owner, actor, start, ready);
     }
 
-    _sectionHeight(state, section, warm = false) {
-        const width = state.menu.box.allocation.get_width() || MENU_WIDTH * unit();
-        const rows = section._getMenuItems().filter(item => item.visible);
-        const style = actor => {
-            if (actor instanceof St.Widget)
-                actor.ensure_style();
-            for (const child of actor.get_children())
-                style(child);
-        };
-        const natural = rows.reduce((sum, item) => {
-            if (warm) {
-                style(item);
-                item.get_preferred_width(-1);
-            }
-            return sum + (item.get_preferred_height?.(width)[1] ?? 0);
-        }, 0);
-        return Math.min(section.scroll ? SECTION_VISIBLE_ROWS * ROW_HEIGHT * unit() : Infinity,
-            Math.max(rows.length * ROW_HEIGHT * unit(), natural));
+    _sectionWidth(width) {
+        const scale = unit();
+        const outer = Number.isFinite(width) && width > 0 ? width : MENU_WIDTH * scale;
+        return Math.max(0, outer - TRAY_WIDTH_INSET * scale);
+    }
+
+    _sectionHeight(state, section, rows) {
+        if (!rows.length)
+            return 0;
+        const width = this._sectionWidth(state.menu.box.allocation.get_width());
+        const page = section.scroll ? rows.slice(0, SECTION_VISIBLE_ROWS) : rows;
+        const scale = unit();
+        const inset = TRAY_HEIGHT_INSET + (section.scroll ? 0 : HOME_CARD_BOTTOM_PADDING);
+        return page.reduce((height, row) => height + Math.max(TRAY_ROW_HEIGHT * scale,
+            row.get_preferred_height(width)[1]), inset * scale);
     }
 
     _cancelSectionWarmup(state) {
@@ -1434,11 +1351,20 @@ export class DesktopMenuFeature {
         const width = state.menu.box.allocation.get_width() || MENU_WIDTH * unit();
         if (section.rowsPaintedWidth === width || section.warmPaint || section.gone || section.toggleHeight > 0)
             return;
-        this._sectionHeight(state, section, true);
         const rows = section._getMenuItems().filter(row => row.visible);
         if (!rows.length)
             return;
-        const paint = section.warmPaint = new SectionWarmPaint(rows, width, event => state.traceWork?.(event));
+        const style = actor => {
+            if (actor instanceof St.Widget)
+                actor.ensure_style();
+            for (const child of actor.get_children())
+                style(child);
+        };
+        for (const row of rows) {
+            style(row);
+            row.get_preferred_width(-1);
+        }
+        const paint = section.warmPaint = new SectionWarmPaint(rows, this._sectionWidth(width), event => state.traceWork?.(event));
         const version = section.warmVersion;
         state.surface.add_child(paint);
         state.surface.queue_relayout();
@@ -1492,9 +1418,10 @@ export class DesktopMenuFeature {
         const retarget = section.expanded === expanded;
         section.expanded = expanded;
         const actor = section.actor;
-        // A wrapped label makes its row taller than 52 dp: measure the natural height
+        // A wrapped label can make its row taller than 46 dp: measure the natural height
         // (outside allocation) at the menu's current width.
-        const fullHeight = Math.round(this._sectionHeight(state, section));
+        const rows = section._getMenuItems().filter(item => item.visible);
+        const fullHeight = Math.round(this._sectionHeight(state, section, rows));
         actor.setContentHeight(fullHeight);
         state.surface.reserveHeight();
         const startHeight = section.expandTimeline || retarget ? section.toggleHeight : section.expanded ? 0 : fullHeight;
@@ -1572,13 +1499,9 @@ export class DesktopMenuFeature {
             enabled: () => this._enabled && this._menus.get(state.menu) === state,
             ready: () => iconsReady(state.menu.box) && !state.thumbnails?.some(({button, thumbnail}) => button.visible &&
                 !thumbnail.failed && (!thumbnail._painted || thumbnail._refresh)),
-            beforeOpen: () => {
-                this._cancelMenuWarmup(state);
-                this._cancelSectionWarmup(state);
-            },
+            beforeOpen: () => this._cancelSectionWarmup(state),
             afterOpen: () => this._queueSectionWarmup(state),
             beforeClose: () => {
-                this._cancelMenuWarmup(state);
                 this._cancelSectionWarmup(state);
                 for (const section of [state.toggles, state.templates]) {
                     this._cancelFirstPaint(section);
@@ -1630,6 +1553,7 @@ export class DesktopMenuFeature {
             item.insert_child_below(new St.Bin({style_class: 'andromeda-desktop-rev2-icon',
                 child: new St.Icon({gicon: icon ?? new Gio.ThemedIcon({name: 'text-x-generic-symbolic'}),
                     icon_size: 20})}), item.label);
+            item.add_style_class_name('andromeda-desktop-tray-row');
             item.templateFile = file;
             item.templateIcon = icon?.to_string() ?? null;
             item.connect('key-focus-in', () => ensureActorVisibleInScrollView(section.scroll, item));
@@ -1668,7 +1592,7 @@ export class DesktopMenuFeature {
         state.later = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             state.later = 0;
             this._regroup(state);
-            this._queueMenuWarmup(state);
+            this._queueShadowWarmup(state);
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -1706,15 +1630,14 @@ export class DesktopMenuFeature {
         state.widgets.setSensitive(!!host?._ready);
         for (const [key, item] of state.switches)
             item.setToggleState(this._settings.get_boolean(key));
-        const children = state.menu.box.get_children();
-        const rows = children.flatMap(child => child === state.templates.actor ? [child, ...templates] : [child]);
+        const rows = state.menu.box.get_children();
         for (const [child, saved] of state.children) {
             if (!rows.includes(child)) {
                 this._restoreChild(child, saved);
                 state.children.delete(child);
             }
         }
-        const submenus = new Set(children.filter(child => child instanceof PopupMenu.PopupSubMenuMenuItem)
+        const submenus = new Set(rows.filter(child => child instanceof PopupMenu.PopupSubMenuMenuItem)
             .map(item => item.menu.actor));
         const desired = new Map();
         const shape = (row, first, last) => {
@@ -1749,7 +1672,7 @@ export class DesktopMenuFeature {
                 names.push('andromeda-desktop-rev2-row', 'andromeda-desktop-rev2-main');
                 if (!this._hasIcon(child))
                     names.push('andromeda-desktop-rev2-no-icon');
-                if (child.visible && (!templates.includes(child) || state.templates.actor.visible))
+                if (child.visible)
                     group.push(child);
             } else if (child === state.templates.actor) {
                 continue;
@@ -1764,9 +1687,6 @@ export class DesktopMenuFeature {
         }
         endGroup();
         shape(state.homeRow, true, !state.toggles.actor.visible);
-        const toggles = [...state.switches.values()].filter(item => item.visible);
-        for (const item of state.switches.values())
-            shape(item, false, item === toggles.at(-1));
         for (const [row, names] of desired) {
             // One final assignment preserves foreign classes and never exposes an
             // intermediate row/corner shape to St's synchronous style machinery.
@@ -2023,7 +1943,7 @@ export class DesktopMenuFeature {
         for (const state of this._menus?.values() ?? []) {
             const {menu} = state;
             state.anchor = null;
-            cleanup(() => this._cancelMenuWarmup(state));
+            cleanup(() => state.releaseIconScales?.());
             cleanup(() => this._releaseShadows(state));
             cleanup(() => this._clearWarmWatches(state));
             cleanup(() => state.background?.disconnectObject(state));

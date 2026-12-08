@@ -26,7 +26,7 @@ import {audioDeviceName} from '../lib/audioDevice.js';
 import {acquireOutputIcons} from '../lib/audioIcons.js';
 import {wrapTileLabel, restoreTileLabel, tileLabelsBox} from '../lib/labelMarquee.js';
 import {MotionTrace} from '../lib/motionTrace.js';
-import {peripheralAlertLevel, peripheralBatteryText} from '../lib/peripheralBattery.js';
+import {peripheralAlertLevel, peripheralBatteryText, peripheralChipScrollValue} from '../lib/peripheralBattery.js';
 import {resetPopupAnchor} from '../lib/popupAnchor.js';
 import {PullDownMenu} from '../lib/pullDownMenu.js';
 import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
@@ -46,18 +46,22 @@ let mediaModule = null;
 // follow the fingers and stretch past full; without motion, act once at 56 px.
 const SWIPE_FINGERS = 4;
 
-// Positions an actor at its source's allocation plus the offsets of the given X and Y
-// BindConstraints. Unlike BindConstraint, it doesn't fall back to (0, 0) while the source
-// awaits relayout.
+// Keeps the submenu overlay aligned to the popup's stored allocations.
 const AllocationBindConstraint = GObject.registerClass({
     GTypeName: 'AndromedaAllocationBindConstraint',
 },
 class AllocationBindConstraint extends Clutter.Constraint {
-    constructor(source, xBinding, yBinding) {
+    constructor(source, grid, xBinding, yBinding) {
         super();
         this._source = source;
+        this._grid = grid;
         this._xBinding = xBinding;
         this._yBinding = yBinding;
+    }
+
+    vfunc_update_preferred_size(_actor, direction, _forSize, minimum, natural) {
+        // The box pointer already requests the grid's width for the popup.
+        return direction === Clutter.Orientation.HORIZONTAL ? [0, 0] : [minimum, natural];
     }
 
     vfunc_update_allocation(_actor, box) {
@@ -70,6 +74,9 @@ class AllocationBindConstraint extends Clutter.Constraint {
         if (Number.isFinite(x) && Number.isFinite(y))
             this._origin = [x, y];
         box.set_origin(...(this._origin ?? [0, 0]));
+        const width = this._grid.allocation.get_width();
+        if (Number.isFinite(width))
+            box.set_size(width, box.get_height());
     }
 });
 
@@ -822,10 +829,8 @@ export class QuickSettingsFeature {
         batteryIcon.connect('repaint', () => {
             const cr = batteryIcon.get_context();
             if (state) {
-                const fg = batteryIcon.get_theme_node().get_foreground_color();
                 const [, height] = batteryIcon.get_surface_size();
-                paintBattery(cr, state,
-                    0.2126 * fg.red + 0.7152 * fg.green + 0.0722 * fg.blue > 127, height);
+                paintBattery(cr, state, batteryIcon.get_theme_node().get_foreground_color(), height);
             }
             cr.$dispose();
         });
@@ -1055,14 +1060,11 @@ export class QuickSettingsFeature {
                 content.add_child(label);
                 content.add_child(bolt);
                 button.connectObject('clicked', this._openPeripheralPower, 'key-focus-in', () => {
-                    const {x1, x2} = button.allocation;
                     const adjustment = scroll.hadjustment;
                     adjustment.remove_transition('value');
                     const fade = scroll.get_effect('fade')?.fade_margins.left ?? 0;
-                    if (row.get_text_direction() === Clutter.TextDirection.RTL)
-                        adjustment.clamp_page(adjustment.upper - x2 - fade, adjustment.upper - x1 + fade);
-                    else
-                        adjustment.clamp_page(x1 - fade, x2 + fade);
+                    const rtl = row.get_text_direction() === Clutter.TextDirection.RTL;
+                    adjustment.value = peripheralChipScrollValue(button.allocation, adjustment, fade, rtl);
                 }, this);
                 row.add_child(button);
                 chip = {button, icon, label, bolt};
@@ -1115,32 +1117,41 @@ export class QuickSettingsFeature {
         };
     }
 
-    // Submenus live in an overlay that upstream binds to the box pointer's position. A
-    // BindConstraint reads the source's x/y, which is 0 while the source is marked for
-    // relayout, so anything re-dirtying the menu mid-layout strands an open submenu at the
-    // left of the screen. Swap upstream's bindings for one that reads the box pointer's
-    // last allocation, keeping the offsets upstream maintains on its own constraints.
+    // Read the position and width after the grid is allocated. Stock bindings forward
+    // relayouts immediately, even when disabled. A tile resource-scale update during
+    // stage-view traversal otherwise dirties both the overlay and its grid placeholder.
     _pinOverlay() {
         const overlay = this._menu._overlay;
         const boxPointer = this._menu._boxPointer;
-        const bindings = overlay.get_constraints().filter(c =>
-            c instanceof Clutter.BindConstraint && c.source === boxPointer &&
-            [Clutter.BindCoordinate.X, Clutter.BindCoordinate.Y].includes(c.coordinate));
-        const x = bindings.find(c => c.coordinate === Clutter.BindCoordinate.X);
-        const y = bindings.find(c => c.coordinate === Clutter.BindCoordinate.Y);
-        if (!x || !y)
+        const bindings = overlay.get_constraints().filter(c => c instanceof Clutter.BindConstraint);
+        const x = bindings.find(c => c.source === boxPointer && c.coordinate === Clutter.BindCoordinate.X);
+        const y = bindings.find(c => c.source === boxPointer && c.coordinate === Clutter.BindCoordinate.Y);
+        const width = bindings.find(c => c.source === this._grid && c.coordinate === Clutter.BindCoordinate.WIDTH);
+        if (!x || !y || !width)
             return;
-        for (const c of bindings)
-            c.enabled = false;
-        this._overlayBindings = bindings;
-        this._overlayConstraint = new AllocationBindConstraint(boxPointer, x, y);
+        this._overlayBindings = [x, y, width];
+        for (const c of this._overlayBindings)
+            overlay.remove_constraint(c);
+        this._overlayConstraint = new AllocationBindConstraint(boxPointer, this._grid, x, y);
         overlay.add_constraint(this._overlayConstraint);
+        // Stock writes these offsets in a BEFORE_REDRAW later.
+        const place = () => {
+            if (this._alive(overlay) && Number.isFinite(x.offset) && Number.isFinite(y.offset))
+                overlay.queue_relayout();
+        };
+        x.connectObject('notify::offset', place, this);
+        y.connectObject('notify::offset', place, this);
     }
 
     _restoreOverlay() {
         const overlay = this._menu._overlay;
         const bindings = this._overlayBindings;
-        if (!bindings || !this._alive(overlay))
+        if (!bindings)
+            return;
+        const positions = bindings.slice(0, 2);
+        for (const binding of positions)
+            binding.disconnectObject(this);
+        if (!this._alive(overlay))
             return;
 
         // Removing the grid from the slot clears its allocation while QS is closed.
@@ -1152,10 +1163,10 @@ export class QuickSettingsFeature {
         const release = () => {
             stage.disconnectObject(owner);
             overlay.disconnectObject(owner);
-            for (const binding of bindings)
+            for (const binding of positions)
                 binding.disconnectObject(owner);
         };
-        for (const binding of bindings) {
+        for (const binding of positions) {
             let lastOffset = 0;
             const repair = () => {
                 const offset = binding.offset;
@@ -1172,7 +1183,7 @@ export class QuickSettingsFeature {
 
         overlay.remove_constraint(this._overlayConstraint);
         for (const binding of bindings)
-            binding.enabled = true;
+            overlay.add_constraint(binding);
         stage.queue_redraw();
     }
 
@@ -1401,7 +1412,7 @@ export class QuickSettingsFeature {
             return;
         this._watchActors(item);
         item.add_style_class_name('chromeos-qs-tile');
-        const saved = {labelsToWrap: []};
+        const saved = {labelsToWrap: [], labelEllipses: []};
         this._tiles.set(item, saved);
         item.connectObject('destroy', () => {
             this._tiles.delete(item);
@@ -1414,6 +1425,7 @@ export class QuickSettingsFeature {
             saved.keyboard = this._installKeyboardGlyph(item, contents._icon);
         const [title, subtitle] = focus ? [item.titleLabel, item.subtitleLabel] : [contents._title, contents._subtitle];
         const wrapsTitle = item.constructor.name === 'DoNotDisturbToggle';
+        const rtl = item.get_text_direction() === Clutter.TextDirection.RTL;
         for (const label of [title, subtitle]) {
             // The Quick note subtitle is a colored chip and keeps its ellipsis.
             if (!label || (label === contents._subtitle && item.has_style_class_name('andromeda-qs-quick-note')))
@@ -1424,7 +1436,13 @@ export class QuickSettingsFeature {
                 saved.titleStyle = {label, props: {line_wrap, line_wrap_mode, ellipsize}};
                 // The full name fits on two lines within the dual-target tile.
                 Object.assign(label.clutter_text, {line_wrap: true,
-                    line_wrap_mode: Pango.WrapMode.WORD, ellipsize: Pango.EllipsizeMode.NONE});
+                    line_wrap_mode: Pango.WrapMode.WORD,
+                    ellipsize: rtl ? Pango.EllipsizeMode.END : Pango.EllipsizeMode.NONE});
+            } else if (rtl) {
+                // Let Pango keep the reading start of each title and subtitle, including mixed scripts.
+                const {ellipsize} = label.clutter_text;
+                saved.labelEllipses.push({label, ellipsize});
+                label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             } else {
                 saved.labelsToWrap.push({label});
             }
@@ -1506,10 +1524,11 @@ export class QuickSettingsFeature {
         let idle = 0, fitted = false, showSubtitle = true;
         const titleStyle = wrapsTitle ? title.get_style() : null;
         const titleOpacity = wrapsTitle ? title.opacity : 255;
+        const titleEllipsize = title.clutter_text.ellipsize;
         const restoreTitle = () => {
             title.set_style(titleStyle);
             title.opacity = titleOpacity;
-            title.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+            title.clutter_text.ellipsize = titleEllipsize;
         };
         const cancel = () => {
             if (idle)
@@ -1628,6 +1647,10 @@ export class QuickSettingsFeature {
         const titleStyle = saved.titleStyle;
         if (this._alive(titleStyle?.label))
             Object.assign(titleStyle.label.clutter_text, titleStyle.props);
+        for (const {label, ellipsize} of saved.labelEllipses) {
+            if (this._alive(label))
+                label.clutter_text.ellipsize = ellipsize;
+        }
         if (this._alive(saved.contents)) {
             saved.contents.disconnectObject(this);
             GObject.signal_handler_unblock(saved.contents, saved.forwardId);

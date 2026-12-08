@@ -16,6 +16,68 @@ const assert = (condition, message) => {
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
 const moduleBody = path => read(path).replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+
+{
+    const stage = {key_focus: null};
+    const Clutter = {EventType: {KEY_PRESS: 'key', BUTTON_PRESS: 'button'},
+        ModifierType: {SHIFT_MASK: 1}, KEY_Tab: 'Tab', KEY_ISO_Left_Tab: 'ISO_Left_Tab',
+        EVENT_STOP: true, EVENT_PROPAGATE: false};
+    const TAB_FORWARD = 'forward', TAB_BACKWARD = 'backward';
+    class Widget {
+        keyboard = false;
+        restyles = 0;
+        vfunc_key_focus_in() { this.restyles++; }
+        has_style_class_name() { return this.keyboard; }
+        add_style_class_name() { this.keyboard = true; this.restyles++; }
+        remove_style_class_name() { this.keyboard = false; this.restyles++; }
+    }
+    const {MagicPointerSetup, SetupCard} = new Function('Clutter', 'St', 'GObject', 'global', 'moduleUrl',
+        moduleBody('features/magicPointerSetup.js').replaceAll('import.meta.url', 'moduleUrl') +
+        '\nreturn {MagicPointerSetup, SetupCard};')(Clutter, {BoxLayout: Widget, DirectionType: {TAB_FORWARD, TAB_BACKWARD}},
+        {registerClass: cls => cls}, {stage}, import.meta.url);
+    const setup = new MagicPointerSetup();
+    const card = setup.actor = new SetupCard();
+    const first = new Widget();
+    const second = new Widget();
+    const focus = actor => {
+        if (stage.key_focus === actor)
+            return;
+        stage.key_focus = actor;
+        setup._syncKeyboardFocus();
+    };
+    let target = first, navigation;
+    setup._content = {
+        contains: actor => [first, second].includes(actor),
+        navigate_focus: (...args) => { navigation = args; focus(target); },
+    };
+    setup._keyboard = false;
+    const key = (symbol, state = 0) => setup._captureEvent({type: () => Clutter.EventType.KEY_PRESS,
+        get_key_symbol: () => symbol, get_state: () => state});
+    const click = () => setup._captureEvent({type: () => Clutter.EventType.BUTTON_PRESS});
+
+    card.vfunc_key_focus_in();
+    focus(card);
+    assert(key('Tab') === Clutter.EVENT_STOP && navigation[0] === card && navigation[1] === TAB_FORWARD && navigation[2] &&
+        first.keyboard && first.restyles === 1 && !second.keyboard && card.restyles === 0,
+    'first Tab moves focus and restyles only the focused control');
+    assert(key('Right') === Clutter.EVENT_PROPAGATE && first.restyles === 1,
+        'more keys propagate without changing the focus ring');
+    target = second;
+    assert(key('Tab', Clutter.ModifierType.SHIFT_MASK) === Clutter.EVENT_STOP &&
+        navigation[0] === first && navigation[1] === TAB_BACKWARD && second.keyboard,
+    'Shift+Tab moves the ring to the previous control');
+    assert(click() === Clutter.EVENT_PROPAGATE && !second.keyboard, 'a pointer press hides the current ring');
+    assert(key('Tab') === Clutter.EVENT_STOP && second.keyboard, 'Tab can show the ring while focus stays on the same control');
+    click();
+    focus(first);
+    assert(!first.keyboard, 'pointer focus clears a previously used keyboard class');
+    assert(key('Right') === Clutter.EVENT_PROPAGATE && first.keyboard, 'a key restores the ring on an already focused control');
+    focus(card);
+    assert(key('ISO_Left_Tab') === Clutter.EVENT_STOP && navigation[1] === TAB_BACKWARD && second.keyboard &&
+        card.restyles === 0, 'reverse navigation still works after returning focus to the card');
+    print('Glint setup keyboard focus PASS');
+}
+
 let now = 1000;
 const {SETUP_SCENES, tryDotTarget, setupSceneStyle, drawSetupScene, SetupIllustration} = new Function(
     'Cairo', 'Pango', 'PangoCairo', 'paletteRGB', 'cubicBezier', 'GObject', 'St', 'GLib',
@@ -35,14 +97,43 @@ const font = Pango.FontDescription.from_string('Sans');
 const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 348, 216);
 const cr = new Cairo.Context(surface);
 try {
-    for (const [scene, frames] of [['pointer', [20, 50, 94, 170]], ['wiggle', [24, 44, 118]], ['try', [240]]]) {
+    for (const [scene, frames] of [['pointer', [20, 50, 94, 170]], ['wiggle', [24, 44, 118]]]) {
         const style = setupSceneStyle(scene, sceneColors, ASSISTANTS[0], false, font);
-        const live = {turns: 4, stroke: 32, pips: [1, 1, 0.8, 0.65, 0, 0], hitAge: 240, idleAge: 240};
         for (const frame of frames)
-            drawSetupScene(cr, scene, frame, style, live);
+            drawSetupScene(cr, scene, frame, style);
     }
 } finally {
     cr.$dispose();
+}
+
+for (const scale of [1, 5 / 3, 2]) {
+    const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, Math.round(348 * scale), Math.round(216 * scale));
+    const cr = new Cairo.Context(surface);
+    cr.scale(scale, scale);
+    const groups = [];
+    const checked = new Proxy(cr, {get(target, name) {
+        if (name === 'pushGroup') {
+            return () => {
+                const [x1, y1, x2, y2] = target.clipExtents();
+                groups.push([x2 - x1, y2 - y1]);
+                target.pushGroup();
+            };
+        }
+        return target[name].bind(target);
+    }});
+    try {
+        const style = setupSceneStyle('try', sceneColors, ASSISTANTS[0], false, font);
+        const live = {turns: 6, stroke: 64, pips: [0, 0, 0, 0, 0, 0], hitAge: Infinity, idleAge: 2000};
+        drawSetupScene(checked, 'try', 170, style, live);
+        assert(groups.length === 1 && groups[0][0] < 348 / 2 && groups[0][1] < 216 / 4,
+            'the widest translucent ghost composites only its travel area');
+        live.hitAge = 240;
+        live.pips = [1, 1, 0.8, 0.65, 0, 0];
+        drawSetupScene(checked, 'try', 240, style, live);
+        assert(groups.length === 1, 'the hit animation skips the hidden ghost group');
+    } finally {
+        cr.$dispose();
+    }
 }
 
 class EventEmitter {

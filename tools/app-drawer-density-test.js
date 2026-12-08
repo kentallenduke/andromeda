@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'features/appDrawer.js
 const stylesheet = fs.readFileSync(path.join(__dirname, '..', 'stylesheet.css'), 'utf8');
 assert.match(stylesheet, /\.andromeda-drawer-app\s*\{[^}]*min-height:\s*108px/);
 Math.clamp ??= (value, low, high) => Math.min(high, Math.max(low, value));
-let monitor, area, bar = null, edge = 'bottom', centered = true, rtl = false;
+let monitor, area, bar = null, launcherBar = null, edge = 'bottom', centered = true, rtl = false;
 const main = {layoutManager: {get monitors() { return [monitor]; }, getWorkAreaForMonitor: () => area}};
 const shell = {stage: {width: 10000, height: 5000}};
 const methods = ['_position', '_sizeSearchBody', '_cellWidth', '_attachGridButton', '_gridButton',
@@ -41,7 +41,7 @@ const drawer = {...geometry, _columns: 6, _monitorIndex: 0, _openProgress: 1, _l
     _handleBand: actor(), _handle: actor(), _scrim: actor(), _actor: actor(), _sheetClip: actor(), _sheetMotion: actor(),
     _grid: {layout_manager: {get_child_meta: (_grid, button) => button.meta}},
     _fastScroller: {configure(...args) { this.config = args; }},
-    _taskbar: {getBarRect: () => bar, getSideRowStart: () => null},
+    _taskbar: {getBarRect: () => bar, getBarActor: () => launcherBar, getSideRowStart: () => null},
     _settings: {get_string: () => edge, get_boolean: () => centered},
     _setOpenProgress() {}, _clipSheet() {}, _syncRecentRow() {}};
 for (const [width, height, physicalScale, expectedHeight] of [
@@ -92,6 +92,17 @@ for (rtl of [false, true]) {
     assert.equal(drawer._panel.x, rtl ? 1880 : 8);
     assert.equal(drawer._panel.y, area.y + 8);
 }
+// Use the launcher bar's actual direction and alignment during a bar rebuild.
+rtl = false;
+centered = true;
+launcherBar = {get_text_direction: () => 1, _centered: false};
+for (const scale of [1, 2]) {
+    drawer._themeContext.scale_factor = scale;
+    drawer._position();
+    assert.equal(drawer._panel.x + drawer._panel.width, monitor.width - 8 * scale);
+}
+launcherBar = null;
+drawer._themeContext.scale_factor = 1;
 edge = 'left';
 drawer._position();
 assert.equal(drawer._panel.x, 944, 'a missing side bar keeps the centered fallback');
@@ -191,11 +202,11 @@ const buttons = new Map(['0', '7', '8'].map(id => [id, {scale_x: 1, scale_y: 1, 
     set_size() { assert.fail('highlight must never resize the cell'); },
     queue_relayout() { assert.fail('highlight must never relayout the grid'); }}]));
 const adjustment = {lower: 0, value: 0, upper: 1500, page_size: 500};
-const scroller = new Scroller();
+const scroller = Object.assign(new Scroller(), actor());
 Object.assign(scroller, {_drawer: {_scroll: {vadjustment: adjustment}, _scrollSections: drawer._scrollSections,
     _wheelScroll: {stop() {}}, _appButtons: buttons, _grid: {visible: true, opacity: 255}, _terms: [],
     _buttonScrollBounds: button => ({top: button === buttons.get('0') ? 133 : 241})},
-_scale: 1, height: 400, _offset: 0, _thumb: {translation_y: 0, height: 50}, _popup: {height: 48},
+_scale: 1, height: 400, _offset: 0, _track: actor(), _thumb: {...actor(), translation_y: 0}, _popup: {...actor(), height: 48},
 get_transformed_position: () => [0, 0], _setActive(active) { this.active = active; }});
 const event = (type, y = 0) => ({type: () => type, get_button: () => 1, get_coords: () => [0, y]});
 const [first, second, other] = [...buttons.values()];
@@ -204,6 +215,8 @@ const firstSection = drawer._scrollSections[0], secondSection = drawer._scrollSe
 adjustment.value = 300;
 scroller.queueSync();
 flush();
+assert.equal(scroller._thumb.height, 133, 'the thumb follows the visible fraction rounded to whole pixels');
+assert.equal(scroller._thumb.translation_y, 80, 'thumb position uses the proportional travel');
 for (const type of ['SCROLL', 'MOTION', 'TOUCH_UPDATE'])
     assert.equal(scroller._event(event(type)), false);
 assert([...buttons.values()].every(button => !button.eases.length));
@@ -233,10 +246,16 @@ assert.equal(first.scale_x, 1);
 assert.equal(second.scale_x, 1.15);
 assert.equal(other.scale_x, 1);
 assert.equal(other.eases.length, 0);
+adjustment.page_size = 100;
+scroller.queueSync();
+flush();
+assert.equal(scroller._thumb.height, 133, 'a viewport change preserves the thumb height during a grab');
 assert.equal(scroller._event(event('BUTTON_RELEASE')), true);
 assert.equal(second.eases.at(-1).duration, 275);
 second.finish();
 flush();
+assert.equal(scroller._thumb.height, 52, 'release applies the new height with the minimum');
+adjustment.page_size = 500;
 assert.equal(second.scale_x, 1);
 assert(!scroller._targetSection && !scroller._highlightedButton && !scroller._highlightId && !scroller._grab);
 assert.equal(dismissed, 1);
@@ -274,9 +293,17 @@ adjustment.value = adjustment.lower;
 scroller.queueSync();
 flush();
 assert.equal(scroller._event(event('BUTTON_PRESS', 10)), true);
-assert.equal(scroller._event(event('MOTION', 185)), true);
+assert.equal(scroller._event(event('MOTION', 10 + (scroller.height - scroller._thumb.height) / 2)), true);
 assert.equal(adjustment.value, 500, 'custom order scrolls to the exact fraction of the range');
 assert(!scroller._popup.text && !scroller._targetSection && !scroller._highlightId);
 scroller._event(event('BUTTON_RELEASE'));
 flush();
 console.log('app-drawer: custom order drags continuously without section selection');
+
+assert.equal(scroller._event(event('BUTTON_PRESS', scroller._thumb.translation_y + 10)), true);
+scroller.configure(672, 442, 1);
+assert(scroller._grab, 'an unchanged track height keeps the drag active');
+scroller.configure(672, 142, 1);
+assert.equal(scroller._grab, null, 'shrinking the track below the old thumb height ends the drag');
+flush();
+assert.deepEqual([scroller._thumb.height, scroller._thumb.translation_y], [52, 24]);

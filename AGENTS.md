@@ -21,6 +21,9 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
   `setTimeout`; Gio, not `fetch`.
 - Custom widgets and GObjects go through `GObject.registerClass`.
 - Match the surrounding code: its naming, idiom and comment density.
+- Write each user-facing sentence as one string or template literal (`` `${count} files received` ``), never glued
+  from separately chosen pieces (`count + ' files ' + verb`), so a later gettext pass stays mechanical.
+  Andromeda is English only; translations wait for Andromeda OS.
 
 ## enable() / disable()
 - Everything created in `enable()` is destroyed in `disable()`, every signal disconnected

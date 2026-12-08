@@ -56,8 +56,9 @@ function fixture() {
         source_remove(id) { assert(timers.delete(id) || idles.delete(id), 'remove a live source'); }};
     const Clutter = {get_current_event: () => null, EventType: {BUTTON_PRESS: 1, BUTTON_RELEASE: 2},
         ModifierType: {CONTROL_MASK: 4}};
-    const state = Object.assign(new Signals(), {value: 0, gestureInProgress: false, transition: null,
-        get_transition: () => state.transition,
+    const settings = {enable_animations: true, slow_down_factor: 1};
+    const adjustment = () => Object.assign(new Signals(), {value: 0, gestureInProgress: false, transition: null,
+        get_transition() { return this.transition; },
         getStateTransitionParams() {
             return {currentState: this.value, transitioning: this.get_transition('value') !== null || this.gestureInProgress};
         },
@@ -67,19 +68,27 @@ function fixture() {
             transition?.stop();
         },
         ease(target, params) {
-            state.transition = {starts: 0, playing: true,
+            this.remove_transition();
+            if (!settings.enable_animations) {
+                this.value = target;
+                params.onStopped?.(true);
+                return;
+            }
+            const owner = this;
+            this.transition = {starts: 0, playing: true, duration: params.duration,
                 get_interval: () => ({peek_final_value: () => target}),
                 pause() { this.playing = false; }, rewind: noop,
                 is_playing() { return this.playing; },
                 start() { this.playing = true; this.starts++; },
-                stop() { params.onStopped?.(false); },
+                stop() { if (this.playing) params.onStopped?.(false); },
                 complete() {
                     assert(this.playing, 'only a running transition can complete');
-                    state.value = target;
-                    state.transition = null;
+                    owner.value = target;
+                    owner.transition = null;
                     params.onStopped?.(true);
                 }};
         }});
+    const state = adjustment(), scroll = adjustment();
     const controls = Object.assign(new Signals(), {
         _stateAdjustment: state, _workspacesDisplay: {_workspacesViews: [], _swipeTracker: new Signals(),
             allocate(box) {
@@ -170,13 +179,15 @@ function fixture() {
     const fades = [];
     const dependencies = {Main, Workspace, Clutter, global: world, GLib: glib, Meta: {LaterType: {BEFORE_REDRAW: 0}},
         GObject: {registerClass: klass => klass}, St: {Widget: class {},
-            Settings: {get: () => ({enable_animations: true, slow_down_factor: 1})}, ReducedMotion: {REDUCE: 1}},
-        motionTime: ms => ms, setTimelineBezier: noop, easeAdjustment: (...args) => fades.push(args), STANDARD_ACCELERATE: []};
+            Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}},
+        motionTime: ms => ms, setTimelineBezier: noop, easeAdjustment: (...args) => fades.push(args),
+        DESK_SCROLL_TIME: 470, STANDARD_ACCELERATE: []};
     const UI = new Function(...Object.keys(dependencies), `${plain}\nreturn DesksOverview;`)(...Object.values(dependencies));
     const ui = new UI({_windows: {}, _mutterSettings: new Signals(), _wmSettings: new Signals()},
         {_features: new Map()}, new Signals());
     const restores = [];
     Object.assign(ui, {_enabled: true, _windowParents: {destroy() {}}, _adjustment: state, _controls: controls, _patches: [],
+        _releaseDashIconScales: noop,
         _exitScroll: false, _exitScrollTarget: null, _exitScrollIdle: 0,
         _injections: {
             overrideMethod(target, name, create) {
@@ -188,8 +199,9 @@ function fixture() {
         _chrome: Object.assign(new Signals(), {remove_transition: noop}),
         _fill: Object.assign(new Signals(), {remove_transition: noop}),
         _halfOpacity: Object.assign(new Signals(), {remove_transition: noop}),
-        _scroll: Object.assign(new Signals(), {remove_transition: noop}), _theme: new Signals(), _powerSaver: {destroy: noop},
+        _scroll: scroll, _theme: new Signals(), _interfaceSettings: new Signals(), _powerSaver: {destroy: noop},
         _tooltip: {hide: noop, destroy: noop}, _backgrounds: [],
+        _thumbnailClipsAtRest: () => false,
     });
     for (const name of ['_cards', '_names', '_strips', '_thumbnails', '_thumbnailMembership', '_thumbnailAdds',
         '_geometry', '_workAreas', '_thumbnailHeights', '_thumbnailScales', '_clips', '_windowDrags'])
@@ -198,17 +210,18 @@ function fixture() {
         ui[name] = new Set();
     for (const name of ['_ensureThumbnails', '_stopClips', '_syncClips', '_syncSearch', '_settleChrome', '_hideChrome',
         '_cancelDeskDrag', '_stopRemovalGlides', '_stopDeskEntries', '_hideTooltip', '_removeDeskDragFilter',
-        'stopRemovalAnimations', '_removeSwipeFilter', '_restoreWindowDrags', '_unsubscribe'])
+        'stopRemovalAnimations', '_removeSwipeFilter', '_restoreWindowDrags', '_unsubscribe', '_queueRefresh'])
         ui[name] = noop;
     const wire = (start, end) => {
         const a = source.indexOf(start), b = source.indexOf(end, a);
         assert(a >= 0 && b > a, start);
-        new Function(...Object.keys(dependencies), 'feature', 'display', source.slice(a, b))
-            .call(ui, ...Object.values(dependencies), ui, controls._workspacesDisplay);
+        new Function(...Object.keys(dependencies), 'feature', 'display', 'OVERVIEW_CLOSE_TIME', source.slice(a, b))
+            .call(ui, ...Object.values(dependencies), ui, controls._workspacesDisplay, 300);
     };
     wire("        this._patch(Workspace.prototype, '_shouldLeaveOverview'", "        this._patch(Workspace.prototype, '_onCloneSelected'");
     wire("        for (const name of ['show', 'hide'])", '        // ControlsManager.prepareToEnterOverview');
     wire("        this._patch(this._controls, 'gestureBegin'", "        this._patch(this._controls, 'gestureProgress'");
+    wire("        this._patch(this._scroll, 'ease'", '\n        const display = this._controls._workspacesDisplay;');
     wire("        Main.overview.connectObject('showing', () => {", "        Main.layoutManager.overviewGroup.connectObject('button-release-event'");
     wire("        this._controls.connectObject('destroy', () => {", '        // Keep the entry out');
     ui._wrapStateEase('ease');
@@ -219,7 +232,7 @@ function fixture() {
             callback();
         }
     };
-    // The opening hold's safety net is 500 ms; the existing hide hand-off is 100 ms.
+    // The opening hold has a longer fallback than the exit hold and the hide hand-off.
     const expire = (expected = 500) => {
         assert.equal(timers.size, 1, 'exactly one bounded hand-off');
         for (const [id, {delay, callback}] of [...timers]) {
@@ -230,7 +243,7 @@ function fixture() {
     };
     const released = () => {
         assert.equal(stage.signals.size + laters.size + timers.size + idles.size, 0, 'all hold resources released');
-        assert(!ui._heldTransition && !ui._pendingHideDone);
+        assert(!ui._heldTransition && !ui._heldScrollTransition && !ui._pendingHideDone);
     };
     const finishHide = () => {
         state.transition.complete();
@@ -238,7 +251,7 @@ function fixture() {
         assert(!overview.visible && !overview.animationInProgress && overview.modalCount === 0);
         released();
     };
-    return {ui, overview, state, controls, stage, timers, laters, idles, fades, Workspace, Clutter,
+    return {ui, overview, state, scroll, settings, controls, stage, timers, laters, idles, fades, Workspace, Clutter,
         paint, redraw, expire, released, finishHide};
 }
 
@@ -300,6 +313,115 @@ for (const exit of ['timed', 'gesture', 'split']) {
         assert.equal(f.ui._fill.value, 1, 'timed hide leaves the fill adjustment alone');
     f.overview.emit('hidden');
     assert.equal(f.ui._fill.value, 1);
+}
+
+for (const release of ['paint', 'no paint', 'no redraw', 'disable', 'gesture', 'animations off']) {
+    const f = fixture();
+    f.overview.show();
+    f.expire();
+    f.state.transition.complete();
+    const card = new f.Workspace();
+    card.metaWorkspace = {active: false};
+    assert(card._shouldLeaveOverview());
+    card.metaWorkspace.active = true;
+    f.settings.enable_animations = release !== 'animations off';
+    f.scroll.ease(1, {duration: 250});
+    f.overview.hide();
+    assert(card.metaWorkspace.active, 'activation is synchronous');
+    if (release === 'animations off') {
+        assert.equal(f.scroll.value, 1);
+        assert.equal(f.state.value, 0);
+        f.released();
+        continue;
+    }
+
+    const stateExit = f.state.transition, deskExit = f.scroll.transition;
+    assert.equal(stateExit.duration, 300);
+    assert.equal(deskExit.duration, 300);
+    assert(!stateExit.playing && !deskExit.playing, 'both exit clocks wait for the click to paint');
+    f.overview.hide();
+    assert(!stateExit.playing && !deskExit.playing, 'a second hide keeps the clocks together');
+    if (release === 'paint') {
+        f.ui._chrome.value = 1;
+        f.ui._chrome.get_transition = () => ({});
+        f.ui._feature._windows._opacityDirty = true;
+        f.ui._thumbnails.set({_updateStateId: 73}, 1);
+        f.paint();
+        assert(!stateExit.playing && !deskExit.playing, 'both exit clocks start outside the paint stack');
+        f.redraw();
+        assert(stateExit.playing && deskExit.playing, 'pending chrome and layout cannot delay a second frame');
+    } else if (release === 'no paint' || release === 'no redraw') {
+        if (release === 'no redraw')
+            f.paint();
+        f.expire(100);
+        f.paint(); f.redraw();
+    } else if (release === 'disable') {
+        f.ui.disable();
+    } else {
+        f.controls.gestureBegin({confirmSwipe() {
+            assert.equal(f.overview._shownState, 'HIDDEN', 'the swipe interrupts the held hide through stock completion');
+        }});
+        assert.equal(f.state.transition, null);
+        assert.equal(f.scroll.transition, null);
+        f.released();
+        continue;
+    }
+    assert(stateExit.playing && deskExit.playing && stateExit.starts === 1 && deskExit.starts === 1);
+    deskExit.complete();
+    if (release === 'disable')
+        stateExit.complete();
+    else
+        f.finishHide();
+    f.released();
+}
+
+for (const scroll of ['none', 'unrelated', 'at exit target']) {
+    const f = fixture();
+    f.overview.show();
+    f.paint(); f.redraw();
+    f.state.transition.complete();
+    if (scroll !== 'none')
+        f.scroll.ease(1, {duration: 250});
+    if (scroll === 'at exit target') {
+        f.ui._exitScrollTarget = 1;
+        f.scroll.value = 1;
+    }
+    f.overview.hide();
+    assert(f.state.transition.playing && !f.ui._heldTransition, `${scroll}: close starts without a hold`);
+    assert.equal(f.state.transition.duration, 300);
+    f.released();
+    f.scroll.transition?.complete();
+    f.finishHide();
+}
+
+{
+    const f = fixture();
+    const card = new f.Workspace();
+    let previousLater, previousTimeout;
+    for (let run = 0; run < 2; run++) {
+        f.scroll.value = 0;
+        f.overview.show();
+        f.paint(); f.redraw();
+        f.state.transition.complete();
+        card.metaWorkspace = {active: false};
+        assert(card._shouldLeaveOverview());
+        card.metaWorkspace.active = true;
+        f.scroll.ease(1, {duration: 250});
+        f.overview.hide();
+        const state = f.state.transition, scroll = f.scroll.transition;
+        previousLater?.();
+        previousTimeout?.();
+        assert(!state.playing && !scroll.playing, `exit ${run + 1} is held for its own paint`);
+        f.paint();
+        previousLater = [...f.laters.values()][0];
+        previousTimeout = [...f.timers.values()][0].callback;
+        f.redraw();
+        assert(state.playing && scroll.playing && state.starts === 1 && scroll.starts === 1);
+        scroll.complete();
+        f.finishHide();
+        assert.equal(f.state.value, 0);
+        assert.equal(f.scroll.value, 1);
+    }
 }
 
 {

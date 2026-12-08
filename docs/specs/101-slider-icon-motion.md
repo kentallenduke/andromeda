@@ -322,3 +322,10 @@ the base spec's "not animated: the microphone (input) slider, the keyboard backl
   at each level, and the QS input slider muted, at scale 1, 1.667 and 2. The user has no keyboard backlight,
   so these shots are the only check of K1: if the headless session has no Keyboard tile, fake
   `org.gnome.SettingsDaemon.Power.Keyboard` (Brightness, Steps) on the probe's private bus so the tile shows.
+
+## Rev — Keep the submenu overlay allocated (2026-12-07)
+
+On the first fractional-scale Quick Settings open, tile text can request a new allocation as
+Clutter updates stage views. The stock bindings forward that request to the submenu overlay
+and its grid placeholder during the traversal. Read the grid's width and the popup's position
+from their stored allocations, use stock's deferred offsets, and restore the bindings on disable.

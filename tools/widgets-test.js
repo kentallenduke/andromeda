@@ -3749,6 +3749,9 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
         get_preferred_width() { return [0, this.preferredWidth ?? 0]; }
         get_preferred_height() { return this.child?.get_preferred_height() ?? [0, 0]; }
     }
+    class LocalIcon extends LocalActor {
+        vfunc_resource_scale_changed() { this.renderScale = scale; }
+    }
     class Dialog extends LocalActor {
         _init(props) { super._init(props); this.contentLayout = new LocalActor(); this.add_child(this.contentLayout); }
         setButtons(buttons) { this.buttons = buttons; }
@@ -3758,13 +3761,13 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
     }
     let scale = 1, timerId = 0;
     const timers = new Map(), ticks = new Set(), users = new Set(), decoded = [];
-    const glib = {DateTime: GLib.DateTime, PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 0, SOURCE_REMOVE: false,
+    const glib = {DateTime: GLib.DateTime, PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 0, PRIORITY_HIGH_IDLE: 100, SOURCE_REMOVE: false,
         get_home_dir: GLib.get_home_dir, get_user_special_dir: GLib.get_user_special_dir, UserDirectory: GLib.UserDirectory,
         build_filenamev: GLib.build_filenamev,
         timeout_add_seconds(_priority, _delay, callback) { timers.set(++timerId, callback); return timerId; },
         timeout_add(_priority, _delay, callback) { timers.set(++timerId, callback); return timerId; },
         idle_add(_priority, callback) { timers.set(++timerId, callback); return timerId; }, source_remove(id) { timers.delete(id); }};
-    const st = {IconTheme: {new: () => ({has_icon: () => false})}, Widget: LocalActor, Bin: LocalActor, DrawingArea: LocalActor, BoxLayout: LocalActor, Icon: LocalActor, Label: LocalActor, Button: LocalButton,
+    const st = {IconTheme: {new: () => ({has_icon: () => false})}, Widget: LocalActor, Bin: LocalActor, DrawingArea: LocalActor, BoxLayout: LocalActor, Icon: LocalIcon, Label: LocalActor, Button: LocalButton,
         ScrollView: LocalActor, Entry: LocalActor, PolicyType: {NEVER: 0, AUTOMATIC: 1},
         ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, Settings: {get: () => ({enable_animations: true})},
         TextureCache: {get_default: () => ({load_file_async() { throw new Error('Widget images must not use the singleton texture cache'); },
@@ -3884,21 +3887,26 @@ print(JSON.stringify(counts));
         (_owner, callback) => { ticks.add(callback); return () => ticks.delete(callback); }, class {}, class {}, {stage: {}}, loadImage, ...Object.values(ui));
     const {shareCalendarRange} = new Function('St', 'GObject', `${plain(read('lib/widgets/calendar.js'))}; return {shareCalendarRange};`)(
         st, gobject);
-    let nextLater = 0;
-    const renderLaters = new Map();
-    const dashboardGlobal = {stage: {}, compositor: {get_laters: () => ({
-        add(type, callback) { assert(type === 1, 'Up next renders before redraw'); renderLaters.set(++nextLater, callback); return nextLater; },
-        remove(id) { renderLaters.delete(id); },
-    })}};
-    const flushRenders = () => {
-        for (const [id, callback] of [...renderLaters]) { renderLaters.delete(id); callback(); }
+    const renderIdles = new Map();
+    const dashboardGLib = {...glib,
+        idle_add(priority, callback) {
+            if (priority !== glib.PRIORITY_HIGH_IDLE)
+                return glib.idle_add(priority, callback);
+            renderIdles.set(++timerId, callback);
+            return timerId;
+        },
+        source_remove(id) { if (!renderIdles.delete(id)) glib.source_remove(id); },
     };
+    const flushRenders = () => {
+        for (const [id, callback] of [...renderIdles]) { renderIdles.delete(id); callback(); }
+    };
+    const {DeskIcon} = new Function('GLib', 'GObject', 'St', `${plain(read('lib/deskIcon.js'))}; return {DeskIcon};`)(glib, gobject, st);
     const dashboard = new Function('St', 'GObject', 'Clutter', 'Gio', 'GioUnix', 'GLib', 'Atk', 'Main', 'global', 'shareCalendarRange', 'addDays', 'dayStart', 'Pango',
-        'openCalendar', 'timeFormat', 'watchClock', 'filesSource', 'editNote', 'weatherClient', 'previewWeather', 'weatherGicon', 'AnimationUtils', 'Meta', 'appMenuIcon',
+        'openCalendar', 'timeFormat', 'watchClock', 'filesSource', 'editNote', 'weatherClient', 'previewWeather', 'weatherGicon', 'AnimationUtils', 'appMenuIcon', 'DeskIcon',
         ...Object.keys(ui), `${plain(read('lib/widgets/dashboard.js')).replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/dashboard.js').get_uri()))}; return {UpNextWidget, GlanceWidget, nextEvents};`)(
-        st, gobject, clutter, Gio, GioUnix, glib, atk, shell, dashboardGlobal, shareCalendarRange, addDays, dayStart, Pango, () => {}, () => '%H:%M',
+        st, gobject, clutter, Gio, GioUnix, dashboardGLib, atk, shell, {stage: {}}, shareCalendarRange, addDays, dayStart, Pango, () => {}, () => '%H:%M',
         (_owner, callback) => { ticks.add(callback); return () => ticks.delete(callback); }, filesSource, () => {}, () => null,
-        weatherModel.previewWeather, info => info.get_icon_name(), {adjustAnimationTime: ms => ms}, {LaterType: {BEFORE_REDRAW: 1}}, name => new Gio.ThemedIcon({name: `andromeda-${name}-symbolic`}),
+        weatherModel.previewWeather, info => info.get_icon_name(), {adjustAnimationTime: ms => ms}, name => new Gio.ThemedIcon({name: `andromeda-${name}-symbolic`}), DeskIcon,
         ...Object.values(ui));
     const now = new Date(2026, 10, 11, 9);
     const photos = [0, 1].map(i => ({name: `Photo ${i}`, uri: `file:///photo${i}.png`, mime: 'image/png', size: 1000,
@@ -4182,10 +4190,10 @@ print(JSON.stringify(counts));
     const redraw = dashboardActor._render.bind(dashboardActor);
     dashboardActor._render = () => { const before = dashboardActor._renderKey; redraw(); if (before !== dashboardActor._renderKey) changes++; };
     const actors = [...dashboardActor.children];
-    assert(!dashboardActor._renderKey && dashboardActor._renderLater, 'Up next retains unpainted actors until its first combined frame');
-    const firstLater = dashboardActor._renderLater;
+    assert(!dashboardActor._renderKey && dashboardActor._renderIdle, 'Up next retains unpainted actors until its first combined update');
+    const firstIdle = dashboardActor._renderIdle;
     dashboardActor._queueRender(); eventSource.emit('changed');
-    assert(dashboardActor._renderLater === firstLater, 'startup callbacks share one before-redraw later');
+    assert(dashboardActor._renderIdle === firstIdle && renderIdles.size === 1, 'startup callbacks share one high-priority idle');
     flushRenders();
     assert(changes === 1 && actors.every((actor, i) => dashboardActor.children[i] === actor), 'first paint updates persistent actors exactly once');
     source.loading = true; dashboardActor._queueRender();
@@ -4193,13 +4201,11 @@ print(JSON.stringify(counts));
     flushRenders();
     assert(changes === 1, 'retained files and event loading do not invalidate unchanged visible state');
     dashboardActor._queueRender();
-    const staleRender = renderLaters.get(dashboardActor._renderLater);
+    const canceledRender = dashboardActor._renderIdle;
     dashboardActor.mapped = false; dashboardActor.emit('notify::mapped');
-    assert(!dashboardActor._renderLater, 'unmapping removes its pending render');
+    assert(!dashboardActor._renderIdle && !renderIdles.has(canceledRender), 'unmapping removes its pending render');
     dashboardActor.mapped = true; dashboardActor.emit('notify::mapped');
-    const remappedLater = dashboardActor._renderLater;
-    staleRender();
-    assert(dashboardActor._renderLater === remappedLater && changes === 1, 'a stale callback cannot consume a new mapped frame');
+    assert(renderIdles.has(dashboardActor._renderIdle) && changes === 1, 'remapping schedules a fresh update');
     flushRenders();
     assert(changes === 1, 'an unchanged remap preserves the render key and actors');
     const retainedRecords = source.records, retainedCountdown = dashboardActor._countdown;
@@ -4207,8 +4213,8 @@ print(JSON.stringify(counts));
     for (const actor of [dashboardActor, glance]) { actor.mapped = false; actor.emit('notify::mapped'); }
     assert(!eventSource.users.size && eventSource.requestRange === originalRange &&
         users.size === fileUsers - 1 && ticks.size === clockUsers - 2 &&
-        !dashboardActor._releases.length && !glance._releases.length && !glance._idle && !renderLaters.size,
-    'overview unmap releases calendar ranges, file watches, clocks, idles and render laters');
+        !dashboardActor._releases.length && !glance._releases.length && !glance._idle && !renderIdles.size,
+    'overview unmap releases calendar ranges, file watches, clocks and idles');
     source.records = []; source.loading = true;
     eventSource.events = []; eventSource.isLoading = true;
     for (const actor of [dashboardActor, glance]) { actor.mapped = true; actor.emit('notify::mapped'); }
@@ -4351,21 +4357,59 @@ print(JSON.stringify(counts));
         previewNext._eventTime.text === '12:30 PM' && previewNext._taskText.text === 'Next task: Reply to Sam' &&
         previewNext._records.length === 2 && previewNext._actions.every(control => !control.reactive && !control.can_focus),
     'picker preview supplies the complete sample without subscribing or activating controls');
+    const icons = [up._badgeIcon, up._refreshButton.child, up._taskButton._circleIcon,
+        ...up._fileButtons.map(button => button._circleIcon), ...up._actions.map(button => button.child)];
+    assert(icons.every(icon => icon instanceof DeskIcon), 'all Up next icons defer their scale-driven texture replacement');
+    const firstIconIdle = timerId;
+    for (const resourceScale of [1.667, 2]) {
+        scale = resourceScale;
+        for (const icon of icons) icon.vfunc_resource_scale_changed();
+    }
+    assert(timerId === firstIconIdle + icons.length && icons.every(icon => icon.renderScale === undefined),
+        'scale changes during traversal schedule one idle per icon without replacing textures synchronously');
+    for (const [i, icon] of icons.entries()) {
+        const id = firstIconIdle + i + 1;
+        const refresh = timers.get(id);
+        timers.delete(id);
+        assert(refresh() === GLib.SOURCE_REMOVE && icon.renderScale === 2,
+            'Up next icon refresh reads the latest scale outside traversal');
+    }
+    scale = 1;
+    up.vfunc_allocate({get_width: () => 392, get_height: () => 496});
+    assert(!up._recent.visible && up._fileButtons.every(control => !control.visible && !control.can_focus && !control.reactive) &&
+        renderIdles.has(up._renderIdle), 'allocating Recent rows defers mapping and input to an idle');
+    flushRenders();
+    assert(up._recent.visible && up._fileButtons.every(control => control.visible && control.can_focus && control.reactive),
+        'visible file rows receive pointer and keyboard input after layout');
+    const recentHeight = up._recent.get_preferred_height;
+    up._recent.get_preferred_height = () => [0, 30];
+    up.vfunc_allocate({get_width: () => 392, get_height: () => 470});
+    flushRenders();
+    assert(up._recent.visible && up._fileButtons[0].can_focus && !up._fileButtons[1].visible,
+        'a larger Recent heading drops only the second row when one still fits');
+    up._recent.get_preferred_height = recentHeight;
+    up.vfunc_allocate({get_width: () => 392, get_height: () => 496});
+    flushRenders();
     up.vfunc_allocate({get_width: () => 272, get_height: () => 368});
-    assert(up._fileButtons.every(control => !control.can_focus && !control.reactive && !control.clip.height),
-        'dropped file rows leave no keyboard or pointer targets at minimum size');
+    assert(up._fileButtons.every(control => control.visible && control.can_focus && control.reactive &&
+        control.clip_to_allocation && control.box.y2 === control.box.y1),
+    'dropping Recent rows gives them empty clipped allocations and defers unmapping');
+    flushRenders();
+    assert(!up._recent.visible && up._fileButtons.every(control => !control.visible && !control.can_focus && !control.reactive),
+        'dropped file rows leave the stage and have no keyboard or pointer targets at minimum size');
     up._context.noteItem = {w: 3, h: 4};
     up.vfunc_allocate({get_width: () => 368, get_height: () => 800});
     assert(up._title.box.y1 === 12 && up._actions.every(control => control.box.y2 === 788),
         'a tall minimum-span card anchors its header and actions to the card instead of a capped content box');
     for (const card of [up, previewNext]) {
         card._context.noteItem = card === up ? {w: 4, h: 5} : undefined;
-        for (const scaleValue of [1, 1.667]) {
+        for (const scaleValue of [1, 1.667, 2]) {
             scale = scaleValue;
             card.vfunc_allocate({get_width: () => 392 * scaleValue, get_height: () => 496 * scaleValue});
-            assert(card._fileButtons.every(control => control.clip.height > 0) &&
+            flushRenders();
+            assert(card._fileButtons.every(control => control.visible && control.box.y2 > control.box.y1) &&
                 card._badge.scale_x === 1 && (card._badge.box.x2 - card._badge.box.x1) / scaleValue >= 140,
-            '4x5 live cards and previews keep both Recent rows and a badge of at least 140dp at both scales');
+            '4x5 live cards and previews keep both Recent rows and a badge of at least 140dp at each scale');
             assert(Math.abs((card._badge.box.x2 - card._badge.box.x1) / scaleValue - 392 * 0.37) < 1e-6 &&
                 Math.abs((card._refreshButton.box.x2 - card._refreshButton.box.x1) / scaleValue - 32) < 1e-6 &&
                 Math.abs((card._refreshButton.box.y2 - card._refreshButton.box.y1) / scaleValue - 32) < 1e-6 &&
@@ -4395,7 +4439,11 @@ print(JSON.stringify(counts));
             'painted badge number and unit scale to 30% and 15% of its new height');
     }
     scale = 1;
+    up._taskButton._circleIcon.vfunc_resource_scale_changed();
+    const pendingIcon = timerId;
     up.destroy(); previewNext.destroy();
+    assert(!timers.has(pendingIcon) && !renderIdles.size,
+        'destroy cancels pending icon updates and Recent row input changes');
 
     const definitions = [[recent, [2, 2], [8, 8]], [collections, [3, 3], [8, 8]], [actions, [4, 1], [8, 8]],
         [favorites, [4, 1], [8, 8]], [photo, [2, 2], [8, 8]],
@@ -4417,7 +4465,7 @@ print(JSON.stringify(counts));
     for (const actor of [recent, collections, actions, preview, defaults, favorites, photo, dashboardActor, glance]) actor.destroy();
     assert(!users.size && !timers.size && !ticks.size && !eventSource.users.size && eventSource.requestRange === originalRange,
         'part B teardown releases file/contact sources, timers, weather idles, clocks and EDS range overrides');
-    assert(!renderLaters.size, 'part B teardown also removes all pending dashboard laters');
+    assert(!renderIdles.size, 'part B teardown also removes all pending dashboard idles');
 }
 
 // Rev 10: real GLib XBEL/vCards and asynchronous Gio IO, without a Shell,
@@ -6059,7 +6107,8 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     const {CalendarView} = load('lib/widgets/calendarViews.js', 'CalendarView');
     const ui = load('lib/widgets/localWidget.js', 'LocalCard, accessible, button, column, fileRow, fileThumbnail, iconButton, label, openUri');
     const {FilesWidget} = load('lib/widgets/files.js', 'FilesWidget', ui);
-    const {UpNextWidget, GlanceWidget} = load('lib/widgets/dashboard.js', 'UpNextWidget, GlanceWidget', ui);
+    const {DeskIcon} = load('lib/deskIcon.js', 'DeskIcon');
+    const {UpNextWidget, GlanceWidget} = load('lib/widgets/dashboard.js', 'UpNextWidget, GlanceWidget', {...ui, DeskIcon});
     const {WeatherWidget} = load('lib/widgets/weather.js', 'WeatherWidget');
     const {NoteWidget} = load('lib/widgets/note.js', 'NoteWidget', {}, true);
     const {NotesWidget, noteCollectionLayout} = load('lib/widgets/noteViews.js', 'NotesWidget, noteCollectionLayout',

@@ -136,6 +136,7 @@ export class QSDetails {
             'notify::reduced-motion', () => this._settleMotion(), this);
         this._menuDestroyId = menu.actor.connect('destroy', () => {
             this._menuDestroyed = true;
+            this._gridHeightCache = null;
             this._menuDestroyId = 0;
             for (const id of [...this._pending.keys()])
                 this._cancelDeferred(id);
@@ -215,6 +216,9 @@ export class QSDetails {
     _initialize() {
         const menu = this._menu;
         this._watchDeferredActor(menu._grid);
+        this._gridHeightCache = null;
+        this._gridHeightOwner = {};
+        const invalidateHeight = () => { this._gridHeightCache = null; };
         const layout = menu._grid.layout_manager;
         this._getRows = layout._getRows;
         this._getRowHeight = layout._getRowHeight;
@@ -233,12 +237,18 @@ export class QSDetails {
                 this._dim.call(menu, dim);
         };
         menu._grid.connectObject('child-added', (_grid, item) => {
+            invalidateHeight();
+            this._watchGridTile(item);
             this._hook(item);
             this._defer(() => {
                 if (item.get_parent() === menu._grid)
                     this._add(item);
             }, item);
-        }, this);
+        }, 'child-removed', (_grid, item) => {
+            invalidateHeight();
+            item.disconnectObject(this._gridHeightOwner);
+        }, 'style-changed', invalidateHeight, 'resource-scale-changed', invalidateHeight,
+        'notify::mapped', invalidateHeight, this);
         menu.connectObject('open-state-changed', (_menu, open) => {
             if (open) {
                 this._panelClosing = false;
@@ -269,8 +279,29 @@ export class QSDetails {
         // Filters precede the outer PopupMenuManager's CAPTURE controller.
         // The page shares QS's grab, so Escape must reach it before QS closes.
         this._eventFilter = Clutter.Event.add_filter(null, event => this._pageEvent(event));
-        for (const item of menu._grid.get_children())
+        for (const item of menu._grid.get_children()) {
+            this._watchGridTile(item);
             this._add(item);
+        }
+    }
+
+    _watchGridTile(item) {
+        if (item === this._menu._grid.layout_manager._overlay)
+            return;
+        const invalidate = () => { this._gridHeightCache = null; };
+        item.connectObject('queue-relayout', invalidate, 'notify::visible', invalidate, this._gridHeightOwner);
+    }
+
+    _cachedGridHeight(grid, width) {
+        const cache = this._gridHeightCache;
+        const layout = grid.layout_manager;
+        if (!cache || cache.width !== width || cache.spacing !== layout.row_spacing)
+            return null;
+        const rows = this._getRows.call(layout, grid);
+        if (rows.length !== cache.rows.length || rows.some((row, i) =>
+            row.length !== cache.rows[i].length || row.some((tile, j) => tile !== cache.rows[i][j])))
+            return null;
+        return cache.height;
     }
 
     // Keep the lifetime watch after a callback runs: teardown can queue more
@@ -1205,12 +1236,17 @@ export class QSDetails {
             }
             return;
         }
-        const gridAllocation = grid.get_allocation_box();
+        const actor = page.menu.actor;
+        const gridBox = grid.allocation;
+        const pageBox = actor.allocation;
+        const cachedHeight = !opening && Number.isFinite(gridBox.y1 + gridBox.y2 + pageBox.y1 + pageBox.y2)
+            ? this._cachedGridHeight(grid, gridBox.x2 - gridBox.x1) : null;
+        const gridAllocation = cachedHeight === null ? grid.get_allocation_box() : gridBox;
         if (!opening)
             this._closeMark(page, 'grid-allocation');
         const fromHeight = gridAllocation.y2 - gridAllocation.y1;
-        const actor = page.menu.actor;
-        const allocation = actor.get_allocation_box();
+        const gridWidth = gridAllocation.x2 - gridAllocation.x1;
+        const allocation = cachedHeight === null ? actor.get_allocation_box() : pageBox;
         if (!opening)
             this._closeMark(page, 'page-allocation');
         const pageHeight = allocation.y2 - allocation.y1;
@@ -1237,16 +1273,25 @@ export class QSDetails {
         grid.layout_manager._overlay.height = 0;
         this._collapsed = false;
         grid.layout_manager.layout_changed();
-        const width = grid.width;
-        // Measure the live grid, including changed tiles, without restyling the
-        // entire popup subtree. Pages and grid use the same panel padding.
-        // The overlay placeholder must contribute nothing here.
-        this._restoreHeight(grid, this._layoutState.gridHeight);
-        if (!opening)
-            this._closeMark(page, 'restore-natural-height');
-        const gridHeight = grid.get_preferred_height(width)[1];
-        if (!opening)
-            this._closeMark(page, 'measure-grid');
+        let gridHeight = cachedHeight;
+        if (gridHeight !== null) {
+            this._closeMark(page, 'reuse-grid-height');
+        } else {
+            // The opening transition already measures the full grid with the
+            // placeholder out of the way. Use its allocated width, since layout
+            // invalidation can make grid.width return the requested width.
+            this._restoreHeight(grid, this._layoutState.gridHeight);
+            if (!opening)
+                this._closeMark(page, 'restore-natural-height');
+            gridHeight = grid.get_preferred_height(gridWidth)[1];
+            if (opening) {
+                const layout = grid.layout_manager;
+                this._gridHeightCache = {width: gridWidth, height: gridHeight, spacing: layout.row_spacing,
+                    rows: this._getRows.call(layout, grid)};
+            } else {
+                this._closeMark(page, 'measure-grid');
+            }
+        }
         if (opening) {
             box.visible = !view;
             if (view)
@@ -1441,6 +1486,7 @@ export class QSDetails {
         this._stopTransition();
         this._active = null;
         this._collapsed = false;
+        this._gridHeightCache = null;
         if (!page.dead) {
             for (const [constraint, enabled] of page.constraints) {
                 constraint.enabled = enabled;
@@ -3179,6 +3225,7 @@ export class QSDetails {
 
     destroy() {
         this._destroying = true;
+        this._gridHeightCache = null;
         if (this._eventFilter) {
             Clutter.Event.remove_filter(this._eventFilter);
             this._eventFilter = null;
@@ -3225,6 +3272,8 @@ export class QSDetails {
         this._menu._grid.layout_manager._getRows = this._getRows;
         this._menu._grid.layout_manager._getRowHeight = this._getRowHeight;
         this._undim();
+        for (const item of this._menu._grid.get_children())
+            item.disconnectObject(this._gridHeightOwner);
         this._menu._grid.disconnectObject(this);
         this._menu.disconnectObject(this);
         Main.sessionMode.disconnectObject(this);

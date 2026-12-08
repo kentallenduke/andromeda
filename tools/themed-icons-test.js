@@ -10,6 +10,7 @@ import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Rsvg from 'gi://Rsvg';
 
 import {io} from '../lib/desktopStore.js';
@@ -908,6 +909,7 @@ class Actor {
     constructor(...args) { this._init(...args); }
     _init(props = {}) {
         this.signals = new Map();
+        this._signalId = 0;
         this.children = [];
         this.classes = new Set((props.style_class ?? '').split(' ').filter(Boolean));
         this.opacity = 255;
@@ -921,7 +923,7 @@ class Actor {
         this._opacity = value;
         this.opacityWrites?.push(value);
     }
-    connect(name, callback) { this.live(); const id = this.signals.size + 1; this.signals.set(id, {name, callback}); return id; }
+    connect(name, callback) { this.live(); const id = ++this._signalId; this.signals.set(id, {name, callback}); return id; }
     connectObject(...args) {
         const owner = args.pop();
         for (let i = 0; i < args.length; i += 2)
@@ -935,10 +937,13 @@ class Actor {
                 this.signals.delete(id);
         }
     }
-    emit(name) {
+    emit(name, ...args) {
+        this._stoppedSignal = null;
         for (const signal of [...this.signals.values()]) {
             if (signal.name === name)
-                signal.callback(this);
+                signal.callback(this, ...args);
+            if (this._stoppedSignal === name)
+                return;
         }
     }
     add_accessible_state() { this.live(); }
@@ -948,7 +953,15 @@ class Actor {
     set(props) { this.live(); Object.assign(this, props); }
     set_scale() { this.live(); }
     set_pivot_point() { this.live(); }
-    add_child(child) { this.live(); this.children.push(child); child.parent = this; }
+    add_child(child) { this.live(); this.children.push(child); child.parent = this; this.emit('child-added', child); }
+    remove_child(child) {
+        this.live();
+        this.children.splice(this.children.indexOf(child), 1);
+        child.parent = null;
+        this.emit('child-removed', child);
+    }
+    get_children() { this.live(); return this.children; }
+    get_stage() { this.live(); return this.isStage ? this : this.parent?.get_stage(); }
     has_mapped_clones() { return Boolean(this.mappedClone || this.parent?.has_mapped_clones()); }
     add_style_class_name(name) { this.live(); this.classes.add(name); }
     remove_style_class_name(name) { this.live(); this.classes.delete(name); }
@@ -971,7 +984,14 @@ class Actor {
         this.signals.clear();
     }
 }
-class Icon extends Actor {}
+class Icon extends Actor {
+    emit(name, ...args) {
+        super.emit(name, ...args);
+        if (name === 'resource-scale-changed' && this._stoppedSignal !== name)
+            this.vfunc_resource_scale_changed();
+    }
+    vfunc_resource_scale_changed() { this.renderedScale = context.scale_factor; }
+}
 const context = new Actor({scale_factor: 1}), textureCache = new Actor();
 const layoutManager = new Actor();
 const stSettings = new Actor({color_scheme: 0, notify() {}}), sessionMode = new Actor({colorScheme: 'prefer-dark'});
@@ -981,7 +1001,7 @@ let monitorScales = [1];
 const idles = new Map();
 let sourceId = 0, lookups = 0, decodes = 0;
 const glib = {get_user_config_dir: () => '/tmp/themed-config', PRIORITY_DEFAULT: 0,
-    PRIORITY_DEFAULT_IDLE: 200, SOURCE_REMOVE: false, SOURCE_CONTINUE: true,
+    PRIORITY_HIGH_IDLE: 100, PRIORITY_DEFAULT_IDLE: 200, SOURCE_REMOVE: false, SOURCE_CONTINUE: true,
     idle_add(_priority, callback) { idles.set(++sourceId, callback); return sourceId; },
     source_remove(id) { assert(idles.delete(id), 'cancel only live idle work'); }};
 async function flush(limit = 10000, afterStep) {
@@ -1089,16 +1109,19 @@ async function streamPlate(file, width, height) {
 const source = new TextDecoder().decode(root.resolve_relative_path('lib/iconPlate.js').load_contents(null)[1]);
 const code = source.replace(/^import .*;\n/gm, '').replaceAll('export function ', 'function ')
     .replaceAll('export const IconPlate', 'const IconPlate');
+const deskIconSource = new TextDecoder().decode(root.resolve_relative_path('lib/deskIcon.js').load_contents(null)[1])
+    .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const RESIZE_FILL = 1;
-const {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon} = new Function(
+const {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon, deferIconScales} = new Function(
     'Atk', 'Clutter', 'Cogl', 'Gio', 'GdkPixbuf', 'GLib', 'GObject', 'St', 'Main', 'global', 'generateThemedMask',
     'io', 'findChromiumMonochrome', 'isWebApp', 'shippedThemedIcon', 'themedIconNames', 'appIcon', 'currentApp', 'watchAppIdentity',
     'cancelImage', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback', 'withImageFallback', 'generateIconShapeMask', 'iconShapeRadii',
-    `${shellStyleBindings}\nsetDynamicShell(true);\n${code}\nreturn {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon};`)(
+    `${shellStyleBindings}\nsetDynamicShell(true);\n${deskIconSource}\n${code}\nreturn {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon, deferIconScales};`)(
     {StateType: {HORIZONTAL: 1}}, {BinLayout: class {}, FixedLayout: class {}, Actor, ActorAlign: {CENTER: 1},
         ContentGravity: {RESIZE_FILL}}, {PixelFormat: {RGBA_8888: 1, RGB_888: 2}}, Gio, GdkPixbuf, glib,
-    {registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}},
-    {Widget: Actor, Icon, ThemeContext: {get_for_stage: () => context},
+    {Object: GObject.Object, registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1},
+        signal_stop_emission_by_name: (actor, signal) => { actor._stoppedSignal = signal; }},
+    {Widget: Actor, Icon, Label: class extends Actor {}, ThemeContext: {get_for_stage: () => context},
         Settings: {get: () => stSettings}, SystemColorScheme: {PREFER_DARK: 1}, TextureCache: {get_default: () => textureCache},
         IconTheme: {new: () => iconTheme}, IconLookupFlags: {FORCE_SIZE: 1},
         ImageContent: {new_with_preferred_size: () => ({
@@ -1122,11 +1145,23 @@ async function findManifest(exec, _configDir, cancellable) {
         return new Promise(resolve => { manifestHold.resolve = resolve; });
     return cancellable.is_cancelled() ? null : manifests.get(exec) ?? null;
 }
-const app = (gicon, id, {name = '', startupWMClass = '', exec = ''} = {}) => ({get_id: () => id,
-    get_app_info: () => ({get_icon: () => gicon,
-        get_name() { metadataReads++; return name; }, get_startup_wm_class: () => startupWMClass,
-        get_string: key => key === 'Exec' ? exec : null}),
-    create_icon_texture: size => new Icon({gicon, icon_size: size})});
+const NativeApp = GObject.registerClass({Properties: {
+    icon: GObject.ParamSpec.object('icon', '', '', GObject.ParamFlags.READABLE, Gio.Icon),
+}}, class NativeApp extends GObject.Object {
+    get icon() { return this._gicon; }
+    bind_property(source, target, property, flags) {
+        assert(source === 'icon' && property === 'gicon' && flags === 1, 'app plates keep the native Shell.App icon binding');
+        const sync = () => { target.gicon = this.icon; };
+        sync();
+        const id = this.connect('notify::icon', sync);
+        target.connect('destroy', () => this.disconnect(id));
+    }
+});
+const app = (gicon, id, {name = '', startupWMClass = '', exec = '', windowBacked = false} = {}) =>
+    Object.assign(new NativeApp(), {_gicon: gicon, get_id: () => id, is_window_backed: () => windowBacked,
+        get_app_info: () => windowBacked ? null : {get_icon: () => gicon,
+            get_name() { metadataReads++; return name; }, get_startup_wm_class: () => startupWMClass,
+            get_string: key => key === 'Exec' ? exec : null}});
 const native = app(Gio.ThemedIcon.new('CaseIcon'), 'test.Case.desktop');
 const web = app(new Gio.FileIcon({file: Gio.File.new_for_path('/tmp/test-web.png')}), 'test.web.desktop',
     {name: 'Unknown App', startupWMClass: 'crx_unknown', exec: 'unknown --app-id=unknown'});
@@ -1572,6 +1607,116 @@ assert(!idles.size && !layoutManager.signals.size && !textureCache.signals.size,
     'destroying the last plate cancels cookie uploads and disconnects monitor and theme signals');
 
 const taskbarPlate = new IconPlate(native, 40, {edgeStyleClass: 'andromeda-icon-plate-edge'});
+const windowIcon = Gio.ThemedIcon.new('application-x-executable');
+const windowPlate = new IconPlate(app(windowIcon, 'window:1', {windowBacked: true}), 40);
+assert(windowPlate._icon.gicon.equal(windowIcon) && windowPlate._icon.classes.has('fallback-app-icon') &&
+    windowPlate._icon.fallback_icon_name === 'application-x-executable', 'window-backed apps retain Shell\'s glyph and fallback style');
+taskbarPlate._icon.vfunc_resource_scale_changed();
+const scaleIdle = taskbarPlate._icon._scaleIdle;
+taskbarPlate._icon.vfunc_resource_scale_changed();
+assert(scaleIdle && taskbarPlate._icon._scaleIdle === scaleIdle && taskbarPlate._icon.renderedScale === undefined,
+    'the app icon defers and coalesces texture refreshes');
+await flush();
+assert(taskbarPlate._icon.renderedScale === context.scale_factor, 'the deferred app icon reads the current scale');
+windowPlate._icon.vfunc_resource_scale_changed();
+const windowIdle = windowPlate._icon._scaleIdle;
+windowPlate.destroy();
+assert(!idles.has(windowIdle), 'destroying a taskbar icon cancels its pending texture refresh');
+const updatedIcon = Gio.ThemedIcon.new('updated-native-icon');
+native._gicon = updatedIcon;
+native.notify('icon');
+assert(taskbarPlate._icon.gicon.equal(updatedIcon), 'native icon changes still reach the existing plate');
+native._gicon = native.get_app_info().get_icon();
+native.notify('icon');
+{
+    const providerIcon = Gio.ThemedIcon.new('provider-icon');
+    const texture = new Icon({gicon: providerIcon, mapped: true});
+    const provider = {get_app_info: () => ({get_icon: () => providerIcon}), create_icon_texture: () => texture};
+    const fixture = {get_id: () => 'custom-fixture.desktop', create_icon_texture: size => new Actor({width: size})};
+    const generic = Object.assign(new GObject.Object(), fixture);
+    const views = [provider, fixture, generic].map(appLike => new IconPlate(appLike, 40));
+    assert(views[0]._icon === texture && views.slice(1).every(view => view._icon.constructor === Actor),
+        'JS provider, texture-only fixture and a GObject without an icon property keep their own texture actors');
+    texture.emit('resource-scale-changed');
+    assert(texture.renderedScale === undefined, 'the provider texture defers its native refresh');
+    await flush();
+    assert(texture.renderedScale === 1, 'the original provider texture refreshes from the idle');
+    views.forEach(view => view.destroy());
+}
+{
+    const stage = new Actor({isStage: true});
+    const panel = new Actor();
+    stage.add_child(panel);
+    const icon = new Icon({mapped: true});
+    panel.add_child(icon);
+    const release = deferIconScales(panel);
+    const releaseSecondWatch = deferIconScales(panel);
+    const nested = new Actor();
+    const added = new Icon({mapped: true});
+    nested.add_child(added);
+    panel.add_child(nested);
+    icon.emit('resource-scale-changed');
+    icon.emit('resource-scale-changed');
+    added.emit('resource-scale-changed');
+    assert(idles.size === 2 && icon.renderedScale === undefined && added.renderedScale === undefined,
+        'existing and newly added panel icons each queue a single refresh');
+    added.mapped = false;
+    added.emit('notify::mapped');
+    assert(idles.size === 1, 'unmapping the icon cancels its queued source');
+    releaseSecondWatch();
+    await flush();
+    assert(icon.renderedScale === 1 && added.renderedScale === undefined, 'only the mapped icon refreshes');
+    added.mapped = true;
+    added.emit('notify::mapped');
+    await flush();
+    assert(added.renderedScale === 1, 'remapping applies the deferred refresh');
+
+    added.renderedScale = undefined;
+    added.emit('resource-scale-changed');
+    panel.remove_child(nested);
+    assert(!nested.signals.size && !added.signals.size && !idles.size && added.renderedScale === undefined,
+        'removing a nested group releases its watches and cancels the detached icon refresh without replaying it');
+    panel.add_child(nested);
+    added.emit('resource-scale-changed');
+    assert(idles.size === 1 && added.renderedScale === undefined, 'reattaching a group watches its icons again');
+
+    icon.emit('resource-scale-changed');
+    icon.destroy();
+    release();
+    assert(!idles.size && !panel.signals.size && !nested.signals.size && !added.signals.size && added.renderedScale === 1,
+        'destroy and release drop all sources and watchers, with a pending refresh replayed for the staged icon');
+    stage.destroy();
+}
+{
+    const stage = new Actor({isStage: true});
+    const menu = new Actor();
+    stage.add_child(menu);
+    const releaseMenu = deferIconScales(menu);
+    const content = new Actor();
+    const releaseEditor = deferIconScales(content);
+    const icon = new Icon({mapped: false});
+    content.add_child(icon);
+    icon.emit('resource-scale-changed');
+    assert(!idles.size && icon.renderedScale === undefined,
+        'an icon built in the detached editor waits until it maps');
+
+    menu.add_child(content);
+    icon.mapped = true;
+    icon.emit('notify::mapped');
+    icon.emit('resource-scale-changed');
+    assert(idles.size === 1 && icon.renderedScale === undefined,
+        'mounting the editor under the watched menu keeps one pending refresh per icon');
+    releaseMenu();
+    await flush();
+    assert(icon.renderedScale === 1, 'the remaining editor watch refreshes the staged icon');
+
+    icon.emit('resource-scale-changed');
+    content.destroy();
+    releaseEditor();
+    assert(!idles.size && !menu.signals.size && !content.signals.size && !icon.signals.size,
+        'disposing the editor with a pending refresh leaves no icon watchers or sources');
+    stage.destroy();
+}
 const edge = taskbarPlate._plateEdge;
 const front = taskbarPlate._plate;
 assert(taskbarPlate._plateLayer.children[0] === edge && taskbarPlate._plateLayer.children[1] === front,

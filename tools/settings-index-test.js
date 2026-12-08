@@ -594,7 +594,7 @@ try {
     customSettings.reset('name');
     windowBindings.reset('switch-windows');
     shellBindings.reset('switch-to-application-9');
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 8',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 8.0.1',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();
@@ -716,7 +716,7 @@ try {
         tips.subtitle === 'Short hints when a shortcut could help' && !tips.sensitiveKeys?.length,
     'Tips is a standalone Desktop layout switch enabled by default');
     const homePage = widgets.find(page => page.name === 'home-screen');
-    assert(homePage.children.map(group => group.title).join() === 'Desktop,Appearance,Taskbar' &&
+    assert(homePage.children.map(group => group.title).join() === 'Desktop,Icons,Taskbar' &&
         schema.get_key('desktop-menu-enabled').get_default_value().deep_unpack() === true &&
         !SETTINGS_INDEX.some(entry => entry.key === 'desktop-menu-enabled'),
     'Home screen drops the Context menu group while keeping desktop-menu-enabled');

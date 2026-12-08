@@ -2110,3 +2110,38 @@ empty, ` 2`/` 3` collisions) and every `planAppFiles` rule including `held` and 
    `_queueScan()` after a successful reset.
    Not taken, on purpose: trash-after-confirm and rename-then-remove races (millisecond windows, user's own folder), and
    aborting publication when `unix::mode`/`metadata::trusted` fail (backing files are never launched as files).
+
+## Rev 44 — My Computer shows this device's icon, in its own colors (user, 2026-12-07)
+
+User: "Remove dynamic colors for My Computer as well. Also, using the same logic with My Computer in nautilus, change
+the desktop icon depending on the device type." (Screenshot: the desktop's My Computer tile showed Adwaita's
+`computer` with its screen tinted orange by spec 20 Rev 8.) The tint half is spec 20 Rev 12; this Rev is the icon.
+
+**Which icon.** The desktop picks the full-color icon the way Files' Computer page header does
+(`nautilus/files_computer/device.py` `device_icon` + `set_device_icon`), from hostnamed's `Chassis` and `IconName`
+(`org.freedesktop.hostname1`, system bus):
+1. Chassis `laptop`, `convertible`, `tablet` or `handset` → the bundled `icons/andromeda-laptop.svg` (a
+   `Gio.FileIcon`), if the file exists; else step 3.
+2. Otherwise `IconName`, when it is set, does not end in `-symbolic`, `-symbolic-ltr` or `-symbolic-rtl`, and the
+   Shell's icon theme has it.
+3. Otherwise today's `Gio.ThemedIcon({names: ['computer', 'drive-harddisk-system', 'drive-harddisk']})`.
+Until hostnamed answers, and when it can't be reached, the tile shows step 3, so the first paint never waits on
+D-Bus.
+
+- Applies to every `place` item whose URI is `computer:///` or `file:///` (the two that use the computer icon today).
+  Other places, drives, apps, folders and files don't change. The label stays "My Computer" / the item's label.
+- The choice is a pure function in a `lib/` module (chassis list and the three steps, the theme check passed in),
+  so the desktop host tests don't need new names in scope. Files' Python copy stays as it is.
+- Read `Chassis` and `IconName` once per `enable()` with one async D-Bus call (Properties `GetAll` or two `Get`s),
+  cancelled through the feature's cancellable in `disable()`. When the answer changes the icon, rebuild only the
+  computer items' icons (their actors or icon children), not the whole desktop. No polling, no signal watch:
+  a chassis doesn't change in a session.
+- The plate and the themed-icon path stay as they are (`IconPlate`, `themable`, `allowThemedGicon`): with Themed icons
+  on, the laptop art becomes a glyph through IconPlate's existing custom-artwork path, like other custom art. With it
+  off, the tile is the white plate with the icon in its own colors.
+- Rev 28's note that `computer:///` and `file:///` keep the themed `computer` icon is replaced by this Rev.
+
+**Tests.** Unit-test the `lib/` function: each laptop-type chassis → the bundled file; `desktop`, `server`, `vm`, ``,
+null → `IconName` when full-color and present, else `computer`; a symbolic `IconName` and a missing one → `computer`;
+laptop chassis with the bundled file missing → step 2/3. Extend `tools/desktop-test.js` where it already covers place
+icons, if it does, so a laptop chassis gives the computer item a `Gio.FileIcon` and other places keep theirs.

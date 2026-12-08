@@ -14,7 +14,7 @@ import {clockRowsGeometry} from '../lib/lockClockGeometry.js';
 import {linearized} from '../lib/material-color-utilities/utils/color_utils.js';
 import {resolveWallpaper, wallpaperIdentity} from '../lib/wallpaper.js';
 import {decodeImage} from '../lib/widgets/imageData.js';
-import {loginBackTarget, loginGridColumns} from '../lib/loginGrid.js';
+import {loginBackTarget, loginGridColumns, loginGridSlideOffset, loginRepack} from '../lib/loginGrid.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -24,6 +24,9 @@ const assert = (value, message) => {
 };
 
 const loginSource = read('features/loginScreen.js');
+const gridFocusOutStyle = new Function(
+    `${loginSource.slice(loginSource.indexOf('function gridFocusOutStyle('),
+        loginSource.indexOf('function* promptStyleWidgets('))}return gridFocusOutStyle;`)();
 const coverSource = read('lib/greeterCover.js');
 const allocateGreeterWallpaper = new Function(
     `${coverSource.slice(coverSource.indexOf('function allocateGreeterWallpaper('),
@@ -68,6 +71,8 @@ class FadeText extends FadeActor {
     get_color() { return this.color; }
     set_color(color) { this.color = color; }
 }
+class QrCode extends FadeActor {}
+class Avatar extends FadeActor {}
 class GlideTimeline {
     constructor({duration}) { this.duration = duration; }
     connectObject(_frame, move, _completed, complete) { this.move = move; this.complete = complete; }
@@ -81,42 +86,90 @@ const gestureSettings = {disconnectObject() {}};
 const paintStage = {connect(_signal, callback) { paints.set(++sourceId, callback); return sourceId; },
     disconnect(id) { paints.delete(id); }, queue_redraw() {},
     get_context: () => ({get_settings: () => gestureSettings})};
-const idleApi = {PRIORITY_DEFAULT_IDLE: 0, PRIORITY_HIGH_IDLE: 0, PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
+const idleApi = {PRIORITY_DEFAULT_IDLE: 0, PRIORITY_HIGH_IDLE: 0, PRIORITY_DEFAULT: 0,
+    PRIORITY_LOW: GLib.PRIORITY_LOW, SOURCE_REMOVE: false, SOURCE_CONTINUE: true,
     get_monotonic_time: () => 0,
     timeout_add(_priority, ms, callback) { callback.delay = ms; idles.set(++sourceId, callback); return sourceId; },
     idle_add(_priority, callback) { idles.set(++sourceId, callback); return sourceId; },
     source_remove(id) { idles.delete(id); }};
 const loginMain = {layoutManager: {panelBox: {visible: false}, disconnectObject() {}}, panel: {
-    light: false, has_style_class_name() { return this.light; },
-    add_style_class_name() { this.light = true; }, remove_style_class_name() { this.light = false; },
+    statusArea: {quickSettings: {
+        light: false, has_style_class_name() { return this.light; },
+        add_style_class_name() { this.light = true; }, remove_style_class_name() { this.light = false; },
+    }},
 }};
 const handoffErrors = [];
 const LoginScreen = new Function('scale', 'allocate', 'allocateCurtain', 'allocateBouncer', 'Main',
-    'Clutter', 'GLib', 'global', 'St', 'AuthPromptStatus', 'easeCurtain', 'FROM_BOUNCER_TIME', 'motionEnabled',
-    'easeActor', 'isDisposed', 'loginGridColumns',
+    'Clutter', 'GLib', 'global', 'St', 'QrCode', 'Avatar', 'AuthPromptStatus', 'easeCurtain', 'FROM_BOUNCER_TIME', 'motionEnabled',
+    'easeActor', 'isDisposed', 'loginGridColumns', 'loginGridSlideOffset', 'loginRepack',
     'loginRect', 'destroyFromStockParent', 'removeWallpaperBlur', 'undressBouncerPrompt',
     'TO_BOUNCER_TIME', 'syncCurtainBackdrop', 'loginBackTarget', 'setTimelineBezier', 'SCENE_FADE_TIME', 'syncCurtainVeil',
     'PANEL_LIGHT', 'SCENE_COVER_GRACE', 'SCENE_NAVIGATION_GRACE', 'logError', 'rememberGreeterUid', 'releaseGreeterImage',
-    'allocateGreeterWallpaper',
+    'allocateGreeterWallpaper', 'bouncerInk', 'syncBouncerFieldInk', 'syncBouncerMessageInk',
     `${loginSource.slice(loginSource.indexOf('function setStyle('), loginSource.indexOf('// All login children'))}
     ${loginSource.slice(loginSource.indexOf('class LoginScreen {'),
         loginSource.indexOf('export class LoginScreenFeature'))}\nreturn LoginScreen;`)(
     () => units, (actor, x, y, width, height) => placements.set(actor, {x, y, width, height}),
     () => {}, () => {}, loginMain, {AnimationMode: {EASE_OUT_QUAD: 1}, TextDirection: {RTL: 1}, ActorAlign: {FILL: 0},
         Actor: FadeActor, Text: FadeText, Clone: FadeActor, Timeline: GlideTimeline},
-    idleApi, {stage: paintStage}, {Settings: {get: () => motionSettings}, ReducedMotion: {REDUCE: 1}, Side: {TOP: 0}},
+    idleApi, {stage: paintStage}, {Widget: FadeActor, Settings: {get: () => motionSettings},
+        ReducedMotion: {REDUCE: 1}, Side: {TOP: 0}}, QrCode, Avatar,
     {VERIFICATION_SUCCEEDED: 4}, (progress, value, duration, onComplete) => progress.ease(value, {duration, onComplete}), 500,
-    () => motionSettings.enable_animations, (actor, params) => actor.ease(params), actor => !actor, loginGridColumns,
+    () => motionSettings.enable_animations, (actor, params) => actor.ease(params), actor => !actor,
+    loginGridColumns, loginGridSlideOffset, loginRepack,
     () => ({x: 0, y: 0, width: 18, height: 12}), actor => actor.destroy(), () => {}, () => {},
     250, (...args) => syncCurtainBackdrop(...args), loginBackTarget, () => {}, 300, () => {}, 'chromeos-status-bar-light',
-    1500, 300, error => handoffErrors.push(error), () => {}, () => {}, allocateGreeterWallpaper);
+    1500, 300, error => handoffErrors.push(error), () => {}, () => {}, allocateGreeterWallpaper,
+    (...args) => bouncerInk(...args), (...args) => syncBouncerFieldInk(...args), (...args) => syncBouncerMessageInk(...args));
 const warming = new LoginScreen({}, {});
+{
+    const selection = {visible: false};
+    const login = new LoginScreen({_userSelectionBox: selection}, {});
+    let styles = 0;
+    const item = new FadeActor({ensure_style() { styles++; }, get_children: () => []});
+    Object.assign(login, {_grid: {get_children: () => [item]}, _pages: [[item]], _gridWidth: 1536,
+        _gridColumns: loginGridColumns(1536, 1, false), page: 'bouncer'});
+    login._syncGrid();
+    assert(styles === 0, 'bouncer sync leaves the hidden user grid styles alone');
+    login._syncGrid(true);
+    assert(styles === 1, 'Back resolves hidden page styles before exposing the grid');
+    selection.visible = true;
+    login._syncGrid();
+    assert(styles === 2, 'a visible grid resolves every page for shared row measurements');
+    item.mapped = true;
+    const hidden = new FadeActor({mapped: false, ensure_style() { styles++; }, get_children: () => []});
+    login._grid.get_children = () => [item, hidden];
+    let layouts = 0;
+    login._grid.queue_relayout = () => layouts++;
+    login._queueGridStyleWarm();
+    login._queueGridStyleWarm();
+    assert(styles === 2 && idles.size === 1, 'a theme install leaves hidden measurements to one idle');
+    const [id, refresh] = [...idles][0];
+    assert(refresh() === idleApi.SOURCE_REMOVE && styles === 3 && layouts === 1 && !login._gridStyleWarmId,
+        'the idle refreshes only unmapped grid items before layout');
+    idles.delete(id);
+}
+{
+    const login = new LoginScreen({}, {});
+    const visiblePages = [];
+    let focused;
+    const items = Array.from({length: 15}, () => ({get_children: () => [], grab_key_focus() { focused = this; }}));
+    const added = items.at(-1);
+    const [first, second, third] = [items.slice(0, 6), items.slice(6, 12), items.slice(12, 14)];
+    Object.assign(login, {page: 'users', _gridWidth: 570, _gridPage: 0, _gridColumns: 3, _gridDirty: true,
+        _pages: [first, second, third], _grid: {translation_x: 0, get_children: () => items, get_text_direction: () => 0},
+        _progress: {remove_transition() {}, value: 1}, _syncGridPage() { visiblePages.push(this._gridPage); }});
+    login._syncGrid(true, added);
+    assert(String(visiblePages) === '2' && login._pages[2].includes(added) && focused === added &&
+        !login._pageSlide && login._grid.translation_x === 0,
+    'repacking for a newly added distant account exposes and focuses only the destination page');
+}
 let syncs = 0, starts = 0;
 warming.sync = () => syncs++;
 const runIdle = () => {
     const [id, callback] = [...idles][0];
-    idles.delete(id);
-    callback();
+    if (callback() !== idleApi.SOURCE_CONTINUE)
+        idles.delete(id);
 };
 warming._afterPagePaint(() => starts++);
 assert(idles.size === 1 && !paints.size && !starts, 'warm-up must wait for queued user dressing');
@@ -191,6 +244,7 @@ print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS'
         _promptUsers: new Map([[prompt._userWell.child, {labelActor: name}]]),
         _items: new Map([[item, {}]]), _pages: [[item]], _otherReactive: true, _preselectedItem: () => item,
         _syncGrid: () => {}, _syncGridPage: () => {}, queueSync: () => {}, sync: () => dressed++,
+        _queuePromptStyleWarm() {}, _dressPromptUser() {},
         _syncBackdrop: () => {}, _syncProgress: () => { prompt.opacity = 255; },
         _resetPrompt() { resets++; prompt.hide(); },
         _openGrid(focus) {
@@ -215,9 +269,13 @@ print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS'
         [...paints.values()][0]();
     };
     const finishPanelPaint = () => {
-        if (login._panelInkPaint)
+        if (login._panelInkPaint) {
             paints.get(login._panelInkPaint)();
+            while (login._panelInkIdle)
+                runIdle();
+        }
     };
+    const panelLight = () => loginMain.panel.statusArea.quickSettings.light;
     const finished = () => !selection.visible && selection.opacity === 255 && prompt.opacity === 255 &&
         dialog._notListedButton.reactive && !login._userTransition && String(backdrops.at(-1)) === 'true,0';
     for (const [animated, picked, duration] of [[false, item, 100], [true, null, 150], [true, item, 300]]) {
@@ -225,10 +283,12 @@ print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS'
         login._sheetBannerReady = false;
         motionSettings.enable_animations = animated;
         const before = eases.length;
+        const warmId = login._promptStyleWarmId = idleApi.idle_add(idleApi.PRIORITY_LOW, () => idleApi.SOURCE_REMOVE);
         login._showBouncerFromUsers(picked);
         assert(login.page === 'bouncer' && login._userTransition && prompt.visible && prompt.shownOpacity === 0 &&
             !dialog._notListedButton.reactive && eases.length === before && !login._sheetBannerReady &&
             String(backdrops.at(-1)) === 'false,0', 'hold the prompt, banner and backdrop until paint');
+        assert(!idles.has(warmId), 'opening the bouncer must cancel a queued prompt style warm');
         paint();
         assert(String(backdrops.at(-1)) === `true,${duration}` && login._sheetBannerReady,
             'the painted frame must start a sheet fade of the same duration as the page transition');
@@ -350,15 +410,22 @@ print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS'
     const [dressedEvent, dressedPalette, promptOpacity, cardOpacity] = events.at(-2);
     assert(dressedEvent === 'dress' && dressedPalette === userPalette && promptOpacity === 0 && cardOpacity === 0 &&
         events.at(-1)[2] === personal && login._userTransition.clone &&
-        !loginMain.panel.light, 'A warm pick stages hidden controls and starts a wallpaper fade with the glide');
+        !panelLight(), 'A warm pick stages hidden controls and starts a wallpaper fade with the glide');
     login._incomingVeil.opacity = 127;
     login._syncPanelContrast();
-    assert(!loginMain.panel.light && login._panelContrast[0].opacity > 0,
+    assert(!panelLight() && login._panelContrast[0].opacity > 0,
         'White panel ink keeps its contrast strip during a partial light tint');
     login._userTransition.timeline.complete();
-    assert(!loginMain.panel.light, 'The panel keeps its ink through the final frame of the fade');
-    finishPanelPaint();
-    assert(loginMain.panel.light && login._panelContrast[0].opacity === 0,
+    assert(!panelLight(), 'The panel keeps its ink through the final frame of the fade');
+    const a11y = login._a11y = {...loginMain.panel.statusArea.quickSettings};
+    paints.get(login._panelInkPaint)();
+    assert(!a11y.light && !panelLight() && login._panelContrast[0].opacity > 0,
+        'The paint callback only schedules the ink work');
+    runIdle();
+    assert(a11y.light && !panelLight() && login._panelContrast[0].opacity > 0 && login._panelInkPaint,
+        'Other buttons resolve first while Quick Settings and the strip are held for the second dispatch');
+    runIdle();
+    assert(panelLight() && login._panelContrast[0].opacity === 0,
         'The panel switches to dark ink after paint and clears the contrast strip');
 
     login._selectedGridUser = 'alex';
@@ -371,17 +438,18 @@ print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS'
     await incoming.ready;
     paint();
     assert(login._userTransition.clone && events.at(-1).join() === ['fade', 300, null].join() &&
-        incoming.fade && login.theme.palette === userPalette && loginMain.panel.light,
+        incoming.fade && login.theme.palette === userPalette && panelLight(),
         'Back fades to shared in the same frame as the reverse glide');
     login._incomingVeil.opacity = login._veil.opacity = 0;
     login._syncPanelContrast();
-    assert(login._panelContrast[1].opacity > 0 && loginMain.panel.light,
+    assert(login._panelContrast[1].opacity > 0 && panelLight(),
         'Dark panel ink has a light contrast strip as the outgoing tint disappears');
     login._userTransition.timeline.complete();
-    assert(login.theme.palette === device && !prompt.visible && loginMain.panel.light,
+    assert(login.theme.palette === device && !prompt.visible && panelLight(),
         'Back restores device ink after the prompt hides, keeping panel ink through that frame');
     finishPanelPaint();
-    assert(!loginMain.panel.light && login._panelContrast[1].opacity === 0, 'The grid panel has white ink');
+    assert(!panelLight() && login._panelContrast[1].opacity === 0, 'The grid panel has white ink');
+    login._a11y = null;
 
     login.page = 'bouncer';
     login._selectedGridUser = 'alex';
@@ -922,24 +990,105 @@ const bouncerSource = read('lib/bouncer.js');
 print('Avatar fallback: no recursive style writes, generic Bin/icon, lock/login initials and photo preservation PASS');
 
 {
-    let asked = 0;
+    const start = loginSource.indexOf("this._patch(dialog, '_onUserListActivated'");
+    const end = loginSource.indexOf("this._patch(dialog, '_showPrompt'", start);
+    const patchPick = new Function('login', 'dialog', 'Batch', 'ENTER_PASSWORD', loginSource.slice(start, end));
+    class Hold {}
+    const user = {get_user_name: () => 'alex'};
+    const item = {user};
+    for (const [page, mapped, takesFocus, warmedUser] of [['users', false, true], ['users', false, false, user],
+        ['users', true, true], ['bouncer', false, false, user]]) {
+        const calls = [];
+        const prompt = {_chromeosTitle: {}, mapped, focusStyle: false,
+            _userWell: {child: {_user: warmedUser}},
+            setUser(selected) { assert(selected === user, 'set up the selected user'); calls.push('setUser'); },
+            add_style_pseudo_class(name) {
+                assert(name === 'focus' && !this.mapped, 'stage focus before mapping');
+                this.focusStyle = true;
+            },
+            remove_style_pseudo_class(name) { assert(name === 'focus', 'clear staged focus'); this.focusStyle = false; },
+            has_key_focus: () => takesFocus,
+            begin({userName, hold}) {
+                assert(userName === 'alex' && hold instanceof Hold, 'begin stock verification with the user and a hold');
+                calls.push('begin');
+            },
+        };
+        const dialog = {_authPrompt: prompt, _updateSessions() { calls.push('sessions'); },
+            _updateCancelButton() { calls.push('cancel'); },
+            _conflictingSessionNotification: {destroy() { calls.push('dismiss'); }},
+            _onUserListActivated() { calls.push('stock'); }};
+        const login = {_enabled: true, page, _pageItems: () => [item],
+            _patch(target, name, factory) { target[name] = factory(target[name]); },
+            _showPickField() { calls.push('field'); },
+            _showBouncerFromUsers(selected) {
+                assert(selected === item && prompt.focusStyle === !mapped, 'map the selected prompt with its initial focus style');
+                prompt.mapped = true;
+                this.page = 'bouncer';
+                calls.push('show');
+            },
+        };
+        patchPick.call(login, login, dialog, {Hold}, 'Enter password');
+        dialog._onUserListActivated(item);
+        const expected = ['sessions', 'cancel', 'dismiss'];
+        if (page !== 'users' || warmedUser !== user)
+            expected.push('setUser');
+        expected.push('field');
+        if (page === 'users')
+            expected.push('show');
+        expected.push('begin');
+        assert(calls.join() === expected.join() && dialog._user === user && login._selectedGridUser === 'alex' &&
+            prompt._chromeosTitle.text === 'Enter password' && login.page === 'bouncer',
+        'a listed account must prepare the prompt once and start verification after staging');
+        assert(prompt.focusStyle === (page === 'users' && !mapped && takesFocus),
+            'only a prompt that received focus may retain the staged pseudo class');
+        login._enabled = false;
+        dialog._onUserListActivated(item);
+        assert(calls.join() === [...expected, 'stock'].join(), 'the pick wrapper must fall through after disable');
+    }
+}
+print('Login pick: single prompt setup, stock verification hold, focus staging and disable fallback PASS');
+
+{
+    const marker = "}, 'key-focus-out', () => {";
+    const start = loginSource.indexOf(marker) + marker.length;
+    const onFocusOut = new Function('item', 'syncRing', 'gridFocusOutStyle',
+        loginSource.slice(start, loginSource.indexOf('}, this);', start)));
+    for (const [before, after] of [['focus selected', null], ['hover focus logged-in selected', 'hover logged-in']]) {
+        let writes = 0, rings = 0;
+        const item = {hover: before.startsWith('hover'), pseudoClass: before,
+            get_style_pseudo_class() { return this.pseudoClass; },
+            set_style_pseudo_class(value) { writes++; this.pseudoClass = value; }};
+        const login = {_sceneFocusItem: item, queueSync() {}};
+        onFocusOut.call(login, item, () => {
+            assert(item.pseudoClass === after, 'the ring must sync after both stock pseudo classes are cleared');
+            rings++;
+        }, gridFocusOutStyle);
+        assert(writes === 1 && rings === 1 && login._sceneFocusItem === (item.hover ? item : null),
+            'focus out must leave hover and logged-in styling in place and clear focus and selected in a single write');
+    }
+}
+print('Login grid focus out: one restyle, hover and logged-in state preserved PASS');
+
+{
+    let asked = 0, cleared = 0;
     const dialog = {_showUserList() {}, _hideUserListAndBeginVerification() {},
         _askForUsernameAndBeginVerification() { asked++; },
         _hideUserListAskForUsernameAndBeginVerification() { this._askForUsernameAndBeginVerification(); }};
     // The stock button captures this method before the feature patches the instance.
     const clicked = dialog._hideUserListAskForUsernameAndBeginVerification.bind(dialog);
     const login = {_enabled: true, page: 'users', _userBackdropChanged() {},
+        _clearPickField() { cleared++; },
         _patch(target, name, factory) { target[name] = factory(target[name]); }};
     const start = loginSource.indexOf("for (const name of ['_showUserList'");
     const end = loginSource.indexOf("        this._patch(dialog, '_hideUserList',", start);
     new Function('login', 'dialog', loginSource.slice(start, end)).call(login, login, dialog);
     clicked();
-    assert(asked === 1 && login._otherUser && login._otherUsername === '',
+    assert(asked === 1 && cleared === 1 && login._otherUser && login._otherUsername === '',
         'the retained stock Other user handler must mark the username flow through its inner method call');
     login._enabled = false;
     login._otherUser = false;
     clicked();
-    assert(asked === 2 && !login._otherUser, 'the inner username wrapper must fall through after disable');
+    assert(asked === 2 && cleared === 1 && !login._otherUser, 'the inner username wrapper must fall through after disable');
 
     const entry = {};
     const label = {};
@@ -2131,10 +2280,12 @@ print('Name pill: natural label sizes, real-name/username selection, ellipsis an
 const geometrySource = bouncerSource.slice(bouncerSource.indexOf('export function bouncerCardGeometry('),
     bouncerSource.indexOf('class NameLayout ')).replaceAll('export function ', 'function ');
 const cardEffects = new Map(), cardShadows = new Set();
-const {bouncerCardGeometry, bouncerCardStyle, bouncerInk, syncBouncerFieldInk, allocateBouncer, syncBouncerCard} = new Function('Clutter',
+const {bouncerCardGeometry, bouncerCardStyle, bouncerInk, syncBouncerFieldInk,
+    syncBouncerMessageInk, allocateBouncer, syncBouncerCard} = new Function('Clutter',
     'addSoftShadow', 'removeSoftShadow', 'addWallpaperBlur', 'removeWallpaperBlur', 'greeterTint',
     'linearized', 'LIGHT_SHEET_ALPHA',
-    `${geometrySource}\nreturn {bouncerCardGeometry, bouncerCardStyle, bouncerInk, syncBouncerFieldInk, allocateBouncer, syncBouncerCard};`)(
+    `${geometrySource}
+    return {bouncerCardGeometry, bouncerCardStyle, bouncerInk, syncBouncerFieldInk, syncBouncerMessageInk, allocateBouncer, syncBouncerCard};`)(
     {TextDirection: {RTL: 1}}, card => cardShadows.add(card), card => cardShadows.delete(card),
     card => {
         if (!cardEffects.has(card))
@@ -2200,6 +2351,188 @@ assert(!dark.sheet && dark.text === darkInk.onSurface && dark.variant === darkIn
 print('Light sheet contrast: title, field text and outline, eye, hint and error over black and white wallpaper PASS');
 
 {
+    let checked = 0, submits = 0, moving = false, theme = {};
+    let candidate = darkInk;
+    const widget = (props = {}, Widget = FadeActor) => new Widget({style: null, style_class: '', visible: true, stage: paintStage,
+        get_stage() { return this.stage; },
+        get_children() { return this.children; },
+        has_style_class_name(name) { return this.style_class.split(' ').includes(name); },
+        add_style_class_name(name) { this.style_class = [this.style_class, name].filter(Boolean).join(' '); },
+        remove_style_class_name(name) { this.style_class = this.style_class.split(' ').filter(value => value !== name).join(' '); },
+        ensure_style() {
+            const ink = bouncerInk(login._card, candidate);
+            assert(this !== prompt && this.visible && this.get_stage() &&
+                prompt.pseudoClass === 'first-child focus' && prompt.style === `color: ${ink.text};` &&
+                prompt.has_style_class_name('andromeda-bouncer-on-light') === candidate.light &&
+                prompt._textEntry.style === originalInk.fieldStyle && prompt._passwordEntry.style === ink.fieldStyle &&
+                field.style === ink.fieldStyle &&
+                field.style_class === prompt._passwordEntry.style_class && prompt._message.style === `color: ${ink.error};` &&
+                prompt._chromeosInk === originalInk && !submits, 'a slice must resolve focused candidate styles without syncing submit');
+            checked++;
+        }, ...props});
+    const originalInk = bouncerInk({}, lightInk);
+    const prompt = widget({visible: false, style: `color: ${originalInk.text};`, pseudoClass: 'first-child',
+        style_class: 'andromeda-bouncer-on-light andromeda-login-prompt', _chromeosInk: originalInk,
+        get_style_pseudo_class() { return this.pseudoClass; },
+        set_style_pseudo_class(value) { this.pseudoClass = value; },
+        add_style_pseudo_class(name) { this.pseudoClass += ` ${name}`; },
+        _chromeosSyncSubmit() { submits++; }});
+    const untouched = () => { throw new Error('prompt warm must leave the excluded branch alone'); };
+    const excluded = {get_children: untouched, ensure_style: untouched};
+    prompt._textEntry = widget({...excluded, stage: null, style: originalInk.fieldStyle});
+    prompt._passwordEntry = widget({style: originalInk.fieldStyle, style_class: 'andromeda-bouncer-sheet-field password'});
+    prompt._message = widget({style: `color: ${originalInk.error};`, style_class: 'login-dialog-message-warning'});
+    const entryArea = widget({children: [prompt._passwordEntry], vfunc_style_changed: {}});
+    const field = widget({style: originalInk.fieldStyle, style_class: prompt._passwordEntry.style_class});
+    const qr = widget(excluded, QrCode);
+    let replacements = 0;
+    const avatar = widget({children: [widget(excluded)], ensure_style() {
+        checked++;
+        this.children[0].stage = null;
+        this.children = [widget({ensure_style() { checked++; replacements++; }})];
+    }}, Avatar);
+    prompt.children = [field, entryArea, prompt._textEntry, prompt._message, qr, avatar,
+        widget({...excluded, visible: false}), ...Array.from({length: 13}, () => widget())];
+    const login = new LoginScreen({_authPrompt: prompt}, {});
+    Object.assign(login, {_enabled: true, page: 'users', _devicePalette: lightInk, _card: {},
+        _themeContext: {get_theme: () => theme}, _preparedScene: {scene: {palette: darkInk}}, _pickField: field});
+    Object.defineProperty(login, 'greeterThemeMotion', {get: () => moving});
+    const styleState = () => JSON.stringify([prompt, prompt._textEntry, prompt._passwordEntry, prompt._message, field]
+        .map(actor => [actor.style, actor.style_class, actor.pseudoClass]));
+    const originalStyles = styleState();
+    login._queueGreeterTheme();
+    login._queueGreeterTheme();
+    const source = login._promptStyleWarmId;
+    runIdle();
+    assert(checked === 12 && idles.size === 1 && login._promptStyleWarmId === source && styleState() === originalStyles,
+        'the warm must use one source and restore exact styles after its first 12 widgets');
+    runIdle();
+    assert(checked === 19 && replacements === 1 && !idles.size && !login._promptStyleWarmId && styleState() === originalStyles,
+        'the next slice must finish the hidden subtree without repeating the first slice');
+    login._queueGreeterTheme();
+    runIdle();
+    assert(checked === 19, 'the same palette and theme must skip the warm');
+
+    theme = {};
+    moving = true;
+    login._invalidatePromptStyles();
+    runIdle();
+    assert(checked === 19 && !idles.size && !login._warmedPromptStyles, 'theme motion must defer a warm of the new theme');
+    moving = false;
+    login._queueGreeterTheme();
+    runIdle();
+    assert(checked === 31, 'the next settled idle must warm the new theme');
+    login._cancelPromptStyleWarm();
+    assert(!idles.size && styleState() === originalStyles, 'canceling a sliced warm must leave the prompt ready to show');
+
+    login._preparedScene = null;
+    candidate = lightInk;
+    login._queueGreeterTheme();
+    runIdle();
+    runIdle();
+    assert(checked === 50 && replacements === 3 && login._warmedPromptStyles.palette === lightInk &&
+        styleState() === originalStyles,
+        'without a prepared scene, warm the device palette and keep the current prompt state');
+    theme = {};
+    prompt.stage = null;
+    login._queueGreeterTheme();
+    runIdle();
+    assert(checked === 50 && !idles.size && styleState() === originalStyles && login._warmedPromptStyles.theme !== theme,
+        'a detached prompt must skip the whole warm');
+    prompt.stage = paintStage;
+    prompt.visible = true;
+    login._queueGreeterTheme();
+    assert(!idles.size && prompt._chromeosInk === originalInk && !submits,
+        'a visible prompt must not queue warming or touch its active ink or submit state');
+
+    prompt.visible = false;
+    const failure = new Error('style warm failed');
+    prompt.children.at(-1).ensure_style = () => { throw failure; };
+    const errors = handoffErrors.length;
+    login._queueGreeterTheme();
+    runIdle();
+    runIdle();
+    assert(!idles.size && !login._promptStyleWarmId && login._warmedPromptStyles.theme !== theme &&
+        styleState() === originalStyles && handoffErrors.length === errors + 1 && handoffErrors.at(-1) === failure,
+    'a later slice that throws must restore styles, remove the idle and log the error once');
+
+    prompt.children.pop();
+    const user = {};
+    const pseudoWrites = [];
+    const tile = {user, mapped: true, get_style_pseudo_class: () => 'focus selected',
+        set_style_pseudo_class(value) { pseudoWrites.push(value); }};
+    prompt._userWell = {child: {}};
+    let userSetups = 0;
+    prompt.setUser = selected => {
+        userSetups++;
+        prompt._userWell.child = {_user: selected};
+    };
+    Object.assign(login, {_sceneFocusItem: tile, _greeterUid: () => 1000,
+        _preparedScene: {scene: {uid: 1000, palette: lightInk}},
+        _dressPromptUser(palette, ink) {
+            assert(palette === lightInk && ink === originalInk.text, 'dress the focused account with its candidate ink');
+        },
+        _showPickField() {}});
+    login._queuePromptStyleWarm();
+    runIdle();
+    const beforeSwap = login._promptStyleWarmId;
+    assert(!pseudoWrites.length, 'warming must leave an arriving tile alone until its page is laid out');
+    login._gridSlots = new Map([[tile, {}]]);
+    theme = {};
+    login._invalidatePromptStyles();
+    assert(!idles.has(beforeSwap) && idles.size === 1, 'a hidden theme swap replaces the unfinished warm source');
+    while (idles.size)
+        runIdle();
+    const warm = login._warmedPromptStyles;
+    assert(userSetups === 1 && warm.user === user && warm.widget === prompt._userWell.child && warm.theme === theme &&
+        String(pseudoWrites) === ',focus selected' && styleState() === originalStyles,
+    'warm the focused account and tile focus-out style on the new theme, keeping the same hidden account widget');
+}
+print('Hidden prompt styles: safe branches, sliced warming, motion guards, restoration and error cleanup PASS');
+
+{
+    const login = new LoginScreen({}, {});
+    const live = loginMain.panel.statusArea.quickSettings;
+    const changes = [];
+    const button = loginMain.panel.statusArea.quickSettings = {...live, mapped: true, pseudo_class: 'focus',
+        style_class: 'panel-button', add_style_class_name() { this.light = true; changes.push(true); },
+        remove_style_class_name() { this.light = false; changes.push(false); }};
+    const theme = {};
+    login._warmQuickSettingsInk(theme);
+    login._warmQuickSettingsInk(theme);
+    assert(String(changes) === 'true,false' && !button.light,
+        'warming uses the live button once and restores its ink before returning');
+    button.pseudo_class = 'hover';
+    login._warmQuickSettingsInk(theme);
+    login._warmQuickSettingsInk({});
+    assert(String(changes) === 'true,false,true,false,true,false' && !button.light,
+        'the warmed style follows button state and theme changes');
+    loginMain.panel.statusArea.quickSettings = live;
+}
+
+{
+    const login = new LoginScreen({}, {});
+    const monitor = loginMain.layoutManager.primaryMonitor = {width: 1728, height: 1080};
+    const area = {x: 10, y: 20, width: 300, height: 240};
+    const dark = {}, light = {};
+    let samples = 0;
+    login._wallpaperSupportsDarkText = pixbuf => {
+        samples++;
+        return pixbuf === light;
+    };
+    const ink = pixbuf => login._wallpaperClockInk(pixbuf, area, login._clockSampleKey(area));
+    assert(!ink(dark) && ink(light) && !ink(dark) && ink(light) && samples === 2,
+        'each wallpaper must retain its own sample, including a false result');
+    monitor.width++;
+    assert(!ink(dark) && samples === 3, 'a monitor resize invalidates the crop even if the clock box is unchanged');
+    area.height++;
+    assert(!ink(dark) && samples === 4, 'a Large Text clock layout must resample the changed crop');
+    delete loginMain.layoutManager.primaryMonitor;
+    assert(login._clockSampleKey(area) === null, 'a temporarily missing output must skip the crop');
+}
+print('Greeter clock ink: per-wallpaper cache, output and Large Text invalidation PASS');
+
+{
     const fieldRules = [...read('stylesheet.css').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
     const makeEntry = () => ({classes: new Set(),
         has_style_class_name(name) { return this.classes.has(name); },
@@ -2248,6 +2581,8 @@ assert(!cardEffects.has(hiddenCard) && !cardShadows.has(hiddenCard),
     'full-screen mode must remove the card blur and shadow');
 assert(!bouncerCardGeometry({width: 1599, height: 1000}) && !bouncerCardGeometry({width: 2000, height: 899}),
     'both logical monitor thresholds must be met');
+assert(!bouncerCardGeometry({width: 1536, height: 960}) && bouncerCardGeometry({width: 1728, height: 1080}),
+    'fractional 2560x1600 uses a sheet, and fractional 2880x1800 fits the card');
 for (const [width, height, cw, ch] of [[1600, 900, 1280, 720], [1800, 1000, 1296, 720], [2560, 1440, 1440, 810]]) {
     const geometry = bouncerCardGeometry({width, height});
     assert(geometry.width === cw && geometry.height === ch, 'card percentage and clamps must be exact');
@@ -2531,7 +2866,9 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
         session.child = actor();
         dialog._startSession = () => 'patched';
         dialog._greeter = handoff && {call_start_session_when_ready() { attempts++; return handoff(); }};
-        const login = new LoginScreen(dialog, {});
+        const themeRequests = [];
+        const dynamicColor = {queueGreeterTheme: usersChanged => themeRequests.push(usersChanged)};
+        const login = new LoginScreen(dialog, {_extension: {_features: new Map([['dynamic-color', dynamicColor]])}});
         let bannerDisconnected = false;
         dialog._bannerView.disconnectObject = owner => { bannerDisconnected = owner === login; };
         const gestureDisconnects = [];
@@ -2561,11 +2898,15 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
         login._afterPagePaint(() => {});
         runIdle();
         login._panelInkPaint = paintStage.connect('after-paint', () => {});
+        login._panelInkIdle = idleApi.idle_add(idleApi.PRIORITY_HIGH_IDLE, () => idleApi.SOURCE_REMOVE);
+        login._gridStyleWarmId = idleApi.idle_add(idleApi.PRIORITY_HIGH_IDLE, () => idleApi.SOURCE_REMOVE);
         const warmPaint = login._waitForScenePaint(login._preparedScene);
         login.startSession('gdm-password');
-        assert(login._pendingSession && idles.size === 1 && paints.size === 3, 'A sign-in is queued behind the first paint');
+        login._promptStyleWarmId = idleApi.idle_add(idleApi.PRIORITY_LOW, () => idleApi.SOURCE_REMOVE);
+        assert(login._pendingSession && idles.size === 4 && paints.size === 3, 'A sign-in is queued behind the first paint');
         const errors = handoffErrors.length;
         login.destroy(dying);
+        assert(themeRequests[0] === true, `${label} must cancel pending stylesheet preparation`);
         assert(restored && dialog._startSession === stock && stopped === 3 && !paints.size && !idles.size &&
             !login._pendingSession && !login._pendingSessionWatchdog && !await warmPaint,
         `${label} must restore methods, stop timelines and disconnect all stage work`);

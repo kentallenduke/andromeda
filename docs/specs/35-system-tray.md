@@ -159,3 +159,8 @@ User: "the arrow animates when closing the tray but not the inverse". The overni
 review (cd631037) had snapped the chevron to 180° on open so the first frame showed the final
 state. The chevron now eases 150 ms STANDARD both ways, as Behavior says; the instant chip
 style (`transition-duration: 0ms` while open) stays.
+
+## Rev — submenus use the inset tray (user, 2026-12-07)
+
+Expanded submenu rows sit in the inset tray defined in spec 16 Rev 17 (rounded translucent
+surface under the header, shorter child rows, shared icon column only when a row has an icon).

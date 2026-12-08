@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -57,6 +58,27 @@ def prune(tree, destdir, expected, directories, ancestors):
                         raise
 
 
+def remove_stale_local_sound_theme(sound_theme):
+    prefix = Path('/usr/local')
+    if sound_theme.is_relative_to(prefix) or not (sound_theme / 'index.theme').is_file():
+        return
+    theme = prefix / 'share/sounds/andromeda-os'
+    if any(path.is_symlink() for path in (*reversed(theme.parents), theme)) or not theme.is_dir():
+        return
+    marker = theme / '.andromeda-managed'
+    if marker.is_symlink() or not marker.is_file():
+        return
+    try:
+        for _, dirs, files, fd in os.fwalk(theme, follow_symlinks=False):
+            if any(stat.S_ISLNK(os.lstat(name, dir_fd=fd).st_mode) for name in dirs + files):
+                return
+        shutil.rmtree(theme)
+    except OSError as error:
+        print(f'Warning: could not remove stale {theme}: {error}', file=sys.stderr)
+    else:
+        print(f'Removed stale {theme}')
+
+
 compiler = sys.argv[1]
 extension, sound_theme, wallpaper_xml = map(Path, sys.argv[2:])
 destdir = os.environ.get('DESTDIR', '')
@@ -82,3 +104,5 @@ subprocess.run([compiler, '--strict', str(destination)], check=True)
 # A direct Meson install may replace an earlier helper-created copy.
 (installed / '.andromeda-admin-copy').unlink(missing_ok=True)
 (Path(destdir + str(sound_theme)) / '.andromeda-managed').unlink(missing_ok=True)
+if not destdir:
+    remove_stale_local_sound_theme(sound_theme)

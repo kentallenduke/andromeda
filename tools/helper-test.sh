@@ -294,11 +294,12 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
     print('PASS: --package-erase is hidden and is valid only with purge')
     absent = json.loads(command(helper, 'status', '--json', *flags).stdout)
     assert absent.pop('wifiDirect')['helperVersion'] is None
-    assert absent == {'installed': False, 'gdmConfigured': False,
+    assert absent == {'installed': False, 'gdmConfigured': False, 'directInstall': False,
                       'helperOwned': False, 'version': None, 'treeHash': None, 'path': str(destination),
                       'plymouth': admin.plymouth_status(temporary / 'installed-plymouth-themes')}
     assert all(isinstance(value, bool) for value in absent['plymouth'].values())
-    for action in ('install', 'configure', 'uninstall', 'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install'):
+    for action in ('install', 'configure', 'uninstall', 'uninstall-session',
+                   'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install'):
         result = command(helper, action, *(['tesseract'] if action == 'packages-install' else []), success=False)
         assert result.returncode == 1 and 'privileges' in result.stderr, result.stderr
     command(helper, 'configure', *flags, success=False)
@@ -418,7 +419,7 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
     info = json.loads(command(helper, 'status', '--json', *flags).stdout)
     assert info.pop('wifiDirect')['helperVersion'] == 7
     assert info == {'installed': True, 'version': json.loads((source / 'metadata.json').read_text())['version'],
-                    'gdmConfigured': absent['gdmConfigured'], 'helperOwned': True,
+                    'gdmConfigured': absent['gdmConfigured'], 'helperOwned': True, 'directInstall': False,
                     'treeHash': expected_hash, 'path': str(destination), 'plymouth': absent['plymouth']}, info
     assert (destination / admin.COPY_MARKER).is_file()
     bundle = temporary / 'installed-system/usr/libexec/andromeda'
@@ -2025,6 +2026,33 @@ theme.add_search_path(`${this.path}/missing-icons`);
         assert packaged_assets.parent.is_dir() and destination.stat().st_ino == inode
         print('PASS: package erase purges GDM and boot state and leaves Wi-Fi Direct files and reload to RPM')
 
+        drop_in = admin.WIFI_DIRECT_DROP_IN
+        bundle = admin.bundle_paths(destination, True)
+        original_lstat = Path.lstat
+
+        def trusted_drop_in(path):
+            info = original_lstat(path)
+            if path == drop_in or path in drop_in.parents:
+                return SimpleNamespace(st_uid=0, st_mode=info.st_mode & ~0o022)
+            return info
+
+        for active in (False, True):
+            write(drop_in, 'installed drop-in')
+            write(packaged_dconf, 'GDM settings')
+            with patch.object(Path, 'lstat', autospec=True, side_effect=trusted_drop_in), \
+                    patch.object(admin, 'bundle_paths', return_value=bundle), \
+                    patch.object(admin, 'plymouth_purge') as purge_boot, \
+                    patch.object(admin, 'run_command') as run, \
+                    patch.object(admin.subprocess, 'run', return_value=SimpleNamespace(returncode=0 if active else 3)) as service:
+                assert admin.main(['purge']) == 0
+            purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS)
+            service.assert_called_once_with(['/usr/bin/systemctl', 'is-active', '--quiet', 'NetworkManager'],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            commands = [['/usr/bin/nmcli', 'general', 'reload', 'conf']] if active else []
+            assert [call.args[0] for call in run.call_args_list] == [*commands, ['dconf', 'update']]
+            assert not drop_in.exists() and not packaged_dconf.exists()
+        print('PASS: purge removes the drop-in and restores GDM with NetworkManager active or stopped')
+
         # Profiles from either distribution path suppress local profile creation.
         for vendor_profile in profile_paths[1:]:
             write(vendor_profile, 'system-db:vendor\n')
@@ -3363,6 +3391,160 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
                                        'WARN packages tesseract: package download failed', 'STEP plymouth', 'OK plymouth']
     assert setup_dest.is_dir() and (temporary / 'setup-greeter-live').is_dir()
     print('PASS: packages failure preserves login and never blocks Plymouth')
+
+    with patch.object(admin, 'package_present', side_effect=[False, True]), \
+            patch.object(admin.shutil, 'which', side_effect=lambda name: name if name == 'dnf' else None), \
+            patch.object(admin, 'package_installed', side_effect=[False, True, True]), \
+            patch.object(admin, 'run_command'), patch('sys.stdout', io.StringIO()) as output:
+        admin.packages_result(['tesseract'], False, setup_dest)
+        assert output.getvalue().splitlines() == ['INSTALLED packages tesseract', 'OK packages']
+    print('PASS: setup reports only requested packages that were absent before the transaction and installed afterwards')
+
+    def account(name, uid, home, shell='/bin/bash'):
+        return SimpleNamespace(pw_name=name, pw_uid=uid, pw_dir=str(home), pw_shell=shell)
+
+    accounts = [account('caller', 1000, temporary / 'caller'), account('enabled', 1001, temporary / 'enabled'),
+                account('unreadable', 1002, temporary / 'unreadable'), account('data', 1003, temporary / 'data'),
+                account('unused', 1004, temporary / 'unused'), account('oversized', 1005, temporary / 'oversized'),
+                account('daemon', 7, temporary / 'daemon'), account('nologin', 1006, temporary / 'nologin', '/sbin/nologin'),
+                account('false', 1007, temporary / 'false', '/bin/false'), account('missing-home', 1008, temporary / 'missing-home'),
+                account('high', 60000, temporary / 'high'), account('nobody', 65534, '/')]
+    for user in accounts:
+        if user.pw_name not in ('missing-home', 'nobody'):
+            Path(user.pw_dir).mkdir()
+    write(temporary / 'data/.local/share/andromeda/keep', 'account data')
+
+    def read_account(user, keys, *, max_bytes):
+        assert keys == ['/org/gnome/shell/enabled-extensions']
+        assert max_bytes == 4096
+        if user.pw_name == 'unreadable':
+            raise PermissionError('unreadable')
+        return [{'unused': '@as []', 'oversized': '\n'}.get(user.pw_name, "['andromeda@kent']")]
+
+    def read_fixture(user, send, receive):
+        contents = io.BytesIO()
+        send(contents)
+        contents.seek(0)
+        return receive(contents)
+
+    def account_dconf(argv, *, env, **options):
+        assert argv == ['/usr/bin/dconf', 'read', '/org/gnome/shell/enabled-extensions']
+        name = env['USER']
+        assert name != 'nobody', 'Never read nobody’s dconf'
+        if name == 'unreadable':
+            raise OSError('dconf unavailable')
+        enabled = {'enabled': ['extension@fixture'] * 30 + [admin.UUID],
+                   'oversized': ['extension@fixture'] * 300, 'unused': [f'{admin.UUID}.backup']}
+        return SimpleNamespace(stdout=(repr(enabled.get(name, [admin.UUID])) + '\n').encode())
+
+    uid_limits = temporary / 'uninstall-login.defs'
+    with patch.object(admin.pwd, 'getpwall', return_value=accounts), patch.object(admin, 'LOGIN_DEFS', uid_limits), \
+            patch.object(admin, 'read_as_installing_user', side_effect=read_fixture), \
+            patch.object(admin.subprocess, 'run', side_effect=account_dconf):
+        assert admin.other_andromeda_accounts(1000) == ['data', 'enabled', 'unreadable']
+        write(uid_limits, 'UID_MIN 1002\nUID_MAX 70000\n')
+        assert admin.other_andromeda_accounts(1000) == ['data', 'high', 'unreadable']
+    uid_limits.unlink()
+    print('PASS: uninstall lists human accounts with data, long enabled lists or unreadable dconf and honors UID limits')
+
+    fake_bin = temporary / 'erase-bin'
+    write(fake_bin / 'rpm', '#!/usr/bin/bash\n[[ "$*" == *"${FAKE_RPM_OWNED:-/none}" ]]\n')
+    (fake_bin / 'rpm').chmod(0o755)
+    outside = temporary / 'erase-target'
+    write(outside / 'keep', 'outside the fake root')
+    stash = f'usr/share/chromium/extensions/{admin.CHROMIUM_ID}.json'
+    exact = 'etc/andromeda-empty/andromeda.conf'
+    firefox_path = 'etc/firefox/policies/policies.json'
+    for case in ('account', 'eof', 'erase', 'unsafe', 'retry', 'rpm', 'missing', 'untrusted'):
+        destination = temporary / f'session-{case}'
+        system_root = destination.with_name(f'{destination.name}-system')
+        manifest_path = admin.install_manifest_path(destination, True)
+        write(destination / 'metadata.json', '{"version": 1}')
+        write(system_root / 'usr/share/sounds/andromeda-os/index.theme', 'owned theme')
+        (system_root / 'usr/share/sounds/andromeda-os/link').symlink_to(outside, target_is_directory=True)
+        write(system_root / exact, 'owned file')
+        write(system_root / stash, 'Stash add-on')
+        write(system_root / 'usr/bin/bash', 'unrelated file')
+        write(system_root / firefox_path, 'policy at install' if case != 'unsafe' else 'later Firefox policy')
+        entries = [f'/{exact}', f'/{stash}', f'/{firefox_path}']
+        _, entrypoint, policy = admin.bundle_paths(destination, True)
+        write(manifest_path.parent / 'andromeda-admin', 'helper executable')
+        entrypoint.symlink_to('andromeda/andromeda-admin')
+        write(policy, 'helper authorization')
+        entries += [f'/{path.relative_to(system_root)}' for path in (entrypoint, policy)]
+        if case == 'unsafe':
+            (system_root / 'etc/linked').symlink_to(outside, target_is_directory=True)
+            write(outside / 'andromeda-file', 'leave linked parent alone')
+            entries += ['/usr/bin/bash', '/etc/linked/andromeda-file', '/etc/../usr/bin/bash']
+        if case == 'retry':
+            (system_root / 'etc/linked').symlink_to(outside, target_is_directory=True)
+            entries.append('/etc/linked/andromeda-file')
+        if case != 'missing':
+            write(manifest_path, json.dumps({'version': 1, 'files': entries,
+                                            'firefoxPolicySha256': hashlib.sha256(b'policy at install').hexdigest()}))
+        if case == 'untrusted':
+            manifest_path.chmod(0o666)
+        greeter = admin.greeter_paths(destination, True).state
+        greeter_config = greeter / ('seat0/config' if case == 'erase' else '.config')
+        if case == 'erase':
+            write(greeter / '.migrated-dyn-users', '')
+        write(greeter_config / 'andromeda/last-uid', '1000')
+        write(greeter_config / 'other', 'keep')
+        choice = {'account': 'account\n', 'eof': 'machine\n'}.get(case, 'machine\nerase\n')
+        env = {'PATH': str(fake_bin), 'PKEXEC_UID': '1000',
+               'FAKE_RPM_OWNED': str(destination / 'metadata.json') if case == 'rpm' else '/none'}
+        flags = ['--dest', str(destination), '--no-dconf', '--no-greeter']
+        with patch.dict(os.environ, env), patch.object(admin.pwd, 'getpwall', return_value=accounts), \
+                patch.object(admin, 'read_session_dconf', side_effect=read_account), \
+                patch.object(admin, 'LOGIN_DEFS', uid_limits):
+            info = command(helper, 'status', '--json', *flags, env=os.environ.copy())
+            assert json.loads(info.stdout)['directInstall'] == (case not in ('rpm', 'missing', 'untrusted'))
+            with patch('sys.stdin', io.StringIO(choice)), patch('sys.stdout', io.StringIO()) as output:
+                status = admin.main(['uninstall-session', *flags])
+        lines = output.getvalue().splitlines()
+        assert lines[0] == 'OTHERS data,enabled,unreadable'
+        assert (greeter_config / 'other').read_text() == 'keep'
+        assert (greeter_config / 'andromeda').exists() == (case == 'account')
+        assert (outside / 'keep').exists() and (system_root / 'usr/bin/bash').exists()
+        if case in ('erase', 'unsafe', 'retry'):
+            assert not (system_root / 'usr/share/sounds/andromeda-os').exists()
+            assert not (system_root / exact).parent.exists() and not (system_root / stash).exists()
+            assert lines[1] == 'PURGED'
+            if case == 'erase':
+                assert status == 0 and lines[2] == 'ERASED' and not (system_root / firefox_path).exists()
+                assert not any(os.path.lexists(path) for path in (destination, manifest_path.parent, entrypoint, policy))
+            else:
+                assert status == 1 and lines[2].startswith('ERASE-FAILED ')
+                assert all(path.exists() for path in (destination / 'metadata.json', manifest_path, entrypoint, policy))
+            if case == 'unsafe':
+                assert all(term in lines[2] for term in ('/usr/bin/bash', '/etc/linked', 'Firefox policy has changed'))
+                assert (system_root / firefox_path).read_text() == 'later Firefox policy'
+                assert (outside / 'andromeda-file').exists()
+            if case == 'retry':
+                (system_root / 'etc/linked').unlink()
+                rename = Path.rename
+                order = []
+
+                def erase_rename(path, target):
+                    order.append(path)
+                    if path == manifest_path.parent:
+                        raise PermissionError('fixture helper rename failure')
+                    return rename(path, target)
+
+                with patch.dict(os.environ, env), patch.object(Path, 'rename', autospec=True, side_effect=erase_rename):
+                    assert admin.erase_install(destination, True) == ['fixture helper rename failure']
+                assert order[:4] == [entrypoint, policy, destination, manifest_path.parent]
+                assert all(path.exists() for path in (destination / 'metadata.json', manifest_path, entrypoint, policy))
+                with patch.dict(os.environ, env):
+                    assert admin.erase_install(destination, True) == []
+                assert not any(os.path.lexists(path) for path in (destination, manifest_path.parent, entrypoint, policy))
+        else:
+            assert destination.exists() and (system_root / exact).exists() and (system_root / firefox_path).exists()
+            if case in ('account', 'eof'):
+                assert status == 0 and lines[1:] == ['DONE' if case == 'account' else 'PURGED']
+            else:
+                assert status == 1 and lines[1] == 'PURGED' and lines[2].startswith('ERASE-FAILED ')
+    print('PASS: uninstall session covers EOF, guarded erase, retries, Firefox and GDM config')
 
 print('All helper tests passed (no system writes).')
 PY

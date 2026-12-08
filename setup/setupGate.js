@@ -16,6 +16,7 @@ import {choiceSettings, normalizeChoices, SetupDialog} from './setupDialog.js';
 import {setupSoundTheme} from './soundTheme.js';
 import {adminArgv} from '../lib/adminHelper.js';
 import {installStash, syncDesktop, syncFilesComputer} from '../lib/toteScripts.js';
+import {recordInstalledPackages} from '../lib/setupPackages.js';
 
 import {motionTime, STANDARD} from '../lib/motion.js';
 import {cubicBezier} from '../lib/easing.js';
@@ -366,7 +367,9 @@ export class SetupGate {
                         console.log(`Andromeda setup: would set ${key}=${value}`);
                 }
             }
-            this._writeChoices(operation.choices, dialog._rerun, result.items);
+            await this._writeChoices(operation.choices, dialog._rerun, result.items, operation.cancellable);
+            if (!this._active(operation))
+                return;
             operation.choicesWritten = true;
             if (!dialog._rerun) {
                 await this._completeStep(operation, 'themes');
@@ -594,6 +597,14 @@ export class SetupGate {
                         }));
                     if (line === null || !this._active(operation))
                         break;
+                    if (line.startsWith('INSTALLED packages ') && operation.step?.name === 'packages') {
+                        try {
+                            await recordInstalledPackages(line.slice('INSTALLED packages '.length).split(','));
+                        } catch (error) {
+                            console.error(`Could not record packages installed by Andromeda: ${error.message}`);
+                        }
+                        continue;
+                    }
                     const match = line.match(/^(STEP|OK|FAIL|WARN) (login|packages|plymouth|wifi-direct)(?: (.*))?$/);
                     if (!match) {
                         message = `${message}\n${line}`.trim().slice(-4096);
@@ -625,7 +636,7 @@ export class SetupGate {
         return {status: exited.value, message};
     }
 
-    _writeChoices(choices, rerun, items) {
+    async _writeChoices(choices, rerun, items, cancellable = null) {
         const settings = new Gio.Settings({settings_schema: this.settings.settings_schema});
         settings.delay();
         try {
@@ -641,17 +652,28 @@ export class SetupGate {
                 throw new Error('Could not save setup choices');
             if (!rerun && (!settings.is_writable('setup-stage') || !settings.set_string('setup-stage', 'finished')))
                 throw new Error('Could not finish setup');
+            const warn = (title, error) => {
+                console.warn(`Andromeda setup: ${title}: ${error.message}`);
+                items.push({title, detail: error.message});
+            };
             const attempt = (title, action) => {
                 try {
                     if (action() === false)
                         throw new Error('A file with the same name already exists');
                 } catch (error) {
-                    console.warn(`Andromeda setup: ${title}: ${error.message}`);
-                    items.push({title, detail: error.message});
+                    warn(title, error);
                 }
             };
             if (!rerun) {
-                attempt("The sound theme wasn't installed", () => setupSoundTheme(this.path, this.settings));
+                try {
+                    await setupSoundTheme(this.path, this.settings, cancellable);
+                } catch (error) {
+                    warn("The sound theme wasn't installed", error);
+                }
+                if (cancellable?.is_cancelled()) {
+                    settings.revert();
+                    return;
+                }
                 this._trySelectCursorTheme(items);
             }
             attempt("Add to home screen wasn't installed in Files",

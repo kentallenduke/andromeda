@@ -48,6 +48,13 @@ function checkPairingTriggers() {
     }
 }
 
+function checkDeferredGlyphs() {
+    const source = new TextDecoder().decode(root.resolve_relative_path('features/taskbar.js').load_contents(null)[1]);
+    const glyphs = source.match(/new \w+\(\{style_class: 'andromeda-taskbar-launcher-glyph'/g);
+    assert(glyphs?.length === 4 && glyphs.every(glyph => glyph.startsWith('new DeskIcon(')),
+        'Apps, Phone Link and both types of desk glyph use the idle scale refresh');
+}
+
 function rasterize(size, render) {
     // Leave room for hops and pings outside the nominal glyph box.
     const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, size + 16, size + 16);
@@ -101,6 +108,7 @@ const deskTransitions = [
 
 try {
     checkPairingTriggers();
+    checkDeferredGlyphs();
     let Rsvg;
     try {
         ({default: Rsvg} = await import('gi://Rsvg'));

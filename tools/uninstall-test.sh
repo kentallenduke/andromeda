@@ -10,6 +10,7 @@ SRC=$(dirname "$(dirname "$(realpath "$0")")")
 fixture=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/andromeda-uninstall-XXXXXX")")
 trap 'rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture"/{home,data,config,cache,state,schemas}
+printf 'XDG_DESKTOP_DIR="$HOME/Desktop"\nXDG_DOWNLOAD_DIR="$HOME/Downloads"\n' > "$fixture/config/user-dirs.dirs"
 mkdir -p "$fixture/system-data/glib-2.0/schemas"
 ln -s /usr/share/glib-2.0/schemas/gschemas.compiled "$fixture/system-data/glib-2.0/schemas/gschemas.compiled"
 mkdir -m 700 "$fixture/runtime"

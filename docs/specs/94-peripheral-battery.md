@@ -211,3 +211,9 @@ and the viewport's width); everything else in part D holds.
   step and files to `tools/probe/coverage.json`.
 - Live check on the desktop after the udev rule is installed: the Bolt keyboard appears in the QS row
   and the Battery widget with its real charge.
+
+## Rev — Keep the focused chip in view (2026-12-07)
+
+Focusing a charging chip at the end of an overflowing strip could leave its trailing edge clipped.
+Compare both chip edges with the horizontal viewport in the scroll direction and move the adjustment
+only as far as needed. When space is tight, give the chip priority over the fade padding.

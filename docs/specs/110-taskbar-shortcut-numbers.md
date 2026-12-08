@@ -61,8 +61,8 @@ Precedent (public sources):
   from the icon). Static fallback in `stylesheet.css`: dark `background-color: #c9c7e3; color: #1f2034;
   border-color: #1f2034`, light (`.andromeda-taskbar-light`) `background-color: #47435b; color: #efebf6;
   border-color: #efebf6`.
-- **Motion:** fade in over 150 ms (`EASE_OUT_QUAD`) by easing `opacity` (not a CSS transition); hide at once
-  on release (opacity 0, then `hide()`). With animations off or reduced motion, no fade.
+- **Motion:** fade in over 150 ms (`EASE_OUT_QUAD`) by easing `opacity` (not a CSS transition), and fade out
+  the same way on release (Rev 2). With animations off or reduced motion, no fade either way.
 - It stays above the plate and icon like the dot (`set_child_above_sibling` after IconPlate's async children),
   bounces with the icon (add it to the actors moved in the bounce at `features/taskbar.js` ~1135 and ~1190), and
   never overlaps the dot.
@@ -116,3 +116,25 @@ Precedent (public sources):
   - with `taskbar-always-show` false and a window overlapping the bar: the bar is revealed while held;
   - `PROBE_MODE=shots` at `PROBE_SCALE=1`, `1.6666667`, `2` and with Large Text; compare with the mockups.
 - No `JS ERROR` or `CRITICAL` lines.
+
+## Rev 2 (2026-12-07): numbers fade out on release
+
+User request: "When holding the super key, the numbers animate into view on the taskbar. When letting go of the
+super key, the numbers should animate out of view on the taskbar." Rev 1 hid them at once.
+
+- **Fade out:** when a shown badge loses its number because the set hides (Super released, a window grab, the
+  setting turned off, a menu or dialog taking the action mode), ease `opacity` to 0 over `SHORTCUT_NUMBER_FADE`
+  (150 ms, `EASE_OUT_QUAD`) and `hide()` it only when that ease completes. It stays hidden from pick throughout.
+- **Still at once** (opacity 0 and `hide()` as in Rev 1): with animations off or reduced motion; on a monitor in
+  fullscreen (that bar is hidden; the fullscreen guard); a badge that is not mapped.
+- **Super pressed again mid-fade:** the new press restarts the 500 ms hold, so the 150 ms fade finishes first and
+  the badges fade in again after the hold. If a badge gets its number back while still fading out (a resync), ease
+  it back to 255 from its current opacity (no hide, no jump to 0). The finished fade-in path is unchanged.
+- **Detached mid-fade** (a window-titles slot moved to the fade layer): the badge is unmapped, so finish the hide
+  at once; a timeline can't run on a detached actor.
+- **Number changes mid-fade** (favorites edited during the fade): the fading badge keeps its old text; it only
+  changes text when it shows again.
+- A badge destroyed with its button mid-fade needs nothing: the ease stops with the actor.
+- **Probe:** `taskbarShortcutNumbers` releases Super and checks that the badge still paints right after release
+  with opacity below 255 and falling, then that every badge is hidden with opacity 0 within 400 ms. A press,
+  release, press again within 80 ms starts a fresh hold: the badges finish hiding, then show at opacity 255.

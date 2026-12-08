@@ -326,3 +326,18 @@ Alt+Tab takes the grab and tracks selection in the MRU list during the 150 ms sh
 A quick tap activates the selected window without creating any thumbnails, icons, or labels.
 A hold builds the cards at the current scale and applies the current selection and scroll position.
 Closing the switcher or a listed window, or disabling the feature, cancels the pending show.
+
+## Rev — Less work during hover, motion, and Back (2026-12-07)
+
+Scan #3 coalesces overview hover and reuses painted card bounds between frames. Real paints still follow cards under a stationary pointer.
+Scan #5 samples Glint wiggles from an input-armed one-shot timer without asking the compositor for a frame.
+Scan #6 reuses taskbar preview cards during same-window resizes and updates the affected clones and widths.
+Scan #7 reuses the details opening's Quick Settings grid measurement on Back when the tiles and width still match.
+Scan #8 snaps only changed desktop plates or layers, with a full pass when the display geometry changes.
+
+## Rev — Quick Settings Back and overview hover caches (2026-12-07)
+
+Opening a Quick Settings detail page measures the grid at the width the panel gave it, even when the tiles request more space.
+Back reuses that height while the allocated width and tile layout still match.
+Overview hover checks that each card is mapped and its workspace still exists before using its last painted bounds.
+Destroying the overview controls cancels any pending hover sample.

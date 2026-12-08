@@ -15,7 +15,7 @@ export async function soundToggles(ext, check, {featureReady, log}) {
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
         throw new Error('sound-toggles requires the nested keyfile backend');
     const {clearSoundThemeCache, DISABLED, themeSoundPath} = await import(`file://${ext.path}/lib/soundTheme.js`);
-    const {installBundledSoundTheme} = await import(`file://${ext.path}/setup/soundTheme.js`);
+    const {syncBundledSoundTheme} = await import(`file://${ext.path}/setup/soundTheme.js`);
     const {inheritsTheme, originalSoundTheme} = await import(`file://${ext.path}/lib/soundThemeWrapper.js`);
     const settings = ext.stateObj._settings;
     const sound = new Gio.Settings({schema_id: 'org.gnome.desktop.sound'});
@@ -45,7 +45,7 @@ export async function soundToggles(ext, check, {featureReady, log}) {
     };
     let source, alerts, lastSound;
     try {
-        installBundledSoundTheme(ext.path, {systemData: []});
+        await syncBundledSoundTheme(ext.path, {systemData: []});
         selectTheme('andromeda-os');
         check('sound-events: Andromeda OS keeps muted events silent', themeSoundPath('completion-rotation') === DISABLED);
         player.play_from_file = (file, _description, token) => calls.push({file: file.get_path(), token});

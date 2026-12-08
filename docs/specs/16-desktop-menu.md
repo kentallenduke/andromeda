@@ -838,3 +838,82 @@ see if we can fold them"; chose **one "New" row** over New + Add shortcut. Sizes
 Checks: `tools/desktop-test.js` and the probe's `desktopMenu()` (item order is now
 `New|Browse widgets|Change wallpaper` with Paste when files are on the clipboard; expand shows
 Folder, both shortcut rows and Empty document; each sub-row runs its action; collapse on close).
+
+## Rev 17 — expanded rows sit in an inset tray; every row has an icon (user, 2026-12-07)
+
+User (screenshot of the light desktop menu with New and Home settings open): "There should be
+better separation between sub items and main items within their dropdown … Also, some items have
+icons and some don't, which looks weird." From mockups (current + A inset tray, B indent + rail,
+C segmented list, D tiles; https://claude.ai/artifact/EDZEmzbDzNwZegix59uZj2) the user chose
+**A, inset tray**, and asked that it apply "when you right-click an app window, or any dialog like
+it that has a dropdown".
+
+Today the expanded rows sit on the main rows' text column with no icon, so they read as main
+rows that lost their icon. Blank document (a ~/Templates row inside New) has an icon, so New
+seems to end one row early.
+
+### The tray (shared by every Andromeda menu with an expanding section)
+
+- The expanded rows sit in one rounded **tray** under their header: margin 2 dp top, 4 dp start,
+  end and bottom; padding 4 dp; corner radius = that menu's row radius (desktop menu 22 dp).
+  Rows inside use radius = tray radius − 4 dp so the corners stay concentric.
+- Tray fill is a translucent layer over the menu surface, so it follows static and dynamic color
+  with no palette work: light menus `rgba(27, 28, 23, 0.06)`, dark menus `rgba(0, 0, 0, 0.28)`.
+  Row hover/focus/active layers paint on top of it as they do on the card. No shadow and no
+  border.
+- Child rows are 6 dp shorter than the menu's main rows (desktop 52 → 46 dp min-height, still
+  growing with Large Text) and use 12 dp start/end padding. In the desktop menu their text is
+  9pt (main rows 9.75pt); other menus keep their current child font size.
+- Icon column inside a tray: if any visible row in the tray has an icon, every row keeps the 24 dp
+  icon column (a row without an icon gets an empty 24 dp slot, so labels share one edge); if no
+  row has one, labels start at the tray's padding with no empty slot. This covers third-party
+  rows (tray icon menus, app shortcuts) whose icons Andromeda doesn't control.
+  In a tray that reserves the icon column, a check or radio ornament moves after the label (as
+  stock `PopupImageMenuItem` places it), so the start column holds exactly one icon or empty slot.
+- The tray's outer margins must not change the stock submenu slide: the open/close animation ends
+  at the tray's final height with no overshoot or snap.
+- The header row is unchanged (icon, label, chevron chip; Rev 16 chevron turn).
+- Motion: the tray is part of what reveals. The existing expand/collapse (desktop Rev 10/11/13
+  reveal springs, stock submenu slide elsewhere) clips the tray and its rows together; the tray
+  never pops in before or after its rows. A scrollable section (desktop New, window menu desks)
+  keeps the tray fixed and scrolls the rows inside it; the overlay scrollbar sits inside the tray.
+- RTL: margins and padding mirror (`:ltr`/`:rtl` or logical properties St supports); icon column
+  on the start side.
+
+### Desktop menu
+
+- **New** tray rows, all with 20 dp icons:
+  Folder `andromeda-folder-new-symbolic` (Material `create_new_folder`),
+  Shortcut to file… `andromeda-file-shortcut-symbolic` (`file_open`),
+  Shortcut to folder… `andromeda-folder-shortcut-symbolic` (`drive_file_move`),
+  then the template rows with their own icons, unchanged.
+- **Home settings** tray rows: Desktop icons `andromeda-desktop-symbolic`, Mounted drives
+  `andromeda-drive-symbolic` (`hard_drive`), Always show Taskbar
+  `andromeda-bottom-panel-open-symbolic`, Show widgets `andromeda-widgets-symbolic`; switches
+  stay at the end. **More home settings** stays the last row inside the tray and changes its icon
+  from the header's toggles glyph to `andromeda-open-symbolic` (open in new).
+- The Home settings card's own bottom corners: the tray's 4 dp bottom margin + card padding give
+  the card's rounded end; with Home settings collapsed the card looks as it does today.
+
+### Other menus with a dropdown (same tray)
+
+- **Window menu** (spec 40, right-click a title bar): the "Move to desk" desk list.
+- **Taskbar / app icon menu** (spec 36): the "Shortcuts" list.
+- **System tray icon menus** (spec 35): every submenu row list (`lib/trayMenu.js`).
+- **Top bar unified menus** (spec 30): any `PopupSubMenu` in a menu that carries
+  `andromeda-unified-menu` / `andromeda-owned-menu` (third-party indicators). Their dark
+  submenu fill (today `tile` from dynamicColor) becomes the tray fill above so both modes match.
+- Quick Settings detail panels are not dropdowns in this sense and are unchanged.
+
+Checks: `tools/desktop-test.js` expectations for the 52 dp child rows / 44 dp indent become the
+tray geometry; probe shots of the desktop menu (New + Home settings open), window menu desks,
+taskbar Shortcuts and a tray submenu, light and dark, at scale 1, 1.667 and 2, with Large Text
+and with `PROBE_LANG` RTL. No new CRITICALs; expand/collapse keeps its motion.
+
+## Rev — keep the closed menu idle (2026-12-07)
+
+Closed-menu warm-up painted one clone per stage frame and queued a BoxPointer relayout as
+each clone was removed. While closed, prepare only the shadow atlases in low-priority idles.
+The menu uses its first-paint hold on open and warms hidden sections once the open settles.
+The taskbar probe still requires zero idle frames in check mode and logs top-level relayouts
+on failure, including those from hidden popups.

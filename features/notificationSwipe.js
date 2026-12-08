@@ -8,6 +8,11 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {makeSwipeDismissable} from './swipeDismiss.js';
 import {TraySwipeMotion} from './traySwipeMotion.js';
 
+// Banners are swiped on a touchpad or with a mouse, in short strokes. Android's 60% and
+// 500 dp/s (tuned for thumbs on a phone) left most of those springing back (spec 03 Rev 2026-12-07).
+const BANNER_FAR_ENOUGH = 0.35;
+const BANNER_ESCAPE_VELOCITY = 300;
+
 export class NotificationSwipeFeature {
     constructor(extension, settings) {
         this._extension = extension;
@@ -49,7 +54,7 @@ export class NotificationSwipeFeature {
         this._watchMessage(Main.messageTray._banner, null, true);
     }
 
-    _attach(actor, canDismiss, onDismiss, canSwipe = canDismiss, surfaces = null) {
+    _attach(actor, canDismiss, onDismiss, canSwipe = canDismiss, surfaces = null, options = {}) {
         if (this._helpers.has(actor))
             return;
         const trayMotion = surfaces ? new TraySwipeMotion(() => {
@@ -69,7 +74,7 @@ export class NotificationSwipeFeature {
         }) : null;
         const available = () => !trayMotion || !this._traySwipeActor || this._traySwipeActor === actor;
         const helper = makeSwipeDismissable(actor, {
-            trayMotion, onDismiss, canDismiss: () => available() && canDismiss(),
+            ...options, trayMotion, onDismiss, canDismiss: () => available() && canDismiss(),
             canSwipe: () => available() && canSwipe(),
         });
         this._helpers.set(actor, helper);
@@ -115,8 +120,11 @@ export class NotificationSwipeFeature {
             ? () => canDismiss() && Main.messageTray._notificationState === MessageTray.State.SHOWN
             : canDismiss;
         const inTray = !!group || phone;
+        // The pointer is still on a banner that springs back; its hover must not hold it up forever.
+        const options = banner ? {farEnough: BANNER_FAR_ENOUGH, escapeVelocity: BANNER_ESCAPE_VELOCITY,
+            onSnapBack: () => this._tray()?._bannerBehavior?.swipeReleased()} : {};
         this._attach(message, canDismiss, () => this._close(message, inTray), canSwipe,
-            inTray ? () => this._tray()?._swipeSurfaces(group, message) : null);
+            inTray ? () => this._tray()?._swipeSurfaces(group, message) : null, options);
     }
 
     dismissHelper(actor) {

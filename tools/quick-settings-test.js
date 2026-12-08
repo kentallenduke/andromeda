@@ -137,6 +137,7 @@ class Actor extends Signals {
     }
     get_parent() { return this.parent; }
     get_children() { return [...this.children]; }
+    get_text_direction() { return this.text_direction ?? 0; }
     get_n_children() { return this.children.length; }
     get_child_at_index(index) {
         assert(index <= this.children.length, 'Clutter rejects indices beyond the child count');
@@ -377,8 +378,21 @@ let anchoredMenu = null;
 const shellStyleListeners = new Map();
 let staticColors = false;
 let peripheralBatteryReleases = 0;
+const BindCoordinate = {X: 0, Y: 1, WIDTH: 2};
+const BindConstraint = class extends Signals {
+    constructor(source, coordinate, offset = 0) {
+        super();
+        Object.assign(this, {source, coordinate, offset});
+    }
+};
+const constraintSource = plainSource('features/quickSettings.js');
+const AllocationBindConstraint = new Function('GObject', 'Clutter',
+    constraintSource.slice(constraintSource.indexOf('const AllocationBindConstraint ='),
+        constraintSource.indexOf('class QuickSettingsFeature'))
+        .replace('const AllocationBindConstraint =', 'return'))(
+    {registerClass: (_metadata, klass) => klass}, {Constraint: class {}, Orientation: {HORIZONTAL: 0}});
 const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSliderDrag, activateTile, Pango,
-    Gio, stable: actor => actor, holdStable: () => () => {}, smoothWheelScroll, ...qsOpener,
+    Gio, stable: actor => actor, holdStable: () => () => {}, smoothWheelScroll, AllocationBindConstraint, ...qsOpener,
     batteryModel: {ref: () => () => peripheralBatteryReleases++},
     connectShellStyle: (callback, owner) => shellStyleListeners.set(owner, callback),
     disconnectShellStyle: owner => shellStyleListeners.delete(owner),
@@ -400,7 +414,8 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
         constructor({child, ...props}) { super(props); this.child = child; this.add_child(child); }
     }, Settings: {get: () => ({connectObject() {}, reducedMotion: 1})}, ReducedMotion: {REDUCE: 1},
     ThemeContext: {get_for_stage: () => themeContext}},
-    Clutter: {Actor: PlainActor, ActorAlign: {CENTER: 0}, Orientation: {HORIZONTAL: 0}, TextDirection: {RTL: 1}},
+    Clutter: {Actor: PlainActor, ActorAlign: {CENTER: 0}, Orientation: {HORIZONTAL: 0}, TextDirection: {RTL: 1},
+        BindCoordinate, BindConstraint},
     SliderGlyph, SliderFill: Actor, SliderOverlayLayout: class {
         constructor(_actors, onIconPlaced) { this.onIconPlaced = onIconPlaced; }
     },
@@ -444,6 +459,49 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
     configureShadeReveal: (_menu, options) => ({options, destroy() {}}), addSoftShadow: actor => (actor.shadow = true),
     removeSoftShadow: actor => (actor.shadow = false), Meta: meta, global: shell};
 const QuickSettingsFeature = load('features/quickSettings.js', 'QuickSettingsFeature', bindings);
+{
+    const pointer = {allocation: {x1: 580, y1: 42}};
+    const grid = {allocation: {get_width: () => 344}};
+    const stock = [new BindConstraint(pointer, BindCoordinate.X, 16), new BindConstraint(pointer, BindCoordinate.Y, 8),
+        new BindConstraint(grid, BindCoordinate.WIDTH)];
+    const constraints = new Set(stock);
+    let layouts = 0;
+    const overlay = new Actor({get_constraints: () => [...constraints],
+        add_constraint: constraint => constraints.add(constraint),
+        remove_constraint: constraint => constraints.delete(constraint), queue_relayout: () => layouts++});
+    const feature = new QuickSettingsFeature({}, {});
+    feature._menu = {_overlay: overlay, _boxPointer: pointer};
+    feature._grid = grid;
+    feature._deadActors = new WeakSet();
+    feature._pinOverlay();
+    const [constraint] = constraints;
+    assert(constraints.size === 1 && constraint instanceof AllocationBindConstraint,
+        'the popup no longer forwards stock grid and box pointer relayout notifications to the overlay');
+    const box = {height: 120, get_height() { return this.height; },
+        set_origin(x, y) { Object.assign(this, {x, y}); },
+        set_size(width, height) { Object.assign(this, {width, height}); }};
+    constraint.vfunc_update_allocation(overlay, box);
+    assert(box.x === 596 && box.y === 50 && box.width === 344 && box.height === 120,
+        'submenu overlay tracks the allocated grid width and the stock offsets without changing height');
+    grid.allocation.get_width = () => 688;
+    pointer.allocation = {x1: 1160, y1: 84};
+    stock[0].offset = 32;
+    stock[1].offset = 16;
+    stock[1].emit('notify::offset');
+    assert(layouts === 1, 'stock deferred offsets still request a fresh overlay allocation');
+    constraint.vfunc_update_allocation(overlay, box);
+    assert(box.x === 1192 && box.y === 100 && box.width === 688,
+        'the overlay reads the new allocation at scale 2');
+    assert(constraint.vfunc_update_preferred_size(overlay, 0, -1, 100, 120).every(width => width === 0) &&
+        constraint.vfunc_update_preferred_size(overlay, 1, -1, 100, 120).join() === '100,120',
+        'the submenu contributes its height without competing with the grid for popup width');
+    feature._restoreOverlay();
+    assert(constraints.size === stock.length && stock.every(binding => constraints.has(binding)),
+        'disable hands the overlay back to the original stock bindings');
+    shell.stage.emit('before-update');
+    assert(stock.every(binding => !binding.signals.length), 'restoring the overlay clears the offset listeners');
+}
+
 function makeSlider(SliderType) {
     const slider = new SliderType();
     slider.child = new Actor();
@@ -557,11 +615,14 @@ function redraw() {
     }
     for (const destroyOverlay of [false, true]) {
         const {feature, overlay} = fixture();
-        const x = Object.assign(new OffsetBinding(), {enabled: false, offset: 14});
-        const y = Object.assign(new OffsetBinding(), {enabled: false, offset: NaN});
+        const x = Object.assign(new OffsetBinding(), {offset: 14});
+        const y = Object.assign(new OffsetBinding(), {offset: NaN});
+        const width = new OffsetBinding();
         const custom = {};
-        Object.assign(feature, {_overlayBindings: [x, y], _overlayConstraint: custom});
+        const restored = new Set();
+        Object.assign(feature, {_overlayBindings: [x, y, width], _overlayConstraint: custom});
         overlay.remove_constraint = constraint => assert(constraint === custom, 'remove the custom overlay constraint');
+        overlay.add_constraint = binding => restored.add(binding);
 
         // A stock transform queued before teardown runs after the grid is detached.
         const stock = shell.stage.connect('before-update', () => {
@@ -570,7 +631,7 @@ function redraw() {
             assert(x.offset === 14 && y.offset === 0, 'late stock transforms must keep the last finite offsets');
         });
         feature.disable();
-        assert(x.enabled && y.enabled && x.offset === 14 && y.offset === 0,
+        assert([x, y, width].every(binding => restored.has(binding)) && x.offset === 14 && y.offset === 0,
             'restore stock bindings with finite offsets even before the next frame');
         if (destroyOverlay)
             overlay.destroy();
@@ -946,6 +1007,16 @@ redraw();
 assert([plain._title, plain._subtitle].every(label => label.get_parent().label === label &&
     label.clutter_text.ellipsize === Pango.EllipsizeMode.NONE),
     'plain tile titles and subtitles also marquee');
+const rtlTile = new QuickToggle({text_direction: 1});
+rtlTile._title = new Label({ellipsize: Pango.EllipsizeMode.NONE});
+rtlTile._subtitle = new Label({ellipsize: Pango.EllipsizeMode.MIDDLE});
+rtlTile.add_child(rtlTile._title);
+rtlTile.add_child(rtlTile._subtitle);
+live.grid.add_child(rtlTile);
+redraw();
+assert([rtlTile._title, rtlTile._subtitle].every(label => label.get_parent() === rtlTile &&
+    label.clutter_text.ellipsize === Pango.EllipsizeMode.END && label.opacity === 255),
+'RTL tile labels stay in their slots and let Pango ellipsize');
 // Single-line tiles (Screenshot, Keep awake) have a hidden subtitle; reparenting must not show it.
 const titleOnly = new QuickToggle();
 titleOnly._title = new Label();
@@ -1026,6 +1097,8 @@ live.item.remove_style_class_name('andromeda-qs-small');
 live.contents.emit('clicked', 1);
 assert(opens === 2 && clicks === 2, 'returning to wide must restore label navigation');
 live.feature.disable();
+assert(rtlTile._title.clutter_text.ellipsize === Pango.EllipsizeMode.NONE &&
+    rtlTile._subtitle.clutter_text.ellipsize === Pango.EllipsizeMode.MIDDLE, 'disable restores RTL tile label settings');
 assert([live.contents._title, plain._title].every(label => label.clutter_text.ellipsize === Pango.EllipsizeMode.END) &&
     live.contents._subtitle.clutter_text.ellipsize === Pango.EllipsizeMode.NONE &&
     plain._subtitle.clutter_text.ellipsize === Pango.EllipsizeMode.MIDDLE,

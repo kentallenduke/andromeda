@@ -182,3 +182,59 @@ retainedChange.call(primary, activities);
 assert(activities.isOpen, 'a retained keyboard wrapper also calls stock after disable');
 assert(retainedFilter(press) === clutter.EVENT_PROPAGATE, 'a retained filter does nothing after disable');
 print('panel menus: hover, one-click switches, extra managers, Activities, keyboard path and teardown PASS');
+
+{
+    const edgeSource = new TextDecoder().decode(file.get_parent().get_parent()
+        .resolve_relative_path('lib/panelEdges.js').load_contents(null)[1]);
+    class ActorBox {
+        constructor(props = {x1: 0, x2: 0, y1: 0, y2: 0}) { Object.assign(this, props); }
+        get_width() { return this.x2 - this.x1; }
+        copy() { return new ActorBox(this); }
+    }
+    let key, focused, hit;
+    const panel = {get_text_direction: () => 1};
+    class Button {
+        constructor(x) {
+            this.allocation = new ActorBox({x1: 0, x2: 40, y1: 0, y2: 36});
+            this.mapped = this.reactive = this.visible = this.can_focus = true;
+            this.translation_x = this.translation_y = 0;
+            this._keyController = {get_key: () => [null, key]};
+            this.get_transformed_position = () => [x, 0];
+        }
+        get_n_children() { return 1; }
+        has_allocation() { return true; }
+        get_parent() { return this.parent; }
+        grab_key_focus() { focused = this; }
+    }
+    const group = (x, ...items) => {
+        const actor = {allocation: {x1: x, y1: 0}, translation_x: 0, translation_y: 0, get_parent: () => panel};
+        actor.get_children = () => items.map(button => button.parent);
+        for (const button of items) {
+            const [position] = button.get_transformed_position();
+            button.parent = {get_parent: () => actor, get_first_child: () => button, visible: true, opacity: 255,
+                translation_x: 0, translation_y: 0,
+                allocation: new ActorBox({x1: position - x, x2: position - x + 40, y1: 0, y2: 36})};
+        }
+        return actor;
+    };
+    const qsButton = new Button(24), other = new Button(68), clock = new Button(936);
+    panel._leftBox = group(936, clock);
+    panel._centerBox = group(500);
+    panel._rightBox = group(0, other, qsButton);
+    const PanelEdges = new Function('Main', 'Clutter', 'PanelMenu',
+        edgeSource.slice(edgeSource.indexOf('export class PanelEdges')).replace('export class', 'return class'))(
+        {panel}, {ActorBox, TextDirection: {RTL: 1}, KEY_Left: 1, KEY_Right: 2}, {Button, ButtonBox: Button});
+    const edges = new PanelEdges();
+    edges._groups = [panel._leftBox, panel._rightBox];
+    edges._pickEffect = {enabled: true};
+    edges._edges = [clock, qsButton].map(button => ({button, actor: {mapped: true, should_pick: () => true,
+        allocate(box) { this.box = box; }, pick_box(_context, box) { hit.push([box.x1, box.x2]); }}}));
+    edges._allocate(1000, 36);
+    hit = [];
+    edges._pick({});
+    assert(JSON.stringify(hit) === '[[976,1000],[0,24]]', 'RTL panel picks the full mirrored corner strips');
+    key = 2;
+    assert(edges._navigateRTL(qsButton) && focused === other, 'Right moves inward from the RTL quick settings button');
+    key = 1;
+    assert(edges._navigateRTL(other) && focused === qsButton, 'Left returns to the RTL quick settings button');
+}

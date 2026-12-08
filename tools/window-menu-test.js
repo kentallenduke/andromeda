@@ -79,6 +79,7 @@ const names = ['Work', 'Play'];
 windowMenuDesks(names, 1);
 assert.deepEqual(names, ['Work', 'Play'], 'desk lists do not mutate the names');
 const workArea = {y: 36, height: 900};
+const deskHeights = (count, scale = 1) => Array(count).fill(46 * scale);
 assert.equal(windowMenuFitY(260, 480, workArea), 260, 'stock position below the anchor fits');
 assert.equal(windowMenuFitY(200, 480, workArea), 200, 'stock position above the anchor fits');
 assert.equal(windowMenuFitY(500, 480, workArea), 456, 'neither side fits, so raise the bottom to the work area edge');
@@ -90,34 +91,34 @@ for (const count of [2, 6, 16]) {
     assert.equal(rows.length, count - 1);
     assert.deepEqual(rows.map(row => row.index), Array.from({length: count}, (_unused, i) => i).filter(i => i !== 1));
     assert(rows.every(row => row.name === (allNames[row.index] || `Desktop ${row.index + 1}`)));
-    const layout = windowMenuDeskLayout(rows.length, {menuY: 60, baseHeight: 400, workArea});
+    const layout = windowMenuDeskLayout(deskHeights(rows.length), {menuY: 60, baseHeight: 400, workArea});
     assert.equal(layout.visibleRows, Math.min(count - 1, 5));
-    assert.equal(layout.height, layout.visibleRows * 52);
+    assert.equal(layout.height, layout.visibleRows * 46 + 14);
     assert.equal(layout.y, 60);
 }
-assert.deepEqual(windowMenuDeskLayout(0, {menuY: 60, baseHeight: 400, workArea}),
-    {visibleRows: 0, height: 0, y: 60});
-assert.deepEqual(windowMenuDeskLayout(15, {menuY: 380, baseHeight: 400, workArea}),
-    {visibleRows: 3, height: 156, y: 380}, 'whole rows cap the list before it needs to move');
-assert.deepEqual(windowMenuDeskLayout(15, {menuY: 600, baseHeight: 400, workArea}),
-    {visibleRows: 2, height: 104, y: 432}, 'keep two rows and move the whole menu up near the bottom');
-assert.deepEqual(windowMenuDeskLayout(1, {menuY: 600, baseHeight: 400, workArea}),
-    {visibleRows: 1, height: 52, y: 484}, 'two desks only need one destination row');
-assert.deepEqual(windowMenuDeskLayout(15, {menuY: -100, baseHeight: 400, workArea}),
-    {visibleRows: 5, height: 260, y: 36}, 'clamp to the work area top');
-const scaled = windowMenuDeskLayout(15, {menuY: 1200, baseHeight: 800,
-    workArea: {y: 72, height: 1800}, rowHeight: 104});
-assert.deepEqual(scaled, {visibleRows: 2, height: 208, y: 864}, 'stage lengths account for UI scaling');
+assert.deepEqual(windowMenuDeskLayout([], {menuY: 60, baseHeight: 400, workArea}),
+    {visibleRows: 0, rowsHeight: 0, height: 0, y: 60});
+assert.deepEqual(windowMenuDeskLayout(deskHeights(15), {menuY: 380, baseHeight: 400, workArea}),
+    {visibleRows: 3, rowsHeight: 138, height: 152, y: 380}, 'fit whole rows and tray insets before moving');
+assert.deepEqual(windowMenuDeskLayout(deskHeights(15), {menuY: 600, baseHeight: 400, workArea}),
+    {visibleRows: 2, rowsHeight: 92, height: 106, y: 430}, 'keep two rows and move the whole menu up near the bottom');
+assert.deepEqual(windowMenuDeskLayout(deskHeights(1), {menuY: 600, baseHeight: 400, workArea}),
+    {visibleRows: 1, rowsHeight: 46, height: 60, y: 476}, 'two desks only need one destination row');
+assert.deepEqual(windowMenuDeskLayout(deskHeights(15), {menuY: -100, baseHeight: 400, workArea}),
+    {visibleRows: 5, rowsHeight: 230, height: 244, y: 36}, 'clamp to the work area top');
+const scaled = windowMenuDeskLayout(deskHeights(15, 2), {menuY: 1200, baseHeight: 800,
+    workArea: {y: 72, height: 1800}, trayInset: 28});
+assert.deepEqual(scaled, {visibleRows: 2, rowsHeight: 184, height: 212, y: 860}, 'stage lengths account for UI scaling');
 for (const scale of [1, 2]) {
     const smallArea = {y: 36 * scale, height: 628 * scale};
     const baseHeight = 548 * scale;
-    const layout = windowMenuDeskLayout(15, {menuY: 100 * scale, baseHeight,
-        workArea: smallArea, rowHeight: 52 * scale});
+    const layout = windowMenuDeskLayout(deskHeights(15, scale), {menuY: 100 * scale, baseHeight,
+        workArea: smallArea, trayInset: 14 * scale});
     assert.equal(layout.visibleRows, 1, 'a tall menu can leave room for only one desk row');
     assert(layout.y >= smallArea.y && layout.y + baseHeight + layout.height <= smallArea.y + smallArea.height,
         'expanded desk rows keep the entire menu inside a short work area');
 }
-assert.equal(windowMenuDeskLayout(15, {menuY: 36, baseHeight: 620,
+assert.equal(windowMenuDeskLayout(deskHeights(15), {menuY: 36, baseHeight: 620,
     workArea: {y: 36, height: 628}}).visibleRows, 0, 'never force a row that cannot fit');
 
 const window = {canMaximize: true, maximized: false, aboveForbidden: false,
@@ -294,7 +295,7 @@ const popupMenu = {};
 const menuMain = {sessionMode: {hasWorkspaces: false},
     layoutManager: {findIndexForActor: () => 0, getWorkAreaForMonitor: () => workArea}};
 const Feature = new Function('Gio', 'GLib', 'Clutter', 'WindowMenu', 'global', 'St',
-    'PopupMenu', 'Pango', 'glyph', 'Main', 'windowMenuDeskLayout', 'MenuMotion',
+    'PopupMenu', 'Pango', 'glyph', 'Main', 'windowMenuDeskLayout', 'MenuMotion', 'TrayRowsLayout',
     'WindowMenuAppName', 'WindowMenuSurface', 'container', 'Shell', 'Meta', 'Atk', 'windowMenuItems', 'windowMenuDesks',
     'windowMenuTileSide', 'windowMenuShortcut', 'windowMenuFitY', 'appWindows', 'appIcon', 'logError', 'watchAppIdentity',
     read('lib/hiddenWindows.js').replace(/^export /gm, '') +
@@ -302,7 +303,7 @@ const Feature = new Function('Gio', 'GLib', 'Clutter', 'WindowMenu', 'global', '
     {Settings: class {}}, motionGLib,
     clutter, StockMenu, globals, st,
     popupMenu, {EllipsizeMode: {END: 1}}, name => ({name, set_pivot_point() {}}),
-    menuMain, windowMenuDeskLayout, MenuMotion,
+    menuMain, windowMenuDeskLayout, MenuMotion, class {},
     WindowMenuAppName, WindowMenuSurface, actor => actor,
     {WindowTracker: {get_default: () => ({get_window_app: () => null})}},
     {WindowType: {DOCK: 1, DESKTOP: 2, SPLASHSCREEN: 3}, DisplayDirection: {},
@@ -761,10 +762,12 @@ assert.equal(feature._key(data, {type: () => clutter.EventType.SCROLL}), clutter
 
 for (const [count, pageRows] of [[2, 1], [6, 5], [16, 5], [16, 2]]) {
     const rows = Array.from({length: count - 1}, actor);
-    const adjustment = {value: 0, page_size: pageRows * 52};
+    const rowHeights = rows.map((_row, index) => 46 + 7 * (index % 2));
+    const offsets = rowHeights.reduce((all, height) => [...all, all.at(-1) + height], [0]);
+    const adjustment = {value: 0, page_size: offsets[pageRows]};
     const item = {menu: {isOpen: true, actor: {vadjustment: adjustment}}};
     const navigation = {menu: {actor: menuActor}, windowing: [], focus: [expander, ...rows, close],
-        desks: {item, rows, visibleRows: pageRows, rowHeight: 52}};
+        desks: {item, rows, visibleRows: pageRows, rowHeights, rowsHeight: adjustment.page_size}};
     for (const row of rows) {
         row._andromedaDesk = item;
         row.grab_key_focus = () => { focused = row; feature._scrollDesk(navigation, row); };
@@ -773,15 +776,15 @@ for (const [count, pageRows] of [[2, 1], [6, 5], [16, 5], [16, 2]]) {
     for (const row of rows) {
         feature._key(navigation, {type: () => clutter.EventType.KEY_PRESS, get_key_symbol: () => clutter.KEY_Down});
         assert.equal(focused, row, 'Down reaches every desk');
-        const top = rows.indexOf(row) * 52;
-        assert(top >= adjustment.value && top + 52 <= adjustment.value + adjustment.page_size,
+        const index = rows.indexOf(row);
+        assert(offsets[index] >= adjustment.value && offsets[index + 1] <= adjustment.value + adjustment.page_size,
             'focused desk stays inside the visible page');
     }
-    assert.equal(adjustment.value, Math.max(0, rows.length * 52 - adjustment.page_size));
+    assert.equal(adjustment.value, Math.max(0, offsets.at(-1) - adjustment.page_size));
     for (let i = rows.length - 2; i >= 0; i--) {
         feature._key(navigation, {type: () => clutter.EventType.KEY_PRESS, get_key_symbol: () => clutter.KEY_Up});
         assert.equal(focused, rows[i], 'Up returns through every desk');
-        assert(i * 52 >= adjustment.value && (i + 1) * 52 <= adjustment.value + adjustment.page_size);
+        assert(offsets[i] >= adjustment.value && offsets[i + 1] <= adjustment.value + adjustment.page_size);
     }
     assert.equal(adjustment.value, 0);
 }
@@ -793,7 +796,7 @@ popupMenu.PopupSubMenuMenuItem = class {
         this.label = {clutter_text: {}};
         this._triangle = {};
         this._triangleBin = {add_child() {}};
-        this.menu = {actor: {vadjustment: {value: 0}, add_style_class_name() {},
+        this.menu = {box: {}, actor: {vadjustment: {value: 0}, add_style_class_name() {},
             set_style(style) { this.style = style; }}, _needsScrollbar: () => 'stock',
         connectObject(signal, callback) {
             assert.equal(signal, 'open-state-changed');
@@ -807,10 +810,10 @@ popupMenu.PopupSubMenuMenuItem = class {
     get_children() { return []; }
     remove_style_pseudo_class(name) { this.pseudoClasses.delete(name); }
 };
-let deskRowHeight = 52, pillWidth = 218;
+let deskRowHeight = 46, pillWidth = 218;
 feature._row = (rowData, _section, name) => {
     const row = {...actor(), accessible_name: name,
-        get_preferred_height(width) { assert.equal(width, pillWidth); return [deskRowHeight, deskRowHeight]; },
+        get_preferred_height(width) { assert.equal(width, pillWidth - 16 * pillScale); return [deskRowHeight, deskRowHeight]; },
         connectObject(signal, callback) {
             assert.equal(signal, 'key-focus-in');
             this.focusIn = callback;
@@ -820,7 +823,7 @@ feature._row = (rowData, _section, name) => {
 };
 feature.enable();
 const restored = [];
-for (const [count, menuY, visibleRows, y] of [[2, 600, 1, 486], [6, 60, 5, 60], [16, 600, 2, 434]]) {
+for (const [count, menuY, visibleRows, y] of [[2, 600, 1, 478], [6, 60, 5, 60], [16, 600, 2, 432]]) {
     const stockReposition = box => box.set_origin(100, menuY);
     const pointer = Object.create({_reposition: stockReposition});
     if (count === 6)
@@ -848,14 +851,14 @@ for (const [count, menuY, visibleRows, y] of [[2, 600, 1, 486], [6, 60, 5, 60], 
     state.item.pseudoClasses.add('checked'); // Set by stock before our open-state handler.
     sub.openChanged(sub, true);
     assert.equal(state.visibleRows, visibleRows);
-    assert.equal(sub.actor.style, `max-height: ${visibleRows * 52}px; max-width: 218px;`,
-        'long desk names stay bounded to the current column');
+    assert.equal(sub.actor.style, `max-height: ${visibleRows * 46 + 8}px; max-width: 210px;`,
+        'desk viewport caps include the painted tray padding');
     assert.equal(sub._needsScrollbar(), count - 1 > visibleRows, 'stock opens with our list scrollbar policy');
     assert(!state.item.pseudoClasses.has('checked'), 'expanded state does not select the expander');
     const box = {x1: 0, y1: 0, set_origin(x, yy) { this.x1 = x; this.y1 = yy; }};
     pointer._reposition(box);
     assert.equal(box.y1, y, 'apply the origin calculated on expand');
-    assert(y >= workArea.y && y + 398 + visibleRows * 52 <= workArea.y + workArea.height);
+    assert(y >= workArea.y && y + 398 + 14 + visibleRows * 46 <= workArea.y + workArea.height);
     sub.isOpen = false;
     sub.openChanged(sub, false);
     pointer._reposition(box);
@@ -865,17 +868,17 @@ for (const [count, menuY, visibleRows, y] of [[2, 600, 1, 486], [6, 60, 5, 60], 
         pillWidth = 346 * uiScale;
         deskRowHeight = 67.25 * uiScale;
         feature._sizeDesks(deskData);
-        const expected = windowMenuDeskLayout(count - 1, {menuY, baseHeight: 398, workArea,
-            rowHeight: Math.ceil(deskRowHeight)});
-        assert.equal(state.rowHeight, Math.ceil(deskRowHeight), 'desk rows use rounded preferred text height');
+        const expected = windowMenuDeskLayout(Array(count - 1).fill(deskRowHeight), {menuY, baseHeight: 398, workArea,
+            trayInset: 14 * uiScale});
+        assert.deepEqual(state.rowHeights, Array(count - 1).fill(deskRowHeight), 'desk rows use their preferred text heights');
         assert.equal(state.visibleRows, expected.visibleRows);
-        assert.equal(sub.actor.style, `max-height: ${expected.height / uiScale}px; max-width: 346px;`,
+        assert.equal(sub.actor.style, `max-height: ${expected.rowsHeight / uiScale + 8}px; max-width: 338px;`,
             'the desk list follows the grown column instead of forcing long names into its natural width');
         assert.equal(state.y, expected.y, 'Large Text work-area fitting measures at the grown pill width');
     }
     pillScale = 1;
     pillWidth = 218;
-    deskRowHeight = 52;
+    deskRowHeight = 46;
     restored.push({pointer, sub, stockReposition, own: count === 6, retained: pointer._reposition,
         retainedNeedsScrollbar: sub._needsScrollbar});
     deskData.pills = []; // No backing effects in these doubles.

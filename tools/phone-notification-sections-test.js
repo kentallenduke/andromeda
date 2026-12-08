@@ -1,5 +1,5 @@
 // No display, settings or D-Bus: gjs -m tools/phone-notification-sections-test.js
-import {splitPhoneNotifications, phoneNotificationApp, foldPhoneNotificationBody, formatPhoneNotificationBody,
+import {findPhoneNotificationLink, splitPhoneNotifications, phoneNotificationApp, foldPhoneNotificationBody, formatPhoneNotificationBody,
     phoneNotificationStack} from '../lib/phoneNotificationSections.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -79,6 +79,36 @@ for (const [body, folded] of [
 ])
     assert(foldPhoneNotificationBody(body) === folded, `phone body folds to ${JSON.stringify(folded)}`);
 print('Phone card fields: category parsing, whitespace and filler folding PASS');
+
+const maxLink = `https://example.com/${'a'.repeat(2028)}`;
+const exampleLink = 'https://example.com/a';
+for (const [title, body, uri, host] of [
+    ['New message', 'Look at https://www.reddit.com/r/gnome/comments/abc/', 'https://www.reddit.com/r/gnome/comments/abc/', 'reddit.com'],
+    ['www.example.com/a', '', 'https://www.example.com/a', 'example.com'],
+    ['', `${exampleLink}.`, exampleLink, 'example.com'],
+    ['', `(See ${exampleLink}),`, exampleLink, 'example.com'],
+    ['', `“${exampleLink}”`, exampleLink, 'example.com'],
+    ['', `<${exampleLink}>`, exampleLink, 'example.com'],
+    ['', '(see https://en.wikipedia.org/wiki/Mars_(planet))', 'https://en.wikipedia.org/wiki/Mars_(planet)', 'en.wikipedia.org'],
+    ['HTTPS://Example.COM', '', 'HTTPS://Example.COM', 'example.com'],
+    ['https://ex\u200bample.com/a', '', exampleLink, 'example.com'],
+    [exampleLink, `See ${exampleLink}.`, exampleLink, 'example.com'],
+    ['https://bücher.example/', '', 'https://bücher.example/', 'xn--bcher-kva.example'],
+    [maxLink, '', maxLink, 'example.com'],
+]) {
+    const link = findPhoneNotificationLink(title, body);
+    assert(link?.uri === uri && link.host === host, 'a single valid web link preserves the URI and gives a safe host label');
+}
+for (const [title, body] of [
+    ['', 'https://x.example/abc…'], ['', '(https://x.example/abc...),'],
+    ['', `“${exampleLink}”,“https://example.org/b”`],
+    [exampleLink, 'www.example.com/b'], ['', 'ftp://www.example.com/'], ['', 'javascript:https://example.com/'],
+    ['', 'file:///home/example.txt'], ['', 'https://localhost/'], ['', 'https://user@bank.example'], ['', 'https://@bank.example'],
+    [`${maxLink}a`, ''], ['A regular notification', 'No link here'], ['reddit.com/r/gnome', 'bit.ly/example'],
+]) {
+    assert(findPhoneNotificationLink(title, body) === null, 'ambiguous, unsupported or truncated links are ignored');
+}
+print('Phone card links: candidates, trimming, deduplication, IDNA and rejection PASS');
 
 // Exercise the actual tray's stock-group filters without loading Shell or St.
 // In particular, a single computer row must remain clickable/dismissible even
@@ -671,6 +701,23 @@ const notice = id => {
 };
 const one = notice('one'), two = notice('two'), other = notice('other');
 sections._devices = new Map([[one, pixel], [two, pixel], [other, tablet]]);
+const stackTray = new Feature({}, {});
+assert(stackTray.expandPhoneStack(one) === false, 'phone stack expansion requires tray sections');
+stackTray._phoneSections = sections;
+const top = {mapped: false}, lower = {mapped: true};
+sections.messages.set(one, top);
+sections.messages.set(two, lower);
+sections.collapsed.add(pixel.id);
+sections.sections.set(pixel.id, {deviceId: pixel.id, getCards: () => [top, lower], setExpanded(expanded) {
+    assert(expanded, 'open the collapsed phone stack');
+    sections.collapsed.delete(pixel.id);
+}});
+assert(stackTray.expandPhoneStack(other) === false && stackTray.expandPhoneStack(one) === false &&
+    stackTray.expandPhoneStack(two) === false && sections.collapsed.has(pixel.id),
+'only the mapped top card can expand the phone stack');
+top.mapped = true;
+assert(stackTray.expandPhoneStack(one) === true && !sections.collapsed.has(pixel.id) && stackTray.expandPhoneStack(one) === false,
+    'a mapped top card expands its collapsed section once');
 sections.clear(pixel.id);
 assert(destroys.length === 2 && destroys.every(([, reason]) => reason === dismissed) &&
     notificationSource.notifications[0] === other, 'per-phone Clear uses DISMISSED and leaves other phones');
@@ -735,7 +782,8 @@ const card = Object.assign(new Banner({gicon: remoteIcon, title: 'Reddit', phone
     icon: remoteIcon, _icon: {is_symbolic: false}, expanded: false, translation_x: 0, datetime: GLib.DateTime.new_now_local(),
     body: initialBody, useBodyMarkup: false, _bodyLabel: {clutter_text: {}, setMarkup(text, markup) { this.text = text; this.markup = markup; }}});
 const cardState = {row: false, targetExpanded: false, sourceIcon: actor(), sourceIconVisible: true, phoneIcon: actor(),
-    phoneFallbackIcon: fallbackIcon, phoneIconEffect: {}, circle: actor(), meta: {}, expand: actor(), thumbnail: actor(), content: {}, pill: {count: {}}};
+    phoneFallbackIcon: fallbackIcon, phoneIconEffect: {}, circle: actor(), meta: {get_text_direction: () => 0},
+    expand: actor(), thumbnail: actor(), content: {}, pill: {count: {}}};
 cards._messages.set(card, cardState);
 cards._syncMessage(card, cardState);
 assert(cardState.phoneIcon.gicon === remoteIcon && cardState.phoneIcon.visible && !cardState.sourceIcon.visible &&
@@ -744,6 +792,10 @@ assert(cardState.phoneIcon.gicon === remoteIcon && cardState.phoneIcon.visible &
     cardState.content.thumbnail === null, 'phone card fills its circle with the notification icon and reserves no thumbnail space');
 assert(cardState.meta.text === ' · Messages · now' && card._bodyLabel.text === 'Googlebook: 482913 is your code' &&
     card.body === initialBody, 'phone card meta names the app and the collapsed display shows folded text');
+cardState.meta.get_text_direction = () => 1;
+cards._syncTimestamp(card, cardState);
+assert(cardState.meta.text === '\u200f· Messages · now', 'inline RTL metadata starts with a directional separator');
+cardState.meta.get_text_direction = () => 0;
 const maskIcon = new Gio.FileIcon({file: Gio.File.new_for_path('/cache/white.andromeda-icon-v1.symbolic.png')});
 card.notification.gicon = Gio.Icon.deserialize(maskIcon.serialize());
 cards._syncMessage(card, cardState);

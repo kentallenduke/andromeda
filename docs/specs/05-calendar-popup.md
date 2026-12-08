@@ -292,3 +292,10 @@ already follows the Desk label as it leaves (`container` removed and hidden: `ch
   restore them: taskbar on + default placement + clock-left off → no `andromeda-panel-edge-hit-area` under the left gap and a click opens no
   top bar menu; `top-bar` → the Desk label owns the strip, click and tap open its menu; back to `taskbar` →
   the strip is released.
+
+## Rev — Calendar updates stop at Shell shutdown (2026-12-07)
+
+GNOME can dispatch CalendarServer name-owner and property changes while it saves screen time
+after destroying the date menu. The stock month grid and events list were still subscribed.
+Session cleanup disconnects those event-source signals before the Shell destroys the menu.
+On ordinary disable, the restored stock calendar continues to receive event updates.

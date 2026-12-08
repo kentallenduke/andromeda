@@ -15,7 +15,7 @@ import {snapAnimationScale} from './lib/animationScale.js';
 import {ICON_SHAPES, iconShapeOutline} from './lib/iconShapeGeometry.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
-import {run as uninstall} from './lib/uninstall.js';
+import {packageRemovalCommand, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
 import {createUninstallProgress} from './lib/uninstallProgress.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, PhoneDevices} from './lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from './lib/quickShare.js';
@@ -537,7 +537,7 @@ export class PreferencesPages {
         themedIcons.add_suffix(themedSwitch);
         themedIcons.activatable_widget = themedSwitch;
         settings.bind('app-icon-circles', themedIcons, 'sensitive', Gio.SettingsBindFlags.GET);
-        page.add(this._group('Appearance', [
+        page.add(this._group('Icons', [
             this._switch(settings, 'app-icon-circles', 'App icon backgrounds',
                 'A white shape behind app icons on the desktop, taskbar and in the app drawer'),
             this._iconShapeRow(settings),
@@ -1468,10 +1468,7 @@ export class PreferencesPages {
         button.connect('clicked', () => {
             const window = button.get_root();
             const dialog = new Adw.AlertDialog({heading: 'Uninstall Andromeda?',
-                body: 'This restores stock GNOME, including the login screen and boot animation, ' +
-                    'and removes this extension. It also deletes your clipboard history, Stash pins, ' +
-                    'Glint sign-ins and downloaded models, and desk names. ' +
-                    "The files you pinned are not touched. This can't be undone."});
+                body: `This restores stock GNOME, including the login screen and boot animation, and removes this extension. It also deletes your clipboard history, Stash pins, Glint sign-ins and downloaded models, and desk names. The files you pinned are not touched. This can't be undone.`});
             dialog.add_response('cancel', 'Cancel');
             dialog.add_response('uninstall', 'Uninstall');
             dialog.default_response = dialog.close_response = 'cancel';
@@ -1509,13 +1506,29 @@ export class PreferencesPages {
                     }
                 });
                 progress.present(window);
+                const chooseAccounts = names => new Promise(resolve => {
+                    if (!windowAlive) {
+                        resolve('cancel');
+                        return;
+                    }
+                    const accounts = new Adw.AlertDialog({heading: 'Other accounts use Andromeda',
+                        body: `${names.join(', ')} still use Andromeda on this computer. You can keep it installed for them, or remove it for everyone.`});
+                    accounts.add_response('cancel', 'Cancel');
+                    accounts.add_response('account', 'Keep for Them');
+                    accounts.add_response('machine', 'Remove for Everyone');
+                    accounts.default_response = 'account';
+                    accounts.close_response = 'cancel';
+                    accounts.set_response_appearance('machine', Adw.ResponseAppearance.DESTRUCTIVE);
+                    accounts.connect('response', (_dialog, answer) => resolve(answer));
+                    accounts.present(window);
+                });
                 let result;
                 try {
-                    result = await uninstall({settings, path: this.path, onProgress: (fraction, label) => {
+                    result = await uninstall({settings, path: this.path, chooseAccounts, onProgress: (fraction, label) => {
                         if (windowAlive)
                             setProgress(fraction, label);
                     }}).catch(error => ({failures: [error.message]}));
-                    if (windowAlive && !result.failures.length) {
+                    if (windowAlive && !result.canceled && !result.failures.length) {
                         setProgress(1, 'Done');
                         await new Promise(resolve => {
                             finishWait = resolve;
@@ -1534,12 +1547,16 @@ export class PreferencesPages {
                 }
                 if (!windowAlive)
                     return;
-                if (result.failures.length) {
+                if (result.canceled || result.failures.length || result.eraseError) {
                     this._uninstalling = false;
                     row.subtitle = subtitle;
                     group.sensitive = true;
                     if (updates)
                         updates.group.sensitive = true;
+                    if (result.canceled)
+                        return;
+                }
+                if (result.failures.length) {
                     const failed = new Adw.AlertDialog({heading: 'Uninstall could not finish',
                         body: `These steps failed:\n${result.failures.join('\n')}\n\nYou can run Uninstall again.`});
                     failed.add_response('close', 'Close');
@@ -1547,14 +1564,16 @@ export class PreferencesPages {
                     failed.present(window);
                     return;
                 }
-                let body = 'Log out to finish returning to stock GNOME.';
-                if (result.packageOwned) {
-                    body += result.removeCommand === 'dnf'
-                        ? '\n\nTo delete its files, run: sudo dnf remove andromeda'
-                        : '\n\nTo remove the installed files and restore system defaults, run these commands from the checkout.\n\n' +
-                          'sudo ninja -C build uninstall\nsudo glib-compile-schemas /usr/share/glib-2.0/schemas';
+                const done = new Adw.AlertDialog({heading: result.eraseError ? 'Uninstall could not finish' : 'Andromeda is uninstalled',
+                    body: uninstallFinishBody(result)});
+                if (result.packages.length) {
+                    const copy = new Gtk.Button({label: 'Copy package removal command', halign: Gtk.Align.CENTER});
+                    copy.connect('clicked', () => {
+                        copy.get_clipboard().set(packageRemovalCommand(result.packages));
+                        copy.label = 'Command copied';
+                    });
+                    done.set_extra_child(copy);
                 }
-                const done = new Adw.AlertDialog({heading: 'Andromeda is uninstalled', body});
                 done.add_response('later', 'Later');
                 done.add_response('logout', 'Log Out');
                 done.default_response = done.close_response = 'later';
@@ -1571,7 +1590,7 @@ export class PreferencesPages {
                                     window.close();
                                 }
                             });
-                    } else {
+                    } else if (!result.eraseError) {
                         window.close();
                     }
                 });

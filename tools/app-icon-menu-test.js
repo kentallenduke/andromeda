@@ -123,6 +123,7 @@ class Actor {
 
     set_child_above_sibling(child, sibling) { this.remove_child(child); this.insert_child_above(child, sibling); }
     set_child_below_sibling(child, sibling) { this.remove_child(child); this.insert_child_below(child, sibling); }
+    set_child_at_index(child, index) { this.remove_child(child); this.insert_child_at_index(child, index); }
     add_style_class_name(name) { this.styles.add(name); }
     remove_style_class_name(name) { this.styles.delete(name); }
     has_style_class_name(name) { return this.styles.has(name); }
@@ -227,6 +228,15 @@ class Item extends Actor {
 }
 class Separator extends Item {
     constructor(text) { super(text); this.can_focus = this.reactive = false; }
+}
+class ImageItem extends Item {
+    constructor(text, iconName) {
+        super(text);
+        this.label_actor = this.label;
+        this._icon = new st.Icon({icon_name: iconName});
+        this.insert_child_below(this._icon, this.label);
+        this.set_child_above_sibling(this._ornamentIcon, this.label);
+    }
 }
 class Section extends Actor {
     constructor() { super(); this.actor = this; this.box = this; this._delegate = this; }
@@ -358,7 +368,7 @@ class AppMenu extends Actor {
     destroy() { this._appSystem.disconnectObject(this.actor); this.actor.destroy(); }
 }
 const popup = {PopupBaseMenuItem: Item, PopupMenuItem: Item, PopupSeparatorMenuItem: Separator,
-    PopupMenuSection: Section, PopupSubMenuMenuItem: SubmenuItem};
+    PopupImageMenuItem: ImageItem, PopupMenuSection: Section, PopupSubMenuMenuItem: SubmenuItem};
 const animationSettings = {enable_animations: false};
 class Button extends Actor {
     constructor(params = {}) {
@@ -504,6 +514,14 @@ const {GroupedMenu, menuItemHasIcon, setMenuItemIcon, addGroupedMenuShadow} = ne
     st, menuClutter, menuGObject, {StateType: {HORIZONTAL: 1}}, menuGlobal,
     {LaterType: {BEFORE_REDRAW: 1}}, {SOURCE_REMOVE: false}, popup,
     (actor, params) => { actor.shadow = params; }, trackDesktopMenuFocus, menuMotion.MenuMotion, MenuCardShadows, RevealBounds);
+const {MenuTray, TrayRowsLayout} = new Function('Clutter', 'GLib', 'GObject', 'St', 'PopupMenu',
+    read('lib/menuTray.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
+    '\nreturn {MenuTray, TrayRowsLayout};')({Orientation: {VERTICAL: 1}, BoxLayout: class {
+        _init() {}
+        vfunc_get_preferred_height() { return [46, 70]; }
+    }}, GLib, {registerClass: klass => klass}, st, popup);
+assert(new TrayRowsLayout().vfunc_get_preferred_height(null, 280).join() === '70,70',
+    'a tall row keeps its full natural height in the scrolling layout');
 const customizeCalls = [], customizeWarnings = [];
 let customizingMenu;
 const {currentApp, watchAppIdentity} = new Function('Shell', 'appIcon',
@@ -519,7 +537,7 @@ const actions = new Function('Gio', 'GLib', 'Shell', 'Main', 'global', 'isHidden
     }}}, DBusCallFlags: Gio.DBusCallFlags},
     GLib, menuShell, menuMain, menuGlobal, isHiddenPlayerWindow, {warn: message => customizeWarnings.push(message)});
 const {Menu} = new Function('AppMenu', 'PopupMenu', 'St', 'Clutter', 'Gio', 'desktopHost', 'watchDesktop',
-    'appMenuIcon', 'GroupedMenu', 'menuItemHasIcon', 'setMenuItemIcon',
+    'appMenuIcon', 'GroupedMenu', 'MenuTray', 'menuItemHasIcon', 'setMenuItemIcon',
     'Main', 'GLib', 'global', 'io', 'FILES_USER_DIRECTORIES', 'filesMenuPlaces', 'filesMenuTrash',
     'queryTrashCount',
     'Atk', 'APP_MENU_EDGE_MARGIN', 'appIconMenuPosition', 'GObject', 'Pango', 'appIcon',
@@ -528,7 +546,7 @@ const {Menu} = new Function('AppMenu', 'PopupMenu', 'St', 'Clutter', 'Gio', 'des
     'const settingsWindowTitle = "Andromeda";\n' +
     taskbarSource.slice(taskbarSource.indexOf('let shortcutsExpanded ='), taskbarSource.indexOf('const TaskbarAppButton ='))
         .replace('export class', 'class') + '\nreturn {Menu: TaskbarAppMenu};')(
-    AppMenu, popup, st, menuClutter, Gio, desktopHost, watchDesktop, appMenuIcon, GroupedMenu, menuItemHasIcon, setMenuItemIcon,
+    AppMenu, popup, st, menuClutter, Gio, desktopHost, watchDesktop, appMenuIcon, GroupedMenu, MenuTray, menuItemHasIcon, setMenuItemIcon,
     menuMain, menuGLib, menuGlobal, menuIo, FILES_USER_DIRECTORIES, filesMenuPlaces, filesMenuTrash, queryCount,
     {StateType: {HORIZONTAL: 1}}, APP_MENU_EDGE_MARGIN, appIconMenuPosition,
     menuGObject, {EllipsizeMode: {END: 1}}, appIcon, currentApp, watchAppIdentity, appIsCustomized,
@@ -616,16 +634,18 @@ for (const context of ['taskbar', 'drawer']) {
 const visibleRows = m => m._getMenuItems().filter(item => item instanceof Item &&
     !(item instanceof Separator) && item.visible).map(item => item.label.text).join('|');
 const boxAt = (x, y, width, height) => new ActorBox({x1: x, y1: y, x2: x + width, y2: y + height});
+const actionHeight = actor => (actor.has_style_class_name('andromeda-menu-tray-row') ? 46 : 52) * themeScale;
 function measureMenu(actor) {
     if (!actor.visible)
         return 0;
     if (actor instanceof Item)
-        return actor instanceof Separator ? 0 : 52 * themeScale;
+        return actor instanceof Separator ? 0 : actionHeight(actor);
     if (actor.has_style_class_name('andromeda-menu-group-separator'))
         return 8 * themeScale;
     const height = actor.children.reduce((sum, child) => sum + measureMenu(child), 0);
     const max = actor instanceof ScrollView && actor.inlineStyle?.match(/max-height: ([\d.]+)px/);
-    return max ? Math.min(height, Number(max[1]) * themeScale) : height;
+    return (max ? Math.min(height, Number(max[1]) * themeScale) : height) +
+        (actor.has_style_class_name('andromeda-app-shortcuts') ? 14 * themeScale : 0);
 }
 // A ScrollView allocates all its content while clipping it to the animated viewport.
 // Deliberately provide no get_allocation_box(): the real surface must read stored boxes.
@@ -633,12 +653,14 @@ function allocateMenu(m, viewportHeight = null, width = 216) {
     const layout = actor => {
         if (actor instanceof ScrollView) {
             const height = layout(actor.children[0]);
-            actor.children[0].set_allocation(boxAt(0, 0, width, height));
+            const inset = actor.has_style_class_name('andromeda-app-shortcuts') ? themeScale : 0;
+            const viewport = viewportHeight ?? height + 14 * inset;
+            actor.children[0].set_allocation(boxAt(0, 2 * inset, width - 8 * inset, Math.max(0, viewport - 6 * inset)));
             const max = actor.inlineStyle?.match(/max-height: ([\d.]+)px/);
-            return max ? Math.min(height, Number(max[1]) * themeScale) : viewportHeight ?? height;
+            return max ? Math.min(viewport, Number(max[1]) * themeScale + 6 * inset) : viewport;
         }
         if (actor instanceof Item)
-            return actor instanceof Separator ? 0 : 52 * themeScale;
+            return actor instanceof Separator ? 0 : actionHeight(actor);
         if (actor.has_style_class_name('andromeda-menu-group-separator'))
             return 8;
         let y = 0;
@@ -646,7 +668,8 @@ function allocateMenu(m, viewportHeight = null, width = 216) {
             if (!child.visible)
                 continue;
             const height = layout(child);
-            child.set_allocation(boxAt(0, y, width, height));
+            const inset = child.has_style_class_name('andromeda-app-shortcuts') ? themeScale : 0;
+            child.set_allocation(boxAt(4 * inset, y, width - 8 * inset, height));
             y += height;
         }
         return y;
@@ -752,22 +775,22 @@ for (const context of ['taskbar', 'drawer']) {
         bounds(upper) === '0,0,216,104', `${context}: collapsed shortcuts have one backing for the expander`);
     m._shortcutsItem.menu.open();
     flushGroups();
-    allocateMenu(m, 65);
-    assert(surface._groupRows[0].length === 7 && bounds(upper) === '0,0,216,169' &&
-        surface._backings[1].allocation.y1 === 177,
+    allocateMenu(m, 79);
+    assert(surface._groupRows[0].length === 8 && bounds(upper) === '0,0,216,183' &&
+        surface._backings[1].allocation.y1 === 191,
     `${context}: expander and actions share one surface clipped to the opening viewport`);
-    allocateMenu(m, 260);
-    assert(bounds(upper) === '0,0,216,364', `${context}: backing follows the fully expanded shortcuts`);
+    allocateMenu(m);
+    assert(bounds(upper) === '0,0,216,348', `${context}: backing follows the fully expanded shortcuts and tray insets`);
     m._shortcutsItem.menu.actor.vadjustment.value = 52;
-    allocateMenu(m, 65);
-    assert(bounds(upper) === '0,0,216,169', `${context}: scrolling keeps the surface within the visible viewport`);
+    allocateMenu(m, 79);
+    assert(bounds(upper) === '0,0,216,183', `${context}: scrolling keeps the surface within the visible viewport`);
     m._shortcutsItem.menu.actor.vadjustment.value = 0;
     // Stock emits the closed state first, then animates height before hiding the actor.
     m._shortcutsItem.menu.isOpen = false;
     m._shortcutsItem.menu.emit('open-state-changed', false);
     flushGroups();
-    allocateMenu(m, 31);
-    assert(bounds(upper) === '0,0,216,135', `${context}: closing animation shrinks the same group backing`);
+    allocateMenu(m, 45);
+    assert(bounds(upper) === '0,0,216,149', `${context}: closing animation shrinks the same group backing`);
     m._shortcutsItem.menu.actor.hide();
     m._shortcutsItem.menu.actor.emit('notify::visible');
     flushGroups();
@@ -793,19 +816,95 @@ for (const context of ['taskbar', 'drawer']) {
             item._andromedaIcon.icon_size === 24 && item.children.indexOf(item._andromedaIcon) < item.children.indexOf(item.label),
         `${name}: a 24 dp symbolic glyph precedes the label`);
     }
-    assert(m._actionSection.children.every(item => item._andromedaIcon.gicon.get_names()[0] === 'test-app') &&
-        !m.actor.styles.has('andromeda-taskbar-menu-no-icons'), 'actions use the app icon and retain the glyph column');
+    assert(m._actionSection.children.every(item => item._andromedaIcon.gicon.get_names()[0] === 'test-app' &&
+        !item.has_style_class_name('andromeda-menu-tray-no-icon')) && !m.actor.styles.has('andromeda-taskbar-menu-no-icons'),
+    'actions use the app icon and retain the glyph column');
+    // Shortcuts rows all get the app icon; check the mixed case on a bare tray (system tray menus).
+    const trayBox = new Section();
+    const bareMenu = {actor: new ScrollView({child: trayBox, overlay_scrollbars: false}),
+        box: trayBox, connectObject() {}, disconnectObject() {}};
     const nested = new Section();
     const nestedAction = new Item('Nested action');
+    nestedAction.setOrnament('check');
     const ownIconAction = new Item('Action with its own icon');
-    ownIconAction.add_child(new st.Icon({icon_name: 'custom-action-symbolic'}));
+    ownIconAction.setOrnament('radio');
+    ownIconAction.set_child_above_sibling(ownIconAction._ornamentIcon, ownIconAction.label);
+    const ownIcon = new st.Icon({icon_name: 'custom-action-symbolic'});
+    ownIconAction.insert_child_below(ownIcon, ownIconAction.label);
+    const plainAction = new Item('Plain action');
+    plainAction.setOrnament('radio');
+    const leading = new st.Icon({icon_name: 'custom-action-symbolic'});
+    plainAction.insert_child_below(leading, plainAction._ornamentIcon);
+    const imageAction = new ImageItem('Action with an image', 'custom-action-symbolic');
+    const image = imageAction._icon;
+    const leadingOrnament = row => row.children.indexOf(row._ornamentIcon) < row.children.indexOf(row.label);
+    trayBox.add_child(plainAction);
+    trayBox.add_child(imageAction);
     nested.add_child(nestedAction);
     nested.add_child(ownIconAction);
-    m._actionSection.add_child(nested);
+    trayBox.add_child(nested);
+    const bareTray = new MenuTray(bareMenu);
+    assert(nestedAction.has_style_class_name('andromeda-menu-tray-no-icon') &&
+        !ownIconAction.has_style_class_name('andromeda-menu-tray-no-icon') && ownIcon.has_style_class_name('andromeda-menu-tray-icon'),
+    'a visible foreign icon gives iconless rows in the same tray an empty slot');
+    assert(!leadingOrnament(nestedAction) && !leadingOrnament(plainAction) && !leadingOrnament(ownIconAction),
+        'a mixed tray keeps check and radio ornaments after the label, including stock trailing ornaments');
+    assert(bareMenu.actor.overlay_scrollbars, 'scrollbars overlay the fixed tray viewport');
+    image.icon_name = null;
+    bareTray.sync();
+    assert(image.visible && image.has_style_class_name('andromeda-menu-tray-icon') &&
+        !imageAction.has_style_class_name('andromeda-menu-tray-no-icon'),
+    'clearing a stock image in a mixed tray leaves exactly one icon slot');
+    plainAction.remove_child(leading);
+    nested.hide();
+    bareTray.sync();
+    assert(!plainAction.has_style_class_name('andromeda-menu-tray-no-icon') && leadingOrnament(nestedAction) &&
+        plainAction.children[0] === plainAction._ornamentIcon && !leadingOrnament(ownIconAction),
+    'losing the icon column restores the ornament before the label after its leading icon is removed');
+    assert(!image.visible && !image.has_style_class_name('andromeda-menu-tray-icon') &&
+        !imageAction.has_style_class_name('andromeda-menu-tray-no-icon'),
+    'an empty stock image takes no layout space in a tray without icons');
+    image.gicon = new Gio.ThemedIcon({name: 'custom-action-symbolic'});
+    bareTray.sync();
+    assert(image.visible && image.has_style_class_name('andromeda-menu-tray-icon'),
+        'adding an icon to a hidden stock image brings the icon column back');
+    image.gicon = null;
+    bareTray.sync();
+    trayBox.remove_child(plainAction);
+    bareTray.destroy();
+    const hasTrayRowStyle = row => row.has_style_class_name('andromeda-menu-tray-row') ||
+        row.has_style_class_name('andromeda-menu-tray-no-icon');
+    assert(!hasTrayRowStyle(nestedAction) && !hasTrayRowStyle(plainAction) && leadingOrnament(nestedAction) &&
+        leadingOrnament(plainAction) && !ownIcon.has_style_class_name('andromeda-menu-tray-icon') &&
+        image.visible && !bareMenu.actor.overlay_scrollbars && !bareMenu.actor.has_style_class_name('andromeda-menu-tray'),
+    'disabling tray styling restores attached and detached rows, icon styles and the scroll policy');
+
+    nested.show();
+    trayBox.add_child(plainAction);
+    new MenuTray(bareMenu);
+    assert(!leadingOrnament(plainAction) && ownIcon.has_style_class_name('andromeda-menu-tray-icon'),
+        'recreating the tray reuses live rows and their icons');
+    trayBox.remove_child(plainAction);
+    ownIconAction.remove_child(ownIcon);
+    ownIconAction.destroy();
+    bareMenu.actor.connect('destroy', () => {
+        assert(hasTrayRowStyle(nestedAction), 'tray teardown leaves descendants being destroyed alone');
+    });
+    bareMenu.actor.destroy();
+    assert(!hasTrayRowStyle(plainAction) && leadingOrnament(plainAction) &&
+        !ownIcon.has_style_class_name('andromeda-menu-tray-icon'),
+    'destroying a submenu clears detached rows and icons even if their former row already died');
+    const nestedRows = new Section();
+    const nestedShortcut = new Item('Nested action');
+    const foreignShortcut = new Item('Action with its own icon');
+    foreignShortcut.insert_child_below(new st.Icon({icon_name: 'custom-action-symbolic'}), foreignShortcut.label);
+    nestedRows.add_child(nestedShortcut);
+    nestedRows.add_child(foreignShortcut);
+    m._actionSection.add_child(nestedRows);
     m._regroup();
-    assert(nestedAction._andromedaIcon.gicon.get_names()[0] === 'test-app' && !ownIconAction._andromedaIcon,
+    assert(nestedShortcut._andromedaIcon.gicon.get_names()[0] === 'test-app' && !foreignShortcut._andromedaIcon,
         'nested actions get the app icon while foreign shortcut icons survive regrouping');
-    nested.destroy();
+    nestedRows.destroy();
     const favoriteIcon = m._toggleFavoriteItem._andromedaIcon;
     favorite = true;
     m._updateFavoriteItem();
@@ -1534,7 +1633,8 @@ const dynamicRules = new Function('rule', 'hex', 'layer', 'rgba', 'popupInk',
     scheme => ({text: scheme.isDark ? '#E3E3E3' : '#1F1F1F', textVariant: '#variant'}));
 function style(css, chain) {
     const result = {}, scores = {};
-    const matches = (token, actor) => /^(?:[.:][\w-]+)+$/u.test(token) &&
+    const matches = (token, actor) => /^(?:[\w]+)?(?:[.:][\w-]+)*$/u.test(token) &&
+        (!/^\w/u.test(token) || actor.includes(token.match(/^\w+/u)[0])) &&
         [...token.matchAll(/[.:]([\w-]+)/gu)].every(([, name]) => actor.includes(name));
     for (const [, selectors, body] of css.replace(/\/\*[\s\S]*?\*\//gu, '').matchAll(/([^{}]+)\{([^{}]*)\}/gu)) {
         for (const selector of selectors.split(',')) {
@@ -1543,8 +1643,14 @@ function style(css, chain) {
             if (!matches(tokens.pop(), chain[i--]))
                 continue;
             while (tokens.length && i >= 0) {
-                if (matches(tokens.at(-1), chain[i]))
+                if (tokens.at(-1) === '>') {
                     tokens.pop();
+                    if (!matches(tokens.at(-1), chain[i]))
+                        break;
+                    tokens.pop();
+                } else if (matches(tokens.at(-1), chain[i])) {
+                    tokens.pop();
+                }
                 i--;
             }
             if (tokens.length)
@@ -1608,6 +1714,40 @@ function rowMetrics(css, chain, row, direction) {
         iconWidth, iconX, labelX};
 }
 const appClasses = ['andromeda-desktop-menu', 'andromeda-taskbar-menu', 'andromeda-taskbar-app-menu'];
+for (const [owner, trayClass, rowClass, trayRadius, minHeight, missingInset] of [
+    [appClasses, 'andromeda-app-shortcuts', 'andromeda-menu-tray-row', 24, 46, 44],
+    [['andromeda-system-tray'], null, 'andromeda-menu-tray-row', 18, 42, 48],
+    [['andromeda-unified-menu'], 'andromeda-unified-tray', 'andromeda-menu-tray-row', 22, 42, 48],
+    [['andromeda-window-menu'], 'andromeda-window-desks', 'andromeda-window-row', 26, 46, null],
+]) {
+    for (const light of [true, false]) {
+        const scrollChain = [[light ? 'andromeda-menus-light' : 'andromeda-static-dark'],
+            ['andromeda-owned-menu', ...owner], ['popup-sub-menu', 'andromeda-menu-tray', trayClass].filter(Boolean)];
+        const scroll = style(stylesheet, scrollChain);
+        assert(scroll.margin === '0 4px' && scroll.padding === '2px 0 4px' &&
+            scroll['border-width'] === '0' && scroll['box-shadow'] === 'none' && scroll['background-color'] === 'transparent',
+        `${trayClass}/${light}: vertical insets are inside the animated height so natural height and the slide endpoint agree`);
+        assert(style(stylesheet, [...scrollChain, ['StScrollBar']]).margin === '4px',
+            `${trayClass}: the overlay scrollbar is inset within the viewport`);
+        const chain = [...scrollChain, ['StBoxLayout']];
+        const tray = style(stylesheet, chain);
+        assert(tray.padding === '4px' && tray['border-radius'] === `${trayRadius}px` &&
+            tray['background-color'] === (light ? 'rgba(27, 28, 23, 0.06)' : 'rgba(0, 0, 0, 0.28)'),
+        `${trayClass}/${light}: the row viewport paints the inset tray`);
+        for (const direction of ['ltr', 'rtl']) {
+            const row = ['popup-menu-item', 'andromeda-desktop-menu-card', rowClass, direction];
+            const resolved = style(stylesheet, [...chain, row]);
+            assert(resolved.height === 'auto' && resolved['min-height'] === `${minHeight}px` &&
+                resolved['border-radius'] === `${trayRadius - 4}px` && resolved.padding === '0 12px' &&
+                !resolved['padding-left'] && !resolved['padding-right'], `${trayClass}/${direction}: rows use concentric corners and normal padding`);
+            if (missingInset) {
+                const missing = style(stylesheet, [...chain, [...row, 'andromeda-menu-tray-no-icon']]);
+                assert(missing[direction === 'ltr' ? 'padding-left' : 'padding-right'] === `${missingInset}px`,
+                    `${trayClass}/${direction}: the optional icon column is on the start side`);
+            }
+        }
+    }
+}
 assert(!taskbarSource.includes('_emptyTrashTooltip') && !stylesheet.includes('andromeda-files-empty-tooltip'),
     'the self-labeling Empty pill needs no tooltip actor or styling');
 {

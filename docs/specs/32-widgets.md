@@ -1855,3 +1855,28 @@ current → shown; `surfaceClick` secondary button → hidden.
 `lib/widgetDefinitions.js`, keeping Clipboard and Media out of the greeter's static import graph.
 Desktop supplies the full registry and re-exports the lookup. Quick Note can still restore the
 single-cat copy limit before Desktop loads.
+
+## Rev — Up Next allocation warnings (2026-12-07)
+
+At fractional scale, St could replace an Up Next icon's cached texture while Clutter was updating
+stage views, leaving a new child without an allocation in that pass. Up Next uses the shared
+deferred icon refresh so St replaces the texture in an idle. Recent rows clip to their new bounds
+during layout and update pointer and keyboard input before a subsequent redraw.
+
+## Rev — Recent rows and taskbar texture allocation (2026-12-07)
+
+Clutter text can invalidate its allocation during a scale change, including in clipped Recent rows
+that were still mapped. Up Next updates content and visibility from an idle. Layout clips rows
+that no longer fit to empty allocations until the idle hides them and removes their input targets.
+The taskbar launcher, Phone Link, desk controls, and shared app plates also defer scale-driven
+texture replacement so layout can allocate new textures before the stage-view update.
+The widgets probe waits for a new widget to finish placement before it reads the note.
+
+## Rev — App-like icons and remaining scale refreshes (2026-12-07)
+
+App plates keep Shell's live icon binding when the app has an icon property. Drawer providers
+and other app-like objects can supply their own texture, with scale refreshes deferred for St icons.
+The drawer can then finish building its results when a dictionary lookup returns.
+Panel, icon chip, and desktop menu icons defer texture swaps until after the stage-view pass.
+The desktop probe waits for a fixture mount's icon to appear or disappear and checks that the
+toggle leaves the saved layout intact.

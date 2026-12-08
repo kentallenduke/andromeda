@@ -178,3 +178,64 @@ volume icon" on.
   `getIcon()` and `outputHeadphoneIcon()`), the `osds` probe headset case (mute request and level 0
   with a headset sink → headset glyph; with a speaker sink → muted glyph), and the status-icons
   probe case (hide off + muted headset → headset glyph; hide off + muted speaker → muted glyph).
+
+## Rev 4 (2026-12-07, user): Bluetooth and headset sit left of Wi-Fi/Ethernet
+
+The user wants the Bluetooth icon and the headset icon (Rev 2) to come before the network icon,
+on its left. GNOME's order puts the network group (`qs._network`: Wi-Fi/wired/offline icon plus
+the VPN icon) far left, before Bluetooth, airplane mode, auto-rotate and the volume/headset icon.
+
+- New row order, left to right in LTR: ... night light, dark mode, DND, backlight, **Bluetooth**,
+  airplane mode, auto-rotate, **volume/headset**, **network (VPN + Wi-Fi/wired)**, unsafe mode,
+  power profiles, battery (`_system`). Only the network group moves: it goes just below
+  `qs._unsafeMode` in `_indicators`. RTL mirrors as stock does (the box flips by itself).
+- Part of `status-icons` (`features/statusIcons.js`, modes user, unlock-dialog, gdm). No new key,
+  no prefs row.
+- Applied once the network group is in `_indicators` (where `_sync()` patches it). Reorder in place
+  (`set_child_below_sibling`), so no arrival or leave animation (spec 98) plays and nothing
+  flashes. Gaps (this spec) re-measure after the move.
+- The volume indicator's hide/restore (Rev 2, `_hidden.following`) must put the headset back left
+  of the network group in the new order, also when the network group moved while the volume
+  indicator was out of the row.
+- The secondary display's status pill (spec 84, `lib/statusMirror.js`) shows the same order,
+  whichever of `status-icons` and `secondary-top-bar` enables first. The mirror only rebuilds on
+  `child-added`/`child-removed` today, so give it a way to learn about the reorder (an exported
+  rebuild request or a signal), not polling.
+- External indicators (`addExternalIndicator`) keep their stock place at the row start.
+- disable(): the network group goes back to its stock place (just below `qs._darkMode`) after the
+  volume indicator is restored, so the stock order comes back exactly.
+- Checks: the `statusIconGaps` probe step asserts the order of the visible leaves: Bluetooth and
+  the headset (stubbed headset sink, as Rev 2's case) left of the primary network icon, and the
+  network group right of `_volumeOutput` and left of `_system`; after the volume indicator hides
+  and comes back the order still holds. Run at scale 1, 1.667 and 2.
+
+## Rev — Sync secondary pill order before redraw (2026-12-07)
+
+An idle rebuild could let the secondary pill paint the previous icon order when status icons
+were enabled or disabled. The mirror now rebuilds before redraw and cancels a queued rebuild
+when its pill is destroyed. The probe checks the first frame showing each new primary order,
+and the host test covers reorder, coalescing, and teardown.
+
+## Rev 5 (2026-12-07, user): the battery takes the other icons' color
+
+On a dynamic-color top bar the battery stood out: the symbolic icons beside it (Wi-Fi, Keep display on, the Update
+chip) are tinted with the pill's CSS foreground (dark brown on a peach pill), while `paintBattery` drew Android's fixed
+black (light) or white (dark) from `BatteryColors.kt`. User: "make the battery match the other icons."
+
+- Every `paintBattery` caller paints with the drawing area's theme-node foreground RGB in place of Android's black or
+  white: the top bar icon and the Quick Settings toggle icon (`features/battery.js`), the Quick Settings battery pill
+  (`features/quickSettings.js`) and the phone panel header (`features/phone/panel.js`).
+- Light or dark alphas are still chosen from that foreground's luminance (`0.2126 r + 0.7152 g + 0.0722 b > 127` means
+  the dark-theme set). The alphas stay as `BatteryColors.kt`: frame alone 0.2 light / 0.45 dark; frame behind digits
+  0.55 for the light default profile, 0.2 for light colored profiles, 0.55 dark; fill, attribution (bolt, plus) and a
+  full battery's body at alpha 1; the cap uses the frame color.
+- Default profile: fill = the foreground. The percentage digits are cut out of the icon (Cairo `CLEAR`), so whatever
+  is behind the icon (top bar pill, Quick Settings tile, phone panel) shows through them at any pill color.
+- Charging (green), error (red) and power saver (yellow) keep their fill colors and Android's black 0.75 digits drawn
+  on top: those colors carry meaning.
+- The plug-in chip (`_repaintChip`) is unchanged: a green charging battery with black digits on its fixed dark gray
+  pill (`.chromeos-battery-chip`), painted with a white foreground so its frame keeps the dark-theme alphas.
+- A white foreground gives exactly today's dark-theme colors, and a black foreground gives today's light colors except
+  the default profile's digits, which become cut-outs instead of white.
+- Checks: `tools/battery-colors-test.js` covers the color table (brown, white and black foregrounds, every profile, the
+  full-battery case and the cut-out); probe shots of the top bar at scale 1, 1.667 and 2, both themes, with a tinted pill.

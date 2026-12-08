@@ -70,6 +70,7 @@ class Actor extends Emitter {
     get_first_child() { return this.children[0]; }
     get_parent() { return this.parent; }
     get_child() { return this.child; }
+    get_text_direction() { return this.text_direction ?? 0; }
     add_accessible_state() { this.accessibleState = true; }
     add_constraint() {}
     remove_accessible_state() { this.accessibleState = false; }
@@ -285,6 +286,7 @@ const shell = {stage, display: {list_all_windows: () => [...managed]}, window_ma
 const Shell = {ActionMode: {NONE: 0}, WindowTracker: {get_default: () => ({get_window_app: window => window.app})},
     AppSystem: {get_default: () => ({lookup_heuristic_basename: id => apps.get(id)})}};
 const Clutter = {Actor, ActorAlign: {START: 0, CENTER: 1, END: 2}, AnimationMode: {}, Orientation: {VERTICAL: 1},
+    TextDirection: {LTR: 0, RTL: 1},
     BindConstraint: class {}, BindCoordinate: {SIZE: 0}};
 const St = {Icon, Button: Actor, Widget: Actor, Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1}};
 const read = name => new TextDecoder().decode(Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
@@ -340,6 +342,17 @@ for (const [type, title, label, description] of [
         f.dialog.buttonLayout.children[1].label === label && f.dialog._timerId && !f.dialog._andromedaBlocked,
     `type ${type}: default text and countdown unchanged`);
     cleanup(f);
+}
+{
+    const f = fixture();
+    const {dialog} = f;
+    dialog.dialogLayout._dialog.text_direction = Clutter.TextDirection.RTL;
+    dialog._sync();
+    assert(dialog.buttonLayout.text_direction === Clutter.TextDirection.RTL &&
+        dialog.buttonLayout.x_align === Clutter.ActorAlign.END && dialog.buttonLayout.children[0].label === 'Cancel',
+    'end-session mirrors the row with logical end alignment and preserves its button order');
+    cleanup(f);
+    assert(dialog.buttonLayout.text_direction === undefined, 'disable restores the original button layout direction');
 }
 
 let f = fixture();

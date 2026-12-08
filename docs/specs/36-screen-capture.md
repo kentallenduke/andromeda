@@ -958,3 +958,10 @@ open `PopupMenu` closes on it. Now:
 - Probe: open Quick Settings and the notification tray in turn, open the screenshot UI in
   screenshot and screencast modes, check the menu `isOpen` while it is up and after it closes,
   then Escape closes the menu; with the end-session dialog the menu still closes.
+
+## Rev — Close the screenshot shelf safely before its first frame (2026-12-07)
+
+Measuring the shelf or Share chooser directly allowed a move or restyle to queue duplicate shallow
+relayouts. Disabling immediately could leave Mutter allocating the destroyed shelf offstage.
+Placement now measures through the layout manager and theme node. Disposal clears focus, hides both
+actors and drains queued layout while they still belong to the stage.

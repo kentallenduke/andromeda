@@ -564,3 +564,18 @@ of tones 98 and 100), but `ColorCalculationDelegateImpl2025.getHct()` in the ven
   `surfaceBright` and `surface` chroma < 10; `#3a6ea5` light `surfaceBright` equals `#f9f9fe`.
 - The new generator output changes the palette cache id, so the cache regenerates on the next apply.
   If the cache id does not cover the vendored library, bump whatever generator version input it uses.
+
+## Rev 12 (2026-12-07): My Computer keeps Adwaita's colors
+User: "Remove dynamic colors for My Computer as well" (after spec 19 Rev 16/17 took the tint off Settings, About and
+Tips). Rev 8 stops tinting `scalable/devices/computer.svg`; the folder icons (`places/*`, `mimetypes/inode-directory`)
+keep the wallpaper tint. So My Computer shows stock Adwaita blue wherever `computer` is drawn: the desktop tile (when
+spec 31 Rev 44 falls back to `computer`), Files' Computer page on a desktop chassis, file choosers.
+- `devices/computer` stays in the overlay's walk (`ADWAITA_ICONS` or a separate retired list) but is never written:
+  on every apply, an overlay file Andromeda owns (in the manifest, or carrying the tint marker) is deleted and dropped
+  from the manifest, exactly as the `wanted === null` path does today; a user's own file without the marker is never
+  touched. The icon reload runs once when that delete changed something, as for any other overlay change.
+- The Uninstall sweep and `_removeApps()` (feature off) keep covering `scalable/devices/computer.svg`, so an old
+  tinted copy is removed on uninstall too.
+- Tests: `performance-test.js` (the Rev 8 overlay test) expects no tinted `devices/computer.svg` after an apply and a
+  manifest without it, and an existing marked `devices/computer.svg` deleted by the next apply; folders are still
+  tinted. `uninstall-test.js` keeps its `devices/computer.svg` orphan case.

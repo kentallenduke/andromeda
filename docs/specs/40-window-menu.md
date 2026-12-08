@@ -226,3 +226,8 @@ just another dark icon next to the black tile glyphs).
   focus and active rules.
 - Check: light and dark, static and dynamic color, scale 1 and 1.667; pin on/off, maximized, tiled
   left, a quarter tile; hover/press a selected button; keyboard focus on it.
+
+## Rev 7 — submenus use the inset tray (user, 2026-12-07)
+
+Expanded submenu rows sit in the inset tray defined in spec 16 Rev 17 (rounded translucent
+surface under the header, shorter child rows, shared icon column only when a row has an icon).

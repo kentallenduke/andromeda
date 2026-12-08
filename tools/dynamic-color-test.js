@@ -29,15 +29,44 @@ for (const [, names, path] of source.matchAll(/import \{([^}]+)\} from '([^']*ma
         deps[name] = module[name];
 }
 const {customSeed, buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules,
-    bubbleColors, popupInk, rgba, layer, dotFiles} = new Function(...Object.keys(deps),
+    bubbleColors, popupInk, rgba, layer, greeterStylesheet, greeterSourceStylesheet, recolorStylesheet} =
+    new Function(...Object.keys(deps),
     source.slice(0, source.indexOf('export class DynamicColorFeature'))
         .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') +
-    '\nreturn {customSeed, buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules, bubbleColors, popupInk, rgba, layer, dotFiles};')(...Object.values(deps));
+    '\nreturn {customSeed, buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules, bubbleColors, popupInk, rgba, layer, greeterStylesheet, greeterSourceStylesheet, recolorStylesheet};')(...Object.values(deps));
 let checks = 0;
 function assert(value, message) {
     if (!value)
         throw new Error(message);
     checks++;
+}
+
+{
+    const css = `.andromeda-drawer-card, .andromeda-phone-panel, .quick-insert-sheet,
+        .login-dialog-prompt-entry { padding: 4px; }
+        .andromeda-static-dark .quick-toggle, .andromeda-static-light .quick-toggle { color: black; }
+        .andromeda-menus-light .quick-toggle:checked { color: blue; }
+        .andromeda-runtime.andromeda-menus-light #keyboard .keyboard-key { color: green; }
+        .andromeda-owned-menu .popup-menu-item { color: white; }
+        #panel.chromeos-status-bar .panel-button, .andromeda-secondary-bar-surface .panel-button,
+        #panel.chromeos-pressed-pill.chromeos-status-bar-light .panel-button,
+        #panel .panel-button.chromeos-status-bar-light { color: black; }`;
+    const shared = '.login-dialog-prompt-entry{padding: 4px;}.andromeda-owned-menu .popup-menu-item{color: white;}' +
+        '#panel .panel-button.chromeos-status-bar-light{color: black;}';
+    assert(greeterStylesheet(css, false) === shared,
+        'The dark greeter drops desktop and fallback selectors, keeping the other parts of shared rules');
+    assert(greeterStylesheet(css, true) === shared.replace('.andromeda-owned-menu',
+        '.andromeda-shell .quick-toggle:checked{color: blue;}' +
+        '.andromeda-runtime.andromeda-shell #keyboard .keyboard-key{color: green;}.andromeda-owned-menu'),
+    'The light greeter preserves the selectors’ specificity and source order');
+
+    const stock = '.andromeda-window-pill{color:white}.login-dialog-prompt-entry{color:white;selection-background-color:black}';
+    const transform = value => value.replace('white', '#eeeeee').replace('black', '#111111');
+    const unsliced = recolorStylesheet(stock, transform).next().value;
+    const sliced = recolorStylesheet(greeterSourceStylesheet(stock, false), transform, 2);
+    assert(!sliced.next().done && !sliced.next().done &&
+        sliced.next().value === greeterStylesheet(unsliced, false),
+    'Filtering before recoloring preserves the surviving CSS and rendering yields between batches');
 }
 
 for (const hue of [0, 140, 269, 359]) {
@@ -780,8 +809,8 @@ for (const style of ['standard', 'vivid', 'neutral']) {
     const light = buildScheme(seed, false, style, 'standard');
     const dark = buildScheme(seed, true, style, 'standard');
     for (const {scheme, roles} of [light, dark]) {
-        dotFiles.clear();
-        const generated = extensionRoleRules(roles, scheme, light.roles, dark.roles);
+        const dotFiles = new Map();
+        const generated = extensionRoleRules(roles, scheme, light.roles, dark.roles, dotFiles);
         const emitted = rules(generated);
         const handle = actor('andromeda-qs-edit-handle', actor('andromeda-qs-edit-preview'));
         const bar = actor('andromeda-qs-edit-handle-bar', handle);
@@ -794,7 +823,7 @@ for (const style of ['standard', 'vivid', 'neutral']) {
         assert(openClockRules.length > 0 && openClockRules.every(({declarations}) =>
             Object.keys(declarations).every(name => !/^(border|margin)(-|$)/.test(name))),
         'generated open clock rules set no borders or margins');
-        const shell = shellRoleRules(roles, scheme, style);
+        const shell = shellRoleRules(roles, scheme, style, dotFiles);
         const dots = new Map([...(`${generated}\n${shell}`).matchAll(/url\("(calendar-dot-([a-fA-F0-9]{6})\.svg)"\)/g)]
             .map(([, name, color]) => [name, color]));
         assert(dots.size >= 2 && dots.size === dotFiles.size, 'both sheets record their calendar dot assets');
@@ -1131,6 +1160,27 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 assert(computed(switcher, sheet).padding === '18px 18px 16px',
                     'desk switcher keeps its geometry in either stylesheet order');
                 const arrowInk = [1, 3, 5].map(i => parseInt(ink.text.slice(i, i + 2), 16)).join(', ');
+                for (const [state, alpha] of [['', 0], [' test-hover', 0.08], [' test-hover test-active', 0.12]]) {
+                    const nameButton = computed(actor(`andromeda-desk-label-name-button${state}`, desks), popupStates);
+                    assert(nameButton['background-color'] === (alpha ? `rgba(${arrowInk}, ${alpha})` : 'transparent') &&
+                        nameButton['border-radius'] === '8px', 'editable menu names use a rounded ink layer only during interaction');
+                    for (const control of ['name', 'strip-arrow']) {
+                        const field = computed(actor(`andromeda-desks-${control}${state}`, group), popupStates);
+                        assert(field['background-color'] === (alpha ? layer(tile, ink.text, alpha + (scheme.isDark ? 0.04 : 0)) : tile) &&
+                            field.color === ink.text && field['border-color'] === ink.divider,
+                        `overview ${control} uses tile, neutral ink and the divider in both schemes`);
+                    }
+                }
+                for (const classes of ['test-focus', 'andromeda-desks-name-editing']) {
+                    const field = computed(actor(`andromeda-desks-name test-hover ${classes}`, group), popupStates);
+                    assert(field['background-color'] === tile && field['border-color'] === deps.hexFromArgb(roles.primary) &&
+                        field.padding === '0 3px', 'overview focus and editing keep the tile and compensate for the primary border');
+                }
+                const entry = computed(actor('andromeda-desk-label-entry test-hover test-focus', desks), popupStates);
+                assert(entry['background-color'] === tile && entry['border-color'] === deps.hexFromArgb(roles.primary),
+                    'menu rename uses the overview tile fill and primary border');
+                assert(computed(actor('andromeda-desks-chip', group), popupStates)['background-color'] === deps.hexFromArgb(roles.surfaceBright),
+                    'the chip on the card retains surfaceBright');
                 assert(computed(actor('andromeda-desk-label-scroll-arrow', desks), sheet).color === ink.text,
                     'scroll arrows use the menu text color in both schemes and stylesheet orders');
                 for (const [state, alpha] of [['hover', 0.08], ['active', 0.12], ['hover test-active', 0.12]]) {

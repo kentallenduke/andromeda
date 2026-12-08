@@ -101,6 +101,7 @@ class Actor extends Signals {
     add_accessible_state(state) { this.accessibleState = state; }
     remove_accessible_state() {}
     set_child(child) { this.child = child; this.add_child(child); }
+    set_cursor_type(cursor) { this.cursor = cursor; }
     grab_key_focus() {
         const previous = global.stage.focus;
         global.stage.focus = this.clutter_text?.editable !== undefined ? this.clutter_text : this;
@@ -188,6 +189,7 @@ const eventTypes = Object.fromEntries(['BUTTON_PRESS', 'BUTTON_RELEASE', 'MOTION
     'TOUCH_END', 'TOUCH_CANCEL', 'KEY_PRESS', 'KEY_RELEASE'].map((key, i) => [key, i]));
 const filters = new Set();
 const Clutter = {EVENT_STOP: true, EVENT_PROPAGATE: false, BUTTON_PRIMARY: 1, EventType: eventTypes,
+    CursorType: {TEXT: 1},
     EventFlags: {FLAG_POINTER_EMULATED: 32},
     ScrollDirection: {UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3, SMOOTH: 4},
     ModifierType: {CONTROL_MASK: 4}, ...Object.fromEntries(['Escape', 'Return', 'KP_Enter', 'space', 'Left', 'Right', 'F2']
@@ -753,7 +755,8 @@ const editedFeature = {_extension: {path: '/extension'}, _rtl: () => rtl, _desks
         manager.active = workspaces.indexOf(activeWorkspace); manager.emit('notify::n-workspaces');
     },
 }};
-const editor = new DeskSheet(editedFeature, editHost, {editable: true, tooltip() {},
+const tooltips = [];
+const editor = new DeskSheet(editedFeature, editHost, {editable: true, tooltip: (button, title) => tooltips.push({button, title}),
     activate(workspace) { activated = workspace; menuOpen = false; }});
 editHost.add_child(editor.actor);
 editor.row.sheet = editor;
@@ -878,8 +881,12 @@ deskNames[activeIndex] = previousName;
 // Name/button presses aren't preview presses, and editing is enabled only by
 // input-method focus. Enter and the first Escape never reach the menu manager.
 assert.equal(send({...event('BUTTON_PRESS', A), actor: A.nameButton}), false);
+assert(A.nameButton.track_hover && A.nameButton.cursor === Clutter.CursorType.TEXT);
+A.nameButton.emit('notify::hover');
+assert.deepEqual(tooltips.at(-1), {button: A.nameButton, title: `Rename ${A.label.text}`});
 A.nameButton.emit('clicked');
 assert.equal(editor._editing, A);
+assert.deepEqual(tooltips.at(-1), {button: A.nameButton, title: ''});
 assert(A.entry.clutter_text.editable && A.entry.cursorAtEnd);
 assert.equal(A.entry.y, A.pill.y, 'the rename entry starts on the name row');
 assert.equal(A.entry.height, A.pill.height, 'the rename entry fills the name row');

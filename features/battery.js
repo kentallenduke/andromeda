@@ -6,13 +6,13 @@ import Meta from 'gi://Meta';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {batteryColors} from '../lib/batteryColors.js';
 import {batteryModel, batteryTooltipLine} from '../lib/batteryModel.js';
 
 // Port of the Android 17 SystemUI unified battery. Frame and glyph paths and sizes
 // come from two AOSP platform/frameworks/base files at android-17.0.0_r1 (Apache-2.0).
 // packages/SystemUI/src/com/android/systemui/statusbar/pipeline/battery/shared/ui/BatteryFrame.kt
 // packages/SystemUI/src/com/android/systemui/statusbar/pipeline/battery/shared/ui/BatteryGlyph.kt
-// Colors follow BatteryColors.kt.
 // Plug-in chips follow SystemEventChipAnimationController.kt and
 // StatusBarSystemEventAnimator.kt; other state changes redraw the icon.
 
@@ -102,35 +102,6 @@ const GLYPHS = {
     9: [6.49, 8.91, 'M3.244,0.004C4.22,0.004 5.006,0.296 5.602,0.88C6.198,1.46 6.496,2.208 6.496,3.124C6.496,3.724 6.342,4.306 6.034,4.87C5.73,5.434 5.272,6.066 4.66,6.766L3.1,8.644C2.964,8.8 2.79,8.888 2.578,8.908C2.366,8.932 2.178,8.88 2.014,8.752C1.838,8.612 1.74,8.434 1.72,8.218C1.7,7.998 1.762,7.804 1.906,7.636L2.956,6.37C3.148,6.142 3.462,5.884 3.898,5.596C4.338,5.308 4.734,4.48 5.086,3.112L6.334,3.13C6.13,4.11 5.682,4.824 4.99,5.272C4.298,5.72 3.55,5.944 2.746,5.944C1.974,5.944 1.324,5.676 0.796,5.14C0.268,4.604 0.004,3.922 0.004,3.094C0.004,2.222 0.304,1.49 0.904,0.898C1.508,0.302 2.288,0.004 3.244,0.004ZM3.244,1.462C2.784,1.462 2.406,1.61 2.11,1.906C1.818,2.198 1.672,2.586 1.672,3.07C1.672,3.55 1.818,3.936 2.11,4.228C2.406,4.52 2.784,4.666 3.244,4.666C3.708,4.666 4.088,4.522 4.384,4.234C4.68,3.942 4.828,3.556 4.828,3.076C4.828,2.592 4.68,2.202 4.384,1.906C4.088,1.61 3.708,1.462 3.244,1.462Z'],
 };
 
-// [r, g, b, a] per BatteryColors.kt; the fill depends on the color profile.
-const BLACK_GLYPH = [0, 0, 0, 0.75];
-const FILLS = {
-    charging: [0x18 / 255, 0xcc / 255, 0x47 / 255, 1],
-    error: [1, 0x0e / 255, 0x01 / 255, 1],
-    powerSave: [1, 0xc9 / 255, 0x17 / 255, 1],
-};
-
-function batteryColors(profile, darkTheme) {
-    if (darkTheme) {
-        return {
-            attribution: [1, 1, 1, 1],
-            glyph: BLACK_GLYPH,
-            fill: FILLS[profile] ?? [1, 1, 1, 1],
-            backgroundOnly: [1, 1, 1, 0.45],
-            backgroundWithGlyph: [1, 1, 1, 0.55],
-        };
-    }
-    const isDefault = !FILLS[profile];
-    return {
-        attribution: [0, 0, 0, 1],
-        // The default light profile has a black fill, so its digits are white.
-        glyph: isDefault ? [1, 1, 1, 0.9] : BLACK_GLYPH,
-        fill: FILLS[profile] ?? [0, 0, 0, 1],
-        backgroundOnly: [0, 0, 0, 0.2],
-        backgroundWithGlyph: [0, 0, 0, isDefault ? 0.55 : 0.2],
-    };
-}
-
 /** Appends an absolute-command SVG path (M L H V C Z, as the AOSP glyphs use) to cr. */
 function svgPath(cr, d) {
     const tokens = d.match(/[MLHVCZ]|-?(?:\d+\.?\d*|\.\d+)/g);
@@ -191,17 +162,15 @@ export function batteryIconSize(state) {
 }
 
 /** Port of BatteryBody, BatteryCap and BatteryAttribution from UnifiedBattery.kt. */
-export function paintBattery(cr, state, darkTheme, height) {
-    const colors = batteryColors(state.profile, darkTheme);
+export function paintBattery(cr, state, fg, height) {
+    const colors = batteryColors(state.profile, fg);
     const isFull = state.level !== null && state.level >= 100;
-    let frameColor = state.glyphs.length > 0 ? colors.backgroundWithGlyph : colors.backgroundOnly;
-    if (isFull)
-        frameColor = colors.fill;
+    const frameColor = state.glyphs.length > 0 ? colors.backgroundWithGlyph : colors.backgroundOnly;
     const scale = height / BODY_HEIGHT;
     cr.scale(scale, scale);
 
     // Body: translucent frame, then the fill clipped to the level.
-    cr.setSourceRGBA(...frameColor);
+    cr.setSourceRGBA(...(isFull ? colors.fill : frameColor));
     roundRect(cr, BODY_WIDTH, BODY_HEIGHT, CORNER_RADIUS);
     cr.fill();
     if (!isFull && state.level > 0) {
@@ -218,12 +187,17 @@ export function paintBattery(cr, state, darkTheme, height) {
     const totalWidth = state.glyphs.reduce((w, [glyphWidth]) => w + glyphWidth, 0) +
         INTER_GLYPH_PADDING * Math.max(0, state.glyphs.length - 1);
     let x = (BODY_WIDTH - totalWidth) / 2;
-    cr.setSourceRGBA(...colors.glyph);
+    if (colors.glyph)
+        cr.setSourceRGBA(...colors.glyph);
+    else
+        cr.setOperator(Cairo.Operator.CLEAR);
     for (const glyph of state.glyphs) {
         appendGlyph(cr, glyph, x, (BODY_HEIGHT - glyph[1]) / 2);
         cr.fill();
         x += glyph[0] + INTER_GLYPH_PADDING;
     }
+    if (!colors.glyph)
+        cr.setOperator(Cairo.Operator.OVER);
 
     if (state.attribution) {
         // The attribution overlaps the body's right edge, cut out by a 2-unit clear stroke.
@@ -595,7 +569,7 @@ export class BatteryFeature {
             const contentX = (this._chipWidth - this._batteryWidth) / 2;
             cr.translate(this._rtl ? this._pillWidth - this._chipWidth + contentX : contentX,
                 (CHIP_HEIGHT - BATTERY_HEIGHT) / 2);
-            paintBattery(cr, this._chipState, true, BATTERY_HEIGHT);
+            paintBattery(cr, this._chipState, {red: 255, green: 255, blue: 255}, BATTERY_HEIGHT);
             cr.popGroupToSource();
             cr.paintWithAlpha(this._contentAlpha);
         } finally {
@@ -722,11 +696,8 @@ export class BatteryFeature {
             return;
         const cr = icon.get_context();
         if (this._state) {
-            // Like Android's IsAreaDark: light icons on a dark background use the dark theme colors.
-            const fg = icon.get_theme_node().get_foreground_color();
-            const darkTheme = 0.2126 * fg.red + 0.7152 * fg.green + 0.0722 * fg.blue > 127;
             const [, height] = icon.get_surface_size();
-            paintBattery(cr, this._state, darkTheme, height);
+            paintBattery(cr, this._state, icon.get_theme_node().get_foreground_color(), height);
         }
         cr.$dispose();
     }

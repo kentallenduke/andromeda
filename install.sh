@@ -132,6 +132,29 @@ checkout_source() {
     fi
 }
 
+remove_old_user_sounds() {
+    local packaged=/usr/share/sounds/andromeda-os/index.theme
+    local data=${XDG_DATA_HOME:-$HOME/.local/share}
+    while [[ $data == */ && $data != / ]]; do
+        data=${data%/}
+    done
+    local sounds=${data%/}/sounds
+    local theme=$sounds/andromeda-os
+    if [[ $dry_run == false && ! -f $packaged ]] || [[ ! -d $theme && ! -L $theme ]]; then
+        return 0
+    fi
+    local parent
+    for parent in "$data" "$sounds"; do
+        if [[ -L $parent ]]; then
+            echo "Warning: Leaving your old Andromeda OS sounds in place because $parent is a symlink." >&2
+            return 0
+        fi
+    done
+    if run rm -rf -- "$theme" && [[ $dry_run == false ]]; then
+        echo 'Removed the old Andromeda OS sounds from your home folder'
+    fi
+}
+
 finish_wallpaper_install() {
     local marker=$1 first_install=$2
     local uri="'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'"
@@ -270,6 +293,9 @@ main() {
     fi
     local install_status=0
     run sudo meson install -C build || install_status=$?
+    if (( install_status == 0 )); then
+        remove_old_user_sounds
+    fi
     run sudo chown -R -- "$EUID:" build
     if (( install_status != 0 )); then
         return "$install_status"

@@ -13,6 +13,7 @@ import {
     CHIP_MIN_ANIMATION_WIDTH, MOVE_IN, MOVE_OUT, animationProgress, frames, roundRect,
 } from './battery.js';
 import {isDisposed} from '../lib/a11y.js';
+import {DeskIcon} from '../lib/deskIcon.js';
 import {cubicBezier} from '../lib/easing.js';
 import {motionTime, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 
@@ -49,7 +50,7 @@ export class IconChip {
         this._pill.connectObject('repaint', pill => this._repaint(pill), this);
         // Mapped from the start, at zero opacity, so St has already loaded the tinted
         // texture when the chip first appears; recoloring on demand stutters.
-        this.icon = new St.Icon({
+        this.icon = new DeskIcon({
             style_class: 'chromeos-icon-chip-icon',
             icon_size: 16,
             opacity: 0,
@@ -116,6 +117,8 @@ export class IconChip {
             return;
         durations = durations.map(ms => adjustAnimationTime(motionTime(ms)));
         const duration = durations.reduce((sum, length) => sum + length, 0);
+        if (duration < 1)
+            return;
         this._swingTimeline = new Clutter.Timeline({actor: this.icon, duration});
         this._swingTimeline.connectObject('new-frame', (_timeline, elapsed) => {
             if (!this.icon || !this._sourceIcon)
@@ -208,14 +211,21 @@ export class IconChip {
     _animate(appearing) {
         if (!this._actor || !this._sourceIcon)
             return;
-        this._state = appearing ? 'animatingIn' : 'animatingOut';
         const duration = adjustAnimationTime(motionTime(appearing ? APPEAR_ANIMATION_DURATION : DISAPPEAR_ANIMATION_DURATION));
+        // Animations can be turned off while the hold timer is pending.
+        if (duration < 1) {
+            this.reset();
+            return;
+        }
+        this._state = appearing ? 'animatingIn' : 'animatingOut';
         const update = elapsed => {
             if (!this._actor || !this._sourceIcon)
                 return false;
-            const progress = (delay, length, easing) =>
-                animationProgress(elapsed, adjustAnimationTime(motionTime(frames(delay))),
-                    adjustAnimationTime(motionTime(frames(length))), easing);
+            const progress = (delay, length, easing) => {
+                const start = adjustAnimationTime(motionTime(frames(delay)));
+                const span = adjustAnimationTime(motionTime(frames(length)));
+                return span === 0 ? Number(elapsed >= start) : animationProgress(elapsed, start, span, easing);
+            };
             const range = this._width - this._minWidth;
             if (appearing) {
                 this._sourceIcon.opacity = Math.round(255 * (1 - progress(0, 8, fadeOut)));

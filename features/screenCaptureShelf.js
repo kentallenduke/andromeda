@@ -32,6 +32,16 @@ const io = (object, method, finish, ...args) => new Promise((resolve, reject) =>
 });
 const scale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 const size = actor => ({width: actor.get_preferred_width(-1)[1], height: actor.get_preferred_height(-1)[1]});
+// Measuring the chrome actor itself clears Clutter's request flags, allowing
+// the next position or style change to queue another shallow relayout.
+function chromeSize(actor) {
+    const node = actor.get_theme_node();
+    const layout = actor.layout_manager;
+    const [, width] = node.adjust_preferred_width(...layout.get_preferred_width(actor, -1));
+    const [, height] = node.adjust_preferred_height(...layout.get_preferred_height(actor, -1));
+    return {width, height};
+}
+
 const animations = () => St.Settings.get().enable_animations && St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE;
 const fastOutSlowIn = cubicBezier(0.4, 0, 0.2, 1);
 const inert = actor => { actor.add_accessible_state(Atk.StateType.HORIZONTAL); return actor; };
@@ -185,7 +195,7 @@ class CaptureShelf extends St.BoxLayout {
 
     _shelfCentres() {
         // The wall can move the shelf across the centre without changing its home edge.
-        return [this._destination.x + size(this).width / 2, this._area.x + this._area.width / 2];
+        return [this._destination.x + this._destination.width / 2, this._area.x + this._area.width / 2];
     }
 
     _canSwipe() {
@@ -423,7 +433,7 @@ class CaptureShelf extends St.BoxLayout {
         }
         const s = scale();
         this._scroll.set_style(`max-width: ${Math.max(1, this._area.width / s - 24)}px;`);
-        const measured = size(this);
+        const {width, height} = chromeSize(this);
         const rtl = this.get_text_direction() === Clutter.TextDirection.RTL;
         let bottom = this._area.y + this._area.height;
         if (bar?.visible && bar.mapped) {
@@ -431,20 +441,20 @@ class CaptureShelf extends St.BoxLayout {
             if ((!bar._edgeName || bar._edgeName === 'bottom') && box.y2 > box.y1)
                 bottom = Math.min(bottom, box.y1 + bar.translation_y);
         }
-        this._destination = {x: rtl ? this._area.x + this._area.width - measured.width - 12 * s : this._area.x + 12 * s,
-            y: Math.max(this._area.y, bottom - measured.height - 12 * s)};
+        this._destination = {x: rtl ? this._area.x + this._area.width - width - 12 * s : this._area.x + 12 * s,
+            y: Math.max(this._area.y, bottom - height - 12 * s), width};
         if (bar?.visible && bar.mapped) {
             const box = bar.allocation;
             if (box.x2 > box.x1) {
                 if (bar._edgeName === 'left' && !rtl)
                     this._destination.x = Math.max(this._destination.x, box.x2 + bar.translation_x + 12 * s);
                 else if (bar._edgeName === 'right' && rtl)
-                    this._destination.x = Math.min(this._destination.x, box.x1 + bar.translation_x - measured.width - 12 * s);
+                    this._destination.x = Math.min(this._destination.x, box.x1 + bar.translation_x - width - 12 * s);
             }
         }
         this.set_position(this._destination.x, this._destination.y);
         if (this._chooser.visible && this._chooser.get_stage()) {
-            const chooser = size(this._chooser);
+            const chooser = chromeSize(this._chooser);
             const p = clampPosition({x: this._destination.x, y: this._destination.y - chooser.height - 8 * s},
                 chooser, this._area, 12 * s);
             this._chooser.set_position(p.x, p.y);
@@ -587,7 +597,7 @@ class CaptureShelf extends St.BoxLayout {
         let xAge = 0, yAge = 0;
         const render = () => {
             // Follow a deferred work-area update while the image is in flight.
-            preview.x = this._destination.x + (rtl ? size(this).width - frame.width : 0) + 4 * s;
+            preview.x = this._destination.x + (rtl ? this._destination.width - frame.width : 0) + 4 * s;
             preview.y = this._destination.y + 16 * s; // shelf's top padding + preview border
             const f = shelfPreviewFrame(this._origin, preview, xAge, yAge);
             this._flying.set_position(f.x, f.y);
@@ -851,14 +861,18 @@ class CaptureShelf extends St.BoxLayout {
         this.hide();
         this.remove_all_transitions();
         this._thumbnail.remove_all_transitions();
-        this._flash?.destroy();
-        this._flying?.destroy();
         global.focus_manager.remove_group(this._chooser);
         global.focus_manager.remove_group(this);
+        stableTree(this);
+        // Showing either actor can queue a shallow relayout before the first
+        // frame. Flush the stage's queue while both actors are still attached.
+        this.queue_relayout();
+        this.get_allocation_box();
+        this._flash?.destroy();
+        this._flying?.destroy();
         this._chooser.destroy();
         if (this._feature._shelf === this)
             this._feature._shelf = null;
-        stableTree(this);
         this.destroy();
     }
 });

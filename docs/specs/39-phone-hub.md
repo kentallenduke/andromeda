@@ -619,6 +619,120 @@ new; check the fill at 1, 1.667 and 2 anyway (it's the pill's own background, so
 - opening the pill's menu during the hold hides the layer at once.
 Update unit doubles that stub `_phoneGlow` so they also accept the fill layer and the stop helper.
 
+## P. Open link on phone cards (Rev 2026-12-07, user request)
+
+User (2026-12-07): "if you click on notifications from the phone that contains links (like reddit), are you able to
+open them through the computer with andromeda?" Today you can't. KDE Connect sends a notification's app name, title,
+text, action labels and reply token, never its tap target (an Android intent, not a web address), and the daemon gives
+phone cards no default action. What we can do: when a phone card's own text holds a web link, add a button that opens
+it in the computer's default browser. Apps that write the address into the text (chat apps, texts, some email
+previews) get the button. Reddit's post alerts, which show only a title, don't; that is a protocol limit, not a bug.
+
+Precedent: Android's Smart Actions put an "open link" chip on notifications whose text has a URL, and spec 92 already
+adds a Copy chip to the same cards. Same rule as spec 92: a wrong button is worse than none, so every unclear case
+gets no button. The user also asked (same day) that **clicking the card** opens the link, not only the button.
+
+1. **Which notifications.** The mirrored phone notifications that section H.1 puts in a phone section (our app ID, id
+   `<deviceId>|<remoteId>`), except `pair-request` and `call`, and except a card whose body is
+   `HIDDEN_PHONE_CODE_BODY` (the phone hid its content). Computer notifications are unchanged. No pairing check
+   in the Shell: the daemon forwards notification packets only from trusted (paired) devices
+   (`connect/daemon/src/controller.rs`, `entry.trust`).
+2. **Finding the link.** `findPhoneNotificationLink(title, body)` in `lib/phoneNotificationSections.js` (pure, no new
+   `gi://` imports beyond `GLib`, which that module may import for `GLib.Uri`) returns `{uri, host}` or `null`.
+   - Text: the title, a newline and the body, each through `foldPhoneNotificationBody()` first (it removes the
+     zero-width characters that can hide inside a link).
+   - Candidates: runs of non-space characters that start with `http://`, `https://` (any case) or `www.`, cut at
+     `<`, `>`, `"` and whitespace. Bare domains without `www.` (`bit.ly/x`, `reddit.com/r/gnome`) don't count in this
+     version: too many false positives (`file.txt`, `e.g.`, version numbers).
+   - Trim from the end: `. , ; : ! ? ' "` and the curly quotes `’ ”`, then a closing `)`, `]` or `}` that has no
+     matching opener inside the candidate (so `(see https://en.wikipedia.org/wiki/Mars_(planet))` keeps the inner
+     pair). Repeat until nothing changes.
+   - Skip a candidate that ends in `…` or `...` after trimming: the phone cut it, so it would open the wrong page.
+   - `www.` candidates get `https://` in front.
+   - Parse with `GLib.Uri.parse(text, GLib.UriFlags.NONE)`; any error drops the candidate. Keep it only when the
+     scheme is `http` or `https`, the host contains a dot, there is no user info (`https://bank.com@evil.example` is
+     dropped: the label would name the wrong site), and the whole string is at most 2048 characters.
+   - Links that are equal after these steps count once. **Exactly one** distinct link gives a result; none or two or
+     more give `null` (marketing text with an unsubscribe link, or a message listing several links, is unclear).
+   - `host`: the parsed host, lowercased, through `GLib.hostname_to_ascii()` (punycode, so a look-alike letter can't
+     pass for a known site), without a leading `www.`.
+3. **The button.** A notification action added in `features/phone/notifications.js` `_watch`, next to Reply, kept in
+   the record (`record.link`) like `record.reply`.
+   - Label `` `Open ${host}` `` (for example "Open reddit.com"); `Open link` when `host` is longer than 30 characters.
+     Accessible name `` `Open link to ${host}` ``. One template literal each (AGENTS.md). Style the button with
+     `styleNotificationCardAction(button, false, accessibleName)` (`lib/notificationCardContent.js`), as spec 92 does.
+   - A regular button, not primary: when spec 92's Copy chip is on the same card, it stays the first and primary one.
+   - Order: Copy chip (if any), then Open, then the phone's own buttons, then Reply. In the stock row the Open button
+     moves to index 0, or to index 1 when a Copy button is already at index 0; a Copy chip added later moves to 0
+     itself, so the order holds whichever feature adds first.
+   - Shell 51 lays out at most three buttons. When the card has more than three actions, the Open button goes to the
+     `addOverflowButton` row (`lib/notificationOverflow.js`) at the start, after a Copy button already there. Add
+     whatever option that function needs for "after the Copy button"; spec 92's behavior must not change.
+   - Shown wherever card actions show today (tray cards; banners once expanded).
+4. **Clicking it.**
+   - Only in the user session: when `Main.sessionMode.currentMode !== 'user'`, do nothing (the feature also runs on the
+     unlock dialog).
+   - Parse the stored URI again and check the same scheme rule (as `canOpenQuickShareLink` does), then
+     `Gio.AppInfo.launch_default_for_uri_async(uri, global.create_app_launch_context(0, -1), null, callback)`. The
+     browser opens on the current desk and gets focus through the launch context.
+   - The notification then closes the way any action closes it (stock: destroyed, reason DISMISSED), so the existing
+     dismiss sync also clears it on the phone. That matches Android, where opening a notification removes it.
+   - A launch error logs `andromeda: Phone Link could not open a link`, never the URI or the error text (which
+     contains it).
+   - Share one helper (`_openLink(notification)`) between the button and the card click below.
+4b. **Clicking the card** (user request 2026-12-07) does the same as the button on a card that has a link: the
+   browser opens the link and the card closes and is dismissed on the phone. Banners and tray cards alike, by
+   pointer or touch, and Enter on a focused tray card (stock banners don't take focus; unchanged).
+   - Today a click on a phone card runs stock `GtkNotificationDaemonNotification.activate()` (Shell 51
+     `notificationDaemon.js`): with no default action it calls `source.open()`, which activates the Phone Link app,
+     and then `MessageTray.Notification.prototype.activate()`, which emits `activated` and destroys the card
+     (DISMISSED). On a card with a link, skip `source.open()` so nothing opens over the browser: give that
+     notification its own `activate` (an instance property set while the card has a link) that calls `_openLink()`
+     and then `MessageTray.Notification.prototype.activate.call(this)`.
+   - Outside the `user` session mode, or once the feature is off, that override calls the class's own `activate`
+     (stock binds methods, AGENTS.md). It is deleted from the instance when the link goes away (item 5) and in
+     `disable()`, so the card falls back to stock.
+   - When the card is the top card of a collapsed phone stack (section J) in the tray, the click expands the stack
+     instead (as the stack's expand pill does) and opens nothing. Decide this from the tray card alone (mapped and
+     collapsed), not from whether a banner for the same notification shows.
+   - Unchanged: a card without a link (stock click), a collapsed stock group (stock's click expands it), and the
+     close, expand and action buttons.
+5. **Updates.** The phone re-posts a changed notification with the same id, and stock updates the card in place
+   (new title/body, actions cleared and re-added). On `notify::title`, `notify::body` and `action-removed` for our
+   own action, queue one idle per notification (coalesced, removed in `disable()` and on destroy) that re-runs
+   `findPhoneNotificationLink`: add the button, change its label if the link changed, or remove it with
+   `notification.removeAction()`, and set or delete the card-click override with it. A card never gets two Open
+   buttons.
+6. **Privacy.** Links, titles and bodies are never logged, stored or sent anywhere. Detection runs in the Shell on
+   text it already has. Unit-test fixtures are made up.
+7. **Lifetime.** Part of Phone Link; no new key or preferences row. `disable()` (and Phone Link turning off) removes
+   every Open button, card-click override and pending idle, like the Reply buttons today.
+8. **Display scale and Large Text.** Stock buttons sized by their labels; nothing set from JS. Check the label fits
+   at 1, 1.667 and 2 and with Large Text (a long host falls back to "Open link").
+9. **Tests.**
+   - `tools/phone-notification-sections-test.js`: `https://www.reddit.com/r/gnome/comments/abc/` → host
+     `reddit.com`; `www.example.com/a` → `https://www.example.com/a`; trailing `.`, `),` and `”` trimmed; the
+     Wikipedia `(planet)` link kept whole; `HTTPS://Example.COM` → host `example.com`; a link split by U+200B
+     joined back; `https://x.example/abc…` → `null`; two distinct links → `null`; the same link in title and body
+     → one result; `ftp://`, `javascript:`, `file:`, `https://localhost/` and `https://user@bank.example` → `null`;
+     a non-ASCII host comes back in punycode; a 2049-character link → `null`; plain text and bare `reddit.com` →
+     `null`.
+   - `tools/phone-shell-test.js` (it covers Reply today): the Open action is added with the right label,
+     sits after a Copy action and before the phone's own, moves to the overflow row with four actions, is replaced
+     when the body changes, removed when the link goes away, and removed in `disable()`; clicking outside `user`
+     mode launches nothing. Card click: `notification.activate()` on a card with a link launches the link once,
+     never calls `source.open()`, and destroys the card with DISMISSED; on a card without a link, after the link is
+     removed by an update, after `disable()` and outside `user` mode, it runs the stock `activate` (`source.open()`).
+   - Nested check (`tools/phone-demo.sh`, pair, then `tools/fake-phone.sh notify "Sam" "look at
+     https://www.reddit.com/r/gnome/" "Messages"`): the card shows "Open reddit.com", clicking it opens the default
+     browser and the card leaves the tray and the fake phone gets `closeNotification`. Send it again and click the
+     card body instead (tray card and banner): same result, and the Phone Link app doesn't open. A second
+     notification with no link has no button and its card click behaves as before.
+   - Add a probe step for the overnight sweep (fake notification with a link, assert the action label) and list it in
+     `tools/probe/coverage.json`.
+10. **Out of scope.** Opening the phone app's own target (needs the intent, which the protocol doesn't carry); bare
+    domains and link shorteners without `www.`; links in computer notifications; showing a chooser when there are several links.
+
 ## Out of scope
 
 - Phase 3 (separate spec if wanted): phone apps in a window (scrcpy `--new-display

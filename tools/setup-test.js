@@ -9,7 +9,8 @@ import System from 'system';
 
 import {findChromiumBrowser} from '../lib/chromiumBrowser.js';
 import {hardRequirementsMet, parsePretend, RAMBLER_PYTHON, runChecks} from '../lib/compatibility.js';
-import {installBundledSoundTheme, selectSoundTheme} from '../setup/soundTheme.js';
+import {syncBundledSoundTheme, selectSoundTheme} from '../setup/soundTheme.js';
+import {clearSoundThemeCache, DISABLED, themeSoundPath} from '../lib/soundTheme.js';
 import {phoneConflict} from '../lib/phoneConflict.js';
 import {notificationSoundsAllowed} from '../lib/alertSounds.js';
 import {AnimationScale} from '../lib/animationScale.js';
@@ -273,6 +274,7 @@ function checkLabelLineHeights(prefix, css, js) {
 }
 
 export async function setupTests() {
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     checkIllustrations();
     const colorsSource = source('features/dynamicColor.js');
     const recolor = new Function(colorsSource.slice(colorsSource.indexOf('function parseRules('),
@@ -779,9 +781,13 @@ export async function setupTests() {
         assert((written === 'andromeda-os') === selected, `Andromeda OS selection with theme ${theme}, original ${base}`);
     }
     const soundData = GLib.dir_make_tmp('andromeda-sound-theme-test-XXXXXX');
+    const userDataDir = GLib.get_user_data_dir;
+    const systemDataDirs = GLib.get_system_data_dirs;
     try {
         let data = `${soundData}/user`;
         const systemData = [`${soundData}/system`];
+        GLib.get_user_data_dir = () => data;
+        GLib.get_system_data_dirs = () => systemData;
         const systemTheme = `${systemData[0]}/sounds/andromeda-os`;
         const offPathIndex = '/usr/local/share/sounds/andromeda-os/index.theme';
         const glib = new Proxy(GLib, {get(target, key) {
@@ -791,72 +797,222 @@ export async function setupTests() {
         const installed = compatibility(Gio, glib).andromedaSoundThemeInstalled;
         let selected;
         const soundSource = source('setup/soundTheme.js');
-        const setupSound = new Function('Gio', 'GLib', 'installBundledSoundTheme', 'andromedaSoundThemeInstalled',
-            'selectSoundTheme', soundSource.slice(soundSource.indexOf('export function setupSoundTheme'))
-                .replace('export function', 'return function'))(
+        let sync = (path, options) => syncBundledSoundTheme(path, {data, systemData, ...options});
+        const setupSound = new AsyncFunction('Gio', 'GLib', 'syncBundledSoundTheme', 'andromedaSoundThemeInstalled',
+            'selectSoundTheme', soundSource.slice(soundSource.indexOf('export async function setupSoundTheme'))
+                .replace('export async function', 'return async function'));
+        const soundSetup = await setupSound(
             {Settings: class {
                 get_string() { return 'freedesktop'; }
                 get_user_value() { return null; }
                 set_string(_key, value) { selected = value; return true; }
-            }}, glib, path => installBundledSoundTheme(path, {data, systemData}), installed, selectSoundTheme);
-        const runSoundSetup = () => {
+            }}, glib, path => sync(path), installed, selectSoundTheme);
+        const runSoundSetup = async cancellable => {
             selected = null;
-            setupSound(root.get_path(), {});
+            await soundSetup(root.get_path(), {}, cancellable);
             return selected;
         };
-        const theme = Gio.File.new_for_path(`${data}/sounds/andromeda-os`);
+        const file = path => Gio.File.new_for_path(path);
+        const theme = file(`${data}/sounds/andromeda-os`);
+        const outside = file(`${soundData}/outside`);
+        outside.make_directory(null);
+        const keep = outside.get_child('keep');
+        const write = (file, value) => file.replace_contents(value, null, false, Gio.FileCreateFlags.NONE, null);
+        write(keep, 'outside data');
+        const list = directory => {
+            const files = directory.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            try {
+                const names = [];
+                let entry;
+                while ((entry = files.next_file(null)))
+                    names.push(entry.get_name());
+                return names.sort();
+            } finally {
+                files.close(null);
+            }
+        };
+        const bundle = root.get_child('sounds/andromeda-os');
+        const cachedLogout = () => themeSoundPath('desktop-logout', 'andromeda-os', {fallback: false});
+        const stereo = list(bundle.get_child('stereo')).filter(name => /^[\w-]+\.(oga|disabled)$/.test(name));
+        const names = ['.andromeda-managed', 'index.theme', 'index.theme.license', 'stereo'];
+        const sounds = stereo.map(name => `stereo/${name}`);
+        const assertMirror = () => {
+            assert(list(theme).join() === names.join() && list(theme.get_child('stereo')).join() === stereo.join(),
+                'the user copy contains exactly the bundled names and the ownership marker');
+            for (const name of ['index.theme', 'index.theme.license', ...sounds])
+                assert(theme.get_child(name).load_bytes(null)[0].equal(bundle.get_child(name).load_bytes(null)[0]),
+                    `copy preserves ${name} byte for byte`);
+        };
+        const snapshot = () => ['', ...names, ...sounds].map(name => {
+            const child = name ? theme.get_child(name) : theme;
+            const info = child.query_info('unix::inode,time::modified,time::modified-usec', 0, null);
+            return [info.get_attribute_as_string('unix::inode'), info.get_attribute_as_string('time::modified'),
+                info.get_attribute_as_string('time::modified-usec'), name && name !== 'stereo' ? child.load_bytes(null)[0] : null];
+        });
+        const assertUnchanged = (before, message) => assert(snapshot().every(([inode, modified, usec, bytes], i) => {
+            const [oldInode, oldModified, oldUsec, oldBytes] = before[i];
+            return inode === oldInode && modified === oldModified && usec === oldUsec && (!bytes || bytes.equal(oldBytes));
+        }), message);
+        const rejects = async (action, pattern) => {
+            try {
+                await action();
+            } catch (error) {
+                return pattern.test(error.message);
+            }
+            return false;
+        };
+
+        await sync(root.get_path(), {create: false});
+        assert(!theme.get_parent().query_exists(null), 'startup sync creates neither a user theme nor its parent');
         GLib.mkdir_with_parents(systemTheme, 0o755);
-        GLib.file_set_contents(`${systemTheme}/index.theme`, 'system theme');
-        assert(runSoundSetup() === 'andromeda-os' && !theme.query_exists(null),
+        const index = file(`${systemTheme}/index.theme`);
+        const marker = file(`${systemTheme}/.andromeda-managed`);
+        write(index, '[Sound Theme]\nDirectories=stereo\n');
+        const systemLogout = file(`${systemTheme}/stereo/desktop-logout.oga`);
+        systemLogout.get_parent().make_directory(null);
+        write(systemLogout, 'package sound');
+        assert(await runSoundSetup() === 'andromeda-os' && !theme.query_exists(null),
             'a package copy on the session search path skips the user copy and can be selected');
-        GLib.file_set_contents(`${systemTheme}/.andromeda-managed`, 'helper copy');
-        assert(runSoundSetup() === 'andromeda-os', 'a helper copy on the search path still installs and selects the user theme');
-        Gio.File.new_for_path(`${systemTheme}/index.theme`).delete(null);
-        assert(!installed() && runSoundSetup() === 'andromeda-os',
+        const realSync = sync;
+        let finishSync;
+        sync = () => new Promise(resolve => { finishSync = resolve; });
+        const cancelSoundSetup = new Gio.Cancellable();
+        const pendingSoundSetup = runSoundSetup(cancelSoundSetup);
+        cancelSoundSetup.cancel();
+        finishSync();
+        assert(await pendingSoundSetup === null, 'cancelling while the sound copy is syncing keeps the current theme');
+        sync = realSync;
+        file(data).make_directory(null);
+        const logout = theme.get_child('stereo/desktop-logout.oga');
+        for (const marked of [true, false]) {
+            theme.get_parent().make_directory(null);
+            theme.make_directory(null);
+            write(theme.get_child('index.theme'), '[Sound Theme]\nDirectories=stereo\n');
+            logout.get_parent().make_directory(null);
+            write(logout, 'old user sound');
+            if (marked)
+                write(theme.get_child('.andromeda-managed'), 'old marker');
+            clearSoundThemeCache();
+            assert(cachedLogout() === logout.get_path(), 'the old user sound is cached ahead of the packaged copy');
+            await sync(root.get_path(), {create: false});
+            assert(!theme.query_exists(null) && !list(theme.get_parent()).length, 'the packaged theme replaces any user copy');
+            assert(cachedLogout() === systemLogout.get_path(), 'removing the user copy invalidates its cached sound path');
+            theme.get_parent().delete(null);
+        }
+        theme.get_parent().make_directory(null);
+        theme.make_symbolic_link(outside.get_path(), null);
+        await sync(root.get_path());
+        assert(!theme.query_exists(null) && !list(theme.get_parent()).length && keep.query_exists(null),
+            'the packaged copy removes the user link and preserves its target');
+
+        for (const [linked, destination] of [
+            [`${soundData}/linked-data`, data],
+            [`${soundData}/other-user/sounds`, outside.get_path()],
+        ]) {
+            GLib.mkdir_with_parents(file(linked).get_parent().get_path(), 0o755);
+            file(linked).make_symbolic_link(destination, null);
+            const linkedData = linked.endsWith('/sounds') ? file(linked).get_parent().get_path() : linked;
+            const before = list(file(destination)).join();
+            assert(await rejects(() => syncBundledSoundTheme(root.get_path(), {data: linkedData, systemData}), /symlink/) &&
+                list(file(destination)).join() === before && keep.query_exists(null), 'sync refuses a linked parent');
+        }
+
+        write(marker, 'helper copy');
+        assert(await runSoundSetup() === 'andromeda-os', 'a helper copy on the search path still installs and selects the user theme');
+        index.delete(null);
+        assert(!installed() && await runSoundSetup() === 'andromeda-os',
             'removing the helper copy leaves the per-user selection usable');
-        assert(theme.get_child('.andromeda-managed').query_exists(null) &&
-            theme.get_child('stereo/desktop-logout.oga').load_bytes(null)[0].equal(
-                root.get_child('sounds/andromeda-os/stereo/desktop-logout.oga').load_bytes(null)[0]),
-        'fallback copy includes the original sound and ownership marker');
-        for (const name of ['index.theme', 'index.theme.license'])
-            assert(theme.get_child(name).load_bytes(null)[0].equal(
-                root.get_child(`sounds/andromeda-os/${name}`).load_bytes(null)[0]), `copy preserves ${name}`);
-        theme.get_child('index.theme').replace_contents('user theme', null, false, Gio.FileCreateFlags.NONE, null);
-        installBundledSoundTheme('/missing-bundle', {data, systemData});
-        assert(new TextDecoder().decode(theme.get_child('index.theme').load_contents(null)[1]) === 'user theme',
-            'an existing Andromeda OS directory is never overwritten');
+        assertMirror();
+
+        const event = logout;
+        const changeByte = () => {
+            const [, contents] = event.load_contents(null);
+            contents[0] ^= 1;
+            write(event, contents);
+        };
+        const userStereo = theme.get_child('stereo');
+        const linkedStereo = theme.get_child('old-stereo');
+        for (const damage of [
+            changeByte,
+            () => write(userStereo.get_child('old-event.disabled'), ''),
+            () => event.delete(null),
+            () => write(theme.get_child('extra'), 'old file'),
+            () => {
+                userStereo.move(linkedStereo, Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE, null, null);
+                userStereo.make_symbolic_link(outside.get_path(), null);
+            },
+        ]) {
+            damage();
+            await sync(root.get_path(), {create: false});
+            assertMirror();
+            assert(keep.query_exists(null) && list(theme.get_parent()).join() === 'andromeda-os',
+                'refreshing a stale copy preserves link targets and leaves no backup');
+        }
+        write(theme.get_child('.andromeda-managed'), 'existing marker');
+        const current = snapshot();
+        await sync(root.get_path(), {create: false});
+        assertUnchanged(current, 'a current copy retains all file inodes, mtimes and bytes');
+        clearSoundThemeCache();
+        write(userStereo.get_child('desktop-logout.disabled'), '');
+        assert(cachedLogout() === DISABLED, 'a stale mute marker is cached');
+        await sync(root.get_path(), {create: false});
+        assert(cachedLogout() === event.get_path(), 'replacing a stale theme invalidates its cached mute marker');
+
+        changeByte();
+        const stale = snapshot();
+        const copy = Gio.File.prototype.copy;
+        try {
+            Gio.File.prototype.copy = function (destination, ...args) {
+                if (this.equal(bundle.get_child('index.theme.license'))) {
+                    assert(destination.get_parent().get_child('index.theme').query_exists(null),
+                        'the injected failure follows the first successful stage copy');
+                    throw new Error('Injected sound copy failure');
+                }
+                return copy.call(this, destination, ...args);
+            };
+            assert(await rejects(() => sync(root.get_path()), /Injected sound copy failure/), 'sound copy errors surface');
+        } finally {
+            Gio.File.prototype.copy = copy;
+        }
+        assertUnchanged(stale, 'a failed copy leaves the old theme byte for byte');
+        assert(list(theme.get_parent()).join() === 'andromeda-os', 'a failed copy leaves no staging directory');
+        const move = Gio.File.prototype.move;
+        try {
+            Gio.File.prototype.move = function (destination, ...args) {
+                if (destination.equal(theme) && !this.get_basename().startsWith('.andromeda-os-old-'))
+                    throw new Error('Injected sound move failure');
+                return move.call(this, destination, ...args);
+            };
+            assert(await rejects(() => sync(root.get_path()), /Injected sound move failure/), 'sound move errors surface');
+        } finally {
+            Gio.File.prototype.move = move;
+        }
+        assertUnchanged(stale, 'a failed final move restores the old theme');
+        assert(list(theme.get_parent()).join() === 'andromeda-os', 'a failed final move leaves no stage or backup');
+
+        data = `${soundData}/linked-theme`;
+        GLib.mkdir_with_parents(`${data}/sounds`, 0o755);
+        const linked = file(`${data}/sounds/andromeda-os`);
+        linked.make_symbolic_link(outside.get_path(), null);
+        await sync(root.get_path(), {create: false});
+        assert(linked.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) === Gio.FileType.DIRECTORY &&
+            keep.query_exists(null), 'refresh replaces a target link without touching its destination');
+
         data = `${soundData}/off-path`;
-        assert(runSoundSetup() === 'andromeda-os' &&
+        assert(await runSoundSetup() === 'andromeda-os' &&
             GLib.file_test(`${data}/sounds/andromeda-os/.andromeda-managed`, GLib.FileTest.IS_REGULAR),
         'a system copy outside XDG_DATA_DIRS still requires a user copy');
-        Gio.File.new_for_path(`${data}/sounds/andromeda-os/index.theme`).delete(null);
-        let kept = false;
-        try {
-            runSoundSetup();
-        } catch (error) {
-            kept = /kept the current sound theme/.test(error.message) && selected === null;
-        }
-        assert(kept, 'setup cannot select a theme with only an invalid user copy and an off-path system copy');
-        GLib.file_set_contents(`${systemTheme}/index.theme`, 'helper theme');
-        kept = false;
-        try {
-            runSoundSetup();
-        } catch (error) {
-            kept = /kept the current sound theme/.test(error.message) && selected === null;
-        }
-        assert(kept, 'an invalid user copy beside only a helper (marked) system copy keeps the current theme');
-        Gio.File.new_for_path(`${systemTheme}/index.theme`).delete(null);
-        let failed = false;
-        try {
-            installBundledSoundTheme('/missing-bundle', {data: `${soundData}/retry`, systemData});
-        } catch {
-            failed = true;
-        }
-        const parent = Gio.File.new_for_path(`${soundData}/retry/sounds`);
-        const files = parent.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-        assert(failed && files.next_file(null) === null, 'failed copy leaves no temporary or installed theme');
-        files.close(null);
+        file(`${data}/sounds/andromeda-os/index.theme`).delete(null);
+        sync = () => {};
+        assert(await rejects(runSoundSetup, /kept the current sound theme/) && selected === null,
+            'setup cannot select a theme with only an invalid user copy and an off-path system copy');
+        write(index, 'helper theme');
+        assert(await rejects(runSoundSetup, /kept the current sound theme/) && selected === null,
+            'an invalid user copy beside only a helper system copy keeps the current theme');
     } finally {
+        GLib.get_user_data_dir = userDataDir;
+        GLib.get_system_data_dirs = systemDataDirs;
+        clearSoundThemeCache();
         Gio.Subprocess.new(['rm', '-rf', '--', soundData], Gio.SubprocessFlags.NONE).wait_check(null);
     }
     assert(phoneConflict({'org.kde.kdeconnect': true}, []).name === 'KDE Connect' &&
@@ -1874,8 +2030,9 @@ export async function setupTests() {
             return true;
         };
         const soundCalls = [];
-        const failSound = (path, settings) => {
-            soundCalls.push(path);
+        const soundCancellable = new Gio.Cancellable();
+        const failSound = (path, settings, cancellable) => {
+            soundCalls.push({path, cancellable});
             assert(settings === stored, 'sound setup receives the extension settings');
             throw new Error('Simulated sound theme installation failure');
         };
@@ -1886,7 +2043,7 @@ export async function setupTests() {
         const items = [];
         let failed = false;
         try {
-            writer._writeChoices(choices, false, items);
+            await writer._writeChoices(choices, false, items);
         } catch (_error) {
             failed = true;
         }
@@ -1895,12 +2052,13 @@ export async function setupTests() {
             stored.get_string('setup-choices') === '' && stored.get_string('setup-stage') === 'new',
         'a failed state write reverts all option writes');
         blockedKey = null;
-        writer._writeChoices(choices, false, items);
+        await writer._writeChoices(choices, false, items, soundCancellable);
         const saved = JSON.parse(stored.get_string('setup-choices'));
         assert(!stored.get_boolean('themed-icons') && stored.get_boolean('drawer-web-suggestions') &&
             stored.get_boolean('drawer-web-suggestions-asked') &&
             !stored.get_boolean('phone-enabled') && !stored.get_boolean('phone-files-enabled') &&
-            stored.get_string('setup-stage') === 'finished' && soundCalls.join() === '/extension' &&
+            stored.get_string('setup-stage') === 'finished' && soundCalls.length === 1 &&
+            soundCalls[0].path === '/extension' && soundCalls[0].cancellable === soundCancellable &&
             saved.look === 'auto' && saved.quickShareVisibilityPending === 'everyone',
         'Setup saves pending Quick Share visibility with the finished stage and survives a sound theme install failure');
         assert(desktop.get_string('cursor-theme') === 'SetupTestCursor' && !stored.get_user_value('cursor-theme-original'),
@@ -1914,7 +2072,7 @@ export async function setupTests() {
         stored.reset('drawer-web-suggestions-asked');
         desktop.set_string('cursor-theme', 'AnotherCursor');
         blockedKey = 'setup-stage';
-        writer._writeChoices({...choices, toteScripts: true, webSuggestions: false, quickShareVisibility: 'hidden'}, true, items);
+        await writer._writeChoices({...choices, toteScripts: true, webSuggestions: false, quickShareVisibility: 'hidden'}, true, items);
         assert(filesCalls.join() === 'home-off,computer,home-on,computer,stash' &&
             items.length === 2 && stored.get_string('setup-stage') === 'finished' &&
             soundCalls.length === 1 && desktop.get_string('cursor-theme') === 'AnotherCursor',
@@ -2179,7 +2337,6 @@ export async function setupTests() {
         './lib/soundThemeWrapper.js'];
     assert(staticImports.length === stableImports.length && staticImports.every(path => stableImports.includes(path)),
         'extension static imports must stay inside the stable gate boundary');
-    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const evaluate = new AsyncFunction('Extension', 'Main', 'Gio', 'GLib', 'St', 'Config', 'ExtensionState',
         'hardRequirementsMet', 'parsePretend', 'runChecks', 'importModule', 'moduleUrl', 'logError', 'AnimationScale',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'shouldDisableCursorShake',
@@ -2188,7 +2345,8 @@ export async function setupTests() {
             .replaceAll('import(', 'importModule(').replace('export default class Andromeda', 'class Andromeda') +
             '\nreturn Andromeda;');
     const loadExtension = async ({stage = 'new', mode = 'user', legacy = false, blocked = false, noGdm = false, magic = true,
-        missing = [], importFailure = null, startingUp = false, deferTray = false, inPlace = false, deferRuntime = false} = {}) => {
+        missing = [], importFailure = null, startingUp = false, deferTray = false, deferSound = false, inPlace = false,
+        deferRuntime = false} = {}) => {
         const imports = [];
         const checkModes = [];
         const soundCalls = [];
@@ -2196,6 +2354,7 @@ export async function setupTests() {
         const notifications = [];
         const errors = [];
         const trayImports = [];
+        let finishSoundImport;
         let releaseRuntime;
         const runtimeReady = deferRuntime ? new Promise(resolve => { releaseRuntime = resolve; }) : null;
         const values = {'setup-stage': stage, 'setup-rerun-requested': false};
@@ -2207,13 +2366,31 @@ export async function setupTests() {
         set_boolean(key, value) { values[key] = value; return true; }};
         const listeners = new Map();
         const startupListeners = new Map();
+        let nextHandler = 1;
+        const signals = handlers => ({
+            connect(_signal, callback) {
+                const id = nextHandler++;
+                handlers.set(id, {callback});
+                return id;
+            },
+            disconnect(id) { handlers.delete(id); },
+            connectObject(signal, callback, owner) {
+                handlers.get(this.connect(signal, callback)).owner = owner;
+            },
+            disconnectObject(owner) {
+                for (const [id, handler] of handlers) {
+                    if (handler.owner === owner)
+                        this.disconnect(id);
+                }
+            },
+        });
+        // A handler removed during an emission is skipped even if it was connected at the start.
+        const emit = handlers => [...handlers.keys()].map(id => handlers.get(id)?.callback());
         const main = {sessionMode: {currentMode: mode,
-            connectObject(_signal, callback, owner) { listeners.set(owner, callback); },
-            disconnectObject(owner) { listeners.delete(owner); }},
+            ...signals(listeners)},
             layoutManager: {_startingUp: startingUp,
                 uiGroup: {add_style_class_name() {}, remove_style_class_name() {}},
-                connectObject(_signal, callback, owner) { startupListeners.set(owner, callback); },
-                disconnectObject(owner) { startupListeners.delete(owner); }},
+                ...signals(startupListeners)},
             panel: {addToStatusArea() {}},
             messageTray: {add() {}}, extensionManager: {lookup: () => ({state: 1})}};
         const messageTray = {Urgency: {HIGH: 2}, Source: class {
@@ -2272,7 +2449,12 @@ export async function setupTests() {
                         : Promise.resolve(messageTray);
                 }
                 const module = {SetupGate: Gate, ...runtime,
+                    async syncBundledSoundTheme(_path, options) {
+                        soundCalls.push(options.create === false ? 'sync-existing' : 'sync-create');
+                    },
                     createGreeterCover: () => { covers.push(imports.length); return null; }};
+                if (path === './setup/soundTheme.js' && deferSound)
+                    return new Promise(resolve => { finishSoundImport = () => resolve(module); });
                 return path === './lib/desktopStartup.js' && runtimeReady
                     ? runtimeReady.then(() => module) : Promise.resolve(module);
             }, root.get_child('extension.js').get_uri(), error => {
@@ -2290,7 +2472,7 @@ export async function setupTests() {
         return {extension, imports, checkModes, soundCalls, values, covers, listeners, startupListeners, notifications, errors,
             main, releaseRuntime, setMagicAvailable(available) { magic = available; }, setMode(mode) {
             main.sessionMode.currentMode = mode;
-            return Promise.all([...listeners.values()].map(callback => callback()));
+            return Promise.all(emit(listeners));
         }, async flushNotifications() {
             for (const id of [...sources.keys()])
                 dispatch(id);
@@ -2299,10 +2481,12 @@ export async function setupTests() {
             for (const release of trayImports.splice(0))
                 release();
             await Promise.resolve();
+        }, async releaseSound() {
+            finishSoundImport();
+            await Promise.resolve();
         }, finishStartup() {
             main.layoutManager._startingUp = false;
-            for (const callback of [...startupListeners.values()])
-                callback();
+            emit(startupListeners);
         }};
     };
     let fixture = await loadExtension({stage: 'finished', blocked: true});
@@ -2392,6 +2576,66 @@ export async function setupTests() {
     assert(!fixture.notifications.length && !fixture.listeners.size && !fixture.startupListeners.size && !sources.size,
         'disable must suppress pending notification imports and later mode updates');
     print('Setup gate: deferred failure notifications, lock/startup races, rebases and teardown PASS');
+    fixture = await loadExtension({startingUp: true});
+    await fixture.extension.enable();
+    assert(!sources.size && fixture.startupListeners.size === 1, 'sound sync waits for Shell startup with setup pending');
+    fixture.extension._showTurnedOff('Sound sync startup test');
+    assert(fixture.startupListeners.size === 2, 'the sound sync and failure notification each have a startup handler');
+    fixture.finishStartup();
+    await fixture.flushNotifications();
+    fixture.finishStartup();
+    await fixture.flushNotifications();
+    assert(fixture.soundCalls.join() === 'sync-existing', 'startup sync runs once and only refreshes existing user copies');
+    assert(!fixture.startupListeners.size && fixture.notifications.length === 1 &&
+        fixture.notifications[0].body === 'Sound sync startup test', 'the sound sync leaves the startup notification working');
+    fixture.extension.disable();
+    await fixture.extension.enable();
+    assert(sources.has(fixture.extension._soundThemeIdle), 'enable after startup queues sound sync immediately');
+    fixture.extension.disable();
+    assert(!sources.size, 'disable removes the pending sound idle');
+    fixture = await loadExtension({startingUp: true});
+    await fixture.extension.enable();
+    fixture.extension.disable();
+    fixture.finishStartup();
+    assert(!fixture.startupListeners.size && !sources.size, 'disable disconnects the pending sound startup handler');
+    const syncCalls = () => fixture.soundCalls.filter(call => call.startsWith('sync-'));
+    for (const deferSound of [false, true]) {
+        for (const disableWhileLocked of [false, true]) {
+            fixture = await loadExtension({deferSound});
+            await fixture.extension.enable();
+            if (deferSound)
+                await fixture.flushNotifications();
+            await fixture.setMode('unlock-dialog');
+            if (deferSound)
+                await fixture.releaseSound();
+            else
+                await fixture.flushNotifications();
+            assert(!syncCalls().length && fixture.listeners.size === 2,
+                'a lock at the idle or during import makes sound sync wait for user mode alongside setup');
+            await fixture.setMode('gdm');
+            assert(!syncCalls().length && fixture.listeners.size === 2,
+                'updates in non-user modes leave sound sync pending');
+            if (disableWhileLocked)
+                fixture.extension.disable();
+            await fixture.setMode('user');
+            await fixture.flushNotifications();
+            assert(syncCalls().join() === (disableWhileLocked ? '' : 'sync-existing') &&
+                fixture.listeners.size === (disableWhileLocked ? 0 : 1),
+            'unlock runs the pending sound sync once and removes its listener, unless disabled');
+            await fixture.setMode('unlock-dialog');
+            await fixture.setMode('user');
+            assert(syncCalls().length === (disableWhileLocked ? 0 : 1), 'further unlocks never repeat sound sync');
+            if (!disableWhileLocked)
+                fixture.extension.disable();
+        }
+    }
+    fixture = await loadExtension({deferSound: true});
+    await fixture.extension.enable();
+    await fixture.flushNotifications();
+    fixture.extension.disable();
+    await fixture.releaseSound();
+    assert(!syncCalls().length && !fixture.listeners.size, 'disable suppresses a pending sound import');
+    print('Sound sync: independent startup handlers, lock retries and teardown PASS');
     fixture = await loadExtension();
     assert(!fixture.imports.length, 'fresh installs must not preload runtime');
     await fixture.extension.enable();
@@ -2413,6 +2657,7 @@ export async function setupTests() {
         fixture = await loadExtension({inPlace: true, deferRuntime: pendingStart, magic: false});
         const {extension} = fixture;
         await extension.enable();
+        dispatch(extension._soundThemeIdle);
         const gate = extension._setupGate;
         gate._queueDialog();
         dispatch(gate._openTimeout);
@@ -2468,6 +2713,7 @@ export async function setupTests() {
         fixture = await loadExtension({importFailure: failure, inPlace: !failure});
         const extension = fixture.extension;
         await extension.enable();
+        dispatch(extension._soundThemeIdle);
         const gate = extension._setupGate;
         if (!failure) {
             gate._queueDialog();

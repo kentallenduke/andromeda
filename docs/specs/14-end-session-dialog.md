@@ -511,3 +511,10 @@ A false positive (an app that redraws and then quits between 0.5 s and 4 s) show
 
 ### Live check
 Sign out with a Claude Code session running in a Ptyxis tab: "Apps are blocking sign out" shows about 0.5 s after the confirm, listing Ptyxis with "Close terminal?". Repeat with unsaved Text Editor text. A sign out with only apps that close cleanly runs straight through.
+
+## Rev — Finish panel layout before shutdown (2026-12-07)
+
+At Shell exit, stock panel restoration can leave several shallow relayouts queued for `panelBox`.
+Mutter 51 removes one entry when the panel leaves the stage, so later entries can reach it after
+destruction. After feature teardown, session cleanup hides the panel and drains layout while the
+panel still belongs to the stage. An ordinary extension disable restores the live panel.

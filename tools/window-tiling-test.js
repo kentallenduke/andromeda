@@ -2129,6 +2129,21 @@ async function testSplitSwap() {
     assert(!divider.committing, 'a real drag cannot be the first click of a swap');
     assert.equal(feature.getTile(left), 'right');
 
+    const partnerFrame = copyRect(left.frame);
+    const down = bindings.get('unmaximize');
+    down(display, right);
+    await settle();
+    flush();
+    assert.equal(feature.getTile(right), 'bottom-left', 'Down uses the swapped side after resizing the split');
+    assert.deepEqual(right.frame, tileRect(area, 'bottom-left'));
+    assert.equal(feature._dividers.size, 0, 'a quarter breaks the pair');
+    down(display, right);
+    await settle();
+    flush();
+    assert.equal(feature.getTile(right), null);
+    assert.deepEqual(right.frame, floatRight, 'the second Down restores the original floating frame');
+    assert.deepEqual(left.frame, partnerFrame, 'the other half stays in place');
+
     divider = await formPair(0.3);
     const splitCenter = divider._center;
     moves = feature._resize.moves.length;

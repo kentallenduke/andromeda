@@ -26,6 +26,7 @@ import {currentApp, watchAppIdentity} from '../lib/appIdentity.js';
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {IconPlate, setIconCircles, setIconShape, setThemedIcons} from '../lib/iconPlate.js';
+import {DeskIcon} from '../lib/deskIcon.js';
 import {iconShapeRadii} from '../lib/iconShapeGeometry.js';
 import {appDragActive, guardAppDrag} from '../lib/appDrag.js';
 import {APP_MENU_EDGE_MARGIN, appIconMenuPosition, appMenuIcon,
@@ -34,6 +35,7 @@ import {appMenuRunning, appWindows as menuAppWindows, canFavoriteApp, canOpenApp
     customizeApp, EXTENSIONS_APP_ID, getWindowApp as menuWindowApp, hasDesktopEntry, newAppWindow, setAppFavorite,
     SETTINGS_APP_ID, showAppDetails} from '../lib/appMenuActions.js';
 import {addGroupedMenuShadow, GroupedMenu, menuItemHasIcon, setMenuItemIcon} from '../lib/groupedMenu.js';
+import {MenuTray} from '../lib/menuTray.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {queueMappedDeferredWork} from '../lib/desktopStartup.js';
 import {deskPillAccessibleName, deskPillArrowOpacity, deskPillCanSwitch, deskPillLayout, deskPillMetrics, deskPillMotion,
@@ -351,6 +353,7 @@ export class TaskbarAppMenu extends AppMenu {
         this.box.remove_child(actionBox);
         this._shortcutsItem.menu.box.add_child(actionBox);
         this._actionSection._setParent(this._shortcutsItem.menu);
+        this._shortcutsTray = new MenuTray(this._shortcutsItem.menu);
         this._shortcutsItem.menu.connectObject('open-state-changed', (_menu, open) => {
             if (this._destroyed)
                 return;
@@ -740,10 +743,12 @@ export class TaskbarAppMenu extends AppMenu {
         // Desktop actions have no icon of their own; use the app icon in their rows.
         const icon = appIcon(currentApp(this._app)) ??
             new Gio.ThemedIcon({name: 'application-x-executable-symbolic'});
+        const tray = this._shortcutsItem.menu.actor;
         const groups = [[], [], [], [], [], []];
         const collect = (box, group) => {
             for (const child of box.get_children()) {
-                if (child === this._shortcutsItem.menu.actor) {
+                if (child === tray) {
+                    groups[1].push(tray);
                     collect(this._shortcutsItem.menu.box, 1);
                 } else if (child._delegate instanceof PopupMenu.PopupMenuSection) {
                     collect(child, child === this._placesSection?.actor ? 0 : group);
@@ -756,7 +761,8 @@ export class TaskbarAppMenu extends AppMenu {
             }
         };
         collect(this.box);
-        this._groups.setGroups(groups);
+        this._shortcutsTray.sync();
+        this._groups.setGroups(groups, {contentActors: [tray]});
     }
 
     destroy() {
@@ -813,6 +819,7 @@ class TaskbarAppButton extends St.Button {
         const dot = this._notificationDot = new St.Widget({style_class: 'andromeda-taskbar-notification-dot',
             visible: false, scale_x: 0, scale_y: 0, accessible_role: Atk.Role.REDUNDANT_OBJECT,
             pivot_point: new Graphene.Point({x: 0.5, y: 0.5})});
+        this._shortcutNumberHiding = false;
         const badge = this._shortcutNumber = inOverflow ? null : new St.Label({
             style_class: 'andromeda-taskbar-number', visible: false, opacity: 0,
             accessible_role: Atk.Role.REDUNDANT_OBJECT,
@@ -995,13 +1002,26 @@ class TaskbarAppButton extends St.Button {
         badge.set_position(x - plateInset, y - plateInset);
     }
 
-    syncShortcutNumber(number) {
+    syncShortcutNumber(number, instantHide = false) {
         const badge = this._shortcutNumber;
+        if (!number && !badge.visible)
+            return;
+        const settings = St.Settings.get();
+        const animate = settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+        const mode = Clutter.AnimationMode.EASE_OUT_QUAD;
         if (!number) {
-            if (badge.visible) {
+            if (instantHide || !badge.mapped || !animate) {
+                this._shortcutNumberHiding = false;
                 badge.remove_transition('opacity');
                 badge.opacity = 0;
                 badge.hide();
+            } else if (!this._shortcutNumberHiding) {
+                this._shortcutNumberHiding = true;
+                badge.ease({opacity: 0, duration: SHORTCUT_NUMBER_FADE, mode,
+                    onComplete: () => {
+                        this._shortcutNumberHiding = false;
+                        badge.hide();
+                    }});
             }
             return;
         }
@@ -1011,21 +1031,19 @@ class TaskbarAppButton extends St.Button {
             if (badge.visible)
                 this._positionShortcutNumber();
         }
-        const settings = St.Settings.get();
-        const animate = settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
         if (badge.visible) {
-            if (!animate) {
-                badge.remove_transition('opacity');
-                badge.opacity = 255;
-            }
-            return;
+            if (animate && !this._shortcutNumberHiding)
+                return;
+            this._shortcutNumberHiding = false;
+            badge.remove_transition('opacity');
+        } else {
+            badge.ensure_style();
+            badge.show();
+            this._positionShortcutNumber();
         }
-        badge.ensure_style();
-        badge.show();
-        this._positionShortcutNumber();
         badge.save_easing_state();
         badge.set_easing_duration(animate ? SHORTCUT_NUMBER_FADE : 0);
-        badge.set_easing_mode(Clutter.AnimationMode.EASE_OUT_QUAD);
+        badge.set_easing_mode(mode);
         badge.opacity = 255;
         badge.restore_easing_state();
     }
@@ -1113,11 +1131,11 @@ class TaskbarAppButton extends St.Button {
             this._notificationGlowPending = true;
     }
 
-    playNotificationGlow() {
+    playNotificationGlow(highContrast) {
         if (!this._notificationGlowPending)
             return;
         this._notificationGlowPending = false;
-        if (!this._notificationDotCount || this._removing)
+        if (highContrast || !this._notificationDotCount || this._removing)
             return;
         startNotificationGlow(this._notificationGlow);
     }
@@ -2005,7 +2023,7 @@ class TaskbarDeskPill extends St.Widget {
             const content = stable(new St.BoxLayout({style_class: 'andromeda-taskbar-desk-content',
                 orientation: side ? Clutter.Orientation.VERTICAL : Clutter.Orientation.HORIZONTAL,
                 x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
-            const icon = stable(new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph', gicon: glyph,
+            const icon = stable(new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph', gicon: glyph,
                 icon_size: 20, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
             content.add_child(icon);
             const number = stable(new St.Label({
@@ -2040,7 +2058,7 @@ class TaskbarDeskPill extends St.Widget {
         this._activeFace.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
         const arrow = (name, icon) => {
             const circle = stable(new St.Bin({style_class: 'andromeda-taskbar-desk-arrow',
-                child: stable(new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph', icon_name: icon, icon_size: 20}))}));
+                child: stable(new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph', icon_name: icon, icon_size: 20}))}));
             const segment = stable(new TaskbarDeskArrow({style_class: `andromeda-taskbar-desk-${name}`,
                 clip_to_allocation: true}));
             segment.add_child(circle);
@@ -2409,8 +2427,10 @@ class TaskbarDeskPill extends St.Widget {
     _animates() {
         const bar = this._bar;
         const settings = St.Settings.get();
-        return bar.mapped && bar.visible && !bar._hidden && settings.enable_animations &&
-            settings.reducedMotion !== St.ReducedMotion.REDUCE;
+        return bar.mapped && bar.visible && settings.enable_animations &&
+            settings.reducedMotion !== St.ReducedMotion.REDUCE &&
+            (!bar._hidden || (!bar.feature._endingSession &&
+                Boolean(bar.get_transition(bar._stashTranslation.replace('_', '-')))));
     }
 
     // Labels and previews are anchored to items that are about to move.
@@ -2586,8 +2606,14 @@ class TaskbarDeskPill extends St.Widget {
         // Leave map/unmap and drag-begin dispatch before changing the row's layout.
         this._snapId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             this._snapId = 0;
-            if (this._blocked())
+            if (this._blocked(true)) {
                 this.finishMotion(true);
+            } else if (this._bar._hidden) {
+                // Input is already off. Collapse alongside the stash slide and leave presence motion running.
+                this._releasePress();
+                this._setPointed(null);
+                this._setExpanded(false);
+            }
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -2601,11 +2627,11 @@ class TaskbarDeskPill extends St.Widget {
     }
 
     // The pill stays collapsed outside user mode, during app drags and while the bar is away.
-    _blocked() {
+    _blocked(allowStash = false) {
         const bar = this._bar;
         const feature = bar.feature;
         return !feature.interactive || feature._dragging || feature._overviewDragging || Boolean(bar._dropSource) ||
-            !this.mapped || bar._hidden;
+            !this.mapped || (bar._hidden && (!allowStash || !this._animates()));
     }
 
     _usable() {
@@ -3120,7 +3146,7 @@ class Taskbar extends St.Widget {
         }
         this._content.add_accessible_state(this._orientation);
         this.add_child(this._content);
-        this._launcherGlyph = new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph',
+        this._launcherGlyph = new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph',
             gicon: GRID_ICON,
             icon_size: 24,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
@@ -3169,7 +3195,7 @@ class Taskbar extends St.Widget {
         this._content.add_child(this.row);
         // Googlebook draws the app's monochrome icon at the 44 dp icon size, scaled up
         // 4/3, so its glyph reads about 24 dp inside the 48 x 40 pill.
-        this._phoneGlyph = new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph', icon_size: 24,
+        this._phoneGlyph = new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph', icon_size: 24,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         const phoneFace = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
         phoneFace.add_accessible_state(this._orientation);
@@ -3346,8 +3372,7 @@ class Taskbar extends St.Widget {
                 this._launcherMotion.stop();
                 this._phoneMotion.stop();
                 this._stopPhoneAlert();
-                if (feature._shortcutNumbersShown)
-                    this.syncShortcutNumbers();
+                this.syncShortcutNumbers();
             }
         };
         St.Settings.get().connectObject('notify::enable-animations', syncAnimation,
@@ -4397,6 +4422,8 @@ class Taskbar extends St.Widget {
             const anchor = button._titleFadeAnchor;
             button._titleFadeAnchor = null;
             this._content.remove_child(slot);
+            if (button._shortcutNumberHiding)
+                button.syncShortcutNumber();
             slot.hide();
             slot.height = -1;
             slot.fixed_position_set = false;
@@ -4427,6 +4454,9 @@ class Taskbar extends St.Widget {
         button._titleFadeAnchor = anchor;
         button.remove_transition('translation-x');
         this.row.remove_child(slot);
+        // Detaching the slot cancels its children's transitions.
+        if (button._shortcutNumberHiding)
+            button.syncShortcutNumber();
         slot.set_position(x, y);
         slot.set_size(width, height);
         this._content.add_child(slot);
@@ -4762,6 +4792,12 @@ class Taskbar extends St.Widget {
             !this._monitor.inFullscreen && this.feature.interactive;
         if (this._edge)
             this._edge.visible = hidden && !this.visible && reveal;
+        // A stashed bar enters the overview with the pill already gone.
+        if (shown && this._hidden && Main.overview.visibleTarget) {
+            this.syncDeskPill();
+            if (this.deskPill.sliding)
+                this.deskPill.finishMotion(true);
+        }
         if (this._hidden === hidden && (animate || hidden && !this.visible || this.feature.held))
             return;
         this._hidden = hidden;
@@ -4834,13 +4870,14 @@ class Taskbar extends St.Widget {
             return [{button, id: currentApp(button.app).get_id(), inOverflow: button._inOverflow,
                 visible: button.visible && slot.visible && !button._titleHiding && !button._removing}];
         });
-        const numbers = this.feature._shortcutNumbersShown && !this._monitor.inFullscreen
+        const fullscreen = this._monitor.inFullscreen;
+        const numbers = this.feature._shortcutNumbersShown && !fullscreen
             ? taskbarShortcutNumbers(this.feature._favorites.getFavorites().map(app => app.get_id()), buttons,
                 Array.from({length: 9}, (_, i) => this.feature._shortcutNumberBindings.get_strv(`switch-to-application-${i + 1}`)))
             : new Map();
         this._shortcutNumberCount = numbers.size;
         for (const entry of buttons)
-            entry.button.syncShortcutNumber(numbers.get(entry));
+            entry.button.syncShortcutNumber(numbers.get(entry), fullscreen);
     }
 
     _stopNotificationGlows() {
@@ -4979,7 +5016,7 @@ class Taskbar extends St.Widget {
                 this.buttons.delete(id);
                 this._removingButtons.set(id, button);
                 button._removing = true;
-                button.syncShortcutNumber();
+                button.syncShortcutNumber(undefined, this._monitor.inFullscreen);
                 button.reactive = false;
                 button.can_focus = false;
                 this.feature.hideTooltip(button);
@@ -5958,7 +5995,7 @@ export class TaskbarFeature {
             for (const bar of this._bars) {
                 if (bar._monitor.inFullscreen)
                     bar._finishAlignmentSlide();
-                if (this._shortcutNumbersShown)
+                if (this._shortcutNumbersShown || bar._monitor.inFullscreen)
                     bar.syncShortcutNumbers();
             }
         },
@@ -5985,6 +6022,8 @@ export class TaskbarFeature {
                 this._drawer()?.close(false);
                 this.hideTooltip();
                 this.closeMenus();
+                for (const bar of this._bars)
+                    bar.deskPill.queueSnap();
             }
             this.syncVisibility();
         }, this);
@@ -6057,6 +6096,8 @@ export class TaskbarFeature {
             this.clearDropTargets();
         };
         Main.overview.connectObject('showing', () => {
+            // Sync before hiding tooltips or updating the launcher, which can reveal stashed bars.
+            this._syncDeskPills();
             this.hideTooltip();
             this._syncLauncher();
         },
@@ -6067,6 +6108,7 @@ export class TaskbarFeature {
             'item-drag-cancelled', () => this.clearDropTargets(),
             'window-drag-cancelled', () => this.clearDropTargets(),
             'hiding', () => {
+                this._syncDeskPills();
                 this.hideTooltip();
                 this.closeMenus();
                 this._syncLauncher();
@@ -6115,18 +6157,23 @@ export class TaskbarFeature {
         this._notificationDotIdle = 0;
         this._notificationCountsDirty = true;
         this._notificationSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+        this._notificationA11ySettings = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+        const stopGlows = () => {
+            for (const bar of this._bars)
+                bar._stopNotificationGlows();
+        };
         const queue = () => {
             const {dotShown, animations, reducedMotion, highContrast} = this._notificationGlowSettings();
-            if (!dotShown || !animations || reducedMotion || highContrast) {
-                for (const bar of this._bars)
-                    bar._stopNotificationGlows();
-            }
+            if (!dotShown || !animations || reducedMotion || highContrast)
+                stopGlows();
             this._queueNotificationDots();
         };
         this._notificationSettings.connectObject('changed::show-banners', queue, this);
         this._settings.connectObject('changed::taskbar-notification-dots', queue, 'changed::focus-end-time', queue, this);
+        // Both edges invalidate pending arrivals. Rebuilding the theme doesn't change dot counts.
+        this._notificationA11ySettings.connectObject('changed::high-contrast', stopGlows, this);
         St.Settings.get().connectObject('notify::enable-animations', queue, 'notify::reduced-motion', queue,
-            'notify::high-contrast', queue, this);
+            'notify::high-contrast', stopGlows, this);
         Main.messageTray.connectObject('source-added', (tray, source) => {
             // An earlier source-added handler (spec 72's ready blocker) may already have destroyed it.
             if (!tray.contains(source) || this._notificationSources.has(source))
@@ -6248,6 +6295,11 @@ export class TaskbarFeature {
             watch(notification);
     }
 
+    _notificationHighContrast() {
+        // The preference can change before St has propagated the new theme.
+        return this._notificationA11ySettings.get_boolean('high-contrast') || St.Settings.get().high_contrast;
+    }
+
     _notificationGlowSettings() {
         const st = St.Settings.get();
         // The arrival contributes a count before the coalesced recount runs.
@@ -6256,7 +6308,7 @@ export class TaskbarFeature {
                 this._notificationSettings.get_boolean('show-banners'), this._settings.get_int64('focus-end-time')),
             animations: st.enable_animations,
             reducedMotion: st.reducedMotion === St.ReducedMotion.REDUCE,
-            highContrast: st.high_contrast,
+            highContrast: this._notificationHighContrast(),
         };
     }
 
@@ -6309,10 +6361,11 @@ export class TaskbarFeature {
         this._notificationDotEnabled = this._settings.get_boolean('taskbar-notification-dots');
         this._showBanners = this._notificationSettings.get_boolean('show-banners');
         this._focusEndTime = this._settings.get_int64('focus-end-time');
+        const highContrast = this._notificationHighContrast();
         for (const bar of this._bars) {
             for (const button of [...bar._allButtons(), ...bar._removingButtons.values()]) {
                 button.syncNotificationDot();
-                button.playNotificationGlow();
+                button.playNotificationGlow(highContrast);
             }
         }
     }
@@ -6331,6 +6384,8 @@ export class TaskbarFeature {
             this._unwatchNotificationSource(source);
         this._notificationSettings.disconnectObject(this);
         this._notificationSettings = null;
+        this._notificationA11ySettings.disconnectObject(this);
+        this._notificationA11ySettings = null;
         St.Settings.get().disconnectObject(this);
         if (this._notificationDotIdle)
             GLib.Source.remove(this._notificationDotIdle);
@@ -6852,11 +6907,17 @@ export class TaskbarFeature {
         const count = manager.n_workspaces;
         const index = manager.get_active_workspace_index();
         const eligible = this.canShowDeskPill(monitorIndex);
-        const shown = eligible && (count >= 2 || this._settings.get_boolean('taskbar-desk-pill-always-show'));
+        const shown = eligible && !Main.overview.visibleTarget &&
+            (count >= 2 || this._settings.get_boolean('taskbar-desk-pill-always-show'));
         const name = desk => desk >= 0 && desk < count ? deskName(this._deskNames, desk) : null;
         const names = !side && this._settings.get_boolean('taskbar-desk-pill-show-name')
             ? Array.from({length: count}, (_unused, desk) => name(desk)) : null;
         return {shown, index, count, name: name(index), previous: name(index - 1), next: name(index + 1), names};
+    }
+
+    _syncDeskPills(measure = false) {
+        for (const bar of this._bars)
+            bar.syncDeskPill(measure);
     }
 
     _queueDeskPills() {
@@ -6864,8 +6925,7 @@ export class TaskbarFeature {
             return;
         this._deskPillIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._deskPillIdle = 0;
-            for (const bar of this._bars)
-                bar.syncDeskPill(true);
+            this._syncDeskPills(true);
             return GLib.SOURCE_REMOVE;
         });
     }

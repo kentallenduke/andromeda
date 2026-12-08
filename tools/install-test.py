@@ -2,11 +2,13 @@
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import pty
 import re
+import runpy
 import select
 import shutil
 import struct
@@ -15,17 +17,117 @@ from tempfile import TemporaryDirectory
 import termios
 import time
 import unittest
+from unittest.mock import patch
 
 
 INSTALLER = Path(__file__).resolve().parents[1] / 'install.sh'
 SYSTEM_METADATA = '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json'
 SLIDESHOW_LINE = 'local slideshow=/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+SOUND_INDEX = '/usr/share/sounds/andromeda-os/index.theme'
 WALLPAPER = "'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'"
 SETTINGS = [
     ['gsettings', 'set', 'org.gnome.desktop.background', 'picture-uri', WALLPAPER],
     ['gsettings', 'set', 'org.gnome.desktop.background', 'picture-uri-dark', WALLPAPER],
     ['gsettings', 'set', 'org.gnome.desktop.screensaver', 'picture-uri', WALLPAPER],
 ]
+
+
+class InstallManifestTest(unittest.TestCase):
+    def test_direct_install_and_firefox_ownership(self):
+        script = INSTALLER.with_name('packaging') / 'install-manifest.py'
+        write_manifest = runpy.run_path(str(script))['write_manifest']
+        firefox = write_manifest.__globals__['FIREFOX']
+        open_directory = firefox['open_directory']
+        with TemporaryDirectory(prefix='andromeda-manifest-test-') as temporary:
+            root = Path(temporary)
+            helper = root / 'usr/custom-libexec/andromeda'
+            helper.mkdir(parents=True)
+            extension = root / 'usr/share/gnome-shell/extensions/andromeda@kent'
+            schemas = extension / 'schemas'
+            schemas.mkdir(parents=True)
+            generated_schema = schemas / 'gschemas.compiled'
+            generated_schema.write_text('compiled')
+            icon = root / 'usr/share/icons/Andromeda/index.theme'
+            icon.parent.mkdir(parents=True)
+            icon.write_text('cursor theme')
+            policy_target = root / 'etc/firefox/policies/policies.json'
+            policy_target.parent.mkdir(parents=True)
+            policy_source = root / 'policy-template.json'
+            policy_source.write_text('{"policies": {"ExtensionSettings": {}}}\n')
+            info = root / 'meson-info'
+            info.mkdir()
+            (info / 'intro-installed.json').write_text(json.dumps({
+                'metadata.json': '/usr/share/gnome-shell/extensions/tmp/../andromeda@kent/metadata.json',
+                'helper': '/usr/custom-libexec/andromeda/andromeda-admin',
+            }))
+            manifest = helper / 'install-manifest.json'
+            wallpaper = '/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+
+            def write():
+                # /tmp is shared. Keep the production ownership check on the manifest file itself.
+                with patch.dict(firefox, {'open_directory': lambda path, **opts:
+                                         open_directory(path, create=opts.get('create', True))}):
+                    write_manifest(root, helper, [wallpaper, wallpaper], [extension, icon.parent], policy_source,
+                                   policy=policy_target, owner=os.geteuid())
+                return json.loads(manifest.read_text())
+
+            policy_target.write_bytes(policy_source.read_bytes())
+            self.assertIsNone(write()['firefoxPolicySha256'], 'An identical pre-existing policy is not owned')
+            policy_target.unlink()
+            installed = write()
+            self.assertEqual(manifest.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(manifest.stat().st_uid, os.geteuid())
+            self.assertEqual(installed['version'], 1)
+            self.assertEqual(installed['files'], sorted({
+                '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json',
+                '/usr/custom-libexec/andromeda/andromeda-admin', str(generated_schema),
+                str(icon), wallpaper, '/etc/firefox/policies/policies.json',
+            }))
+            self.assertEqual(installed['firefoxPolicySha256'], hashlib.sha256(policy_source.read_bytes()).hexdigest())
+            self.assertEqual(write(), installed, 'A reinstall retains the hash of an unchanged owned policy')
+            policy_target.write_text('{"policies": {"DisableTelemetry": true}}\n')
+            edited = write()
+            self.assertIsNone(edited['firefoxPolicySha256'])
+            self.assertIn('/etc/firefox/policies/policies.json', edited['files'])
+            self.assertIn('DisableTelemetry', policy_target.read_text())
+
+    def test_reinstall_retains_only_existing_allowed_leftovers(self):
+        script = INSTALLER.with_name('packaging') / 'install-manifest.py'
+        write_manifest = runpy.run_path(str(script))['write_manifest']
+        firefox = write_manifest.__globals__['FIREFOX']
+        open_directory = firefox['open_directory']
+        with TemporaryDirectory(prefix='manifest-reinstall-test-') as temporary:
+            root = Path(temporary)
+            helper = root / 'andromeda'
+            helper.mkdir()
+            (root / 'meson-info').mkdir()
+            info = root / 'meson-info/intro-installed.json'
+            connect = root / 'org.gnome.Andromeda.Connect.service'
+            stash = root / 'capgaddkbamplhgooopknikmbilgjdgd.json'
+            removed = root / 'andromeda-removed'
+            unrelated = root / 'unrelated'
+            for path in (connect, removed, unrelated):
+                path.touch()
+            stash.symlink_to(root / 'missing-target')
+            (root / 'linked').symlink_to(root, target_is_directory=True)
+            manifest = helper / 'install-manifest.json'
+
+            def write(destinations):
+                info.write_text(json.dumps({path.name: str(path) for path in destinations}))
+                with patch.dict(firefox, {'open_directory': lambda path, **opts:
+                                         open_directory(path, create=opts.get('create', True))}):
+                    write_manifest(root, helper, [], [], None, owner=os.geteuid())
+                return json.loads(manifest.read_text())
+
+            previous = write([connect, stash, removed])
+            removed.unlink()
+            previous['files'] += [str(unrelated), connect.name, f'/{connect}',
+                                  f'{root}/./{connect.name}', str(root / 'linked' / connect.name), None]
+            manifest.write_text(json.dumps(previous))
+
+            self.assertEqual(write([])['files'], sorted(map(str, (connect, stash))))
+            connect.unlink()
+            self.assertEqual(write([])['files'], [str(stash)])
 
 STUB = r'''#!/usr/bin/python3 -I
 import json
@@ -54,6 +156,10 @@ elif name == 'meson':
             slideshow = Path(os.environ['TEST_SLIDESHOW'])
             slideshow.parent.mkdir(parents=True, exist_ok=True)
             slideshow.write_text('<background/>')
+        if not os.environ.get('TEST_NO_SOUND_THEME'):
+            sound = Path(os.environ['TEST_SOUND_INDEX'])
+            sound.parent.mkdir(parents=True, exist_ok=True)
+            sound.write_text('[Sound Theme]\n')
     else:
         assert args in (['setup', 'build', '--prefix=/usr'], ['compile', '-C', 'build']), args
         if args[0] == 'compile' and 'TEST_COMPILE_STATUS' in os.environ:
@@ -91,9 +197,12 @@ class InstallWallpaperTest(unittest.TestCase):
         installer = INSTALLER.read_text()
         self.assertEqual(installer.count(SYSTEM_METADATA), 1)
         self.assertEqual(installer.count(SLIDESHOW_LINE), 1)
+        self.assertEqual(installer.count(SOUND_INDEX), 1)
         self.installer.write_text(installer.replace(SYSTEM_METADATA, '"$TEST_SYSTEM_METADATA"')
-                                  .replace(SLIDESHOW_LINE, 'local slideshow="$TEST_SLIDESHOW"'))
+                                  .replace(SLIDESHOW_LINE, 'local slideshow="$TEST_SLIDESHOW"')
+                                  .replace(SOUND_INDEX, '"$TEST_SOUND_INDEX"'))
         self.slideshow = self.root / 'system/andromeda-prism-ember.xml'
+        self.sound_index = self.root / 'system/sounds/andromeda-os/index.theme'
         self.home = self.root / 'home'
         self.state = self.root / 'state'
         self.marker = self.state / 'andromeda/stock-wallpaper-set'
@@ -111,14 +220,14 @@ class InstallWallpaperTest(unittest.TestCase):
         stub.chmod(0o755)
         for name in ('sudo', 'meson', 'gsettings', 'gdbus', 'findmnt', 'git', 'systemctl', 'gnome-extensions'):
             (self.bin / name).symlink_to(stub.name)
-        for name in ('bash', 'python3', 'mkdir', 'touch'):
+        for name in ('bash', 'python3', 'mkdir', 'touch', 'rm'):
             (self.bin / name).symlink_to(shutil.which(name))
 
     def install_environment(self, **environment):
         return {'HOME': str(self.home), 'XDG_STATE_HOME': str(self.state),
                 'PATH': str(self.bin), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/stub',
                 'TEST_CALLS': str(self.calls), 'TEST_SYSTEM_METADATA': str(self.metadata),
-                'TEST_SLIDESHOW': str(self.slideshow), **environment}
+                'TEST_SLIDESHOW': str(self.slideshow), 'TEST_SOUND_INDEX': str(self.sound_index), **environment}
 
     def install(self, *args, status=0, **environment):
         self.calls.unlink(missing_ok=True)
@@ -211,6 +320,59 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertFalse(downloads.exists())
         self.install()
         self.assertTrue((downloads / 'Swoop Share').is_dir())
+
+    def test_install_removes_old_user_sounds(self):
+        data = self.root / 'xdg-data'
+        theme = data / 'sounds/andromeda-os'
+        theme.mkdir(parents=True)
+        (theme / 'index.theme').write_text('old sound theme')
+        self.install(TEST_NO_SOUND_THEME='1', XDG_DATA_HOME=str(data))
+        self.assertTrue(theme.is_dir())
+        result = self.install(XDG_DATA_HOME=str(data))
+        self.assertTrue(self.sound_index.is_file())
+        self.assertFalse(theme.exists())
+        self.assertIn('Removed the old Andromeda OS sounds from your home folder', result.stdout)
+
+    def test_install_does_not_follow_sound_links(self):
+        sounds = self.home / '.local/share/sounds'
+        outside = self.root / 'outside'
+        keep = outside / 'andromeda-os/index.theme'
+        keep.parent.mkdir(parents=True)
+        keep.write_text('outside data')
+        sounds.symlink_to(outside, target_is_directory=True)
+        result = self.install()
+        self.assertIn(f'{sounds} is a symlink', result.stderr)
+        self.assertTrue(sounds.is_symlink())
+        sounds.unlink()
+        sounds.mkdir()
+        theme = sounds / 'andromeda-os'
+        theme.symlink_to(keep.parent, target_is_directory=True)
+        self.install()
+        self.assertFalse(theme.is_symlink())
+        self.assertEqual(keep.read_text(), 'outside data')
+
+    def test_install_does_not_follow_a_linked_sound_data_directory(self):
+        data = self.root / 'xdg-data'
+        outside = self.root / 'outside'
+        keep = outside / 'sounds/andromeda-os/index.theme'
+        keep.parent.mkdir(parents=True)
+        keep.write_text('outside data')
+        data.symlink_to(outside, target_is_directory=True)
+        for suffix in ('', '//'):
+            with self.subTest(suffix=suffix):
+                result = self.install(XDG_DATA_HOME=f'{data}{suffix}')
+                self.assertIn(f'{data} is a symlink', result.stderr)
+                self.assertTrue(data.is_symlink())
+                self.assertEqual(keep.read_text(), 'outside data')
+
+    def test_dry_run_prints_sound_cleanup_without_removing_it(self):
+        theme = self.home / '.local/share/sounds/andromeda-os'
+        theme.mkdir(parents=True)
+        (theme / 'index.theme').write_text('old sound theme')
+        result = self.install('--dry-run')
+        self.assertIn(f'rm -rf -- {theme}', result.stdout)
+        self.assertEqual((theme / 'index.theme').read_text(), 'old sound theme')
+        self.assertFalse(self.sound_index.exists())
 
     def test_missing_settings_or_session_bus_skips_wallpaper(self):
         for environment in ({'TEST_BUS_STATUS': '1'}, {}):

@@ -553,6 +553,7 @@ animationDuration = 0;
     const panel = details._menu;
     const original = {
         gridAllocation: grid.get_allocation_box, preferred: grid.get_preferred_height,
+        layoutChanged: layout.layout_changed,
         addClass: panel.box.add_style_class_name, removeClass: panel.box.remove_style_class_name,
         timeline: details._timeline, animateHeight: details._animateHeight,
     };
@@ -566,6 +567,61 @@ animationDuration = 0;
         assert(duration === 500, 'the details fade duration must stay unchanged');
         clocks.push({frame, done});
     };
+    const stored = grid.allocation;
+    grid.allocation = {x1: 16, x2: 360, y1: 0, y2: 60, get_width() { return this.x2 - this.x1; }};
+    let gridNeedsLayout = false, allocationCount = 0;
+    const measuredWidths = [];
+    layout.layout_changed = () => { gridNeedsLayout = true; };
+    // Like Clutter, report the requested width while the allocation is dirty.
+    Object.defineProperty(grid, 'width', {configurable: true,
+        get: () => gridNeedsLayout ? 360 : grid.allocation.get_width()});
+    grid.get_preferred_height = width => { measuredWidths.push(width); return [naturalHeight, naturalHeight]; };
+    grid.get_allocation_box = () => { allocationCount++; gridNeedsLayout = false; return grid.allocation; };
+    let onTileRelayout;
+    details._watchGridTile({connectObject(_signal, callback) { onTileRelayout = callback; }});
+    for (const change of ['settled', 'in-flight', 'covered tile relayout', 'new width']) {
+        const p = page();
+        p.menu.actor.allocation = {y1: 0, y2: 60};
+        p.menu.actor.get_children = () => [p.menu.box];
+        p.menu.box.get_children = () => [];
+        p.menu.actor.get_allocation_box = () => { allocationCount++; return p.menu.actor.allocation; };
+        animationDuration = 500;
+        p.menu.open();
+        assert(measuredWidths.at(-1) === 344, 'opening measures the allocated width of an oversized grid');
+        if (change === 'settled') {
+            paint();
+            flush();
+            const clock = clocks.pop();
+            clock.frame(1);
+            clock.done();
+            flush();
+            paint();
+            redraw();
+            visiblePage(p);
+        }
+        const before = [measuredWidths.length, allocationCount];
+        if (change === 'covered tile relayout') {
+            naturalHeight += 30;
+            onTileRelayout();
+        } else if (change === 'new width') {
+            grid.allocation.x2 = 368;
+        }
+        p.menu.close();
+        const hit = change === 'settled' || change === 'in-flight';
+        assert(measuredWidths.length === before[0] + (hit ? 0 : 1) &&
+            allocationCount === before[1] + (hit ? 0 : 2),
+        `Back reuses the measured target and stored boxes only for a matching grid (${change})`);
+        assert(measuredWidths.at(-1) === grid.allocation.get_width(), 'Back uses the current allocated width');
+        details._prepareClose();
+        flush();
+        details._finishClose(p);
+        details._restore(p);
+        details._panelClosing = false;
+    }
+    grid.allocation = stored;
+    delete grid.width;
+    layout.layout_changed = original.layoutChanged;
+    animationDuration = 0;
     for (const stop of ['complete', 'before paint', 'before start idle']) {
         const p = page();
         p.menu.actor.get_allocation_box = () => ({y1: 0, y2: 60});
@@ -694,7 +750,8 @@ const QuickSettingsFeature = loadClass('features/quickSettings.js', 'QuickSettin
     Main: {panel: {statusArea: {quickSettings: {menu: details._menu}}}, sessionMode: {connectObject() {}},
         layoutManager: {_startingUp: true, connectObject() {}}},
     St: {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
-    addSoftShadow() {}, resetPopupAnchor() {}, QSDetails: class { constructor() { return details; } },
+    addSoftShadow() {}, resetPopupAnchor() {},
+    QSDetails: class { constructor() { return details; } },
     SliderFill: class {}, SliderOverlayLayout: class {},
     configureShadeReveal(_menu, callbacks) {
         revealCallbacks = callbacks;
@@ -920,10 +977,21 @@ print('notification popup height: PASS (capped add and remove, retargeting, unca
 
 const [, sliderBytes] = root.resolve_relative_path('lib/slider.js').load_contents(null);
 const sliderSource = new TextDecoder().decode(sliderBytes);
-const SliderOverlayLayout = new Function('GObject', 'Clutter', 'St',
-    sliderSource.slice(sliderSource.indexOf('export const SliderOverlayLayout'))
+const sizes = sliderSource.slice(sliderSource.indexOf('const SLIDER_TRACK_HEIGHT'),
+    sliderSource.indexOf('// A slider\'s fill')).replace('export const', 'const');
+class SliderBox {
+    set_origin(x, y) { Object.assign(this, {x, y}); }
+    set_size(width, height) { Object.assign(this, {width, height}); }
+}
+let sliderScale = 1;
+const SliderOverlayLayout = new Function('GObject', 'Clutter', 'St', 'global', 'easeActor', 'STANDARD_ACCELERATE', 'STANDARD_DECELERATE',
+    sizes + sliderSource.slice(sliderSource.indexOf('export const SliderOverlayLayout'))
         .replace('export const SliderOverlayLayout =', 'return'))(
-    {registerClass: (_metadata, klass) => klass}, {BinLayout: class {}, AnimationMode: {}}, {Settings: {get: () => ({reducedMotion: 0})}, ReducedMotion: {REDUCE: 1}});
+    {registerClass: (_metadata, klass) => klass},
+    {BinLayout: class { vfunc_allocate() {} }, ActorBox: SliderBox, TextDirection: {RTL: 1}},
+    {Settings: {get: () => ({reducedMotion: 0})}, ReducedMotion: {REDUCE: 1},
+        ThemeContext: {get_for_stage: () => ({scale_factor: sliderScale})}}, {stage: {}},
+    (actor, props) => actor.ease(props), {}, {});
 const icon = {opacity: 255, add_style_class_name() {}, remove_style_class_name() {},
     remove_all_transitions() {}, get_transition() { return null; },
     ease({opacity, onComplete}) { this.opacity = opacity; onComplete?.(); }};
@@ -934,5 +1002,22 @@ for (const side of ['rest', null, 'active', 'rest']) {
     sliderLayout.updateIcon({queue_relayout() {}});
     assert(sliderLayout._drawSide === side && icon.opacity === (side ? 255 : 0),
         'panel slider icons must finish each fade visible when space permits');
+}
+for (sliderScale of [1, 2]) {
+    const [fill, thumb, rest] = Array.from({length: 3}, () => ({allocate(box) { this.box = box; }}));
+    fill.progress = 0.5;
+    const layout = new SliderOverlayLayout({fill, thumb, rest}, () => {});
+    const width = 139.5 * sliderScale;
+    const height = 45 * sliderScale;
+    const box = {x1: 0.5, x2: width + 0.5, y1: 2.5, get_size: () => [width, height]};
+    layout.vfunc_allocate({get_text_direction: () => 1}, box);
+    assert([fill, thumb, rest].every(actor => Object.values(actor.box).every(Number.isInteger)) &&
+        fill.box.x + fill.box.width === Math.round(box.x2) && rest.box.x === Math.round(box.x1) &&
+        fill.box.x - thumb.box.x - thumb.box.width === 6 * sliderScale &&
+        thumb.box.x - rest.box.x - rest.box.width === 6 * sliderScale,
+    'RTL track edges land on whole pixels and both thumb gaps stay equal');
+    layout.vfunc_allocate({get_text_direction: () => 0}, box);
+    assert(fill.box.x === box.x1 && rest.box.x + rest.box.width === box.x2 && fill.box.y % 1 === 0.5,
+        'LTR slider keeps the existing allocation');
 }
 print('slider state: PASS (hidden before first placement, fade completion, visible after moving between tracks)');

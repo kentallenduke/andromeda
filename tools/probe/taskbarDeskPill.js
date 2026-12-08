@@ -18,6 +18,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     checkDeskSheetSpacing, tapKey, shots}) {
     const step = 'taskbarDeskPill';
     const {isDisposed} = await import(`file://${ext.path}/lib/a11y.js`);
+    const {DESK_PILL_FADE_IN_DURATION, DESK_PILL_FADE_OUT_DURATION} = await import(`file://${ext.path}/lib/deskPill.js`);
     const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
         throw new Error(`${step}: requires the isolated settings backend`);
@@ -58,9 +59,9 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     let pressed = null;
 
     const primary = () => feature?._bars.find(bar => bar.monitorIndex === layout.primaryIndex);
-    const settled = bar => !!bar && bar.mapped && bar.has_allocation() && !feature._rebuilding && !feature._rebuildLater &&
-        !feature._pending && !feature._deskPillIdle && !bar._appsLater && !bar._overflowLater &&
-        !bar._alignmentFrom && !bar._alignmentTimeline && !bar.deskPill.sliding;
+    const settled = (bar, requireMapped = true) => !!bar && (!requireMapped || bar.mapped && bar.has_allocation()) &&
+        !feature._rebuilding && !feature._rebuildLater && !feature._pending && !feature._deskPillIdle &&
+        !bar._appsLater && !bar._overflowLater && !bar._alignmentFrom && !bar._alignmentTimeline && !bar.deskPill.sliding;
     const state = () => {
         const bar = primary();
         const pill = bar?.deskPill;
@@ -149,16 +150,16 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         return inner.width > 0 && inner.height > 0 && inner.x >= outer.x && inner.right <= outer.right &&
             inner.y >= outer.y && inner.bottom <= outer.bottom;
     };
-    // [gap, pill, slot length, shown target] of every frame painted while `change` runs.
-    const sampled = async (bar, change) => {
+    // By default sample [gap, pill, slot length, shown target] on every painted frame.
+    const sampled = async (bar, change, read = pill => [pill._appear, pill._presence,
+        bar.deskSlot.visible ? slotLength(bar) : 0, pill.shown]) => {
         const samples = [];
         const pill = bar.deskPill;
-        const id = global.stage.connect('after-paint', () => samples.push([pill._appear, pill._presence,
-            bar.deskSlot.visible ? slotLength(bar) : 0, pill.shown]));
+        global.stage.connectObject('after-paint', () => samples.push(read(pill)), samples);
         try {
             await change();
         } finally {
-            global.stage.disconnect(id);
+            global.stage.disconnectObject(samples);
         }
         return samples;
     };
@@ -366,11 +367,151 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         const windows = () => global.display.list_all_windows().filter(window => window.get_pid() === pid);
         await until(`${count} fixture window${count === 1 ? '' : 's'} open`, () => windows().length === count &&
             windows().every(window => window.get_compositor_private()?.mapped));
-        for (const window of windows()) {
+        const opened = windows();
+        for (const window of opened) {
             window.move_to_monitor(layout.primaryIndex);
             if (!window.located_on_workspace(desk))
                 window.change_workspace(desk);
         }
+        return opened;
+    };
+
+    const stashed = bar => bar._hidden && !bar.visible && !bar.mapped && bar._edge.visible &&
+        bar[bar._stashTranslation] === bar._stashDistance;
+    const overviewMotion = async (bar, name, fromStash = false) => {
+        const pill = bar.deskPill;
+        const read = () => ({t: GLib.get_monotonic_time(), presence: pill._presence,
+            offset: bar[bar._stashTranslation], mapped: bar.mapped});
+        const eased = (frames, direction) => {
+            const [from, to] = direction > 0 ? [0, 1] : [1, 0];
+            const duration = direction > 0 ? DESK_PILL_FADE_IN_DURATION : DESK_PILL_FADE_OUT_DURATION;
+            const end = frames.findIndex(frame => frame.presence === to);
+            // A gap can cover the entire fade, including any remaining fade-in delay.
+            const frameGapMs = end > 0 && frames[end - 1].presence === from
+                ? (frames[end].t - frames[end - 1].t) / 1000 : null;
+            const hasIntermediate = frames.some(frame => frame.presence > 0 && frame.presence < 1);
+            const monotonic = frames.every((frame, i) => !i || direction * (frame.presence - frames[i - 1].presence) >= 0);
+            const longFrame = frameGapMs !== null && frameGapMs >= duration;
+            return {passed: monotonic && (hasIntermediate || longFrame), frameGapMs};
+        };
+        const opening = await sampled(bar, async () => {
+            Main.overview.show();
+            expect(`${name}: overview showing changes the pill target immediately`, Main.overview.visibleTarget && !pill.shown);
+            await until(`${name}: the overview is open without the pill`, () => !Main.overview.animationInProgress &&
+                bar.mapped && bar[bar._stashTranslation] === 0 && !pill.sliding && pill._presence === 0 && !bar.deskSlot.visible);
+        }, read);
+        if (fromStash) {
+            expect(`${name}: the bar slides in with no pill on any frame`, opening.every(frame => frame.presence === 0) &&
+                opening.some(frame => frame.mapped && frame.offset !== 0 && frame.offset !== bar._stashDistance), {opening});
+        } else {
+            const {passed, frameGapMs} = eased(opening, -1);
+            expect(`${name}: the pill fades out while entering overview`, passed, {opening, frameGapMs});
+        }
+        const closing = await sampled(bar, async () => {
+            Main.overview.hide();
+            expect(`${name}: overview hiding changes the pill target immediately`, !Main.overview.visibleTarget && pill.shown);
+            await until(`${name}: the overview is closed and the pill is back`, () => !Main.overview.visible &&
+                !pill.sliding && pill._presence === 1 && bar.deskSlot.visible);
+        }, read);
+        const {passed, frameGapMs} = eased(closing, 1);
+        expect(`${name}: the pill fades in while leaving overview`, passed, {closing, frameGapMs});
+    };
+    const revealAutoHideBar = async (bar, name) => {
+        await paintFrame();
+        const {x, y, width, height} = allocatedBounds(bar._edge);
+        await move(x + Math.floor(width / 2), y + Math.floor(height / 2));
+        await until(`${name}: the edge reveals the bar`, () => settled(bar) && bar[bar._stashTranslation] === 0);
+    };
+    const autoHideCollapse = async (bar, animate) => {
+        const name = `${bar._edgeName} autohide with animations ${animate ? 'on' : 'off'}`;
+        const pill = bar.deskPill;
+        iface.set_boolean('enable-animations', animate);
+        await until(`${name}: the animation preference is applied`, () => St.Settings.get().enable_animations === animate);
+        await revealAutoHideBar(bar, name);
+        await expand(bar, name);
+        await move(...center(pill._activeFace));
+        await click();
+        await until(`${name}: the desk menu is open`, menuSettled);
+        await away();
+        await until(`${name}: the hide delay expires with the menu holding the pill open`, () =>
+            !bar.hover && !pill.hover && now() >= bar._hideAfter && label().menuOpen && !bar._hidden && pill.progress === 1);
+
+        const frames = await sampled(bar, async () => {
+            await tapKey(Clutter.KEY_Escape);
+            await until(`${name}: the bar is stashed and the pill is collapsed`, () => stashed(bar) &&
+                !label().menuOpen && !pill.expanded && !pill.sliding && pill.progress === 0);
+            await paintFrame();
+        }, () => ({t: GLib.get_monotonic_time(), progress: pill.progress, offset: bar[bar._stashTranslation],
+            hidden: bar._hidden, mapped: bar.mapped, input: pill.reactive || pill.can_focus || pill._usable()}));
+        const hiding = frames.filter(frame => frame.hidden);
+        const endsCollapsed = hiding.at(-1)?.progress === 0;
+        const stashDistance = bar._stashDistance;
+        expect(`${name}: the pill takes no input once hiding`, hiding.length > 0 && hiding.every(frame => !frame.input), {frames});
+        if (animate) {
+            const sliding = hiding.filter(frame => frame.mapped &&
+                frame.offset > Math.min(0, stashDistance) && frame.offset < Math.max(0, stashDistance));
+            const moving = sliding.some(frame => frame.progress > 0 && frame.progress < 1);
+            // A slide whose first frame carries a stale frame-clock time jumps almost to its end (seen on the
+            // side rail after the menu's close); with under two frames of slide there is nothing to judge against.
+            expect(`${name}: the pill collapses while the bar slides`,
+                (moving || sliding.length < 2) &&
+                hiding.every((frame, i) => !i || frame.progress <= hiding[i - 1].progress) &&
+                endsCollapsed, {frames, slideFrames: sliding.length});
+        } else {
+            expect(`${name}: both motions snap`,
+                hiding.every(frame => !frame.mapped && frame.offset === stashDistance) && endsCollapsed, {frames});
+        }
+    };
+    const autoHideSwitch = async (bar, name, act) => {
+        const pill = bar.deskPill;
+        const played = [];
+        const switches = [];
+        const barState = () => ({mapped: bar.mapped, offset: bar[bar._stashTranslation], hidden: bar._hidden});
+        const before = barState();
+        const glyphMoving = () => pill._faces.some(face => face.motion.visible);
+        const atRest = (index, shown) => manager.get_active_workspace_index() === index && desksSettled() &&
+            settled(bar, shown) && !bar._overlapId &&
+            (shown ? !bar._hidden && bar[bar._stashTranslation] === 0 : stashed(bar)) &&
+            !glyphMoving() && !pill._roll && pill._faces.every(({number, oldNumber}) =>
+                number.text === `${index + 1}` && number.translation_y === 0 && number.opacity === 255 &&
+                oldNumber.opacity === 0 && oldNumber.text === '');
+        const switchTo = async (index, {keepShown = false,
+            activate = () => manager.get_workspace_by_index(index).activate(global.get_current_time())} = {}) => {
+            const key = index === 1 ? 'S1 next' : 'S1 previous';
+            switches.push({key, text: `${index + 1}`});
+            activate();
+            await until(`${name}: desk ${index + 1} settles`, () => atRest(index, index === 1 || keepShown));
+        };
+        for (const face of pill._faces) {
+            const play = face.motion.play;
+            face.motion.play = function (...args) {
+                const result = play.apply(this, args);
+                played.push(`${args.join(' ')}${result ? '' : ' (skipped)'}`);
+                return result;
+            };
+        }
+        let frames;
+        try {
+            frames = await sampled(bar, async () => {
+                await act(switchTo);
+                await away();
+                const index = manager.get_active_workspace_index();
+                await until(`${name}: the bar and pill are at rest with the pointer away`, () =>
+                    atRest(index, index === 1) && !bar.hover && !pill.expanded && pill.progress === 0);
+                await paintFrame();
+            }, () => ({t: GLib.get_monotonic_time(), ...barState(), roll: Boolean(pill._roll),
+                numberY: pill._numbers[0].translation_y, oldOpacity: pill._faces[0].oldNumber.opacity,
+                glyph: glyphMoving(), text: pill._numbers[0].text}));
+        } finally {
+            for (const face of pill._faces)
+                delete face.motion.play;
+        }
+        const passed = switches.every(({key, text}) =>
+            played.filter(entry => entry === key).length === pill._faces.length &&
+            frames.some(frame => frame.text === text && frame.mapped && frame.offset < bar._stashDistance &&
+                (frame.roll || frame.numberY !== 0 || frame.oldOpacity > 0)));
+        expect(`${name}: S1 plays on both faces and the number rolls on screen`, passed,
+            {frames, played, bar: {before, after: barState(), stashDistance: bar._stashDistance}});
     };
 
     try {
@@ -693,8 +834,8 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         pill._openMenu();
         await until('the menu settles before an interrupted close', menuSettled);
         deskMenu().close();
-        expect('the close runs with the outgoing sheet still mapped', !!pointerBox().get_transition('opacity') &&
-            label()._closingSheet?.actor.mapped);
+        await until('the close runs with the outgoing sheet still mapped', () =>
+            !!pointerBox().get_transition('opacity') && label()._closingSheet?.actor.mapped);
         pill._openMenu();
         await until('the menu settles after reopening during the fade', menuSettled);
         expect('reopening restores full opacity, unit scale and the original pivot', neutralPointer() && !label()._closingSheet);
@@ -1080,6 +1221,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         settings.set_boolean(showNameKey, false);
         await setDesks(4, 0);
         await collapsed(bar, 'four desks on the side');
+        await overviewMotion(bar, 'right rail in overview');
 
         if (shots) {
             settings.set_string('taskbar-position', 'bottom');
@@ -1093,6 +1235,82 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             await away();
             await collapsed(bar, 'light after hover');
         }
+
+        // Rev 4: overview presence, and pill motion while an overlapping window stashes the bar.
+        const restoreEdge = bar._edgeName;
+        settings.set_string('taskbar-position', 'bottom');
+        bar = await barAt('bottom');
+        await setDesks(2);
+        await collapsed(bar, 'two desks before overview');
+        await overviewMotion(bar, 'two desks in overview');
+        settings.set_boolean(alwaysShowKey, true);
+        await setDesks(1);
+        await collapsed(bar, 'one desk with Always show before overview');
+        await overviewMotion(bar, 'one desk with Always show in overview');
+        settings.set_boolean(alwaysShowKey, false);
+        await setDesks(2);
+        const [cover] = await launch(1, manager.get_active_workspace());
+        settings.set_boolean('taskbar-always-show', false);
+        await until('autohide bar rebuilt before maximizing the fixture window', () => primary()?._edge);
+        cover.maximize();
+        const overlappingBar = async edge => {
+            settings.set_string('taskbar-position', edge);
+            await until(`${edge}: the overlapping window stashes the bar`, () => {
+                const item = primary();
+                return item?._edgeName === edge && !item._alwaysShow && item._overlapsWindow() && stashed(item) &&
+                    item.deskPill.shown && !item.deskPill.sliding;
+            });
+            return primary();
+        };
+        bar = await overlappingBar('bottom');
+        await autoHideCollapse(bar, true);
+        await autoHideCollapse(bar, false);
+        iface.set_boolean('enable-animations', true);
+        await until('animations restored before overview', () => St.Settings.get().enable_animations);
+        await overviewMotion(bar, 'stashed bottom bar in overview', true);
+
+        // Keep the second desk empty even if a fixture from an earlier case is still there.
+        const emptyDesk = desk(1);
+        const parked = emptyDesk.list_windows().filter(window => !window.is_on_all_workspaces());
+        try {
+            for (const window of parked)
+                window.change_workspace(desk(0));
+            await away();
+            await until('bottom autohide: the covered desk starts with the bar stashed', () =>
+                manager.get_active_workspace_index() === 0 && stashed(bar) && settled(bar, false) &&
+                !bar._overlapId && bar._overlapsWindow());
+            await autoHideSwitch(bar, 'bottom autohide: stashed bar, switch to an empty desk', switchTo => switchTo(1));
+            await autoHideSwitch(bar, 'bottom autohide: shown bar, switch to the covered desk', switchTo => switchTo(0));
+
+            const name = 'bottom autohide: bar revealed by the pointer, switch by keyboard';
+            await revealAutoHideBar(bar, name);
+            await until(`${name}: the pointer holds the bar open`, () => bar.hover && !bar._hidden);
+            const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+            const shortcut = symbol => {
+                const keys = [Clutter.KEY_Super_L, Clutter.KEY_Control_L, symbol];
+                for (const key of keys)
+                    keyboard.notify_keyval(now(), key, Clutter.KeyState.PRESSED);
+                for (const key of keys.reverse())
+                    keyboard.notify_keyval(now(), key, Clutter.KeyState.RELEASED);
+            };
+            await autoHideSwitch(bar, name, async switchTo => {
+                await switchTo(1, {activate: () => shortcut(Clutter.KEY_bracketright)});
+                await switchTo(0, {keepShown: true, activate: () => shortcut(Clutter.KEY_bracketleft)});
+            });
+        } finally {
+            for (const window of parked)
+                window.change_workspace(emptyDesk);
+        }
+
+        bar = await overlappingBar('right');
+        await autoHideCollapse(bar, true);
+        await overviewMotion(bar, 'stashed right rail in overview', true);
+        settings.set_boolean('taskbar-always-show', true);
+        settings.set_string('taskbar-position', restoreEdge);
+        await setDesks(4);
+        bar = await barAt(restoreEdge);
+        pill = bar.deskPill;
+        await collapsed(bar, 'after the autohide and overview cases');
 
         // Disable while the pill is leaving its hover (the two-frame delay, then the slide): nothing may be left behind.
         await expand(bar, 'disable');
@@ -1121,6 +1339,10 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             pointer.notify_button(now(), pressed, Clutter.ButtonState.RELEASED);
         label()?._panel?.menu.close({animate: false});
         extension._features.get('taskbar')?.closeMenus();
+        if (Main.overview.visible) {
+            Main.overview.hide();
+            await poll(() => !Main.overview.visible, 3000, 10);
+        }
         for (const child of children)
             child.force_exit();
         await poll(() => !global.display.list_all_windows().some(window =>

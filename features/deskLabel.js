@@ -17,7 +17,7 @@ import {DeskSheet} from './deskSwitcher.js';
 import {isDisposed} from '../lib/a11y.js';
 import {effectiveDeskSwitcherPlacement} from '../lib/desksSettings.js';
 import {PopupAnchor} from '../lib/popupAnchor.js';
-import {closeAnchoredPopup, openAnchoredPopup} from '../lib/popupMotion.js';
+import {cancelAnchoredPopupMotion, closeAnchoredPopup, openAnchoredPopup} from '../lib/popupMotion.js';
 import {getShadeReveal} from '../lib/shadeReveal.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {taskbarEdge} from '../lib/taskbarGeometry.js';
@@ -278,8 +278,13 @@ export class DeskLabelFeature {
                 original.call(pointer, box);
         });
         injections.overrideMethod(pointer, 'open', original => (animation, onComplete) => {
-            if (!taskbar())
+            // The anchor can be restored by open-state-changed before stock opens the pointer.
+            const cancelled = this._menuInjections === injections && cancelAnchoredPopupMotion(pointer);
+            if (!taskbar()) {
+                if (cancelled)
+                    reset();
                 return original.call(pointer, animation, onComplete);
+            }
             pointer.remove_all_transitions();
             reset();
             original.call(pointer, PopupAnimation.NONE);
@@ -289,7 +294,7 @@ export class DeskLabelFeature {
                 openAnchoredPopup(pointer, edge(), () => {
                     reset();
                     onComplete?.();
-                });
+                }, () => !this._focusOnOpen && !this._sheet._scrollArrowsIdle && pointer.has_allocation());
             }
         });
         injections.overrideMethod(pointer, 'close', original => (animation, onComplete) => {
@@ -304,7 +309,7 @@ export class DeskLabelFeature {
             // Match BoxPointer's input gating while PopupMenu releases its grab.
             pointer._muteInput.enabled = true;
             pointer._muteKeys.enabled = true;
-            closeAnchoredPopup(pointer, edge(), finish);
+            closeAnchoredPopup(pointer, edge(), finish, true);
         });
     }
 

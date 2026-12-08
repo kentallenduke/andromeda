@@ -218,3 +218,24 @@ menu is open or opening" made every one of those snap. User picked **animate liv
 - The Quick Settings menu must not move or resize while the pill narrows or widens under it; if it is anchored to
   the pill, keep its position for the open menu.
 - Opening or closing the menu mid-animation no longer settles it.
+
+## Rev — Reserve the animated group's full width (2026-12-07)
+
+At scale 2 the probe caught status leaves shifting together while their opacity was still rising.
+A group's stock minimum could let its parent allocate less width than the animated layout uses
+for full-width leaves. While slots are active, request the occupied natural span in stage pixels
+as both widths. Restore the stock size request when the slots are gone.
+
+## Rev — Keep a late leaf at its final slot (2026-12-07)
+
+At scale 2, a leaf joining an arriving group could shift 31 px after its fade became visible.
+The animated row used its content edge even when the occupied minimum span extended farther,
+where stock layout places the group once the outer slot opens. Use that same edge from the
+first frame so the leaf holds its position throughout the fade.
+
+## Rev — Sample interrupted slots at a fixed timeline position (2026-12-07)
+
+The interruption probe could miss its polling window and try to pause an arrival that had
+already finished. It now pauses the fixture timeline on the first painted frame, advances it
+to a partial slot, and samples that frame before interrupting. Missing or replaced records
+fail the setup check. The probe resumes the paused timeline if it still owns the slot.

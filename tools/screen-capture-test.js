@@ -842,6 +842,8 @@ assert(paintReturned && !paintDemo._sources.size && !paintDemo._paintResolve,
     'tracked idle resumes the demo and releases its paint waiter');
 
 const shelfSource = new TextDecoder().decode(root.resolve_relative_path('features/screenCaptureShelf.js').load_contents(null)[1]);
+const chromeSize = new Function('return ' + shelfSource.slice(shelfSource.indexOf('function chromeSize'),
+    shelfSource.indexOf('const animations')))();
 let defaultPng = browserHttp, pngHandlers = [browserHttp, loupe], launchFails = false, dismissedActions = 0;
 const launchedApps = [], snackbarMessages = [];
 const EditShelf = new Function('GObject', 'St', 'Gio', 'GioUnix', 'preferredEditor', 'showCaptureSnackbar', 'io', 'global',
@@ -960,6 +962,7 @@ class CaptureActor {
     set_clip(...rect) { this.clip = rect; this.clipSet = true; }
     remove_clip() { this.clip = null; }
     queue_relayout() {}
+    get_allocation_box() {}
     grab_key_focus() { captureGlobal.stage.key_focus = this; }
     set_key_focus(actor) { this.key_focus = actor; }
     destroy_all_children() { for (const actor of [...this.children]) actor.destroy(); }
@@ -1059,7 +1062,7 @@ const captureEnv = {GObject: {registerClass: cls => cls}, PreviewLayout: class {
 const LifecycleShelf = new Function(...Object.keys(captureEnv),
     shelfSource.slice(shelfSource.indexOf('export const CaptureShelf'), shelfSource.indexOf('async function restoreScreenshot'))
         .replace('export const CaptureShelf =', 'return'))(...Object.values(captureEnv));
-LifecycleShelf.prototype._position = function () { this._destination = {x: 12, y: 600}; };
+LifecycleShelf.prototype._position = function () { this._destination = {x: 12, y: 600, width: 200}; };
 LifecycleShelf.prototype._load = function () { this.opacity = 255; this._finishEntrance(); };
 const captureNotices = [], captureFiles = [], captureComposites = [], captureClipboard = [];
 class CaptureSource {
@@ -1251,6 +1254,15 @@ equal(chromeActors.size, 0, 'shelf destruction releases both tracked chrome acto
 const teardownShelf = new LifecycleShelf(repeated, captureFiles[0], bounds, rect);
 teardownShelf._share();
 teardownShelf._chooser.get_first_child().get_first_child().grab_key_focus();
+let pendingShelfLayouts = 2;
+teardownShelf.get_allocation_box = () => {
+    assert(teardownShelf.get_stage() && teardownShelf._chooser.get_stage() &&
+        !teardownShelf.visible && !teardownShelf._chooser.visible,
+        'both chrome actors are still staged and hidden when the queue drains');
+    pendingShelfLayouts = 0;
+};
+for (const actor of [teardownShelf, teardownShelf._chooser])
+    actor.connect('destroy', () => assert(!pendingShelfLayouts, 'drain duplicate relayouts before destroying chrome'));
 let finishTaskbar;
 repeated._extension = {featureReady: () => new Promise(resolve => { finishTaskbar = resolve; })};
 repeated._settings.get_boolean = () => true;
@@ -1457,7 +1469,7 @@ let swipeVelocity = null;
 const dragFileRequests = [], dragFileMonitor = new CaptureActor({cancel() { this.cancelled = true; }});
 const dragShelf = Object.assign(Object.create(LifecycleShelf.prototype), {
     _live: true, _sources: new Set(), _feature: {_extension: {}}, _chooser: {visible: false}, signals: new Map(),
-    _area: bounds, _destination: {x: 12, y: 600}, measured: {width: 200},
+    _area: bounds, _destination: {x: 12, y: 600, width: 200},
     _close: new CaptureActor(), _thumbnail: new CaptureActor(), translation_x: 0, opacity: 255, contains: () => false,
     file: {get_uri: () => 'file:///tmp/shelf.png', query_exists() { synchronousDragQueries++; return dragExists; },
         monitor_file: () => dragFileMonitor,
@@ -2568,6 +2580,16 @@ const shelfLayout = {uiGroup: {add_child: actor => entryActors.push(actor)},
     getWorkAreaForMonitor(index) { equal(index, 1, 'shelf retains its capture monitor'); return shelfWorkArea; }};
 class EntryActor {
     constructor(props = {}) { Object.assign(this, props); }
+    get layout_manager() { return {
+        get_preferred_width: (actor, _height) => [0, actor.measured.width],
+        get_preferred_height: (actor, _width) => [0, actor.measured.height],
+    }; }
+    get_theme_node() { return {
+        adjust_preferred_width: (...widths) => widths,
+        adjust_preferred_height: (...heights) => heights,
+    }; }
+    get_preferred_width() { throw new Error('measured chrome directly'); }
+    get_preferred_height() { throw new Error('measured chrome directly'); }
     set_size(width, height) { this.measured = {width, height}; }
     set_position(x, y) { Object.assign(this, {x, y}); }
     set_scale(scaleX, scaleY) { Object.assign(this, {scale_x: scaleX, scale_y: scaleY}); }
@@ -2575,6 +2597,11 @@ class EntryActor {
     add_effect_with_name(_name, effect) { this.effect = effect; }
     destroy() { this.destroyed = true; }
 }
+const paddedChrome = new EntryActor({measured: {width: 184, height: 120}, get_theme_node: () => ({
+    adjust_preferred_width: (minimum, natural) => [minimum + 32, natural + 32],
+    adjust_preferred_height: (minimum, natural) => [minimum + 48, natural + 48],
+})});
+equal(chromeSize(paddedChrome), {width: 216, height: 168}, 'chrome sizing includes scaled theme padding');
 class MotionShelfActor extends EntryActor {
     translation_x = 0;
     set_position(x, y) {
@@ -2610,14 +2637,14 @@ class Timeline {
     start() { this.startMs = animationMs; timelines.add(this); }
     stop() { timelines.delete(this); }
 }
-const MotionShelf = new Function('GObject', 'St', 'scale', 'size', 'animations', 'inert', 'Clutter',
+const MotionShelf = new Function('GObject', 'St', 'scale', 'size', 'chromeSize', 'animations', 'inert', 'Clutter',
     'RoundedClip', 'Main', 'global', 'GLib', 'adjustAnimationTime', 'motionTime', 'SHELF_MOTION', 'fastOutSlowIn',
     'shelfPreviewFrame', 'shelfActionTranslation', 'shelfAdjustedVelocity', 'shelfDismissalDistance', 'shelfDismissalFrame',
     'AnimationClock', 'captureWorkArea', 'clampPosition',
     'shelfDismissDirection', 'shelfSwipeTranslation', 'shelfDismisses',
     shelfSource.slice(shelfSource.indexOf('export const CaptureShelf'), shelfSource.indexOf('async function restoreScreenshot'))
         .replace('export const CaptureShelf =', 'return'))(
-    {registerClass: cls => cls}, {BoxLayout: MotionShelfActor, Widget: EntryActor}, () => previewScale, actor => actor.measured,
+    {registerClass: cls => cls}, {BoxLayout: MotionShelfActor, Widget: EntryActor}, () => previewScale, actor => actor.measured, chromeSize,
     () => motionEnabled, actor => actor, {Timeline, TextDirection: {RTL: 1}, ContentGravity: {RESIZE_FILL: 0}},
     class { set_uniform_float(_name, _count, values) { this.radius = values[0]; } },
     {layoutManager: shelfLayout, sessionMode: {currentMode: 'user'}},
@@ -2807,7 +2834,7 @@ const newEntry = (flash = false) => {
         _thumbnail: {measured: {width: 88, height: 48}, child: {measured: {width: 80, height: 40}}},
         _image: {content: {png: true}}, _close: {}, _actions: {get_children: () => []},
         _scroll: {measured: {width: 184, height: 64}},
-        _position() { this._destination = {x: 12, y: 600}; }, get_text_direction: () => 0,
+        _position() { this._destination = {x: 12, y: 600, width: 184}; }, get_text_direction: () => 0,
         _resetTimeout() { timeoutResets++; }});
     entry._enter();
     return entry;
@@ -2874,7 +2901,7 @@ motionEnabled = true;
 let dragSurfaceDisables = 0;
 const nonSwipeFrames = [];
 const nonSwipeDismissal = Object.assign(new MotionShelf(), {
-    _live: true, _monitorIndex: 1, _area: shelfLayout.monitors[1], _destination: {x: -988, y: 668},
+    _live: true, _monitorIndex: 1, _area: shelfLayout.monitors[1], _destination: {x: -988, y: 668, width: 184},
     allocation: {x1: -988, y1: 668, x2: -804, y2: 788}, measured: {width: 184, height: 120},
     _chooser: {hide() {}}, _setInteractive() {}, _resetTimeout() {}, _after() {},
     _dragSurface: {disable() { dragSurfaceDisables++; }},

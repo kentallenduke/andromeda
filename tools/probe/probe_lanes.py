@@ -66,7 +66,10 @@ def environment(lane, mode, steps):
                SESSION_MODE='gdm' if gdm else 'user')
     if {'secondaryTopBar', 'secondaryDesks'}.intersection(steps) or mode == 'secondary-top-bar':
         env.update(MONITOR=os.getenv('MONITOR') or '2560x1600', MONITOR2='1920x1080')
-    if mode == 'gdm-card' or 'overviewDeskExit' in steps:
+    if mode == 'gdm-card':
+        # Keep the primary above the card's 1600x900 logical-pixel cutoff.
+        env['MONITOR'] = {'1': '2560x1600', '1.6666667': '2880x1800', '2': '3840x2160'}[scale]
+    elif 'overviewDeskExit' in steps:
         env['MONITOR'] = '2560x1600'
     return env
 

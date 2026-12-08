@@ -161,13 +161,16 @@ class Widget extends Signals {
     has_style_class_name(name) { return this.classes.has(name); }
     add_style_class_name(name) { this.styleChanges++; this.classes.add(name); }
     remove_style_class_name(name) { this.styleChanges++; this.classes.delete(name); }
+    get style_class() { return [...this.classes].join(' '); }
+    set style_class(names) { this.styleChanges++; this.set_style_class_name(names); }
     set_style_class_name(names) { this.classes = new Set(names.split(' ')); }
     get_children() { return []; }
 }
 St.Widget = Widget;
 const group = new Widget();
 Main.layoutManager = {uiGroup: group};
-const PopupMenu = {PopupMenu: class { open() {} }};
+Main.panel = {statusArea: {}};
+const PopupMenu = {PopupMenu: class { open() {} }, PopupSubMenu: class { open() {} }};
 const open = PopupMenu.PopupMenu.prototype.open;
 const panelClasses = new Function(`${plain(read('lib/menuOwner.js'))}\nreturn PANEL_CLASSES;`)();
 const UnifiedMenus = new Function('Main', 'St', 'PopupMenu', 'MenuOwner', 'isForeignMenu', 'PANEL_CLASSES', ...Object.keys(api),
@@ -212,6 +215,19 @@ setDynamicShell(false);
 flush();
 assert(!group.has_style_class_name('andromeda-menus-light'), 'dynamic disable updates uiGroup');
 expectStatic('dark');
+session.currentMode = 'gdm';
+setShellVariant(true);
+flush();
+expectStatic(null);
+assert(!group.has_style_class_name('andromeda-menus-light'), 'generated greeter CSS selects its own variant');
+const greeterStyleChanges = group.styleChanges;
+setShellVariant(false);
+flush();
+assert.equal(group.styleChanges, greeterStyleChanges, 'switching greeter palettes never restyles the uiGroup');
+setShellVariant(null);
+flush();
+expectStatic('dark');
+session.currentMode = 'unlock-dialog';
 setDynamicShell(true);
 menus.disable();
 flush();

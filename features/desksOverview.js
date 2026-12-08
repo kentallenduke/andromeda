@@ -25,14 +25,14 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {destroyFromStockParent} from '../lib/a11y.js';
-import {DeskIcon} from '../lib/deskIcon.js';
+import {DeskIcon, deferIconScales} from '../lib/deskIcon.js';
 import {defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
 import {RoundedBoxClip} from '../lib/roundedClip.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {addWallpaperBlur, DESKS_SIGMA} from '../lib/wallpaperBlur.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {routeSwipe} from '../lib/pullDownMenu.js';
-import {DESK_SCROLL_TIME, motionTime, easeAdjustment, easeActor, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
+import {DESK_SCROLL_TIME, motionTime, easeAdjustment, easeActor, EMPHASIZED_DECELERATE, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {MotionTrace} from '../lib/motionTrace.js';
 import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {halfPackBounds, halfSessionRegion, halfSetupPosition, oppositeSide, snapAssistCandidates, snapZoneAt, snapZoneRects, visibleTiles} from '../lib/overviewSnap.js';
@@ -48,15 +48,19 @@ const OVERVIEW_SNAP_KEY = 'window-tiling-overview-snap';
 const HALF_SETTLE_TIME = 200;
 const HALF_SETTLE_LIMIT = 2000;
 const THUMBNAIL_SCALE_FACTOR = 1.8;
-const NAME_GAP = 4;
-const NAME_HEIGHT = 20;
+const NAME_GAP = 8;
+const NAME_HEIGHT = 24;
+const NAME_GROWTH = 8;
+const NAME_PENCIL_SIZE = 12;
+const CARD_RING_OUTSET = 5;
+const CARD_CLEARANCE = 8;
 const THUMBNAIL_CLOSE = 20;
 const THUMBNAIL_ADD_RATIO = 0.47;
 // Material's disabled content opacity (38%), for New desk at the desk limit.
 const DISABLED_OPACITY = 97;
-// Below this width the strip stops shrinking thumbnails and scrolls instead, so a name
-// like "Desktop 16" still fits under each one.
-const THUMBNAIL_MIN_WIDTH = 72;
+// Scroll before the field's 1px border and 4px padding leave too little room
+// for the active "Desktop 16" at normal text size.
+const THUMBNAIL_MIN_WIDTH = 76;
 const SCROLL_STEP = 48;
 // Scroll buttons: one in the strip's start padding, one at the end of its content box,
 // before New desk. The thumbnails' viewport gives up ARROW_SIZE + ARROW_GAP for the latter.
@@ -80,6 +84,7 @@ const OVERVIEW_FLING_TIME = 425;
 // callback indefinitely on its paint or on a pending layout flag. A normal hold
 // releases after 130-150 ms; this is only the safety net for one that never does.
 const FIRST_FRAME_TIMEOUT = 500;
+const EXIT_FIRST_FRAME_TIMEOUT = 100;
 const logged = new Set();
 const unit = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 const boxAt = (x, y, width, height) => new Clutter.ActorBox({x1: x, y1: y, x2: x + width, y2: y + height});
@@ -116,6 +121,38 @@ class ThumbnailDragLayer extends St.Widget {
     vfunc_allocate(box) { this.set_allocation(box); }
 });
 
+const DeskNameContents = GObject.registerClass(
+class DeskNameContents extends St.Widget {
+    _init(label, pencil) {
+        super._init({x_expand: true, y_expand: true});
+        this.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this.label = label;
+        this.pencil = pencil;
+        this.entry = null;
+        this.add_child(label);
+        this.add_child(pencil);
+    }
+
+    vfunc_get_preferred_width() { return [0, 0]; }
+    vfunc_get_preferred_height() { return this.label.get_preferred_height(-1); }
+
+    vfunc_allocate(box) {
+        this.set_allocation(box);
+        const s = unit(), w = box.get_width(), h = box.get_height();
+        const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
+        // The field's border and padding already account for 5px per side,
+        // including when the focus border is thicker.
+        const pencilInset = (6 - 5) * s;
+        const size = NAME_PENCIL_SIZE * s;
+        const labelInset = this.pencil.opacity ? (6 + NAME_PENCIL_SIZE + 4 - 5) * s : 0;
+        if (this.entry?.visible)
+            this.entry.allocate(boxAt(0, 0, w, h));
+        else
+            this.label.allocate(boxAt(labelInset, 0, Math.max(0, w - 2 * labelInset), h));
+        this.pencil.allocate(boxAt(rtl ? pencilInset : w - pencilInset - size, Math.round((h - size) / 2), size, size));
+    }
+});
+
 const CardControls = GObject.registerClass(
 class CardControls extends St.Widget {
     _init() {
@@ -127,7 +164,8 @@ class CardControls extends St.Widget {
         this.set_allocation(box);
         const s = unit(), w = box.get_width(), h = box.get_height();
         const [ring, chip, close] = this.get_children();
-        ring.allocate(boxAt(-5 * s, -5 * s, w + 10 * s, h + 10 * s));
+        const outset = CARD_RING_OUTSET * s;
+        ring.allocate(boxAt(-outset, -outset, w + 2 * outset, h + 2 * outset));
         const [, chipWidth] = chip.get_preferred_width(30 * s);
         chip.allocate(boxAt(10 * s, 10 * s, Math.min(chipWidth, Math.max(0, w - 50 * s)), 30 * s));
         close.allocate(boxAt(w - 30 * s, 10 * s, 20 * s, 20 * s));
@@ -183,6 +221,7 @@ export class DesksOverview {
         this._cards = new Map();
         this._hoverCards = new Set();
         this._hoveredCard = this._focusedCard = null;
+        this._hoverFrame = this._hoverSampleId = 0;
         this._dragPeek = this._releasedPeek = null;
         this._refreshPending = false;
         this._deskNames = this._feature._wmSettings.get_strv('workspace-names');
@@ -198,6 +237,8 @@ export class DesksOverview {
         this._thumbnailAdds = new Map();
         this._strips = new Map();
         this._names = new Map();
+        this._nameHeight = NAME_HEIGHT * unit();
+        this._nameHeightDirty = true;
         this._thumbnailDrags = new Map();
         this._windowDrags = new Map();
         this._overviewSnapEnabled = this._settings.get_boolean(OVERVIEW_SNAP_KEY);
@@ -227,9 +268,10 @@ export class DesksOverview {
         this._patches = [];
         this._injections = new InjectionManager();
         this._later = this._tooltipSource = 0;
+        this._tooltipOwner = null;
         this._collect = null;
         this._heldPaintId = this._heldLater = this._heldTimeout = 0;
-        this._heldTransition = null;
+        this._heldTransition = this._heldScrollTransition = null;
         this._hidePaintId = this._hideLater = this._hideTimeout = 0;
         this._pendingHideDone = null;
         this._instantHalfExit = false;
@@ -245,7 +287,10 @@ export class DesksOverview {
         this._controls = Main.overview._overview.controls;
         global.stage.connectObject('before-update', () => {
             this._clipFrame++;
-        }, 'after-paint', () => this._sampleHover(), this);
+        }, 'after-paint', () => {
+            this._cancelHoverSample();
+            this._sampleHover();
+        }, this);
         // Each open rebuilds the stock workspaces, thumbnails and previews. Collect the
         // previous overview's wrappers while idle after closing; otherwise the GC lands in
         // the second frame of the next open (measured: 50-150 ms paint, 0.07 -> 0.65 jump).
@@ -385,8 +430,8 @@ export class DesksOverview {
                 this.set_allocation(box);
             feature._centreThumbnails(this, box, strip);
             const s = unit();
-            const lift = this._monitorIndex === Main.layoutManager.primaryIndex ? THUMBNAIL_LIFT : 0;
-            for (const thumbnail of this._thumbnails) {
+            const growths = this._thumbnails.map(thumbnail => feature._names.get(thumbnail)?.growth.value ?? 0);
+            for (const [index, thumbnail] of this._thumbnails.entries()) {
                 const data = feature._names.get(thumbnail);
                 if (!data)
                     continue;
@@ -398,12 +443,17 @@ export class DesksOverview {
                     x2: Math.round(x2 + ring.get_border_width(St.Side.RIGHT)),
                     y2: Math.round(y2 + ring.get_border_width(St.Side.BOTTOM)),
                 }));
-                const [, naturalWidth] = data.button.get_preferred_width(-1);
-                const width = Math.round(Math.min(naturalWidth, x2 - x1));
-                const height = Math.round(Math.max(NAME_HEIGHT * s, data.button.get_preferred_height(width)[1]));
-                // Whole pixels: a name at a half pixel renders its glyphs blurred and misshapen.
-                data.button.allocate(boxAt(Math.round(x1 + (x2 - x1 - width) / 2), Math.round(y2 + (NAME_GAP + lift) * s),
-                    width, height));
+                // Hover and focus can land on neighbors, or crossfade during a
+                // pointer move. Share the 8px expansion budget between them.
+                const neighbor = Math.max(growths[index - 1] ?? 0, growths[index + 1] ?? 0);
+                const growth = growths[index];
+                const editor = feature._editing?.thumbnail;
+                const besideEditor = editor && (editor === this._thumbnails[index - 1] || editor === this._thumbnails[index + 1]);
+                const grow = feature._editing === data ? NAME_GROWTH * s : besideEditor ? 0 :
+                    Math.floor(NAME_GROWTH * s * growth / Math.max(1, growth + neighbor));
+                const width = Math.round(x2 - x1) + 2 * grow;
+                const height = feature._nameFieldHeight(data.button, width, s);
+                data.button.allocate(boxAt(Math.round(x1) - grow, Math.round(y2 + NAME_GAP * s), width, height));
                 const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
                 const closeX = rtl ? x1 + 4 * s : x2 - (THUMBNAIL_CLOSE + 4) * s;
                 data.close.allocate(boxAt(closeX, y1 + 4 * s, THUMBNAIL_CLOSE * s, THUMBNAIL_CLOSE * s));
@@ -706,7 +756,7 @@ export class DesksOverview {
                 feature._finishHide();
                 // Stock hide() waits for _showDone while an open is in progress.
                 // Let that callback run even if first-frame setup never settles.
-                if (name === 'hide')
+                if (name === 'hide' && !feature._heldScrollTransition)
                     feature._releaseFirstFrame();
                 if (name === 'hide' && feature._instantHalfExit && this._shownState === 'SHOWING')
                     feature._adjustment.remove_transition('value');
@@ -868,7 +918,8 @@ export class DesksOverview {
                 return;
             feature._finishHide();
             feature._stopClips();
-            feature._releaseFirstFrame(false);
+            // Stock must be able to stop the exit and run its hide callback.
+            feature._releaseFirstFrame(Boolean(feature._heldScrollTransition));
             feature._gesture = true;
             feature._gestureFling = false;
             feature._hideChrome();
@@ -973,9 +1024,9 @@ export class DesksOverview {
         // so four-finger vertical input never begins an overview gesture.
         // No stage: pointer events over clients have no actor stage (AGENTS.md).
         this._swipeFilter = Clutter.Event.add_filter(null, event => {
-            if (this._enabled && Main.overview.visible &&
-                [Clutter.EventType.MOTION, Clutter.EventType.ENTER, Clutter.EventType.LEAVE].includes(event.type()))
-                global.stage.queue_redraw();
+            const type = event.type();
+            if (type === Clutter.EventType.MOTION || type === Clutter.EventType.ENTER || type === Clutter.EventType.LEAVE)
+                this._queueHoverSample();
             return this._filterSwipe(event);
         });
         this._wrapStateEase('ease');
@@ -1156,6 +1207,7 @@ export class DesksOverview {
                     this._stopSnapTrace();
             }
         }, 'hiding', () => {
+            this._cancelHoverSample();
             this._clearSnapFeedback(true);
             this._releasedPeek = null;
             this._snapAction?.outline?.destroy();
@@ -1249,6 +1301,8 @@ export class DesksOverview {
             this._cancelPendingSnap();
             this._clearHalfSession();
             this._cancelDeskDrag();
+            for (const data of this._names.values())
+                this._syncActiveName(data);
             this._queueRefresh();
         },
             'workspaces-reordered', () => {
@@ -1299,13 +1353,23 @@ export class DesksOverview {
         this._theme = St.ThemeContext.get_for_stage(global.stage);
         this._theme.connectObject('notify::scale-factor', () => {
             this._clearSnapFeedback();
+            this._invalidateNameHeight();
             this._geometryChanged();
         },
-            'changed', () => this._geometryChanged(), this);
+            'changed', () => {
+                this._invalidateNameHeight();
+                this._geometryChanged();
+            }, this);
+        this._interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        this._interfaceSettings.connectObject('changed::text-scaling-factor', () => {
+            this._invalidateNameHeight();
+            this._geometryChanged();
+        }, this);
         this._controls.connectObject('destroy', () => {
             this._cancelDeskDrag(true, this._deskDrag?.box);
             this._removeDeskDragFilter();
             this._enabled = false;
+            this._cancelHoverSample();
             this._syncMotionTrace();
             this._cancelHalfSettling();
             this._clearSnapFeedback(true);
@@ -1327,6 +1391,7 @@ export class DesksOverview {
             global.display.disconnectObject(this);
             Main.layoutManager.disconnectObject(this);
             this._theme.disconnectObject(this);
+            this._interfaceSettings.disconnectObject(this);
             if (this._later)
                 global.compositor.get_laters().remove(this._later);
             this._later = 0;
@@ -1349,6 +1414,7 @@ export class DesksOverview {
         this._controls._searchEntry.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
         this._searchShown = this._gnomeSearch = null;
         this._dashVisible = this._extension._features.get('taskbar')?._dashVisible ?? this._controls.dash.visible;
+        this._releaseDashIconScales = deferIconScales(this._controls.dash);
         // ControlsManagerLayout.vfunc_allocate measures these even when hidden.
         this._patch(this._controls._searchEntryBin, 'get_preferred_height', original => function (...args) {
             return feature._appGridActive() || feature._gnomeSearchActive() ? original.apply(this, args) : [0, 0];
@@ -1936,10 +2002,11 @@ export class DesksOverview {
                 return undefined;
             const owner = feature._workspaceScrollOwner;
             feature._stopClips();
-            feature._releaseFirstFrame(false);
+            feature._releaseFirstFrame(Boolean(feature._heldScrollTransition));
             const timed = !Main.layoutManager._startingUp && !feature._gesture && !this.gestureInProgress &&
                 ((target === 0 && this.value <= 1 && !feature._appGridActive()) || (this.value === 0 && target === 1));
             const instant = target === 0 && feature._instantHalfExit;
+            const deskExit = target === 0 && this.value === 1 && feature._closing && feature._exitScrollTarget !== null;
             const onStopped = params.onStopped;
             const result = original.call(this, target, {...params,
                 ...(instant ? {duration: 0} :
@@ -1960,6 +2027,11 @@ export class DesksOverview {
                     setTimelineBezier(transition, 0.2, 0, 0, 1);
                 if (transition && target === 1)
                     feature._holdFirstFrame(transition);
+                else if (transition && deskExit && feature._scroll.value !== feature._exitScrollTarget) {
+                    const scroll = feature._scroll.get_transition('value');
+                    if (scroll)
+                        feature._holdFirstFrame(transition, scroll);
+                }
             }
             feature._syncClips();
             return result;
@@ -2198,39 +2270,49 @@ export class DesksOverview {
         }
     }
 
-    _holdFirstFrame(transition) {
+    _holdFirstFrame(transition, scroll = null) {
         if (!this._enabled || this._adjustment.get_transition('value') !== transition)
             return;
         transition.pause();
         transition.rewind();
         this._heldTransition = transition;
+        if (scroll) {
+            // Stock starts the scroll during desk activation, before starting
+            // the zoom. Let the click's layout and restyles paint before both.
+            scroll.pause();
+            scroll.rewind();
+            this._heldScrollTransition = scroll;
+        }
         // This deadline also covers a stalled BEFORE_REDRAW after the paint.
         // Do not scale it with animation speed: it bounds setup, not motion.
-        this._heldTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FIRST_FRAME_TIMEOUT, () => {
+        const timeout = scroll ? EXIT_FIRST_FRAME_TIMEOUT : FIRST_FRAME_TIMEOUT;
+        this._heldTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeout, () => {
             if (this._heldTransition !== transition)
                 return GLib.SOURCE_REMOVE;
             this._heldTimeout = 0;
             this._releaseFirstFrame();
             return GLib.SOURCE_REMOVE;
         });
-        this._controls._updateThumbnailsBox();
-        if (this._heldTransition !== transition)
-            return;
-        for (const display of this._controls._workspacesDisplay._workspacesViews) {
-            display._updateThumbnailParams?.();
+        if (!scroll) {
+            this._controls._updateThumbnailsBox();
             if (this._heldTransition !== transition)
                 return;
+            for (const display of this._controls._workspacesDisplay._workspacesViews) {
+                display._updateThumbnailParams?.();
+                if (this._heldTransition !== transition)
+                    return;
+            }
         }
         // Like appDrawer/qsDetails, leave the paint stack before starting the
         // clock. Starting inside after-paint counts the rest of that slow frame.
         this._heldPaintId = global.stage.connect('after-paint', () => {
             if (this._heldTransition !== transition)
                 return;
-            // Finish input and thumbnail state passes queued during allocation,
-            // and paint their resulting layouts while still at zero. A desk
-            // switch explicitly releases this hold before starting its scroll.
-            if (this._later || this._feature._windows?._later || this._feature._windows?._opacityDirty ||
-                [...this._thumbnails.keys()].some(actor => actor._updateStateId)) {
+            // Opens can build new views and need their input and layout passes.
+            // A desk exit already has its views. Give the click one paint while
+            // the chrome fades independently of the zoom and scroll clocks.
+            if (!scroll && (this._later || this._feature._windows?._later || this._feature._windows?._opacityDirty ||
+                [...this._thumbnails.keys()].some(actor => actor._updateStateId))) {
                 global.stage.queue_redraw();
                 return;
             }
@@ -2259,11 +2341,14 @@ export class DesksOverview {
             GLib.source_remove(this._heldTimeout);
         this._heldTimeout = 0;
         const transition = this._heldTransition;
-        this._heldTransition = null;
+        const scroll = this._heldScrollTransition;
+        this._heldTransition = this._heldScrollTransition = null;
         try {
-            if (transition && this._enabled)
+            if (transition && !scroll && this._enabled)
                 this._controls._updateThumbnailsBox();
         } finally {
+            if (resume && scroll && this._scroll.get_transition('value') === scroll && !scroll.is_playing())
+                scroll.start();
             // A gesture, a reversed ease or disable() may have replaced it meanwhile.
             if (resume && transition && this._adjustment.get_transition('value') === transition &&
                 !transition.is_playing()) {
@@ -2337,19 +2422,24 @@ export class DesksOverview {
         // Account for it even with autohide, when it has no desktop strut.
         const availableHeight = Math.min(area.height, monitor.y + monitor.height - (side ? 0 : bar?._stashDistance ?? 0) - area.y) - dashHeight;
         const thumbnailHeight = this._thumbnailHeight(index);
+        const ringClearance = (CARD_RING_OUTSET + CARD_CLEARANCE) * s;
+        // The primary strip's translation cancels stock's top spacing and
+        // raises the thumbnails another 7px. Secondary strips start at 10%.
+        const stripTop = secondary ? Math.round(area.height * 0.1) : -(THUMBNAIL_EXTRA_RAISE + THUMBNAIL_LIFT) * s;
         const top = thumbnailHeight > 0
-            ? (secondary ? Math.round(area.height * 0.1) : 0) + thumbnailHeight + 24 * s
+            ? stripTop + Math.ceil(thumbnailHeight) + NAME_GAP * s + this._nameHeight + ringClearance
             : (secondary ? Math.round(area.height * 0.1) : Math.round((monitor.height - (area.y - monitor.y)) * 0.02) * 0.6) + 8 * s;
-        let scale = Math.min(0.7, (area.width - 128 * s) / monitor.width,
-            (availableHeight - top - 8 * s) / monitor.height);
-        scale = Math.max(0.6, scale);
-        const height = monitor.height * scale;
-        const y = Math.max((availableHeight - height) / 2, top);
+        const bottom = Math.floor(availableHeight - ringClearance);
+        const maxHeight = Math.max(1, bottom - top);
+        const scale = Math.min(0.7, Math.max(0.6, (area.width - 128 * s) / monitor.width),
+            maxHeight / monitor.height);
+        const height = Math.round(monitor.height * scale);
+        const y = Math.min(Math.max(Math.round((availableHeight - height) / 2), top), bottom - height);
         // Shell.WorkspaceBackground reserves 12px on each edge. Compensate in
         // its endpoint box so its painted card, not the outer workspace, is 0.7.
         const outerHeight = height + 24 * s;
         return {scale, width: monitor.width * scale, height,
-            outerWidth: outerHeight * monitor.width / monitor.height, outerHeight,
+            outerWidth: outerHeight * monitor.width / monitor.height, outerHeight, availableBottom: area.y + availableHeight,
             box: boxAt(side ? area.x - originalX : 0, (secondary ? 0 : area.y - monitor.y) + y - 12 * s, area.width, outerHeight)};
     }
 
@@ -4233,20 +4323,32 @@ export class DesksOverview {
         const outset = ring.get_border_width(St.Side.LEFT) + ring.get_padding(St.Side.LEFT);
         const [left, right] = viewport ? [viewport[0] - outset, viewport[1] + outset] : [0, 0];
         const drag = this._deskDrag?.box === actor ? this._deskDrag : null;
+        const nameWidths = new Map();
         if (drag?.layer) {
             drag.layer.allocate(boxAt(0, 0, actor.allocation.get_width(), actor.allocation.get_height()));
             if (viewport)
                 drag.layer.set_clip(left, -8 * s, right - left, drag.bottom + 16 * s);
+        } else if (viewport) {
+            for (const thumbnail of actor._thumbnails) {
+                const data = this._names.get(thumbnail);
+                if (data) {
+                    const {x1, x2} = thumbnail.allocation;
+                    nameWidths.set(data.button, x2 - x1);
+                }
+            }
         }
         for (const item of drag?.layer ? [] : this._stripItems(actor)) {
             const {x1, x2, y1, y2} = item.allocation;
-            if (!viewport || (x1 >= left && x2 <= right)) {
+            const nameWidth = nameWidths.get(item);
+            const growth = nameWidth === undefined ? 0 : Math.max(0, (x2 - x1 - nameWidth) / 2);
+            const clipLeft = left - growth, clipRight = right + growth;
+            if (!viewport || (x1 >= clipLeft && x2 <= clipRight)) {
                 if (item.has_clip)
                     item.remove_clip();
                 continue;
             }
-            const start = Math.min(Math.max(left, x1), x2) - x1;
-            const end = Math.max(Math.min(right, x2), x1) - x1;
+            const start = Math.min(Math.max(clipLeft, x1), x2) - x1;
+            const end = Math.max(Math.min(clipRight, x2), x1) - x1;
             item.set_clip(start, 0, end - start, y2 - y1);
         }
         const first = actor._thumbnails[0]?.allocation;
@@ -4336,12 +4438,14 @@ export class DesksOverview {
                 this._inhibitThumbnailDrag(clone);
             if (this._names.has(thumbnail))
                 continue;
-            const label = new St.Label({y_align: Clutter.ActorAlign.CENTER, x_expand: true});
+            const label = new St.Label({x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
             label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            const row = accessible(new St.BoxLayout());
-            row.add_child(label);
+            const pencil = new DeskIcon({icon_name: 'document-edit-symbolic', icon_size: NAME_PENCIL_SIZE, opacity: 0});
+            const row = new DeskNameContents(label, pencil);
             const button = accessible(new St.Button({style_class: `${PREFIX}-name`, child: row,
                 track_hover: true, can_focus: true, opacity: 255 * (1 - thumbnail.slide_position)}));
+            button.set_cursor_type(Clutter.CursorType.TEXT);
+            const growth = new St.Adjustment({actor: button, lower: 0, upper: 1, value: 0});
             const close = accessible(new St.Button({style_class: `${PREFIX}-thumbnail-close`, can_focus: false,
                 track_hover: true, reactive: false, opacity: 0, accessible_name: 'Close desk and windows',
                 child: new DeskIcon({icon_name: 'window-close-symbolic', icon_size: 12})}));
@@ -4350,9 +4454,21 @@ export class DesksOverview {
                     gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/desk-merge-symbolic.svg`), icon_size: 12})}));
             const drop = accessible(new St.Widget({style_class: `${PREFIX}-thumbnail-drop`, reactive: false, opacity: 0}));
             Shell.util_set_hidden_from_pick(drop, true);
-            const data = {box, thumbnail, button, close, merge, drop, label, entry: null, workspace: thumbnail,
-                closeHover: false, closeShown: false, mergeShown: false};
+            const data = {box, thumbnail, button, close, merge, drop, label, pencil, growth, growthTarget: 0,
+                entry: null, workspace: thumbnail, closeHover: false, closeShown: false, mergeShown: false};
             this._names.set(thumbnail, data);
+            this._nameHeightDirty = true;
+            const growthId = growth.connect('notify::value', () => {
+                pencil.opacity = this._editing === data ? 0 : Math.round(0.75 * 255 * growth.value);
+                if (button.mapped)
+                    box.queue_relayout();
+            });
+            label.clutter_text.connectObject('resource-scale-changed', () => this._invalidateNameHeight(),
+                GObject.ConnectFlags.AFTER, button);
+            button.connect('notify::mapped', () => {
+                if (button.mapped)
+                    this._invalidateNameHeight();
+            });
             const binding = thumbnail.bind_property('translation-x', button, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
             const closeBinding = thumbnail.bind_property('translation-x', close, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
             const mergeBinding = thumbnail.bind_property('translation-x', merge, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
@@ -4381,13 +4497,29 @@ export class DesksOverview {
             thumbnail.metaWorkspace.connectObject('window-added', () => this._queueRefresh(),
                 'window-removed', () => this._queueRefresh(), button);
             button.connect('destroy', () => {
+                growth.disconnect(growthId);
+                growth.remove_transition('value');
+                if (this._tooltipOwner === button)
+                    this._hideTooltip();
                 if (this._editing === data)
                     this._editing = null;
                 binding.unbind();
                 opacityBinding.unbind();
                 this._names.delete(thumbnail);
+                this._nameHeightDirty = true;
             });
-            button.connect('clicked', () => this._beginRename(data));
+            button.connect('notify::hover', () => {
+                this._syncNameGrowth(data);
+                if (!this._editing)
+                    this._showTooltip(button, true);
+            });
+            button.connect('key-focus-in', () => this._syncNameGrowth(data, true));
+            button.connect('key-focus-out', () => this._syncNameGrowth(data, false));
+            button.connect('clicked', () => {
+                if (this._tooltipOwner === button)
+                    this._hideTooltip();
+                this._beginRename(data);
+            });
             button.connect('key-press-event', (_button, event) => this._reorderName(data, event));
             close.connect('clicked', () => {
                 const index = this._workspaceIndex(data.workspace);
@@ -4407,13 +4539,41 @@ export class DesksOverview {
         }
     }
 
+    _syncNameGrowth(data, focused = data.button.has_key_focus()) {
+        const editing = this._editing === data;
+        const target = Number(editing || (!this._deskDrag?.started && (data.button.hover || focused)));
+        if (!data.button.mapped) {
+            data.growth.remove_transition('value');
+            data.growthTarget = target;
+            data.growth.value = target;
+        } else if (data.growthTarget !== target || (editing && data.growth.value !== target)) {
+            data.growthTarget = target;
+            easeAdjustment(data.growth, target, {duration: editing ? 0 : this._dragDuration(target ? 150 : 100)},
+                EMPHASIZED_DECELERATE);
+        }
+        // Editing can begin or end with the adjustment already at its target.
+        data.pencil.opacity = editing ? 0 : Math.round(0.75 * 255 * data.growth.value);
+    }
+
+    _syncActiveName(data) {
+        const active = data.thumbnail.metaWorkspace === global.workspace_manager.get_active_workspace();
+        const name = `${PREFIX}-name-active`;
+        if (active === data.button.has_style_class_name(name))
+            return;
+        data.button[active ? 'add_style_class_name' : 'remove_style_class_name'](name);
+        this._nameHeightDirty = true;
+    }
+
     _refreshName(data) {
         const index = this._workspaceIndex(data.workspace);
         if (index === null)
             return;
         const name = this._deskName(index);
-        if (data.label.text !== name)
+        this._syncActiveName(data);
+        if (data.label.text !== name) {
             data.label.text = name;
+            this._nameHeightDirty = true;
+        }
         const accessibleName = `Rename ${name}`;
         if (data.button.accessible_name !== accessibleName)
             data.button.accessible_name = accessibleName;
@@ -4601,7 +4761,7 @@ export class DesksOverview {
         const backgroundOpacity = this._half?.chrome.get(background) ?? background.opacity;
         const data = {workspace, background, chrome, wallpaperOpacity: background._backgroundGroup.opacity,
             backgroundOpacity, canFocus: workspace.can_focus, hover: false, windowHover: false,
-            exiting: this._deskExits.has(workspace.metaWorkspace)};
+            exiting: this._deskExits.has(workspace.metaWorkspace), menuAtPointer: false};
         this._cards.set(workspace, data);
         background.add_style_class_name(`${PREFIX}-card`);
         // Wallpaper never paints inside a card, including while it grows on exit.
@@ -4641,18 +4801,32 @@ export class DesksOverview {
             const desk = this._feature.addDesk();
             desk?.activate(global.get_current_time());
         });
-        chrome.chip.connect('clicked', () => {
-            if (!this._editing && this._workspaceIndex(workspace) !== null) {
-                this._ensureCardMenu(data);
-                this._refreshCardMenu(data);
-                data.menu.toggle();
-            }
-        });
+        chrome.chip.connect('clicked', () => this._toggleCardMenu(data));
+        const container = workspace._container;
+        const click = data.menuClick = new Clutter.ClickGesture({required_button: Clutter.BUTTON_SECONDARY});
+        data.menuClickBinding = container.bind_property('mapped', click, 'enabled', GObject.BindingFlags.SYNC_CREATE);
+        const isEmptyCardPoint = (x, y) => {
+            const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+            return picked === container || picked === workspace || picked === background;
+        };
+        click.connectObject('should-handle-sequence', (_gesture, event) => isEmptyCardPoint(...event.get_coords()),
+            'recognize', () => {
+                const event = click.get_point_event(0);
+                const [x, y] = event.get_coords();
+                if (isEmptyCardPoint(x, y))
+                    this._toggleCardMenu(data, {position: [Math.round(x), Math.round(y)], triggerEvent: event});
+            }, chrome);
+        container.add_action(click);
         chrome.add.connect('notify::hover', () => this._showTooltip(chrome.add));
         chrome.add.connect('destroy', () => this._hideTooltip());
         workspace.connectObject('key-focus-in', () => this._queueHover(data), 'key-focus-out', () => this._queueHover(data),
             'key-press-event', (_actor, event) => {
-                if (this._half || global.stage.key_focus !== workspace || ![Clutter.KEY_Delete, Clutter.KEY_BackSpace].includes(event.get_key_symbol()))
+                if (global.stage.key_focus !== workspace)
+                    return Clutter.EVENT_PROPAGATE;
+                const key = event.get_key_symbol();
+                if (key === Clutter.KEY_Menu || key === Clutter.KEY_F10 && event.get_state() & Clutter.ModifierType.SHIFT_MASK)
+                    return this._toggleCardMenu(data, {triggerEvent: event}) ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
+                if (this._half || key !== Clutter.KEY_Delete && key !== Clutter.KEY_BackSpace)
                     return Clutter.EVENT_PROPAGATE;
                 const index = this._workspaceIndex(workspace);
                 if (index === null)
@@ -4663,6 +4837,26 @@ export class DesksOverview {
                 this._cards.delete(workspace);
                 this._destroyCard(data, false);
             }, this);
+    }
+
+    _toggleCardMenu(data, {position, triggerEvent} = {}) {
+        if (!data.chrome.chip.reactive || this._editing || this._workspaceIndex(data.workspace) === null)
+            return false;
+        this._ensureCardMenu(data);
+        this._refreshCardMenu(data);
+        const {menu} = data;
+        if (menu.isOpen) {
+            menu.close();
+        } else {
+            data.menuAtPointer = Boolean(position);
+            menu.open({triggerEvent});
+            if (position) {
+                // PopupMenu.open() resets the anchor to the chip.
+                Main.layoutManager.setDummyCursorGeometry(...position, 0, 0);
+                menu._boxPointer.setPosition(Main.layoutManager.dummyCursor, 0);
+            }
+        }
+        return true;
     }
 
     _ensureCardMenu(data) {
@@ -4676,7 +4870,11 @@ export class DesksOverview {
         data.menu = menu;
         data.menus = new PopupMenu.PopupMenuManager(chrome.chip);
         data.menus.addMenu(menu);
-        menu.connectObject('open-state-changed', (_menu, open) => { chrome.chip.checked = open; }, chrome.chip);
+        menu.connectObject('open-state-changed', (_menu, open) => {
+            chrome.chip.checked = open && !data.menuAtPointer;
+            if (!open)
+                data.menuAtPointer = false;
+        }, chrome.chip);
         menu.connect('menu-closed', () => this._queueMenuAction(data));
         menu.addAction('Rename', () => this._afterMenu(data, () => this._beginRename(data)));
         data.combine = menu.addAction('', () => this._afterMenu(data,
@@ -4772,7 +4970,12 @@ export class DesksOverview {
         if (!data.entry) {
             this._createRenameEntry(data, data.button ? `${PREFIX}-name-entry` : `${PREFIX}-rename`);
             const row = (data.button ?? data.chrome.chip).child;
-            row.insert_child_at_index(data.entry, data.button ? 1 : 2);
+            if (data.button) {
+                row.entry = data.entry;
+                row.add_child(data.entry);
+            } else {
+                row.insert_child_at_index(data.entry, 2);
+            }
         }
         // A search that just ended still fades its results out; stock hides them at the end of that
         // fade, and the unmap resets the search, which drops the key focus. Finish the fade now, as
@@ -4784,12 +4987,17 @@ export class DesksOverview {
             controller.visible = false;
         }
         this._editing = data;
+        if (this._tooltipOwner)
+            this._hideTooltip();
         this._queueRefresh();
         data.entry.text = limitDeskName(this._feature.getName(index));
         data.initialName = data.entry.text;
         data.label.hide();
         data.entry.show();
-        data.button?.add_style_class_name(`${PREFIX}-name-editing`);
+        if (data.button) {
+            data.button.add_style_class_name(`${PREFIX}-name-editing`);
+            this._syncNameGrowth(data);
+        }
         data.entry.grab_key_focus();
     }
 
@@ -4806,6 +5014,7 @@ export class DesksOverview {
         data.label.show();
         if (data.button) {
             data.button.remove_style_class_name(`${PREFIX}-name-editing`);
+            this._syncNameGrowth(data);
             this._refreshName(data);
         } else {
             this._refreshCard(data);
@@ -4843,28 +5052,57 @@ export class DesksOverview {
         this._syncHover(data);
     }
 
-    _cardContainsPoint(data, px, py) {
+    _cardContainsPoint(data, px, py, hover = false) {
         const {background} = data;
-        if (!background.mapped || !background.has_allocation() || this._workspaceIndex(data.workspace) === null)
+        if (!background.mapped || this._workspaceIndex(data.workspace) === null)
+            return false;
+        if (hover && data.hoverFrame === this._hoverFrame) {
+            const [left, top, right, bottom] = data.hoverBounds;
+            return px >= left && px < right && py >= top && py < bottom;
+        }
+        if (!background.has_allocation())
             return false;
         const [x, y] = background.get_transformed_position();
         const [width, height] = background.get_transformed_size();
+        if (hover) {
+            data.hoverBounds = [x, y, x + width, y + height];
+            data.hoverFrame = this._hoverFrame;
+        }
         return px >= x && px < x + width && py >= y && py < y + height;
     }
 
-    _sampleHover() {
+    _queueHoverSample() {
+        if (this._hoverSampleId || !this._enabled || !Main.overview.visibleTarget ||
+            this._adjustment.value !== 1 || this._closing)
+            return;
+        this._hoverSampleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._hoverSampleId = 0;
+            this._sampleHover(false);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _cancelHoverSample() {
+        if (this._hoverSampleId)
+            GLib.source_remove(this._hoverSampleId);
+        this._hoverSampleId = 0;
+    }
+
+    _sampleHover(painted = true) {
         if (!this._enabled)
             return;
         // Workspace._init leaves the Workspace non-reactive, with reactive
         // previews/container below it. Parent enter/leave is not whole-card hover:
         // crossings between descendants must not clear it, nor include New desk.
-        // Read transformed rectangles after paint, when allocation is complete.
-        // Scrolls also paint, so a stationary pointer follows the card beneath it.
+        // Reuse transformed bounds between paints. Scrolls and other geometry
+        // changes paint, so a stationary pointer follows the card beneath it.
+        if (painted)
+            this._hoverFrame++;
         let hovered = null;
         if (Main.overview.visibleTarget && this._adjustment.value === 1 && !this._closing && !this._gnomeSearchActive()) {
             const [px, py] = global.get_pointer();
             for (const data of this._cards.values()) {
-                if (this._cardContainsPoint(data, px, py)) {
+                if (this._cardContainsPoint(data, px, py, true)) {
                     hovered = data;
                     break;
                 }
@@ -5087,6 +5325,8 @@ export class DesksOverview {
             this._refreshName(data);
             this._syncThumbnailClose(data);
         }
+        if (this._nameHeightDirty)
+            this._measureNameHeight();
         // A card can arrive after shown (append, reorder, or deferred setup).
         // Inherit settled chrome even when value=1 produces no new notification.
         this._settleChrome();
@@ -5116,6 +5356,36 @@ export class DesksOverview {
             }
         }
         this._changedParents.clear();
+    }
+
+    _invalidateNameHeight() {
+        this._nameHeightDirty = true;
+        this._queueRefresh();
+    }
+
+    _nameFieldHeight(button, width, s) {
+        const theme = button.get_theme_node();
+        const border = theme.get_border_width(St.Side.TOP) + theme.get_border_width(St.Side.BOTTOM);
+        // The button measures the label plus its current border. Keep the
+        // field the same height when hover gives way to focus or editing.
+        const preferred = button.get_preferred_height(width)[1] + 4 * s - border;
+        return Math.round(Math.max(NAME_HEIGHT * s, preferred));
+    }
+
+    _measureNameHeight() {
+        const s = unit();
+        let height = NAME_HEIGHT * s;
+        for (const {button} of this._names.values()) {
+            if (button.get_stage())
+                height = Math.max(height, this._nameFieldHeight(button, -1, s));
+        }
+        this._nameHeightDirty = false;
+        if (height !== this._nameHeight) {
+            this._nameHeight = height;
+            this._geometryChanged();
+            for (const box of this._thumbnails.keys())
+                box.queue_relayout();
+        }
     }
 
     _geometryChanged() {
@@ -5167,17 +5437,23 @@ export class DesksOverview {
         this._syncProgress();
     }
 
-    _showTooltip(button) {
-        this._hideTooltip();
-        if (!button.hover || !button.reactive || this._deskDrag?.started)
+    _showTooltip(button, below = false) {
+        if (!button.hover || !button.reactive || this._deskDrag?.started) {
+            if (this._tooltipOwner === button)
+                this._hideTooltip();
             return;
+        }
+        this._hideTooltip();
+        this._tooltipOwner = button;
         this._tooltipSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
             this._tooltipSource = 0;
-            if (button.mapped && button.reactive) {
+            if (button.mapped && button.reactive && button.hover && !this._editing) {
                 this._tooltip.text = button.accessible_name;
-                this._tooltip.set_size(-1, -1);
-                const [, width] = this._tooltip.get_preferred_width(-1);
-                const [, height] = this._tooltip.get_preferred_height(width);
+                this._tooltip.ensure_style();
+                const theme = this._tooltip.get_theme_node();
+                const text = this._tooltip.clutter_text;
+                const [, width] = theme.adjust_preferred_width(...text.get_preferred_width(-1));
+                const [, height] = theme.adjust_preferred_height(...text.get_preferred_height(-1));
                 const [x, y] = button.get_transformed_position();
                 const [buttonWidth, buttonHeight] = button.get_transformed_size();
                 let left = x + (buttonWidth - width) / 2;
@@ -5189,7 +5465,7 @@ export class DesksOverview {
                 const {y: workTop, height: workHeight} = workArea ?? monitor ?? {y: 0, height: global.stage.height};
                 const gap = 8 * unit();
                 let top = y - height - gap;
-                if (top < workTop)
+                if (below || top < workTop)
                     top = y + buttonHeight + gap;
                 const maxTop = Math.max(workTop, Math.floor(workTop + workHeight - height));
                 top = Math.clamp(Math.round(top), workTop, maxTop);
@@ -5205,6 +5481,7 @@ export class DesksOverview {
         if (this._tooltipSource)
             GLib.source_remove(this._tooltipSource);
         this._tooltipSource = 0;
+        this._tooltipOwner = null;
         this._tooltip.hide();
     }
 
@@ -5235,6 +5512,8 @@ export class DesksOverview {
         if (!restore)
             return;
         data.workspace.disconnectObject(this);
+        data.menuClickBinding.unbind();
+        data.workspace._container.remove_action(data.menuClick);
         data.background.remove_style_class_name(`${PREFIX}-card`);
         data.background.opacity = data.backgroundOpacity;
         data.background._backgroundGroup.opacity = data.wallpaperOpacity;
@@ -5246,6 +5525,9 @@ export class DesksOverview {
         this._cancelDeskDrag(true);
         this._removeDeskDragFilter();
         this._enabled = false;
+        this._releaseDashIconScales();
+        this._releaseDashIconScales = null;
+        this._cancelHoverSample();
         this._clearExitScroll();
         this._instantHalfExit = false;
         this._syncMotionTrace();
@@ -5287,6 +5569,7 @@ export class DesksOverview {
         Main.layoutManager.overviewGroup.disconnectObject(this);
         Main.overview.disconnectObject(this);
         this._theme.disconnectObject(this);
+        this._interfaceSettings.disconnectObject(this);
         global.stage.disconnectObject(this);
         this._adjustment.disconnectObject(this);
         this._scroll.disconnectObject(this);

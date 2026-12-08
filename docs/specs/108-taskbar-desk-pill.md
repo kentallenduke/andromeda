@@ -381,3 +381,76 @@ motion), but the menu vanishes at once. Cause: `_setShown(false)` leaves the men
 - The closing sheet cancels pending layout updates and keeps its last layout through the fade when a desk is removed.
 - The pill's own Disappear motion and its menu-closed glyph motion are unchanged (`_menuChanged(false)` already skips
   the M1 close glyph while the pill is not shown).
+
+## Rev — Paint the desk menu before its open ease (2026-12-07)
+
+Cold opens could paint the transparent starting pose and then jump to the fully open sheet.
+The first warm paint could start the fade while initial card focus and scroll-arrow layout were still queued.
+Wait for that work and the resulting paint on the menu's output, then start the same 150 ms fade and scale
+before the next redraw. Closing or destroying the menu during setup cancels the pending start.
+
+## Rev — Paint the desk menu before its close ease (2026-12-07)
+
+The close could spend its fade on the frame that releases the popup grab and clears focus and checked styles.
+Keep the cards in place through that paint, then start the 150 ms fade and scale from the taskbar-facing edge.
+A deadline lets the close finish if the output stops painting. Reopening or hiding the pointer cancels the pending start.
+An instant close still hides the sheet immediately.
+
+## Rev 4 (2026-12-07): the pill collapses while an auto-hiding bar slides away; no pill in the overview
+
+User: "when taskbar is set to autohide and the virtual desk button on the taskbar is highlighted, moving your cursor
+above the taskbar stops the virtual desk button animation from playing. Also, on the Googlebook, if you enter overview
+mode, the virtual desk button goes away. Let's mimick this behavior".
+
+### A. Collapse during the auto-hide slide
+- Today a bar that starts hiding sets `_hidden`, and the pill treats that as blocked: `_animates()` turns false and
+  `queueSnap()` runs `finishMotion(true)`, so an expanded or half-collapsed pill jumps to collapsed as the bar starts its
+  300 ms stash slide. This happens whenever the bar hides while the pill is still open or still collapsing: the 400 ms
+  hide delay has already run out (the pointer left the bar earlier, for example while the desk menu held it up), or a
+  hold such as the menu ends at the moment the bar hides.
+- New rule: while the bar is still visible and mapped and sliding away, the pill collapses with its normal 200 ms
+  collapse (`DESK_PILL_SLIDE_CURVE`), from wherever it is. Input stays off, and nothing re-expands it (`_usable()` stays
+  false). An appear or disappear motion that is running keeps running too.
+- The stash slide (300 ms) outlasts the collapse, so the pill normally lands collapsed before the bar leaves. When the
+  slide finishes, the bar hides, and the existing snap on `notify::mapped` false ends any motion that is left. A hide with
+  no animation (reduced motion, animations off, fullscreen, session end) still snaps as today.
+- A desk pin held when the bar starts hiding is still released at once (the bar's hide finishes the alignment slide).
+  This rule changes only the pill's own collapse.
+- Side taskbars follow the same rule.
+
+### B. No pill in the overview
+- From the overview's `showing` to its `hiding`, `deskPillState().shown` is false on every bar, including with
+  "Always show desk button" on. The pill runs its Disappear motion while the overview opens, and its Appear motion when
+  the overview starts to hide. That includes gesture-driven overview: a swipe that is canceled emits `hiding` as well.
+- Drive it from `Main.overview.visibleTarget`. Sync the pills directly in the `showing` and `hiding` handlers instead of
+  through the idle, so the motion starts together with the overview's own motion.
+- If the bar is stashed (auto-hide) when the overview starts showing, it slides in without the pill: the pill is
+  already gone and must not play its Disappear motion on the incoming bar.
+- An open desk menu closes with its normal animated close (Rev 3), as when the pill leaves for any other reason.
+- `canShowDeskPill()` keeps its meaning. The taskbar's right-click toggles and the menu anchoring rules are unchanged.
+
+### Testing (Rev 4)
+- Probe `taskbarDeskPill`, with `taskbar-always-show` false and a window under the bar:
+  - Hover the pill so it expands, then move the pointer above the bar while the hide delay has already run out (open
+    the desk menu, move away, close it with Esc). Sample the pill's progress each frame while the bar slides: it falls
+    through at least three in-between values, the bar's translation is still changing during those samples, and
+    the pill ends collapsed and hidden with no CRITICAL.
+  - The same case with `enable-animations` off snaps, as today.
+- Overview: open the overview with the pill shown (two desks, and again with one desk and "Always show" on). Sample
+  presence: it eases from 1 to 0 during the opening and the slot ends hidden. On hide it eases back to 1. Repeat with
+  the bar stashed first: no presence frames between 0 and 1 while the bar slides in. Repeat on a side bar.
+- At scale 1, 1.667 and 2.
+
+### C. Desk-switch motion on an auto-hiding bar
+
+User: "when taskbar is set to autohide, switching virtual desks will not play the animation for switching desks on the button".
+Switching from the covered desk to the empty desk plays S1 next and shows the number roll as the bar slides in.
+Switching from the empty desk to the covered desk plays S1 previous and shows the number roll as the bar slides away.
+With the pointer holding the bar open, keyboard switches in both directions play S1 and show the number roll.
+
+## Rev — Overview timing with the taskbar present (2026-12-07)
+
+The overview probe checks the rendered state against its Clutter tick and records wall time and late paints for diagnosis.
+With the taskbar off and no icon geometry, consecutive paints jumped from 0.036 to 0.587 during a 146 ms frame gap.
+That crossing satisfies the timed sample if both rendered previews still follow the expected fallback path.
+Finger-driven samples still require their requested progress, and the desk pill keeps its specified motion.

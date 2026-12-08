@@ -156,8 +156,12 @@ export class SystemTrayFeature {
             .sort((a, b) => category(a.item) - category(b.item) || a.order - b.order);
         for (const child of this._grid.get_children())
             this._grid.remove_child(child);
-        this._visible.forEach(({button}, index) => this._grid.layout_manager.attach(button,
-            index % 4, Math.floor(index / 4), 1, 1));
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const columns = Math.min(4, this._visible.length);
+        this._visible.forEach(({button}, index) => {
+            const column = index % 4;
+            this._grid.layout_manager.attach(button, rtl ? columns - 1 - column : column, Math.floor(index / 4), 1, 1);
+        });
         if (focused && this._visible.includes(focused))
             focused.button.grab_key_focus();
         this._panel.visible = this._visible.length > 0;

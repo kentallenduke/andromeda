@@ -56,6 +56,7 @@ class Actor extends Signals {
 
     remove_action(pan) { assert(this.pan === pan, 'remove attached gesture'); this.pan = null; }
     remove_transition(name) { assert(['translation-x', 'opacity'].includes(name), 'known transition'); }
+    get_transition() { return null; }
 }
 
 {
@@ -245,6 +246,7 @@ function fixture({banner = false, collapsed = false, expanded = false, phone = f
         _resizeTray: change => change(),
         hoverHolds: [],
         _holdHover(swiping) { this.hoverHolds.push(swiping); },
+        _bannerBehavior: {released: 0, swipeReleased() { this.released++; }},
     };
     const feature = new SwipeFeature({_features: new Map([['notifications', tray]])}, {});
     feature._helpers = new Map();
@@ -510,4 +512,34 @@ for (const drag of [359, 360, 400]) {
     assert(owner.closed === 1, 'banner closes after its own ease');
     helper.destroy();
 }
-print('Notification swipe: magnetic drag, singleton, collapsed and expanded fly-outs, teardown, reduced motion and plain banner PASS');
+// Spec 03 Rev 2026-12-07: banners dismiss past 35% of their width or at 300 dp/s, and a
+// spring-back tells the banner timer to stop counting the pointer's hover.
+for (const [label, moves, rest, dismissed] of [
+    ['a slow 140 px drag (39%) dismisses a banner', [[140, 1000]], 150, true],
+    ['a slow 100 px drag (28%) springs a banner back', [[100, 1000]], 150, false],
+    ['a 60 px stroke at ~440 px/s dismisses a banner', [[20, 40], [20, 40], [20, 40]], 10, true],
+]) {
+    const {owner, begin, move, end, tray, helper} = fixture({banner: true});
+    begin();
+    for (const [delta, ms] of moves)
+        move(delta, ms);
+    end(rest);
+    plainEases.at(-1).onComplete();
+    assert(owner.closed === Number(dismissed), label);
+    assert(tray._bannerBehavior.released === Number(!dismissed),
+        dismissed ? 'a dismissed banner leaves its timer alone' : 'a banner that springs back releases its hover pause');
+    assert(dismissed || (owner.translation_x === 0 && owner.opacity === 255), 'a sprung-back banner is whole again');
+    helper.destroy();
+}
+{
+    // Tray cards keep Android's 60%: the same slow 140 px drag on a phone card without tray surfaces springs back.
+    const {owner, begin, move, end, tray, helper} = fixture({phone: true});
+    tray._swipeSurfaces = () => null;
+    begin();
+    move(140, 1000);
+    end(150);
+    plainEases.at(-1).onComplete();
+    assert(owner.closed === 0 && tray._bannerBehavior.released === 0, 'tray cards keep the 60% distance');
+    helper.destroy();
+}
+print('Notification swipe: magnetic drag, singleton, collapsed and expanded fly-outs, teardown, reduced motion, plain banner and banner thresholds PASS');
