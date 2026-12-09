@@ -106,9 +106,12 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     const enabled = [];
     const disabled = [];
     const errors = [];
+    const logs = [];
+    const featureTimes = new Map([['app-drawer', 5], ['calendar', 8], ['clipboard', 2], ['quick-settings', 6]]);
+    let monotonicTime = 0;
     const appLifecycle = [];
     const filesComputerSyncs = [];
-    const off = new Set();
+    const off = new Set(['debug-motion-trace', 'setup-rerun-requested']);
     const iconReloads = [];
     const themeHandlers = new Map();
     const St = {Settings: {get: () => ({})}, Icon: class {}, TextureCache: {get_default: () => ({
@@ -119,9 +122,16 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         disconnectObject: owner => themeHandlers.delete(owner),
     })}};
     let signal = 0;
+    const settingsSignals = new Map();
     const settings = {get_boolean: key => !off.has(key), get_string: () => 'finished', get_user_value: () => null,
-        connect: () => ++signal, disconnect() {}};
-    const main = {sessionMode: {currentMode: mode, connectObject() {}, disconnectObject() {}},
+        connect(name, callback) {
+            settingsSignals.set(++signal, {name, callback});
+            return signal;
+        },
+        disconnect: id => settingsSignals.delete(id)};
+    const main = {sessionMode: {currentMode: mode,
+        connectObject(_signal, callback) { this.updated = callback; },
+        disconnectObject() { this.updated = null; }},
         layoutManager: {_startingUp: false, disconnectObject() {},
             uiGroup: {add_style_class_name() {}, remove_style_class_name() {}}},
         extensionManager: {lookup: () => ({state: 1, enabled: true})}};
@@ -141,18 +151,18 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         return true;
     };
     const loadFeature = path => new Promise(resolve => requests.push({path, resolve}));
-    const glib = {idle_add: () => 1, source_remove() {}};
+    const glib = {idle_add: () => 1, source_remove() {}, get_monotonic_time: () => monotonicTime};
     const ExtensionClass = new Function('Gio', 'GLib', 'St', 'Extension', 'Main', 'ExtensionState',
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
-        'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold',
+        'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold', 'console',
         loaderSource)(Gio, glib, St, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
         class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
         shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
-        (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {});
+        (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {}, {log: line => logs.push(line)});
     const extension = new ExtensionClass();
     const resolve = request => {
         const entry = registry.find(item => item.path === request.path);
@@ -163,19 +173,36 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
                     assert(this.owner.powerSaver, 'shared Power Saver watch must exist before dark-theme.enable');
                 if (entry.name === 'app-drawer')
                     assert(this.owner._features.has('taskbar'), 'taskbar must exist before drawer.enable');
+                monotonicTime += (featureTimes.get(entry.name) ?? 1) * 1000;
                 enabled.push(entry.name);
                 this.enabled = true;
             }
-            disable() { disabled.push(entry.name); }
+            disable() {
+                monotonicTime += (featureTimes.get(entry.name) ?? 1) * 1000;
+                disabled.push(entry.name);
+            }
         }};
         if (entry.name === 'app-uninstall')
             module.stopAppUninstall = () => {};
         request.resolve(module);
     };
-    return {extension, requests, enabled, disabled, errors, off, resolve, main, appLifecycle, filesComputerSyncs,
-        iconReloads, themeHandlers};
+    return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, filesComputerSyncs,
+        iconReloads, themeHandlers, setBoolean(key, value) {
+            if (value)
+                off.delete(key);
+            else
+                off.add(key);
+            for (const {name, callback} of settingsSignals.values()) {
+                if (name === `changed::${key}`)
+                    callback(settings, key);
+            }
+        }, setMode(mode) {
+            main.sessionMode.currentMode = mode;
+            main.sessionMode.updated();
+        }};
 }
 const gdm = loaderFixture('gdm');
+gdm.off.delete('debug-motion-trace');
 gdm.extension.enable();
 let quickSettingsReady = false;
 const quickSettingsReadyPromise = gdm.extension.featureReady('quick-settings').then(feature => {
@@ -202,6 +229,10 @@ await gdm.extension.featureReady('magic-pointer').then(() => {
 }, error => assert(error.message.includes('not enabled'), 'mode rejection must explain the disabled feature'));
 assert(!gdm.errors.length && gdm.enabled.join(',') === registry.filter(entry => entry.modes.includes("'gdm'"))
     .map(entry => entry.name).join(','), 'out-of-order imports must preserve feature enable order');
+const startupTimings = gdm.extension._lastFeatureTimings;
+assert(startupTimings.reason === 'startup' && startupTimings.items.map(item => item.name).join(',') === gdm.enabled.join(',') &&
+    gdm.logs.join('\n') === `andromeda: startup enable ${gdmModuleCount + 5} ms: quick-settings 6`,
+'cold feature imports produce one startup timing batch and one journal line');
 // St.Icon reloads only themed icons on an icon theme change; the runtime reloads the tinted file icons.
 globalThis.global ??= {stage: {}};
 gdm.themeHandlers.get(gdm.extension)();
@@ -213,6 +244,10 @@ assert(!gdm.extension._panelEdges, 'GDM disables the shared panel edges');
 assert(!gdm.themeHandlers.size, 'disable stops following icon theme changes');
 assert(gdm.enabled.length + 1 === gdm.disabled.length && gdm.disabled.at(-1) === 'battery-model',
     'every loaded GDM feature and the shared battery model must disable');
+assert(gdm.extension._lastFeatureTimings.reason === 'shutdown' &&
+    gdm.extension._lastFeatureTimings.items.map(item => item.name).join(',') === gdm.disabled.slice(0, -1).join(',') &&
+    gdm.logs.at(-1) === `andromeda: shutdown disable ${gdmModuleCount + 5} ms: quick-settings 6`,
+'feature teardown times the reverse-order calls');
 assert(!gdm.filesComputerSyncs.length, 'GDM must never sync the Files Computer provider');
 
 const cancelled = loaderFixture('user');
@@ -239,36 +274,109 @@ assert(cancelled.extension._features.has('taskbar') && cancelled.extension._feat
 cancelled.extension.disable();
 assert(!cancelled.errors.length, 'loader lifecycle must not log errors');
 
+const coldLock = loaderFixture('user');
+coldLock.off.delete('debug-motion-trace');
+coldLock.off.add('rambler-enabled');
+coldLock.off.add('peripheral-battery-enabled');
+coldLock.extension.enable();
+const colors = coldLock.requests.find(request => request.path === 'dynamicColor.js');
+for (const request of coldLock.requests) {
+    if (request !== colors)
+        coldLock.resolve(request);
+}
+const loading = coldLock.extension._loadingFeatures;
+await until(() => loading.size === 1 && loading.has(colors.path));
+assert(coldLock.extension._features.has('phone'), 'Phone Link is enabled before locking');
+coldLock.setBoolean('rambler-enabled', true);
+const dictation = coldLock.requests.find(request => request.path === 'rambler.js');
+coldLock.setMode('unlock-dialog');
+assert(coldLock.extension._featureTimingBatch?.reason === 'lock' && loading.has(dictation.path),
+    'a lock-relevant import keeps the lock batch open');
+coldLock.setBoolean('phone-enabled', false);
+coldLock.setBoolean('peripheral-battery-enabled', true);
+assert(!coldLock.extension._features.has('phone'), 'the settings signal disables Phone Link while locked');
+coldLock.resolve(coldLock.requests.find(request => request.path === 'peripheralBattery.js'));
+await until(() => coldLock.extension._features.has('peripheral-battery'));
+coldLock.resolve(colors);
+await until(() => !loading.has(colors.path));
+const coldLockTimings = coldLock.extension._lastFeatureTimings;
+assert(loading.size === 1 && loading.has(dictation.path) && !coldLock.extension._featureTimingBatch &&
+    coldLockTimings?.reason === 'lock' && coldLockTimings.items.some(item => item.name === 'dynamic-color') &&
+    coldLockTimings.items.every(item => !['phone', 'peripheral-battery'].includes(item.name)),
+'the lock batch finishes before the user-only import and excludes warm and cold settings work');
+coldLock.resolve(dictation);
+await until(() => !loading.size);
+assert(coldLock.extension._lastFeatureTimings === coldLockTimings && !coldLock.extension._features.has('rambler'),
+    'the late user-only import leaves the completed lock timings and locked registry alone');
+coldLock.extension.disable();
+assert(!coldLock.errors.length, 'the cold lock and settings changes must not log errors');
+
 const toggled = loaderFixture('user');
 toggled.extension.enable();
 assert(toggled.filesComputerSyncs.length === 1 && toggled.filesComputerSyncs[0] === true,
     'user-mode enable must sync the Files Computer provider with true');
-toggled.off.add('app-drawer-enabled');
-toggled.extension._syncFeatures();
+toggled.setBoolean('app-drawer-enabled', false);
 for (const request of [...toggled.requests].reverse())
     toggled.resolve(request);
 await until(() => !toggled.extension._loadingFeatures.size);
 assert(!toggled.enabled.includes('app-drawer'), 'a key switched off while importing must stay off');
-toggled.off.delete('app-drawer-enabled');
-toggled.extension._syncFeatures();
+assert(toggled.extension._lastFeatureTimings.reason === 'startup' && toggled.extension._lastFeatureTimings.total > 0 &&
+    !toggled.logs.length, 'trace off still exposes probe timings without logging');
+toggled.setBoolean('app-drawer-enabled', true);
 assert(toggled.extension._features.has('app-drawer'), 'a completed import must support warm key toggles');
 assert(await toggled.extension.featureReady('app-drawer') === toggled.extension._features.get('app-drawer'),
     'warm key toggles must expose the new enabled instance');
 const restoreBeforeLock = toggled.extension._features.get('session-restore');
-toggled.main.sessionMode.currentMode = 'unlock-dialog';
-toggled.extension._syncFeatures();
+const expectedUnlockNames = toggled.extension._unlockFeatureNames().join(',');
+toggled.off.delete('debug-motion-trace');
+toggled.setMode('unlock-dialog');
 await toggled.extension.featureReady();
 assert(!toggled.extension._features.has('app-drawer'), 'lock must remove the user-only feature');
 assert(toggled.extension._features.get('session-restore') === restoreBeforeLock,
     'locking keeps the session recorder and its watchers alive');
-toggled.main.sessionMode.currentMode = 'user';
-toggled.extension._syncFeatures();
+const lockTimings = toggled.extension._lastFeatureTimings;
+assert(lockTimings.reason === 'lock' && lockTimings.items.every(item => item.action === 'disable') &&
+    lockTimings.items.map(item => item.name).join(',') === expectedUnlockNames &&
+    toggled.logs.join('\n') === `andromeda: lock disable ${lockTimings.total} ms: calendar 8, app-drawer 5`,
+'lock times every removed feature and logs only calls over 2 ms in descending order');
+toggled.setMode('user');
 assert((await toggled.extension.featureReady('app-drawer')).enabled,
     'readiness after a session pop must return the recreated feature');
 assert(toggled.appLifecycle.filter(([event]) => event === 'enable').length === 1 &&
     toggled.extension._powerSaverAnimations, 'app animation ownership must survive lock and unlock without restarting');
 assert(toggled.extension._features.get('session-restore') === restoreBeforeLock,
     'unlocking keeps the original session recorder without offering again');
+const unlockTimings = toggled.extension._lastFeatureTimings;
+toggled.setMode('user');
+assert(toggled.extension._lastFeatureTimings === unlockTimings && unlockTimings.reason === 'unlock' &&
+    unlockTimings.total === lockTimings.total && unlockTimings.items.every(item => item.action === 'enable') &&
+    unlockTimings.items.map(item => item.name).join(',') === expectedUnlockNames && toggled.logs.length === 2 &&
+    toggled.logs[1] === `andromeda: unlock enable ${unlockTimings.total} ms: calendar 8, app-drawer 5`,
+'unlock records one complete enable batch that survives an unchanged mode update');
+// Lock animation can defer the lock sync until after the session has already unlocked.
+const drawerBeforeQuickLock = toggled.extension._features.get('app-drawer');
+const syncFeatures = toggled.extension._syncFeatures;
+let deferredLockSync;
+toggled.extension._syncFeatures = function () {
+    if (toggled.main.sessionMode.currentMode === 'unlock-dialog') {
+        deferredLockSync = () => syncFeatures.call(this);
+        return;
+    }
+    syncFeatures.call(this);
+};
+toggled.setMode('unlock-dialog');
+assert(deferredLockSync && toggled.extension._features.get('app-drawer') === drawerBeforeQuickLock,
+    'the lock sync is deferred while user features are still active');
+toggled.setMode('user');
+const quickUnlockTimings = toggled.extension._lastFeatureTimings;
+deferredLockSync();
+delete toggled.extension._syncFeatures;
+assert(quickUnlockTimings !== unlockTimings && quickUnlockTimings.reason === 'unlock' &&
+    quickUnlockTimings.total === 0 && quickUnlockTimings.items.length === 0 &&
+    toggled.extension._lastFeatureTimings === quickUnlockTimings &&
+    toggled.extension._features.get('app-drawer') === drawerBeforeQuickLock &&
+    toggled.logs.slice(2).join('\n') === 'andromeda: lock disable 0 ms\nandromeda: unlock enable 0 ms',
+'a superseded lock and its quick unlock each log an empty batch that survives the deferred sync');
 // The lock screen's disable completes its unlock run, which pops the session
 // mode and re-enters _syncFeatures; that inner sync must not disable it again.
 const reentrant = toggled.extension._features.get('app-drawer');
@@ -290,6 +398,7 @@ assert(toggled.appLifecycle.at(-1)[0] === 'disable' && toggled.appLifecycle.at(-
 assert(toggled.filesComputerSyncs.length === 2 && toggled.filesComputerSyncs[1] === false,
     'real extension turn-off must sync the Files Computer provider with false');
 print('lazy feature loading: PASS (mode, ordering, keys, cancellation, readiness, warm lookup, session pop)');
+print('feature timings: PASS (cold startup, lock imports, settings isolation, unlock, deferred lock sync, teardown, trace gating, sorted slow calls)');
 
 let present;
 const cover = {ready: new Promise(resolve => { present = resolve; }), disable() { present(); }};
@@ -435,6 +544,7 @@ function colorFixture(holdWrites = false) {
                 handlers.set(owner, [...(handlers.get(owner) ?? []), ...args]);
             },
             disconnectObject(owner) { handlers.delete(owner); },
+            hasSignalOwner(owner) { return handlers.has(owner); },
             emit(name) {
                 assert(accepts(name), `unknown signal ${name}`);
                 for (const args of [...handlers.values()]) {
@@ -454,33 +564,42 @@ function colorFixture(holdWrites = false) {
             get_user_value: key => entries.has(key) ? valueOf(entries.get(key)) : null,
             set_string(key, value) {
                 assert(keys.has(key), `unknown setting ${key}`);
-                const previous = get(key);
+                const previous = entries.get(key);
                 settingWrites.push([key, value]);
                 entries.set(key, value);
-                if (get(key) !== previous)
+                if (value !== previous)
                     this.emit(`changed::${key}`);
                 return true;
             },
             set_int(key, value) { return this.set_string(key, value); },
+            set_value(key, value) { return this.set_string(key, value.deep_unpack()); },
             reset(key) {
                 assert(keys.has(key), `unknown setting ${key}`);
-                const previous = get(key);
                 settingWrites.push([key, null]);
-                entries.delete(key);
-                if (get(key) !== previous)
+                if (entries.delete(key))
                     this.emit(`changed::${key}`);
             }}, name => name.startsWith('changed::') && keys.has(name.slice('changed::'.length)));
     };
     const settings = settingsDouble(values, new Map([['icon-theme', 'Adwaita']]));
-    const motionValues = new Map([['reduced-motion', 'no-preference']]);
-    const motionSettings = settingsDouble(motionValues);
-    const motionSchema = {has_key: key => motionValues.has(key)};
+    const motionSettings = settingsDouble(new Map([['reduced-motion', 'no-preference']]),
+        new Map([['reduced-motion', 'no-preference']]));
+    const motionSchema = {has_key: key => key === 'reduced-motion'};
     const login = signals({});
     const system = signals({high_contrast: false, notify(name) { this.emit(`notify::${name}`); }});
+    const themeParses = [];
+    const sliceParses = [];
     class Theme {
-        constructor(params) { Object.assign(this, params); this.custom = []; }
-        get_custom_stylesheets() { return this.custom; }
-        load_stylesheet(file) { this.custom.push(file); }
+        constructor(params) {
+            Object.assign(this, params);
+            this.custom = [];
+            themeParses.push(params.default_stylesheet);
+        }
+        get_custom_stylesheets() { return [...this.custom]; }
+        load_stylesheet(file) {
+            fileText(file);
+            themeParses.push(file);
+            this.custom.push(file);
+        }
         unload_stylesheet(file) { this.custom = this.custom.filter(other => !other.equal(file)); }
     }
     const stock = variant => new Theme({default_stylesheet: stockFiles.get(variant)});
@@ -488,14 +607,18 @@ function colorFixture(holdWrites = false) {
     const ctx = signals({get_theme: () => theme, set_theme(next) { theme = next; this.emit('changed'); }});
     const main = {sessionMode: signals({currentMode: 'user', colorScheme: 'prefer-dark', stylesheetName: 'gnome-shell.css'},
         name => name === 'updated'),
-        getStyleVariant: () => main.sessionMode.colorScheme === 'prefer-light' &&
-            values.get('color-scheme') !== 'prefer-dark' ? 'light' : 'dark',
+        getStyleVariant() {
+            const {colorScheme} = main.sessionMode;
+            if (colorScheme.startsWith('force-'))
+                return colorScheme.slice('force-'.length);
+            return colorScheme === 'prefer-light' && values.get('color-scheme') !== 'prefer-dark' ? 'light' : 'dark';
+        },
         extensionManager: {lookup: () => ({stylesheet: main.ownSheet})},
         layoutManager: signals({uiGroup: {get_children: () => []}}),
         loadTheme: () => ctx.set_theme(stock(main.getStyleVariant()))};
     const testFile = new Proxy(Gio.File, {get(target, name) {
         if (name === 'new_for_uri')
-            return uri => stockFiles.get(uri.match(/^resource:\/\/\/org\/gnome\/shell\/theme\/gnome-shell-(light|dark)\.css$/)?.[1]) ??
+            return uri => stockFiles.get(uri.match(/^resource:\/\/\/org\/gnome\/shell\/theme\/gnome-shell-(light|dark|high-contrast)\.css$/)?.[1]) ??
                 Gio.File.new_for_uri(uri);
         return target[name];
     }});
@@ -510,11 +633,20 @@ function colorFixture(holdWrites = false) {
             return () => runtime.get_parent().get_path();
         if (name === 'get_user_cache_dir')
             return () => directory.get_child('cache').get_path();
+        if (name === 'idle_add') {
+            return (priority, callback) => target.idle_add(priority, () => {
+                const before = themeParses.length;
+                const result = callback();
+                if (themeParses.length > before)
+                    sliceParses.push(themeParses.slice(before));
+                return result;
+            });
+        }
         if (name === 'timeout_add') {
-            return (_priority, ms, callback) => {
+            return (priority, ms, callback) => {
                 assert([150, 300, 2000].includes(ms), 'app reload timers use the 150 ms hold or the scheme delays');
                 const id = nextReloadTimer--;
-                reloadTimers.set(id, {ms, callback});
+                reloadTimers.set(id, {ms, priority, callback});
                 return id;
             };
         }
@@ -599,6 +731,7 @@ function colorFixture(holdWrites = false) {
     Object.assign(feature, {_enabled: true, _seed: 1, _wallpaperKey: identitySync(wallpaper),
         _wallpaper: [[wallpaper.get_uri(), identitySync(wallpaper)]],
         _interface: settings, _background: settings, _themeContext: ctx, _stockSheet: theme.default_stylesheet,
+        _liveTheme: theme, _liveSheets: theme.get_custom_stylesheets(),
         _generatorIdentity: generatorIdentity(extension)});
     ctx.connectObject('changed', () => feature._onThemeChanged(), feature);
     const runReloadTimer = (ms = 150) => {
@@ -608,7 +741,7 @@ function colorFixture(holdWrites = false) {
         reloadTimers.delete(id);
         assert(callback() === GLib.SOURCE_REMOVE, 'app reload timers run once');
     };
-    return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings,
+    return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings, themeParses, sliceParses,
         settingWrites, reloadTimers, reloadIo, windows, appIconRescans, runReloadTimer, motionSettings, timerGLib: deps.GLib,
         apps, ctx, stock, stockFiles, config, main, system, signals, extension, put, directory, runtime, cache,
         wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
@@ -632,9 +765,10 @@ for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
     else if (input === 'wallpaper') {
         test.values.set('picture-uri', test.put('wallpaper-b', 'new wallpaper').get_uri());
         test.feature._extract();
-    } else if (input === 'mode')
+    } else if (input === 'mode') {
         test.values.set('color-scheme', 'prefer-dark');
-    else
+        test.feature._extract();
+    } else
         test.feature._enabled = false;
     test.feature._queueApply();
     test.requests[0].resolve();
@@ -661,7 +795,7 @@ for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
     assert(test.stats.cssBuilds === 1 && test.stats.themeSwaps === 2 &&
         test.ctx.get_theme() === test.feature._installedTheme &&
         test.ctx.get_theme().default_stylesheet.equal(test.feature._installedSet.shell),
-    'a same-variant stock reload restores the installed sheet synchronously');
+    `${input}: a same-variant stock reload restores the installed sheet synchronously`);
 }
 // The final async write can also lose to a setting signal. Cached bytes still
 // describe their original key, but the obsolete generation must not install.
@@ -677,7 +811,56 @@ await latePending;
 assert(!lateColor.stats.themeSwaps && !lateColor.feature._shellKey,
     'a generation invalidated during writes must neither install nor mark its shell key applied');
 
+const staleSlice = colorFixture();
+const staleFeature = staleSlice.feature;
+let firstSlice = 0;
+let resumed = false;
+staleFeature._renderShellCss = function* () {
+    firstSlice = this._shellSlice.id;
+    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        this._applyGeneration = {};
+        return GLib.SOURCE_REMOVE;
+    });
+    yield;
+    resumed = true;
+};
+await publishColor(staleSlice);
+assert(firstSlice && !resumed && !staleFeature._shellSlice && !staleSlice.stats.themeSwaps,
+    'a stale session render stops before advancing the generator on the next idle');
+
+const slicedTheme = colorFixture();
+const slicedFeature = slicedTheme.feature;
+const rawSheet = slicedTheme.main.ownSheet = slicedTheme.put('stylesheet.css', '.extension { padding: 4px; }');
+const stockTheme = slicedTheme.ctx.get_theme();
+const sidebarSheet = slicedTheme.put('sidebar.css', '.sidebar { color: white; }');
+stockTheme.load_stylesheet(rawSheet);
+stockTheme.load_stylesheet(sidebarSheet);
+await publishColor(slicedTheme);
+assert(slicedTheme.sliceParses.length === 3 && slicedTheme.sliceParses.every(sheets => sheets.length === 1) &&
+    slicedTheme.stats.themeSwaps === 1, 'the session compiles the default and each custom sheet in separate idles');
+const compileTheme = slicedFeature._compileShellTheme;
+slicedFeature._compileShellTheme = function (...args) {
+    const pending = compileTheme.apply(this, args);
+    const {id} = this._shellSlice;
+    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        assert(slicedTheme.ctx.get_theme() === this._installedTheme && slicedTheme.sliceParses.length === 4,
+            'the previous theme stays on-stage after the first parse of its replacement');
+        this.disable();
+        assert(!GLib.MainContext.default().find_source_by_id(id) && !this._shellSlice,
+            'disable removes the pending stylesheet idle');
+        return GLib.SOURCE_REMOVE;
+    });
+    return pending;
+};
+slicedTheme.values.set('dynamic-color-style', 'vivid');
+await publishColor(slicedTheme);
+await slicedFeature.whenIdle();
+assert(slicedTheme.ctx.get_theme().default_stylesheet.equal(slicedTheme.stockFiles.get('dark')) &&
+    slicedTheme.ctx.get_theme().custom.some(file => file.equal(rawSheet)) && slicedTheme.stats.themeSwaps === 2,
+    'disable during compilation restores the raw stylesheet and discards the incomplete theme');
+
 const liveSheets = colorFixture();
+liveSheets.main.ownSheet = liveSheets.put('stylesheet.css', '.extension { padding: 4px; }');
 const previousOnly = liveSheets.put('previous-only.css', 'superseded custom stylesheet');
 liveSheets.ctx.get_theme().load_stylesheet(previousOnly);
 await publishColor(liveSheets);
@@ -689,12 +872,15 @@ const disabled = liveSheets.put('disabled.css', 'soon to be disabled');
 const enabled = liveSheets.put('enabled.css', 'enabled during generation');
 incoming.application_stylesheet = incomingApplication;
 incoming.load_stylesheet(disabled);
+incoming.load_stylesheet(liveSheets.feature._installedSet.extension);
 liveSheets.ctx.set_theme(incoming);
 const fallbackTheme = liveSheets.ctx.get_theme();
 assert(fallbackTheme.default_stylesheet.equal(liveSheets.feature._installedSet.shell) &&
+    liveSheets.feature._installedSet.data.variant === 'light' &&
     fallbackTheme.application_stylesheet.equal(incomingApplication) &&
-    fallbackTheme.custom.some(file => file.equal(disabled)) && !fallbackTheme.custom.some(file => file.equal(previousOnly)),
-    'a cache miss keeps the generated appearance with the incoming application and custom sheets');
+    fallbackTheme.custom.map(file => file.get_uri()).join() === [disabled, liveSheets.feature._installedSet.extension]
+        .map(file => file.get_uri()).join(),
+    'a cache miss restores the previous palette with the incoming application and custom sheets');
 const liveWallpaperKey = identitySync(liveSheets.darkWallpaper);
 Object.assign(liveSheets.feature, {_seed: 2, _wallpaperKey: liveWallpaperKey,
     _wallpaper: [[liveSheets.darkWallpaper.get_uri(), liveWallpaperKey]]});
@@ -705,11 +891,22 @@ fallbackTheme.load_stylesheet(enabled);
 liveSheets.ctx.emit('changed');
 liveSheets.requests[1].resolve();
 await liveApply;
+await publishColor(liveSheets);
 await liveSheets.feature.whenIdle();
 const liveTheme = liveSheets.ctx.get_theme();
 assert(liveTheme !== fallbackTheme && liveTheme.application_stylesheet.equal(incomingApplication) &&
     liveTheme.custom.some(file => file.equal(enabled)) && !liveTheme.custom.some(file => file.equal(disabled)),
     'the async install keeps changes to the live custom sheets made while it was building');
+const removed = liveSheets.put('removed.css', 'loaded after palette install');
+liveTheme.load_stylesheet(removed);
+removed.delete(null);
+liveSheets.main.ownSheet.delete(null);
+liveSheets.feature.disable();
+await liveSheets.feature.whenIdle();
+assert(liveSheets.ctx.get_theme() !== liveTheme &&
+    liveSheets.ctx.get_theme().default_stylesheet.equal(incoming.default_stylesheet) &&
+    liveSheets.ctx.get_theme().custom.length === 1 && liveSheets.ctx.get_theme().custom[0].equal(enabled),
+    'disable builds fresh stock and skips unreadable custom and raw sheets');
 
 for (const early of [false, true]) {
     const contrast = colorFixture();
@@ -743,7 +940,7 @@ for (const early of [false, true]) {
     contrast.ctx.set_theme(contrast.stock('light'));
     if (early) {
         assert(contrast.ctx.get_theme().default_stylesheet.equal(highContrastStock.default_stylesheet) &&
-            !contrast.isLightShell(), 'a cold exit during preparation keeps the high-contrast appearance in the same turn');
+            contrast.isLightShell(), 'a cold exit keeps the high-contrast stock CSS with static light colors');
         contrast.requests[0].resolve();
         await feature.whenIdle();
         // Let the synthetic color-scheme notification enqueue its apply before
@@ -765,6 +962,32 @@ for (const early of [false, true]) {
 
 const flip = colorFixture();
 flip.main.ownSheet = flip.put('extension.css', 'own stylesheet');
+const application = flip.put('application.css', 'application stylesheet');
+const custom = flip.put('custom.css', 'custom stylesheet');
+const lightStock = flip.ctx.get_theme();
+lightStock.application_stylesheet = application;
+lightStock.load_stylesheet(custom);
+flip.ctx.disconnectObject(flip.feature);
+let stockVariant = 'light';
+flip.system.connectObject('notify::color-scheme', () => {
+    const wanted = flip.main.getStyleVariant();
+    if (wanted !== stockVariant) {
+        stockVariant = wanted;
+        const previous = flip.ctx.get_theme();
+        const theme = flip.stock(wanted);
+        theme.application_stylesheet = previous.application_stylesheet;
+        for (const sheet of previous.get_custom_stylesheets())
+            theme.load_stylesheet(sheet);
+        flip.ctx.set_theme(theme);
+    }
+}, flip.main);
+flip.feature.enable();
+await flip.feature.whenIdle();
+// The fixture substitutes an idle for Shell's before-redraw notification.
+await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
+    resolve();
+    return GLib.SOURCE_REMOVE;
+}));
 const initial = flip.feature._apply();
 await until(() => flip.requests.length === 1);
 flip.requests[0].resolve();
@@ -776,20 +999,19 @@ const lightFile = identitySync(lightSet.shell);
 const extensionFile = identitySync(lightSet.extension);
 flip.values.set('color-scheme', 'prefer-dark');
 const darkStock = flip.stock('dark');
-const application = flip.put('application.css', 'application stylesheet');
-const custom = flip.put('custom.css', 'custom stylesheet');
 darkStock.application_stylesheet = application;
 for (const sheet of [custom, lightSet.extension, flip.main.ownSheet])
     darkStock.load_stylesheet(sheet);
 flip.ctx.set_theme(darkStock);
 assert(flip.ctx.get_theme() !== lightTheme && flip.ctx.get_theme().default_stylesheet.equal(lightSet.shell) &&
     flip.ctx.get_theme().application_stylesheet.equal(application) && flip.ctx.get_theme().custom[0].equal(custom) &&
-    flip.isLightShell() &&
+    flip.ctx.get_theme().custom[1].equal(lightSet.extension) && flip.isLightShell() &&
     flip.feature._stockSheet === darkStock.default_stylesheet && flip.stats.themeSwaps === 2,
-    'a missing prepared variant synchronously reinstalls the old dynamic theme and keeps its classes');
+    'a missing prepared variant synchronously keeps the previous palette and matching style classes');
 flip.values.set('color-scheme', 'default');
-flip.ctx.set_theme(flip.stock('light'));
+flip.ctx.set_theme(lightStock);
 
+const parsesBeforePrepare = flip.themeParses.length;
 const prepare = flip.feature._prepareShell({
     ...flip.feature._shellInputs(), generation: flip.feature._applyGeneration,
     shellStyle: 'standard', contrast: 'standard', lightOverview: false,
@@ -798,6 +1020,7 @@ await until(() => flip.requests.length === 2);
 flip.requests[1].resolve();
 await prepare;
 const darkSet = flip.feature._preparedSets.get('dark');
+assert(flip.themeParses.length === parsesBeforePrepare, 'background preparation writes CSS files without compiling a theme');
 assert(darkSet.data.wallpaper[0][0] === flip.darkWallpaper.get_uri() &&
     new TextDecoder().decode(darkSet.shell.load_contents(null)[1]).includes(`[${JSON.stringify(identitySync(flip.darkWallpaper))},2,`),
     'preparation uses the opposite wallpaper identity and seed');
@@ -807,12 +1030,23 @@ assert(!darkSet.shell.equal(lightSet.shell) && !darkSet.extension.equal(lightSet
     'preparation writes distinct sheets and their assets for immediate reuse');
 flip.values.set('color-scheme', 'prefer-dark');
 const swaps = flip.stats.themeSwaps;
-flip.ctx.set_theme(darkStock);
+const parses = flip.themeParses.length;
+flip.system.notify('color-scheme');
 const installed = flip.ctx.get_theme();
-assert(installed.default_stylesheet.equal(darkSet.shell) && installed.application_stylesheet.equal(application) &&
-    installed.custom.map(file => file.get_uri()).join() === [custom, darkSet.extension, flip.main.ownSheet]
+assert(flip.themeParses.slice(parses).map(file => file.get_uri()).join() ===
+    [darkStock.default_stylesheet, custom, lightSet.extension, darkSet.shell, custom, darkSet.extension]
+        .map(file => file.get_uri()).join() &&
+    flip.feature._stockSheet.equal(darkStock.default_stylesheet) &&
+    installed.default_stylesheet.equal(darkSet.shell) && installed.application_stylesheet.equal(application) &&
+    installed.custom.map(file => file.get_uri()).join() === [custom, darkSet.extension]
         .map(file => file.get_uri()).join() && !flip.isLightShell() && flip.stats.themeSwaps === swaps + 1,
-    'the changed handler installs the prepared variant and matching classes, with the stock theme’s custom and application sheets');
+    'Main parses first and Andromeda parses and publishes the requested variant once');
+const variantSheet = flip.put('stylesheet-dark.css', 'another extension’s dark stylesheet');
+installed.load_stylesheet(variantSheet);
+flip.ctx.emit('changed');
+assert(flip.main.getStyleVariant() === 'dark', 'GNOME can still select variant-specific extension stylesheets');
+installed.unload_stylesheet(variantSheet);
+flip.ctx.emit('changed');
 flip.feature._wallpaper = darkSet.data.wallpaper;
 flip.feature._wallpaperKey = identitySync(flip.darkWallpaper);
 flip.feature._seed = 2;
@@ -841,11 +1075,13 @@ flip.system.high_contrast = true;
 const highContrast = flip.stock('high-contrast');
 highContrast.load_stylesheet(darkSet.extension);
 flip.ctx.set_theme(highContrast);
-assert(flip.ctx.get_theme() === highContrast && !highContrast.custom.length && flip.stats.themeSwaps === swaps + 1,
-    'high contrast leaves the stock theme installed and removes the copied generated overlay');
+assert(flip.ctx.get_theme().default_stylesheet.equal(highContrast.default_stylesheet) &&
+    flip.ctx.get_theme().custom.length === 1 && flip.ctx.get_theme().custom[0].equal(flip.main.ownSheet) &&
+    flip.stats.themeSwaps === swaps + 2,
+    'high contrast replaces the copied generated overlay with the raw sheet');
 flip.system.high_contrast = false;
 flip.ctx.set_theme(darkStock);
-assert(flip.ctx.get_theme().default_stylesheet.equal(darkSet.shell) && flip.stats.themeSwaps === swaps + 2,
+assert(flip.ctx.get_theme().default_stylesheet.equal(darkSet.shell) && flip.stats.themeSwaps === swaps + 3,
     'leaving high contrast restores the dynamic sheet inside the stock reload');
 
 flip.ctx.disconnectObject(flip.feature);
@@ -857,18 +1093,36 @@ const cachedDot = flip.cache.get_child(flip.dot.get_basename());
 assert(flip.cache.get_child('dynamic-color-light.json').query_exists(null) &&
     fileText(cachedDark) === fileText(darkSet.shell) && fileText(cachedDot) === fileText(flip.dot),
     'the persistent cache contains both variants and copies the generated sheets and assets');
+const parsesBeforeDisable = flip.themeParses.length;
+flip.feature.disable();
+assert(flip.ctx.get_theme() !== darkStock && flip.themeParses.length === parsesBeforeDisable + 3 &&
+    flip.ctx.get_theme().default_stylesheet.equal(darkStock.default_stylesheet) &&
+    flip.ctx.get_theme().custom.map(file => file.get_uri()).join() === [custom, flip.main.ownSheet].map(file => file.get_uri()).join(),
+    'disable after a cached high contrast exit parses fresh stock, custom and raw sheets');
+await flip.feature.whenIdle();
 removeTree(flip.runtime.get_parent());
 for (const mode of ['user', 'unlock-dialog']) {
     flip.main.sessionMode.currentMode = mode;
     flip.ctx.set_theme(flip.stock('dark'));
     const warm = flip.newFeature();
     let themeAtExtraction;
-    warm._extract = () => { themeAtExtraction = flip.ctx.get_theme(); };
+    const extract = warm._extract;
+    warm._extract = function () {
+        themeAtExtraction = flip.ctx.get_theme();
+        extract.call(this);
+    };
+    delete warm._scheduleApply;
     warm.enable();
+    assert(themeAtExtraction.default_stylesheet.equal(flip.stockFiles.get('dark')) && !warm._installedTheme,
+        `${mode}: startup keeps the stock theme while the disk snapshot is compiled`);
+    await warm.whenIdle();
     assert(flip.ctx.get_theme().default_stylesheet.equal(cachedDark) &&
-        themeAtExtraction === warm._installedTheme && !flip.runtime.query_exists(null),
-        `${mode}: enable restores a matching cache before extraction after logout removes the runtime dir`);
+        flip.ctx.get_theme() === warm._installedTheme && !flip.runtime.query_exists(null),
+        `${mode}: sliced startup restores the matching disk snapshot after logout removes the runtime dir`);
     warm.disable();
+    assert(flip.ctx.get_theme().default_stylesheet.equal(flip.stockFiles.get('dark')) &&
+        flip.ctx.get_theme().custom.length === 1 && flip.ctx.get_theme().custom[0].equal(flip.main.ownSheet),
+    `${mode}: disable restores the stock theme with the raw extension sheet`);
     await warm.whenIdle();
 }
 for (const [description, invalidate, restore] of [
@@ -1126,8 +1380,9 @@ try {
 atomic.ctx.disconnectObject(atomic.feature);
 atomic.ctx.set_theme(atomic.stock('light'));
 const cached = atomic.newFeature();
-cached._extract = () => {};
+delete cached._scheduleApply;
 cached.enable();
+await cached.whenIdle();
 const cachedSet = cached._installedSet;
 assert(cachedSet?.shell.get_parent().equal(atomic.cache), 'the committed snapshot can be installed from the cache');
 const installedManifest = fileText(atomicManifest);
@@ -1344,7 +1599,7 @@ const cancelDuringRender = async (seed, cancel) => {
     greeterFeature.queueGreeterTheme();
     await greeterFeature.whenIdle();
     delete greeterFeature._renderShellCss;
-    assert(started && !resumed && greeter.stats.cssBuilds === beforeBuilds && !greeterFeature._greeterRender &&
+    assert(started && !resumed && greeter.stats.cssBuilds === beforeBuilds && !greeterFeature._shellSlice &&
         ![...greeterFeature._preparedSets.values()].some(set => set.data.seed === seed),
     'Canceling an in-progress greeter render removes its idle and never caches an incomplete theme');
 };
@@ -1365,7 +1620,7 @@ const accessibleGreeter = greeter.newFeature();
 accessibleGreeter.enable();
 assert(greeter.ctx.get_theme() === greeterStock && !accessibleGreeter.greeterThemePending,
     'GDM high-contrast startup uses the stock sheet and releases the greeter cover gate');
-print('dynamic color: PASS (live stylesheets, high contrast, custom and warm seeds, generator identity, runtime pruning, atomic publication, GDM)');
+print('dynamic color: PASS (idle rendering and parsing, cancellation, variant reloads, high contrast, warm seeds, runtime pruning, atomic publication, GDM)');
 
 for (const wmClass of ['brave-origin', 'brave-browser', 'brave-abcdef-Default', 'google-chrome',
     'chromium-browser', 'microsoft-edge', 'vivaldi-stable', 'Chrome', 'msedge', 'opera', 'thorium', 'cromite'])
@@ -1414,6 +1669,92 @@ reloader._reloadRunningApps();
 reload.runReloadTimer();
 expectReloadWrites(motionFlip, 'ordinary GTK reload with no Chromium window');
 assert(!reload.reloadTimers.size, 'ordinary GTK reload schedules no extra timer');
+
+for (const end of ['timeout', 'disable']) {
+    const key = 'reduced-motion';
+    for (const [before, edits, duringWrite] of [
+        [null, []],
+        ['reduce', ['reduce']],
+        ['reduce', [null]],
+        [null, ['no-preference', 'reduce']],
+        ['reduce', [null, 'no-preference']],
+        [null, ['no-preference', 'reduce'], true],
+    ]) {
+        if (before)
+            reload.motionSettings.set_string(key, before);
+        else
+            reload.motionSettings.reset(key);
+        const applyEdits = () => {
+            for (const edit of edits) {
+                if (edit === null)
+                    reload.motionSettings.reset(key);
+                else
+                    reload.motionSettings.set_string(key, edit);
+            }
+        };
+        if (duringWrite) {
+            const setString = reload.motionSettings.set_string;
+            reload.motionSettings.set_string = function (name, value) {
+                this.set_string = setString;
+                const flipped = setString.call(this, name, value);
+                applyEdits();
+                return flipped;
+            };
+        }
+        reload.settingWrites.length = 0;
+        reloader._reloadRunningApps();
+        assert(reload.motionSettings.hasSignalOwner(reloader), `${end}: the GTK flip watches for later changes`);
+        if (!duringWrite)
+            applyEdits();
+        if (end === 'disable')
+            reloader.disable();
+        else
+            reload.runReloadTimer();
+        const temporary = before === 'reduce' ? 'no-preference' : 'reduce';
+        const expected = edits.length ? edits : [before];
+        expectReloadWrites([[key, temporary], ...expected.map(value => [key, value])],
+            `${end}: the GTK flip honors edits ${JSON.stringify(edits)} to ${before}`);
+        assert((reload.motionSettings.get_user_value(key)?.deep_unpack() ?? null) === expected.at(-1),
+            `${end}: the expected user value survives the GTK flip`);
+        assert(!reload.motionSettings.hasSignalOwner(reloader), `${end}: the GTK flip disconnects its watcher`);
+        if (end === 'disable') {
+            reloader.enable();
+            await reloader.whenIdle();
+        }
+    }
+    reload.motionSettings.set_string(key, 'no-preference');
+}
+
+{
+    const context = GLib.MainContext.new();
+    const queue = (priority, callback) => {
+        const source = GLib.idle_source_new();
+        source.set_priority(priority);
+        source.set_callback(() => {
+            callback();
+            return GLib.SOURCE_REMOVE;
+        });
+        source.attach(context);
+    };
+    reload.settingWrites.length = 0;
+    reloader._reloadRunningApps();
+    const [{priority}] = reload.reloadTimers.values();
+    // The timer is already due when the settings backend queues the two changes.
+    queue(priority, reload.runReloadTimer);
+    const key = 'reduced-motion';
+    const settings = reload.motionSettings;
+    const {emit} = settings;
+    settings.emit = name => queue(GLib.PRIORITY_DEFAULT, () => emit.call(settings, name));
+    settings.set_string(key, 'no-preference');
+    settings.set_string(key, 'reduce');
+    settings.emit = emit;
+    while (context.iteration(false)) {
+        // Dispatch the ready timer and both notifications.
+    }
+    expectReloadWrites([[key, 'reduce'], [key, 'no-preference'], [key, 'reduce']],
+        'queued settings changes preserve the user value when it matches the temporary value');
+    reload.motionSettings.set_string(key, 'no-preference');
+}
 
 reload.settingWrites.length = 0;
 reload.windows.push('brave-abcdef-Default');
@@ -1474,6 +1815,7 @@ reload.settingWrites.length = 0;
 const setMotion = reload.motionSettings.set_string;
 reload.motionSettings.set_string = () => false;
 reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
+assert(!reload.motionSettings.hasSignalOwner(reloader), 'a denied reduced-motion write disconnects its watcher');
 reload.motionSettings.set_string = setMotion;
 await reloader.whenIdle();
 reload.runReloadTimer();
@@ -1848,7 +2190,12 @@ const TestThemeContext = GObject.registerClass({Signals: {changed: {}}}, class T
     disconnectObject() {}
 });
 const reachThemeContext = new TestThemeContext();
-const reachTheme = {unload_stylesheet() {}};
+class ReachTheme {
+    constructor(properties) { Object.assign(this, properties); }
+    get_custom_stylesheets() { return []; }
+}
+const reachTheme = new ReachTheme({default_stylesheet: root.get_child('stylesheet.css')});
+reachThemeContext.set_theme(reachTheme);
 let shellRestyles = 0;
 reachThemeContext.connect('changed', () => shellRestyles++);
 const reachSettings = {apps: true, accent: 'red', get_boolean() { return this.apps; },
@@ -1872,7 +2219,7 @@ const TestTextureCache = GObject.registerClass({Signals: {'icon-theme-changed': 
 const reachCache = new TestTextureCache();
 reachCache.connect('icon-theme-changed', () => reachThemeContext.emit('changed'));
 reachCache.connect('icon-theme-changed', () => iconRefreshes++);
-const reachSessionMode = {currentMode: 'user', disconnectObject() {}};
+const reachSessionMode = {currentMode: 'user', stylesheetName: 'gnome-shell.css', disconnectObject() {}};
 const signalCalls = [];
 const guardedGObject = new Proxy(GObject, {get(target, name) {
     if (name === 'signal_handler_block' || name === 'signal_add_emission_hook')
@@ -1889,9 +2236,11 @@ const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObjec
     colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
         .replace('export class', 'class') +
     '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(Gio, reachGLib, guardedGObject,
-    {Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => reachThemeContext},
+    {Theme: ReachTheme, Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => reachThemeContext},
         TextureCache: {get_default: () => reachCache}},
-    {sessionMode: reachSessionMode, layoutManager: {disconnectObject() {}}, loadTheme() {}}, () => 'yellow', () => 'gtk3 colors', () => 'gtk4 colors',
+    {sessionMode: reachSessionMode, getStyleVariant: () => 'dark', layoutManager: {disconnectObject() {}},
+        extensionManager: {lookup: () => null}},
+    () => 'yellow', () => 'gtk3 colors', () => 'gtk4 colors',
     WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg, {stage: {}}, cancelImage,
     (seed, isDark, style, contrast) => {
         assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
@@ -1906,7 +2255,7 @@ const deferred = () => {
 const reachFixture = (owner = {_reloadRestoredAppIcons: async () => {}}) => {
     const feature = new ReachFeature(owner, reachSettings);
     Object.assign(feature, {_enabled: true, _seed: 1, _interface: reachSettings,
-        _background: reachSettings, _themeContext: reachThemeContext,
+        _background: reachSettings, _themeContext: reachThemeContext, _stockSheet: reachTheme.default_stylesheet,
         _wallpaperUri: () => 'file:///fixture', _setLightOverview() {}, appsStyle: 'standard',
         reloads: [], _reloadRunningApps({gtk4Changed = true, iconsChanged = false} = {}) {
             if (this._enabled)

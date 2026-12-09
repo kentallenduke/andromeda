@@ -23,6 +23,7 @@ import {MessageType} from 'resource:///org/gnome/shell/gdm/userVerifier.js';
 import {AuthPrompt, AuthPromptStatus, ResetType} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
 import * as FingerprintManager from 'resource:///org/gnome/shell/gdm/fingerprintManager.js';
 import {adjustAnimationTime, ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import {getIBusManager} from 'resource:///org/gnome/shell/misc/ibusManager.js';
 import * as ParentalControlsManager from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import {DragMotionResult} from 'resource:///org/gnome/shell/ui/dnd.js';
@@ -54,7 +55,7 @@ import {appWindowShape} from './appWindowShape.js';
 import {ddcBrightness} from './ddcBrightness.js';
 import {axb35PowerLook} from './axb35PowerLook.js';
 import {sessionRestore} from './sessionRestore.js';
-import {shellErrorLines, shellLogLines} from './shellLog.js';
+import {shellErrorLines, shellLogLines, shellLogNoise} from './shellLog.js';
 import {interactionPerf, qsStyleChain, spawnPerfWindows, tapKey, titlebarDragStart} from './interactionPerf.js';
 import {measureMainLoopGap, startDecodeHeartbeat, wallpaperDecodeGap} from './wallpaperDecodeGap.js';
 import {greeterQueuedDestroy, greeterUserScenes} from './greeterScenesProbe.js';
@@ -137,6 +138,8 @@ async function finishMutterProfile() {
 // every later step (the full runs' taskbar, app drawer and third-party timing failures); one
 // that restores it inside the window is overwritten by the flip's own restore.
 async function motionPreferenceSettled(ext) {
+    if (!ext)
+        return;
     const settled = () => {
         const feature = ext.stateObj?._features?.get('dynamic-color');
         return !feature?._appReloadId &&
@@ -714,6 +717,25 @@ function traceUnredirect() {
     };
 }
 
+function checkClockPill(name, button, clock, check) {
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const sides = [St.Side.LEFT, St.Side.RIGHT];
+    const saved = button.get_style_pseudo_class();
+    try {
+        for (const state of ['', 'hover', 'active', 'active hover', 'checked']) {
+            button.set_style_pseudo_class(state);
+            const node = clock.get_theme_node();
+            const border = sides.map(side => node.get_border_width(side));
+            const padding = sides.map(side => node.get_padding(side));
+            check(`${name}: clock has zero side borders and 13px side padding (${state || 'normal'})`,
+                border.every(width => width === 0) && padding.every(width => width === 13 * scale),
+                {border, padding, scale});
+        }
+    } finally {
+        button.set_style_pseudo_class(saved);
+    }
+}
+
 async function secondaryTopBar(ext, check) {
     const layout = Main.layoutManager;
     if (layout.monitors.length < 2) {
@@ -782,7 +804,7 @@ async function secondaryTopBar(ext, check) {
             return 1;
         return actor.get_children().reduce((sum, child) => sum + iconCount(child), 0);
     };
-    const opaque = surface => surface.has_style_class_name('chromeos-status-bar-opaque');
+    const opaque = surface => ext.stateObj._features.get('status-bar')?.isOpaque(surface) === true;
     const inside = (actor, monitor) => {
         const {x, y, right, bottom, width, height} = allocatedBounds(actor);
         return width > 0 && height > 0 && x >= monitor.x - 1 && y >= monitor.y - 1 &&
@@ -821,7 +843,7 @@ async function secondaryTopBar(ext, check) {
         const insets = () => {
             const clock = allocatedBounds(bar.clockButton.child);
             const status = allocatedBounds(pill);
-            // The pill's highlight sits inside its side border, like the main bar's buttons.
+            // The status highlight sits inside its side border. The clock fills its box.
             const border = pill.get_theme_node().get_border_width(St.Side.RIGHT);
             return {left: clock.x - secondary.x, right: secondary.x + secondary.width - status.right + border,
                 clear: clock.width > 0 && status.width > 0 && clock.right <= status.x};
@@ -833,6 +855,7 @@ async function secondaryTopBar(ext, check) {
                     Math.abs(right - rightWidth - 24 * scaleFactor) <= 1;
             }, () => ({...insets(), leftWidth, rightWidth, scaleFactor, textScale}));
         await checkInsets('with no side rail');
+        checkClockPill('secondary-top-bar', bar.clockButton, bar.clockButton.child, check);
 
         const clickSecondary = actor => click(actor, secondary);
         const clickGap = async (right, inset = 0, row = 0) => {
@@ -2939,6 +2962,16 @@ async function dynamicColorPerformance(ext, check) {
     const savedStyle = settings.get_value('dynamic-color-style');
     const {dynamicColorStats} = await import(`file://${ext.path}/features/dynamicColor.js`);
     const current = () => ext.stateObj._features.get('dynamic-color');
+    const checkSwaps = (name, before, expected = 1) => {
+        const swaps = dynamicColorStats.themeSwaps - before;
+        check(name, swaps === expected, {swaps, expected});
+    };
+    const checkSheet = (name, expected) => {
+        const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+        const sheets = theme.get_custom_stylesheets().filter(sheet =>
+            sheet.has_prefix(ext.dir) || sheet.get_basename().startsWith('dynamic-color-'));
+        check(name, sheets.length === 1 && expected && sheets[0].equal(expected), sheets.map(sheet => sheet.get_uri()));
+    };
     const settled = async () => {
         check('perf: dynamic color ready', await poll(() => current()?._seed !== null &&
             !!current()?._installedTheme && !current()?._applyId, 10000, 25));
@@ -2947,14 +2980,24 @@ async function dynamicColorPerformance(ext, check) {
         return feature;
     };
     try {
+        const beforeEnable = dynamicColorStats.themeSwaps;
         settings.set_boolean('dynamic-color-enabled', true);
         await featureReady(ext, 'dynamic-color');
         let feature = await settled();
+        if (!saved)
+            checkSwaps('perf: enabling dynamic color publishes once', beforeEnable);
+        checkSheet('perf: palette installs one Andromeda custom stylesheet', feature._installedSet?.extension);
         const quantizations = dynamicColorStats.quantizations;
+        const beforeDisable = dynamicColorStats.themeSwaps;
         settings.set_boolean('dynamic-color-enabled', false);
+        await featureReady(ext);
+        checkSwaps('perf: disabling dynamic color publishes once', beforeDisable);
+        checkSheet('perf: disabling dynamic color restores the raw Andromeda stylesheet', ext.stylesheet);
+        const beforeWarmEnable = dynamicColorStats.themeSwaps;
         settings.set_boolean('dynamic-color-enabled', true);
         await featureReady(ext, 'dynamic-color');
         feature = await settled();
+        checkSwaps('perf: warm enable publishes once', beforeWarmEnable);
         check('perf: warm enable skips quantization', dynamicColorStats.quantizations === quantizations,
             {...dynamicColorStats});
         const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
@@ -2973,6 +3016,7 @@ async function dynamicColorPerformance(ext, check) {
 
         const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
         const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const savedScheme = desktop.get_user_value('color-scheme');
         const keys = ['picture-uri', 'picture-uri-dark'];
         const savedWallpapers = keys.map(key => background.get_user_value(key));
         const wallpapers = ['231 38 47', '19 83 231'].map((rgb, index) => {
@@ -3019,10 +3063,20 @@ async function dynamicColorPerformance(ext, check) {
                     themeChangesBeforeAlias ??= themeChanges;
                 aliasWrites.push(iconTheme);
             });
+            let paletteGapMs;
+            let paletteInstalled;
             try {
                 const uri = wallpapers[1].get_uri();
-                setWallpaper(uri);
+                await prepareTimedWindow();
+                const beforePalette = dynamicColorStats.themeSwaps;
+                paletteGapMs = await measureMainLoopGap(async () => {
+                    setWallpaper(uri);
+                    paletteInstalled = await poll(() => feature._installedSet?.data.wallpaper?.[0]?.[0] === uri, 10000);
+                    if (paletteInstalled)
+                        await paintFrame();
+                });
                 const reloaded = await waitForWallpaper();
+                checkSwaps('perf: a palette change publishes once', beforePalette);
                 check('perf: one wallpaper apply restyles the Shell at most four times (2 apply + 2 GTK icon alias round trip)',
                     baseline && reloaded && feature._installedSet?.data.wallpaper[0]?.[0] === uri &&
                     desktop.get_string('accent-color') !== accent && iconChanges >= 1 &&
@@ -3041,7 +3095,29 @@ async function dynamicColorPerformance(ext, check) {
                 privateTheme.disconnect(privateId);
                 desktop.disconnect(aliasId);
             }
+            const target = feature._isLight() ? 'dark' : 'light';
+            const previousTheme = feature._installedTheme;
+            let toggled;
+            await prepareTimedWindow();
+            const beforeToggle = dynamicColorStats.themeSwaps;
+            const toggleGapMs = await measureMainLoopGap(async () => {
+                desktop.set_string('color-scheme', target === 'dark' ? 'prefer-dark' : 'default');
+                toggled = await poll(() => feature._installedSet?.data.variant === target, 10000);
+                if (toggled)
+                    await paintFrame();
+            });
+            checkSwaps('perf: a dark/light toggle publishes once', beforeToggle);
+            log(`perf: palette change heartbeat gap ${paletteGapMs.toFixed(1)} ms, dark/light toggle ${toggleGapMs.toFixed(1)} ms`);
+            // A/B on a loaded probe host (12-09): master 526-619 ms, one generated sheet 189-437 ms. Log the number
+            // for comparison and fail only a pathological stall.
+            check('perf: palette change heartbeat gap under 1000 ms', paletteInstalled && paletteGapMs < 1000, {paletteGapMs});
+            check('perf: dark/light toggle installs a fresh theme',
+                toggled && feature._installedTheme !== previousTheme, {target, toggleGapMs});
         } finally {
+            if (savedScheme)
+                desktop.set_value('color-scheme', savedScheme);
+            else
+                desktop.reset('color-scheme');
             keys.forEach((key, index) => {
                 if (savedWallpapers[index])
                     background.set_value(key, savedWallpapers[index]);
@@ -3378,7 +3454,12 @@ async function screenKeyboardTheme(ext, check) {
     const colors = ext.stateObj._features.get('dynamic-color');
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'});
-    const schemeBefore = iface.get_value('color-scheme');
+    const settleColors = async () => {
+        await colors?.whenIdle();
+        await motionPreferenceSettled(ext);
+    };
+    await settleColors();
+    const schemeBefore = iface.get_user_value('color-scheme');
     const enabledBefore = a11y.get_user_value('screen-keyboard-enabled');
     const {uiGroup, keyboardBox} = Main.layoutManager;
     const greeter = Main.sessionMode.isGreeter;
@@ -3393,6 +3474,12 @@ async function screenKeyboardTheme(ext, check) {
     };
     const restoreScale = scale !== 1 ? await probeScale(check, scale, false,
         Number.isInteger(scale) ? 2 : null) : null;
+    // Completion can start Typing Booster, which writes its own settings
+    // from a cached copy of the entire probe keyfile.
+    const ibus = getIBusManager();
+    const completion = Object.getOwnPropertyDescriptor(ibus, 'setCompletionEnabled');
+    const setCompletionEnabled = ibus.setCompletionEnabled.bind(ibus);
+    ibus.setCompletionEnabled = async enabled => enabled ? false : setCompletionEnabled(enabled);
     let keyboard;
     try {
         const {primaryIndex} = Main.layoutManager;
@@ -3401,7 +3488,7 @@ async function screenKeyboardTheme(ext, check) {
                 Math.abs(global.display.get_monitor_scale(primaryIndex) - scale) < 0.01);
         if (!greeter)
             await probeDesktop(ext, check, 'screen keyboard');
-        await colors?.whenIdle();
+        await settleColors();
         await paintFrame();
 
         a11y.set_boolean('screen-keyboard-enabled', true);
@@ -3434,7 +3521,7 @@ async function screenKeyboardTheme(ext, check) {
                 await waitForCheck(`screen keyboard: ${wanted} scheme ready`, () => Main.getStyleVariant() === wanted &&
                     (!colors || St.Settings.get().high_contrast || colors._installedSet?.data.variant === wanted), check);
             }
-            await colors?.whenIdle();
+            await settleColors();
             await paintFrame();
             const installed = colors?._installedTheme === context.get_theme() ? colors._installedSet?.data : null;
             const variant = wanted ?? installed?.variant ?? Main.getStyleVariant();
@@ -3483,17 +3570,39 @@ async function screenKeyboardTheme(ext, check) {
             feature.enable();
         }
     } finally {
-        if (keyboard) {
-            keyboard.close(true);
-            await poll(() => !keyboardBox.mapped);
+        try {
+            if (keyboard) {
+                keyboard.close(true);
+                await poll(() => !keyboardBox.mapped);
+            }
+        } finally {
+            try {
+                if (enabledBefore)
+                    a11y.set_value('screen-keyboard-enabled', enabledBefore);
+                else
+                    a11y.reset('screen-keyboard-enabled');
+            } finally {
+                try {
+                    await restoreScale?.();
+                    await settleColors();
+                } finally {
+                    try {
+                        if (!greeter) {
+                            if (schemeBefore)
+                                iface.set_value('color-scheme', schemeBefore);
+                            else
+                                iface.reset('color-scheme');
+                        }
+                        await settleColors();
+                    } finally {
+                        if (completion)
+                            Object.defineProperty(ibus, 'setCompletionEnabled', completion);
+                        else
+                            delete ibus.setCompletionEnabled;
+                    }
+                }
+            }
         }
-        if (enabledBefore)
-            a11y.set_value('screen-keyboard-enabled', enabledBefore);
-        else
-            a11y.reset('screen-keyboard-enabled');
-        iface.set_value('color-scheme', schemeBefore);
-        await restoreScale?.();
-        await colors?.whenIdle();
     }
 }
 
@@ -3581,7 +3690,7 @@ function shellErrorsMatching(offset, pattern) {
             iconSwap = false;
             return false;
         }
-        return pattern.test(line) && !line.includes('probe:');
+        return pattern.test(line) && !line.includes('probe:') && !shellLogNoise(line);
     });
 }
 
@@ -4686,6 +4795,111 @@ async function desktopMenu(ext, check) {
         await desktopMenuShadowShots(ext, check, feature);
 }
 
+async function countStyleChanges(root, run, excluded = null) {
+    const walk = actor => actor === excluded ? [] : [actor, ...actor.get_children().flatMap(walk)];
+    const signals = [];
+    let count = 0, counting = true;
+    try {
+        for (const actor of walk(root).filter(actor => actor instanceof St.Widget)) {
+            signals.push([actor, actor.connect('style-changed', () => {
+                if (counting)
+                    count++;
+            })]);
+        }
+        await run(() => { counting = false; });
+        return {count, watched: signals.length};
+    } finally {
+        for (const [actor, id] of signals) {
+            if (!actor.toString().includes('(DISPOSED)'))
+                actor.disconnect(id);
+        }
+    }
+}
+
+function checkQuietFocus(check, name, actor) {
+    check(`${name} holds key focus without :focus`,
+        !!actor && global.stage.key_focus === actor && !actor.has_style_pseudo_class('focus'));
+}
+
+// A quiet input gate (spec 23): reactive goes false while :insensitive stays as it was.
+function watchInputGate(actor) {
+    const insensitive = actor.has_style_pseudo_class('insensitive');
+    const state = {before: actor.reactive, after: null, stable: true, destroyed: false};
+    const sample = () => {
+        state.after = actor.reactive;
+        state.stable &&= actor.has_style_pseudo_class('insensitive') === insensitive;
+    };
+    const ids = [actor.connect('notify::pseudo-class', sample),
+        actor.connect('destroy', () => { sample(); state.destroyed = true; })];
+    return {
+        state,
+        finish() {
+            if (!state.destroyed) {
+                sample();
+                ids.forEach(id => actor.disconnect(id));
+            }
+            return state.before && state.after === false && state.stable;
+        },
+    };
+}
+
+async function checkDesktopBandFocusStyles(feature, check, drag) {
+    const {_layer: layer, _bandFocus: focus} = feature;
+    const stage = global.stage;
+    const insensitive = layer.has_style_pseudo_class('insensitive');
+    const reactiveBefore = layer.reactive;
+    let insensitiveStable = true, reachedBand = false, reactiveAtFocus = false, transfers = 0;
+    const pseudoId = layer.connect('notify::pseudo-class', () => {
+        insensitiveStable &&= layer.has_style_pseudo_class('insensitive') === insensitive;
+    });
+    try {
+        const styles = await countStyleChanges(layer, async stop => {
+            const focusId = stage.connect('notify::key-focus', () => {
+                transfers++;
+                if (stage.get_key_focus() === focus && focus.has_key_focus()) {
+                    reachedBand = true;
+                    reactiveAtFocus = layer.reactive;
+                    // Selection changes styles in the same event, after focus transfers.
+                    stop();
+                }
+            });
+            try {
+                await drag();
+            } finally {
+                stage.disconnect(focusId);
+            }
+        });
+        check('desktop-icons: band press through focus changes no widget styles',
+            reachedBand && transfers === 1 && styles.watched > 0 && styles.count === 0 && stage.get_key_focus() === focus,
+            {reachedBand, transfers, ...styles});
+        const reactiveAfter = layer.reactive;
+        check('desktop-icons: layer reactivity changes without changing :insensitive',
+            !reactiveBefore && reactiveAtFocus && !reactiveAfter && insensitiveStable &&
+                layer.has_style_pseudo_class('insensitive') === insensitive,
+            {reactiveBefore, reactiveAtFocus, reactiveAfter, insensitive, insensitiveStable});
+    } finally {
+        layer.disconnect(pseudoId);
+    }
+}
+
+async function checkDesktopFolderRootFocus(feature, check, open) {
+    const stage = global.stage;
+    let focused = false, styled = false;
+    const id = stage.connect('notify::key-focus', () => {
+        const root = feature._folder?.root;
+        if (root && stage.key_focus === root) {
+            focused = true;
+            styled ||= root.has_style_pseudo_class('focus');
+        }
+    });
+    try {
+        await open();
+    } finally {
+        stage.disconnect(id);
+    }
+    check('desktop-icons: folder modal root takes key focus without :focus', focused && !styled, {focused, styled});
+}
+
 async function desktopIcons(ext, check) {
     const feature = ext.stateObj._features.get('desktop');
     if (!feature) {
@@ -4929,14 +5143,17 @@ async function desktopIcons(ext, check) {
         const [folderX, folderY] = folderActor.get_transformed_position();
         await prepareInput('folder click');
         await motion(folderX + folderActor.width / 2, folderY + folderActor.height / 2);
-        button(Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
-        await wait(20);
-        button(Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
-        await wait(300);
+        await checkDesktopFolderRootFocus(feature, check, async () => {
+            button(Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            await wait(20);
+            button(Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            await wait(300);
+        });
         check('desktop-icons: single click expands app folder without drag or band', feature._selected.has(folder) &&
             !feature._drag && !feature._bandDrag && feature._folder?.isOpen &&
             feature._folder.panel.has_style_class_name('andromeda-desktop-app-folder') &&
             feature._folder.layout.columns === 2 && feature._folder.layout.rows === 1);
+        checkQuietFocus(check, 'desktop-icons: folder panel', feature._folder?.panel);
         feature._closeFolder(false);
         // .desktop launchers in the desktop directory (Brave web apps) are app shortcuts too:
         // one dropped on another makes an app folder and the files stay on disk (31 Rev 9).
@@ -5054,15 +5271,21 @@ async function desktopIcons(ext, check) {
         const endY = g.area.y + g.paddingY + (g.rows - 1) * g.dy + g.cell + 6 * g.scale;
         await prepareInput('band selection');
         await motion(startX, startY);
-        button(Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
-        await wait(40);
-        for (let i = 1; i <= 12; i++) {
-            pointer.notify_absolute_motion(GLib.get_monotonic_time(), startX + (endX - startX) * i / 12,
-                startY + (endY - startY) * i / 12);
-            await wait(20);
-        }
-        button(Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
-        await wait(700);
+        global.stage.set_key_focus(null);
+        check('desktop-icons: band drag starts with stage focus', global.stage.get_key_focus() === null);
+        await checkDesktopBandFocusStyles(feature, check, async () => {
+            button(Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            await wait(40);
+            // Cross the drag threshold above the icons to keep hover out of the focus sample.
+            await motion(startX + St.Settings.get().drag_threshold + 1, startY);
+            for (let i = 1; i <= 12; i++) {
+                pointer.notify_absolute_motion(GLib.get_monotonic_time(), startX + (endX - startX) * i / 12,
+                    startY + (endY - startY) * i / 12);
+                await wait(20);
+            }
+            button(Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            await wait(700);
+        });
         check('desktop-icons: released band fades out and is ready at full opacity',
             !feature._band.visible && feature._band.opacity === 255 && !feature._band.get_transition('opacity'),
             {visible: feature._band.visible, opacity: feature._band.opacity});
@@ -7173,6 +7396,9 @@ async function topBarGaps(ext, check) {
         ? await probeScale(check, requested, false, Number.isInteger(requested) && requested > 1 ? 2 : null) : null;
     try {
         await measureTopBarGaps(check);
+        const button = Main.panel.statusArea.dateMenu;
+        const clock = ext.stateObj._features.get('clock-left')?._clockBox ?? button._clockDisplay;
+        checkClockPill('topBarGaps', button, clock, check);
     } finally {
         await restoreScale?.();
         await paintFrame();
@@ -8170,14 +8396,22 @@ async function clipboard(ext, check) {
     const newestHash = feature._newestHash;
     const popup = feature._popup;
     const until = (name, predicate, detail) => waitForCheck(`clipboard: ${name}`, predicate, check, detail);
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    let restoreScale;
     try {
+        if (requested !== 1)
+            restoreScale = await probeScale(check, requested, false, Number.isInteger(requested) ? 2 : null);
+        await paintFrame();
         // A one-icon top bar button paints a 24px circle inside its borders (Googlebook chip).
         // Measured before probeDesktop, which leaves the panel's right box squeezed.
         const button = feature._panel;
+        if (!await poll(() => button.mapped && button.has_allocation()))
+            throw new Error('Panel button did not receive an allocation');
+        const {allocation} = button;
         const node = button.get_theme_node();
         const circle = {
-            w: button.width - node.get_border_width(St.Side.LEFT) - node.get_border_width(St.Side.RIGHT),
-            h: button.height - node.get_border_width(St.Side.TOP) - node.get_border_width(St.Side.BOTTOM),
+            w: allocation.get_width() - node.get_border_width(St.Side.LEFT) - node.get_border_width(St.Side.RIGHT),
+            h: allocation.get_height() - node.get_border_width(St.Side.TOP) - node.get_border_width(St.Side.BOTTOM),
         };
         // Large Text grows the icon, and the highlight widens with it.
         const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -8185,7 +8419,7 @@ async function clipboard(ext, check) {
         const iconGrowth = Math.ceil(16 * (textScale - 1)) * factor;
         check('clipboard: button highlight is a 24px circle (wider by the icon growth under Large Text)',
             circle.w - 24 * factor <= iconGrowth && circle.w >= 24 * factor && circle.h === 24 * factor,
-            {...circle, iconGrowth});
+            {...circle, iconGrowth, scale: factor});
         if (mode === 'shots') {
             button.add_style_pseudo_class('checked');
             await wait(400); // Past the panel button's 150ms transition.
@@ -8256,6 +8490,8 @@ async function clipboard(ext, check) {
             feature._refresh();
         } catch (error) {
             log(`clipboard: cleanup ERROR ${error.message}`);
+        } finally {
+            await restoreScale?.();
         }
     }
 }
@@ -14343,16 +14579,20 @@ async function unlockAnimation(ext, check) {
         if (!await poll(predicate, 6000, 10))
             throw new Error(`unlock-animation: timeout ${name}`);
     };
-    const unlockReady = async () => {
+    const unlockFeaturesReady = async () => {
         await until('unlock complete', () => !shield.locked && !shield._dialog && Main.sessionMode.currentMode === 'user');
         await featureReady(ext);
-        // Initialization also sends SetTimeRange. Let its native finish run
-        // before another mode switch disposes this stock calendar proxy.
-        await until('calendar proxy', () => {
-            const source = Main.panel.statusArea.dateMenu?._eventSource;
-            return source && (!('_initialized' in source) || source._initialized) &&
-                !driver._pendingProxyCalls?.get(source._dbusProxy);
-        });
+    };
+    // Initialization also sends SetTimeRange. Let its native finish run
+    // before another mode switch disposes this stock calendar proxy.
+    const calendarReady = () => until('calendar proxy', () => {
+        const source = Main.panel.statusArea.dateMenu?._eventSource;
+        return source && (!('_initialized' in source) || source._initialized) &&
+            !driver._pendingProxyCalls?.get(source._dbusProxy);
+    });
+    const unlockReady = async () => {
+        await unlockFeaturesReady();
+        await calendarReady();
     };
     const lock = async () => {
         shield.lock(false);
@@ -14473,6 +14713,25 @@ async function unlockAnimation(ext, check) {
         await wait(400);
         await until('taskbar fixture visible', () => extension._features.get('taskbar')?.unlockItems()
             .some(button => button.app.get_id() === app.get_id()));
+
+        // Measure a verified unlock before installing frame observers or capturing screenshots.
+        const expectedUnlockFeatures = extension._unlockFeatureNames();
+        let prompt = await lock();
+        const previousTimings = extension._lastFeatureTimings;
+        const gapMs = await measureMainLoopGap(async () => {
+            succeed(prompt);
+            await unlockFeaturesReady();
+        });
+        const timings = extension._lastFeatureTimings;
+        log(`unlockFeatureTimings: ${JSON.stringify(timings)}`);
+        log(`unlockHeartbeatGapMs: ${gapMs.toFixed(1)}`);
+        const enabledNames = new Set(timings?.items.filter(item => item.action === 'enable').map(item => item.name));
+        const missing = expectedUnlockFeatures.filter(name => !enabledNames.has(name));
+        check('unlock-animation: timed every user-only feature enabled on unlock',
+            timings?.reason === 'unlock' && timings !== previousTimings && timings.total > 0 && missing.length === 0,
+            {reason: timings?.reason, total: timings?.total, missing});
+        await calendarReady();
+
         await until('desktop layout settled', () => !!desktop._area && !desktop._later);
         const columns = desktop._gridColumns, rows = desktop._gridRows;
         const fixtureArea = desktop._area;
@@ -14496,7 +14755,7 @@ async function unlockAnimation(ext, check) {
         });
         await until('desktop fixtures allocated', () => [...fixtures.values()].every(actor =>
             actor.mapped && actor.has_allocation()));
-        let prompt = await lock();
+        prompt = await lock();
         check('unlock-animation: desktop actors survive lock', extension._features.get('desktop') === desktop);
         // Keep synthetic entries out of the renderer until locking has settled:
         // they are not store items, so a queued desktop render would retire them.
@@ -14547,6 +14806,7 @@ async function unlockAnimation(ext, check) {
         if (mode === 'shots' || mode === 'unlock-animation')
             await shot('unlock-animation-home-mid', global.stage);
         await until('desktop reveal finishes', () => !animation.running);
+        await unlockFeaturesReady();
         await backdropProbe.verify();
         await backdropProbe.stop();
         backdropProbe = null;
@@ -14554,7 +14814,7 @@ async function unlockAnimation(ext, check) {
         log(`unlock-animation: home stages ${JSON.stringify(homeSummary)} (frame cadence informational; shots include readback)`);
         trace.stop();
         trace = null;
-        await unlockReady();
+        await calendarReady();
         if (mode === 'shots' || mode === 'unlock-animation')
             await shot('unlock-animation-home-end', global.stage);
 
@@ -18797,7 +19057,12 @@ async function sessionExit(ext, check) {
                 coverAt ??= (GLib.get_monotonic_time() - started) / 1000;
         });
         let paintedCoverAt = null;
+        // Sample every frame: a fixed wait can land after step two when the machine is busy.
+        let fadedBeforeExit = null;
         coverPaintId = global.stage.connect('after-paint', () => {
+            if (!fadedBeforeExit && !exit._cover && !exits.length && desktop.opacity > 0 && desktop.opacity < 255 &&
+                desktop.scale_x < 1 && desktop.scale_y < 1)
+                fadedBeforeExit = [desktop.opacity, desktop.scale_x, desktop.scale_y];
             const actors = covers();
             if (signals.length === 0 && actors.some(actor => actor.mapped) &&
                 actors.every(actor => actor.opacity > 0) && unchanged())
@@ -18807,11 +19072,9 @@ async function sessionExit(ext, check) {
         const promise = playSessionExit();
         check('session-exit: idempotent promise', promise === playSessionExit());
         await dialog._confirm('ConfirmedLogout');
-        await wait(60);
-        check('session-exit: desktop fades and shrinks before the cover appears',
-            desktop.opacity > 0 && desktop.opacity < 255 && desktop.scale_x < 1 && desktop.scale_y < 1 &&
-            !exit._cover && !exits.length,
-        {...measured(), desktop: [desktop.opacity, desktop.scale_x, desktop.scale_y]});
+        await until('desktop exit fade frame', () => fadedBeforeExit || exits.length, 1000);
+        check('session-exit: desktop fades and shrinks before the cover appears', fadedBeforeExit !== null,
+            {...measured(), desktop: fadedBeforeExit ?? [desktop.opacity, desktop.scale_x, desktop.scale_y]});
         await until('logout sound started', () => exitSounds().length > 0, 1000);
         const exitStart = exits[0] ?? 0;
         check('session-exit: logout sound once at step two', exitStart >= 150 && exitSounds().length === 1 &&
@@ -21536,6 +21799,27 @@ async function media(ext, check, scrollOnly = false, inspect = null) {
             await shot('media-card', pill.button.menu._boxPointer);
         }
         await until(() => card._displayedArt?.roles && !card._schemeTimeline);
+        {
+            const slider = card._slider;
+            const wavePaints = slider._wavePaints ?? 0;
+            const surfacePaints = slider._surfacePaints ?? 0;
+            let valueChanges = 0;
+            const valueId = slider.connect('notify::value', () => { valueChanges++; });
+            try {
+                // Count actual wave frames even if the compositor is late under load.
+                await poll(() => (slider._wavePaints ?? 0) - wavePaints >= 8, 2000, 10);
+            } finally {
+                slider.disconnect(valueId);
+            }
+            const waveDelta = (slider._wavePaints ?? 0) - wavePaints;
+            const surfaceDelta = (slider._surfacePaints ?? 0) - surfacePaints;
+            const {mapped, _playing: playing} = slider;
+            // Stock Slider repaints on position changes; phase updates only redraw the effect.
+            check('perf: playing media paints GPU wave without per-frame DrawingArea repaint',
+                playing && mapped && waveDelta >= 8 && surfaceDelta < waveDelta &&
+                surfaceDelta <= Math.max(2, valueChanges + 1),
+                {waveDelta, surfaceDelta, playing, mapped, valueChanges});
+        }
         check('spec06: times-hidden-at-rest', !card._elapsed.visible && !card._total.visible &&
             card._previous.visible && card._next.visible);
         card._slider.emit('drag-begin');
@@ -21551,13 +21835,6 @@ async function media(ext, check, scrollOnly = false, inspect = null) {
         const play = card._playPause;
         const ripple = card._ripple;
         {
-            const surfacePaints = card._slider._surfacePaints ?? 0;
-            const wavePaints = card._slider._wavePaints ?? 0;
-            await wait(200);
-            check('perf: playing media paints GPU wave without per-frame DrawingArea repaint',
-                (card._slider._wavePaints ?? 0) > wavePaints &&
-                (card._slider._surfacePaints ?? 0) - surfacePaints <= 2);
-
             const wasPlaying = card._control.playing;
             const radiusSettled = playing => !card._schemeTimeline && card._control.playing === playing &&
                 play.style?.endsWith(`border-radius: ${playing ? 16 : 24}px;`);
@@ -21601,25 +21878,49 @@ async function media(ext, check, scrollOnly = false, inspect = null) {
         nextArt.fill(0x8d442dff);
         nextArt.new_subpixbuf(2560, 0, 2560, 2560).fill(0x527c4eff);
         nextArt.savev(nextArtPath, 'jpeg', [], []);
+        const {Hct, SchemeTonalSpot} = await import(`file://${ext.path}/lib/material-color-utilities/index.js`);
+        const {quantizePixbuf, seedColors} = await import(`file://${ext.path}/lib/widgets/imagePalette.js`);
+        const {sampleDimensions} = await import(`file://${ext.path}/lib/widgets/imageSizing.js`);
+        const [w, h] = sampleDimensions(nextArt.width, nextArt.height, 112);
+        const sample = GdkPixbuf.Pixbuf.new_from_file_at_scale(nextArtPath, w * 4, h * 4, true)
+            .scale_simple(w, h, GdkPixbuf.InterpType.NEAREST);
+        const [seed] = seedColors(quantizePixbuf(sample));
+        const scheme = new SchemeTonalSpot(Hct.fromInt(seed), false, 0);
+        const expectedRoles = {primary: scheme.primaryFixed, onPrimary: scheme.onPrimaryFixed, background: scheme.onSurface};
         await prepareTimedWindow();
         const previousMetadata = player.Metadata;
         const previousArt = card._activeArtLayer?.actor.imageContent;
         const previousThumb = card._thumb.imageContent;
+        const nextTrackId = '/org/mpris/MediaPlayer2/track/next';
+        const nextArtUri = GLib.filename_to_uri(nextArtPath, null);
+        const paletteRoles = Object.keys(expectedRoles);
         const changed = () => {
-            const cover = card._activeArtLayer?.actor.imageContent;
+            const layer = card._activeArtLayer;
+            const cover = layer?.actor.imageContent;
             const thumb = card._thumb.imageContent;
-            return !!cover && cover !== previousArt && !!thumb && thumb !== previousThumb;
+            const entry = card._artEntry;
+            const roles = card._displayedArt?.roles;
+            return card._control._trackId === nextTrackId && entry?.url === nextArtUri && layer?.entry === entry &&
+                card._displayedArt === entry.art && !!cover && cover !== previousArt && !!thumb && thumb !== previousThumb &&
+                !!roles && paletteRoles.some(role => roles[role] !== artRoles?.[role]) &&
+                paletteRoles.every(role => roles[role] === expectedRoles[role]);
         };
+        const changeStarted = GLib.get_monotonic_time();
+        let artObservedMs, worstGapStartMs;
         const worstGapMs = await measureMainLoopGap(async () => {
             player.Metadata = {...player.Metadata,
-                'mpris:trackid': new GLib.Variant('o', '/org/mpris/MediaPlayer2/track/next'),
-                'mpris:artUrl': new GLib.Variant('s', GLib.filename_to_uri(nextArtPath, null))};
+                'mpris:trackid': new GLib.Variant('o', nextTrackId),
+                'mpris:artUrl': new GLib.Variant('s', nextArtUri)};
             exported.emit_property_changed('Metadata', new GLib.Variant('a{sv}', player.Metadata));
             await until(changed);
+            artObservedMs = changed() ? (GLib.get_monotonic_time() - changeStarted) / 1000 : null;
             await paintFrame();
+        }, start => {
+            worstGapStartMs = (start - changeStarted) / 1000;
         });
         check('perf: media track change paints new art and thumb with no main-loop gap over 50 ms',
-            changed() && worstGapMs <= 50, {changed: changed(), worstGapMs}, true);
+            changed() && worstGapMs <= 50, {changed: changed(), roles: card._displayedArt?.roles, expectedRoles,
+                worstGapMs, worstGapStartMs, artObservedMs}, true);
         writeMediaArtFixtures(wideArtPath, squareArtPath);
         const setMetadata = metadata => {
             player.Metadata = metadata;
@@ -21706,13 +22007,21 @@ async function media(ext, check, scrollOnly = false, inspect = null) {
                 Gio.BusNameOwnerFlags.NONE, null, null));
             await until(() => feature._media.players.length === 2 && pill._cards.size === 2);
             pill.button.menu.open({animate: false});
-            await wait(600);
+            await paintFrame();
             const [hero, sliver] = pill._carousel.get_children();
-            check('spec06: two-player-carousel-geometry', Math.abs(hero.width / scale - 352) <= 1 &&
-                Math.abs(sliver.width / scale - 40) <= 1 &&
-                Math.abs((sliver.allocation.x1 - hero.allocation.x2) / scale - 8) <= 1 &&
-                Math.abs(sliver.get_first_child().width / scale - 352) <= 1 &&
-                Math.abs(sliver.get_first_child().allocation.x1 / scale + 156) <= 1);
+            {
+                // With a pending relayout, width can report the 40dp preferred size.
+                const heroBox = hero.allocation, sliverBox = sliver.allocation;
+                const contentBox = sliver.get_first_child().allocation;
+                const heroWidth = heroBox.get_width() / scale, sliverWidth = sliverBox.get_width() / scale;
+                const gap = (sliverBox.x1 - heroBox.x2) / scale;
+                const contentWidth = contentBox.get_width() / scale, contentX = contentBox.x1 / scale;
+                check('spec06: two-player-carousel-geometry', Math.abs(heroWidth - 352) <= 1 &&
+                    Math.abs(sliverWidth - 40) <= 1 && Math.abs(gap - 8) <= 1 &&
+                    Math.abs(contentWidth - 352) <= 1 && Math.abs(contentX + 156) <= 1,
+                {heroWidth, sliverWidth, gap, contentWidth, contentX, selected: pill._carousel.selectedIndex,
+                    mapped: pill._carousel.mapped});
+            }
             await checkArtCrops(card, 352);
             check('spec06: chip-player-first', [...pill._cards.keys()][0].player === feature._media.player);
             check('spec06: sliver-controls-inert', [...pill._cards.values()][1]._preview &&
@@ -21726,13 +22035,16 @@ async function media(ext, check, scrollOnly = false, inspect = null) {
             sliver._open.emit('clicked', 1);
             await until(() => pill._carousel.selectedIndex === 1 && !pill._carousel._timeline);
             await paintFrame();
+            // A queued relayout can make both width getters return the 40dp preferred width.
+            const heroWidth = hero.allocation.get_width() / scale;
+            const {allocation: sliverBox} = sliver;
+            const sliverWidth = sliverBox.get_width() / scale;
+            const x1 = sliverBox.x1 / scale;
             check('spec06: sliver-selects-player', pill.button.menu.isOpen && raises === raisesBefore &&
                 feature._media.player === chipPlayer && !selectedCard._preview &&
                 [...pill._cards.values()][0]._preview &&
-                Math.abs(hero.width / scale - 40) <= 1 &&
-                Math.abs(sliver.width / scale - 352) <= 1 &&
-                Math.abs(sliver.allocation.x1 / scale - 48) <= 1,
-            {hero: hero.width / scale, sliver: sliver.width / scale, x1: sliver.allocation.x1 / scale});
+                Math.abs(heroWidth - 40) <= 1 && Math.abs(sliverWidth - 352) <= 1 && Math.abs(x1 - 48) <= 1,
+            {hero: heroWidth, sliver: sliverWidth, x1});
             pill.button.menu.close({animate: false});
             await wait(200);
             pill.button.menu.open({animate: false});
@@ -21956,6 +22268,7 @@ async function quickSwitch(ext, check) {
                 delete feature.close;
         }
         await paintFrame();
+        checkQuietFocus(check, 'quick-switch: root', feature._root);
     };
     const restore = (name, value) => value ? settings.set_value(name, value) : settings.reset(name);
     Main.wm.setCustomKeybindingHandler = function (name, modes, handler) {
@@ -22036,9 +22349,13 @@ async function quickSwitch(ext, check) {
         await until('Shift+Tab selects previous window', () => feature._selectedIndex === 0);
         tap(Clutter.KEY_Right);
         await until('Right selects next window', () => feature._selectedIndex === 1);
+        const rootGate = watchInputGate(feature._root);
+        const panelGate = watchInputGate(feature._panel);
         key(Clutter.KEY_Alt_L, false);
         await until('modifier release activates selected window', () => global.display.focus_window === expected[1] &&
             !feature._root && Main.modalCount === 0);
+        check('quick-switch: closing gates input without changing :insensitive', rootGate.finish() && panelGate.finish(),
+            {root: rootGate.state, panel: panelGate.state});
 
         await hold();
         invoke();
@@ -22986,12 +23303,13 @@ async function taskbarMaximizedSeam(ext, check, bar, window, scheme) {
 async function taskbarInputReady(check, name) {
     const shield = Main.screenShield;
     const ready = await poll(() => Main.sessionMode.currentMode === 'user' && !Main.overview.visible &&
-        Main.modalCount === 0 && !shield.locked && !shield._dialog &&
+        Main.modalCount === 0 && !global.stage.get_grab_actor() && !shield.locked && !shield._dialog &&
         !shield._longLightbox.visible && !shield._shortLightbox.visible, 6000, 20);
+    const grab = global.stage.get_grab_actor();
     check(`${name}: desktop input ready`, ready, {mode: Main.sessionMode.currentMode,
         modal: Main.modalCount, locked: shield.locked, dialog: !!shield._dialog,
         lightboxes: [shield._longLightbox.visible, shield._shortLightbox.visible],
-        grab: String(global.stage.get_grab_actor())});
+        grab: String(grab), stageGrabs: grab === global.stage ? driver?._stageGrabs.slice(-4) : undefined});
     if (!ready)
         throw new Error(`${name}: abort after blocked desktop input`);
 }
@@ -23279,6 +23597,59 @@ async function taskbarDrag(ext, check, slide) {
     }
 }
 
+function taskbarPressTarget(feature, edge, id, control) {
+    const bar = feature.getBarActor(Main.layoutManager.primaryIndex);
+    if (bar?._edgeName !== edge || !bar._alwaysShow || bar._hidden)
+        return null;
+    const app = control === 'app icon';
+    const button = app ? bar.buttons.get(id) : control === 'launcher' ? bar.launcher : bar.phone;
+    const target = app ? button?._iconPlate : button.child;
+    return target ? {button, target} : null;
+}
+
+function readyTaskbarPressTarget(feature, edge, id, control) {
+    if (feature._rebuildLater)
+        return null;
+    const source = taskbarPressTarget(feature, edge, id, control);
+    if (!source)
+        return null;
+    const {button, target} = source;
+    return button.mapped && button.reactive && button.has_allocation() && !button._slotAnimating &&
+        target.mapped && target.has_allocation() ? source : null;
+}
+
+async function aimTaskbarPress(pointer, getTarget, label) {
+    const deadline = GLib.get_monotonic_time() + 6_000_000;
+    do {
+        const source = getTarget();
+        if (source) {
+            const {x, y, width, height} = allocatedBounds(source.button);
+            const point = [x + width / 2, y + height / 2];
+            await taskbarMove(pointer, ...point);
+            // Moving waits for a frame, which can run a queued bar rebuild.
+            if (getTarget()?.target === source.target)
+                return {...source, point};
+        }
+        await wait(20);
+    } while (GLib.get_monotonic_time() < deadline);
+    throw new Error(`${label}: press target did not settle`);
+}
+
+async function dispatchTaskbarButton(type, send) {
+    let dispatched = false;
+    const id = global.stage.connect('captured-event', (_stage, event) => {
+        if (event.type() === type && event.get_button() === Clutter.BUTTON_PRIMARY)
+            dispatched = true;
+        return Clutter.EVENT_PROPAGATE;
+    });
+    try {
+        send();
+        return await poll(() => dispatched, 6000, 20);
+    } finally {
+        global.stage.disconnect(id);
+    }
+}
+
 async function taskbarPressSquish(ext, check) {
     const name = 'taskbarPressSquish';
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
@@ -23293,27 +23664,29 @@ async function taskbarPressSquish(ext, check) {
     const monitorScale = () => global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
     const uiScale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
     const expectedUiScale = scale === 2 ? 2 : 1;
+    const scaleApplied = () => Math.abs(monitorScale() - scale) < 0.01 && uiScale() === expectedUiScale;
     const seat = global.stage.context.get_backend().get_default_seat();
     const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
-    let pressed = false, feature, file, restoreScale;
+    let pressed = false, feature, restoreScale;
     const press = state => {
         pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
         pressed = state === Clutter.ButtonState.PRESSED;
     };
+    const release = () => dispatchTaskbarButton(Clutter.EventType.BUTTON_RELEASE,
+        () => press(Clutter.ButtonState.RELEASED));
     const until = async (label, predicate, timeout = 6000) => {
         const ready = await poll(predicate, timeout);
         check(label, ready);
         if (!ready)
             throw new Error(label);
     };
-    const hold = async button => {
-        const {x, y, width, height} = allocatedBounds(button);
-        const point = [x + width / 2, y + height / 2];
-        await taskbarMove(pointer, ...point);
-        press(Clutter.ButtonState.PRESSED);
+    const hold = async (getTarget, label) => {
+        const source = await aimTaskbarPress(pointer, getTarget, label);
+        if (!await dispatchTaskbarButton(Clutter.EventType.BUTTON_PRESS, () => press(Clutter.ButtonState.PRESSED)))
+            throw new Error(`${label}: primary press was not dispatched`);
         await wait(Math.max(200, Math.ceil(adjustAnimationTime(100)) + 30));
-        return point;
+        return source;
     };
     const closePanels = () => {
         features.get('app-drawer')?.close(false);
@@ -23322,22 +23695,20 @@ async function taskbarPressSquish(ext, check) {
     };
 
     try {
-        if (Math.abs(monitorScale() - scale) >= 0.01 || uiScale() !== expectedUiScale) {
+        if (!scaleApplied())
             restoreScale = await probeScale(check, scale, false, scale === 2 ? 2 : null);
-            await paintFrame();
-        }
-        check(`${name}: requested monitor and text scale applied`, Math.abs(monitorScale() - scale) < 0.01 &&
-            uiScale() === expectedUiScale &&
-            desktop.get_double('text-scaling-factor') === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1),
+        const applied = await poll(scaleApplied, 6000, 20) &&
+            desktop.get_double('text-scaling-factor') === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
+        check(`${name}: requested monitor and text scale applied`, applied,
             {monitor: monitorScale(), ui: uiScale(), text: desktop.get_double('text-scaling-factor')});
+        if (!applied)
+            throw new Error(`${name}: scale did not settle`);
 
-        const directory = `${GLib.get_user_data_dir()}/applications`;
-        GLib.mkdir_with_parents(directory, 0o755);
-        const id = `andromeda-taskbar-press-${GLib.uuid_string_random()}.desktop`;
-        file = Gio.File.new_for_path(`${directory}/${id}`);
-        GLib.file_set_contents(file.get_path(), '[Desktop Entry]\nType=Application\nName=Taskbar press fixture\n' +
-            'Exec=true\nIcon=utilities-terminal\n');
-        await until(`${name}: pinned fixture installed`, () => Shell.AppSystem.get_default().lookup_app(id));
+        const id = 'org.probe.TaskbarPress.desktop';
+        const installed = !!Shell.AppSystem.get_default().lookup_app(id);
+        check(`${name}: pinned fixture installed`, installed, {id});
+        if (!installed)
+            throw new Error(`${name}: missing startup fixture ${id}`);
         global.settings.set_strv('favorite-apps', [id]);
         for (const key of keys.filter(key => key !== 'taskbar-position'))
             settings.set_boolean(key, true);
@@ -23351,36 +23722,47 @@ async function taskbarPressSquish(ext, check) {
         await motionPreferenceSettled(ext);
         await until(`${name}: animations enabled`, () => St.Settings.get().enable_animations);
 
+        const controls = ['launcher', 'Phone Link', 'app icon'];
         for (const edge of ['bottom', 'left']) {
             const label = `${name} ${edge}`;
-            settings.set_string('taskbar-position', edge);
-            let bar, app;
-            const allocated = actor => actor?.mapped && actor.has_allocation();
-            await until(`${label}: buttons ready`, () => {
-                bar = feature._bars.find(item => item.monitorIndex === Main.layoutManager.primaryIndex);
-                app = bar?.buttons.get(id);
-                return bar?._edgeName === edge && bar._alwaysShow && !bar._hidden &&
-                    [bar.launcher, bar.phone, app].every(button => allocated(button) && button.reactive) &&
-                    [bar.launcher.child, bar.phone.child, app._iconPlate].every(allocated) && !app._slotAnimating;
-            });
-            for (const [description, button, target] of [['launcher', bar.launcher, bar.launcher.child],
-                ['Phone Link', bar.phone, bar.phone.child], ['app icon', app, app._iconPlate]]) {
-                await taskbarInputReady(check, `${label} ${description}`);
-                await hold(button);
-                check(`${label}: ${description} is squished while held`, target.scale_x < 1 && target.scale_y < 1,
-                    [target.scale_x, target.scale_y]);
-                press(Clutter.ButtonState.RELEASED);
-                // Allow the 800/0.6 spring to settle, plus time to dispatch the release and paint.
-                await until(`${label}: ${description} springs back on release`,
-                    () => target.scale_x === 1 && target.scale_y === 1, adjustAnimationTime(300) + 60);
-                closePanels();
+            if (settings.get_string('taskbar-position') !== edge)
+                settings.set_string('taskbar-position', edge);
+            await paintFrame();
+            const getTarget = control => taskbarPressTarget(feature, edge, id, control);
+            const getReady = control => readyTaskbarPressTarget(feature, edge, id, control);
+            await until(`${label}: buttons ready`, () => controls.every(getReady));
+            await taskbarInputReady(check, label);
+            for (const description of controls) {
+                const controlLabel = `${label} ${description}`;
+                const source = await hold(() => getReady(description), controlLabel);
+                const current = getTarget(description);
+                const scales = current?.target.mapped ? [current.target.scale_x, current.target.scale_y] : null;
+                const squished = !!scales && scales.every(value => value < 1);
+                check(`${label}: ${description} is squished while held`, squished,
+                    {scale: scales, replaced: !!current && current.target !== source.target});
+                // The virtual release can open the drawer and take a stage grab.
+                // Let it dispatch before measuring the spring or closing panels.
+                if (!await release())
+                    throw new Error(`${controlLabel}: primary release was not dispatched`);
                 await paintFrame();
+                await until(`${label}: ${description} springs back on release`, () => {
+                    const live = getTarget(description);
+                    return squished && live?.target === current.target &&
+                        live.target.scale_x === 1 && live.target.scale_y === 1;
+                }, adjustAnimationTime(300) + 60);
+                closePanels();
+                await taskbarInputReady(check, `${controlLabel} after release`);
             }
 
-            await taskbarInputReady(check, label);
-            const plate = app._iconPlate;
+            const getApp = () => getTarget('app icon');
+            const source = await hold(() => getReady('app icon'), `${label} drag`);
+            const current = getApp();
+            if (current?.target !== source.target)
+                throw new Error(`${label}: app icon changed during the drag hold`);
+            const {button: app, target: plate} = current;
+            const [x, y] = source.point;
             const draggable = app._draggable;
-            const [x, y] = await hold(app);
+            const appIsLive = () => getApp()?.target === plate;
             check(`${label}: plate still squished before drag`, plate.scale_x < 1, plate.scale_x);
             const width = plate.allocation.get_width();
             let sourceScale, sourceOpacity;
@@ -23398,14 +23780,14 @@ async function taskbarPressSquish(ext, check) {
             try {
                 const offset = 12 * uiScale();
                 await taskbarMove(pointer, edge === 'left' ? x + offset : x, edge === 'bottom' ? y - offset : y);
-                await until(`${label}: held icon starts dragging`, () => app._dragging && draggable._dragActor);
+                await until(`${label}: held icon starts dragging`, () => appIsLive() && app._dragging && draggable._dragActor);
                 check(`${label}: drag starts with an unscaled, transparent source`, sourceScale === 1 &&
                     sourceOpacity === 0 && app.opacity === 0, {sourceScale, sourceOpacity, opacity: app.opacity});
                 const sprite = draggable._dragActor;
                 check(`${label}: drag sprite starts at the held scale`, heldScale < 1 &&
                     Math.abs(spriteStartScale - heldScale) < 0.001, {heldScale, spriteStartScale});
                 await until(`${label}: drag sprite springs back to full scale`, () =>
-                    draggable._dragActor === sprite && sprite.scale_x === 1 && sprite.scale_y === 1,
+                    appIsLive() && draggable._dragActor === sprite && sprite.scale_x === 1 && sprite.scale_y === 1,
                 adjustAnimationTime(300) + 60);
                 const [spriteWidth] = sprite.get_transformed_size();
                 check(`${label}: settled drag sprite matches the source width`,
@@ -23415,16 +23797,17 @@ async function taskbarPressSquish(ext, check) {
                 Main.uiGroup.disconnect(addedId);
             }
             tapKey(keyboard, Clutter.KEY_Escape);
-            await until(`${label}: drag cancels`, () => !app._dragging && !draggable._dragActor && !draggable._grab);
+            await until(`${label}: drag cancels`, () =>
+                appIsLive() && !app._dragging && !draggable._dragActor && !draggable._grab);
             press(Clutter.ButtonState.RELEASED);
             await paintFrame();
-            check(`${label}: cancelling restores source opacity`, app.opacity === 255, app.opacity);
+            const opacity = appIsLive() ? app.opacity : null;
+            check(`${label}: cancelling restores source opacity`, opacity === 255, opacity);
         }
     } finally {
         if (pressed) {
             tapKey(keyboard, Clutter.KEY_Escape);
-            press(Clutter.ButtonState.RELEASED);
-            await paintFrame();
+            await release();
         }
         feature?._cancelDrags();
         closePanels();
@@ -23432,8 +23815,6 @@ async function taskbarPressSquish(ext, check) {
         keyboard.run_dispose();
         for (const [store, key, value] of saved)
             value ? store.set_value(key, value) : store.reset(key);
-        if (file?.query_exists(null))
-            file.delete(null);
         await featureReady(ext);
         await restoreScale?.();
     }
@@ -23724,6 +24105,31 @@ async function taskbarHover(feature, button, move, check, name, previews = false
     // Keep continue-on-error runs from dereferencing rows that were never built.
     if (!shown)
         throw new Error(`${name}: abort after failed hover prerequisite`);
+}
+
+async function checkQuietTaskbarHover(button, move, check) {
+    const bar = button._bar;
+    const monitor = bar._monitor;
+    const away = [monitor.x + monitor.width / 2, monitor.y + monitor.height / 2];
+    await move(...away);
+    const [x, y] = button.get_transformed_position();
+    let rootHover = bar.has_style_pseudo_class('hover');
+    const id = bar.connect('notify::pseudo-class', () => { rootHover ||= bar.has_style_pseudo_class('hover'); });
+    let entered, left;
+    try {
+        const styles = await countStyleChanges(bar, async () => {
+            await move(x + button.width / 2, y + button.height / 2);
+            entered = bar._pointerInside && button.has_style_pseudo_class('hover');
+            await move(...away);
+            left = !bar._pointerInside && !button.has_style_pseudo_class('hover');
+        }, button);
+        check('taskbar: pointer crosses the bar without root :hover', !rootHover && entered && left,
+            {rootHover, entered, left});
+        check('taskbar: entering and leaving restyles no widgets outside the hovered button',
+            styles.watched > 0 && styles.count === 0, styles);
+    } finally {
+        bar.disconnect(id);
+    }
 }
 
 // Spec 76. Run with PROBE_STEPS=pixelShift and PROBE_SCALE=1, 2, or 1.6666667 (MONITOR=2560x1600).
@@ -24108,6 +24514,60 @@ function checkSideTaskbarLayout(bar, scale, check, label) {
     check(`${label} group start`, Math.abs(groupStart - expectedStart) <= 1, {groupStart, expectedStart, launcherEnd});
 }
 
+async function checkOpaqueBarRestyles(window, statusBar, check) {
+    const panel = Main.panel;
+    const opaque = () => statusBar.isOpaque(panel);
+    const light = () => panel.has_style_class_name('chromeos-status-bar-light');
+    const label = 'taskbarPosition: opaque top bar';
+    const signals = {};
+    const widgets = new Set();
+    let count = 0, watched = 0, lightChanged = false;
+    const watch = actor => {
+        if (actor instanceof St.Widget) {
+            actor.connectObject('style-changed', () => count++, 'destroy', () => widgets.delete(actor), signals);
+            widgets.add(actor);
+            watched++;
+        }
+        for (const child of actor.get_children())
+            watch(child);
+    };
+    try {
+        window.unmaximize();
+        const restored = await poll(() => !window.is_maximized() && windowMotionDone(window), 4000, 20);
+        check(`${label} fixture unmaximized`, restored);
+        if (!restored)
+            return;
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        window.move_frame(true, window.get_frame_rect().x, area.y + Math.round(area.height / 4));
+        const transparent = await poll(() => !opaque() && windowMotionDone(window), 4000, 20);
+        check(`${label} fixture starts below a transparent bar`, transparent);
+        if (!transparent)
+            return;
+        await paintFrame();
+        const initialLight = light();
+        watch(panel);
+        panel.connectObject('notify::style-class', () => { lightChanged ||= light() !== initialLight; }, signals);
+        for (const maximized of [true, false]) {
+            if (maximized)
+                window.maximize();
+            else
+                window.unmaximize();
+            check(`${label} target after ${maximized ? 'maximize' : 'unmaximize'}`,
+                await poll(() => window.is_maximized() === maximized && opaque() === maximized &&
+                    windowMotionDone(window), 4000, 20));
+            await paintFrame();
+        }
+        if (!lightChanged)
+            check(`${label} emits no style changes while ink stays the same`, count === 0, {count, watched});
+    } finally {
+        for (const widget of widgets)
+            widget.disconnectObject(signals);
+        log(`${label} style-changed=${count} widgets=${watched} light-changed=${lightChanged}`);
+        window.maximize();
+        await poll(() => window.is_maximized() && windowMotionDone(window), 4000, 20);
+    }
+}
+
 // MONITOR=2560x1600 PROBE_SCALE=1|1.6666667|2 PROBE_MODE=shots PROBE_STEPS=taskbarPosition,taskbarAlignment,taskbarEdgeTargets
 async function taskbarPosition(ext, check) {
     check('taskbarPosition: isolated probe backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
@@ -24174,7 +24634,7 @@ async function taskbarPosition(ext, check) {
     };
     const cornerShots = async (edge, centered) => {
         const label = `${edge} ${centered ? 'centered' : 'start-aligned'}`;
-        const opaque = () => Main.panel.has_style_class_name('chromeos-status-bar-opaque');
+        const opaque = () => extension._features.get('status-bar').isOpaque(Main.panel);
         const fixture = windows.find(window => window.get_monitor() === Main.layoutManager.primaryIndex);
         await waitFor(`${label} maximized corner screenshot fixture`, () => fixture?.is_maximized() && !fixture.minimized);
         if (fixture?.is_maximized() && !fixture.minimized) {
@@ -24269,6 +24729,10 @@ async function taskbarPosition(ext, check) {
         const move = (x, y) => taskbarMove(pointer, x, y);
         const primary = Main.layoutManager.primaryMonitor;
         await move(primary.x + primary.width / 2, primary.y + primary.height / 2);
+        const primaryWindow = windows.find(window => window.get_monitor() === primary.index);
+        check('taskbarPosition: opaque top bar fixture available', !!primaryWindow);
+        if (primaryWindow)
+            await checkOpaqueBarRestyles(primaryWindow, extension._features.get('status-bar'), check);
         for (const edge of ['left', 'right', 'bottom']) {
             const oldBars = feature._bars;
             settings.set_string('taskbar-position', edge);
@@ -25888,8 +26352,8 @@ async function topbarTooltips(ext, check) {
     const visible = () => paintsActor(tooltip._container);
     const layers = () => [tooltip._textA, tooltip._textB];
     const transitions = ['x', 'y', 'width', 'height', 'opacity', 'scale-x', 'scale-y', 'translation-x', 'translation-y'];
-    const inMotion = () => [tooltip._container, ...layers()].some(actor =>
-        transitions.some(name => actor.get_transition(name)));
+    const inMotion = () => tooltip._textFade.get_transition('value') ||
+        transitions.some(name => tooltip._container.get_transition(name));
     const matchesText = (actual, expected) => expected === 'Quick Settings'
         ? actual.split('\n')[0] === expected : actual === expected;
     const morphRunning = text => (tooltip._container.get_transition('x') || tooltip._container.get_transition('width')) &&
@@ -26087,13 +26551,16 @@ async function topbarTooltips(ext, check) {
             if (next) {
                 const [actor, text] = next;
                 await show(clock, dateText());
-                let frames = 0, blankFrames = 0;
+                let frames = 0, hiddenFrames = 0, textlessFrames = 0;
                 const sample = global.stage.connect('after-paint', () => {
                     frames++;
-                    const opacity = tooltip._textBox.visible ? Math.max(...layers().map(layer => layer.opacity))
-                        : tooltip._label.clutter_text.opacity;
-                    if (!visible() || opacity === 0)
-                        blankFrames++;
+                    if (!visible()) {
+                        hiddenFrames++;
+                    } else {
+                        const text = tooltip._textBox.visible ? layers() : [tooltip._label];
+                        if (!text.some(label => paintsActor(label.clutter_text)))
+                            textlessFrames++;
+                    }
                 });
                 try {
                     move(...point(qs));
@@ -26128,8 +26595,8 @@ async function topbarTooltips(ext, check) {
                 } finally {
                     global.stage.disconnect(sample);
                 }
-                verify('the rapid switch never blanks the pill', frames > 0 && blankFrames === 0,
-                    {frames, blankFrames});
+                verify('the rapid switch never blanks the pill', frames > 0 && hiddenFrames === 0 && textlessFrames === 0,
+                    {frames, hiddenFrames, textlessFrames});
             }
 
             await motionPreferenceSettled(ext);
@@ -26403,15 +26870,18 @@ async function topbarEdges(ext, check) {
         const [rightX] = last.get_transformed_position();
         const [rightWidth] = last.get_transformed_size();
         const left = rtl ? monitor.x + monitor.width - clockX - clockWidth : clockX - monitor.x;
-        const right = rtl ? rightX - monitor.x : monitor.x + monitor.width - rightX - rightWidth;
-        const details = {left, right, rtl, expected: 24 * scale, uiScale: scale, textScale: desktop.get_double('text-scaling-factor'),
+        // Spec 06 Rev 2026-12-08: right buttons have 6 px side borders and paint inside them,
+        // so the highlight (not the button box) ends 24 px from the edge.
+        const border = rightButton.get_theme_node().get_border_width(rtl ? St.Side.LEFT : St.Side.RIGHT);
+        const right = (rtl ? rightX - monitor.x : monitor.x + monitor.width - rightX - rightWidth) + border;
+        const details = {left, right, border, rtl, expected: 24 * scale, uiScale: scale, textScale: desktop.get_double('text-scaling-factor'),
             monitorScale: global.display.get_monitor_scale(monitor.index), mode: Main.sessionMode.currentMode};
         log(`topbar-edges ${suffix}: ${JSON.stringify(details)}`);
         const name = suffix === 'user' || greeter ? 'topbar-edges' : `topbar-edges-${suffix}`;
         await move(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
         await shot(name, Main.panel, 0);
         check(`topbar-edges ${suffix}: clock starts at 24px`, Math.abs(left - 24 * scale) <= 1, details);
-        check(`topbar-edges ${suffix}: last right item ends at 24px`, Math.abs(right - 24 * scale) <= 1, details);
+        check(`topbar-edges ${suffix}: last right highlight ends at 24px`, Math.abs(right - 24 * scale) <= 1, details);
         const node = clock.get_theme_node();
         check(`topbar-edges ${suffix}: clock pill keeps symmetric inner padding`,
             node.get_padding(St.Side.LEFT) === node.get_padding(St.Side.RIGHT));
@@ -27956,6 +28426,7 @@ async function taskbar(ext, check) {
         // Spec 24 "Window previews on hover": the name tooltip is for apps
         // without windows; an app with one shows the preview popover instead.
         const stoppedButton = buttonFor(desktopIds[1]);
+        await checkQuietTaskbarHover(stoppedButton, move, check);
         await hover(stoppedButton);
         const [arrowX, arrowY] = feature._tooltipArrow.get_transformed_position();
         const [iconX] = stoppedButton._icon.get_transformed_position();
@@ -30205,11 +30676,11 @@ async function deskThumb(ext, check) {
 }
 
 function gcPacingCounters(ext) {
-    return ext.stateObj._features.get('gc-pacing')?.pacer?.counters ?? null;
+    return ext?.stateObj._features.get('gc-pacing')?.pacer?.counters ?? null;
 }
 
 function checkFrameProbePacing(ext, check, step) {
-    if (!ext.stateObj._settings.get_boolean('gc-pacing-enabled'))
+    if (!ext || !ext.stateObj._settings.get_boolean('gc-pacing-enabled'))
         return;
     const counters = gcPacingCounters(ext);
     // A foreign source at n + 1 (e.g. a GIO idle completion) is skipped and pinned by design
@@ -30221,9 +30692,9 @@ function checkFrameProbePacing(ext, check, step) {
 
 async function waitForFrameProbeReady(ext, check, step) {
     const appDisplay = Main.overview._overview.controls._appDisplay;
-    const pacingEnabled = ext.stateObj._settings.get_boolean('gc-pacing-enabled');
+    const pacingEnabled = !!ext && ext.stateObj._settings.get_boolean('gc-pacing-enabled');
     const overviewHiddenId = () => appDisplay?._overviewHiddenId ?? 0;
-    const isReady = () => overviewHiddenId() !== 0 &&
+    const isReady = () => !Main.layoutManager._startingUp && overviewHiddenId() !== 0 &&
         (!pacingEnabled || gcPacingCounters(ext)?.held === true);
     const layout = Main.layoutManager;
     const fractions = [0.5, 0.25, 0.75];
@@ -30402,7 +30873,7 @@ async function overviewPerf(ext, check) {
     const children = [];
     const desks = Number(GLib.getenv('PERF_DESKS') || 3), per = Number(GLib.getenv('PERF_WINDOWS') || 6);
     const maximize = GLib.getenv('PERF_MAXIMIZE') === '1';
-    const windows = await spawnPerfWindows(ext, children, {desks, per, maximize,
+    const windows = await spawnPerfWindows(ext.path, children, {desks, per, maximize,
         waitForWindow: (d, i, predicate) => waitForCheck(`perf: window ${d}-${i} mapped`, predicate, check, () => ({}), 10000)});
     await wait(1500);
     const controls = Main.overview._overview.controls;
@@ -30618,7 +31089,7 @@ async function overviewDeskExit(ext, check) {
         });
         try {
             await count(3);
-            const windows = await spawnPerfWindows(ext, children, {desks: 3, per: 2, maximize: false, spare: 0,
+            const windows = await spawnPerfWindows(ext.path, children, {desks: 3, per: 2, maximize: false, spare: 0,
                 waitForWindow: (desk, index, predicate) => waitForCheck(`${name}: window ${desk + 1}-${index + 1} mapped`,
                     predicate, check, () => ({}), 10000)});
             check(`${name}: three desks with two windows each`, manager.n_workspaces === 3 &&
@@ -34292,7 +34763,7 @@ async function snapAssist(ext, check) {
         const ui = desks._overview;
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const radius = Math.round(appWindowRadius(settings) * scale) + 2 * scale;
-        const opaqueBar = () => Main.panel.has_style_class_name('chromeos-status-bar-opaque');
+        const opaqueBar = () => statusBar.isOpaque(Main.panel);
         await until('bottom taskbar strut is ready', () =>
             taskbar.getBarRect(monitor)?.y === Main.layoutManager.getWorkAreaForMonitor(monitor).y +
                 Main.layoutManager.getWorkAreaForMonitor(monitor).height);
@@ -40908,7 +41379,13 @@ async function drawerSortByName(ext, check) {
         const search = allocatedBounds(drawer._entry);
         pointer.notify_absolute_motion(now(), Math.round(search.x + search.width / 2), Math.round(search.y + search.height / 2));
         await paintFrame();
-        drawer._grid.grab_key_focus();
+        for (const direction of [St.DirectionType.TAB_FORWARD, St.DirectionType.DOWN]) {
+            drawer._gridFocus.grab_key_focus();
+            check('drawer sort: St navigation from App grid reaches an app',
+                drawer._content.navigate_focus(drawer._gridFocus, direction, false) &&
+                [...drawer._recentButtons, ...drawer._gridButtons].includes(global.stage.key_focus), {direction});
+        }
+        drawer._gridFocus.grab_key_focus();
         keyboard.notify_keyval(now(), Clutter.KEY_Menu, Clutter.KeyState.PRESSED);
         keyboard.notify_keyval(now(), Clutter.KEY_Menu, Clutter.KeyState.RELEASED);
         await until('Menu key on the grid background opens the menu', menuReady);
@@ -41110,7 +41587,7 @@ async function drawerRecentRow(ext, check) {
             drawer._recentSection.mapped && !drawer._browse.get_transition('translation-y') &&
             drawer._browse.translation_y === 0);
 
-        drawer._grid.grab_key_focus();
+        drawer._gridFocus.grab_key_focus();
         key(Clutter.KEY_Menu);
         await until('empty-space menu opens with the row shown', () => drawer._grid._menu?.isOpen &&
             !drawer._grid._menu._boxPointer._muteInput.enabled);
@@ -41629,6 +42106,7 @@ async function drawerFolder(ext, check) {
         cell().grab_key_focus();
         tap(Clutter.KEY_space);
         await until('Space opens the focused folder', () => view()?.panel.opacity === 255);
+        checkQuietFocus(check, `${name}: folder panel`, view()?.panel);
         const [first, second] = view().buttons;
         await begin(first);
         await taskbarMove(pointer, ...await center(second._iconPlate));
@@ -42775,10 +43253,12 @@ async function appThemingReach(ext, check) {
     const flatpak = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/flatpak`);
     const adwaita = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/icons/Adwaita`);
     const iconManifest = adwaita.get_child('.andromeda-tint');
-    const folder = adwaita.resolve_relative_path('scalable/places/folder.svg');
-    const computer = adwaita.resolve_relative_path('scalable/devices/computer.svg');
+    const folderPath = 'scalable/places/folder.svg';
     const directoryPath = 'scalable/mimetypes/inode-directory.svg';
+    const computerPath = 'scalable/devices/computer.svg';
+    const folder = adwaita.resolve_relative_path(folderPath);
     const directory = adwaita.resolve_relative_path(directoryPath);
+    const computer = adwaita.resolve_relative_path(computerPath);
     const overrides = flatpak.get_child('overrides');
     const global = overrides.get_child('global');
     const state = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/andromeda/flatpak-override.json`);
@@ -42907,14 +43387,22 @@ async function appThemingReach(ext, check) {
         check('app-theming: Chromium text fields are colored in both schemes',
             (read(gtk4Colors) ?? '').match(/\.background\.chromium textview\.view \{/g)?.length === 2);
         const standardFolder = read(folder);
-        const standardComputer = read(computer);
         const standardDirectory = read(directory);
-        check('app-theming: Adwaita overlay has manifested folder, directory MIME and computer icons',
-            read(iconManifest)?.includes('scalable/places/folder.svg\n') &&
-            read(iconManifest)?.includes('scalable/devices/computer.svg\n') &&
-            read(iconManifest)?.includes(`${directoryPath}\n`) && standardDirectory?.includes('<!-- andromeda-tint -->') &&
-            standardFolder?.includes('<svg') && standardComputer?.includes('<svg') &&
-            !adwaita.get_child('index.theme').query_exists(null));
+        const manifest = read(iconManifest);
+        const listedIcons = new Set((manifest ?? '').split('\n'));
+        // Spec 20 Rev 12 keeps Computer stock and removes the retired tint.
+        const overlayChecks = {
+            manifestReadable: manifest !== null,
+            folderListed: listedIcons.has(folderPath),
+            directoryListed: listedIcons.has(directoryPath),
+            folderSvgPresent: Boolean(standardFolder?.includes('<svg')),
+            directoryTintMarked: Boolean(standardDirectory?.includes('<!-- andromeda-tint -->')),
+            computerAbsentFromManifest: !listedIcons.has(computerPath),
+            computerAbsentFromOverlay: !computer.query_exists(null),
+            indexThemeAbsent: !adwaita.get_child('index.theme').query_exists(null),
+        };
+        check('app-theming: Adwaita overlay has manifested folder icons and leaves Computer stock',
+            Object.values(overlayChecks).every(Boolean), overlayChecks);
         await palette('neutral');
         check('app-theming: low chroma gets slate', desktop.get_string('accent-color') === 'slate');
         const neutralFolder = read(folder);
@@ -49244,6 +49732,85 @@ async function qsIconMotion(ext, check) {
         }
     }
 }
+// Spec 90 Rev 5: a tile toggled on the lock screen (the user session locks first) or the login screen plays.
+async function qsIconMotionLockLogin(ext, check) {
+    const greeter = Main.sessionMode.currentMode === 'gdm';
+    const label = greeter ? 'qs icon motion (login)' : 'qs icon motion (locked)';
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+    const savedAnimations = desktop.get_value('enable-animations');
+    const panel = Main.panel.statusArea.quickSettings;
+    const qs = panel.menu;
+    const shield = Main.screenShield;
+    const before = greeter ? null : await featureReady(ext, 'qs-icon-motion');
+    await motionPreferenceSettled(ext);
+    const savedMotion = a11y.get_user_value('reduced-motion');
+    let saved = null;
+    try {
+        desktop.set_boolean('enable-animations', true);
+        a11y.set_string('reduced-motion', 'no-preference');
+        if (!greeter) {
+            shield.lock(false);
+            // Open on the shown curtain, as a person would; keep it from blanking mid-step.
+            check(`${label}: locked`, await poll(() => shield.locked &&
+                Main.sessionMode.currentMode === 'unlock-dialog' &&
+                shield._lockScreenState === MessageTray.State.SHOWN, 5000, 20));
+            ext.stateObj._features.get('lock-screen')?._lockBlank?.cancel();
+            shield._longLightbox.lightOff();
+            shield._shortLightbox.lightOff();
+            // Locking drops Quick Settings edit at the next redraw, and that closes the menu. An unanimated lock in
+            // the headless Shell paints nothing until the menu opens, so let that frame pass first.
+            const quickSettings = ext.stateObj._features.get('quick-settings');
+            check(`${label}: edit left on locking`, await poll(() => {
+                global.stage.queue_redraw();
+                return !quickSettings._edit;
+            }, 2000, 20));
+        }
+        const motion = await featureReady(ext, 'qs-icon-motion');
+        if (!greeter)
+            check(`${label}: the user-session instance stays on`, motion === before);
+        const opened = qs.open({animate: false});
+        await paintFrame();
+        check(`${label}: menu opens`, await poll(() => qs.isOpen && qs._boxPointer.mapped, 1500, 20), {
+            opened, open: qs.isOpen, boxMapped: qs._boxPointer.mapped, sourceMapped: panel.mapped,
+            panelMapped: Main.panel.mapped, lockState: shield._lockScreenState, modal: Main.modalCount});
+        const records = () => [...motion._records.values()].filter(record => record.tile.mapped &&
+            ['dark-mode', 'dnd', 'night-light', 'keep-display-on', 'focus'].includes(record.id));
+        check(`${label}: a two-state tile is watched`, await poll(() => records().length > 0, 1500, 20), {
+            open: qs.isOpen, boxMapped: qs._boxPointer.mapped, boxOpacity: qs._boxPointer.get_paint_opacity(),
+            tiles: [...motion._records.values()].map(({id, tile}) => [id, tile.visible, tile.mapped,
+                tile.get_parent()?.constructor.name])});
+        const record = records()[0];
+        if (!record)
+            return;
+        const {tile, id} = record;
+        const view = [...record.views.values()][0];
+        saved = {tile, checked: tile.checked};
+        const from = record.state;
+        tile.checked = !tile.checked;
+        check(`${label}: ${id} changes state`, await poll(() => record.state !== from, 1000, 10));
+        check(`${label}: ${id} plays`, !!view?.timeline && view.icon.get_parent() === view.wrapper,
+            {timeline: !!view?.timeline, mode: Main.sessionMode.currentMode});
+        check(`${label}: ${id} restores the glyph`, await poll(() => view && !view.timeline &&
+            view.icon.get_children().some(child => child.opacity > 0), 2500, 10));
+    } finally {
+        if (saved)
+            saved.tile.checked = saved.checked;
+        qs.close({animate: false});
+        desktop.set_value('enable-animations', savedAnimations);
+        if (savedMotion)
+            a11y.set_value('reduced-motion', savedMotion);
+        else
+            a11y.reset('reduced-motion');
+        if (shield.locked) {
+            shield.deactivate(false);
+            await poll(() => Main.sessionMode.currentMode === 'user', 5000, 20);
+        }
+        await wait(150);
+    }
+    if (!greeter)
+        check(`${label}: the same instance survives the unlock`, ext.stateObj._features.get('qs-icon-motion') === before);
+}
 
 async function quickSettingsNightLight(ext, check) {
     const settings = ext.stateObj.getSettings();
@@ -50843,6 +51410,7 @@ async function phoneLink(ext, check) {
                         fixture.view.state === state && text(fixture._panel.actor).includes(expected),
                         {state: fixture.view.state, text: text(fixture._panel.actor).split('\n').filter(Boolean)});
                     check(`phone-link ${scale}: ${state} focus stays on panel`, global.stage.key_focus === fixture._panel.actor);
+                    checkQuietFocus(check, `phone-link ${scale}: ${state} panel`, fixture._panel.actor);
                     check(`phone-link ${scale}: ${state} panel width`,
                         Math.abs(fixture._panel.actor.width - 376 * St.ThemeContext.get_for_stage(global.stage).scale_factor) <= 1);
                     const {_scroll: scroll, _content: panelContent} = fixture._panel;
@@ -50928,10 +51496,16 @@ async function phoneLink(ext, check) {
                 fixture._service.status = running;
                 devices = [{...pixel, paired: false}];
                 fixture._changed();
+                const gated = fixture._panel.actor;
+                const closedGate = {reactive: gated.reactive, insensitive: gated.has_style_pseudo_class('insensitive')};
                 fixture.open((await ready()).phone);
+                check('phone-link: opening restores input without changing :insensitive', !closedGate.reactive &&
+                    gated.reactive && gated.has_style_pseudo_class('insensitive') === closedGate.insensitive, closedGate);
                 fixture.pair(pixel.id);
                 const beforeClose = snapshots.length;
+                const panelGate = watchInputGate(gated);
                 fixture.close(false);
+                check('phone-link: closing gates input without changing :insensitive', panelGate.finish(), panelGate.state);
                 check('phone-link: closing preserves daemon request', fixture.pairing?.key === 'A1B2C3D4' &&
                     !snapshots.slice(beforeClose).includes('cancel'));
                 devices[0].paired = true;
@@ -51324,6 +51898,32 @@ async function recentFeaturesProbe(name, ext, check) {
         featureReady, motionPreferenceSettled, shellLogOffset, readShellLogSince});
 }
 
+async function interactionPerfStep(ext, check) {
+    const nativeProfile = GLib.getenv('PROBE_NATIVE_PROFILE') === '1';
+    const runtime = GLib.get_user_runtime_dir();
+    const exists = name => GLib.file_test(`${runtime}/${name}`, GLib.FileTest.EXISTS);
+    try {
+        if (ext)
+            await featureReady(ext);
+        if (nativeProfile) {
+            GLib.file_set_contents(`${runtime}/native-profile-start`, '');
+            await poll(() => exists('native-profile-started'), 5000, 50);
+        }
+        if (GLib.getenv('PROBE_MUTTER_PROFILE') === '1') {
+            await poll(() => exists('mutter-profile-ready') || exists('mutter-profile-status'), 15000, 50);
+            if (!exists('mutter-profile-ready'))
+                log('interaction-perf: Mutter profiling unavailable (see mutter-profile.log)');
+        }
+        if (await waitForFrameProbeReady(ext, check, 'interactionPerf')) {
+            await interactionPerf(ext, check, {out, wait, poll, log, featureReady, probeScale, windowMotionDone});
+            checkFrameProbePacing(ext, check, 'interactionPerf');
+        }
+    } finally {
+        if (nativeProfile)
+            GLib.file_set_contents(`${runtime}/native-profile-stop`, '');
+    }
+}
+
 async function run() {
     retainVirtualDevices();
     await wait(4000);
@@ -51340,17 +51940,25 @@ async function run() {
         log('DONE');
         return;
     }
-    const ext = Main.extensionManager.lookup('andromeda@kent');
+    const andromeda = Main.extensionManager.lookup('andromeda@kent');
+    const stockPerf = mode === 'interaction-perf' && GLib.getenv('PROBE_NO_ANDROMEDA') === '1';
+    const ext = stockPerf ? null : andromeda;
     // State 1 is ENABLED.
-    await waitForState(ext, 1);
-    log(`extension: state=${ext?.state} error=${ext?.error ?? ''} mode=${mode}`);
+    if (stockPerf) {
+        if (andromeda?.state === 1)
+            throw new Error('Stock interaction-perf started with Andromeda enabled');
+        log('extension: stock GNOME (Andromeda disabled)');
+    } else {
+        await waitForState(ext, 1);
+        log(`extension: state=${ext?.state} error=${ext?.error ?? ''} mode=${mode}`);
+    }
     softwareRenderer();
     log(`probe: renderer ${JSON.stringify(probeRenderer)}`);
-    const check = (name, passed, detail, showDetail = false) => {
+    const check = (name, passed, detail, showDetail = false, {fatal = true} = {}) => {
         const text = detail === undefined || detail === '' ? '' : typeof detail === 'string' ? detail : JSON.stringify(detail);
         log(`${name}: ${passed ? 'PASS' : 'ERROR'}${(!passed || showDetail) && text ? ` ${text}` : ''}`);
         // PROBE_CONTINUE=1 collects every failure of a run (for fix batches); default stops.
-        if (!passed && GLib.getenv('PROBE_CONTINUE') !== '1')
+        if (!passed && fatal && GLib.getenv('PROBE_CONTINUE') !== '1')
             throw new Error(name);
     };
     // PROBE_CONTINUE=1 also survives a step that throws, so one stale step doesn't hide the rest.
@@ -51390,7 +51998,7 @@ async function run() {
                         settings.reset(key);
                 }
                 if (leaks.length) {
-                    await ext.stateObj?._features?.get('dynamic-color')?.whenIdle();
+                    await ext?.stateObj?._features?.get('dynamic-color')?.whenIdle();
                     await motionPreferenceSettled(ext);
                     check(`${name}: restores motion and text settings`, false, leaks.map(([, key]) => key));
                 }
@@ -51404,6 +52012,15 @@ async function run() {
             log(`${name}: END`);
         }
     };
+    if (mode === 'interaction-perf') {
+        try {
+            await step('interactionPerf', () => interactionPerfStep(ext, check));
+        } finally {
+            await finishMutterProfile();
+        }
+        log('DONE');
+        return;
+    }
     const checkedTaskbarStep = (name, runStep) => async () => {
         const offset = shellLogOffset();
         try {
@@ -51679,6 +52296,7 @@ async function run() {
         await step('greeterQueuedDestroy', () => greeterQueuedDestroy(ext, check, {poll, paintFrame}));
         await step('topbarEdgesGdm', () => topbarEdges(ext, check));
         await step('topbarTooltipsGdm', () => topbarTooltips(ext, check));
+        await step('qsIconMotionGdm', () => qsIconMotionLockLogin(ext, check));
         await step('osds', () => osds(ext));
         await step('animationScale', () => animationScale(ext, check));
         log('DONE');
@@ -51747,28 +52365,6 @@ async function run() {
     if (mode === 'secondary-top-bar' || only.includes('secondaryDesks'))
         await step('secondaryDesks', () => secondaryDesks(ext, check));
     if (mode === 'secondary-top-bar') {
-        log('DONE');
-        return;
-    }
-    if (mode === 'interaction-perf') {
-        await featureReady(ext);
-        if (GLib.getenv('PROBE_MUTTER_PROFILE') === '1') {
-            const runtime = GLib.get_user_runtime_dir();
-            const exists = name => GLib.file_test(`${runtime}/mutter-profile-${name}`, GLib.FileTest.EXISTS);
-            await poll(() => exists('ready') || exists('status'), 15000, 50);
-            if (!exists('ready'))
-                log('interaction-perf: Mutter profiling unavailable (see mutter-profile.log)');
-        }
-        try {
-            await step('interactionPerf', async () => {
-                if (await waitForFrameProbeReady(ext, check, 'interactionPerf')) {
-                    await interactionPerf(ext, check, {out, wait, poll, log, featureReady, probeScale, windowMotionDone});
-                    checkFrameProbePacing(ext, check, 'interactionPerf');
-                }
-            });
-        } finally {
-            await finishMutterProfile();
-        }
         log('DONE');
         return;
     }
@@ -52114,6 +52710,7 @@ async function run() {
     }
     if (mode !== 'shots') {
         await step('qsIconMotion', () => qsIconMotion(ext, check));
+        await step('qsIconMotionLocked', () => qsIconMotionLockLogin(ext, check));
         await step('quickSettingsNightLight', () => quickSettingsNightLight(ext, check));
         await step('qsDetailsTeardown', () => qsDetailsTeardown(ext, check));
         await step('ddcBrightness', () => ddcBrightness(ext, check,
@@ -52272,7 +52869,7 @@ async function run() {
         await motionPreferenceSettled(ext);
         const {lockClockFacesProbe} = await import(`file://${ext.path}/tools/probe/lockClockFaces.js`);
         await lockClockFacesProbe(ext, check, {featureReady, poll, probeScale, paintFrame, allocatedBounds,
-            shot, shellLogOffset, readShellLogSince});
+            shot, shellLogOffset, shellErrorsMatching});
     });
     await step('lockBouncerSheet', () => lockBouncerSheet(ext, check));
     await step('lockFingerprint', () => lockFingerprint(ext, check));
@@ -52313,7 +52910,7 @@ async function run() {
             await motionPreferenceSettled(ext);
             const offset = shellLogOffset();
             const {panelArrivalProbe} = await import(`file://${ext.path}/tools/probe/panelArrival.js`);
-            await panelArrivalProbe(ext, check, {paintFrame, poll, shot, mode});
+            await panelArrivalProbe(ext, check, {paintFrame, poll, shot, mode, log});
             const errors = shellErrorsSince(offset, /JS ERROR|CRITICAL|Can't update stage views/);
             check('panel arrivals: clean Shell log', errors.length === 0, errors);
         } finally {

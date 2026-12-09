@@ -19,6 +19,8 @@ LATE = re.compile(r'dispatched (\d+) (?:µ|μ|u)s late')
 SOURCE = re.compile(r'^(.*?)\s+\((.+:\d+):\d+\)$')
 GC = re.compile(r'garbage collection|\bgc\b|sweep|compact|mark roots', re.IGNORECASE)
 SCENARIO = re.compile(r'^interaction-perf: ([\w-]+) (START|SKIP)(?: (.*))?$')
+FAILED_REP = re.compile(r'^interaction-perf: ([\w-]+) ran all reps: ERROR (.+)$')
+SKIP = re.compile(r'^SKIP ([\w-]+) (.+)$')
 
 
 def load_capture(path):
@@ -55,21 +57,54 @@ class Timeline:
         return None
 
 
-def measure_rep(event, subevents, frames, dispatches, compositor, samples, gc, symbols):
-    start, end = (event[key] * 1000 for key in ('t0_us', 't1_us'))
-    latencies = {}
-    for sub in subevents:
-        t0, t1 = (sub[key] * 1000 for key in ('t0_us', 't1_us'))
-        next_frame = frames.next_time(t0, t1)
-        latencies[sub['sub']] = (next_frame - t0) / 1e6 if next_frame is not None else None
+def bounds(event):
+    return event['t0_us'] * 1000, event['t1_us'] * 1000
 
+
+def frame_costs(start, end, frames, dispatches):
     dispatch = list(dispatches.between(start, end))
     elapsed = [row[1] / 1e6 for row in dispatch]
+    stage_update = [row[1]['stage_update_us'] / 1000 for row in frames.between(start, end)
+                    if row[1].get('stage_update_us') is not None]
+    return dispatch, elapsed, stage_update
+
+
+def over_budget(costs):
+    if not costs:
+        return None, None
+    count = sum(ms > BUDGET_MS for ms in costs)
+    return count, 100 * count / len(costs)
+
+
+def over_percentages(elapsed, stage_update):
+    return {'dispatch': over_budget(elapsed)[1], 'stage-update': over_budget(stage_update)[1]}
+
+
+def worst_latency(event, frames, end):
+    latencies = []
+    for time in event.get('input_us', [event['t0_us']]):
+        start = time * 1000
+        paint = frames.next_time(start, end)
+        if paint is not None:
+            latencies.append((paint - start) / 1e6)
+    return max(latencies, default=None)
+
+
+def measure_rep(event, subevents, frames, dispatches, compositor, samples, gc, symbols):
+    start, end = bounds(event)
+    latencies, over_pct_by_source = {}, {}
+    for sub in subevents:
+        t0, t1 = bounds(sub)
+        name = sub['sub']
+        latencies[name] = worst_latency(sub, frames, t1)
+        _, elapsed, stage_update = frame_costs(t0, t1, frames, dispatches)
+        over_pct_by_source[name] = over_percentages(elapsed, stage_update)
+
+    dispatch, elapsed, stage_update = frame_costs(start, end, frames, dispatches)
+    costs = elapsed or stage_update
+    over, over_pct = over_budget(costs)
+    over_pct_by_source[None] = over_percentages(elapsed, stage_update)
     late = [int(match[1]) / 1000 if (match := LATE.search(row[4])) else 0 for row in dispatch]
-    paint = list(frames.between(start, end))
-    update = [row[1]['stage_update_us'] / 1000 for row in paint if row[1].get('stage_update_us') is not None]
-    costs = elapsed or update
-    over = sum(ms > BUDGET_MS for ms in costs) if costs else None
     slow = max(compositor.between(start, end), key=lambda row: row[1], default=None)
 
     self_samples = Counter()
@@ -82,9 +117,9 @@ def measure_rep(event, subevents, frames, dispatches, compositor, samples, gc, s
         inclusive_samples.update({symbols[ip] for ip in stack if ip in symbols})
 
     return {
-        'rep': event['rep'], 'latencies': latencies,
+        'rep': event['rep'], 'latencies': latencies, 'over_pct_by_source': over_pct_by_source,
         'latency': max((ms for ms in latencies.values() if ms is not None), default=None),
-        'frames': len(costs), 'over': over, 'over_pct': 100 * over / len(costs) if costs else None,
+        'frames': len(costs), 'over': over, 'over_pct': over_pct,
         'frame': max(costs, default=None), 'dispatch': max(elapsed, default=None),
         'late': max(late, default=None), 'stall': slow[1] / 1e6 if slow else None,
         'stall_detail': f'{slow[3]} {slow[4]}'.strip() if slow else None,
@@ -127,10 +162,17 @@ def show_js(group, reps):
             print(f'    {left:<{self_width}} | {right}')
 
 
-def show_scenario(name, reps, skip):
+def incomplete_status(name, failed_rep, reps):
+    count = len(reps)
+    return f'INCOMPLETE {name} (rep {failed_rep} failed, {count} {"rep" if count == 1 else "reps"} measured)'
+
+
+def show_scenario(name, reps, skip, failed_rep):
     print(f'\n{name}')
     if skip:
-        print(f'  Skipped {skip}')
+        print(f'  SKIP {name} {skip}')
+    if failed_rep is not None:
+        print(f'  {incomplete_status(name, failed_rep, reps)}')
     if not reps:
         return
     cold = next((rep for rep in reps if rep['rep'] == 0), {})
@@ -188,15 +230,9 @@ def show_gc_timeline(gc, interactions, capture_start):
         print(f'  {(time - capture_start) / 1e9:9.3f} s  {duration / 1e6:7.2f} ms  {detail}  |  {window}')
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('outdir', type=Path)
-    outdir = parser.parse_args().outdir
-    try:
-        interactions = json.loads((outdir / 'interactions.json').read_text())
-        frames = Timeline((row['t_us'] * 1000, row) for row in json.loads((outdir / 'frames.json').read_text()))
-    except (OSError, ValueError) as error:
-        parser.exit(1, f'{error}\n')
+def load_run(outdir):
+    interactions = json.loads((outdir / 'interactions.json').read_text())
+    frames = Timeline((row['t_us'] * 1000, row) for row in json.loads((outdir / 'frames.json').read_text()))
 
     gjs = load_capture(outdir / 'gjs.syscap')
     mutter = load_capture(outdir / 'mutter.syscap')
@@ -209,29 +245,130 @@ def main():
 
     results = {}
     skips = {}
+    failed_reps = {}
+    label = 'run'
     log_path = outdir / 'log.txt'
     if log_path.exists():
         for line in log_path.read_text().splitlines():
-            if match := SCENARIO.fullmatch(line):
+            if line == 'extension: stock GNOME (Andromeda disabled)':
+                label = 'stock GNOME'
+            elif line.startswith('extension: state=1 '):
+                label = 'Andromeda'
+            elif match := SKIP.fullmatch(line):
+                name, detail = match.groups()
+                results.setdefault(name, [])
+                skips[name] = detail
+            elif match := FAILED_REP.fullmatch(line):
+                name, detail = match.groups()
+                results.setdefault(name, [])
+                failed_reps[name] = json.loads(detail)['rep']
+            elif match := SCENARIO.fullmatch(line):
                 name, status, detail = match.groups()
                 results.setdefault(name, [])
                 if status == 'SKIP':
-                    skips[name] = detail
+                    skips[name] = detail or 'no details recorded'
     by_rep = defaultdict(list)
     for row in interactions:
         if row['sub'] is not None:
             by_rep[row['scenario'], row['rep']].append(row)
 
-    print(f'Frame budget {BUDGET_MS} ms. Latency ends at the next stage paint in each sub-event.')
-    print('Frame cost uses Mutter dispatch when available, with stage update as fallback.')
     for row in interactions:
         if row['sub'] is None:
             name = row['scenario']
             result = measure_rep(row, by_rep[name, row['rep']], frames, dispatches, compositor, samples, gc, symbols)
             results.setdefault(name, []).append(result)
+    return results, skips, failed_reps, label, gc, interactions, gjs.get('t0', 0)
+
+
+def comparison_metrics(reps, sub):
+    cold, warm = {}, {}
+    for rep in reps:
+        over = rep['over_pct_by_source'].get(sub)
+        if over is None:
+            continue
+        latency = rep['latency'] if sub is None else rep['latencies'].get(sub)
+        group = cold if rep['rep'] == 0 else warm
+        group[rep['rep']] = {'latency': latency, **over}
+    return cold, warm
+
+
+def compare_repetitions(left, right, match_reps=False):
+    ids_a, ids_b = left.keys(), right.keys()
+    paired = match_reps and bool(ids_a) and bool(ids_b)
+    if paired:
+        ids_a = ids_b = ids_a & ids_b
+
+    source = 'stage-update'
+    if ids_a and ids_b and all(run[rep]['dispatch'] is not None
+                               for run, ids in ((left, ids_a), (right, ids_b)) for rep in ids):
+        source = 'dispatch'
+
+    def aggregate(metric):
+        reps_a, reps_b = ids_a, ids_b
+        if paired:
+            reps_a = reps_b = [rep for rep in ids_a if left[rep][metric] is not None and right[rep][metric] is not None]
+        return middle(left[rep][metric] for rep in reps_a), middle(right[rep][metric] for rep in reps_b)
+
+    return source, aggregate('latency'), aggregate(source)
+
+
+def show_comparison(left, right, left_skips, right_skips, left_failures, right_failures):
+    def pair(values, diff=False):
+        return ' / '.join('n/a' if value is None else format(value, '+.2f' if diff else '.2f') for value in values)
+
+    rows = [('Scenario', 'Sub-event', 'Frame cost', 'A ms', 'B ms', 'A-B ms', 'A over %', 'B over %', 'A-B pp')]
+    for name in dict.fromkeys([*left, *right]):
+        records_a, records_b = left.get(name, []), right.get(name, [])
+        incomplete = name in left_failures or name in right_failures
+        scenario = f'{name} (INCOMPLETE)' if incomplete else name
+        names = dict.fromkeys(sub for rep in [*records_a, *records_b] for sub in rep['latencies'])
+        for sub in [None, *names]:
+            cold_a, warm_a = comparison_metrics(records_a, sub)
+            cold_b, warm_b = comparison_metrics(records_b, sub)
+            cold_source, cold_latency, cold_over = compare_repetitions(cold_a, cold_b)
+            warm_source, warm_latency, warm_over = compare_repetitions(warm_a, warm_b, match_reps=not incomplete)
+            source = cold_source if cold_source == warm_source else f'{cold_source} / {warm_source}'
+            row = [scenario, sub or '(scenario)', source]
+            for cold, warm in ((cold_latency, warm_latency), (cold_over, warm_over)):
+                a, b = zip(cold, warm)
+                delta = [x - y if not incomplete and x is not None and y is not None else None for x, y in zip(a, b)]
+                row.extend((pair(a), pair(b), pair(delta, diff=True)))
+            rows.append(row)
+    widths = [max(map(len, values)) for values in zip(*rows)]
+    for row in rows:
+        print('  '.join(f'{value:<{width}}' if i < 3 else f'{value:>{width}}'
+                        for i, (value, width) in enumerate(zip(row, widths))))
+    for label, records, skips, failures in [('A', left, left_skips, left_failures),
+                                            ('B', right, right_skips, right_failures)]:
+        for name, detail in skips.items():
+            print(f'{label}  SKIP {name} {detail}')
+        for name, rep in failures.items():
+            print(f'{label}  {incomplete_status(name, rep, records[name])}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('outdir', type=Path)
+    parser.add_argument('--compare', type=Path, metavar='OTHER_OUT_DIR')
+    args = parser.parse_args()
+    try:
+        results, skips, failed_reps, label, gc, interactions, capture_start = load_run(args.outdir)
+        if args.compare:
+            other, other_skips, other_failures, other_label, _, _, _ = load_run(args.compare)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f'{error}\n')
+
+    print(f'Frame budget {BUDGET_MS} ms. Latency ends at the next stage paint after each input.')
+    if args.compare:
+        print(f'A = {label} ({args.outdir})')
+        print(f'B = {other_label} ({args.compare})')
+        print('Each metric shows cold rep 0 / median warm rep. Differences are A minus B, using matched warm reps.')
+        show_comparison(results, other, skips, other_skips, failed_reps, other_failures)
+        return
+    print('Frame cost uses Mutter dispatch when available, with stage update as fallback.')
     for name, reps in results.items():
-        show_scenario(name, reps, skips.get(name))
-    show_gc_timeline(gc, interactions, gjs.get('t0', 0))
+        show_scenario(name, reps, skips.get(name), failed_reps.get(name))
+    show_gc_timeline(gc, interactions, capture_start)
 
 
 if __name__ == '__main__':

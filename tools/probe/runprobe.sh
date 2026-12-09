@@ -98,6 +98,8 @@
 # PROBE_MODE=overview-perf uses PERF_DESKS (default 3), PERF_WINDOWS per desk (default 6)
 # and PERF_MAXIMIZE=1 for maximized fixtures (e.g. PERF_DESKS=1 PERF_WINDOWS=14).
 # PROBE_MODE=interaction-perf times input at 2560x1600@120 and scale 1.667 (PERF_DESKS=3, PERF_WINDOWS=4, PERF_REPS=5); PROBE_GJS_PROFILE=1 and PROBE_MUTTER_PROFILE=1 save Sysprof captures.
+# PROBE_NO_ANDROMEDA=1 measures stock GNOME. PROBE_NATIVE_PROFILE=1 records Shell stacks to native.perf.data and logs to native-perf.log.
+# perf report -i <outdir>/native.perf.data --sort symbol --stdio | head -60
 # PERF_SETTLE_MS sets the pause between interaction-perf repetitions (default 600 ms).
 # PERF_GC_PACING=0|1 switches GC pacing off or on in the isolated probe settings.
 #
@@ -147,8 +149,50 @@ if [ "${PROBE_MODE:-}" = app-override ]; then
 else
   rm -rf "$OUT"; mkdir -p "$OUT"
 fi
-H= RT= PID= keep_home= interrupted=
+H= RT= PID= keep_home= interrupted= native_pid=
 PROFILE_STATUS=0
+start_native() {
+  local shell_pid reason=
+  if ! command -v perf >/dev/null; then
+    reason='perf is missing'
+  elif ! read -r shell_pid 2>/dev/null < "$RT/probe-shell.pid"; then
+    reason='probe Shell PID unavailable'
+  else
+    # Defer the exit traps until the new child PID is available to cleanup.
+    trap 'interrupted=130' INT
+    trap 'interrupted=143' TERM
+    perf record -g -e cpu-clock:u -p "$shell_pid" -o "$OUT/native.perf.data" > "$OUT/native-perf.log" 2>&1 &
+    native_pid=$!
+    trap 'interrupted=1; exit 130' INT
+    trap 'interrupted=1; exit 143' TERM
+    if [ -n "$interrupted" ]; then
+      exit "$interrupted"
+    fi
+  fi
+  if [ -n "$reason" ]; then
+    echo "probe runner: native profiling unavailable ($reason)" > "$OUT/native-perf.log"
+    cat "$OUT/native-perf.log" >&2
+  fi
+  touch "$RT/native-profile-started"
+}
+stop_native() {
+  [ -n "$native_pid" ] || return 0
+  local status=0
+  if kill -TERM "$native_pid" 2>/dev/null; then
+    for _ in $(seq 1 50); do
+      kill -0 "$native_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if kill -0 "$native_pid" 2>/dev/null; then
+      kill -KILL "$native_pid" 2>/dev/null || true
+    fi
+  fi
+  wait "$native_pid" 2>/dev/null || status=$?
+  native_pid=
+  if { [ "$status" -ne 0 ] && [ "$status" -ne 130 ] && [ "$status" -ne 143 ]; } || [ ! -s "$OUT/native.perf.data" ]; then
+    echo "probe runner: native profiling unavailable (see $OUT/native-perf.log)" >&2
+  fi
+}
 stop_mutter() {
   [ "${PROBE_MUTTER_PROFILE:-}" = 1 ] || return 0
   touch "$RT/mutter-profile-stop"
@@ -172,6 +216,7 @@ stop_wrapper() {
   PID=
 }
 stop_shell() {
+  stop_native
   [ -n "$PID" ] || return 0
   stop_mutter
   local shell_pid stat
@@ -225,6 +270,18 @@ printf 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n' > "$H/.config/user-dirs.dirs"
 # Fixture directories (GLib.dir_make_tmp) share HOME's filesystem, so trash works wherever <outdir> is.
 ln -s "$EXT" "$H/.local/share/gnome-shell/extensions/andromeda@kent"
 ln -s "$HERE/probe-ext" "$H/.local/share/gnome-shell/extensions/probe@kent"
+if [[ "${SESSION_MODE:-user}" = user &&
+      ( "${PROBE_STEPS:-}" =~ (^|,)[[:space:]]*taskbarPressSquish[[:space:]]*(,|$) ||
+        ( -z "${PROBE_STEPS:-}" && "${PROBE_MODE:-}" =~ ^(shots|taskbar)?$ ) ) ]]; then
+  # Register before Shell builds its app cache so the press step can pin it immediately.
+  cat > "$H/.local/share/applications/org.probe.TaskbarPress.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Taskbar press fixture
+Exec=/usr/bin/true
+Icon=utilities-terminal
+DESKTOP
+fi
 if [[ "${PROBE_MODE:-}" == taskbar-titles ||
       ( "${PROBE_MODE:-}" == motion &&
         "${PROBE_STEPS:-}" =~ (^|,)[[:space:]]*taskbarWindowTitlesMotion[[:space:]]*(,|$) ) ]]; then
@@ -413,7 +470,18 @@ for name in ANDROMEDA_PRETEND ANDROMEDA_SETUP_DRY_RUN_FAIL; do
     SETUP_ENV+=("$name=${!name}")
   fi
 done
-if [ "${PROBE_MODE:-}" = interaction-perf ]; then
+if [ "${PROBE_MODE:-}" = interaction-perf ] && [ "${PROBE_NO_ANDROMEDA:-}" = 1 ]; then
+  # Match Andromeda's window switcher on the current workspace.
+  cat >> "$H/.config/glib-2.0/settings/keyfile" <<'KF'
+[org/gnome/desktop/wm/keybindings]
+switch-applications=@as []
+switch-applications-backward=@as []
+switch-windows=['<Alt>Tab']
+switch-windows-backward=['<Shift><Alt>Tab']
+[org/gnome/shell/window-switcher]
+current-workspace-only=true
+KF
+elif [ "${PROBE_MODE:-}" = interaction-perf ]; then
   # Super alone belongs to the app drawer in this mode.
   cat >> "$H/.config/glib-2.0/settings/keyfile" <<'KF'
 [org/gnome/shell/keybindings]
@@ -479,11 +547,16 @@ fi
 if [ "${SESSION_MODE:-user}" = gdm ] && [ "${PROBE_SCALE:-1}" != 1 ]; then
   MONITOR=${MONITOR:-2560x1600}
 fi
+MUTTER_SETTINGS=()
 if [ "${PROBE_SCALE:-1}" != 1 ] || { { [ "${PROBE_SETUP_SWEEP:-}" = 1 ] || [ "${PROBE_MODE:-}" = drawer-search ]; } && [ "${SESSION_MODE:-user}" = user ]; }; then
-  cat >> "$H/.config/glib-2.0/settings/keyfile" <<KF
-[org/gnome/mutter]
-experimental-features=['scale-monitor-framebuffer']
-KF
+  MUTTER_SETTINGS+=("experimental-features=['scale-monitor-framebuffer']")
+fi
+if [ "${PROBE_MODE:-}" = interaction-perf ]; then
+  # The clean environment omits GNOME's desktop-specific default for edge tiling.
+  MUTTER_SETTINGS+=(edge-tiling=true dynamic-workspaces=false)
+fi
+if [ "${#MUTTER_SETTINGS[@]}" -gt 0 ]; then
+  printf '%s\n' '[org/gnome/mutter]' "${MUTTER_SETTINGS[@]}" >> "$H/.config/glib-2.0/settings/keyfile"
 fi
 MONITOR_ENV=()
 if [ -n "${MUTTER_DEBUG_DUMMY_MONITOR_SCALES:-}" ]; then
@@ -508,6 +581,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
   PROBE_BLUR_REDUCTION="${PROBE_BLUR_REDUCTION:-4}" PROBE_SETUP_SWEEP="${PROBE_SETUP_SWEEP:-}" PROBE_EXIT_SHIFT="${PROBE_EXIT_SHIFT:-}" PROBE_ENTRY_REPEAT="${PROBE_ENTRY_REPEAT:-}" \
   PERF_DESKS="${PERF_DESKS:-3}" PERF_WINDOWS="${PERF_WINDOWS:-6}" PERF_MAXIMIZE="${PERF_MAXIMIZE:-0}" PERF_REPS="${PERF_REPS:-5}" \
   PERF_SETTLE_MS="${PERF_SETTLE_MS:-600}" \
+  PROBE_NO_ANDROMEDA="${PROBE_NO_ANDROMEDA:-}" PROBE_EXTENSION_DIR="$EXT" PROBE_NATIVE_PROFILE="${PROBE_NATIVE_PROFILE:-}" \
   PROBE_GJS_PROFILE="${PROBE_GJS_PROFILE:-}" PROBE_MUTTER_PROFILE="${PROBE_MUTTER_PROFILE:-}" PROBE_CAPTURE="$HERE/../perf/capture.py" \
   GDM_GREETER_TEST="$GREETER_TEST" ANDROMEDA_PROBE_GREETER_DIR="$GREETER_DIR" \
   ANDROMEDA_PROBE_GREETER_LIVE_DIR="$GREETER_LIVE_DIR" \
@@ -566,7 +640,14 @@ PID=$!
 echo "probe runner: shell budget ${LIMIT}s"
 for _ in $(seq 1 "$POLL"); do
   sleep 1
-  grep -q DONE "$OUT/log.txt" 2>/dev/null && break
+  if [ "${PROBE_MODE:-}" = interaction-perf ] && [ "${PROBE_NATIVE_PROFILE:-}" = 1 ]; then
+    if [ -f "$RT/native-profile-stop" ]; then
+      stop_native
+    elif [ -f "$RT/native-profile-start" ] && [ ! -f "$RT/native-profile-started" ]; then
+      start_native
+    fi
+  fi
+  grep -q '^DONE$' "$OUT/log.txt" 2>/dev/null && break
   grep -q '^ERROR ' "$OUT/log.txt" 2>/dev/null && break
   kill -0 "$PID" 2>/dev/null || break
 done
@@ -627,7 +708,11 @@ gjs -m "$HERE/check-shell-log.js" "$OUT/shell.log"
 # A recorded error fails the probe even when all steps reach DONE. Match the ERROR status the way
 # probe_logs.py does (": ERROR" or a line starting with it), so a passing check whose name says
 # "no JS ERROR" doesn't fail the run.
-grep -q 'extension: state=1' "$OUT/log.txt"
+if [ "${PROBE_MODE:-}" = interaction-perf ] && [ "${PROBE_NO_ANDROMEDA:-}" = 1 ]; then
+  grep -q '^extension: stock GNOME (Andromeda disabled)$' "$OUT/log.txt"
+else
+  grep -q 'extension: state=1' "$OUT/log.txt"
+fi
 grep -q '^DONE$' "$OUT/log.txt"
 if grep -Eq '(^|: )ERROR( |$)' "$OUT/log.txt"; then
   exit 1

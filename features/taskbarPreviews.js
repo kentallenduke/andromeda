@@ -14,6 +14,7 @@ import {animationsEnabled, panLabel} from '../lib/titlePan.js';
 import {largeTextEnabled} from '../lib/textLayout.js';
 import {easeActor, EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {trackPointerInside} from '../lib/quietHover.js';
 
 const HIDE_DELAY = 200;
 const OPEN_DURATION = 200;
@@ -46,7 +47,7 @@ class TaskbarPreviews extends St.BoxLayout {
     _init(onVisibilityChanged) {
         super._init({style_class: 'andromeda-taskbar-previews',
             orientation: Clutter.Orientation.VERTICAL, visible: false,
-            reactive: true, track_hover: true, can_focus: false});
+            reactive: true, can_focus: false});
         container(this);
         this.set_pivot_point(0.5, 1);
         this._onVisibilityChanged = onVisibilityChanged;
@@ -69,12 +70,12 @@ class TaskbarPreviews extends St.BoxLayout {
         this._grab = null;
         this._cards = [];
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
-        this.connectObject('notify::hover', () => {
-            if (this.hover)
+        trackPointerInside(this, global.stage, inside => {
+            if (inside)
                 this.cancelHide();
             else
                 this.queueHide();
-        }, this);
+        });
         this.connectObject('captured-event', (_actor, event) => this._capturedEvent(event), this);
         this.connectObject('style-changed', () => {
             if (!this._measuredStyle)
@@ -94,6 +95,9 @@ class TaskbarPreviews extends St.BoxLayout {
         addSoftShadow(this, {radius: 20});
         Main.layoutManager.addTopChrome(this);
     }
+
+    // The modal grab can focus the preview list before a card takes focus.
+    vfunc_key_focus_in() {}
 
     get button() {
         return this._button;
@@ -230,14 +234,14 @@ class TaskbarPreviews extends St.BoxLayout {
     queueHide(button = null) {
         if (this._pinned || !this.visible || this._hiding || (button && this._button !== button))
             return;
-        if (this._paintId && !this.hover && !this._button?.hover) {
+        if (this._paintId && !this._pointerInside && !this._button?.hover) {
             this.dismiss();
             return;
         }
         this.cancelHide();
         this._hideId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HIDE_DELAY, () => {
             this._hideId = 0;
-            if (!this.hover && !this._button?.hover)
+            if (!this._pointerInside && !this._button?.hover)
                 this._easeOut();
             return GLib.SOURCE_REMOVE;
         });

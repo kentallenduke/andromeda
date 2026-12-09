@@ -13,6 +13,7 @@ import {openAnchoredPopup, closeAnchoredPopup} from '../../lib/popupMotion.js';
 import {addSoftShadow, ShadowedBoxLayout} from '../../lib/softShadow.js';
 import {animationsEnabled} from '../../lib/titlePan.js';
 import {setLabelLayoutAttributes, setLabelLineHeight, TextRow} from '../../lib/textLayout.js';
+import {setReactiveQuiet} from '../../lib/quietReactive.js';
 
 const vertical = Clutter.Orientation.VERTICAL;
 function box(properties = {}) {
@@ -124,6 +125,12 @@ const PanelAnchor = GObject.registerClass(class PanelAnchor extends Clutter.Cons
     }
 });
 
+const PhoneSurface = GObject.registerClass(
+class PhoneSurface extends ShadowedBoxLayout {
+    // The panel holds key focus on open. St's :focus would restyle every control.
+    vfunc_key_focus_in() {}
+});
+
 // Ordinary popup: no modal dialog or stage grab. A null-stage filter observes
 // outside presses (including client windows) without blocking where the user acts.
 export class PhonePanel {
@@ -135,7 +142,7 @@ export class PhonePanel {
         this._refreshTimedOut = false;
         this._pairingDeadline = null;
         this._pairingFailure = null;
-        this.actor = new ShadowedBoxLayout({orientation: vertical, style_class: 'andromeda-phone-panel',
+        this.actor = new PhoneSurface({orientation: vertical, style_class: 'andromeda-phone-panel',
             visible: false, reactive: true, can_focus: true, accessible_name: 'Phone Link',
             accessible_role: Atk.Role.PANEL});
         this.actor.add_accessible_state(Atk.StateType.HORIZONTAL);
@@ -162,7 +169,7 @@ export class PhonePanel {
         this.button = button;
         button.connectObject('destroy', () => this._feature.close(false), this);
         this.isOpen = true;
-        this.actor.reactive = true;
+        setReactiveQuiet(this.actor, true);
         this.actor.can_focus = true;
         this.actor.remove_style_class_name('keyboard');
         this._signature = null;
@@ -699,7 +706,7 @@ export class PhonePanel {
         this._clearRefresh();
         this._clearPairingDeadline();
         this._pairingFailure = null;
-        this.actor.reactive = false;
+        setReactiveQuiet(this.actor, false);
         this.actor.can_focus = false;
         if (animate && this.actor.visible) {
             closeAnchoredPopup(this.actor, this._anchor.anchor?.edge ?? 'bottom');

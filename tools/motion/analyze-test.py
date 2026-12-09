@@ -234,7 +234,7 @@ class ProbeReporting(unittest.TestCase):
         # Exercise the runner's reporting/cleanup path without starting a Shell or D-Bus.
         runner = Path(__file__).parents[1] / 'probe' / 'runprobe.sh'
         source = runner.read_text()
-        cleanup = source[source.index('stop_shell() {'):source.index('# Keep Shell caches')]
+        cleanup = source[source.index('stop_native() {'):source.index('# Keep Shell caches')]
         reporting = source[source.index('ANALYSIS_STATUS=0\n'):]
         for status, trace in [(0, True), (7, True), (7, False)]:
             with self.subTest(status=status, trace=trace), tempfile.TemporaryDirectory() as directory:

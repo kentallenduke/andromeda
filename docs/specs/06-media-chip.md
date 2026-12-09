@@ -168,7 +168,8 @@ card layout above. The play/pause motion, ripple and seek wave use the card colo
   TonalSpot `ColorScheme`: use the vendored `lib/material-color-utilities` (quantize + score the art,
   `SchemeTonalSpot(source, isDark = false, 0)`). Card roles: **primary = primaryFixed**,
   **onPrimary = onPrimaryFixed**, **background = onSurface** (light scheme, so near-black).
-  Cache per art file; compute off the frame path (idle), never in allocation.
+  Cache per art file. Sample and quantize the art in the image helper, with the stream fallback
+  quantizing from a low-priority idle.
 - Without art: primary = the shell palette's primaryFixed, onPrimary = onPrimaryFixed,
   background = the **light** scheme's onSurface. (Googlebook uses the theme's onSurface; in a dark
   theme that is a light gray under white text, so we take the light value.)
@@ -419,3 +420,13 @@ This replaces the 24 px icon-to-icon spacing and the one-day 34 x 24 pill (never
   symbolic set). The bar stays 36.
 - New probe step `topBarGaps`: every one-icon highlight 24 x 24, 12 px between neighboring
   highlights, the end highlight 24 px from the screen edge.
+
+## *Rev 2026-12-08 b* The clock's hover pill is as big as its clicked pill (user report)
+
+The inset hover shadow starts inside the clock's 3 px transparent side borders.
+The calendar-open fill covers those borders, so it extends about 5 physical px farther per side at 1.667 scale.
+
+Set both side borders to zero and increase side padding from 10 px to 13 px on both bars.
+Both highlights fill the same box 24 px from the screen edge, with the same clock size and text position.
+
+The existing top-bar probes check zero side borders and 13 px side padding in normal, hover, and checked states.

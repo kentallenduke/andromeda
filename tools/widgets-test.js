@@ -25,6 +25,8 @@ import {LocalFilesSource, fileRule, filesSource, localFolder, onThisDay, parseRe
 import {ContactsSource, contactActions, contactLayout, contactTileLayout, contactRecord} from '../lib/widgets/contactsData.js';
 import * as contactsData from '../lib/widgets/contactsData.js';
 import {decodeImage, imagePixels} from '../lib/widgets/imageData.js';
+import {quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.js';
+import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {greeterDimensionsFit} from '../lib/greeterTheme.js';
 import {cookiePoints} from '../lib/focusProgress.js';
 import {mergePeripherals, peripheralBatteryText, peripheralIcon, upowerPeripheral} from '../lib/peripheralBattery.js';
@@ -4719,7 +4721,7 @@ print(JSON.stringify(counts));
     // Exercise the helper's sizing even when the sandbox blocks glycin.
     const runSizing = new Function('GdkPixbuf', 'Gio', 'GioUnix', 'globalThis', 'greeterDimensionsFit',
         'coverRangeCrop', 'imageByteLimit', 'orientationSwapsAxes', 'sampleDimensions',
-        'printerr', 'System', plain(read('lib/widgets/imageDecode.js')));
+        'quantizePixbuf', 'seedColors', 'printerr', 'System', plain(read('lib/widgets/imageDecode.js')));
     let orientation = null;
     const pixbuf = (width, height) => {
         const image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, width, height);
@@ -4797,7 +4799,7 @@ print(JSON.stringify(counts));
         let stderr;
         runSizing(sizing, sizingIO, {OutputStream: class { write_all(bytes) { writes.push(bytes); } }},
             {ARGV: [inputFile.get_uri(), String(size), ...mode]}, greeterDimensionsFit, coverRangeCrop,
-            imageByteLimit, orientationSwapsAxes, sampleDimensions,
+            imageByteLimit, orientationSwapsAxes, sampleDimensions, quantizePixbuf, seedColors,
             message => { stderr = message; }, {exit(code) {
                 assert(code === 1, 'The child reports rejected input with exit status 1');
                 throw new Error(stderr);
@@ -4850,6 +4852,20 @@ print(JSON.stringify(counts));
         'a 1024×4096 portrait is center-cropped before scaling to cover 2560×1600');
     cropSource = null;
     metadata = ['png', 40, 20];
+    // Beta 9.0.1 media and wallpaper callers send the same raw sample request.
+    const legacySample = helperDecode(112, 'sample', '112', 'raw', '112');
+    assert(legacySample.recognized === true && legacySample.width === 40 && legacySample.height === 20 &&
+        legacySample.stride === 120 && legacySample.alpha === false && !('seed' in legacySample) &&
+        legacySample.bytes.equal(new GLib.Bytes(pixbuf(40, 20).get_pixels())),
+        'the previous release still receives the recognized sample header and unchanged pixel payload');
+    metadata = [null, 0, 0];
+    const unrecognizedSample = helperDecode(112, 'sample', '112', 'raw', '112');
+    assert(JSON.stringify(unrecognizedSample) === '{"width":0,"height":0,"recognized":false}',
+        'the previous release still receives a header-only reply for unrecognized samples');
+    metadata = ['png', 40, 20];
+    const seed = helperDecode(112, 'seed', '112', 'raw');
+    assert(seed.seed === 0xffff0000 && Object.keys(seed).join() === 'seed',
+        'the image helper quantizes the sample and returns only the seed');
     const normalCover = helperDecode(400, 'cover', '300');
     const rawNormalCover = helperDecode(400, 'cover', '300', 'raw');
     assert(normalCover.width === 600 && normalCover.height === 300 &&
@@ -4884,15 +4900,17 @@ print(JSON.stringify(counts));
         `expected ${width}×${height}, got ${image.width}×${image.height}`);
     assertSize(helperDecode(400, 'cover', '200'), 400, 711);
     assertSize(helperDecode(400, 'cover', '200', 'raw'), 400, 225);
-    assertSize(helperDecode(400, 'box', '200'), 113, 200);
-    assertSize(helperDecode(400, 'box', '-1'), 400, 711);
+    assertSize(helperDecode(400, 'box', '200', 'orient', '400'), 113, 200);
+    assertSize(helperDecode(400, 'box', '-1', 'orient', '400'), 400, 711);
     assertSize(helperDecode(400, 'box', '-1', 'raw'), 400, 225);
     assertSize(helperDecode(400), 225, 400);
     assertSize(helperDecode(80, 'shrink'), 45, 80);
     const [sampleWidth, sampleHeight] = sampleDimensions(160, 90, 112);
     assertSize(helperDecode(112, 'sample'), sampleHeight, sampleWidth);
     assertSize(helperDecode(112, 'sample', '112', 'raw'), sampleWidth, sampleHeight);
-    assertSize(helperDecode(1, 'info'), 160, 90);
+    const info = helperDecode(1, 'info', '1', 'orient', '1');
+    assert(JSON.stringify(info) === '{"width":160,"height":90,"recognized":true}',
+        'the previous release still receives a header-only size reply');
     orientation = null;
     metadata = ['xpm', 40, 20];
     const greeter = helperDecode(8, 'greeter-shrink');
@@ -5145,7 +5163,11 @@ if (name === 'fail')
     throw new Error('Fixture failed after copying input');
 const width = mode === 'cover' ? 2160 : Number(size), height = width / 2, stride = width * 3;
 const output = new GioUnix.OutputStream({fd: 1, close_fd: false});
-output.write_all(new TextEncoder().encode(JSON.stringify({width, height, stride, alpha: false}) + '\\n'), null);
+const seedReplies = {seedNull: {seed: null}, seedString: {seed: '4294901760'}, seedFraction: {seed: 0.5},
+    seedNegative: {seed: -1}, seedOverflow: {seed: 0x100000000}, seedExtra: {seed: 0xffff0000, width: 1}};
+const seedMode = mode === 'seed' && name !== 'old-helper';
+const header = seedMode ? seedReplies[name] ?? {seed: 0xffff0000} : {width, height, stride, alpha: false};
+output.write_all(new TextEncoder().encode(JSON.stringify(header) + '\\n'), null);
 const pixels = new Uint8Array(stride * height);
 for (let i = 0; i < pixels.length; i += 3) pixels[i] = 255;
 pixels[1] = new Map([['shrink', 1], ['cover', 2], ['greeter-shrink', 3]]).get(mode) ?? 0;
@@ -5154,7 +5176,8 @@ if (mode === 'cover-crop') {
         throw new Error('Unexpected crop arguments');
     pixels[2] = Number(minWidth);
 }
-output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
+if (!seedMode || name === 'seedWithPayload')
+    output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     const transportSource = plain(read('lib/widgets/imageData.js')).replace(/^const helper = .*;\n/mu, '');
     const transportFactory = new Function('Gio', 'GLib', 'GObject', 'imageByteLimit', 'deleteTree', 'io', 'helper',
         'console = globalThis.console', `${transportSource}; return {decodeImage, cancelImage};`);
@@ -5169,6 +5192,9 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     const tempDir = name => Gio.File.new_for_path(new TextDecoder().decode(marker(name).load_contents(null)[1]));
     const successDir = tempDir(file.get_basename());
     assert(!successDir.query_exists(null), 'successful helpers remove their private temp tree');
+    const seedReply = await transportDecode(file, 112, new Gio.Cancellable(), {mode: 'seed', orient: false});
+    assert(seedReply.seed === 0xffff0000 && Object.keys(seedReply).join() === 'seed',
+        'the transport reads the seed reply without expecting pixels');
     const shrunk = await transportDecode(file, 8, new Gio.Cancellable(), {shrink: true});
     assert(firstPixel(shrunk)[1] === 1 && !tempDir(file.get_basename()).equal(successDir),
         'the transport passes the shrink argument and gives each helper a fresh directory');
@@ -5286,7 +5312,23 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     failed = false;
     try { await decodeImage(bad, 8, new Gio.Cancellable()); } catch (_) { failed = true; }
     assert(failed, 'corrupt images fail without returning content');
-    await deleteTree(file.get_parent(), null);
+    try {
+        const seedToken = new Gio.Cancellable();
+        const requestSeed = async name => (await transportDecode(file.get_parent().get_child(name), 112, seedToken,
+            {mode: 'seed', orient: false})).seed;
+        assert(await requestSeed('seedNull') === null, 'an explicit null is a valid seed reply');
+        for (const name of ['old-helper', 'seedExtra', 'seedWithPayload']) {
+            assert(await withImageFallback(name, seedToken, () => requestSeed(name), () => 'stream') === 'stream',
+                `${name} triggers the stream fallback for an invalid seed reply`);
+        }
+        for (const name of ['seedString', 'seedFraction', 'seedNegative', 'seedOverflow']) {
+            const error = await requestSeed(name).catch(reason => reason);
+            assert(error instanceof Error && error.message === 'Invalid image seed' && !error.imageRejected,
+                `${name} is rejected as a malformed seed reply`);
+        }
+    } finally {
+        await deleteTree(file.get_parent(), null);
+    }
 
     const pending = [];
     const uploads = [];

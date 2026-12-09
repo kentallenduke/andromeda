@@ -579,3 +579,16 @@ spec 31 Rev 44 falls back to `computer`), Files' Computer page on a desktop chas
 - Tests: `performance-test.js` (the Rev 8 overlay test) expects no tinted `devices/computer.svg` after an apply and a
   manifest without it, and an existing marked `devices/computer.svg` deleted by the next apply; folders are still
   tinted. `uninstall-test.js` keeps its `devices/computer.svg` orphan case.
+
+## Rev 13 (2026-12-09): preserve Reduce Motion changes during app recoloring
+
+When the GTK4 reload ends or Dynamic Color is disabled during the 150 ms flip, restore the saved
+`reduced-motion` preference only if the temporary user value is still present and no later change
+was signaled. A change or reset during the hold takes precedence, even if a later edit saves the
+temporary value again. If the preference was unset before the flip and restoration is needed,
+clear the temporary user value to return to the system default. The Shell observes the resulting
+preference when the hold ends.
+
+`tools/performance-test.js` checks timeout and disable with an unset preference, an intervening
+change, a reset that leaves the effective value unchanged, and edits that return to the temporary
+value. It also checks that the watcher is disconnected on timeout, disable, and a failed flip.

@@ -601,7 +601,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     'desktopCall', 'deleteTree', 'validName', 'nearestFreeCells', 'DesktopDropTarget', 'DesktopSnackbar', 'ShellMountOperation', 'widgetResize', 'groupDragCells', 'subtractBar', 'taskbarEdge', 'showClockFaces', 'disposeSoundTheme', 'ShortcutChooser', 'syncDesktop', 'toDisplay', 'fromDisplay', 'appIcon', 'quickShareAvailable', 'shareWithQuickShare', 'DesktopDragSurface', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount',
     'ABOUT_COMPUTER_DESKTOP_ID', 'aboutComputerDesktopEntry',
     'acquireWindowEffects', 'WindowIconMotion', 'monitorForIconRect', 'isIconMotionWindow', 'physicalPixelNudge',
-    'appLauncherName', 'planAppFiles', 'desktopComputerIcon',
+    'appLauncherName', 'planAppFiles', 'desktopComputerIcon', 'setReactiveQuiet', 'QuietFocusWidget',
     shellStyleBindings + folderValues + '\n' + widgetGeometrySource + '\n' +
     source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0] + '\n' +
     source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'class') +
@@ -639,7 +639,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry,
     () => ({hasMap: false, release() {}}),
     class { finishFullscreen() {} finishAll() {} }, monitorForIconRect, window => window.eligible !== false, physicalPixelNudge,
-    appLauncherName, planAppFiles, desktopComputerIcon);
+    appLauncherName, planAppFiles, desktopComputerIcon, (actor, reactive) => { actor.reactive = reactive; }, st.Widget);
 const Item = new Function('GObject', 'St', 'Clutter', 'DND', 'global', 'accessible', 'unit', 'guardAppDrag', 'watchAppIdentity',
     `${new TextDecoder().decode(root.resolve_relative_path('lib/widgetDrag.js').load_contents(null)[1])
         .replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')}
@@ -1191,6 +1191,8 @@ function fixture(widget = false) {
     actor.set_position(20, 20);
     actor.set_size(widget ? 196 : 96, 96);
     feature._actors.set(item, actor);
+    feature._bandFocus = new Actor({visible: false, reactive: false, width: 0, height: 0});
+    feature._layer.add_child(feature._bandFocus);
     feature._layer.add_child(actor);
     pickedActor = actor;
     return {feature, actor, item, draggable: actor._draggable};
@@ -5085,9 +5087,11 @@ for (const path of ['release', 'escape', 'revoked', 'overview', 'disable']) {
     assert(feature._capturedEvent(event(clutter.EventType.MOTION, 318, 149, held)) === clutter.EVENT_STOP,
         'motion past the threshold starts and consumes the band drag');
     const grab = feature._bandDrag.grab;
+    const bandFocus = feature._bandFocus;
     assert(feature._selected.size === 2 && feature._selected.has(item) && feature._band.visible &&
         handleGrabs.at(-1).actor === feature._layer && longPress.cancelled && feature._layer.reactive,
     'band selects both cells, grabs the layer (reactive only while grabbed) and cancels stock long press');
+    assert(keyFocus === bandFocus && feature._layer.contains(keyFocus), 'the band focuses an actor inside the grabbed layer');
     // While grabbed, Clutter skips the stage's captured-event: the layer's handler owns the band.
     assert(feature._capturedEvent(event(clutter.EventType.MOTION, 318, 149, held)) === clutter.EVENT_PROPAGATE,
         'the stage handler ignores a grabbed band');
@@ -5106,11 +5110,14 @@ for (const path of ['release', 'escape', 'revoked', 'overview', 'disable']) {
     } else
         feature.disable();
     if (path === 'release') {
+        assert(keyFocus === bandFocus, 'the released band keeps desktop focus for Delete');
         assert(feature._band.visible && feature._band.animation?.opacity === 0 && feature._band.animation.duration > 0,
             'release fades the band out instead of hiding it at once');
         feature._band.completeAnimation();
         assert(feature._band.opacity === 255, 'the faded band is ready at full opacity for the next drag');
     }
+    if (path === 'disable')
+        assert(bandFocus.destroyed && keyFocus !== bandFocus, 'disable destroys the band focus actor and releases focus');
     assert(!feature._bandDrag && grab.dismissals === 1 && (path === 'disable' || !feature._band.visible && !feature._layer.reactive),
         `${path}: band cleanup releases the grab exactly once and the layer is non-reactive again`);
     assert(path === 'release' ? feature._selected.size === 2 : ['overview', 'disable'].includes(path)
@@ -5153,7 +5160,7 @@ for (const path of ['release', 'escape', 'revoked', 'overview', 'disable']) {
     feature.select(item);
     let deleted;
     feature.deleteSelection = () => { deleted = [...feature._selected]; };
-    feature._layer.grab_key_focus();
+    feature._bandFocus.grab_key_focus();
     assert(feature._capturedEvent(event(clutter.EventType.KEY_PRESS, 0, 0, 0, clutter.KEY_Delete)) && deleted[0] === item,
         'Delete after a band acts on the focused desktop selection');
     keyFocus = new Actor(); deleted = null;

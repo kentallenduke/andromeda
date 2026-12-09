@@ -222,3 +222,9 @@ peripheral's batteries."
   break, a long name, greeter → no peripheral lines.
 - Text is still resolved at show time and frozen while shown. Each line ellipsizes at the 300 dp cap (long names); the
   lines stay centered.
+
+## *Rev 2026-12-08* One timeline for the switch crossfade (sweep finding)
+The 12-08 sweep caught the pill blank in 6 of 19 frames during a rapid switch at scale 2: the incoming text's delayed
+transition could get its first tick after the outgoing text had already faded to zero. Both fades now run on one
+timeline with unchanged timing, and a retarget keeps the leading layer's opacity. The probe counts hidden and
+textless frames separately.

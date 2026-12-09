@@ -25,13 +25,13 @@ export function startDecodeHeartbeat() {
     };
 }
 
-export async function measureMainLoopGap(operation) {
+export async function measureMainLoopGap(operation, report) {
     const stop = startDecodeHeartbeat();
     let worstGapMs;
     try {
         await operation();
     } finally {
-        worstGapMs = stop();
+        worstGapMs = stop(report);
     }
     return worstGapMs;
 }

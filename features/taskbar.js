@@ -65,6 +65,8 @@ import {easeActor, motionTime, scaleStiffness, STANDARD, STANDARD_DECELERATE, ST
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {topBarActor} from '../lib/topBars.js';
 import {TooltipTextLayout} from '../lib/tooltipTextLayout.js';
+import {trackPointerInside} from '../lib/quietHover.js';
+import {setReactiveQuiet} from '../lib/quietReactive.js';
 
 // Shell 51 dash.js: DASH_ITEM_HOVER_TIMEOUT (not exported).
 const LABEL_DELAY = 300;
@@ -3048,7 +3050,7 @@ class Taskbar extends St.Widget {
     _init(feature, monitor, alignmentFrom) {
         super._init({style_class: 'andromeda-taskbar',
             layout_manager: new Clutter.BinLayout(), reactive: true, can_focus: true,
-            track_hover: true, accessible_role: Atk.Role.TOOL_BAR});
+            accessible_role: Atk.Role.TOOL_BAR});
         // Hiding disables input and removes every transient accessible state.
         // Clutter's union of two empty state sets is NULL; children-changed during
         // destruction then breaks AT-SPI. A toolbar's orientation persists hidden.
@@ -3344,6 +3346,14 @@ class Taskbar extends St.Widget {
             trackFullscreen: this._alwaysShow});
         // Above the overview, below the shield even before the shield raises itself.
         this._syncStacking(this);
+        this._resetPointerInside = trackPointerInside(this, global.stage, inside => {
+            if (!this._alwaysShow) {
+                if (!inside)
+                    this._hideAfter = GLib.get_monotonic_time() + HIDE_DELAY * 1000;
+                this.syncVisibility();
+            }
+            this.deskPill.syncHold();
+        });
         this.connectObject('notify::visible', () => {
             if (feature._bars.includes(this) && !this.visible) {
                 feature.hideTooltip();
@@ -3415,11 +3425,13 @@ class Taskbar extends St.Widget {
             this._restingStrut?.destroy();
             this._restingStrut = null;
         });
-        this.connectObject('notify::hover', () => this.deskPill.syncHold(), this);
         this.syncDeskPill();
         // Labels are measured in the feature's idle, once this bar has its style.
         feature._queueDeskPills();
     }
+
+    // The desk pill can yield key focus to the bar. Skip St's subtree restyle.
+    vfunc_key_focus_in() {}
 
     syncTileFillets(rects, radius) {
         const fillets = this._tileFillets ??= new Map();
@@ -4641,11 +4653,6 @@ class Taskbar extends St.Widget {
             this._cancelHide();
             this._setShown(true);
         }, this);
-        this.connectObject('notify::hover', () => {
-            if (!this.hover)
-                this._hideAfter = GLib.get_monotonic_time() + HIDE_DELAY * 1000;
-            this.syncVisibility();
-        }, this);
         global.stage.connectObject('notify::key-focus', () => this.syncVisibility(), this);
         // Let the fullscreen slide measure a revealed bar before we stash it.
         global.display.connectObject('in-fullscreen-changed', () => this.syncVisibility(),
@@ -5377,7 +5384,9 @@ class Taskbar extends St.Widget {
     _updateInput(interactive = this.feature.interactive) {
         interactive &&= !this._hidden && !this.feature._startupPending && !this.feature.held &&
             !this.feature._endingSession;
-        this.reactive = interactive;
+        setReactiveQuiet(this, interactive);
+        if (!interactive)
+            this._resetPointerInside();
         this.can_focus = interactive;
         this.launcher.reactive = interactive;
         this.launcher.can_focus = interactive;

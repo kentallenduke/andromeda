@@ -960,7 +960,7 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
 }
 
 const extensionSource = read('extension.js');
-const wants = new Function('Main', `return {${extensionSource.match(/    _wantsFeature\(name, modes\) \{[\s\S]*?\n    \}/)[0]}}._wantsFeature;`)(Main);
+const wants = new Function('Main', `return {${extensionSource.match(/^    _wantsFeature\([\s\S]*?\n    \}/m)[0]}}._wantsFeature;`)(Main);
 for (const mode of ['user', 'unlock-dialog', 'gdm']) {
     Main.sessionMode.currentMode = mode;
     for (const label of [false, true]) {
@@ -1037,8 +1037,13 @@ assert.equal(ctrlState, 4, 'modifier state reaches the editor');
 
 // Exercise the open state alongside the stock active state and generic pressed fill.
 const colorTest = read('tools/dynamic-color-test.js');
-const {actor, computed, rules} = new Function(colorTest.slice(colorTest.indexOf('function rules(css)'),
-    colorTest.indexOf('const seed =')) + '\nreturn {actor, computed, rules};')();
+// rules(), then matches(), computed() and actor(); the fixture block between them stays out.
+const rulesStart = colorTest.indexOf('function rules(css)');
+const helpersStart = colorTest.indexOf('\nfunction matches(');
+const {actor, computed, rules} = new Function(
+    colorTest.slice(rulesStart, colorTest.indexOf('\n}\n', rulesStart) + 2) +
+    colorTest.slice(helpersStart, colorTest.indexOf('\nconst seed =', helpersStart)) +
+    '\nreturn {actor, computed, rules};')();
 const css = rules(read('stylesheet.css').replace(/:(active|checked|hover|focus|rtl)\b/g, '.test-$1'));
 for (const light of [false, true]) {
     const panel = actor(`chromeos-status-bar chromeos-pressed-pill ${light ? 'chromeos-status-bar-light' : ''}`, null, 'panel');

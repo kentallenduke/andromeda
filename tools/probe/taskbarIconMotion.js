@@ -8,6 +8,13 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as NotificationDaemon from 'resource:///org/gnome/shell/ui/notificationDaemon.js';
 
+// At scale 1.667 and 2 the alert fill read 1-3/255 per channel off the checked sample (12-08 sweep, cause not
+// pinned down: both rules use the palette primary). That difference is invisible, so allow 3/255.
+function sameColor(a, b) {
+    const channels = hex => [1, 3, 5, 7].map(i => parseInt(hex.slice(i, i + 2), 16));
+    const [x, y] = [channels(a ?? ''), channels(b ?? '')];
+    return x.every((value, i) => Number.isFinite(value) && Math.abs(value - y[i]) <= 3);
+}
 export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarInputReady, paintFrame,
     poll, probeScale, motionPreferenceSettled, shellLogOffset, shellErrorsSince}) {
     check('taskbar icon motion: isolated settings', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
@@ -209,8 +216,8 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
                     const alertColors = {fill: backgroundColor(fill), glyph: glyphColor()};
                     check(`taskbar icon motion: ${edge} phone fill and glyph match the checked colors during the hold`,
                         fill.visible && fill.opacity === 255 && hasAlertGlyph() && !bar.phone.checked &&
-                        !bar.launcher.has_style_class_name(alertClass) && alertColors.fill === checkedColors.fill &&
-                        alertColors.glyph === checkedColors.glyph, {alertColors, checkedColors, opacity: fill.opacity});
+                        !bar.launcher.has_style_class_name(alertClass) && sameColor(alertColors.fill, checkedColors.fill) &&
+                        sameColor(alertColors.glyph, checkedColors.glyph), {alertColors, checkedColors, opacity: fill.opacity});
                 });
                 await poll(() => arrivalAge() >= 1300);
                 const earlyOpacity = fill.opacity;

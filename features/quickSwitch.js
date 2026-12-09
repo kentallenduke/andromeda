@@ -18,6 +18,8 @@ import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {motionTime} from '../lib/motion.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {setReactiveQuiet} from '../lib/quietReactive.js';
+import {QuietFocusWidget} from '../lib/quietFocus.js';
 
 const BINDINGS = ['switch-applications', 'switch-applications-backward',
     'switch-windows', 'switch-windows-backward'];
@@ -145,7 +147,7 @@ export class QuickSwitchFeature {
         this._modifierMask = primaryModifier(binding.get_mask());
         this._mouseActive = false;
         this._scrollOffset = 0;
-        this._root = container(new St.Widget({reactive: true, can_focus: true, accessible_name: 'Recent windows'}));
+        this._root = container(new QuietFocusWidget({reactive: true, can_focus: true, accessible_name: 'Recent windows'}));
         this._root.add_constraint(new Clutter.BindConstraint({source: global.stage,
             coordinate: Clutter.BindCoordinate.ALL}));
         this._panel = new SwitchSurface();
@@ -484,9 +486,9 @@ export class QuickSwitchFeature {
             Main.popModal(this._grab);
             this._grab = null;
         }
-        this._root.reactive = false;
+        setReactiveQuiet(this._root, false);
         if (this._panel)
-            this._panel.reactive = false;
+            setReactiveQuiet(this._panel, false);
         for (const card of this._cards)
             card.button.reactive = false;
         if (this._back)

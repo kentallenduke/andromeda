@@ -1,15 +1,20 @@
 // Real wallpaper pixels without a display, Shell or D-Bus. On Fedora:
 // GI_TYPELIB_PATH=/usr/lib64/mutter-51 LD_LIBRARY_PATH=/usr/lib64/mutter-51 gjs -m tools/status-bar-test.js
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import {supportsDarkText, wallpaperBusy, wallpaperRegion} from '../features/statusBar.js';
+import {BarFill} from '../lib/barFill.js';
 import {barRestingRect, subtractBar} from '../lib/taskbarGeometry.js';
 
 const assert = (condition, message) => {
     if (!condition)
         throw new Error(message);
 };
+
+assert(!new BarFill().enabled, 'the transparent fill starts disabled');
 
 function textureSample(valueAt, alphaAt = null) {
     const width = 64, height = 8;
@@ -107,7 +112,7 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.resolve_relative_path('features/statusBarFeature.js').load_contents(null)[1]);
 const method = source.match(/^    _barRegion\([\s\S]*?^    }/m)[0];
 const monitor = {index: 0, x: -100, y: 40, width: 100, height: 80};
-const main = {panel: {}, layoutManager: {primaryMonitor: monitor, primaryIndex: 0, monitors: [monitor]}};
+const main = {panel: {mapped: true}, layoutManager: {primaryMonitor: monitor, primaryIndex: 0, monitors: [monitor]}};
 const secondary = {index: 1, x: 100, y: 0, width: 100, height: 80};
 const secondarySurface = {};
 const topBarRect = index => index === 0 ? {y: 40, height: 8} : {y: 0, height: 8};
@@ -170,18 +175,72 @@ let lightOverview = false;
 main.layoutManager.overviewGroup = {has_style_class_name: name => name === 'chromeos-light-overview' && lightOverview};
 const windowGroup = {visible: true};
 let eases = 0;
-const methods = ['_sync', '_syncMonitor'].map(name =>
+let slowDownFactor = 1;
+const reducedMotion = {REDUCE: 1};
+const {AnimationMode, TimelineDirection} = Clutter;
+
+// Use Clutter's playhead and easing with a manually driven clock and no stage.
+const FillTimeline = GObject.registerClass(
+class FillTimeline extends Clutter.Timeline {
+    constructor({actor, ...params}) {
+        assert(params.duration >= 1, 'the fill never constructs a sub-millisecond timeline');
+        super(params);
+        this.surface = actor;
+    }
+
+    connectObject(frame, onFrame, completed, onCompleted) {
+        this._handlers = [this.connect(frame, onFrame), this.connect(completed, onCompleted)];
+    }
+
+    disconnectObject() {
+        for (const id of this._handlers)
+            this.disconnect(id);
+        this._handlers = [];
+    }
+
+    start() {
+        this.started = true;
+    }
+
+    stop() {
+        this.stopped = true;
+    }
+
+    tick(ms) {
+        const forward = this.direction === TimelineDirection.FORWARD;
+        const end = forward ? this.duration : 0;
+        const elapsed = this.get_elapsed_time() + (forward ? ms : -ms);
+        const position = Math.max(0, Math.min(this.duration, elapsed));
+        this.advance(position);
+        this.emit('new-frame', position);
+        if (position === end)
+            this.emit('completed');
+    }
+});
+
+const methods = ['_sync', '_syncMonitor', '_syncFill', 'isOpaque'].map(name =>
     source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
 const syncMethods = new Function('Main', 'global', 'easeActor', 'BACKGROUND_DURATION',
-    'STANDARD_ACCELERATE', 'STANDARD_DECELERATE', 'topBarSurface', `return {${methods.join(',')}};`)(
+    'STANDARD_ACCELERATE', 'STANDARD_DECELERATE', 'topBarSurface', 'St', 'Clutter',
+    'motionTime', 'adjustAnimationTime', 'stopMotionTimeline',
+    `return {${methods.join(',')}};`)(
     main, {window_group: windowGroup}, (actor, {opacity}) => {
         eases++;
         actor.opacity = opacity;
         actor.transitionTarget = null;
-    }, 200, {}, {}, topBarSurface);
+    }, 200, {}, {}, topBarSurface, {ReducedMotion: reducedMotion},
+    {Timeline: FillTimeline, AnimationMode, TimelineDirection}, Math.round, ms => ms * slowDownFactor,
+    timeline => {
+        if (timeline) {
+            timeline.disconnectObject();
+            timeline.stop();
+        }
+    });
 const sync = syncMethods._sync;
 const makeFeature = (feature, state) => Object.assign(feature, syncMethods, {
-    _states: new Map([[main.panel, {surface: main.panel, monitorIndex: 0, ...state}]]),
+    _motionSettings: {enable_animations: true, reducedMotion: 0},
+    _states: new Map([[main.panel, {surface: main.panel, monitorIndex: 0,
+        opaque: false, fill: {alpha: 0}, fillTimeline: null, ...state}]]),
 });
 
 const disabled = {_extension: null, _syncId: null, _sync: sync};
@@ -232,7 +291,7 @@ for (const desks of desksStates) {
                     assert(classes.get('chromeos-status-bar-light') ===
                         (visible ? light || (backdropActive && darkText) : !touches && darkText),
                     'overview uses light-overview or the active desks wallpaper hint; desktop keeps its existing rule');
-                    assert(classes.get('chromeos-status-bar-opaque') === (!visible && touches),
+                    assert(feature.isOpaque(main.panel) === (!visible && touches),
                         'overview stays transparent, including over maximized windows');
                     assert(scrim.opacity === (darkText ? 0 : 255), 'wallpaper still controls the desktop gradient');
                 }
@@ -278,7 +337,7 @@ for (const [scenario, visible, half, liveFrame, target, opaque] of [
     frame = liveFrame;
     pending = target;
     sync.call(halfFeature);
-    assert(halfClasses.get('chromeos-status-bar-opaque') === opaque, scenario);
+    assert(halfFeature.isOpaque(main.panel) === opaque, scenario);
     assert(halfClasses.get('chromeos-status-bar-light') === !opaque, `${scenario}: matching panel ink`);
 }
 main.overview.visible = false;
@@ -301,7 +360,8 @@ const scrim = {
         this.transitionTarget = null;
     },
 };
-const feature = makeFeature({_extension: {_features: new Map()}, _windowTouchesBar: () => false,
+let opaqueTarget = false;
+const feature = makeFeature({_extension: {_features: new Map()}, _windowTouchesBar: () => opaqueTarget,
     _setClass() {}}, {darkText: false, scrim});
 const state = feature._states.get(main.panel);
 main.overview.visible = false;
@@ -315,21 +375,104 @@ scrim.transitionTarget = 0;
 sync.call(feature);
 assert(eases === 1, 'a transition away from the target is replaced even while opacity equals the target');
 
+opaqueTarget = true;
+sync.call(feature);
+const fadeIn = state.fillTimeline;
+assert(fadeIn.started && fadeIn.surface === main.panel && fadeIn.duration === 200 &&
+    fadeIn.progress_mode === AnimationMode.EASE_IN_OUT_QUAD && fadeIn.direction === TimelineDirection.FORWARD &&
+    feature.isOpaque(main.panel) && !feature.isOpaque(secondarySurface),
+    'the panel reports its target as the 200 ms eased fade starts');
+sync.call(feature);
+assert(state.fillTimeline === fadeIn, 'an unchanged target keeps the current fade');
+fadeIn.tick(25);
+const earlyAlpha = state.fill.alpha;
+fadeIn.tick(25);
+assert(state.fill.alpha === 0.125, 'the fill alpha follows the quadratic easing');
+opaqueTarget = false;
+sync.call(feature);
+assert(state.fillTimeline === fadeIn && !fadeIn.stopped && fadeIn.direction === TimelineDirection.BACKWARD &&
+    fadeIn.get_elapsed_time() === 50 && state.fill.alpha === 0.125 && !feature.isOpaque(main.panel),
+    'the fade reverses in place without moving its playhead or changing alpha');
+fadeIn.tick(25);
+assert(state.fill.alpha === earlyAlpha, 'the reversed fade retraces its easing');
+opaqueTarget = true;
+sync.call(feature);
+assert(state.fillTimeline === fadeIn && fadeIn.direction === TimelineDirection.FORWARD,
+    'a second flip resumes the original direction on the same timeline');
+fadeIn.tick(25);
+opaqueTarget = false;
+sync.call(feature);
+fadeIn.tick(49);
+assert(state.fillTimeline === fadeIn && state.fill.alpha > 0, 'the backward fade is active until it retraces 50 ms');
+fadeIn.tick(1);
+assert(!state.fillTimeline && state.fill.alpha === 0 && !feature.isOpaque(main.panel),
+    'the backward fade finishes transparent after retracing 50 ms');
+
+opaqueTarget = true;
+sync.call(feature);
+const unadvancedFade = state.fillTimeline;
+opaqueTarget = false;
+sync.call(feature);
+assert(unadvancedFade.stopped && !state.fillTimeline && state.fill.alpha === 0 && !feature.isOpaque(main.panel),
+    'a flip before the first frame settles at the starting alpha');
+
+opaqueTarget = true;
+sync.call(feature);
+state.fillTimeline.tick(200);
+assert(!state.fillTimeline && state.fill.alpha === 1 && feature.isOpaque(main.panel),
+    'the forward fade finishes opaque');
+opaqueTarget = false;
+sync.call(feature);
+const fadeOut = state.fillTimeline;
+assert(fadeOut.direction === TimelineDirection.BACKWARD && fadeOut.get_elapsed_time() === 200,
+    'a new fade from opaque starts at the back of the timeline');
+fadeOut.tick(50);
+assert(state.fill.alpha === 0.875, 'a fade from opaque follows the same quadratic easing');
+
 monitor.inFullscreen = true;
 scrim.opacity = 128;
 scrim.transitionTarget = 0;
 sync.call(feature);
 assert(eases === 1 && scrim.opacity === 255 && scrim.transitionTarget === null,
     'fullscreen cancels an active ease and sets the target directly');
+assert(fadeOut.stopped && !state.fillTimeline && state.fill.alpha === 0,
+    'fullscreen also settles an unchanged fill target');
+opaqueTarget = true;
 state.darkText = true;
 sync.call(feature);
 assert(eases === 1 && scrim.opacity === 0, 'a new target in fullscreen also sets opacity directly');
+assert(!state.fillTimeline && state.fill.alpha === 1, 'a new fill target in fullscreen snaps to its final alpha');
 
 windowGroup.visible = false;
 main.overview.visible = true;
 state.darkText = false;
 sync.call(feature);
 assert(eases === 2 && scrim.opacity === 255, 'a hidden window group preserves the desktop ease');
+
+monitor.inFullscreen = false;
+main.overview.visible = false;
+feature._motionSettings.enable_animations = false;
+opaqueTarget = true;
+sync.call(feature);
+assert(!state.fillTimeline && state.fill.alpha === 1, 'animations off makes the fill change immediate');
+feature._motionSettings.enable_animations = true;
+feature._motionSettings.reducedMotion = reducedMotion.REDUCE;
+opaqueTarget = false;
+sync.call(feature);
+assert(!state.fillTimeline && state.fill.alpha === 0, 'reduced motion also makes the fill change immediate');
+feature._motionSettings.reducedMotion = 0;
+slowDownFactor = 0.001;
+opaqueTarget = true;
+sync.call(feature);
+assert(!state.fillTimeline && state.fill.alpha === 1 && feature.isOpaque(main.panel),
+    'an adjusted duration of 0.2 ms settles opaque immediately');
+slowDownFactor = 1;
+opaqueTarget = false;
+sync.call(feature);
+const hiddenFade = state.fillTimeline;
+main.panel.mapped = false;
+sync.call(feature);
+assert(hiddenFade.stopped && !state.fillTimeline && state.fill.alpha === 0, 'an unmapped bar settles an active fill fade');
 
 const listeners = new Map();
 main.layoutManager.overviewGroup.connectObject = (...args) => {
@@ -344,4 +487,4 @@ for (const signal of ['style-changed', 'child-added', 'child-removed']) {
     listeners.get(signal)();
 }
 assert(queued === 3, 'style and backdrop changes queue status bar updates');
-print('status bar: wallpaper sampling, busy texture, overview ink, live refresh and fullscreen scrim opacity PASS');
+print('status bar: wallpaper sampling, busy texture, overview ink, live refresh, fill fading and fullscreen scrim opacity PASS');

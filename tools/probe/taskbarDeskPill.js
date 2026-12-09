@@ -434,7 +434,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         await until(`${name}: the desk menu is open`, menuSettled);
         await away();
         await until(`${name}: the hide delay expires with the menu holding the pill open`, () =>
-            !bar.hover && !pill.hover && now() >= bar._hideAfter && label().menuOpen && !bar._hidden && pill.progress === 1);
+            !bar._pointerInside && !pill.hover && now() >= bar._hideAfter && label().menuOpen && !bar._hidden && pill.progress === 1);
 
         const frames = await sampled(bar, async () => {
             await tapKey(Clutter.KEY_Escape);
@@ -497,7 +497,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
                 await away();
                 const index = manager.get_active_workspace_index();
                 await until(`${name}: the bar and pill are at rest with the pointer away`, () =>
-                    atRest(index, index === 1) && !bar.hover && !pill.expanded && pill.progress === 0);
+                    atRest(index, index === 1) && !bar._pointerInside && !pill.expanded && pill.progress === 0);
                 await paintFrame();
             }, () => ({t: GLib.get_monotonic_time(), ...barState(), roll: Boolean(pill._roll),
                 numberY: pill._numbers[0].translation_y, oldOpacity: pill._faces[0].oldNumber.opacity,
@@ -1311,7 +1311,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
 
             const name = 'bottom autohide: bar revealed by the pointer, switch by keyboard';
             await revealAutoHideBar(bar, name);
-            await until(`${name}: the pointer holds the bar open`, () => bar.hover && !bar._hidden);
+            await until(`${name}: the pointer holds the bar open`, () => bar._pointerInside && !bar._hidden);
             const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
             const shortcut = symbol => {
                 const keys = [Clutter.KEY_Super_L, Clutter.KEY_Control_L, symbol];

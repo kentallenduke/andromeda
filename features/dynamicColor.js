@@ -5,14 +5,15 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
-import {setDynamicShell, setShellVariant, wantsLightShell} from '../lib/shellStyle.js';
+import {setDynamicShell, setShellVariant, stockStyleVariant, wantsLightShell} from '../lib/shellStyle.js';
 import {readGreeterTheme} from '../lib/greeterTheme.js';
-import {buildScheme as createScheme, greeterPaletteData, knownScheme, GOOGLE_BLUE, MIN_CHROMA}
+import {buildScheme as createScheme, greeterPaletteData, knownScheme, GOOGLE_BLUE}
     from '../lib/greeterScheme.js';
 import {exportGreeterBlur, LiveGreeterExport} from '../lib/greeterExport.js';
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
 import {watchStockSlideshow, unwatchStockSlideshow, STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
+import {hueDiff, quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.js';
 import {pixbufFromImage, samplePixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, RELOAD_ICON_THEME, IconThemeReload, colorWrites,
     io, identity, identitySync, deleteFile, readTextWithEtag, readText, writeText,
@@ -28,12 +29,9 @@ import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib
 import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {TonalPalette} from '../lib/material-color-utilities/palettes/tonal_palette.js';
-import {QuantizerCelebi} from '../lib/material-color-utilities/quantize/quantizer_celebi.js';
 import {argbFromRgb, lstarFromArgb} from '../lib/material-color-utilities/utils/color_utils.js';
 import {hexFromArgb} from '../lib/material-color-utilities/utils/string_utils.js';
 
-// ColorScheme.java
-const ACCENT1_CHROMA = 48;
 // WallpaperColors.java: wallpapers are scaled to 112x112's area, then quantized into
 // between 5 and 128 clusters.
 const EXTRACTION_SIZE = 112;
@@ -59,7 +57,8 @@ const GENERATOR_FILES = [
     'lib/appWindowShape.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/shellStyle.js', 'lib/wallpaper.js', 'lib/wallpaperSlides.js',
-    'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePixbuf.js', 'lib/widgets/imageSizing.js',
+    'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePalette.js', 'lib/widgets/imagePixbuf.js',
+    'lib/widgets/imageSizing.js',
     ...[
         'contrast/contrast.js', 'dislike/dislike_analyzer.js',
         'dynamiccolor/color_spec_2021.js', 'dynamiccolor/color_spec_2025.js',
@@ -184,84 +183,12 @@ function remember(cache, key, value, limit = 16) {
     return value;
 }
 
-function hueDiff(a, b) {
-    const diff = Math.abs(a - b);
-    return diff > 180 ? 360 - diff : diff;
-}
-
 function nearestAccent(primary) {
     const {hue, chroma} = Hct.fromInt(primary);
     if (chroma < 16)
         return 'slate';
     return DESKTOP_ACCENTS.reduce((best, accent) =>
         hueDiff(hue, accent[1]) < hueDiff(hue, best[1]) ? accent : best)[0];
-}
-
-function wrapDegrees(degrees) {
-    return ((degrees % 360) + 360) % 360;
-}
-
-// ColorScheme.getSeedColors(): weigh every cluster by how much of the wallpaper shares its
-// hue (±15°) and by its chroma, drop grays and rare hues, then keep up to four seeds that are
-// as far apart in hue as possible. The first one themes the system.
-export function seedColors(populationByColor) {
-    const total = [...populationByColor.values()].reduce((sum, n) => sum + n, 0);
-    if (total === 0)
-        return [GOOGLE_BLUE];
-    const hcts = new Map();
-    const huePopulation = new Array(360).fill(0);
-    for (const [color, population] of populationByColor) {
-        const hct = Hct.fromInt(color);
-        hcts.set(color, hct);
-        if (hct.chroma > MIN_CHROMA)
-            huePopulation[Math.round(hct.hue) % 360] += population / total;
-    }
-    const scored = [];
-    for (const [color, hct] of hcts) {
-        const hue = Math.round(hct.hue);
-        let proportion = 0;
-        for (let i = hue - 15; i <= hue + 15; i++)
-            proportion += huePopulation[wrapDegrees(i)];
-        if (hct.chroma < MIN_CHROMA || proportion <= 0.01)
-            continue;
-        const chromaScore = hct.chroma < ACCENT1_CHROMA
-            ? 0.1 * (hct.chroma - ACCENT1_CHROMA)
-            : 0.3 * (hct.chroma - ACCENT1_CHROMA);
-        scored.push({color, hue: hct.hue, score: chromaScore + 0.7 * 100 * proportion});
-    }
-    scored.sort((a, b) => b.score - a.score);
-    const seeds = [];
-    for (let distance = 90; distance >= 15; distance--) {
-        seeds.length = 0;
-        for (const candidate of scored) {
-            if (seeds.some(seed => hueDiff(seed.hue, candidate.hue) < distance))
-                continue;
-            seeds.push(candidate);
-            if (seeds.length >= 4)
-                break;
-        }
-        if (seeds.length)
-            break;
-    }
-    return seeds.length ? seeds.map(seed => seed.color) : [GOOGLE_BLUE];
-}
-
-export function quantizePixbuf(pixbuf) {
-    const {width, height, rowstride} = pixbuf;
-    const channels = pixbuf.get_n_channels();
-    const alpha = pixbuf.get_has_alpha();
-    const bytes = pixbuf.get_pixels();
-    const pixels = [];
-    for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const i = y * rowstride + x * channels;
-            if (alpha && bytes[i + 3] < 255)
-                continue;
-            pixels.push(argbFromRgb(bytes[i], bytes[i + 1], bytes[i + 2]));
-        }
-    }
-    const clusters = Math.max(5, Math.min(128, Math.floor(pixels.length / 16)));
-    return QuantizerCelebi.quantize(pixels, clusters);
 }
 
 async function wallpaperSeed(file, cancellable, priority) {
@@ -488,27 +415,29 @@ function minify(css) {
 // These feature classes belong to the desktop, which GDM never constructs.
 const DESKTOP_ONLY_SELECTOR = /\.(?:andromeda-(?:taskbar|drawer|desktop|widget|desk|quick-switch|magic|setup|nudge|screen-capture|phone|quick-share|window|focus|icon-plate|themed-icon)|chromeos-(?:clipboard|tote|calendar|media)|quick-insert)\b/;
 // GDM uses the ink class on individual buttons and has no secondary bar.
-const DESKTOP_STATUS_BAR_SELECTOR = /\.chromeos-status-bar(?![\w-])|\.chromeos-status-bar-opaque\b|#panel(?:\.[\w-]+)*\.chromeos-status-bar-light\b|\.andromeda-secondary-(?:bar|status)\b/;
-const FALLBACK_SELECTOR = /\.andromeda-static-(?:light|dark)\b/;
-const LIGHT_MENU_SELECTOR = /\.andromeda-menus-light\b/g;
+const DESKTOP_STATUS_BAR_SELECTOR = /\.chromeos-status-bar(?![\w-])|#panel(?:\.[\w-]+)*\.chromeos-status-bar-light\b|\.andromeda-secondary-(?:bar|status)\b/;
+const FALLBACK_SELECTOR = /\.andromeda-static-(?:light|dark)(?![\w-])/;
+const LIGHT_MENU_SELECTOR = /\.andromeda-menus-light(?![\w-])/;
 
-function greeterStylesheet(css, light) {
-    // Keep the specificity and order of the light rules without changing the
-    // uiGroup classes after a swap. St would rematch the entire stage again.
-    return minify(css).replace(/([^{}]+)\{([^}]*)\}/g, (_rule, list, declarations) => {
+function filterStylesheet(css, light, greeter = false) {
+    const source = greeter ? minify(css) : css.replace(/\/\*[\s\S]*?\*\//g, '');
+    return source.replace(/([^{}]+)\{([^}]*)\}/g, (_rule, list, declarations) => {
         const active = [];
         for (let selector of list.split(',')) {
-            if (DESKTOP_ONLY_SELECTOR.test(selector) || DESKTOP_STATUS_BAR_SELECTOR.test(selector) ||
-                FALLBACK_SELECTOR.test(selector))
+            if (FALLBACK_SELECTOR.test(selector) || !light && LIGHT_MENU_SELECTOR.test(selector) ||
+                greeter && (DESKTOP_ONLY_SELECTOR.test(selector) || DESKTOP_STATUS_BAR_SELECTOR.test(selector)))
                 continue;
-            if (light)
-                selector = selector.replace(LIGHT_MENU_SELECTOR, '.andromeda-shell');
-            else if (/\.andromeda-menus-light\b/.test(selector))
-                continue;
+            // GDM keeps light-rule specificity without restyling uiGroup after a swap.
+            if (greeter && light)
+                selector = selector.replace(/\.andromeda-menus-light(?![\w-])/g, '.andromeda-shell');
             active.push(selector.trim());
         }
         return active.length ? `${active.join(',')}{${declarations}}` : '';
     });
+}
+
+function greeterStylesheet(css, light) {
+    return filterStylesheet(css, light, true);
 }
 
 // The stock and extension sources are shared by every palette of a variant.
@@ -1327,7 +1256,7 @@ function desksRules(c, scheme) {
     const {tile} = bubbleColors(c, scheme);
     const ink = popupInk(scheme);
     const chip = c.surfaceBright;
-    // Outrank the fallback colors: this sheet loads before stylesheet.css.
+    // Repeat the class to outrank more specific fallback colors.
     const prefix = '.andromeda-desks';
     let css = rule(`${prefix}-card${prefix}-card`, {'background-color': rgba(argbOf(tile), 0.7)});
     // Like the desktop snackbar, overviewScrimColor is DeviceDefault colorPrimary:
@@ -1740,7 +1669,7 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
             {'background-color': disc, '-andromeda-plate-color': disc});
         css += rule(`${prefix}.andromeda-themed-icon-glyph`, {'color': hex(glyph)});
     }
-    // Outrank the light fallbacks even when the extension sheet loads first.
+    // Outrank the light fallbacks on the shared panels.
     const phone = '.andromeda-phone-panel.andromeda-phone-panel.andromeda-phone-panel';
     const share = '.andromeda-quick-share-panel.andromeda-quick-share-panel.andromeda-quick-share-panel';
     const receive = `${share}.andromeda-share-receive-panel`;
@@ -2296,8 +2225,8 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': currentDeskFill});
     css += rule(deskSurfaces.map(selector => `${selector} .andromeda-desk-switcher-name:active`).join(', '),
         {'color': currentDeskInk});
-    // Repeat the component class so these roles win in either stylesheet order,
-    // including state layers and focus borders in both popup schemes.
+    // Repeat the component class to outrank the state layers and focus borders
+    // in both popup schemes.
     for (const name of ['new', 'merge', 'close']) {
         const target = `.andromeda-desk-label-${name}.andromeda-desk-label-${name}`;
         css += rule(target, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
@@ -2767,19 +2696,18 @@ export class DynamicColorFeature {
         this._settings = settings;
         this._preparedSets = new Map();
         this._snapshotSets = new Set();
+        this._shellSlice = null;
     }
 
     enable() {
         this._enabled = true;
         this._greeter = Main.sessionMode.currentMode === 'gdm';
         const highContrast = St.Settings.get().high_contrast;
-        setDynamicShell(!this._greeter && !highContrast);
         const deviceTheme = this._greeter ? readGreeterTheme().shellTheme : null;
         this._shellTheme = deviceTheme && knownScheme(deviceTheme.style, deviceTheme.contrast) ? deviceTheme : null;
         this._greeterThemePending = this._greeter && !highContrast && !!(this._shellTheme || this._greeterLogin());
         if (this._greeter) {
             this._greeterActors = new Set();
-            this._greeterRender = null;
             Main.keyboard?.connectObject('visibility-changed', () => this.queueGreeterTheme(), this);
         }
         if (!this._greeter) {
@@ -2793,18 +2721,17 @@ export class DynamicColorFeature {
         this._installedTheme = null;
         this._installedSet = null;
         this._greeterStockTheme = null;
-        this._stockThemeChanged = false;
         this._seed = null;
         this._generatorIdentity = generatorIdentity(this._extension);
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
-        this._stockSheet = this._themeContext.get_theme().default_stylesheet;
+        this._liveTheme = this._themeContext.get_theme();
+        this._liveSheets = this._liveTheme.get_custom_stylesheets();
+        this._stockSheet = this._liveTheme.default_stylesheet;
         this._highContrastSheet = highContrast ? this._stockSheet : null;
-        this._highContrastLight = highContrast && this._isLight();
+        setDynamicShell(!this._greeter);
         this._themeContext.connectObject('changed', () => this._onThemeChanged(), this);
-        if (!this._greeter) {
-            this._restoreShell(this._themeContext.get_theme());
+        if (!this._greeter)
             this._extract();
-        }
         this._queueApply();
         if (!this._greeter) {
             const extract = () => this._extract();
@@ -2844,7 +2771,7 @@ export class DynamicColorFeature {
                 this._colorScheme = Main.sessionMode.colorScheme;
                 this._queueApply();
             },
-            'notify::high-contrast', () => this._onThemeChanged(), this);
+            'notify::high-contrast', () => this._onThemeChanged(true), this);
         this._stylesheetName = Main.sessionMode.stylesheetName;
         this._colorScheme = Main.sessionMode.colorScheme;
         Main.sessionMode.connectObject('updated', () => {
@@ -2883,7 +2810,7 @@ export class DynamicColorFeature {
             return;
         if (usersChanged) {
             this._applyGeneration = null;
-            this._cancelGreeterRender();
+            this._cancelShellSlices();
         }
         if (this._applyId)
             return;
@@ -3072,6 +2999,7 @@ export class DynamicColorFeature {
         if (this._greeter)
             return;
         this._applyGeneration = {};
+        this._cancelShellSlices();
         this._cancelPrepare();
         const uri = this._wallpaperUri();
         this._wallpaperKey = uri;
@@ -3151,9 +3079,8 @@ export class DynamicColorFeature {
         }
     }
 
-    // Switching light and dark alone reports through three signals (the interface setting,
-    // St.Settings and Main's own theme reload), and each rebuild parses the whole shell theme,
-    // so they're gathered into one. The theme context handler covers the async rebuild.
+    // The interface setting, St.Settings and Main's theme reload can report the
+    // same variant change. Coalesce their follow-up work into one apply.
     _queueApply() {
         if (this._greeter) {
             this.queueGreeterTheme();
@@ -3162,6 +3089,7 @@ export class DynamicColorFeature {
         if (!this._enabled)
             return;
         this._applyGeneration = {};
+        this._cancelShellSlices();
         this._cancelPrepare();
         if (this._applyId || this._applyRetryId)
             return;
@@ -3325,11 +3253,10 @@ export class DynamicColorFeature {
         return wantsLightShell();
     }
 
-    _onThemeChanged() {
+    _onThemeChanged(highContrastChanged = false) {
         if (!this._enabled || this._installing)
             return;
         const highContrast = St.Settings.get().high_contrast;
-        setDynamicShell(!this._greeter && !highContrast);
         const ctx = this._themeContext;
         if (this._greeter) {
             // A stock theme reload or a change to its custom sheets invalidates
@@ -3339,7 +3266,7 @@ export class DynamicColorFeature {
             this._greeterStockTheme = null;
             if (highContrast) {
                 this._applyGeneration = null;
-                this._cancelGreeterRender();
+                this._cancelShellSlices();
                 this._removeGreeterTheme();
                 this._greeterThemePending = false;
             }
@@ -3350,55 +3277,37 @@ export class DynamicColorFeature {
             return;
         }
         const theme = ctx.get_theme();
-        if (highContrast) {
-            this._installing = true;
-            try {
-                if (this._installedSet) {
-                    if (theme === this._installedTheme)
-                        Main.loadTheme();
-                    ctx.get_theme().unload_stylesheet(this._installedSet.extension);
-                }
-                this._stockSheet = ctx.get_theme().default_stylesheet;
-                this._highContrastSheet = this._stockSheet;
-                this._highContrastLight = this._isLight();
-                this._stockThemeChanged = false;
-                this._setLightOverview(false);
-            } finally {
-                this._installing = false;
-            }
-        } else if (theme === this._installedTheme) {
-            return;
-        } else {
-            this._stockSheet = theme.default_stylesheet;
-            this._stockThemeChanged = true;
-            if (!this._restoreShell(theme)) {
-                const set = this._installedSet;
-                const fallback = set?.shell ?? this._highContrastSheet;
-                if (fallback) {
-                    // Keep the last appearance until generation finishes, with the
-                    // application and extension sheets from GNOME's live reload.
-                    const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
-                    this._setTheme(this._createShellTheme(theme, fallback, set?.extension, ownSheet), set);
-                }
-            }
+        const sheets = theme.get_custom_stylesheets();
+        const replaced = theme !== this._liveTheme;
+        const changed = replaced || !this._sameSheets(sheets, this._liveSheets);
+        if (changed) {
+            this._liveTheme = theme;
+            this._liveSheets = sheets;
+            if (replaced && theme !== this._installedTheme)
+                this._stockSheet = theme.default_stylesheet;
         }
-        this._queueApply();
+        if (!changed && !highContrastChanged)
+            return;
+        if (highContrast) {
+            if (replaced || !this._highContrastSheet) {
+                // Main can abort its reload while copying an unreadable custom sheet.
+                this._highContrastSheet = replaced ? theme.default_stylesheet : this._highContrastDefault();
+                this._publish(null, this._highContrastSheet);
+            }
+        } else if (replaced || highContrastChanged && this._highContrastSheet) {
+            // Main copies the current custom sheets. Keep the last palette if
+            // the requested one isn't ready, using the sheets Main just loaded.
+            const previous = this._installedSet;
+            const set = this._findShellSet(this._shellInputs()) ??
+                (previous && shellFiles(previous).every(file => file.query_exists(null)) ? previous : null);
+            if (replaced || set)
+                this._publish(set, set?.shell ?? this._highContrastSheet ?? theme.default_stylesheet);
+        }
+        this._queueApply(); // Cancel any sliced compile based on the previous live sheets.
     }
 
-    _restoreShell(theme) {
-        try {
-            if (this._greeter || St.Settings.get().high_contrast)
-                return false;
-            const inputs = this._shellInputs();
-            const set = this._findShellSet(inputs);
-            if (!set)
-                return false;
-            this._installShell(theme, set, inputs.ownSheet);
-            return true;
-        } catch (e) {
-            console.warn(`andromeda: can't restore the cached dynamic color theme: ${e.message}`);
-            return false;
-        }
+    _sameSheets(sheets, previous) {
+        return sheets.length === previous.length && sheets.every((sheet, index) => sheet.equal(previous[index]));
     }
 
     _findShellSet(inputs) {
@@ -3425,7 +3334,8 @@ export class DynamicColorFeature {
         };
         // A cached set can be superseded by a snapshot of the same variant.
         // Always consult the manifest before installing a set from disk cache.
-        const prepared = [this._installedSet, this._preparedSets.get(inputs.variant)]
+        const variantSet = this._preparedSets.get(inputs.variant);
+        const prepared = [this._installedSet, variantSet]
             .find(set => set?.shell.get_parent().get_path() === RUNTIME_DIR && matches(set));
         if (prepared)
             return prepared;
@@ -3450,37 +3360,49 @@ export class DynamicColorFeature {
         try {
             let set = this._installedSet;
             const data = set?.data;
-            const sameStock = data && (!this._stockThemeChanged || this._matchesStock(set, inputs));
-            const sameInputs = sameStock && JSON.stringify(data.config) === JSON.stringify(inputs.config) &&
+            const sameInputs = data && JSON.stringify(data.config) === JSON.stringify(inputs.config) &&
                 JSON.stringify(data.wallpaper) === JSON.stringify(inputs.wallpaper) &&
                 data.seed === inputs.seed && data.ownIdentity === inputs.ownIdentity;
             if (!sameInputs) {
-                if (sameStock && this._shellKey === shellKey) {
+                if (data && this._shellKey === shellKey) {
                     set = {...set, data: {...data, config: inputs.config, wallpaper: inputs.wallpaper}};
                 } else {
-                    const generated = await this._buildShell(palette, light, dark, inputs);
-                    if (!generated || !this._current(inputs))
-                        return false;
-                    set = await this._writeShellSet(generated, inputs);
+                    set = this._findShellSet(inputs);
+                    if (!set || set.data.seed !== inputs.seed ||
+                        JSON.stringify(set.data.wallpaper) !== JSON.stringify(inputs.wallpaper)) {
+                        const generated = await this._buildShell(palette, light, dark, inputs);
+                        if (!this._current(inputs))
+                            return false;
+                        if (!generated)
+                            return false;
+                        set = await this._writeShellSet(generated, inputs);
+                    }
                 }
             }
             if (!set || !this._current(inputs))
                 return false;
-            if (this._themeContext.get_theme() !== prev) {
-                this._queueApply();
-                return false;
-            }
-            if (prev !== this._installedTheme || !this._installedSet?.shell.equal(set.shell))
-                this._installShell(prev, set, inputs.ownSheet);
-            else
+            const swap = prev !== this._installedTheme || !this._installedSet?.shell.equal(set.shell);
+            if (swap) {
+                const theme = await this._compileShellTheme(prev, set, inputs);
+                if (!theme || !this._current(inputs))
+                    return false;
+                if (this._themeContext.get_theme() !== prev) {
+                    this._queueApply();
+                    return false;
+                }
+                if (!this._publish(set, set.shell, theme))
+                    return false;
+            } else {
                 this._installedSet = set;
-            this._stockThemeChanged = false;
+            }
             this._queueShellSnapshot(set, inputs);
             this._queueRuntimePrune();
             this._applyRetried = false;
             return true;
         } catch (e) {
             console.error(`andromeda: can't install the dynamic color theme: ${e.message}\n${e.stack}`);
+            if (!this._current(inputs))
+                return false;
             if (!this._applyRetried && !this._applyId &&
                 (e instanceof InternalError || e.message === 'too much recursion')) {
                 // Unwind the failing stack before trying once more for this queued apply.
@@ -3491,14 +3413,39 @@ export class DynamicColorFeature {
         return false;
     }
 
-    _stockSources(inputs) {
-        const name = inputs.stylesheetName.replace('.css', `-${inputs.variant}.css`);
-        const resource = name => Gio.File.new_for_uri(`${STOCK_THEME_URI}${name}`);
+    _stockVariantSheet(stylesheetName, variant) {
+        const name = stylesheetName.replace('.css', `-${variant}.css`);
         if (!stockVariantSheets.has(name)) {
-            const sheet = resource(name);
+            const sheet = Gio.File.new_for_uri(`${STOCK_THEME_URI}${name}`);
             stockVariantSheets.set(name, sheet.query_exists(null) ? sheet : null);
         }
-        const source = stockVariantSheets.get(name) ??
+        return stockVariantSheets.get(name);
+    }
+
+    _highContrastDefault() {
+        const {stylesheetName} = Main.sessionMode;
+        // Follow Main's variant and directory search order.
+        const names = ['high-contrast', stockStyleVariant()].map(variant =>
+            stylesheetName.replace('.css', `-${variant}.css`));
+        names.push(stylesheetName);
+        const dirs = GLib.get_system_data_dirs().map(dir => `${dir}/gnome-shell/theme`);
+        dirs.push(`${global.datadir}/theme`);
+        for (const name of names) {
+            const sheet = Gio.File.new_for_uri(`${STOCK_THEME_URI}${name}`);
+            if (sheet.query_exists(null))
+                return sheet;
+            for (const dir of dirs) {
+                const local = Gio.File.new_for_path(`${dir}/${name}`);
+                if (local.query_exists(null))
+                    return local;
+            }
+        }
+        return this._stockSheet;
+    }
+
+    _stockSources(inputs) {
+        const resource = name => Gio.File.new_for_uri(`${STOCK_THEME_URI}${name}`);
+        const source = this._stockVariantSheet(inputs.stylesheetName, inputs.variant) ??
             (inputs.cancellable ? resource(inputs.stylesheetName) : this._stockSheet);
         const darkName = inputs.stylesheetName.replace('.css', '-dark.css');
         const darkSource = inputs.isLight && inputs.lightOverview ? resource(darkName) : null;
@@ -3520,51 +3467,52 @@ export class DynamicColorFeature {
         if (shellCss == null)
             return null;
         const ownCss = inputs.ownSheet ? await readText(inputs.ownSheet) : '';
-        if (this._greeter && ownCss === null)
+        if (ownCss === null)
             return null;
         // Comparing with the dark sheet tells which rules GNOME keeps dark in both.
         const darkCss = darkSource ? await readText(darkSource) : null;
         if (!this._current(inputs))
             return null;
-        const render = this._renderShellCss(colors, light, dark, inputs, {shellCss, ownCss: ownCss ?? '', darkCss});
-        const generated = this._greeter ? await this._runGreeterRender(render, inputs) : render.next().value;
+        const render = this._renderShellCss(colors, light, dark, inputs, {shellCss, ownCss, darkCss});
+        const generated = await this._runShellSlices(render, inputs);
         return generated && {...generated, stock: this._greeter ? null :
             [stockIdentity(source, shellCss), stockIdentity(darkSource, darkCss)]};
     }
 
-    _runGreeterRender(render, inputs) {
+    _runShellSlices(work, inputs) {
         return new Promise((resolve, reject) => {
-            // A cold pick can finish before its palette is ready. Let input and
-            // redraw run between batches and check that the palette is still wanted.
-            const id = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            // Give input and redraw a chance to run between batches.
+            const priority = inputs.cancellable ? GLib.PRIORITY_LOW : GLib.PRIORITY_DEFAULT_IDLE;
+            const id = GLib.idle_add(priority, () => {
                 try {
-                    const login = this._greeterLogin();
-                    if (this._current(inputs) && !St.Settings.get().high_contrast && !login?.greeterThemeMotion &&
-                        this._wantedGreeterThemes(login).wanted.has(inputs.greeterThemeKey)) {
-                        const {done, value} = render.next();
-                        if (!done)
-                            return GLib.SOURCE_CONTINUE;
-                        resolve(value);
-                    } else {
-                        resolve(null);
-                    }
+                    const {done, value} = this._current(inputs) && (!this._greeter || this._canRenderGreeter(inputs))
+                        ? work.next() : {done: true, value: null};
+                    if (!done)
+                        return GLib.SOURCE_CONTINUE;
+                    resolve(value);
                 } catch (error) {
                     reject(error);
                 }
-                this._greeterRender = null;
+                this._shellSlice = null;
                 return GLib.SOURCE_REMOVE;
             });
-            this._greeterRender = {id, resolve};
+            this._shellSlice = {id, resolve};
         });
     }
 
-    _cancelGreeterRender() {
-        const work = this._greeterRender;
-        if (work) {
-            this._greeterRender = null;
-            GLib.source_remove(work.id);
-            work.resolve(null);
-        }
+    _canRenderGreeter(inputs) {
+        const login = this._greeterLogin();
+        return !St.Settings.get().high_contrast && !login?.greeterThemeMotion &&
+            this._wantedGreeterThemes(login).wanted.has(inputs.greeterThemeKey);
+    }
+
+    _cancelShellSlices() {
+        if (!this._shellSlice)
+            return;
+        const {id, resolve} = this._shellSlice;
+        this._shellSlice = null;
+        GLib.source_remove(id);
+        resolve(null);
     }
 
     *_renderShellCss({scheme, roles}, light, dark, inputs, {shellCss, ownCss, darkCss}, cache = cssCache) {
@@ -3572,42 +3520,42 @@ export class DynamicColorFeature {
         const accentFg = hex(roles.onPrimary);
         const isLight = !scheme.isDark;
         const lightOverview = !scheme.isDark && inputs.lightOverview;
+        const greeter = this._greeter;
         const key = JSON.stringify([inputs.wallpaperKey, inputs.seed, inputs.shellStyle,
             inputs.contrast, scheme.isDark, lightOverview,
-            shellCss, ownCss, darkCss, inputs.config.generator]);
+            shellCss, ownCss, darkCss, inputs.config.generator, greeter]);
         const cached = cache.get(key);
         if (cached)
             return cached;
 
-        const greeter = this._greeter;
         if (greeter) {
             shellCss = greeterSourceStylesheet(shellCss, isLight);
             yield;
             ownCss = greeterSourceStylesheet(ownCss, isLight);
-            yield;
-        }
+        } else
+            ownCss = filterStylesheet(ownCss, isLight);
+        yield;
         const stock = yield* recolorStylesheet(shellCss,
-            value => recolorValue(value, scheme.neutralPalette, accent, accentFg), greeter ? 1024 : Infinity);
-        if (greeter)
-            yield;
+            value => recolorValue(value, scheme.neutralPalette, accent, accentFg), 1024);
+        yield;
         const dotFiles = new Map();
         const shellRoles = shellRoleRules(roles, scheme, inputs.shellStyle, dotFiles);
         const ownColors = recolorRules(ownCss, value => value
             .replaceAll('-st-accent-fg-color', accentFg)
             .replaceAll('-st-accent-color', accent));
-        if (greeter)
-            yield;
+        yield;
         const extensionRoles = extensionRoleRules(roles, scheme, light, dark, dotFiles);
-        if (greeter)
+        yield;
+        const shell = greeter ? stock + greeterStylesheet(shellRoles, isLight) : minify(stock +
+            (darkCss ? lightSurfaceRules(shellCss, darkCss, roles, accent, accentFg) : '') + shellRoles);
+        if (!greeter)
             yield;
         const dash = dashRule(shellCss, scheme, roles, lightOverview);
         dynamicColorStats.cssBuilds++;
         return remember(cache, key, {
-            shell: greeter ? stock + greeterStylesheet(shellRoles, isLight) : minify(stock +
-                (darkCss ? lightSurfaceRules(shellCss, darkCss, roles, accent, accentFg) : '') + shellRoles),
-            // St visits the original custom sheet before the generated one.
-            extension: greeter ? ownCss + greeterStylesheet(ownColors + extensionRoles + dash, isLight) :
-                ownColors + extensionRoles + dash,
+            shell,
+            // Preserve the cascade within the sheet: the generated colors follow the base rules.
+            extension: ownCss + filterStylesheet(ownColors + extensionRoles + dash, isLight, greeter),
             dots: [...dotFiles],
         }, 8);
     }
@@ -3733,15 +3681,17 @@ export class DynamicColorFeature {
     }
 
     _shellThemeSheets(prev, extensionSheet, ownSheet) {
-        const sheets = prev.get_custom_stylesheets().filter(sheet =>
-            !this._installedSet?.extension.equal(sheet) && !extensionSheet?.equal(sheet) &&
-            !(extensionSheet && ownSheet?.equal(sheet)));
-        if (extensionSheet) {
-            // St gives the first custom stylesheet precedence on equal specificity.
+        const sheets = prev.get_custom_stylesheets().filter(sheet => {
+            if ((extensionSheet || !this._greeter) && ownSheet?.equal(sheet))
+                return false;
+            if (!GENERATED_SHEET_NAME.test(sheet.get_basename()))
+                return true;
+            const directory = sheet.get_parent().get_path();
+            return directory !== RUNTIME_DIR && directory !== SNAPSHOT_DIR;
+        });
+        if (extensionSheet)
             sheets.push(extensionSheet);
-            if (ownSheet && !this._greeter)
-                sheets.push(ownSheet);
-        } else if (ownSheet && !sheets.some(sheet => ownSheet.equal(sheet)))
+        else if (ownSheet && !sheets.some(sheet => ownSheet.equal(sheet)))
             sheets.push(ownSheet);
         return sheets;
     }
@@ -3774,29 +3724,95 @@ export class DynamicColorFeature {
         return theme;
     }
 
+    _compileShellTheme(prev, set, inputs) {
+        const sheets = this._shellThemeSheets(prev, set.extension, inputs.ownSheet);
+        const compile = function* () {
+            // St keeps the default stylesheet property even if loading fails.
+            set.shell.load_contents(null);
+            const replacement = new St.Theme({application_stylesheet: prev.application_stylesheet,
+                default_stylesheet: set.shell});
+            yield;
+            for (const sheet of sheets) {
+                replacement.load_stylesheet(sheet);
+                yield;
+            }
+            return replacement;
+        };
+        return this._runShellSlices(compile(), inputs);
+    }
+
     _installShell(prev, set, ownSheet) {
         const previous = this._installedSet;
-        if (this._greeter && !previous && (!ownSheet ||
+        if (!previous && (!ownSheet ||
             prev.get_custom_stylesheets().some(sheet => ownSheet.equal(sheet))))
             this._greeterStockTheme = prev;
-        const theme = set.greeterTheme?.theme ?? this._createShellTheme(prev, set.shell, set.extension, ownSheet);
-        this._setTheme(theme, set);
+        this._setTheme(set.greeterTheme.theme, set);
         this._installedSet = set;
-        this._stockThemeChanged = false;
-        if (!this._greeter) {
-            this._preparedSets.delete(set.data.variant);
-            if (previous && previous.data.variant !== set.data.variant &&
-                !this._preparedSets.has(previous.data.variant))
-                this._preparedSets.set(previous.data.variant, previous);
-        }
         if (previous?.shell.equal(set.shell) !== true)
             this._shellKey = null;
+    }
+
+    _publish(set, defaultSheet, theme = null) {
+        if (this._extension._shuttingDown)
+            return false;
+        const prev = this._themeContext.get_theme();
+        try {
+            if (!theme) {
+                const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
+                const sheets = this._shellThemeSheets(prev, set?.extension, ownSheet);
+                if (set)
+                    defaultSheet.load_contents(null);
+                theme = new St.Theme({application_stylesheet: prev.application_stylesheet, default_stylesheet: defaultSheet});
+                for (const sheet of sheets) {
+                    try {
+                        theme.load_stylesheet(sheet);
+                    } catch (e) {
+                        if (set)
+                            throw e;
+                        console.warn(`andromeda: can't restore stylesheet ${sheet.get_basename()}: ${e.message}`);
+                    }
+                }
+            }
+        } catch (e) {
+            console.warn(`andromeda: can't compile the dynamic color theme: ${e.message}`);
+            return false;
+        }
+
+        const loaded = theme.get_custom_stylesheets();
+        const sameForeign = prev !== this._installedTheme && defaultSheet.equal(prev.default_stylesheet) &&
+            this._sameSheets(loaded, prev.get_custom_stylesheets());
+        this._installing = true;
+        try {
+            if (!sameForeign) {
+                this._themeContext.set_theme(theme);
+                dynamicColorStats.themeSwaps++;
+            }
+            setShellVariant(set ? set.data.variant === 'light' : null);
+            this._setLightOverview(set?.data.lightOverview ?? false);
+            this._liveTheme = sameForeign ? prev : theme;
+            this._liveSheets = loaded;
+            this._installedTheme = sameForeign && !set ? null : this._liveTheme;
+            const previous = this._installedSet;
+            this._installedSet = set;
+            if (set) {
+                this._highContrastSheet = null;
+                this._preparedSets.delete(set.data.variant);
+            }
+            if (previous && previous.data.variant !== set?.data.variant &&
+                !this._preparedSets.has(previous.data.variant))
+                this._preparedSets.set(previous.data.variant, previous);
+            if (!set || previous?.shell.equal(set.shell) !== true)
+                this._shellKey = null;
+        } finally {
+            this._installing = false;
+        }
+        return true;
     }
 
     _setTheme(theme, set) {
         this._installing = true;
         try {
-            setShellVariant(set ? set.data.variant === 'light' : this._highContrastLight);
+            setShellVariant(set ? set.data.variant === 'light' : null);
             this._themeContext.set_theme(theme);
             dynamicColorStats.themeSwaps++;
             this._setLightOverview(set?.data.lightOverview ?? false);
@@ -4011,32 +4027,65 @@ export class DynamicColorFeature {
             if (schema?.has_key('reduced-motion'))
                 this._motionSettings = new Gio.Settings({settings_schema: schema});
         }
-        const reducedMotion = this._motionSettings?.get_string('reduced-motion') ?? null;
-        const reload = this._appReload = {reducedMotion, schemeOnly: false, iconsChanged};
-        const opposite = reducedMotion === 'reduce' ? 'no-preference' : 'reduce';
+        const settings = this._motionSettings;
+        const key = 'reduced-motion';
+        const motion = settings && {diverged: false};
+        const reload = this._appReload = {motion, schemeOnly: false, iconsChanged};
+        let ownChange = false;
+        if (motion) {
+            settings.connectObject('changed::reduced-motion', () => {
+                if (ownChange)
+                    ownChange = false;
+                else
+                    motion.diverged = true;
+            }, this);
+            // Read the key with the handler connected so Gio emits changes.
+            motion.temporary = settings.get_string(key) === 'reduce' ? 'no-preference' : 'reduce';
+            motion.before = settings.get_user_value(key);
+        }
         holdReducedMotion();
-        if (!this._motionSettings?.set_string('reduced-motion', opposite)) {
+        ownChange = true;
+        const flipped = settings?.set_string(key, motion.temporary);
+        ownChange = false;
+        if (this._appReload !== reload)
+            return;
+        if (!flipped) {
+            settings?.disconnectObject(this);
+            reload.motion = null;
             releaseReducedMotion();
-            reload.reducedMotion = null;
             if (iconsChanged)
                 this._reloadIconTheme(reload);
             else
                 this._finishAppReload(reload);
             return;
         }
-        if (this._appReload !== reload)
-            return;
-        this._appReloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+        // Let queued GSettings notifications mark the motion setting as diverged first.
+        this._appReloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 150, () => {
             this._appReloadId = 0;
-            reload.reducedMotion = null;
-            this._motionSettings.set_string('reduced-motion', reducedMotion);
-            releaseReducedMotion();
+            this._restoreAppMotion(reload);
             if (gtk4Changed || iconsChanged)
                 this._reloadIconTheme(reload);
             else
                 this._finishAppReload(reload);
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _restoreAppMotion(reload) {
+        const {motion} = reload;
+        if (!motion)
+            return;
+        reload.motion = null;
+        const settings = this._motionSettings;
+        const key = 'reduced-motion';
+        settings.disconnectObject(this);
+        if (!motion.diverged && settings.get_user_value(key)?.deep_unpack() === motion.temporary) {
+            if (motion.before)
+                settings.set_value(key, motion.before);
+            else
+                settings.reset(key);
+        }
+        releaseReducedMotion();
     }
 
     _queueChromiumReload() {
@@ -4048,7 +4097,7 @@ export class DynamicColorFeature {
             GLib.source_remove(this._chromiumReloadSettleId);
         const requestFlip = () => {
             if (this._settings.get_boolean('dynamic-color-apps'))
-                this._iconReloadOwed ??= {reducedMotion: null, schemeOnly: true, iconsChanged: false};
+                this._iconReloadOwed ??= {motion: null, schemeOnly: true, iconsChanged: false};
             this._resumeAppReload();
             return GLib.SOURCE_REMOVE;
         };
@@ -4187,8 +4236,10 @@ export class DynamicColorFeature {
 
     disable() {
         this._enabled = false;
-        setDynamicShell(false);
-        setShellVariant(null);
+        const shuttingDown = this._extension._shuttingDown;
+        setDynamicShell(false, !this._greeter && shuttingDown);
+        if (this._greeter || shuttingDown)
+            setShellVariant(null);
         const reload = this._appReload;
         this._appReload = null;
         this._appReloadPending = null;
@@ -4202,10 +4253,8 @@ export class DynamicColorFeature {
         if (this._appReloadId)
             GLib.source_remove(this._appReloadId);
         this._appReloadId = 0;
-        if (reload && reload.reducedMotion !== null) {
-            this._motionSettings.set_string('reduced-motion', reload.reducedMotion);
-            releaseReducedMotion();
-        }
+        if (reload)
+            this._restoreAppMotion(reload);
         reload?.iconTheme?.cancel();
         this._motionSettings = null;
         this._greeterThemePending = false;
@@ -4215,7 +4264,7 @@ export class DynamicColorFeature {
         this._greeterActors?.clear();
         this._liveGreeter?.disable();
         this._applyGeneration = null;
-        this._cancelGreeterRender();
+        this._cancelShellSlices();
         this._cancelPrepare();
         for (const [id, finish] of this._snapshotSources ?? []) {
             GLib.source_remove(id);
@@ -4249,18 +4298,32 @@ export class DynamicColorFeature {
         Main.sessionMode.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         this._themeContext?.disconnectObject(this);
-        if (!this._themeContext)
+        if (!this._themeContext) {
+            setShellVariant(null);
             return;
-        if (this._greeter && !this._extension._shuttingDown)
-            this._removeGreeterTheme();
-        else if (this._installedSet)
-            this._themeContext.get_theme().unload_stylesheet(this._installedSet.extension);
-        this._setLightOverview(false);
-        // At logout nothing paints again: skip the full St restyle of the stock theme.
-        if (!this._extension._shuttingDown && !this._greeter)
-            Main.loadTheme();
+        }
+        if (this._greeter) {
+            if (!shuttingDown)
+                this._removeGreeterTheme();
+            else if (this._installedSet)
+                this._themeContext.get_theme().unload_stylesheet(this._installedSet.extension);
+            this._setLightOverview(false);
+        } else if (!shuttingDown) {
+            // Keep the manager's stylesheet reference so it can unload the raw sheet
+            // after the extension's disable() returns.
+            const live = this._themeContext.get_theme();
+            let defaultSheet = live.default_stylesheet;
+            if (live === this._installedTheme) {
+                const variant = wantsLightShell() ? 'light' : 'dark';
+                defaultSheet = (St.Settings.get().high_contrast ? this._highContrastSheet :
+                    this._stockVariantSheet(Main.sessionMode.stylesheetName, variant)) ?? this._stockSheet;
+            }
+            if (!this._publish(null, defaultSheet))
+                setShellVariant(null);
+        }
         this._installedTheme = this._installedSet = this._highContrastSheet = null;
         this._greeterStockTheme = null;
+        this._liveTheme = this._liveSheets = null;
         this._preparedSets.clear();
         // Serialize teardown with in-flight writes and the next instance's enable.
         const interfaceSettings = this._interface;

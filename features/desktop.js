@@ -31,6 +31,8 @@ import {watchAppIdentity} from '../lib/appIdentity.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {guardAppDrag} from '../lib/appDrag.js';
 import {trackDesktopMenuFocus} from '../lib/desktopMenuFocus.js';
+import {setReactiveQuiet} from '../lib/quietReactive.js';
+import {QuietFocusWidget} from '../lib/quietFocus.js';
 import {ItemSwitch} from '../lib/itemSwitch.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, desktopChanged, desktopStore, ensureDirectory, enumerate, freeCell, fromDisplay, gridSize, legacyGridSize, groupDragCells,
@@ -819,6 +821,11 @@ export class DesktopFeature {
         this._group.add_child(this._layer);
         this._outline = accessible(new St.Widget({style_class: 'andromeda-desktop-drop', visible: false}));
         this._layer.add_child(this._outline);
+        // Clutter can explicitly focus a hidden actor. Keeping it hidden also
+        // keeps it out of St's first/last visible child bookkeeping.
+        this._bandFocus = new Clutter.Actor({width: 0, height: 0, reactive: false, visible: false,
+            accessible_role: Atk.Role.REDUNDANT_OBJECT});
+        this._layer.add_child(this._bandFocus);
         this._groupOutlines = [];
         this._band = accessible(new St.Widget({style_class: 'andromeda-desktop-band', visible: false}));
         this._layer.add_child(this._band);
@@ -933,7 +940,12 @@ export class DesktopFeature {
         // While the band holds its grab, Clutter delivers events only inside the layer;
         // the stage's captured-event no longer runs, so route them from here.
         this._layer.connectObject('captured-event', (_layer, event) =>
-            this._bandDrag?.grab ? this._capturedEvent(event, true) : Clutter.EVENT_PROPAGATE, this);
+            this._bandDrag?.grab ? this._capturedEvent(event, true) : Clutter.EVENT_PROPAGATE,
+        'notify::mapped', layer => {
+            // The hidden focus actor cannot lose focus through its own unmap.
+            if (!layer.mapped)
+                this._clearBandFocus();
+        }, this);
         this._dropTarget = new DesktopDropTarget(this);
         this._dropTarget.enable();
         this._syncDragSurface();
@@ -1867,6 +1879,7 @@ export class DesktopFeature {
         for (const actor of this._actors.values())
             actor.set({reactive: interactive, can_focus: interactive});
         if (!interactive) {
+            this._clearBandFocus();
             this._clearLaunches();
             this._windowIconMotion?.finishAll();
             this.endWidgetPreviewDrag(true, true);
@@ -1937,7 +1950,7 @@ export class DesktopFeature {
         }
         this._pinnedActors?.delete(actor);
         if (!this._pinnedActors?.size && this._pinnedLayer) {
-            this._pinnedLayer.reactive = false;
+            setReactiveQuiet(this._pinnedLayer, false);
             this._pinnedLayer.hide();
         }
     }
@@ -2565,7 +2578,7 @@ export class DesktopFeature {
                     }
                     // A non-reactive grab actor receives nothing; the layer stays
                     // non-reactive otherwise so right clicks reach the background menu.
-                    this._layer.reactive = true;
+                    setReactiveQuiet(this._layer, true);
                     band.grab = global.stage.grab(this._layer);
                     band.grab.connectObject('notify::revoked', () => {
                         if (this._bandDrag === band && band.grab.is_revoked())
@@ -2575,7 +2588,8 @@ export class DesktopFeature {
                         this.endBand(true);
                         return Clutter.EVENT_STOP;
                     }
-                    this._layer.grab_key_focus();
+                    // Keep desktop focus after release so Delete can act on the selection.
+                    this._bandFocus.grab_key_focus();
                 }
                 if (band.grab) {
                     this._bandMotion(x, y);
@@ -2662,7 +2676,7 @@ export class DesktopFeature {
             band.grab.dismiss();
         }
         if (this._layer)
-            this._layer.reactive = false;
+            setReactiveQuiet(this._layer, false);
         // Only a grabbed band was drawn; a pending one must not cut short the previous fade.
         if (band.grab) {
             const outline = this._band;
@@ -2682,6 +2696,11 @@ export class DesktopFeature {
         if (cancelled)
             this.selectMany(band.previous);
         this._queueRender();
+    }
+
+    _clearBandFocus() {
+        if (global.stage.get_key_focus() === this._bandFocus)
+            global.stage.set_key_focus(null);
     }
 
     deleteSelection(items = [...this._selected]) {
@@ -3561,9 +3580,9 @@ export class DesktopFeature {
         const icon = actor._content.get_first_child();
         const [iconX, iconY] = icon.get_transformed_position();
         const [iconWidth, iconHeight] = icon.get_transformed_size();
-        const root = new St.Widget({reactive: true, can_focus: true,
+        const root = new QuietFocusWidget({reactive: true, can_focus: true,
             width: global.stage.width, height: global.stage.height, layout_manager: new Clutter.FixedLayout()});
-        const panel = new St.Widget({style_class: 'andromeda-desktop-app-folder', reactive: true,
+        const panel = new QuietFocusWidget({style_class: 'andromeda-desktop-app-folder', reactive: true,
             can_focus: true, width, height, layout_manager: new Clutter.FixedLayout()});
         if (isLightShell())
             panel.add_style_class_name('andromeda-desktop-light');
@@ -4854,7 +4873,7 @@ export class DesktopFeature {
         });
         this._drag = {actor, item: actor.item, folder: actor.folder, cell: null, offset, members};
         if (this._pinnedLayer)
-            this._pinnedLayer.reactive = members.some(member => this._itemLayer(member.item) === this._pinnedLayer);
+            setReactiveQuiet(this._pinnedLayer, members.some(member => this._itemLayer(member.item) === this._pinnedLayer));
         this._closeFolder(false, !!actor.folder);
         this._dragMonitor = {dragMotion: ({targetActor, x, y, dragActor}) => {
             this._moveGroupClones(x, y, dragActor);
@@ -4934,7 +4953,7 @@ export class DesktopFeature {
         this._clearFolderFeedback();
         this._drag = null;
         if (this._pinnedLayer)
-            this._pinnedLayer.reactive = false;
+            setReactiveQuiet(this._pinnedLayer, false);
         DND.removeDragMonitor(this._dragMonitor);
         this._dragMonitor = null;
         this._hideOutline();
@@ -6080,7 +6099,7 @@ export class DesktopFeature {
         this._actors?.clear();
         this._layer = null;
         this._area = this._areaMonitor = null;
-        this._band = null;
+        this._band = this._bandFocus = null;
         this._launchers?.clear();
         this._places?.clear();
         this._store?.flush();

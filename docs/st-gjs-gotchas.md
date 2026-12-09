@@ -98,6 +98,11 @@ Mutter or GJS code. Linked from AGENTS.md.
 - An St restyle that hasn't been cached re-matches every mapped widget in the subtree against all loaded CSS (~1.5 ms per
   widget here); an inline style that changes every frame (e.g. a swipe's border-radius) defeats the cache. Keep hover/class
   changes out of motion windows.
+- A root that tracks hover or takes key focus restyles its subtree each time St toggles its pseudo-class.
+  When no selector styles the root's state, track hover from crossings in a field and skip the St
+  `vfunc_key_focus_in()` chain-up on roots that receive key focus.
+- Changing `reactive` on an St container flips `:insensitive` and restyles the subtree. Use `setReactiveQuiet`
+  for input gates on containers without `:insensitive` styling, `track_hover`, or `notify::reactive` listeners.
 - A hidden `ClutterText` measures at the resource scale it last painted with, and Adwaita Sans widths are not linear in
   size: a box sized from a hidden label at show time came out 8 px short at scale 2 after a logical→physical scale
   switch (spec 109 tooltip date wrapped into a one-line box). Re-measure on the text's `resource-scale-changed`,

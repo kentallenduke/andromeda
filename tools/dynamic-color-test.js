@@ -21,19 +21,34 @@ const {pixbufFromImage} = await import('../lib/widgets/imagePixbuf.js');
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
 const source = read('features/dynamicColor.js');
-// Run the actual pure color/CSS builders with the vendored Material modules, without loading Shell.
-const deps = {Gio, GLib, createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES: schemeRoles};
+const ownSheet = root.get_child('stylesheet.css');
+const system = {high_contrast: false};
+let installedLight = null;
+let unreadableSheet = null;
+class Theme {
+    constructor(properties) { Object.assign(this, properties); this.sheets = []; }
+    get_custom_stylesheets() { return [...this.sheets]; }
+    load_stylesheet(file) {
+        if (unreadableSheet?.equal(file))
+            throw new Error('injected stylesheet read failure');
+        this.sheets.push(file);
+    }
+}
+// Run the color/CSS builders and theme swaps without loading Shell.
+const deps = {Gio, GLib, createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES: schemeRoles,
+    Main: {extensionManager: {lookup: () => ({stylesheet: ownSheet})}}, St: {Theme, Settings: {get: () => system}},
+    setShellVariant(light) { installedLight = light; }};
 for (const [, names, path] of source.matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/g)) {
     const module = await import(root.get_child('features').resolve_relative_path(path).get_uri());
     for (const name of names.split(',').map(value => value.trim()))
         deps[name] = module[name];
 }
 const {customSeed, buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules,
-    bubbleColors, popupInk, rgba, layer, greeterStylesheet, greeterSourceStylesheet, recolorStylesheet} =
+    bubbleColors, popupInk, rgba, layer, greeterStylesheet, greeterSourceStylesheet, recolorStylesheet,
+    DynamicColorFeature, shellSet} =
     new Function(...Object.keys(deps),
-    source.slice(0, source.indexOf('export class DynamicColorFeature'))
-        .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') +
-    '\nreturn {customSeed, buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules, bubbleColors, popupInk, rgba, layer, greeterStylesheet, greeterSourceStylesheet, recolorStylesheet};')(...Object.values(deps));
+    source.replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') +
+    '\nreturn {customSeed, buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules, bubbleColors, popupInk, rgba, layer, greeterStylesheet, greeterSourceStylesheet, recolorStylesheet, DynamicColorFeature, shellSet};')(...Object.values(deps));
 let checks = 0;
 function assert(value, message) {
     if (!value)
@@ -161,6 +176,101 @@ function rules(css) {
                 })),
         })));
 }
+
+{
+    const feature = new DynamicColorFeature({uuid: 'fixture'}, null);
+    const seed = 0xff327f0e;
+    const light = buildScheme(seed, false, 'standard', 'standard');
+    const dark = buildScheme(seed, true, 'standard', 'standard');
+    const ownCss = read('stylesheet.css');
+    const inputs = {seed, shellStyle: 'standard', contrast: 'standard', config: {}};
+    for (const palette of [light, dark]) {
+        const shellCss = '.window { color: #fff; }\n'.repeat(1600);
+        const render = feature._renderShellCss(palette, light.roles, dark.roles, inputs, {shellCss, ownCss, darkCss: null});
+        let slices = 0;
+        let result = render.next();
+        while (!result.done) {
+            slices++;
+            result = render.next();
+        }
+        assert(slices > 1, 'A full session render yields more than once');
+        const parsed = rules(result.value.extension);
+        const progress = parsed.filter(({selector}) => selector === '.andromeda-notification-progress');
+        assert(progress[0]?.declarations.height === '16px' && progress[0].declarations.color === '-st-accent-color' &&
+            progress.at(-1).declarations.color === deps.hexFromArgb(palette.roles.primary),
+        'The session sheet keeps base geometry and puts the recolored copy after its original rule');
+        assert(!parsed.some(({selector}) => /\.andromeda-static-(light|dark)\b/.test(selector)),
+            'The session sheet omits static selectors in both variants');
+        assert(parsed.some(({selector}) => /\.andromeda-menus-light\b/.test(selector)) === !palette.scheme.isDark,
+            'Only the light session sheet includes light menu selectors');
+    }
+
+    const stock = root.get_child('stock.css');
+    const other = root.get_child('other.css');
+    const application = root.get_child('application.css');
+    const set = {...shellSet({id: 'a'.repeat(64), variant: 'dark', dots: []}), shell: ownSheet};
+    const contrast = root.get_child('high-contrast.css');
+    let theme = new Theme({application_stylesheet: application, default_stylesheet: stock});
+    theme.load_stylesheet(other);
+    theme.load_stylesheet(ownSheet);
+    Object.assign(feature, {_greeter: false, _enabled: true, _stockSheet: stock, _installedTheme: null,
+        _liveTheme: theme, _liveSheets: theme.get_custom_stylesheets(),
+        _installedSet: null, _themeContext: {get_theme: () => theme, set_theme: next => { theme = next; }},
+        _setLightOverview() {}, _queueApply() {}, _shellInputs: () => ({}), _findShellSet: () => null,
+        _highContrastDefault: () => contrast});
+    const hasSheets = (...expected) => theme.sheets.length === expected.length &&
+        expected.every((file, index) => file.equal(theme.sheets[index]));
+    const install = () => feature._publish(set, set.shell);
+    install();
+    assert(hasSheets(other, set.extension) && installedLight === false,
+        'A published palette theme loads the combined extension sheet once');
+
+    const incoming = new Theme({application_stylesheet: application, default_stylesheet: stock});
+    incoming.load_stylesheet(other);
+    incoming.load_stylesheet(set.extension);
+    theme = incoming;
+    feature._onThemeChanged();
+    assert(hasSheets(other, ownSheet) && theme.application_stylesheet.equal(application) && installedLight === null,
+        'A cache miss on live reload restores raw CSS and preserves other sheets');
+
+    install();
+    system.high_contrast = true;
+    feature._onThemeChanged(true);
+    assert(hasSheets(other, ownSheet) && theme.default_stylesheet.equal(contrast) && installedLight === null,
+        'High contrast restores raw CSS and clears the installed variant');
+    system.high_contrast = false;
+    theme = new Theme({application_stylesheet: application, default_stylesheet: stock});
+    theme.load_stylesheet(other);
+    theme.load_stylesheet(ownSheet);
+    feature._onThemeChanged();
+    assert(hasSheets(other, ownSheet) && installedLight === null,
+        'A cache miss leaving high contrast keeps the raw sheet and static color classes');
+
+    install();
+    assert(hasSheets(other, set.extension) && installedLight === false,
+        'The matching palette takes over the styles when it is installed');
+    feature._applyGeneration = inputs.generation = {};
+    feature._findShellSet = () => null;
+    feature._buildShell = async () => null;
+    assert(!await feature._applyShell(dark, light.roles, dark.roles, inputs, 'new palette') &&
+        hasSheets(other, set.extension) && installedLight === false,
+    'A failed generation keeps the last published palette and variant');
+
+    install();
+    const reloaded = new Theme({application_stylesheet: application, default_stylesheet: stock});
+    reloaded.load_stylesheet(other);
+    reloaded.load_stylesheet(set.extension);
+    unreadableSheet = ownSheet;
+    try {
+        theme = reloaded;
+        feature._onThemeChanged();
+        assert(theme !== reloaded && hasSheets(other) && installedLight === null && feature._installedSet === null,
+            'An unreadable raw sheet cannot leave a copied generated overlay on the reloaded stock theme');
+    } finally {
+        unreadableSheet = null;
+    }
+}
+
 function matches(actor, selector) {
     const tokens = selector.split(/\s+/);
     if (tokens.some(token => !/^[\w-]*(?:[.#][\w-]+)*$/.test(token)))

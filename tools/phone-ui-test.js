@@ -126,11 +126,11 @@ const panelSource = read('features/phone/panel.js');
 const panelAnchorSource = panelSource.slice(panelSource.indexOf('const PanelAnchor'), panelSource.indexOf('// Ordinary popup:'));
 const positionSource = panelSource.slice(panelSource.indexOf('    _position()'), panelSource.indexOf('    close(animate'));
 const workArea = {x: 80, y: 80, width: 300, height: 320};
-const {PanelAnchor, positionPanel} = new Function('GObject', 'Clutter', 'St', 'global', 'Main',
+const {PanelAnchor, positionPanel} = new Function('GObject', 'Clutter', 'St', 'global', 'Main', 'ShadowedBoxLayout',
     `${panelAnchorSource}\nreturn {PanelAnchor, positionPanel: {${positionSource}}._position};`)(
     {registerClass: klass => klass}, {Constraint: class {}},
     {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, {stage: {}},
-    {layoutManager: {getWorkAreaForMonitor: () => workArea}});
+    {layoutManager: {getWorkAreaForMonitor: () => workArea}}, class {});
 for (const [edge, allocation, buttonPosition, expectedPosition, expectedWidth, expectedScrollHeight] of [
     ['left', {x1: 0, x2: 56, y1: 0}, [0, 90], [64, 88], 292, 272],
     ['right', {x1: 404, x2: 460, y1: 0}, [404, 380], [104, 192], 292, 272],
@@ -279,7 +279,7 @@ const retryGLib = {
 };
 const retrySource = panelSource.slice(panelSource.indexOf('class PhonePanel'));
 const RetryPanel = new Function('GLib', 'St', 'Clutter', 'global', 'box', 'label', 'WaitingArc',
-    'TextRow', 'icon', 'Atk', 'vertical', 'Main', 'phoneFirewallHint', `${retrySource}\nreturn PhonePanel;`)(
+    'TextRow', 'icon', 'Atk', 'vertical', 'Main', 'phoneFirewallHint', 'setReactiveQuiet', `${retrySource}\nreturn PhonePanel;`)(
     retryGLib, {Button: RetryButton, Label: TileWidget, Bin: TileWidget},
     {ActorAlign: {START: 1, CENTER: 2, END: 3}}, {stage: retryStage},
     properties => new TileWidget(properties), (text, style) => {
@@ -287,7 +287,8 @@ const RetryPanel = new Function('GLib', 'St', 'Clutter', 'global', 'box', 'label
             refreshSubline = text;
         return {text, style, clutter_text: {set_markup() {}}};
     }, RetryArc, TileWidget, glyph => ({glyph}), {StateType: {HORIZONTAL: 1}}, 1,
-    {layoutManager: {disconnectObject() {}}, overview: {disconnectObject() {}}}, () => false);
+    {layoutManager: {disconnectObject() {}}, overview: {disconnectObject() {}}}, () => false,
+    (actor, reactive) => { actor.reactive = reactive; });
 let refreshCalls = 0, refreshStarts = false;
 let retryDevices = [{...phone, connected: false}, offline];
 const retryFeature = {status: running, computerName: 'Fixture',

@@ -1917,19 +1917,20 @@
     spacing: 0.6em;
 }
 
-/* Use margins in every state so the clock pill keeps its size as the calendar opens or closes. */
+/* Use margins and padding in every state so the clock's inset shadow and solid fill share a box. */
 .andromeda-runtime #panel .panel-button.clock-display .clock,
 .andromeda-runtime .andromeda-secondary-bar .panel-button.clock-display .clock {
     border-radius: 999px;
-    padding: 0 10px;
+    padding: 0 13px;
     border-top-width: 0 !important;
     border-bottom-width: 0 !important;
+    border-left-width: 0 !important;
+    border-right-width: 0 !important;
     margin-top: 6px;
     margin-bottom: 6px;
 }
 
 .andromeda-secondary-bar .clock {
-    border: 3px solid transparent;
     transition-duration: 150ms;
 }
 
@@ -2666,9 +2667,7 @@
     box-shadow: none;
 }
 
-#panel.chromeos-status-bar.chromeos-status-bar-opaque,
-.andromeda-secondary-bar-surface,
-.andromeda-secondary-bar-surface.chromeos-status-bar.chromeos-status-bar-opaque {
+.andromeda-secondary-bar-surface {
     background-color: #000000;
 }
 

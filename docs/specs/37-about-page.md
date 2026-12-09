@@ -773,3 +773,17 @@ addresses, the EDID serial. The module reads none of the files that hold them (`
 - Tag `v1.0-beta9.0.1` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
   "Andromeda 1.0 Beta 9.0.1".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 9.0.1`; `tools/tips-model-test.js` expects `Beta 9.0.1`.
+
+## *Rev 38* 1.0 Beta 10 (user request 2026-12-08: release the overnight sweep, fix and performance work as a beta, not 1.0 stable)
+
+- **metadata.json:** `"version": 34`, `"version-name": "1.0 Beta 10"`. It covers the overnight 12-08/12-09 work: QS tiles
+  animate on the lock and login screens (spec 90 Rev 5), the clock's hover pill matches its click pill (spec 06), the
+  tooltip switch crossfade on one timeline (spec 109), Reduce Motion restored after app recoloring (spec 20 Rev 13),
+  Quick Share teardown at logout (spec 59), cover-art palette in the image helper (spec 06), one generated stylesheet
+  for palette changes, and the spec 23 restyle work (focus off containers, quiet reactive gates, opaque bar actor,
+  quiet panel roots).
+- **lib/whatsNew.js:** a `1.0 Beta 10` release dated `December 9, 2026`.
+- The README and FAQ testing-hours lines stay out of the public release, as in Rev 33.
+- Tag `v1.0-beta10` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
+  "Andromeda 1.0 Beta 10".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 10`; `tools/tips-model-test.js` expects `Beta 10`.

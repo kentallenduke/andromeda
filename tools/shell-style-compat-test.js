@@ -60,7 +60,8 @@ function flush() {
         callback();
     }
 }
-const {setDynamicShell, setShellVariant, isLightShell, connectShellStyle, disconnectShellStyle} =
+const {setDynamicShell, setShellVariant, isLightShell,
+    connectShellStyle, disconnectShellStyle} =
     shellStyleTestApi(Main, St, {}, laters);
 const listener = {};
 let changed = 0;
@@ -148,13 +149,14 @@ const color = new TextDecoder().decode(root.resolve_relative_path('features/dyna
 const method = name => color.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
 const watcher = color.slice(color.indexOf('        St.Settings.get().connectObject(\n', color.indexOf('// Switching light')),
     color.indexOf('\n    }\n\n    get greeterThemePending'));
-const wire = new Function('Main', 'St', 'setDynamicShell', watcher);
+const wire = new Function('Main', 'St', watcher);
 const queue = new Function(`return ({${method('_queueApply')}})._queueApply;`)();
 let applies = 0;
 const feature = {_enabled: true, _greeter: false, _exportMode: 'user', _queueApply: queue,
+    _cancelShellSlices() {},
     _cancelPrepare() {},
     _scheduleApply() { this._applyId = 1; applies++; }};
-wire.call(feature, Main, St, setDynamicShell);
+wire.call(feature, Main, St);
 const finalOwner = {};
 connectShellStyle(() => {}, finalOwner);
 setDynamicShell(true); flush();

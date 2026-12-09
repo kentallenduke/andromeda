@@ -465,7 +465,8 @@ const methods = ['toggle', 'open', 'close', 'disable', '_prepareOpen', '_onGrabR
     '_capturedEvent', '_destroyGridMenu', '_setLauncherMonitor', '_hide', '_restorePickAfterDragClose', '_endGridDrag',
     '_cancelMoveFocus', '_stopAnimation', '_animate', '_setOpenProgress', 'endGesture',
     '_handleEvent', '_handlePress', '_cancelHandleDrag', '_clipSheet', '_setSheetTranslation', '_setGestureProgress',
-    '_prepareSurface', '_finishSurfaceWarm', '_releaseSurface', '_waitForPaint', '_cancelRecentMotion', 'syncStacking']
+    '_prepareSurface', '_finishSurfaceWarm', '_releaseSurface', '_waitForPaint', '_cancelRecentMotion', 'syncStacking',
+    '_animateSearchState', '_destroyClosingFolder']
     .map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
 const {cubicBezier} = new Function(`${read('lib/easing.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn {cubicBezier};`)();
 const curves = source.slice(source.indexOf('const standard ='), source.indexOf('// Clutter smooth-scroll'));
@@ -524,6 +525,7 @@ const eventTypes = {MOTION: 1, BUTTON_RELEASE: 2, KEY_PRESS: 3, BUTTON_PRESS: 4,
     TOUCH_END: 7, TOUCH_CANCEL: 8};
 const cl = {Timeline, EventType: eventTypes, ModifierType: {BUTTON1_MASK: 1}, BUTTON_PRIMARY: 1,
     KEY_Escape: 27, KEY_Left: 'Left', KEY_Right: 'Right', KEY_Up: 'Up', KEY_Down: 'Down',
+    KEY_Tab: 'Tab', KEY_ISO_Left_Tab: 'ISO_Left_Tab', KEY_Menu: 'Menu',
     TextDirection: {RTL: 1}, EVENT_STOP: true, EVENT_PROPAGATE: false};
 const grabs = [];
 const main = {uiGroup, sessionMode: {currentMode: 'user', disconnectObject}, overview: {hide() {}, disconnectObject},
@@ -580,15 +582,36 @@ const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', '
     BoxPointer, {Button: PanelMenuButton}, gobject, () => {});
 {
     const button = slot => ({slot, grab_key_focus() { stage.key_focus = this; }});
+    class Widget {
+        constructor(properties) { Object.assign(this, {visible: true}, properties); }
+        grab_key_focus() {
+            assert(this.can_focus, 'the App grid stop is focusable only while the grid is visible');
+            stage.key_focus = this;
+        }
+    }
+    const setupGridFocus = new Function('St', 'Clutter', 'GObject', source.slice(
+        source.indexOf('        this._gridFocus = new St.Widget('), source.indexOf('        this._grid._delegate =')));
     // A pending incremental build can leave a hole in the saved slots.
     const grid = [0, 1, 2, 4, 5].map(button);
     const recent = [button(0), button(1)];
     for (const rtl of [false, true]) {
+        const entry = {...button('search'), contains: () => false};
+        const result = button('result');
         const drawer = Object.assign(new Drawer(), {
-            isOpen: true, _columns: 3, _terms: [], _gridButtons: grid, _recentButtons: recent,
-            _entry: {contains: () => false}, _clearIcon: {visible: false}, _recentSection: {visible: true},
-            _grid: {get_text_direction: () => Number(rtl)},
+            _enabled: true, isOpen: true, _columns: 3, _terms: [], _gridButtons: grid, _recentButtons: recent,
+            _entry: entry, _clearIcon: {visible: false}, _recentSection: {visible: true},
+            _grid: {visible: true, get_text_direction: () => Number(rtl),
+                bind_property(property, target, targetProperty, flags) {
+                    assert.equal(flags, gobject.BindingFlags.SYNC_CREATE);
+                    Object.defineProperty(target, targetProperty.replace('-', '_'), {get: () => this[property]});
+                }},
+            _results: {visible: false}, _resultButtons: [result], _folderButtons: new Map(),
+            _applySearchProgress() {}, _syncRecentRow() {}, _clearResults() {}, _fastScroller: {queueSync() {}},
         });
+        setupGridFocus.call(drawer, {Widget}, {ActorAlign: {START: 0}}, gobject);
+        const gridFocus = drawer._gridFocus;
+        assert.equal(gridFocus.width, 0);
+        assert.equal(gridFocus.height, 0);
         const forward = rtl ? cl.KEY_Left : cl.KEY_Right;
         const backward = rtl ? cl.KEY_Right : cl.KEY_Left;
         const move = (from, key, to, description) => {
@@ -603,9 +626,35 @@ const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', '
         move(recent[1], forward, grid[0], 'focus wraps from recent apps into the grid');
         move(grid[0], backward, recent[1], 'focus wraps from the grid back to recent apps');
         move(grid[3], forward, grid[4], 'focus advances through the compact button list during a rebuild');
+        move(grid.at(-1), cl.KEY_Tab, gridFocus, 'Tab reaches the App grid stop');
+        move(gridFocus, cl.KEY_Tab, entry, 'Tab wraps from the App grid stop to search');
+        move(gridFocus, cl.KEY_ISO_Left_Tab, grid.at(-1), 'backward Tab returns to the last app');
+        move(gridFocus, cl.KEY_Up, entry, 'Up from the App grid stop returns to search');
+        move(gridFocus, cl.KEY_Down, recent[0], 'Down from the App grid stop starts at the first visible app');
+
+        const restoreFromRemovedFolder = expected => {
+            const child = button('folder app');
+            drawer._closingFolder = {id: 'removed', wheelScroll: {destroy() {}},
+                panel: {contains: actor => actor === child, remove_all_transitions() {}, destroy() {}}};
+            child.grab_key_focus();
+            drawer._destroyClosingFolder();
+            assert.equal(stage.key_focus, expected);
+        };
+        restoreFromRemovedFolder(gridFocus);
+        drawer._terms = ['query'];
+        drawer._animateSearchState(false);
+        assert(gridFocus.visible && !gridFocus.can_focus, 'the stop stays visible during search');
+        assert.equal(stage.key_focus, entry, 'search takes focus from the App grid stop');
+        move(entry, cl.KEY_Tab, result, 'Tab from search reaches a result');
+        move(result, cl.KEY_Tab, entry, 'Tab wraps from results to search');
+        restoreFromRemovedFolder(entry);
+        drawer._terms = [];
+        drawer._animateSearchState(false);
+        assert(gridFocus.visible && gridFocus.can_focus, 'clearing search restores the keyboard stop');
+        move(grid.at(-1), cl.KEY_Tab, gridFocus, 'Tab reaches the stop again after clearing search');
     }
     stage.key_focus = null;
-    console.log('app drawer: horizontal focus wraps in LTR and RTL PASS');
+    console.log('app drawer: LTR and RTL navigation, App grid focus across search and folder focus restoration PASS');
 }
 const paint = () => { for (const call of [...paints.values()]) call(); };
 const redraw = () => { for (const [id, call] of [...laters]) { laters.delete(id); call(); } };
@@ -1284,7 +1333,7 @@ async function traceReports() {
     assert(summarize(close, false, 120, true).checks.every(([, passed]) => passed));
 
     const logs = [];
-    const checkSource = probe.match(/^    const check = \(name, passed, detail, showDetail = false\)[\s\S]*?^    };/m)[0];
+    const checkSource = probe.match(/^    const check = \(name, passed, detail, showDetail = false[^\n]*\n[\s\S]*?^    };/m)[0];
     const check = new Function('log', 'GLib', `${checkSource}\nreturn check;`)(line => logs.push(line), {getenv() { return null; }});
     const feature = {_motionTrace: {rows: [], header: {refresh_hz: 144}, start() {}, mark() {}}};
     const sampleSource = probe.match(/^    const sample = async \(label, opening, action, timed = true[^\n]*\n[\s\S]*?^    };/m)[0];

@@ -147,7 +147,8 @@ const FEATURES = [
     ['screen-keyboard', ['screenKeyboard.js', 'ScreenKeyboardFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['screen-capture', ['screenCapture.js', 'ScreenCaptureFeature'], ['user']],
     ['quick-settings', ['quickSettings.js', 'QuickSettingsFeature'], ['user', 'unlock-dialog', 'gdm']],
-    ['qs-icon-motion', ['qsIconMotion.js', 'QSIconMotionFeature'], ['user']],
+    // Tiles also animate on the lock and login screens; top-bar icons still play only in the user session.
+    ['qs-icon-motion', ['qsIconMotion.js', 'QSIconMotionFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['clock-left', ['clockPosition.js', 'ClockPositionFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['desk-label', ['deskLabel.js', 'DeskLabelFeature'], ['user']],
     ['status-bar', ['statusBarFeature.js', 'StatusBarFeature'], ['user']],
@@ -183,6 +184,8 @@ export default class Andromeda extends Extension {
         this._settings = this.getSettings();
         this._soundSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.sound'});
         this._features = new Map();
+        this._featureTimingBatch = null;
+        this._lastFeatureTimings = null;
         this._settingsSignals = [];
         this._shuttingDown = false;
         // The extension also runs on the login and lock screens (see session-modes in
@@ -522,6 +525,7 @@ export default class Andromeda extends Extension {
         const {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit,
             PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor} = runtime;
         this._runtimeEnabled = true;
+        this._startFeatureTimings('startup');
         runtime.setAppColorIconSessionCheck(() => Main.sessionMode.currentMode === 'user');
         const settings = this._settings;
         // Dynamic color can be off at login or turned off while the session is locked.
@@ -569,9 +573,9 @@ export default class Andromeda extends Extension {
         for (const [name] of FEATURES) {
             const key = this._featureKey(name);
             if (key)
-                this._settingsSignals.push(this._settings.connect(`changed::${key}`, () => this._syncFeatures()));
+                this._settingsSignals.push(this._settings.connect(`changed::${key}`, () => this._syncFeatures(true)));
         }
-        this._settingsSignals.push(this._settings.connect('changed::window-tiling-snap-assist', () => this._syncFeatures()));
+        this._settingsSignals.push(this._settings.connect('changed::window-tiling-snap-assist', () => this._syncFeatures(true)));
         if (Main.sessionMode.currentMode !== 'gdm') {
             this._settingsSignals.push(this._settings.connect('changed::popup-blur-enabled',
                 () => this._exportGreeterBlur()));
@@ -587,8 +591,17 @@ export default class Andromeda extends Extension {
         }
         this._syncFeatures();
         Main.sessionMode.connectObject('updated', () => {
-            if (sessionMode !== Main.sessionMode.currentMode) {
-                sessionMode = Main.sessionMode.currentMode;
+            const mode = Main.sessionMode.currentMode;
+            if (sessionMode !== mode) {
+                // Lock can defer registry work past the next mode change.
+                const pending = this._featureTimingBatch;
+                if (pending && !pending.depth)
+                    this._finishFeatureTimings(pending);
+                const reason = sessionMode === 'user' && mode === 'unlock-dialog' ? 'lock'
+                    : sessionMode === 'unlock-dialog' && mode === 'user' ? 'unlock'
+                    : `mode ${sessionMode} to ${mode}`;
+                sessionMode = mode;
+                this._startFeatureTimings(reason);
                 restoreStockAppColorIcons();
             }
             this._syncFeatures();
@@ -650,12 +663,11 @@ export default class Andromeda extends Extension {
             : name === 'quick-switch' ? 'taskbar-enabled' : `${name}-enabled`;
     }
 
-    _wantsFeature(name, modes) {
+    _wantsFeature(name, modes, mode = Main.sessionMode.currentMode) {
         if (!this._runtimeEnabled)
             return false;
         const key = this._featureKey(name);
         const snapAssist = name === 'window-tiling' && this._settings.get_boolean('window-tiling-snap-assist');
-        const mode = Main.sessionMode.currentMode;
         return (name !== 'magic-pointer' || this._compatibility.magicAvailable) &&
             (!key || this._settings.get_boolean(key) || snapAssist) && (modes.includes(mode) ||
                 // Keep user-session watchers across a lock; they suppress their UI.
@@ -663,6 +675,12 @@ export default class Andromeda extends Extension {
                 ['session-restore', 'quick-share'].includes(name) && mode === 'unlock-dialog' && this._features.has(name)) &&
             (name !== 'app-drawer' || this._settings.get_boolean('taskbar-enabled')) &&
             (name !== 'desk-label' || this._settings.get_boolean('desks-enabled'));
+    }
+
+    _unlockFeatureNames() {
+        return FEATURES.filter(([name, , modes]) =>
+            this._wantsFeature(name, modes, 'user') && !this._wantsFeature(name, modes, 'unlock-dialog'))
+            .map(([name]) => name);
     }
 
     _exportGreeterBlur() {
@@ -707,9 +725,64 @@ export default class Andromeda extends Extension {
         }
     }
 
-    _syncFeatures() {
+    _syncFeatures(fromSettings = false) {
         if (this._shuttingDown || !this._features || this._firstSync)
             return;
+        const batch = this._featureTimingBatch;
+        // Cold imports resume the same batch. A reentrant mode change can
+        // start a new batch while a feature in the previous one is still running.
+        if (batch)
+            batch.depth++;
+        try {
+            this._syncFeatureRegistry(fromSettings ? null : batch);
+        } finally {
+            if (batch) {
+                batch.depth--;
+                if (!batch.depth && (batch !== this._featureTimingBatch || !this._loadingFeatures.size ||
+                    !FEATURES.some(([name, [path], modes]) =>
+                        this._loadingFeatures.has(path) && this._wantsFeature(name, modes))))
+                    this._finishFeatureTimings(batch);
+            }
+        }
+    }
+
+    _startFeatureTimings(reason) {
+        const trace = this._settings.get_boolean('debug-motion-trace');
+        return this._featureTimingBatch = {reason, trace, depth: 0, total: 0, items: [], settingsImports: new Set()};
+    }
+
+    _timeFeatureCall(batch, name, feature, action) {
+        if (!batch) {
+            feature[action]();
+            return;
+        }
+        const start = GLib.get_monotonic_time();
+        try {
+            feature[action]();
+        } finally {
+            const ms = (GLib.get_monotonic_time() - start) / 1000;
+            batch.total += ms;
+            batch.items.push({name, action, ms});
+        }
+    }
+
+    _finishFeatureTimings(batch) {
+        const {reason, total, items} = batch;
+        if (batch === this._featureTimingBatch) {
+            this._featureTimingBatch = null;
+            this._lastFeatureTimings = {reason, total, items};
+        }
+        if (!batch.trace)
+            return;
+        const action = items[0]?.action ?? (reason === 'lock' || reason === 'shutdown' ? 'disable' : 'enable');
+        const mixed = items.some(item => item.action !== action);
+        const slow = items.filter(item => item.ms > 2).sort((a, b) => b.ms - a.ms);
+        const details = slow.map(item => mixed ? `${item.name} ${item.action} ${Math.round(item.ms)}`
+            : `${item.name} ${Math.round(item.ms)}`).join(', ');
+        console.log(`andromeda: ${reason} ${mixed ? 'enable/disable' : action} ${Math.round(total)} ms${details ? `: ${details}` : ''}`);
+    }
+
+    _syncFeatureRegistry(batch) {
         const generation = this._loadGeneration;
         // Disable immediately; a pending import never owns an actor or a hook.
         for (const [name, , modes] of FEATURES) {
@@ -719,7 +792,8 @@ export default class Andromeda extends Extension {
             // completes and pops the session mode), which must not disable it twice.
             const feature = this._features.get(name);
             this._features.delete(name);
-            feature?.disable();
+            if (feature)
+                this._timeFeatureCall(batch, name, feature, 'disable');
         }
         // Clear stale wrappers, including GDM's explicit theme, when no client is active.
         soundThemeWrapper.sync({unusedOnly: true});
@@ -729,6 +803,8 @@ export default class Andromeda extends Extension {
             if (!this._wantsFeature(name, modes) || featureModules.has(path) ||
                 this._loadingFeatures.has(path) || this._featureErrors.has(path))
                 continue;
+            if (!batch && this._featureTimingBatch)
+                this._featureTimingBatch.settingsImports.add(name);
             this._loadedFeatureModules.add(path);
             const pending = import(`./features/${path}`).then(module => {
                 featureModules.set(path, module);
@@ -766,16 +842,19 @@ export default class Andromeda extends Extension {
             this._loadedFeatureModules.add(path);
             if (this._features.has(name))
                 continue;
+            // A settings import can resolve while this mode batch is still open.
+            const timing = batch?.settingsImports.has(name) ? null : batch;
             let feature;
             try {
                 feature = new module[className](this, this._settings);
                 this._features.set(name, feature);
-                feature.enable();
+                this._timeFeatureCall(timing, name, feature, 'enable');
             } catch (error) {
                 this._features.delete(name);
                 this._featureErrors.add(path);
                 try {
-                    feature?.disable();
+                    if (feature)
+                        this._timeFeatureCall(timing, name, feature, 'disable');
                 } catch (disableError) {
                     logError(disableError);
                 }
@@ -882,6 +961,10 @@ export default class Andromeda extends Extension {
         if (this._runtimeStyle)
             Main.layoutManager.uiGroup.remove_style_class_name('andromeda-runtime');
         this._runtimeStyle = false;
+        const pending = this._featureTimingBatch;
+        if (pending && !pending.depth)
+            this._finishFeatureTimings(pending);
+        this._featureTimingBatch = null;
         this._loadingFeatures.clear();
         this._startupChrome?.disable();
         this._startupChrome = null;
@@ -895,12 +978,16 @@ export default class Andromeda extends Extension {
             this._settings.disconnect(id);
         this._settingsSignals = [];
         // Unwind stacked stock patches in reverse enable order.
-        for (const feature of [...this._features.values()].reverse()) {
-            try {
-                feature.disable();
-            } catch (error) {
-                logError(error);
+        if (this._features.size) {
+            const batch = this._startFeatureTimings('shutdown');
+            for (const [name, feature] of [...this._features].reverse()) {
+                try {
+                    this._timeFeatureCall(batch, name, feature, 'disable');
+                } catch (error) {
+                    logError(error);
+                }
             }
+            this._finishFeatureTimings(batch);
         }
         this._powerSaverAnimations?.disable();
         this._powerSaverAnimations = null;

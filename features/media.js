@@ -31,11 +31,11 @@ import {syncTextAlignment, textIsRtl} from '../lib/textDirection.js';
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
 import {stableTree} from '../lib/a11y.js';
 import {animationElapsed, scaleStiffness, motionTime, easeActor, STANDARD, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
-import {quantizePixbuf, seedColors} from './dynamicColor.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_tonal_spot.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
+import {quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.js';
 import {imageInfoFallback, pixbufFromImage, samplePixbufFallback, streamPixbufFallback, withImageFallback}
     from '../lib/widgets/imagePixbuf.js';
 
@@ -250,30 +250,31 @@ async function prepareArtImage(entry) {
 async function prepareArtScheme(entry) {
     try {
         const {source, cancellable} = entry;
-        const pixbuf = await withImageFallback('media art palette decode', cancellable, async () => {
-            const image = await decodeImage(source, 112, cancellable, {mode: 'sample', orient: false});
-            return image && pixbufFromImage(image);
-        }, () => samplePixbufFallback(source, 112, cancellable, GLib.PRIORITY_LOW));
-        if (!pixbuf || cancellable.is_cancelled())
-            return null;
-        // Share the wallpaper's quantizer/scorer, but keep the art's light TonalSpot neutrals.
-        return await new Promise(resolve => {
-            entry.colorResolve = resolve;
-            entry.colorIdle = GLib.idle_add(GLib.PRIORITY_LOW, () => {
-                entry.colorIdle = 0;
-                entry.colorResolve = null;
-                try {
-                    const seed = seedColors(quantizePixbuf(pixbuf))[0];
-                    const scheme = new SchemeTonalSpot(Hct.fromInt(seed), false, 0);
-                    resolve({primary: scheme.primaryFixed, onPrimary: scheme.onPrimaryFixed,
-                        background: scheme.onSurface});
-                } catch (error) {
-                    console.debug(`andromeda: can't color cover art: ${error.message}`);
-                    resolve(null);
-                }
-                return GLib.SOURCE_REMOVE;
+        // Run the quantizer with the decoder; an idle in the Shell can still miss frame deadlines.
+        const seed = await withImageFallback('media art palette', cancellable,
+            async () => (await decodeImage(source, 112, cancellable, {mode: 'seed', orient: false})).seed,
+            async () => {
+                const pixbuf = await samplePixbufFallback(source, 112, cancellable, GLib.PRIORITY_LOW);
+                if (!pixbuf || cancellable.is_cancelled())
+                    return null;
+                return new Promise((resolve, reject) => {
+                    entry.colorResolve = resolve;
+                    entry.colorIdle = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                        entry.colorIdle = 0;
+                        entry.colorResolve = null;
+                        try {
+                            resolve(seedColors(quantizePixbuf(pixbuf))[0]);
+                        } catch (error) {
+                            reject(error);
+                        }
+                        return GLib.SOURCE_REMOVE;
+                    });
+                });
             });
-        });
+        if (seed === null || cancellable.is_cancelled())
+            return null;
+        const scheme = new SchemeTonalSpot(Hct.fromInt(seed), false, 0);
+        return {primary: scheme.primaryFixed, onPrimary: scheme.onPrimaryFixed, background: scheme.onSurface};
     } catch (error) {
         if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
             console.debug(`andromeda: can't sample cover art: ${error.message}`);

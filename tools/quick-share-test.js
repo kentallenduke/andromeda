@@ -280,7 +280,7 @@ const SHARE = `${ROOT}.QuickShare`;
 const MANAGER = 'org.freedesktop.DBus.ObjectManager';
 const NEARBY = `${ROOT}.Nearby`;
 let fixtureId = 0;
-function serviceFixture() {
+function serviceFixture({enable = true} = {}) {
     const settings = new Settings(), proxies = [], calls = [], watches = new Map(), tokens = [];
     const transferMedia = new Map();
     const logs = [];
@@ -408,7 +408,8 @@ function serviceFixture() {
             registerClass: (metadata, klass) => GObject.registerClass({...metadata, GTypeName: `QuickShareTest${++fixtureId}`}, klass)},
         () => installations++, updateQuickShareDevices, {warn: message => logs.push(message)});
     const service = new Service('/extension');
-    service.enable(settings);
+    if (enable)
+        service.enable(settings);
     return {service, settings, proxies, calls, watches, tokens, transferMedia, logs,
         get activations() { return activations; }, get installations() { return installations; },
         get root() { return proxies.filter(proxy => proxy.iface === ROOT).at(-1); },
@@ -1179,13 +1180,15 @@ const main = {layoutManager, overview: new Signals(), modalCount: 0,
     sessionMode: Object.assign(new Signals(), {isLocked: false, currentMode: 'user'}),
     pushModal(actor) {
         main.modalCount++;
-        const prevFocus = keyFocus;
+        const grab = {actor, prevFocus: keyFocus};
+        grab.destroyId = actor.connect('destroy', () => main.popModal(grab));
         setGrab(actor);
         actor.grab_key_focus();
-        return {actor, prevFocus};
+        return grab;
     },
     popModal(grab) {
-        assert(grab.actor === grabActor && main.modalCount === 1, 'pop the receive panel grab');
+        assert(grab.actor === grabActor && main.modalCount === 1, 'incorrect pop');
+        grab.actor.disconnect(grab.destroyId);
         main.modalCount--;
         setGrab(null);
         shellGlobal.stage.set_key_focus(grab.prevFocus);
@@ -1638,7 +1641,7 @@ const playQuickShareSound = new Function('Gio', 'Main', 'global', 'notificationS
 const {openQuickSettings, cancelQuickSettingsOpen} = new Function('Main', 'GLib', 'Meta', 'global',
     `${strip(read('lib/quickSettingsOpen.js'))}\nreturn {openQuickSettings, cancelQuickSettingsOpen};`)(
     main, fakeGLib, {LaterType: {BEFORE_REDRAW: 0}}, shellGlobal);
-const Feature = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'MessageTray', 'PopupMenu',
+const loadFeature = Service => new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'MessageTray', 'PopupMenu',
     'QuickMenuToggle', 'SystemIndicator', 'quickShareTile', 'quickSharePage', 'quickShareDeviceIcon', 'quickShareNotification',
     'QuickShareNearbyChip', 'canAnimateChip', 'canOpenQuickShareLink', 'canOpenQuickShareFile', 'QuickShareService', 'global',
     'quickShareSelection', 'quickShareHasThumbnail', 'quickShareFileGlyph', 'QuickSharePanel', 'quickShareTileIcon',
@@ -1654,12 +1657,13 @@ const Feature = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', '
         State: {SHOWING: 1, SHOWN: 2, HIDING: 3, HIDDEN: 0}},
     {PopupMenuItem: Row, Ornament: {DOT: 1, NO_DOT: 0}}, Toggle, Indicator,
     quickShareTile, quickSharePage, quickShareDeviceIcon, quickShareNotification, QuickShareNearbyChip, canAnimateChip,
-    canOpenQuickShareLink, canOpenQuickShareFile, FeatureService,
+    canOpenQuickShareLink, canOpenQuickShareFile, Service,
     shellGlobal, quickShareSelection, quickShareHasThumbnail, quickShareFileGlyph, SharePanel, quickShareTileIcon,
     cancelQuickShareRequest, setQuickShareEntry, QuickSharePage, shareQuickShareUris,
     (_path, enabled) => { filesInstalled = enabled; return true; }, FeaturePhones, ReceivePanel,
     finishQuickShareChipLeaves, finishQuickSharePanelLeaves, playQuickShareSound, publishToteDownloads,
     registerToteDownloadPublisher, quickShareReceiveProgress, openQuickSettings, cancelQuickSettingsOpen, markUsed);
+const Feature = loadFeature(FeatureService);
 const settings = new Settings();
 let preferences = 0;
 const feature = new Feature({path: root.get_path(), getSettings: () => settings, openPreferences: () => preferences++});
@@ -3846,6 +3850,68 @@ assert(wifiToggle._items.has(station) && !wifiToggle.signals.size, 'disable rest
         feature.disable();
         setToteDownloadSink(null);
     }
+}
+
+{
+    const {service, watches, appear, vanish} = serviceFixture({enable: false});
+    // Shell adds connectObject to GObject. Use the host signal double so handler errors propagate.
+    const signals = new Signals();
+    for (const method of ['connectObject', 'disconnectObject', 'emit'])
+        service[method] = signals[method].bind(signals);
+    const Feature = loadFeature(function () { return service; });
+    const feature = new Feature({path: root.get_path(), getSettings: () => settings});
+    feature.enable();
+    appear();
+    await flush();
+    assert(service.attached, 'the watcher attaches while Quick Settings is live');
+    service.emit('incoming', 'focused-receive', offer);
+    const receive = feature._receivePanel;
+    receive.show();
+    theme.emit('changed');
+    assert(grabActor === receive.actor && eventFilters.size && receive._positionSource && feature._receiveSyncSource,
+        'the focused receive panel has a grab, filter and queued work');
+    receive.actor.destroy();
+    assert(!grabActor && !main.modalCount, 'Shell releases the receive grab with the actor');
+    assert(!feature._receivePanel && receive._chip.dead && !main.panel.statusArea[receiveRole] &&
+        !eventFilters.size && !receive._positionSource && !feature._receiveSyncSource && !timers.size,
+        'external receive destruction drops the UI and cancels queued work');
+    receive.destroy(false);
+
+    const {_tile: tile, _page: page, _indicator: indicator, _phones: phones} = feature;
+    const menu = tile.menu;
+    const stockMenu = quickSettings.menu;
+    const chassis = chassisRequests.at(-1);
+    assert(feature._showSendPanel(selection), 'a send can be waiting for Quick Settings to release focus');
+    rightBox.remove_child(quickSettings.container);
+    delete main.panel.statusArea.quickSettings;
+    const chromeCount = layoutManager.uiGroup.get_n_children();
+    service.emit('incoming', 'late-receive', offer);
+    assert(feature._transfers.get('late-receive')?.state === 'offer' && !feature._receivePanel &&
+        !main.panel.statusArea[receiveRole], 'an offer stays queued after the Quick Settings anchor is gone');
+    assert(layoutManager.uiGroup.get_n_children() === chromeCount, 'a late offer leaves no receive chrome');
+    tile.destroy();
+    menu.destroy();
+    stockMenu.destroy();
+    indicator.destroy();
+    for (const actor of [tile, menu, page.nameLabel, page._trustedDevices, page._avatarIcon])
+        Object.freeze(actor);
+    Object.defineProperty(stockMenu, 'visible', {get() { throw new Error('stock menu is disposed'); }});
+
+    vanish();
+    assert(!service.attached, 'the name-vanished callback runs after Quick Settings is destroyed');
+    appear(':1.replacement');
+    await flush();
+    assert(service.attached, 'the name-appeared callback can reattach after Quick Settings is destroyed');
+    phones.update([pairedPhone]);
+    chassis.reply('laptop');
+    main.sessionMode.emit('updated');
+    feature._dbus.methods.OpenSettings();
+    advance(50);
+    assert(!menu.visible && !feature._tile && !feature._page && !feature._sendPanel && !feature._sendSource,
+        'late callbacks never reopen or update destroyed Quick Settings actors');
+    feature.disable();
+    assert(!watches.size && !signals.signals.size && !feature._dbus && !filesInstalled,
+        'disable still releases the watcher, signals and integrations after stock teardown');
 }
 
 print(`Quick Share: ${checks} checks PASS`);

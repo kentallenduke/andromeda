@@ -1965,6 +1965,7 @@ const globals = {stage, display: {focus_window: null},
     workspace_manager: new Actor({get_active_workspace: () => workspace}), get_current_time: () => 10};
 const gobject = {registerClass: klass => klass};
 const previewSource = read('features/taskbarPreviews.js').replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
+const quietHoverSource = read('lib/quietHover.js').replace(/^export /gm, '');
 class PreviewLabel extends Actor {
     constructor(params) { super({clutter_text: {}, ...params}); }
 }
@@ -1972,7 +1973,7 @@ const hideCurve = [];
 const Previews = new Function('GObject', 'St', 'Clutter', 'Shell', 'Main', 'global', 'easeActor',
     'EMPHASIZED_DECELERATE', 'STANDARD_DECELERATE', 'EMPHASIZED_ACCELERATE', 'GLib',
     'isHiddenPlayerWindow', 'Atk', 'Pango', 'Math', 'addSoftShadow', 'animationsEnabled',
-    previewSource + '\nreturn TaskbarPreviews;')(
+    `${quietHoverSource}\n${previewSource}\nreturn TaskbarPreviews;`)(
     gobject, {...st, Label: PreviewLabel}, clutter, shell, main, globals,
     (actor, {duration, onComplete, ...target}, curve) => {
         if (onComplete)

@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Cairo from 'cairo';
 import Gio from 'gi://Gio';
@@ -6,6 +7,7 @@ import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 
+import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
@@ -16,7 +18,9 @@ import {subtractBar} from '../lib/taskbarGeometry.js';
 import {topBarRect, topBarSurface} from '../lib/topBars.js';
 
 import {wallpaperHints, wallpaperRegion} from './statusBar.js';
-import {easeActor, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
+import {BarFill} from '../lib/barFill.js';
+import {easeActor, motionTime, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
+import {stopMotionTimeline} from '../lib/motionTimeline.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 
 // Android 17 status bar behavior (android-17.0.0_r1):
@@ -95,6 +99,9 @@ export class StatusBarFeature {
         Main.panel.connectObject('notify::style', () => this.refreshBars(false), this);
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._themeContext.connectObject('notify::scale-factor', () => this.refreshBars(false), this);
+        this._motionSettings = St.Settings.get();
+        this._motionSettings.connectObject('notify::enable-animations', () => this._queueSync(),
+            'notify::reduced-motion', () => this._queueSync(), this);
 
         global.display.connectObject(
             'window-created', (_display, window) => this._track(window),
@@ -143,11 +150,16 @@ export class StatusBarFeature {
             let state = this._states.get(surface);
             if (!state) {
                 state = {surface, monitorIndex: monitor.index, darkText: false, busy: false,
-                    switchScrims: new Set()};
+                    opaque: false, fill: new BarFill(), fillTimeline: null, switchScrims: new Set()};
                 state.scrim = this._createScrim(state);
                 this._states.set(surface, state);
                 surface.add_style_class_name('chromeos-status-bar');
-                surface.connectObject('destroy', () => this._removeState(state, true), state);
+                surface.add_effect(state.fill);
+                surface.connectObject('destroy', () => this._removeState(state, true),
+                    'notify::mapped', () => {
+                        if (!surface.mapped && state.fillTimeline)
+                            this._queueSync();
+                    }, state);
                 this._backgroundGroup.add_child(state.scrim);
             }
             state.monitorIndex = monitor.index;
@@ -160,14 +172,17 @@ export class StatusBarFeature {
     }
 
     _removeState(state, surfaceDestroyed = false) {
-        const {surface, scrim, switchScrims} = state;
+        const {surface, scrim, switchScrims, fill} = state;
         this._states.delete(surface);
+        stopMotionTimeline(state.fillTimeline, state);
+        state.fillTimeline = null;
         for (const copy of switchScrims)
             copy.destroy();
         scrim.destroy();
         if (!surfaceDestroyed) {
             surface.disconnectObject(state);
-            for (const name of ['chromeos-status-bar', 'chromeos-status-bar-opaque', 'chromeos-status-bar-light'])
+            surface.remove_effect(fill);
+            for (const name of ['chromeos-status-bar', 'chromeos-status-bar-light'])
                 surface.remove_style_class_name(name);
         }
     }
@@ -282,7 +297,7 @@ export class StatusBarFeature {
         const light = !opaque && (overview
             ? lightOverview || (desksOverviewBackdropActive && state.darkText)
             : state.darkText);
-        this._setClass(state.surface, 'chromeos-status-bar-opaque', opaque);
+        this._syncFill(state, opaque, monitor.inFullscreen);
         this._setClass(state.surface, 'chromeos-status-bar-light', light);
 
         const {scrim} = state;
@@ -302,6 +317,51 @@ export class StatusBarFeature {
             opacity,
             duration: BACKGROUND_DURATION,
         }, state.darkText ? STANDARD_ACCELERATE : STANDARD_DECELERATE);
+    }
+
+    _syncFill(state, opaque, immediate) {
+        const {surface, fill, fillTimeline} = state;
+        const unchanged = state.opaque === opaque;
+        if (unchanged && !fillTimeline)
+            return;
+        const settings = this._motionSettings;
+        immediate ||= !surface.mapped || !settings.enable_animations || settings.reducedMotion === St.ReducedMotion.REDUCE;
+        if (unchanged && !immediate)
+            return;
+
+        state.opaque = opaque;
+        const alpha = opaque ? 1 : 0;
+        // Reversing at the starting alpha would move Clutter's playhead to the far end at time zero.
+        if (immediate || fill.alpha === alpha) {
+            stopMotionTimeline(fillTimeline, state);
+            state.fillTimeline = null;
+            fill.alpha = alpha;
+            return;
+        }
+
+        const direction = opaque ? Clutter.TimelineDirection.FORWARD : Clutter.TimelineDirection.BACKWARD;
+        if (fillTimeline) {
+            fillTimeline.direction = direction;
+            return;
+        }
+
+        const duration = adjustAnimationTime(motionTime(BACKGROUND_DURATION));
+        if (duration < 1) {
+            fill.alpha = alpha;
+            return;
+        }
+        const timeline = new Clutter.Timeline({actor: surface, duration, direction,
+            progress_mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD});
+        timeline.rewind();
+        state.fillTimeline = timeline;
+        timeline.connectObject('new-frame', () => { fill.alpha = timeline.get_progress(); },
+            'completed', () => {
+                timeline.disconnectObject(state);
+                timeline.set_actor(null);
+                state.fillTimeline = null;
+                fill.alpha = state.opaque ? 1 : 0;
+            }, state);
+        timeline.start();
     }
 
     _setClass(surface, name, enabled) {
@@ -380,6 +440,10 @@ export class StatusBarFeature {
         });
     }
 
+    isOpaque(surface) {
+        return this._states.get(surface)?.opaque === true;
+    }
+
     // The wallpaper behind this bar, excluding the side taskbar's column.
     _barRegion(monitor, pixbuf, options, image = pixbuf) {
         const rect = topBarRect(monitor.index);
@@ -440,6 +504,7 @@ export class StatusBarFeature {
         Main.layoutManager.disconnectObject(this);
         Main.panel.disconnectObject(this);
         this._themeContext.disconnectObject(this);
+        this._motionSettings.disconnectObject(this);
         this._background.disconnectObject(this);
         this._interface.disconnectObject(this);
         this._loginManager.disconnectObject(this);

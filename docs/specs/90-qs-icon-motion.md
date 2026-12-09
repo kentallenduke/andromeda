@@ -90,7 +90,8 @@ coffee is the cup's stroke centerline shape `M5 8H17V11.5A6 6 0 0 1 5 11.5Z` fil
 - Find tiles by the stock class map in `lib/qsTiles.js` (`TILE_IDS`) and Andromeda's own tiles
   (`features/qsEdit.js` `EXTRA_TILES`, Focus, Keep awake, Swoop Share). Anything else is third-party.
 - `enable()`/`disable()`: everything created is destroyed, every wrapper undone, every icon override
-  restored, every timeline stopped. Runs in the `user` session mode only.
+  restored, every timeline stopped. Runs in the `user`, `unlock-dialog` and `gdm` session modes (Rev 5); top-bar
+  icons play only in `user`.
 
 ## Checks
 - `tools/qs-icon-motion-test.js` (gjs, no display): path parser cases (relative, arcs, compact
@@ -250,3 +251,13 @@ Wi-Fi off can snap its 360 ms motion to the last frame when GNOME clears the pri
 indicator (the unmap sets `view.interrupted`); coalesce that hide/show at the existing idle. (2) The top-bar glyph
 preload only creates `Gio.FileIcon` descriptors; warming `St.TextureCache` at the indicator's size, scale and colors
 would make a first-time handoff cut in one frame instead of relying on Rev 1's 250 ms hold.
+
+## Rev 5 — Tiles animate on the lock and login screens (user report, 2026-12-08)
+- QS tiles toggled on the lock screen or login screen cut instead of playing: the feature was registered for `user`
+  only, so locking disabled it and GDM never loaded it. Register it for `user`, `unlock-dialog` and `gdm`
+  (`extension.js`). Tile motion needs no new gate; `_canPlay` already requires the menu open, no edit mode and
+  animations on.
+- Staying on across a lock also drops the disable/enable on every lock and unlock, so tiles keep their owned icons
+  (the restore path behind the lock-screen empty pill, fixed in 1a0b64157, no longer runs at lock).
+- Top-bar icons keep their owned rest glyphs on both screens, matching the user session, but still never play there:
+  `_canPlayTopBar` requires `user` and `canAnimateChip()` requires the session unlocked. Unchanged.

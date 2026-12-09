@@ -254,3 +254,12 @@ Share and ChromeOS Nearby Share keep received files in Downloads).
   downloads from the new folder (watch `Swoop Share` inside the Download dir as well as the Download dir itself,
   non-recursive, created lazily if it appears later).
 - **Files** (spec 74 Rev 2026-12-06): the sidebar's Swoop Share row opens this folder.
+
+## Rev 2026-12-08 — Quick Settings teardown
+
+Quick Settings can destroy the Swoop Share tile and its detail page before Connect exits. Swoop Share drops
+its references as the actors are destroyed, so late Connect, Phone Link and host-name updates skip the removed
+UI. Feature disable still releases the service watcher and integrations. The host test destroys the Quick
+Settings actors before firing Connect's name-vanished and name-appeared callbacks.
+Shell destruction of the receive panel also clears its chip and pending UI work. Late offers stay queued
+while the Quick Settings anchor is gone.

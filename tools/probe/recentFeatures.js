@@ -186,7 +186,7 @@ export async function previewHoverStable(ext, check, api) {
     let child = null, pid = null, windows, button;
     const clientWindows = () => global.display.list_all_windows().filter(w => w.get_pid() === pid);
     const contentFor = index => previews._cards[index]?.get_child().get_last_child();
-    const hoveringCard = index => previews.hover && previews._cards[index]?.get_parent()?.hover;
+    const hoveringCard = index => previews._pointerInside && previews._cards[index]?.get_parent()?.hover;
     const sample = () => ({y: previews.y, height: previews.height,
         contentY: contentFor(0)?.get_transformed_position()[1]});
     const moveOntoCard = async index => {

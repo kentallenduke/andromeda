@@ -113,7 +113,9 @@ grows them as in stock. The patch sets no sizes.
   - Switching back removes the class.
   - Disabling the feature restores `_setActiveLevel` and leaves no class.
 
-  Then close the keyboard and turn the key back off. Under `PROBE_MODE=shots`, save the open keyboard
-  in light and dark, and the accent popup. Add the step and the feature file to
-  `tools/probe/coverage.json`.
+  Open the keyboard with completion suppressed for the styling check so Typing Booster cannot
+  write back a stale copy of the isolated settings keyfile. Close the keyboard and restore the
+  keyboard setting. Wait for palette and GTK reloads before capturing the color scheme and on
+  both sides of restoring it. Under `PROBE_MODE=shots`, save the open keyboard in light and dark,
+  and the accent popup. Add the step and the feature file to `tools/probe/coverage.json`.
 - Check at `PROBE_SCALE=1|1.6666667|2 MONITOR=2560x1600`.

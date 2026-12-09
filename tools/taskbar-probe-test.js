@@ -14,8 +14,22 @@ async function main() {
     const helpers = between(source, 'async function taskbarInputReady(', 'function checkSideTaskbarLayout(');
     const Main = {sessionMode: {currentMode: 'user'}, modalCount: 0, overview: {visible: false},
         screenShield: {locked: false, _dialog: null, _longLightbox: {visible: false}, _shortLightbox: {visible: false}},
-        layoutManager: {monitors: [{x: 0, y: 0, width: 1366, height: 768}]}};
+        layoutManager: {primaryIndex: 0, monitors: [{x: 0, y: 0, width: 1366, height: 768}]}};
     let pointerPosition = [0, 0], paints = 0, beforePoll = () => {};
+    let grab = null, capture = null;
+    const stage = {
+        get_grab_actor: () => grab,
+        connect(name, handler) {
+            assert.equal(name, 'captured-event');
+            assert.equal(capture, null);
+            capture = handler;
+            return 1;
+        },
+        disconnect(id) {
+            assert.equal(id, 1);
+            capture = null;
+        },
+    };
     const poll = async (predicate, timeout, interval) => {
         assert(timeout > 0 && timeout <= 6000);
         assert.equal(interval, 20);
@@ -26,10 +40,10 @@ async function main() {
         }
         return false;
     };
-    const {taskbarInputReady, taskbarMove, taskbarHover} = new Function('Main', 'global', 'GLib', 'poll', 'paintFrame',
+    const {taskbarInputReady, taskbarMove, taskbarHover} = new Function('Main', 'global', 'GLib', 'poll', 'paintFrame', 'driver',
         `${helpers} return {taskbarInputReady, taskbarMove, taskbarHover};`)(Main,
-        {stage: {get_grab_actor: () => null}, get_pointer: () => pointerPosition},
-        {get_monotonic_time: () => 1}, poll, async () => { paints++; });
+        {stage, get_pointer: () => pointerPosition}, {get_monotonic_time: () => 1}, poll, async () => { paints++; },
+        {_stageGrabs: ['AppDrawerFeature._prepareOpen']});
     const checks = [];
     const check = (name, passed, details) => checks.push({name, passed, details});
     await taskbarInputReady(check, 'taskbar');
@@ -38,6 +52,70 @@ async function main() {
         await assert.rejects(taskbarInputReady(check, 'taskbar'), /blocked desktop input/);
         assert.equal(checks.at(-1).passed, false, 'modalCount zero alone does not prove usable input');
         box.visible = false;
+    }
+
+    {
+        const {taskbarPressTarget, readyTaskbarPressTarget, aimTaskbarPress, dispatchTaskbarButton} =
+            new Function('Main', 'global', 'Clutter', 'GLib', 'poll', 'allocatedBounds', 'taskbarMove', 'wait',
+                `${between(source, 'function taskbarPressTarget(', 'async function taskbarPressSquish(')}
+                return {taskbarPressTarget, readyTaskbarPressTarget, aimTaskbarPress, dispatchTaskbarButton};`)(
+                Main, {stage}, {BUTTON_PRIMARY: 1, EVENT_PROPAGATE: false},
+                {get_monotonic_time: () => time}, poll, button => button.bounds, move,
+                async ms => { time += ms * 1000; });
+        let time = 0, disposed = false;
+        const positions = [];
+        const button = x => ({mapped: true, reactive: true, has_allocation: () => true,
+            child: {mapped: true, has_allocation: () => true}, bounds: {x, y: 0, width: 10, height: 10}});
+        const old = button(0), replacement = button(10);
+        const bar = {_edgeName: 'bottom', _alwaysShow: true, _hidden: false, launcher: old};
+        const feature = {_rebuildLater: 1, getBarActor: () => bar};
+        const target = () => readyTaskbarPressTarget(feature, 'bottom', 'fixture.desktop', 'launcher');
+        assert.equal(target(), null, 'the old bar can already match the requested edge while rebuild is pending');
+        feature._rebuildLater = 0;
+        assert.equal(target().button, old);
+        const oldChild = old.child;
+        Object.defineProperty(old, 'child', {get() {
+            assert(!disposed, 'the disposed launcher must never be read');
+            return oldChild;
+        }});
+        async function move(_pointer, x, y) {
+            positions.push([x, y]);
+            bar.launcher = replacement;
+            disposed = true;
+        }
+        const aimed = await aimTaskbarPress({}, target, 'launcher');
+        assert.deepEqual(positions, [[5, 5], [15, 5]], 'aim again if moving paints a replacement');
+        assert.equal(aimed.target, replacement.child);
+        const live = button(20);
+        bar.launcher = live;
+        assert.equal(taskbarPressTarget(feature, 'bottom', 'fixture.desktop', 'launcher').target, live.child,
+            'a sample looks up the current button independently of the actor it aimed at');
+
+        const sendEvent = (type, number) => capture(stage, {type: () => type, get_button: () => number});
+        const release = dispatchTaskbarButton(2, () => {
+            beforePoll = i => {
+                if (i === 0)
+                    sendEvent(2, 3);
+                else if (i === 1)
+                    sendEvent(1, 1);
+                else if (i === 2) {
+                    sendEvent(2, 1);
+                    grab = stage;
+                }
+            };
+        });
+        assert(await release, 'only the dispatched primary release completes the wait');
+        assert.equal(capture, null);
+        beforePoll = () => {};
+        await assert.rejects(taskbarInputReady(check, 'launcher'), /blocked desktop input/);
+        assert.deepEqual(checks.at(-1).details.stageGrabs, ['AppDrawerFeature._prepareOpen']);
+        beforePoll = i => {
+            if (i === 1)
+                grab = null;
+        };
+        await taskbarInputReady(check, 'launcher');
+        assert.equal(checks.at(-1).passed, true);
+        beforePoll = () => {};
     }
 
     for (const litMs of [34, 302, null]) {
@@ -338,6 +416,6 @@ async function main() {
     plate.get_transformed_size = () => [0, 40];
     assert(!appDropSourceReady(app, overflowMenu), 'unmuting still requires visible bounds');
     console.log('Desktop app drop probe: overflow presses wait for BoxPointer to unmute PASS');
-    console.log('Taskbar probe: late lock fade, blocked input, pointer delivery, owned hover labels and preview teardown PASS');
+    console.log('Taskbar probe: live press targets, release dispatch, grab cleanup, pointer delivery and preview teardown PASS');
 }
 main().catch(error => { throw error; });

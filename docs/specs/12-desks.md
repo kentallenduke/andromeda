@@ -2064,9 +2064,9 @@ only then the grow-from-thumbnail effect started; it held at the thumbnail rect 
 19. **Top bar black from the split's start** (user 2026-11-22: "When the split starts ... the top panel should turn
     black"). Today the status bar is transparent over the wallpaper during the half picker (`statusBarFeature._sync`
     forces `_opaque = false` while the overview is visible) and turns black only when the pair forms, a visible change at
-    the end. During a half session on the primary monitor (desktop entry or overview drop), the bar takes
-    `chromeos-status-bar-opaque` from the session start with its existing 200 ms fade, and stays opaque through the pick
-    and the pair (no flicker at the instant exit). The rest of the overview keeps today's transparent bar.
+    the end. During a half session on the primary monitor (desktop entry or overview drop), the opaque top bar fades in
+    over 200 ms from the session start and stays opaque through the pick and the pair (no flicker at the instant exit).
+    The rest of the overview keeps today's transparent bar.
 20. **Taskbar concave corners** (user: "the taskbar should curve concave to match the window corners"). Windows that
     Andromeda tiles keep their rounded client corners (Mutter doesn't send them a tiled state), so a small wallpaper
     gap shows between each rounded bottom corner and the straight taskbar edge. Fill it: the taskbar draws an inverted
@@ -2087,9 +2087,9 @@ only then the grow-from-thumbnail effect started; it held at the thumbnail rect 
     - During the pick animation (items 13-18) the fillet for the picked window appears when the live window is shown,
       not under the moving snapshot.
 21. Checks: unit tests for the fillet placement (which corners, divider skip, side bars, scale 1/1.667/2) and the status
-    bar opaque state during a half session; probe `snapAssist`: during the picker the status bar has
-    `chromeos-status-bar-opaque`, and the taskbar shows fillets at the snapped window's outer bottom corners; after the
-    pair forms, fillets at both outer corners and none at the divider.
+    bar opaque state during a half session; probe `snapAssist`: during the picker, check for the opaque top bar and
+    fillets at the snapped window's outer bottom corners; after the pair forms, check for fillets at both outer corners
+    and none at the divider.
 
 ## *Rev 54* No big flash on an edge drop; a snap from the overview without a picker moves during the exit (user 2026-11-22)
 

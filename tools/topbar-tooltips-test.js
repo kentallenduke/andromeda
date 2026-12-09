@@ -2,6 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {batteryTooltipLine} from '../lib/batteryModel.js';
+import {cubicBezier} from '../lib/easing.js';
 import {peripheralTooltipLines} from '../lib/peripheralBattery.js';
 
 // Load the tooltip and clock definitions without importing the Shell in this
@@ -35,7 +36,10 @@ class SignalEmitter {
     }
 }
 
-const {tooltipPosition, HoverTooltip} = load('hoverTooltip.js', '{tooltipPosition, HoverTooltip}');
+const curves = load('motion.js',
+    '{EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, STANDARD_DECELERATE}');
+const loadTooltip = (name, bindings) => load('hoverTooltip.js', name, {cubicBezier, ...curves, ...bindings});
+const {tooltipPosition, HoverTooltip} = loadTooltip('{tooltipPosition, HoverTooltip}');
 const fullDateText = load('clockFormat.js', 'fullDateText');
 let checks = 0;
 function equal(actual, expected, description) {
@@ -64,10 +68,7 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
         findMonitorForPoint: () => ({index: 0}),
         getWorkAreaForMonitor: () => workArea,
     };
-    const curves = load('motion.js',
-        '{EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, STANDARD_DECELERATE}');
-    const Tooltip = load('hoverTooltip.js', 'HoverTooltip', {
-        ...curves,
+    const Tooltip = loadTooltip('HoverTooltip', {
         easeActor() { throw new Error('The tooltip eased with animations disabled'); },
         Main: {layoutManager},
         Pango: {EllipsizeMode: {NONE: 0}},
@@ -155,6 +156,47 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
     natural = [400, 54];
     tooltip._remeasure();
     equal(dimensions, [366, 84], 'a dismissed tooltip keeps no placement');
+}
+
+{
+    let transition;
+    const Tooltip = loadTooltip('HoverTooltip', {
+        easeAdjustment(_adjustment, end, {duration, onStopped}) {
+            transition = {end, duration, onStopped};
+        },
+    });
+    const tooltip = new Tooltip();
+    const fade = new SignalEmitter();
+    fade.remove_transition = () => {
+        transition.onStopped(false);
+        transition = null;
+    };
+    tooltip._textFade = fade;
+    const frame = elapsed => {
+        fade.value = elapsed;
+        fade.emit('notify::value');
+    };
+    const outgoing = {opacity: 255}, incoming = {opacity: 0};
+    let finished;
+    tooltip._startTextFade(outgoing, incoming, value => { finished = value; });
+    equal([transition.end, transition.duration], [180, 180], 'both text layers share a 180 ms clock');
+    frame(60);
+    equal(incoming.opacity, 0, 'incoming text waits 60 ms');
+    equal(outgoing.opacity > 0, true, 'outgoing text covers the delay');
+    frame(108);
+    equal(outgoing.opacity, 0, 'outgoing text completes by the first frame after 90 ms');
+    equal(incoming.opacity > 0, true, 'a late paint frame still shows the incoming text');
+
+    const leadingOpacity = incoming.opacity;
+    tooltip._stopTextFade();
+    equal(finished, false, 'retarget stops the previous fade');
+    tooltip._startTextFade(incoming, outgoing, () => {});
+    frame(0);
+    equal([incoming.opacity, outgoing.opacity], [leadingOpacity, 0], 'retarget preserves the leading text opacity');
+    frame(180);
+    equal([incoming.opacity, outgoing.opacity], [0, 255], 'retarget finishes on the new text');
+    tooltip._stopTextFade();
+    equal(fade.signals.length, 0, 'ending a fade disconnects the frame update');
 }
 
 equal(batteryTooltipLine(null), null, 'no battery state omits the line');

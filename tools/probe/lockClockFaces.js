@@ -6,8 +6,6 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
-import {shellErrorLines} from './probe-ext/shellLog.js';
-
 const intersects = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x &&
     a.y < b.y + b.height && a.y + a.height > b.y;
 
@@ -19,7 +17,7 @@ function beforeRedraw() {
 }
 
 export async function lockClockFacesProbe(ext, check, {featureReady, poll, probeScale, paintFrame, allocatedBounds,
-    shot, shellLogOffset, readShellLogSince}) {
+    shot, shellLogOffset, shellErrorsMatching}) {
     const {LOCK_CLOCK_FACES} = await import(`file://${ext.path}/lib/lockClockFaces.js`);
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
@@ -132,7 +130,8 @@ export async function lockClockFacesProbe(ext, check, {featureReady, poll, probe
                 shield.deactivate(false);
                 await until('unlock', () => !shield.locked && !shield._dialog && Main.sessionMode.currentMode === 'user');
                 await paintFrame();
-                const diagnostics = shellErrorLines(readShellLogSince(logStart), /\b(?:CRITICAL|WARNING)\b/);
+                // Lock and notification icons can swap their native texture actors during stage-view updates.
+                const diagnostics = shellErrorsMatching(logStart, /\b(?:CRITICAL|WARNING)\b/);
                 check('lockClockFaces: no Shell warnings or criticals', diagnostics.length === 0, diagnostics);
             }
         } finally {

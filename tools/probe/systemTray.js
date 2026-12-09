@@ -9,14 +9,17 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {dbusCall, unpack, WATCHER_NAME} from '../../lib/statusNotifier.js';
 
 function trayStatusGeometry(size, neighbourSize, buttonBox, neighbourBox, role, scale) {
-    // Compare whole-pixel glyph sizes, not fractional theme em lengths. Glint has
-    // a 34dp active surface + 3dp button padding per side (spec 13 Rev O).
+    // Spec 06 Rev 2026-12-08: compact icons have 10dp of padding per side.
+    // Glint has a 24dp circle (wider with Large Text) plus 6dp per side.
     const iconSize = Math.round(size), neighbourIconSize = Math.round(neighbourSize);
-    const width = role === 'magic-pointer' ? 40 * scale : buttonBox[2];
-    return {iconSize, neighbourIconSize, expectedNeighbourWidth: width,
-        fits: iconSize === neighbourIconSize && Math.abs(width - neighbourBox[2]) <= 1 &&
+    const expectedButtonWidth = iconSize + 20 * scale;
+    const expectedNeighbourWidth = role === 'magic-pointer'
+        ? Math.max(24 * scale, neighbourIconSize + 8 * scale) + 12 * scale
+        : expectedButtonWidth;
+    return {iconSize, neighbourIconSize, expectedButtonWidth, expectedNeighbourWidth,
+        fits: iconSize === neighbourIconSize && Math.abs(expectedNeighbourWidth - neighbourBox[2]) <= 1 &&
             Math.abs(buttonBox[3] - neighbourBox[3]) <= 1 &&
-            (role !== 'magic-pointer' || Math.abs(buttonBox[2] - (iconSize + 24 * scale)) <= 1)};
+            Math.abs(buttonBox[2] - expectedButtonWidth) <= 1};
 }
 
 export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featureReady}) {

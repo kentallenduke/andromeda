@@ -20,8 +20,69 @@ class PanelLeavePaintWitness extends Clutter.Effect {
     }
 });
 
+function skippedLeaveFade(frames, duration, mode) {
+    for (const [i, {fade, opacity, paintMs}] of frames.entries()) {
+        const next = frames[i + 1];
+        if (opacity === 255 && fade?.elapsed === 0 && fade.duration === duration && fade.mode === mode &&
+            next && (next.opacity === 0 || next.opacity === undefined)) {
+            const gap = next.paintMs - paintMs;
+            if (gap >= duration)
+                return gap;
+        }
+    }
+    return 0;
+}
+
+function checkLeaveSamples({frames, startPosition, removed, finishedClosing}, label,
+    {hasSource, playsOff, fadeDuration, linear, edgeDirection}, check, allowRetry) {
+    const requirements = [];
+    const opacities = frames.filter(frame => frame.opacity !== undefined).map(frame => frame.opacity);
+    if (hasSource) {
+        requirements.push({name: 'copy fades to zero and is removed', detail: opacities,
+            valid: removed && opacities[0] > 0 && opacities.every((opacity, i) =>
+                opacity >= 0 && opacity <= 255 && (!i || opacity <= opacities[i - 1])),
+            covered: opacities.at(-1) === 0});
+    } else {
+        requirements.push({name: 'only the gap animates', valid: !opacities.length, covered: true});
+    }
+    if (playsOff) {
+        const copies = frames.filter(frame => frame.position);
+        requirements.push({name: 'the Focus copy stays centered in the closing slot', detail: copies,
+            valid: copies.every(({position: [x, y], shrink}) =>
+                Math.abs(x - (startPosition[0] - edgeDirection * Math.round(-shrink / 2))) < 0.5 &&
+                Math.abs(y - startPosition[1]) < 0.5),
+            covered: copies.some(frame => frame.shrink > 0 && frame.opacity > 0)});
+        const fading = copies.filter(frame => frame.fade);
+        requirements.push({name: 'the Focus copy fades linearly over 100 ms while the slot closes', detail: fading,
+            valid: fading.every(({opacity, fade}) => fade.duration === fadeDuration && fade.mode === linear &&
+                Math.abs(opacity - Math.round(255 * (1 - fade.elapsed / fade.duration))) <= 1),
+            covered: fading.some(frame => frame.opacity > 0 && frame.opacity < 255) &&
+                fading.some(frame => frame.opacity === 0 && frame.content > 0)});
+    }
+    const xs = frames.map(frame => edgeDirection * frame.boxes[2][0]);
+    requirements.push({name: 'the clock-side neighbor slides toward the edge in at least three steps',
+        valid: xs.every((x, i) => !i || x >= xs[i - 1]), covered: new Set(xs).size >= 4,
+        detail: {xs, paintMs: frames.slice(1).map(frame => frame.paintMs)}});
+
+    // A gap can explain missing samples. Every observed violation still fails the attempt.
+    const failures = requirements.filter(({valid}) => !valid);
+    if (failures.length) {
+        for (const {name, detail} of failures)
+            check(`${label}: ${name}`, false, detail);
+        return 0;
+    }
+    if (allowRetry && playsOff && finishedClosing && requirements.some(({covered}) => !covered)) {
+        const gap = skippedLeaveFade(frames, fadeDuration, linear);
+        if (gap)
+            return gap;
+    }
+    for (const {name, covered, detail} of requirements)
+        check(`${label}: ${name}`, covered, detail);
+    return 0;
+}
+
 // runprobe.sh supplies an isolated settings backend for the whole Shell.
-export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mode}) {
+export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mode, log}) {
     const runtime = ext.stateObj;
     const settings = runtime._settings;
     const focus = await runtime.featureReady('focus');
@@ -102,24 +163,34 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
             return bounds && [bounds.get_x(), bounds.get_y()];
         };
         await capture('01-before');
-        focus.start();
         const samples = [{boxes: start}];
-        const deadline = GLib.get_monotonic_time() + 4 * GLib.TIME_SPAN_SECOND;
-        do {
-            await paintFrame();
-            const y = chip.translation_y;
-            const frame = boxes();
+        const started = GLib.get_monotonic_time();
+        // Sample every paint, even while the probe is waiting on a poll or screenshot.
+        const arrivalPaintId = global.stage.connect('after-paint', (_stage, stageView) => {
+            if (!panel.peek_stage_views().includes(stageView))
+                return;
             const view = focusView();
             const motion = view?.frame && {t: view.frame.t, from: view.frame.from, to: view.frame.to,
                 opacity: view.area.opacity, position: overlayPosition()};
-            samples.push({boxes: frame, y, motion});
-            if (motion && frame[2][0] < start[2][0])
-                await capture('02-opening');
-            if (motion?.opacity > 0 && motion?.opacity < 255)
-                await capture('03-fading-in');
-            if (motion?.opacity === 255)
-                await capture('04-on-motion');
-        } while (arrivalRunning() && GLib.get_monotonic_time() < deadline);
+            samples.push({boxes: boxes(), y: chip.translation_y, motion,
+                paintMs: (GLib.get_monotonic_time() - started) / 1000});
+        });
+        try {
+            focus.start();
+            const deadline = GLib.get_monotonic_time() + 4 * GLib.TIME_SPAN_SECOND;
+            do {
+                await paintFrame();
+                const {boxes: frame, motion} = samples.at(-1);
+                if (motion && frame[2][0] < start[2][0])
+                    await capture('02-opening');
+                if (motion?.opacity > 0 && motion?.opacity < 255)
+                    await capture('03-fading-in');
+                if (motion?.opacity === 255)
+                    await capture('04-on-motion');
+            } while (arrivalRunning() && GLib.get_monotonic_time() < deadline);
+        } finally {
+            global.stage.disconnect(arrivalPaintId);
+        }
         await capture('05-settled');
         const positions = samples.map(sample => sample.boxes[2][0]);
         const drop = samples.slice(1).map(sample => sample.y);
@@ -137,7 +208,8 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
                 frame.position.every((coordinate, i) => coordinate === finalPosition[i])) &&
             onFrames.some(frame => frame.opacity > 0 && frame.opacity < 255) &&
             onFrames.some(frame => frame.opacity === 255) &&
-            drop.every(y => y === 0) && !arrivalRunning() && !box.has_clip, {onFrames, drop});
+            drop.every(y => y === 0) && !arrivalRunning() && !box.has_clip,
+            {onFrames, drop, paintMs: samples.slice(1).map(sample => sample.paintMs)});
 
         const watchPaint = (source, icon, item) => {
             const witness = new PanelLeavePaintWitness();
@@ -149,17 +221,25 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         const neighbors = () => boxes().slice(0, 3);
         const edgeDirection = panel.get_text_direction() === Clutter.TextDirection.RTL ? -1 : 1;
         const shellLog = Gio.File.new_for_path(`${GLib.getenv('PROBE_OUT')}/shell.log`);
-        const observeLeave = async (item, hide, label, source = null, phase = null, playsOff = false) => {
+        const sampleLeave = async (item, hide, label, source, phase, playsOff) => {
+            let passed = true;
+            const checkSample = (name, valid, detail) => {
+                passed = passed && !!valid;
+                check(`${label}: ${name}`, valid, detail);
+            };
             const frames = [{boxes: neighbors()}];
             const bounds = source?.allocation;
             const startPosition = playsOff ? source.get_transformed_position() : null;
             const copyFor = leave => leave?.copy ?? leave?.motion?.area;
-            const offset = shellLog.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size();
             const watch = {};
-            global.stage.connectObject('after-paint', () => {
+            const started = GLib.get_monotonic_time();
+            global.stage.connectObject('after-paint', (_stage, stageView) => {
+                if (!panel.peek_stage_views().includes(stageView))
+                    return;
                 const leave = overflow._leaves.get(item);
                 const copy = copyFor(leave);
-                const frame = {boxes: neighbors(), opacity: copy?.opacity, holding: leave?.motion?.holding};
+                const frame = {boxes: neighbors(), opacity: copy?.opacity, holding: leave?.motion?.holding,
+                    paintMs: (GLib.get_monotonic_time() - started) / 1000};
                 if (playsOff && copy) {
                     const {fade} = leave;
                     frame.position = copy.get_transformed_position();
@@ -177,7 +257,7 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
                 await paintFrame();
                 const leave = overflow._leaves.get(item);
                 const copy = copyFor(leave);
-                check(`${label}: gap is closing`, !!leave);
+                checkSample('gap is closing', !!leave);
                 let witness, repainted = false;
                 if (playsOff && copy) {
                     witness = new PanelLeavePaintWitness();
@@ -186,51 +266,52 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
                     copy.connect('repaint', () => { repainted = true; });
                 }
                 if (source) {
-                    check(`${label}: copy is on the stage with no input or accessible action`,
+                    checkSample('copy is on the stage with no input or accessible action',
                         !!copy && (playsOff ? copy instanceof St.DrawingArea : copy.source === source) &&
                         copy.mapped && !copy.reactive &&
                         copy.accessible_role === Atk.Role.REDUNDANT_OBJECT && copy.translation_y === 0);
-                    check(`${label}: copy keeps the source's last size`, !!copy &&
+                    checkSample("copy keeps the source's last size", !!copy &&
                         copy.allocation.get_width() === Math.round(bounds.get_width()) &&
                         copy.allocation.get_height() === Math.round(bounds.get_height()));
                 } else {
-                    check(`${label}: no copy is created`, !!leave && !copy);
+                    checkSample('no copy is created', !!leave && !copy);
                 }
                 if (phase)
                     await capture(phase);
-                check(`${label}: leave completes`, await poll(() => !overflow._leaves.has(item), 4000));
+                const completed = await poll(() => !overflow._leaves.has(item), 4000);
+                checkSample('leave completes', completed);
                 await paintFrame();
-                if (source) {
-                    const opacities = frames.filter(frame => frame.opacity !== undefined).map(frame => frame.opacity);
-                    check(`${label}: copy fades to zero and is removed`, !box.get_children().includes(copy) &&
-                        !Main.layoutManager.uiGroup.get_children().includes(copy) &&
-                        opacities[0] > 0 && opacities.at(-1) === 0 &&
-                        opacities.every((opacity, i) => !i || opacity <= opacities[i - 1]), opacities);
-                } else {
-                    check(`${label}: only the gap animates`, frames.every(frame => frame.opacity === undefined));
-                }
                 if (playsOff) {
                     const held = frames.filter(frame => frame.holding);
-                    check(`${label}: Focus off motion paints at full opacity while the gap holds`,
+                    checkSample('Focus off motion paints at full opacity while the gap holds',
                         witness?.painted && repainted && held.length >= 2 && held.every(frame => frame.opacity === 255 &&
                             JSON.stringify(frame.boxes) === JSON.stringify(frames[0].boxes)), held);
-                    const copies = frames.filter(frame => frame.position);
-                    check(`${label}: the Focus copy stays centered in the closing slot`,
-                        copies.some(frame => frame.shrink > 0 && frame.opacity > 0) &&
-                        copies.every(({position: [x, y], shrink}) =>
-                            Math.abs(x - (startPosition[0] - edgeDirection * Math.round(-shrink / 2))) < 0.5 &&
-                            Math.abs(y - startPosition[1]) < 0.5), copies);
-                    const fading = copies.filter(frame => frame.fade);
-                    const fadeDuration = Math.floor(adjustAnimationTime(100));
-                    check(`${label}: the Focus copy fades linearly over 100 ms while the slot closes`,
-                        fading.some(frame => frame.opacity > 0 && frame.opacity < 255) &&
-                        fading.some(frame => frame.opacity === 0 && frame.content > 0) &&
-                        fading.every(({opacity, fade}) => fade.duration === fadeDuration &&
-                            fade.mode === Clutter.AnimationMode.LINEAR &&
-                            Math.abs(opacity - Math.round(255 * (1 - fade.elapsed / fade.duration))) <= 1), fading);
                 }
+                checkSample('the bell and Quick Settings stay put', frames.every(frame =>
+                    JSON.stringify(frame.boxes.slice(0, 2)) === JSON.stringify(frames[0].boxes.slice(0, 2))));
+                const removed = !box.get_children().includes(copy) && !Main.layoutManager.uiGroup.get_children().includes(copy);
+                return {frames, startPosition, removed, finishedClosing: completed && leave?.done, passed};
             } finally {
                 global.stage.disconnectObject(watch);
+            }
+        };
+        const observeLeave = async (item, hide, label, source = null, phase = null, playsOff = false) => {
+            const offset = shellLog.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size();
+            const options = {hasSource: !!source, playsOff, fadeDuration: Math.floor(adjustAnimationTime(100)),
+                linear: Clutter.AnimationMode.LINEAR, edgeDirection};
+            const sample = await sampleLeave(item, hide, label, source, phase, playsOff);
+            const paintGap = checkLeaveSamples(sample, label, options, check, sample.passed);
+            // A slow frame can carry Clutter from the start of the fade to its end (or past
+            // the entire slot close) in one tick. Repeat once to get an actual painted sample.
+            if (paintGap) {
+                log(`${label}: retrying after a ${Math.round(paintGap)} ms gap between panel paints skipped the fade`);
+                focus.start();
+                await paintFrame();
+                if (!await poll(() => focus._panel.mapped && !arrivalRunning(), 4000))
+                    throw new Error(`${label}: Focus did not reopen for the leave retry`);
+                await paintFrame();
+                const retry = await sampleLeave(item, hide, label, source, phase, playsOff);
+                checkLeaveSamples(retry, label, options, check, false);
             }
             const input = shellLog.read(null);
             try {
@@ -243,11 +324,6 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
             } finally {
                 input.close(null);
             }
-            const xs = frames.map(frame => edgeDirection * frame.boxes[2][0]);
-            check(`${label}: the clock-side neighbor slides toward the edge in at least three steps`,
-                new Set(xs).size >= 4 && xs.every((x, i) => !i || x >= xs[i - 1]), xs);
-            check(`${label}: the bell and Quick Settings stay put`, frames.every(frame =>
-                JSON.stringify(frame.boxes.slice(0, 2)) === JSON.stringify(frames[0].boxes.slice(0, 2))));
         };
 
         await observeLeave(chip, () => focus.finish(), 'panel leaving: unpinned Focus', focus._panel, '06-leaving', true);

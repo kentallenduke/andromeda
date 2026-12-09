@@ -3,15 +3,20 @@
 from contextlib import redirect_stdout
 import fcntl
 from io import StringIO
+import json
 import os
 from pathlib import Path
+import re
 import signal
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import probe_lanes
 import probe_plan
@@ -150,6 +155,21 @@ class ProbeRunnerTest(unittest.TestCase):
                 runs = [line[line.index('PROBE_STEPS='):].split('SESSION_MODE=')[0]
                         for line in output.splitlines() if 'PROBE_STEPS=' in line]
                 self.assertEqual(runs, expected)
+
+    def test_extension_changes_select_unlock_animation_in_broad_plan(self):
+        source = (probe_plan.ROOT / probe_plan.PROBE).read_text().splitlines()
+        line = next(i for i, value in enumerate(source, 1) if value == "    if (mode === 'lock-timing') {")
+        self.patches[probe_plan.PROBE] = f'@@ -{line} +{line} @@\n'
+        for paths in (['extension.js'], ['extension.js', probe_plan.PROBE]):
+            with self.subTest(paths=paths):
+                self.changed = paths
+                status, output = self.cli('select', 'base', '--scales', 's1667,s2,lt')
+                self.assertEqual(status, 0)
+                self.assertIn('(broad)', output)
+                runs = [line for line in output.splitlines() if 'PROBE_STEPS=' in line and 'unlockAnimation' in line]
+                self.assertEqual(len(runs), 1, output)
+                self.assertTrue(runs[0].startswith('s1667 '), output)
+                self.assertIn('PROBE_STEPS=unlockAnimation PROBE_MODE=unlock-animation SESSION_MODE=user', runs[0])
 
     def test_taskbar_title_helper_variant_does_not_route_probe_modes(self):
         source = (probe_plan.ROOT / probe_plan.PROBE).read_text()
@@ -363,6 +383,112 @@ class ProbeRunnerTest(unittest.TestCase):
         for status, failed in [('PASS', set()), ('ERROR', {'overviewPerf'})]:
             log.write_text(prefix + f'perf: open 0 opacity and monitor geometry computed at most once per frame: {status}\n' + suffix)
             self.assertEqual(results(log, {'overviewPerf'}), (True, failed, set()))
+
+    def perf_report(self, path, *args):
+        report = probe_lanes.HERE.parent / 'perf' / 'probe_report.py'
+        return subprocess.run([sys.executable, '-B', report, path, *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    def write_perf_run(self, path, interactions, frames, dispatches=(), log=''):
+        path.mkdir(exist_ok=True)
+        (path / 'interactions.json').write_text(json.dumps(interactions))
+        (path / 'frames.json').write_text(json.dumps(frames))
+        (path / 'log.txt').write_text(log)
+        header = struct.pack('<I', 0xFDCA975E).ljust(256, b'\0')
+        mark = struct.Struct('<HhiqI4xq24s40s')
+        marks = b''.join(mark.pack(mark.size, 0, 1, time_us * 1000, 10, duration_us * 1000,
+                                  b'Compositor', b'Clutter::FrameClock::dispatch()')
+                         for time_us, duration_us in dispatches)
+        (path / 'gjs.syscap').write_bytes(header)
+        (path / 'mutter.syscap').write_bytes(header + marks)
+
+    def perf_rows(self, report):
+        rows = {}
+        for line in report.splitlines():
+            if line.startswith('alt-tab '):
+                scenario, sub, *values = re.split(r' {2,}', line)
+                rows[scenario, sub] = tuple(values)
+        return rows
+
+    def test_probe_report_uses_a_common_frame_cost_per_row(self):
+        left, right = self.out / 'left', self.out / 'right'
+        interactions, left_frames, right_frames = [], [], []
+        left_marks, right_marks = [], []
+
+        for rep, start in enumerate((10_000, 100_000)):
+            for sub, offset, span in [(None, 0, 40_000), ('press', 0, 20_000), ('release', 20_000, 20_000)]:
+                interactions.append(dict(scenario='alt-tab', rep=rep, sub=sub, t0_us=start + offset,
+                                         t1_us=start + offset + span))
+            for offset, update_us in [(1_000, 12_000), (21_000, 4_000)]:
+                left_frames.append(dict(t_us=start + offset + 500, stage_update_us=update_us))
+                right_frames.append(dict(t_us=start + offset + 500, stage_update_us=4_000))
+                left_marks.append((start + offset, 4_000))
+            right_marks.append((start + 21_000, 12_000))
+
+        self.write_perf_run(left, interactions, left_frames, left_marks)
+        zero = '0.00 / 0.00'
+        for stock_has_dispatch in (False, True):
+            with self.subTest(stock_has_dispatch=stock_has_dispatch):
+                self.write_perf_run(right, interactions, right_frames, right_marks if stock_has_dispatch else ())
+                compared = self.perf_report(left, '--compare', right)
+                rows = {sub: (source, a, b, delta)
+                        for (_, sub), (source, _, _, _, a, b, delta) in self.perf_rows(compared).items()}
+                self.assertEqual(rows['press'], ('stage-update', '100.00 / 100.00', zero, '+100.00 / +100.00'))
+                if stock_has_dispatch:
+                    expected = ('dispatch', zero, '100.00 / 100.00', '-100.00 / -100.00')
+                    self.assertEqual(rows['(scenario)'], expected)
+                    self.assertEqual(rows['release'], expected)
+                else:
+                    self.assertEqual(rows['(scenario)'], ('stage-update', '50.00 / 50.00', zero, '+50.00 / +50.00'))
+                    self.assertEqual(rows['release'], ('stage-update', zero, zero, '+0.00 / +0.00'))
+
+    def test_probe_report_matches_warm_reps_and_chooses_each_frame_cost(self):
+        left, right = self.out / 'left', self.out / 'right'
+        events = [dict(scenario='alt-tab', rep=rep, sub=sub, t0_us=start, t1_us=start + 40_000)
+                  for rep, start in enumerate((10_000, 100_000, 200_000, 300_000)) for sub in (None, 'press')]
+        left_frames = [dict(t_us=11_000, stage_update_us=12_000), dict(t_us=102_000, stage_update_us=12_000),
+                       dict(t_us=204_000, stage_update_us=4_000), dict(t_us=309_000, stage_update_us=12_000)]
+        right_frames = [dict(t_us=13_000, stage_update_us=4_000), dict(t_us=105_000, stage_update_us=4_000),
+                        dict(t_us=207_000, stage_update_us=4_000)]
+        for cold_dispatch in (False, True):
+            with self.subTest(cold_dispatch=cold_dispatch):
+                left_marks = [(100_000, 4_000)]
+                right_marks = [(200_000, 12_000)]
+                if cold_dispatch:
+                    left_marks.append((10_000, 4_000))
+                    right_marks.append((10_000, 12_000))
+                self.write_perf_run(left, events, left_frames, left_marks)
+                self.write_perf_run(right, events[:-2], right_frames, right_marks)
+                compared = self.perf_report(left, '--compare', right)
+                latency = ('1.00 / 3.00', '3.00 / 6.00', '-2.00 / -3.00')
+                if cold_dispatch:
+                    expected = ('dispatch / stage-update', *latency, '0.00 / 50.00', '100.00 / 0.00', '-100.00 / +50.00')
+                else:
+                    expected = ('stage-update', *latency, '100.00 / 50.00', '0.00 / 0.00', '+100.00 / +50.00')
+                self.assertEqual(self.perf_rows(compared), {('alt-tab', sub): expected for sub in ('(scenario)', 'press')})
+
+    def test_probe_report_marks_failed_reps_in_single_run_and_comparison(self):
+        left, right = self.out / 'left', self.out / 'right'
+        events = [dict(scenario='alt-tab', rep=rep, sub=sub, t0_us=start, t1_us=start + 40_000)
+                  for rep, start in enumerate((10_000, 100_000, 200_000)) for sub in (None, 'press')]
+        left_frames = [dict(t_us=11_000, stage_update_us=4_000), dict(t_us=102_000, stage_update_us=12_000)]
+        right_frames = [dict(t_us=13_000, stage_update_us=12_000), dict(t_us=105_000, stage_update_us=4_000),
+                        dict(t_us=207_000, stage_update_us=12_000)]
+        start = 'interaction-perf: alt-tab START\n'
+        failure = 'interaction-perf: alt-tab ran all reps: ERROR {"rep":2,"error":"Error: Alt+Tab did not settle"}\n'
+        self.write_perf_run(left, events[:-2], left_frames, log=start + failure)
+        self.write_perf_run(right, events, right_frames, log=start + 'interaction-perf: alt-tab END reps=3\n')
+
+        status = 'INCOMPLETE alt-tab (rep 2 failed, 2 reps measured)'
+        single = self.perf_report(left)
+        self.assertIn(status, single)
+        self.assertIn('Worst input→paint 1.00 ms / 2.00 ms', single)
+        compared = self.perf_report(left, '--compare', right)
+        self.assertIn(f'A  {status}', compared)
+        expected = ('stage-update', '1.00 / 2.00', '3.00 / 6.00', 'n/a / n/a',
+                    '0.00 / 100.00', '100.00 / 50.00', 'n/a / n/a')
+        self.assertEqual(self.perf_rows(compared),
+                         {('alt-tab (INCOMPLETE)', sub): expected for sub in ('(scenario)', 'press')})
 
     def test_motion_recording_and_post_done_analysis(self):
         path = self.out / 'log.txt'
@@ -665,6 +791,80 @@ while True:
                     if process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait(timeout=5)
+
+    def test_native_profile_is_reaped(self):
+        source = (probe_lanes.HERE / 'runprobe.sh').read_text()
+        cleanup = source[source.index('H= RT= PID='):source.index('# Keep Shell caches')]
+        runner = 'set -e\n' + cleanup + '''
+OUT=$1
+RT=$OUT
+keep_home=1
+PROBE_MUTTER_PROFILE=
+fusermount3() { :; }
+PATH="$2:$PATH"
+echo 12345 > "$RT/probe-shell.pid"
+if [ "$3" = missing ]; then
+    command() { return 1; }
+    start_native
+    exit 0
+fi
+start_native
+while [ ! -s "$RT/perf-pid" ]; do sleep 0.01; done
+case "$3" in
+    normal) stop_native ;;
+    refuses) while kill -0 "$native_pid" 2>/dev/null; do sleep 0.01; done ;;
+    interrupt) while :; do sleep 0.01; done ;;
+esac
+'''
+        perf = self.out / 'perf'
+        perf.write_text(f'#!{sys.executable}\n' + '''
+import os, signal, sys
+from pathlib import Path
+data = Path(sys.argv[-1])
+assert sys.argv[1:-1] == ['record', '-g', '-e', 'cpu-clock:u', '-p', '12345', '-o']
+signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+marker = data.with_name('perf-pid')
+marker.write_text(str(os.getpid()))
+if data.parent.name == 'refuses':
+    sys.exit('mock perf refused to attach')
+data.write_text('mock capture')
+while True:
+    signal.pause()
+''')
+        perf.chmod(0o700)
+        cases = [('normal', None), ('missing', None), ('refuses', None),
+                 ('interrupt', signal.SIGINT), ('interrupt', signal.SIGTERM)]
+        for case, sig in cases:
+            with self.subTest(case=case, signal=sig):
+                root = self.out / (case if sig is None else f'{case}-{sig}')
+                root.mkdir()
+                process = subprocess.Popen(['bash', '-c', runner, 'runner', root, self.out, case],
+                                           stderr=subprocess.PIPE, text=True, start_new_session=True)
+                try:
+                    ready = root / {'missing': 'native-profile-started', 'refuses': 'perf-pid'}.get(case, 'native.perf.data')
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(ready.exists())
+                    if sig:
+                        process.send_signal(sig)
+                    _, stderr = process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, 128 + sig if sig else 0, stderr)
+                    if case != 'missing':
+                        self.assertFalse(Path('/proc', (root / 'perf-pid').read_text()).exists())
+                    if case == 'missing':
+                        self.assertEqual(stderr.splitlines(), ['probe runner: native profiling unavailable (perf is missing)'])
+                        self.assertEqual((root / 'native-perf.log').read_text(), stderr)
+                    elif case == 'refuses':
+                        self.assertEqual(len(stderr.splitlines()), 1)
+                        self.assertIn('native profiling unavailable', stderr)
+                        self.assertIn('mock perf refused to attach', (root / 'native-perf.log').read_text())
+                    else:
+                        self.assertEqual(stderr, '')
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.communicate(timeout=5)
 
 
 if __name__ == '__main__':

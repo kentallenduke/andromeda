@@ -164,6 +164,16 @@ export class QuickSharePanelBase {
         global.display.connectObject('workareas-changed', () => this._queuePosition(), this.actor);
         Main.layoutManager.addTopChrome(this.actor);
         this._addChip(gicon, direction);
+        this.actor.connect('destroy', () => {
+            if (this._destroying)
+                return;
+            this._destroying = true;
+            this.isOpen = false;
+            this._grab = null; // Shell releases the grab on actor destruction.
+            this._stopTracking();
+            this._disconnectPanel();
+            this._removeChip(false);
+        });
     }
 
     get monitor() {
@@ -332,6 +342,8 @@ export class QuickSharePanelBase {
     }
 
     _removeChip(animate) {
+        if (this._chipRemoving)
+            return;
         this._chipRemoving = true;
         this._cancelChipArrival();
         const chip = this._chip;
@@ -520,12 +532,10 @@ export class QuickSharePanelBase {
         }
     }
 
-    _hide(ending = false) {
-        this.isOpen = false;
+    _stopTracking() {
         if (!isDisposed(this._bar))
             this._bar.disconnectObject(this.actor);
         this._bar = null;
-        releasePressedButtons(this.actor);
         if (this._filter)
             Clutter.Event.remove_filter(this._filter);
         this._filter = 0;
@@ -533,6 +543,12 @@ export class QuickSharePanelBase {
             GLib.source_remove(this._positionSource);
         this._positionSource = 0;
         this._unfocused = false;
+    }
+
+    _hide(ending = false) {
+        this.isOpen = false;
+        this._stopTracking();
+        releasePressedButtons(this.actor);
         if (this._grab) {
             const grab = this._grab;
             this._grab = null;
@@ -551,11 +567,19 @@ export class QuickSharePanelBase {
             this._chip.remove_accessible_state(Atk.StateType.EXPANDED);
     }
 
-    destroy(animate = true, animatePanel = animate) {
-        this._hide(true);
+    _disconnectPanel() {
         this._theme.disconnectObject(this.actor);
         global.display.disconnectObject(this.actor);
-        this._chip.disconnectObject(this.actor);
+        if (!this._chipRemoving)
+            this._chip.disconnectObject(this.actor);
+    }
+
+    destroy(animate = true, animatePanel = animate) {
+        if (this._destroying)
+            return;
+        this._destroying = true;
+        this._hide(true);
+        this._disconnectPanel();
         const finish = () => {
             leavingPanels.delete(finish);
             this.actor.remove_all_transitions();

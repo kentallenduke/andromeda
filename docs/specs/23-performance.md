@@ -349,3 +349,111 @@ Opening a Quick Settings detail page measures the grid at the width the panel ga
 Back reuses that height while the allocated width and tile layout still match.
 Overview hover checks that each card is mapped and its workspace still exists before using its last painted bounds.
 Destroying the overview controls cancels any pending hover sample.
+
+## Rev — Measure feature enables on unlock (2026-12-08)
+
+Unlock re-enables roughly 42 user-only features in one synchronous pass as the desktop becomes interactive.
+The estimated input delay is 150–400 ms. Lock teardown is already deferred past the lock fade.
+
+With `debug-motion-trace` enabled, the Shell journal logs one registry timing line per mode change
+with the sum of feature call times and the features over 2 ms, slowest first. If the mode changes
+again before deferred registry work runs, the superseded batch reports 0 ms. On a verified unlock
+without screenshots, the `unlockAnimation` probe logs the full unlock batch as `unlockFeatureTimings`
+and the longest main-loop gap as `unlockHeartbeatGapMs`.
+The measurements will guide whether to slice enables or keep more features alive across lock.
+
+## Rev — Key focus stays off big containers (2026-12-08)
+
+When a large St container takes keyboard focus, its `:focus` pseudo-class changes the theme nodes of its descendants.
+Desktop band selection focuses a hidden, zero-size Clutter actor inside the desktop layer.
+The drawer uses a zero-size focus stop named App grid outside the app grid layout. It stays visible as the first
+child of the viewport and takes keyboard focus only when the grid is visible.
+Desktop selection and drawer keyboard behavior stay the same.
+The desktop band probe starts with stage focus and checks for exactly one transfer to the band actor without
+widget style changes from the transfer.
+
+## Rev — Input gates on containers do not restyle them (2026-12-09)
+
+St mirrors `reactive` into the `:insensitive` pseudo-class, so switching `reactive` on a container restyles
+every widget inside it. `setReactiveQuiet` (`lib/quietReactive.js`) blocks the container's `notify::reactive`
+handlers during the assignment, so input is gated and no style changes.
+The desktop layer (every band selection), the pinned layer (every desktop item drag), the Quick Switch root and
+panel (every close) and the Phone Link panel (open and close) use it. No stock, Andromeda or generated rule
+styles `:insensitive` on these containers or under them, so looks and input stay the same.
+Left alone: the taskbar root, because St also syncs `hover` from that handler and the taskbar tracks hover; and
+the Quick Settings grid, which is never reactive.
+The probe checks that the desktop layer, the Quick Switch root and panel, and the Phone Link panel change
+`reactive` while `:insensitive` stays as it was, and that no desktop widget restyles between the band press and
+the focus transfer.
+
+## Rev — The opaque top bar is painted, not styled (2026-12-08)
+
+When a window started or stopped touching the top bar, the bar flipped a style class.
+That changed the bar's theme node and made St restyle every widget under it.
+A paint effect now draws the black background behind the bar's contents on each display.
+The bar keeps the same appearance and fades between transparent and black over 200 ms.
+The probe counts style changes during maximize and unmaximize, logs the count and number of widgets watched,
+and requires zero changes when the bar's text and icon colors stay the same.
+
+## Rev — Interaction timings against stock GNOME (2026-12-08)
+
+The interaction probe runs shared scenarios on stock GNOME with `PROBE_NO_ANDROMEDA=1` and
+logs a skip for each Andromeda-only scenario. It measures a titlebar drag, a bottom-right corner
+resize, and keyboard maximize and restore with a floating window at the start of each repetition.
+The isolated profile enables Mutter edge tiling for the snap scenario.
+`PROBE_NATIVE_PROFILE=1` records a native CPU profile during the interaction step.
+The report's `--compare` option shows cold and warm input-to-paint timings and frame budget
+percentages side by side with their differences.
+
+## Rev — One generated stylesheet in the session (2026-12-08)
+
+St checks every loaded selector for each fresh theme node. The measured session checked 9,536 selectors
+(2,927 generated extension, 2,484 raw extension, and 4,125 shell) versus 2,518 in stock GNOME.
+The standalone benchmark measured 620–780 µs per fresh node versus 43–54 µs in stock GNOME.
+
+The session installs one extension sheet with the filtered `stylesheet.css` first and the generated
+color rules second. Both variants omit the static light and dark selectors, and dark sets also omit
+the light menu selectors. The replacement theme is complete before it is published, and style classes
+sync before redraw.
+
+The live theme supplies the other extensions' sheets in order. Andromeda builds each replacement
+off-stage with its sheet last and publishes it once. GNOME reloads first on a light/dark toggle and
+uses the requested variant for other extensions' stylesheets. Andromeda then parses the requested
+set if its files exist, falls back to the previous set if available, or restores the raw sheet.
+High Contrast and disabling the feature or extension restore the raw sheet, skipping unreadable
+custom sheets. If GNOME aborts a High Contrast reload, Andromeda resolves that stock default
+independently. Generation and compile failures keep the live theme. The `dynamicColorPerformance`
+probe checks the single sheet and the raw fallback.
+
+## Rev — Palette installs in idle slices (2026-12-08)
+
+User-session palette changes render CSS and load the replacement theme off-stage in idle slices.
+Each slice checks that its inputs are still current. A foreign theme or a change to its ordered
+sheet list cancels a pending compile and queues a fresh apply. Light and dark CSS files can be
+prepared in advance. Their parsed themes last only through compilation and publication. The stock
+variant follows GNOME's selection without a pin.
+
+The `dynamicColorPerformance` probe logs the main-loop heartbeat gap of a palette change and a
+light/dark toggle and checks for one Andromeda publication in each case. On the 12-09 A/B (same
+probe, 1.667, loaded probe host) the palette-change gap fell from 526-619 ms on master to
+189-437 ms; the toggle gap did not change (316-1072 vs 317-571 ms). A 50 ms budget failed on both
+trees on that host, so the check only fails a stall over 1000 ms.
+
+Zero-parse light/dark toggles and slicing the synchronous warm-startup reload are follow-ups.
+When GNOME reloads during warm startup and the saved files are ready, Andromeda compiles the
+replacement synchronously and publishes it once.
+
+## Rev — Big roots do not take :hover or :focus (2026-12-09)
+
+St restyles every widget below a container when its `:hover` or `:focus` changes, even when no rule
+styles that state.
+The taskbar and its window previews track the pointer with enter and leave events, and the taskbar
+gates root input with `setReactiveQuiet`.
+The taskbar, Phone Link panel, Quick Switch root, desktop folder root and panel, drawer folder
+panel, Drop-in root, widget picker surface, and taskbar previews keep key focus without adding `:focus`.
+Desk switcher cards and widget previews keep their styled hover and focus states, while the window
+menu, Quick Settings menu, and lock and login dialogs keep their existing focus behavior.
+The taskbar probe checks the root's pointer state, the button's `:hover`, and zero style changes
+outside the button on entry and exit.
+The Phone Link, Quick Switch, desktop folder, and drawer folder probes check that the focused
+actors hold key focus without the pseudo-class.

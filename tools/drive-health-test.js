@@ -212,15 +212,17 @@ assert(posted.length === 10 && sources.size === 0, 'a late threshold reply after
 const source = read('extension.js');
 const entry = source.match(/^    \['drive-health-notifications', (.*)\],$/m)[0];
 const features = new Function(`return [${entry}];`)();
-const methods = ['_featureKey', '_wantsFeature', '_syncFeatures'].map(name =>
-    source.match(new RegExp(`^    ${name}\\([^\n]*\\) \\{[\\s\\S]*?\n    \\}`, 'm'))[0]);
+const gates = source.slice(source.indexOf('    _featureKey('), source.indexOf('    _unlockFeatureNames('));
+const sync = source.slice(source.indexOf('    _syncFeatures('), source.indexOf('    _restoreDesksSettings()'));
 const modules = new Map([['driveHealth.js', {DriveHealthFeature}]]);
-const extension = new Function('Main', 'FEATURES', 'featureModules', 'soundThemeWrapper',
-    `return {${methods.join(',')}};`)(main, features, modules, {sync() {}});
+const Extension = new Function('Main', 'FEATURES', 'featureModules', 'soundThemeWrapper', 'GLib',
+    `return class {${gates}${sync}};`)(main, features, modules, {sync() {}}, GLib);
+const extension = new Extension();
 let on = false;
 let changed;
 Object.assign(extension, {_loadGeneration: {}, _runtimeEnabled: true, _features: new Map(),
-    _featureErrors: new Set(), _loadedFeatureModules: new Set(), _settingsSignals: [],
+    _featureErrors: new Set(), _loadedFeatureModules: new Set(), _loadingFeatures: new Map(), _settingsSignals: [],
+    _featureTimingBatch: null,
     _settings: {get_boolean: name => name === 'desks-enabled' || name === key && on,
         connect(signal, callback) {
             assert(signal === `changed::${key}`, 'the registry watches the existing settings key');

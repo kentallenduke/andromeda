@@ -9,7 +9,7 @@ const now = () => GLib.get_monotonic_time();
 const GROUP_APP = 'org.probe.PerfGroup';
 const GROUP_DESKTOP_ID = `${GROUP_APP}.desktop`;
 
-export async function spawnPerfWindows(ext, children, {desks, per, maximize, waitForWindow, grouped = false, spare = 1}) {
+export async function spawnPerfWindows(extensionPath, children, {desks, per, maximize, waitForWindow, grouped = false, spare = 1}) {
     const manager = global.workspace_manager;
     const windows = [];
     while (manager.n_workspaces < desks + spare)
@@ -24,7 +24,7 @@ export async function spawnPerfWindows(ext, children, {desks, per, maximize, wai
     for (let d = 0; d < desks; d++) {
         for (let i = 0; i < per; i++) {
             const id = grouped && d === 0 ? GROUP_APP : `org.probe.Perf${d}x${i}`;
-            const argv = ['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`, id];
+            const argv = ['gjs', '-m', `${extensionPath}/tools/probe/taskbar-window.js`, id];
             if (grouped && d === 0 && i === 0)
                 argv.push('--gtk-headerbar');
             const child = launcher.spawnv(argv);
@@ -184,6 +184,178 @@ export async function qsStyleChain(ext, check, {wait, poll, log, featureReady}) 
     }
 }
 
+async function windowInteractions(window, tiling, {run, requireState, requireSoon, view, monitor, monitorIndex,
+    center, move, button, tap, chord, overviewClosed, windowMotionDone}) {
+    const owner = {};
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const area = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
+    let grab = Meta.GrabOp.NONE;
+    let leftPreview = false;
+    let afterMotionPaint;
+    let floating;
+
+    const isFloating = () => !window.get_maximize_flags() && !tiling?.getTile(window);
+    const sameFrame = rect => {
+        const actual = window.get_frame_rect();
+        return ['x', 'y', 'width', 'height'].every(key => Math.abs(actual[key] - rect[key]) <= 1);
+    };
+    // Andromeda's snap assist keeps the drop pending, with the window in the overview, until it is dismissed.
+    const assistOpen = () => Main.overview.visible || Main.overview.visibleTarget;
+    const grabSettled = () => grab === Meta.GrabOp.NONE && (assistOpen()
+        ? !Main.overview.animationInProgress
+        : !tiling?._pendingDrop && windowMotionDone(window));
+    const clearTile = async () => {
+        if (window.get_maximize_flags())
+            window.unmaximize();
+        else if (tiling?.getTile(window))
+            await tiling.untile(window);
+    };
+    const prepare = async () => {
+        requireState(window?.get_window_type() === Meta.WindowType.NORMAL, 'no normal fixture window');
+        requireState(window.get_compositor_private(), 'fixture window was unmanaged');
+        await clearTile();
+        window.activate(global.get_current_time());
+        await requireSoon(() => isFloating() && grabSettled() && global.display.focus_window === window,
+            'floating fixture did not focus and settle');
+        if (!floating) {
+            const {width, height} = window.get_frame_rect();
+            floating = {x: area.x + Math.round(area.width * 0.08), y: area.y + Math.round(area.height * 0.2), width, height};
+        }
+        if (!sameFrame(floating))
+            window.move_resize_frame(true, floating.x, floating.y, floating.width, floating.height);
+        await requireSoon(() => sameFrame(floating) && grabSettled(), 'fixture did not return to its floating frame');
+    };
+    const recover = async () => {
+        Main.overview.hide();
+        if (floating && window.get_compositor_private())
+            await clearTile();
+    };
+    const gesture = async (measure, prefix, start, op, travel, releaseTail = 350) => {
+        const [x, y] = start;
+        const moving = op === Meta.GrabOp.MOVING;
+        move(start);
+        await requireSoon(() => {
+            const actor = window.get_compositor_private();
+            requireState(actor, 'fixture window was unmanaged while waiting for pointer focus');
+            const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+            return picked?.has_pointer && actor.contains(picked);
+        }, 'fixture did not receive pointer focus');
+        try {
+            await measure(`${prefix}press`, time => button(true, time), 60);
+            await measure(`${prefix}motion`, async (time, recordInput) => {
+                if (moving) {
+                    move([x + 24 * scale, y + 12 * scale], time);
+                    recordInput(time);
+                }
+                await requireSoon(() => grab === op, moving ? 'GTK titlebar move grab did not start' :
+                    'GTK bottom-right resize grab did not start');
+                await travel(recordInput);
+            });
+        } finally {
+            await measure(`${prefix}release`, time => button(false, time), releaseTail, grabSettled);
+        }
+    };
+    const paintTimeout = Math.ceil(3000 / view.get_refresh_rate());
+    const pacedMotion = async (start, dx, dy, recordInput) => {
+        for (let i = 1; i <= 60; i++) {
+            await new Promise(resolve => {
+                // On an idle or throttled client, continue without forcing a paint.
+                const timer = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, paintTimeout, () => {
+                    afterMotionPaint = null;
+                    resolve();
+                });
+                afterMotionPaint = () => {
+                    afterMotionPaint = null;
+                    GLib.Source.remove(timer);
+                    resolve();
+                };
+                const time = now();
+                move([Math.round(start[0] + dx * i / 60), Math.round(start[1] + dy * i / 60)], time);
+                recordInput(time);
+            });
+        }
+    };
+    const room = (start, size, end) => end - start - size - Math.round(64 * scale);
+    const superArrow = symbol => time => chord(symbol, [Clutter.KEY_Super_L], time);
+
+    global.display.connectObject('grab-op-begin', (_display, grabbed, op) => {
+        if (grabbed === window)
+            grab = op;
+    }, 'grab-op-end', (_display, grabbed) => {
+        if (grabbed === window)
+            grab = Meta.GrabOp.NONE;
+    }, owner);
+    global.window_manager.connectObject('show-tile-preview', (_wm, target, rect, index) => {
+        leftPreview = target === window && index === monitorIndex && rect.x === area.x && rect.width < area.width;
+    }, 'hide-tile-preview', () => { leftPreview = false; }, owner);
+    global.stage.connectObject('after-paint', (_stage, paintedView) => {
+        if (paintedView === view)
+            afterMotionPaint?.();
+    }, owner);
+    try {
+        await run('window-drag', async measure => {
+            await prepare();
+            const start = titlebarDragStart(window);
+            const dx = Math.min(600, room(floating.x, floating.width, area.x + area.width));
+            await gesture(measure, '', start, Meta.GrabOp.MOVING,
+                recordInput => pacedMotion([start[0] + 24 * scale, start[1] + 12 * scale],
+                    dx - 24 * scale, -12 * scale, recordInput));
+            requireState(isFloating() && window.get_frame_rect().x >= floating.x + dx - 48 * scale,
+                'fixture did not move across the desktop and stay floating');
+        }, recover);
+        await run('window-resize', async measure => {
+            await prepare();
+            // GTK's client-side resize band extends beyond the frame into its shadow.
+            const frame = window.get_frame_rect();
+            const start = [frame.x + frame.width + 2 * scale, frame.y + frame.height + 2 * scale];
+            const delta = Math.min(Math.round(300 / Math.SQRT2), room(start[0], 0, area.x + area.width),
+                room(start[1], 0, area.y + area.height));
+            await gesture(measure, '', start, Meta.GrabOp.RESIZING_SE, recordInput => pacedMotion(start, delta, delta, recordInput));
+            const {width, height} = window.get_frame_rect();
+            requireState(isFloating() && width >= floating.width + delta - 4 && height >= floating.height + delta - 4,
+                'fixture did not grow from its bottom-right corner and stay floating');
+        }, recover);
+        await run('window-maximize', async measure => {
+            await prepare();
+            await measure('maximize', superArrow(Clutter.KEY_Up), 400, () => window.is_maximized() && grabSettled());
+            await measure('unmaximize', superArrow(Clutter.KEY_Down), 400,
+                () => isFloating() && sameFrame(floating) && grabSettled());
+        }, recover);
+        await run('window-snap', async measure => {
+            await prepare();
+            leftPreview = false;
+            const moveTo = (point, recordInput) => {
+                const time = now();
+                move(point, time);
+                recordInput(time);
+            };
+            await gesture(measure, '', titlebarDragStart(window), Meta.GrabOp.MOVING, async recordInput => {
+                moveTo([monitor.x, center[1]], recordInput);
+                await requireSoon(() => leftPreview, 'Mutter did not arm the left-edge tile preview');
+                if (tiling?.handlesHalfTiles)
+                    await requireSoon(() => tiling._drag?.zone?.side === 'left', "Andromeda did not adopt Mutter's left-edge preview");
+            }, 600);
+            const snappedLeft = () => {
+                if (tiling?.handlesHalfTiles)
+                    return tiling.getTile(window) === 'left' && tiling._windows.get(window)?.tile?.side === 'left';
+                const frame = window.get_frame_rect();
+                return window.get_maximize_flags() === Meta.MaximizeFlags.VERTICAL && frame.x === area.x &&
+                    Math.abs(frame.width - area.width / 2) <= 1;
+            };
+            await requireSoon(snappedLeft, 'left-edge preview armed but the window did not snap on release');
+            if (Main.overview.visible || Main.overview.visibleTarget)
+                await measure('dismiss-assist', time => tap(Clutter.KEY_Escape, time), 500, overviewClosed);
+            await gesture(measure, 'restore-', titlebarDragStart(window), Meta.GrabOp.MOVING,
+                recordInput => moveTo(center, recordInput), 600);
+            await requireSoon(isFloating, 'window did not float again after dragging out of its tile');
+        }, recover);
+    } finally {
+        global.stage.disconnectObject(owner);
+        global.window_manager.disconnectObject(owner);
+        global.display.disconnectObject(owner);
+    }
+}
+
 export async function interactionPerf(ext, check, {out, wait, poll, log, featureReady, probeScale, windowMotionDone}) {
     check('interaction-perf: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     const desks = positiveInt('PERF_DESKS', 3);
@@ -195,8 +367,8 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
     const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
     if (scale !== 1)
         await probeScale(check, scale);
-    const features = ext.stateObj._features;
-    const settings = ext.stateObj._settings;
+    const features = ext?.stateObj._features ?? new Map();
+    const extensionPath = ext?.path ?? GLib.getenv('PROBE_EXTENSION_DIR');
     const children = [], interactions = [], frames = [];
     const manager = global.workspace_manager;
     const seat = global.stage.context.get_backend().get_default_seat();
@@ -237,52 +409,67 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
 
     // Fixed tails keep animation and deferred work in the attribution window.
     // Setup input (such as opening the drawer before typing) stays outside it.
-    const run = async (scenario, exercise, recover) => {
+    const run = async (scenario, exercise, recover, needsAndromeda = false) => {
+        if (needsAndromeda && !ext) {
+            log(`SKIP ${scenario} needs Andromeda`);
+            return;
+        }
         log(`interaction-perf: ${scenario} START`);
         for (let rep = 0; rep < reps; rep++) {
             const events = [];
             const measure = async (sub, input, tail = 250, settled = null) => {
                 const t0_us = now();
-                await input(t0_us);
+                const input_us = [];
+                await input(t0_us, time => input_us.push(time));
                 await wait(tail);
                 if (settled)
                     await requireSoon(settled, `${sub} did not settle`);
-                events.push({scenario, rep, sub, t0_us, t1_us: now()});
+                const event = {scenario, rep, sub, t0_us, t1_us: now()};
+                if (input_us.length)
+                    event.input_us = input_us;
+                events.push(event);
             };
             try {
                 await exercise(measure);
+                interactions.push({scenario, rep, sub: null, t0_us: events[0].t0_us, t1_us: events.at(-1).t1_us},
+                    ...events);
             } catch (error) {
-                log(`interaction-perf: ${scenario} SKIP rep=${rep} ${error.message}`);
-                await recover?.();
+                check(`interaction-perf: ${scenario} ran all reps`, false,
+                    {rep, error: String(error)}, false, {fatal: false});
+                try {
+                    await recover?.();
+                } catch (recoveryError) {
+                    check(`interaction-perf: ${scenario} recovered`, false,
+                        {rep, error: String(recoveryError)}, false, {fatal: false});
+                }
                 move(center);
                 await wait(settleMs);
                 return;
             }
-            interactions.push({scenario, rep, sub: null, t0_us: events[0].t0_us, t1_us: events.at(-1).t1_us},
-                ...events);
             await wait(settleMs);
         }
         log(`interaction-perf: ${scenario} END reps=${reps}`);
     };
 
     try {
-        settings.set_boolean('taskbar-always-show', true);
-        settings.set_boolean('app-drawer-enabled', true);
-        await featureReady(ext, 'app-drawer').catch(error => log(`interaction-perf: drawer setup ${error.message}`));
+        if (ext) {
+            const settings = ext.stateObj._settings;
+            settings.set_boolean('taskbar-always-show', true);
+            settings.set_boolean('app-drawer-enabled', true);
+            await featureReady(ext, 'app-drawer').catch(error => log(`interaction-perf: drawer setup ${error.message}`));
+        }
         move(center);
         Main.overview.hide();
         await requireSoon(overviewClosed, 'desktop overview did not close');
         let windows = [];
         try {
-            if (features.has('desks')) {
-                const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
-                const count = new GLib.Variant('i', desks);
-                if (wm.settings_schema.get_key('num-workspaces').range_check(count)) {
-                    wm.set_value('num-workspaces', count);
-                    await requireSoon(() => manager.n_workspaces === desks, 'fixture desk count did not settle');
-                }
+            const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+            const count = new GLib.Variant('i', desks);
+            if (wm.settings_schema.get_key('num-workspaces').range_check(count)) {
+                wm.set_value('num-workspaces', count);
+                await requireSoon(() => manager.n_workspaces === desks, 'fixture desk count did not settle');
             }
-            windows = await spawnPerfWindows(ext, children, {desks, per, grouped: true, spare: 0,
+            windows = await spawnPerfWindows(extensionPath, children, {desks, per, grouped: true, spare: 0,
                 waitForWindow: (d, i, predicate) => requireSoon(predicate, `fixture window ${d}-${i} did not map`)});
         } catch (error) {
             log(`interaction-perf: window fixture setup ${error.message}`);
@@ -337,7 +524,7 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
             await point(wifi.menu.box.get_first_child().get_first_child());
             await measure('back', click, 400, () => !wifi.menu.isOpen && !details.transitioning);
             await closePanel(qs.menu, measure);
-        }, () => recoverPanel(qs));
+        }, () => recoverPanel(qs), true);
         await run('datemenu-open', async measure => {
             requireState(date?.menu, 'date menu is unavailable');
             await openPanel(date, measure);
@@ -365,7 +552,7 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
             await wait(70);
             await measure('open', drawerKey, 550, drawerState(true));
             await measure('close', drawerKey, 450, drawerState(false));
-        }, recoverDrawer);
+        }, recoverDrawer, true);
         await run('drawer-scroll', async measure => {
             await prepareDrawer();
             const adjustment = drawer._scroll.vadjustment;
@@ -384,7 +571,7 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
             await measure('up', scroll(Clutter.ScrollDirection.UP));
             requireState(adjustment.value < down, 'grid did not scroll up');
             await closeDrawer();
-        }, recoverDrawer);
+        }, recoverDrawer, true);
         await run('drawer-type', async measure => {
             await prepareDrawer();
             let query = '';
@@ -398,74 +585,64 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
             tap(Clutter.KEY_BackSpace);
             await requireSoon(() => !drawer._entry.get_text(), 'drawer search did not clear');
             await closeDrawer();
-        }, recoverDrawer);
+        }, recoverDrawer, true);
 
         await run('overview-open', async measure => {
-            requireState(features.get('desks')?._overview, 'desks overview is unavailable');
-            const toggle = time => chord(Clutter.KEY_o, [Clutter.KEY_Super_L], time);
+            const toggle = ext ? time => chord(Clutter.KEY_o, [Clutter.KEY_Super_L], time) : drawerKey;
             await measure('open', toggle, 600, () => Main.overview.visible && !Main.overview.animationInProgress);
             await measure('close', toggle, 500, overviewClosed);
         }, () => Main.overview.hide());
+        const firstWorkspace = () => manager.get_workspace_by_index(0).activate(global.get_current_time());
         await run('desk-switch', async measure => {
-            requireState(features.has('desks') && desks > 1 && windows.length >= 2 * per && manager.n_workspaces > 1,
+            requireState(desks > 1 && windows.length >= 2 * per && manager.n_workspaces > 1,
                 'two populated fixture desks are required');
-            const modifiers = [Clutter.KEY_Super_L, Clutter.KEY_Control_L];
-            for (const [sub, symbol, index] of [['right', Clutter.KEY_bracketright, 1], ['left', Clutter.KEY_bracketleft, 0]]) {
+            const modifiers = ext ? [Clutter.KEY_Super_L, Clutter.KEY_Control_L] : [Clutter.KEY_Super_L];
+            const right = ext ? Clutter.KEY_bracketright : Clutter.KEY_Page_Down;
+            const left = ext ? Clutter.KEY_bracketleft : Clutter.KEY_Page_Up;
+            for (const [sub, symbol, index] of [['right', right, 1], ['left', left, 0]]) {
                 await measure(sub, time => chord(symbol, modifiers, time), 750,
                     () => manager.get_active_workspace_index() === index);
             }
-        }, () => manager.get_workspace_by_index(0)?.activate(global.get_current_time()));
+        }, firstWorkspace);
 
-        const tiling = features.get('window-tiling');
-        const window = windows[0];
-        const drag = async (measure, prefix, target) => {
-            const [x, y] = titlebarDragStart(window);
-            const stScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            move([x, y]);
-            await wait(70);
-            try {
-                await measure(`${prefix}press`, time => button(true, time), 60);
-                await measure(`${prefix}motion`, async time => {
-                    move([x + 24 * stScale, y + 12 * stScale], time);
-                    await requireSoon(() => tiling._drag?.window === window, 'GTK title-bar move grab did not start');
-                    // Cross the grab threshold before moving to the settled target.
-                    await wait(40);
-                    move(target);
-                }, 350);
-            } finally {
-                await measure(`${prefix}release`, time => button(false, time), 600,
-                    () => !tiling._drag && !tiling._pendingDrop && windowMotionDone(window));
-            }
-        };
-        await run('window-snap', async measure => {
-            requireState(tiling && window?.get_window_type() === Meta.WindowType.NORMAL, 'no tiling feature or normal fixture window');
-            requireState(!window.get_maximize_flags() && !tiling.getTile(window), 'fixture is already maximized or tiled');
-            window.activate(global.get_current_time());
-            await requireSoon(() => global.display.focus_window === window && windowMotionDone(window), 'snap fixture did not focus');
-            const floating = window.get_frame_rect();
-            await drag(measure, '', [monitor.x + 2, center[1]]);
-            requireState(tiling.getTile(window) === 'left', 'window did not snap to the left half');
-            // With Snap Assist enabled, the half overview needs dismissal before restoring.
-            if (Main.overview.visible || Main.overview.visibleTarget) {
-                await measure('dismiss-assist', time => tap(Clutter.KEY_Escape, time), 500, overviewClosed);
-            }
-            await drag(measure, 'restore-', center);
-            requireState(!tiling.getTile(window) && !window.get_maximize_flags(), 'window did not restore');
-            window.move_frame(true, floating.x, floating.y);
-        }, () => Main.overview.hide());
+        await windowInteractions(windows[0], features.get('window-tiling'), {run, requireState, requireSoon,
+            view, monitor, monitorIndex, center, move, button, tap, chord, overviewClosed, windowMotionDone});
 
         const switcher = features.get('quick-switch');
+        const stockSwitcher = () => Main.uiGroup.get_children().find(actor =>
+            actor instanceof St.Widget && actor.has_style_class_name('switcher-popup'));
+        const switcherOpened = () => {
+            if (ext)
+                return switcher?._panel?.mapped;
+            const popup = stockSwitcher();
+            return popup?.mapped && popup.opacity === 255;
+        };
+        const switcherClosed = () => ext ? !switcher?._root : !stockSwitcher();
         await run('alt-tab', async measure => {
-            requireState(switcher && per > 1 && windows.length >= per, 'window switcher or fixture windows unavailable');
+            requireState(windows.length > 1 && (!ext || switcher), 'window switcher or fixture windows unavailable');
+            firstWorkspace();
+            const initial = windows[0];
+            initial.activate(global.get_current_time());
+            await requireSoon(() => global.display.focus_window === initial, 'switcher fixture did not focus');
+            const workspace = manager.get_active_workspace();
             setKey(keyboard, Clutter.KEY_Alt_L, true);
             await wait(55);
             try {
-                await measure('press', time => tap(Clutter.KEY_Tab, time), 300);
-                requireState(switcher.isOpen, 'Alt+Tab did not open the switcher');
+                await measure('press', time => tap(Clutter.KEY_Tab, time), 300, switcherOpened);
             } finally {
-                await measure('release', time => setKey(keyboard, Clutter.KEY_Alt_L, false, time), 350, () => !switcher._root);
+                await measure('release', time => setKey(keyboard, Clutter.KEY_Alt_L, false, time), 350, switcherClosed);
             }
-        }, () => switcher?.close(false));
+            await requireSoon(() => {
+                const focused = global.display.focus_window;
+                return focused && focused !== initial && focused.get_workspace() === workspace &&
+                    manager.get_active_workspace() === workspace;
+            }, 'Alt+Tab did not focus another window on the same workspace');
+        }, () => {
+            switcher?.close(false);
+            if (!ext)
+                stockSwitcher()?.destroy();
+        });
+        firstWorkspace();
 
         const taskbar = features.get('taskbar');
         await run('taskbar-hover', async measure => {
@@ -478,7 +655,7 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
             await measure('hover', time => move(target, time), 800,
                 () => taskbar._previews.visible && taskbar._previews.button === icon);
             await measure('leave', time => move(center, time), 450, () => !taskbar._previews.visible);
-        }, () => taskbar?._previews?.close());
+        }, () => taskbar?._previews?.close(), true);
     } finally {
         global.stage.disconnectObject(owner);
         const pacer = features.get('gc-pacing')?.pacer;

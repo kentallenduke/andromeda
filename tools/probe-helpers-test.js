@@ -239,6 +239,30 @@ async function main() {
     const extensionStack = [ibusCancellation, '', 'Stack trace:', extensionFrame, gdmFrame].join('\n');
     assert.deepEqual(shellErrorLines(extensionStack, /CRITICAL/), [ibusCancellation],
         'an extension frame keeps the CRITICAL actionable');
+    const ibusTimeout = '(gnome-shell:3511978): GNOME Shell-CRITICAL **: 00:55:32.915: Gio.IOErrorEnum: Timeout was reached';
+    const timeoutStack = origin => [ibusTimeout, '', 'Stack trace:',
+        '  _promisify/proto[asyncFunc]/</<@resource:///org/gnome/gjs/modules/core/overrides/Gio.js:492:45',
+        '  @resource:///org/gnome/shell/ui/init.js:20:20', '  ### Promise created here: ###', origin,
+        '  open@resource:///org/gnome/shell/ui/keyboard.js:1594:34',
+        '  screenKeyboardTheme@file:///extensions/probe@kent/extension.js:3432:18', gdmFrame].join('\n');
+    assert.deepEqual(shellErrorLines(timeoutStack('  _setEngine@resource:///org/gnome/shell/misc/ibusManager.js:283:30'),
+        /CRITICAL/), [], 'a headless IBus engine timeout from stock ibusManager is ignored');
+    assert.deepEqual(shellErrorLines(timeoutStack('  fetch@file:///extensions/andromeda@kent/lib/net.js:10:5'),
+        /CRITICAL/), [ibusTimeout], 'a timeout created by extension code stays actionable');
+    assert.deepEqual(shellErrorLines([ibusTimeout, '', 'Stack trace:', extensionFrame, gdmFrame].join('\n'), /CRITICAL/),
+        [ibusTimeout], 'a timeout without a promise origin stays actionable');
+    const indexer = '(localsearch-extractor-3:65621): Tracker-CRITICAL **: 01:31:10.434: Could not get cursor: The connection is closed';
+    assert.deepEqual(shellErrorLines(indexer, /CRITICAL/), [], 'the file indexer is not a Shell error');
+    const timerBusy = '(gnome-shell:1103177): GNOME Shell-CRITICAL **: 02:22:51.904: Gio.IOErrorEnum: GDBus.Error:' +
+        'org.freedesktop.MalcontentTimer1.Child.Error.Busy: Error opening user file: Database is already open';
+    assert.deepEqual(shellErrorLines([timerBusy, '', 'Stack trace:',
+        '  asyncCallback@resource:///org/gnome/gjs/modules/core/overrides/Gio.js:117:23',
+        '  @resource:///org/gnome/shell/ui/init.js:20:20', '  ',
+        'dbus-daemon[1103088]: [session uid=1000] Activating service name=\'org.gtk.vfs.UDisks2VolumeMonitor\''].join('\n'),
+    /CRITICAL/), [],
+    'a busy screen-time database from stock Shell is ignored');
+    assert.deepEqual(shellErrorLines('(gnome-shell:1): Tracker-CRITICAL **: 01:31:10.434: x', /CRITICAL/).length, 1,
+        'Tracker messages from the Shell itself stay actionable');
 
     const topBarStageViewWarning = new Function(`${between('function topBarStageViewWarning(', '\nasync function topBarIconMotion(')}
         return topBarStageViewWarning;`)();

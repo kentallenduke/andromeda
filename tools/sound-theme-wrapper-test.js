@@ -475,15 +475,21 @@ try {
     assert(player.play_from_file(file('/shell/sounds/device-added.oga')) === undefined && playback.length === before,
         'the real resolver suppresses a disabled device-added without any fallback playback');
     const modules = new Map([[entry[1][0], {SoundThemeFeature: Feature}]]);
-    const sync = new Function('FEATURES', 'featureModules', 'soundThemeWrapper',
-        `return {${source.match(/    _syncFeatures\(\) \{[\s\S]*?\n    \}/)[0]}}._syncFeatures;`)([entry], modules, owner.wrapper);
-    let mode = 'user';
-    const extension = {_features: new Map([['sound-theme', feature]]), _settings: {get_boolean: () => true},
-        _wantsFeature: (_name, modes) => modes.includes(mode), _featureErrors: new Set(), _loadedFeatureModules: new Set()};
+    const sessionMode = {currentMode: 'user'};
+    const sync = source.slice(source.indexOf('    _syncFeatures('), source.indexOf('    _restoreDesksSettings()'));
+    const Extension = new Function('Main', 'FEATURES', 'featureModules', 'soundThemeWrapper', 'GLib',
+        `return class {${sync}};`)({sessionMode}, [entry], modules, owner.wrapper, GLib);
+    const extension = Object.assign(new Extension(), {
+        _features: new Map([['sound-theme', feature]]), _settings: {get_boolean: key => key !== 'debug-motion-trace'},
+        _wantsFeature: (_name, modes) => modes.includes(sessionMode.currentMode), _featureErrors: new Set(),
+        _loadedFeatureModules: new Set(), _loadingFeatures: new Map(), _featureTimingBatch: null,
+    });
     writes = owner.calls.length;
     assert(!fileOperations(() => {
-        for (mode of ['unlock-dialog', 'user'])
-            sync.call(extension);
+        for (const mode of ['unlock-dialog', 'user']) {
+            sessionMode.currentMode = mode;
+            extension._syncFeatures();
+        }
     }).length && owner.calls.length === writes && extension._features.get('sound-theme') === feature &&
         Player.prototype.play_from_file !== original && !exists(`${wrapped}/message.oga`),
     'lock and unlock keep the feature and patch without filesystem operations or settings writes');

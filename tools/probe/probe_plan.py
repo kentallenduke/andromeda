@@ -354,8 +354,9 @@ def plan(base, override):
     edits, classes, new, touched, guarded = diff_details(changes)
     areas = data['areas']
     names, css_hit = mapped_areas(changes, areas, classes)
+    registry_changed = 'extension.js' in changes
     broad = (len(names) > 4 or ('stylesheet.css' in changes and not css_hit)
-             or bool(changes.keys() & {'extension.js', 'metadata.json'}))
+             or registry_changed or 'metadata.json' in changes)
     run = probe_dispatch()
     order, inferred_modes, startup = probe_metadata(run)
     if guarded.get('gdm'):
@@ -382,6 +383,8 @@ def plan(base, override):
     if ((not broad and 'taskbar-position' in names) or
             changes.keys() & {'features/taskbar.js', 'lib/taskbarTitles.js'}):
         selected.update(areas['taskbar-titles']['steps'])
+    if registry_changed:
+        guarded['unlock-animation'].add('unlockAnimation')
     selected = (selected | new | touched) & order.keys()
     for roots in guarded.values():
         roots.intersection_update(order)
@@ -398,10 +401,11 @@ def plan(base, override):
             raise ValueError('No startup step found in the probe')
         selected.add(startup)
     gdm_startup = GDM_STARTUP in touched or greeter_import_changed(changes)
-    return names, broad, new, make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup)
+    return names, broad, new, make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup,
+                                        registry_changed)
 
 
-def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup):
+def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup, registry_changed):
     plans = []
     mode_slots = 2
     routed = set().union(*guarded.values())
@@ -429,15 +433,19 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup
             required_mode = next((mode for mode in GDM_MODES if mode in groups), 'gdm')
             if required_mode not in unfiltered:
                 groups[required_mode].add(GDM_STARTUP)
+        required = {(required_mode, GDM_STARTUP)}
+        if registry_changed and 'unlockAnimation' in groups.get('unlock-animation', ()):
+            required.add(('unlock-animation', 'unlockAnimation'))
+        required_modes = {mode for mode, _ in required}
 
         def seconds(mode, roots):
             if mode in unfiltered:
                 return 30
             return sum(steps[name]['secs'][name] for name in run_steps(mode, roots, steps))
 
-        # Prioritize the greeter startup check, then edited guards and new steps.
+        # Prioritize registry timing checks, then edited guards and new steps.
         modes = sorted((name for name in groups if name),
-                       key=lambda name: (name != required_mode, name not in guarded,
+                       key=lambda name: (name not in required_modes, name not in guarded,
                                          not bool(groups[name] & new), -len(groups[name]), name))
         for mode in modes[mode_slots:]:
             deferred.update(groups.pop(mode) or {mode})
@@ -448,7 +456,7 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup
         while total() > BUDGET:
             candidates = [(mode in guarded, name in new, -steps[name]['secs'][name], name, mode)
                           for mode, roots in groups.items() for name in roots
-                          if (mode, name) != (required_mode, GDM_STARTUP) and
+                          if (mode, name) not in required and
                           name not in step_closure(roots - {name}, steps)]
             _, _, _, name, mode = min(candidates)
             groups[mode].remove(name)

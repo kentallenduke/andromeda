@@ -66,6 +66,9 @@ const label = (text, style, props = {}) => new St.Label({text, style_class: styl
 // No ModalDialog: the root owns the modal grab and all of its actor/source lifetime.
 const WidgetSurface = GObject.registerClass(
 class WidgetSurface extends St.Widget {
+    // The modal grab initially focuses the surface. Keep :focus off its subtree.
+    vfunc_key_focus_in() {}
+
     _init(feature, title, width, height, faceChooser = false) {
         super._init({name: faceChooser ? 'andromeda-widget-faces' : 'andromeda-widget-picker',
             reactive: true, can_focus: true, layout_manager: new Clutter.FixedLayout()});

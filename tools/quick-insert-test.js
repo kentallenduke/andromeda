@@ -174,6 +174,7 @@ const display = {focus_window: null};
 let dictationEnabled = false, dictationShortcut = 'Super+D', beforeCaret = '';
 const captured = [], started = [];
 const dependencies = {Atk, Clutter, St, Main, GLib, Gio, bindCardScrollbar, fold, markUsed, global: {stage, display},
+    QuietFocusWidget: St.Widget,
     PopupMenu: {PopupMenu: Menu, PopupMenuManager: Manager, PopupImageMenuItem: Signals},
     Shell: {ActionMode: {POPUP: 1}}, INSERT_PROVIDERS: providers, Pango: {EllipsizeMode: {END: 1}},
     warmSearchProviders() {}, addSoftShadow(actor, params) { actor.shadow = params; }, addDeviceHairline() {},

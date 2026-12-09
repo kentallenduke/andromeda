@@ -10,21 +10,86 @@ const trayGeometry = new Function(tray.slice(tray.indexOf('function trayStatusGe
 for (const [monitorScale, uiScale] of [[1, 1], [5 / 3, 1], [2, 2]]) {
     for (const textScale of [1, 1.25]) {
         const size = 16.00104921875 * textScale * uiScale;
-        const width = Math.round(size) + 24 * uiScale;
+        // Spec 06 Rev 2026-12-08: 10dp padding per side; Glint is a 24dp circle (wider with Large Text) + 6dp per side.
+        const width = Math.round(size) + 20 * uiScale;
+        const glint = Math.max(24 * uiScale, Math.round(size) + 8 * uiScale) + 12 * uiScale;
         const trayBox = [100, 0, width, 36 * uiScale];
         for (const role of ['clipboard', 'magic-pointer', 'notifications']) {
-            const neighbourBox = [200, 0, role === 'magic-pointer' ? 40 * uiScale : width, 36 * uiScale];
+            const neighbourBox = [200, 0, role === 'magic-pointer' ? glint : width, 36 * uiScale];
             assert(trayGeometry(size, size, trayBox, neighbourBox, role, uiScale).fits,
                 `${monitorScale}/${textScale}: fractional em length, integer glyph and each specified button width`);
             for (const [wrongSize, wrongTray, wrongNeighbour] of [
                 [size + 2, trayBox, neighbourBox],
                 [size, trayBox, [200, 0, neighbourBox[2] + 3, neighbourBox[3]]],
                 [size, trayBox, [200, 0, neighbourBox[2], neighbourBox[3] - 3]],
-                ...(role === 'magic-pointer' ? [[size, [100, 0, width + 3, 36 * uiScale], neighbourBox]] : []),
+                [size, [100, 0, width + 3, 36 * uiScale], neighbourBox],
             ]) {
                 assert(!trayGeometry(size, wrongSize, wrongTray, wrongNeighbour, role, uiScale).fits,
                     'wrong icon sizes, heights and either button width still fail');
             }
+        }
+    }
+}
+
+const panelArrival = read('tools/probe/panelArrival.js');
+const {skippedLeaveFade, checkLeaveSamples} = new Function(panelArrival.slice(panelArrival.indexOf('function skippedLeaveFade('),
+    panelArrival.indexOf('// runprobe.sh supplies')) + '\nreturn {skippedLeaveFade, checkLeaveSamples};')();
+{
+    const linear = 1;
+    const sample = (paintMs, opacity, elapsed) => ({paintMs, opacity, fade: {duration: 100, mode: linear, elapsed}});
+    const start = sample(400, 255, 0);
+    const gap = (...frames) => skippedLeaveFade(frames, 100, linear);
+    assert.equal(gap(start, {...start, paintMs: 416}, {paintMs: 970}), 554,
+        'retry when the panel skips both the fade and slot close after the first tick');
+    assert.equal(gap(start, sample(525, 0, 100)), 125,
+        'retry when the panel skips the fade but still paints the closing slot');
+    assert.equal(gap(start, sample(432, 0, 100)), 0, 'a fade that jumps within one ordinary frame still fails');
+    assert.equal(gap(start, sample(416, 214, 16), sample(999, 0, 100)), 0,
+        'a subsequent paint gap does not erase an observed intermediate opacity');
+    assert.equal(gap(start, sample(600, 255, 0)), 0, 'an unchanged fade after a long paint gap still fails');
+    assert.equal(skippedLeaveFade([start, {paintMs: 970}], 100, 2), 0, 'the fade must match the expected mode');
+    assert.equal(skippedLeaveFade([start, {paintMs: 970}], 200, linear), 0, 'the fade must match the expected duration');
+}
+
+{
+    const linear = 1;
+    const options = {hasSource: true, playsOff: true, fadeDuration: 100, linear, edgeDirection: 1};
+    const boxes = x => [[], [], [x]];
+    const copy = (paintMs, x, opacity, elapsed, shrink) => ({paintMs, opacity, shrink, boxes: boxes(x),
+        position: [200 - Math.round(-shrink / 2), 10], content: 30 - shrink,
+        fade: {duration: 100, mode: linear, elapsed}});
+    const baseline = {boxes: boxes(100)};
+    const start = copy(400, 100, 255, 0, 0);
+    const middle = copy(450, 104, 128, 50, 4);
+    const zero = copy(525, 115, 0, 100, 15);
+    const removed = {paintMs: 700, boxes: boxes(130)};
+    const failures = [];
+    const verify = (frames, allowRetry = true, finishedClosing = true) => {
+        failures.length = 0;
+        return checkLeaveSamples({frames: [baseline, ...frames], startPosition: [200, 10], removed: true, finishedClosing},
+            'Focus leave', options, (name, passed) => { if (!passed) failures.push(name); }, allowRetry);
+    };
+    assert.equal(verify([start, middle, zero, removed]), 0, 'a fully sampled leave finishes on its first attempt');
+    assert.deepEqual(failures, []);
+    assert.equal(verify([start, zero, removed]), 125, 'retry when a paint gap hides the fade and still samples the slot');
+    assert.equal(verify([start, removed]), 300, 'retry when a paint gap hides both the fade and slot close');
+    assert.deepEqual(failures, []);
+    assert.equal(verify([start, {...zero, paintMs: 432}, removed]), 0, 'an ordinary frame gap cannot excuse missing samples');
+    assert(failures.some(name => name.includes('linearly')));
+    assert.equal(verify([start, removed], true, false), 0, 'an unfinished slot close cannot be retried');
+    assert(failures.length > 0);
+    assert.equal(verify([start, removed], false), 0, 'a second paint gap fails the retry');
+    assert(failures.length > 0);
+    for (const [frames, name] of [
+        [[start, {...zero, fade: {...zero.fade, elapsed: 80}}, removed], 'linearly'],
+        [[{...start, position: [202, 10]}, zero, removed], 'centered'],
+        [[start, {...zero, boxes: boxes(99)}, removed], 'clock-side neighbor'],
+        [[{...middle, paintMs: 384, boxes: baseline.boxes}, start, zero, removed], 'fades to zero'],
+    ]) {
+        assert.equal(skippedLeaveFade(frames, 100, linear), 125, 'fixture includes a paint gap');
+        for (const allowRetry of [true, false]) {
+            assert.equal(verify(frames, allowRetry), 0, `${name}: a sampled violation cannot trigger a retry`);
+            assert(failures.some(failure => failure.includes(name)), `${name}: report the violating samples`);
         }
     }
 }
@@ -155,5 +220,5 @@ async function sample({duration = 200, growth = true, clip = false, stuck = fals
     assert((await sample({animate: false})).passed, 'animations off still requires real height growth');
     for (const failure of [{growth: false}, {clip: true}, {stuck: true}])
         assert(!(await sample(failure)).passed, 'missing growth, persistent clipping or a stuck transition still fails');
-    console.log('probe geometry: rounded status glyphs, Glint footprint, painted group heights, effective duration and strict failures PASS');
+    console.log('probe geometry: rounded status glyphs, Glint footprint, Focus fade sampling, painted group heights and strict failures PASS');
 })().catch(error => { throw error; });

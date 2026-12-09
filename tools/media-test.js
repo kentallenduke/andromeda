@@ -2,6 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {marqueeMotion} from '../lib/labelMarqueeMath.js';
+import {quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 
 function assert(condition, message = 'assertion failed') {
@@ -549,40 +550,38 @@ function raising() {
 }
 async function colors() {
     const {Hct} = await import('../lib/material-color-utilities/hct/hct.js');
-    const {QuantizerCelebi} = await import('../lib/material-color-utilities/quantize/quantizer_celebi.js');
     const {SchemeTonalSpot} = await import('../lib/material-color-utilities/scheme/scheme_tonal_spot.js');
-    const {argbFromRgb} = await import('../lib/material-color-utilities/utils/color_utils.js');
-    const colorSource = readSource('../features/dynamicColor.js');
-    const fn = (text, name) => text.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`))[0];
-    const helpers = ['hueDiff', 'wrapDegrees', 'seedColors', 'quantizePixbuf'].map(name => fn(colorSource, name));
-    const {seedColors, quantizePixbuf} = new Function('Hct', 'QuantizerCelebi', 'argbFromRgb',
-        `const GOOGLE_BLUE = 0xff1b6ef3, MIN_CHROMA = 5, ACCENT1_CHROMA = 48;
-         ${helpers.join('\n')} return {seedColors, quantizePixbuf};`)(Hct, QuantizerCelebi, argbFromRgb);
     let idle;
+    let helperUnavailable = false;
     const pixbuf = {width: 2, height: 1, rowstride: 6, get_n_channels: () => 3,
-        get_has_alpha: () => false, get_pixels: () => [255, 0, 0, 255, 0, 0], scale_simple() { return this; }};
+        get_has_alpha: () => false, get_pixels: () => [255, 0, 0, 255, 0, 0]};
     const entry = {source: {}, cancellable: {is_cancelled: () => false}};
+    const prepareSource = source.match(/async function prepareArtScheme\([\s\S]*?\n\}/u)[0];
     const prepare = new Function('GLib', 'Hct', 'SchemeTonalSpot', 'quantizePixbuf', 'seedColors',
-        'withImageFallback', 'decodeImage', 'pixbufFromImage',
-        `${fn(source, 'prepareArtScheme')}\nreturn prepareArtScheme;`)(
+        'withImageFallback', 'decodeImage', 'samplePixbufFallback',
+        `${prepareSource}\nreturn prepareArtScheme;`)(
         {idle_add: (_priority, callback) => { idle = callback; return 17; }},
-        Hct, SchemeTonalSpot, quantizePixbuf, seedColors, (_label, _token, decode) => decode(),
+        Hct, SchemeTonalSpot, quantizePixbuf, seedColors,
+        (_label, _token, decode, fallback) => helperUnavailable ? fallback() : decode(),
         async (file, size, token, options) => {
             assert.equal(file, entry.source);
             assert.equal(token, entry.cancellable);
             assert.equal(size, 112);
-            assert.deepEqual(options, {mode: 'sample', orient: false});
-            return pixbuf;
-        }, image => image);
+            assert.deepEqual(options, {mode: 'seed', orient: false});
+            return {seed: 0xffff0000};
+        }, async () => pixbuf);
+    const scheme = new SchemeTonalSpot(Hct.fromInt(0xffff0000), false, 0);
+    const expected = {primary: scheme.primaryFixed, onPrimary: scheme.onPrimaryFixed, background: scheme.onSurface};
+    assert.deepEqual(await prepare(entry), expected, 'art uses the seed from the helper');
+    assert.equal(idle, undefined, 'the helper path schedules no quantizer on the Shell thread');
+
+    helperUnavailable = true;
     const pending = prepare(entry);
     for (let i = 0; i < 10; i++)
         await Promise.resolve();
-    assert.equal(entry.colorIdle, 17, 'art scheme waits for an idle rather than running in the async I/O callback');
+    assert.equal(entry.colorIdle, 17, 'the stream fallback schedules its quantizer at idle');
     idle();
-    const roles = await pending;
-    const expected = new SchemeTonalSpot(Hct.fromInt(0xffff0000), false, 0);
-    assert.deepEqual(roles, {primary: expected.primaryFixed, onPrimary: expected.onPrimaryFixed,
-        background: expected.onSurface});
+    assert.deepEqual(await pending, expected, 'the stream fallback produces the same roles');
     assert.equal(entry.colorIdle, 0);
     assert.equal(entry.colorResolve, null);
 }
@@ -1295,4 +1294,4 @@ layout();
 carousel();
 seekGeometry();
 pillMarquee();
-console.log('media: art crop sizing, byte uploads, retries, interrupted fades, cancellation, ownership, palette/idle, navigation, playback, raising, carousel, seeking and pill marquee relayout PASS');
+console.log('media: art crop sizing, byte uploads, retries, interrupted fades, cancellation, ownership, palette helper and fallback, navigation, playback, raising, carousel, seeking and pill marquee relayout PASS');

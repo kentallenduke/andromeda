@@ -23,6 +23,7 @@ import {activateProviderResult, calculate, dates, fold, INSERT_PROVIDERS,
     providerTerms, providerText, QuickInsertSources, rank, searchFiles, searchProvider,
     warmSearchProviders} from '../lib/quickInsertSources.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import {QuietFocusWidget} from '../lib/quietFocus.js';
 import {easeActor, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {weatherCondition} from '../lib/widgets/weather.js';
@@ -244,7 +245,7 @@ export class QuickInsertFeature {
         this._resultCache = new Map();
         this._resultContext = null;
         this._files = this._recents;
-        this._root = container(new St.Widget({reactive: true, accessible_name: 'Drop-in'}));
+        this._root = container(new QuietFocusWidget({reactive: true, accessible_name: 'Drop-in'}));
         this._root.add_constraint(new Clutter.BindConstraint({source: global.stage, coordinate: Clutter.BindCoordinate.ALL}));
         Main.layoutManager.uiGroup.add_child(this._root);
         this._surfaces = container(new St.Widget({width: WIDTH * this._scale()}));

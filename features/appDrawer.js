@@ -35,6 +35,7 @@ import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {IconPlate, IconPlateBackground} from '../lib/iconPlate.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import {QuietFocusBoxLayout} from '../lib/quietFocus.js';
 import {DrawerSurface} from '../lib/drawerSurface.js';
 import {DrawerMotionTrace} from '../lib/drawerMotionTrace.js';
 import {guardAppDrag} from '../lib/appDrag.js';
@@ -800,9 +801,13 @@ export class AppDrawerFeature {
             layout_manager: new Clutter.BinLayout(), x_expand: true});
         this._content.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._grid = new St.Widget({layout_manager: new Clutter.GridLayout({
-            column_homogeneous: true}), x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START,
-            can_focus: true, accessible_name: 'App grid'});
+            column_homogeneous: true}), x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START});
         this._grid.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._grid.remove_accessible_state(Atk.StateType.FOCUSABLE);
+        this._gridFocus = new St.Widget({width: 0, height: 0, reactive: false,
+            x_expand: true, y_expand: true,
+            x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START, accessible_name: 'App grid'});
+        this._grid.bind_property('visible', this._gridFocus, 'can-focus', GObject.BindingFlags.SYNC_CREATE);
         this._grid._delegate = this._gridDropDelegate(this._grid);
         this._gridDragMonitor = {dragMotion: ({source, x, y}) => {
             if (this._gridDrag && this._gridDrag.source === source) {
@@ -836,6 +841,13 @@ export class AppDrawerFeature {
             orientation: Clutter.Orientation.VERTICAL, visible: false, x_expand: true,
             y_expand: true, y_align: Clutter.ActorAlign.START});
         this._results.add_accessible_state(Atk.StateType.HORIZONTAL);
+        // Keep the stop first and visible so St's :first-child never moves to the browse grid.
+        this._content.add_child(this._gridFocus);
+        // An accessibility client can focus the stop directly while search hides the grid.
+        this._gridFocus.connect('key-focus-in', stop => {
+            if (!stop.can_focus)
+                this._entry.grab_key_focus();
+        });
         this._content.add_child(this._browse);
         this._content.add_child(this._results);
         this._scroll = new St.ScrollView({style_class: 'andromeda-drawer-scroll',
@@ -1573,7 +1585,7 @@ export class AppDrawerFeature {
         this._touchClose.cancel();
         this._wheelScroll.stop();
         this._fastScroller.stop(false);
-        const panel = new St.BoxLayout({style_class: 'andromeda-desktop-app-folder andromeda-drawer-folder',
+        const panel = new QuietFocusBoxLayout({style_class: 'andromeda-desktop-app-folder andromeda-drawer-folder',
             orientation: Clutter.Orientation.VERTICAL, reactive: true, can_focus: true,
             opacity: 0, offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
         panel[isLightShell() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
@@ -1742,8 +1754,11 @@ export class AppDrawerFeature {
             return;
         this._closingFolder = null;
         const focus = global.stage.key_focus;
-        if (this._enabled && this.isOpen && focus && view.panel.contains(focus))
-            (this._folderButtons.get(view.id) ?? this._grid).grab_key_focus();
+        if (this._enabled && this.isOpen && focus && view.panel.contains(focus)) {
+            const target = !this._terms.length && this._gridFocus.can_focus
+                ? this._folderButtons.get(view.id) ?? this._gridFocus : this._entry;
+            target.grab_key_focus();
+        }
         view.panel.remove_all_transitions();
         view.wheelScroll.destroy();
         view.panel.destroy();
@@ -2969,7 +2984,7 @@ export class AppDrawerFeature {
             this._sortUndo = null;
             const focus = global.stage.key_focus;
             if (this.isOpen && focus && snackbar.contains(focus))
-                (this._terms.length ? this._entry : this._grid).grab_key_focus();
+                (!this._terms.length && this._gridFocus.can_focus ? this._gridFocus : this._entry).grab_key_focus();
         }, {persistent: true});
         this._sortSnackbar = snackbar;
         snackbar.connect('destroy', () => { this._sortSnackbar = null; });
@@ -3350,6 +3365,8 @@ export class AppDrawerFeature {
         const searching = this._terms.length > 0;
         const finish = () => {
             this._grid.visible = !searching;
+            if (searching && global.stage.key_focus === this._gridFocus)
+                this._entry.grab_key_focus();
             this._results.visible = searching;
             this._results.opacity = 255;
             this._syncRecentRow();
@@ -4639,7 +4656,7 @@ export class AppDrawerFeature {
             [...recent, ...this._gridButtons];
         const index = buttons.indexOf(focus);
         if (key === Clutter.KEY_Menu || key === Clutter.KEY_F10 && event.get_state() & Clutter.ModifierType.SHIFT_MASK) {
-            if (focus === this._grid && !this._terms.length) {
+            if (focus === this._gridFocus && !this._terms.length) {
                 this._openGridMenu(this._gridMenuKeyboardAnchor(), true);
                 return Clutter.EVENT_STOP;
             }
@@ -4696,12 +4713,12 @@ export class AppDrawerFeature {
         if (tab) {
             const backwards = key === Clutter.KEY_ISO_Left_Tab ||
                 event.get_state() & Clutter.ModifierType.SHIFT_MASK;
-            const grid = !this._terms.length ? this._grid : null;
+            const gridFocus = !this._terms.length && this._gridFocus.can_focus ? this._gridFocus : null;
             const actions = snackbar?.get_children().filter(actor => actor.can_focus) ?? [];
-            const controls = [this._entry, secondary, ...buttons, grid, ...actions].filter(Boolean);
+            const controls = [this._entry, secondary, ...buttons, gridFocus, ...actions].filter(Boolean);
             const current = controls.indexOf(inEntry ? this._entry : focus);
             if (current < 0) {
-                const fallback = backwards ? secondary : buttons[0] ?? grid;
+                const fallback = backwards ? secondary : buttons[0] ?? gridFocus;
                 (fallback ?? this._entry).grab_key_focus();
             } else {
                 const next = current + (backwards ? -1 : 1);
@@ -4724,7 +4741,7 @@ export class AppDrawerFeature {
         }
         if (arrows.includes(key) && (!inEntry || key === Clutter.KEY_Up || key === Clutter.KEY_Down)) {
             let next;
-            if (inEntry || focus === this._grid)
+            if (inEntry || focus === this._gridFocus)
                 next = key === Clutter.KEY_Up ? -1 : 0;
             else {
                 const vertical = !this._terms.length && [Clutter.KEY_Up, Clutter.KEY_Down].includes(key);
@@ -4883,6 +4900,7 @@ export class AppDrawerFeature {
         this._handle = this._handleBand = this._panelContent = null;
         this._sheetClip = this._sheetMotion = this._body = this._searchBox = this._searchGap = null;
         this._clearIcon = this._fastScroller = null;
+        this._gridFocus = null;
         this._actor = this._panel = this._entry = this._grid = this._results = this._scroll = null;
         this._gridButtons = this._resultButtons = this._apps = this._appResults = this._providers = null;
         this._gridEntries = null;

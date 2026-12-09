@@ -1165,7 +1165,9 @@ The CSS `:active` tint stays.
     it moves monotonically by one pitch (±1 px), and the row's total length holds the criterion in B.
   - `taskbarPressSquish`: press and hold on the launcher, the phone pill and an app icon: scale < 1 while held, 1 within
     the spring time after release. A drag started after a 200 ms hold hides the source immediately, and the sprite
-    reaches the plate's unscaled width within the spring time.
+    reaches the plate's unscaled width within the spring time. The runner registers the pinned fixture before Shell
+    starts. The probe waits for the bar rebuild before aiming, resolves the live targets for its samples, and waits for
+    release dispatch before closing any panel that opened. It verifies that the grab clears before pressing again.
 - Run at `PROBE_SCALE=1`, `1.6666667 MONITOR=2560x1600`, `2`, and with Large Text, on the bottom and a side bar.
 
 ## Rev — The drawer scrim leaves the taskbar's fillets and seam undimmed (user report, 2026-11-30)
