@@ -8,10 +8,9 @@ designs, reading the code to make sure it made sense, deciding what ships and te
 
 ## On a scale of 1 to 10, how much AI slop is this?
 
-Billions.
+11.
 
-OK, a bit more seriously: judge for yourself. Here are the numbers, including the ones that don't
-flatter it:
+Jokes aside, here are the numbers, including the ones that don't flatter it:
 
 - **It's big.** The extension is well over 100,000 lines of JavaScript. That's far more than most GNOME
   extensions, and a person writing it by hand would have written less code. Agents don't get tired
