@@ -2642,11 +2642,11 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
     css += focusRule('.andromeda-focus-dial', {'color': hex(c.primary), '-focus-accent': hex(c.primary), '-focus-track': tile});
     css += focusRule('.andromeda-focus-check', {'color': hex(c.primary)});
-    css += focusRule('.andromeda-focus-ring',
-        {'color': hex(c.primary), '-focus-track': hex(c.secondaryContainer)});
+    css += focusRule('.andromeda-focus-ring', {'color': hex(c.primary)});
     css += focusRule('.andromeda-focus-dial.andromeda-focus-break, .andromeda-focus-ring.andromeda-focus-break',
         {'color': hex(c.tertiary)});
-    for (const [prefix, colors] of [['#panel', dark], ['#panel.chromeos-status-bar-light', light]]) {
+    for (const [prefix, colors, alpha] of [['#panel', dark, 0.26], ['#panel.chromeos-status-bar-light', light, 0.18]]) {
+        css += focusRule(`${prefix} .andromeda-focus-ring`, {'-focus-fill': rgba(colors.primary, alpha)});
         css += focusRule(`${prefix} .andromeda-focus-ring.andromeda-focus-break`, {'color': hex(colors.tertiary)});
         const chip = `${prefix} .panel-button.andromeda-focus-chip`;
         css += focusRule([':active', ':checked', ':active:hover', ':checked:hover'].map(state => `${chip}${state}`).join(', '),

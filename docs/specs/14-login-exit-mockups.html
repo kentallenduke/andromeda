@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Login screen exit: options</title>
+<meta name="claude:search" content="Animated mockups of how a computer's login screen could leave the display when you restart or power off: today's cut to black, a fade to black, sign-in parts leaving before the wallpaper fades, or the screen turning gray and dimming. Each card plays the sequence on a shared clock with a timeline, a strip of still frames and notes on how it would be built. Dark page with small screen previews and controls for page, action, speed and replay.">
+<style>
+/* VOICE: engineering review board, same chrome as the other Andromeda mockup pages.
+   IDEA: a slow-motion film strip of the last half second before the machine goes down.
+   PICTURE: four small screens on one clock, each with its timeline and five still frames.
+   COLOUR and TYPE: the mockup pages' dark ink; mock screens use the login screen's light wallpaper.
+   LAYOUT: controls, then a 2-up grid of cards, then notes. */
+:root {
+  --bg: #121316; --fg: #e4e6ea; --muted: #9aa0ad; --line: #2c2f36; --card: #1b1d22; --chip: #262a31;
+  --idle: #4cae78; --motion: #5b9cf0; --black: #414753; --ply: #d19a2a; --off: #17191d;
+  --sans: "Adwaita Sans", "Inter", "Cantarell", system-ui, sans-serif;
+  --mono: "Adwaita Mono", "JetBrains Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--sans); overflow-x: clip; }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 28px 16px 56px; }
+h1 { font-size: 26px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.02em; }
+h3 { font-size: 16px; margin: 28px 0 8px; }
+.lede { margin: 0 0 14px; max-width: 90ch; color: var(--muted); }
+.lede b, .note b, .card p b { color: var(--fg); font-weight: 600; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; margin-bottom: 12px; }
+.ctl { display: flex; align-items: center; gap: 8px; }
+.ctl > span { font-size: 12px; color: var(--muted); font-weight: 600; }
+.seg { display: inline-flex; background: var(--chip); border-radius: 999px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--fg); font: 500 13px var(--sans); padding: 6px 12px; border-radius: 999px; cursor: pointer; min-height: 32px; }
+.seg button[aria-pressed="true"] { background: #454b56; }
+.btn { border: 1px solid var(--line); background: var(--card); color: var(--fg); font: 500 13px var(--sans); padding: 6px 14px; border-radius: 999px; cursor: pointer; min-height: 34px; }
+button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 18px; color: var(--muted); font-size: 12px; }
+.legend i { display: inline-block; width: 18px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: grid; gap: 10px; align-content: start; }
+.card.rec { border-color: #4a6fa8; }
+.card h2 { margin: 0; font-size: 16px; }
+.card h2 .tag { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-left: 6px; white-space: nowrap; }
+.card.rec h2 .tag { color: #8ab4f8; }
+.card p { margin: 0; color: var(--muted); font-size: 13px; }
+.card .st { font: 12px/1.45 var(--mono); color: #b9c2d0; background: #121418; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+canvas { display: block; width: 100%; background: #000; }
+canvas.screen { aspect-ratio: 16 / 10; border-radius: 10px; outline: 1px solid var(--line); }
+.strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.strip figure { margin: 0; }
+.strip canvas { aspect-ratio: 16 / 10; border-radius: 5px; outline: 1px solid var(--line); }
+.strip figcaption { font: 11px var(--mono); color: var(--muted); text-align: center; margin-top: 2px; }
+.tl { position: relative; height: 12px; border-radius: 3px; background: var(--off); overflow: hidden; }
+.tl i { position: absolute; top: 0; bottom: 0; }
+.tl b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; }
+.tl u { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255,255,255,.55); }
+.status { font: 12px var(--mono); color: var(--muted); }
+.status .now { color: var(--fg); }
+.note { margin-top: 6px; color: var(--muted); font-size: 13px; max-width: 96ch; }
+.note li { margin: 4px 0; }
+.note code, .lede code { font: 12px var(--mono); color: #c9d2e0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Login screen exit: options</h1>
+<p class="lede">Restart or Power off from the login screen. Today the dialog fades and the top bar slides up, but the sign-in parts and
+  the wallpaper stay until the shell quits, then the screen <b>cuts to black</b>. The black cover that fades the wallpaper in your own
+  session is placed just above the desktop background, and on the login screen the sign-in screen sits above it, so the fade happens
+  out of sight. Every option below finishes inside the <b>500 ms</b> the exit already waits before it tells the system to go ahead, so
+  none of them makes a restart slower. Time 0 is the click on Restart.</p>
+
+<p class="lede" style="padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg)"><b>Picked 2026-12-08: B</b>, for the login screen and for log out, restart and power off from your own session (spec 14 Rev 15).</p>
+
+<div class="controls">
+  <div class="ctl"><span>Page</span><div class="seg" data-key="page">
+    <button data-v="users" aria-pressed="true">Users</button><button data-v="password">Password</button><button data-v="curtain">Clock</button></div></div>
+  <div class="ctl"><span>Action</span><div class="seg" data-key="action">
+    <button data-v="restart" aria-pressed="true">Restart</button><button data-v="off">Power off</button></div></div>
+  <div class="ctl"><span>Speed</span><div class="seg" data-key="speed">
+    <button data-v="1" aria-pressed="true">Real time</button><button data-v="0.25">¼ speed</button></div></div>
+  <button class="btn" id="replay">Replay</button>
+</div>
+<div class="legend">
+  <span><i style="background:var(--idle)"></i>Login screen still</span>
+  <span><i style="background:var(--motion)"></i>Exit motion</span>
+  <span><i style="background:var(--black)"></i>Black (shell quits, Plymouth starts)</span>
+  <span><i style="background:var(--ply)"></i>Plymouth: logo, looping bar, line (Rev 47)</span>
+  <span><i style="background:#fff;width:2px"></i>Time 0 (the click)</span>
+</div>
+
+<div class="grid" id="cards"></div>
+
+<h3>Notes</h3>
+<ul class="note">
+  <li><b>Where the time goes.</b> The 500 ms wait before the hand-off and the 300 ms top bar slide are in <code>lib/sessionExit.js</code>
+    today. When the screen goes black after the hand-off, and when Plymouth draws, depends on the machine; the 0.9 s and 1.7 s used here
+    are illustrations, not measurements.</li>
+  <li><b>Animations off</b> (Accessibility or Settings): every option cuts to black at the click, the same as the session exit does now.
+    With Reduce motion, B keeps its fade and drops the shrink.</li>
+  <li>After a sign out the login screen fades in from black (spec 07 Rev 40). B on the login screen is that fade-in played backwards.</li>
+  <li><b>Your own session gets B too</b> (spec 14 Rev 15): windows close as today, and the desktop icons and widgets fade and
+    shrink with them; then the taskbar and top bar leave and the wallpaper fades to black over 250 ms.</li>
+</ul>
+</div>
+
+<script>
+{
+const W = 1280, H = 800, BAR = 36;
+const T0 = -1.0, T1 = 3.0, HANDOFF = .5, CUT = .9, PLY = 1.7;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const ease = x => { x = clamp(x); return 1 - (1 - x) ** 3; };          // ease-out cubic
+const inq = x => { x = clamp(x); return x * x; };                     // ease-in quad
+const dec = x => { x = clamp(x); return 1 - (1 - x) ** 2; };          // decelerate
+
+const S = {page: 'users', action: 'restart', speed: 1};
+
+/* Each option maps time t (s after the click) to what the screen shows:
+   {parts, scale, barDy, veil, gray, dim}. Before the hand-off the login screen is drawn with those; after CUT (today)
+   or once the veil is full the screen is black, and from PLY Plymouth draws. */
+const OPTIONS = [
+  {id: 'Today', title: 'Cut to black', tag: 'now',
+    text: 'The dialog fades and the top bar slides up. The sign-in parts and the wallpaper stay put until the shell quits, then the screen <b>cuts</b> to black.',
+    build: 'Nothing to build. The black cover fades in, but behind the sign-in screen.',
+    segs: [['idle', T0, 0], ['motion', 0, .3], ['idle', .3, CUT], ['black', CUT, PLY], ['ply', PLY, T1]],
+    at: t => ({barDy: ease(t / .3), black: t >= CUT})},
+  {id: 'A', title: 'Fade to black', tag: 'simplest',
+    text: 'The top bar slides up as today, and the whole screen, wallpaper and sign-in parts together, fades to black over 300 ms. The same fade as the boot\'s login fade-in (Rev 40), in reverse.',
+    build: 'lib/sessionExit.js: in gdm mode, put the black cover above the sign-in screen instead of above the background, and fade it over 300 ms from 100 ms. Black at 400 ms.',
+    segs: [['idle', T0, 0], ['motion', 0, .4], ['black', .4, PLY], ['ply', PLY, T1]],
+    at: t => ({barDy: ease(t / .3), veil: dec((t - .1) / .3)})},
+  {id: 'B', title: 'Sign-in parts first, then the wallpaper', tag: 'recommended', rec: true,
+    text: 'The avatars, clock or password field fade and shrink slightly (150 ms, like a window closing), then the top bar slides up and the wallpaper fades to black. The same order as leaving your session: contents, bars, wallpaper.',
+    build: 'lib/sessionExit.js: in gdm mode, fade the sign-in screen to 0 and scale it to 0.96 about its center (150 ms), then start the top bar slide and the cover above it as in A (250 ms). Black at 500 ms, the hand-off moment.',
+    segs: [['idle', T0, 0], ['motion', 0, .5], ['black', .5, PLY], ['ply', PLY, T1]],
+    at: t => ({parts: 1 - inq(t / .15), scale: 1 - .04 * ease(t / .15), barDy: ease((t - .15) / .3), veil: dec((t - .25) / .25)})},
+  {id: 'C', title: 'Turn gray and dim', tag: 'ChromeOS-like',
+    text: 'Everything stays where it is, top bar included, loses its color over 300 ms and dims to black by 450 ms, close to how ChromeOS dims the screen when you hold the power button to shut down.',
+    build: 'A desaturate and a brightness effect on the whole stage for half a second: an offscreen copy of a 2560x1600 screen each frame. Heaviest of the three; it would need a frame-time check at 1.667.',
+    segs: [['idle', T0, 0], ['motion', 0, .45], ['black', .45, PLY], ['ply', PLY, T1]],
+    at: t => ({gray: clamp(t / .3), dim: dec(t / .45), still: true})},
+];
+
+/* ---- Drawing ---- */
+const wallCache = {};
+function wallpaper() {
+    if (wallCache.c)
+        return wallCache.c;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    x.fillStyle = '#c9d6e6'; x.fillRect(0, 0, W, H);
+    for (const [cx, cy, r, col] of [[220, 160, 620, '#8fb3d9'], [1080, 220, 560, '#f0c2a4'], [780, 760, 640, '#a9cdb9'], [120, 780, 420, '#b8a9d9']]) {
+        const g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
+        g.addColorStop(0, col); g.addColorStop(1, 'rgba(201,214,230,0)');
+        x.fillStyle = g; x.fillRect(0, 0, W, H);
+    }
+    x.fillStyle = 'rgba(0,0,0,.22)'; x.fillRect(0, 0, W, H);    // the login screen's scrim
+    wallCache.c = c;
+    return c;
+}
+
+function text(x, s, px, y, weight = 500, alpha = 1, cx = W / 2) {
+    x.fillStyle = `rgba(255,255,255,${alpha})`;
+    x.font = `${weight} ${px}px system-ui, sans-serif`;
+    x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(s, cx, y);
+}
+
+function avatar(x, cx, cy, r, letter, col) {
+    x.fillStyle = col; x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.fill();
+    text(x, letter, r * .9, cy + 2, 400, 1, cx);
+}
+
+function drawParts(x, page) {
+    if (page === 'users') {
+        const users = [['S', 'Sam', '#5a6f8f'], ['A', 'Alex', '#7a5f8a'], ['J', 'Jordan', '#4f7f6c']];
+        users.forEach(([l, n, c], i) => {
+            const cx = W / 2 + (i - 1) * 230;
+            avatar(x, cx, 380, 72, l, c);
+            text(x, n, 22, 486, 500, 1, cx);
+        });
+    } else if (page === 'password') {
+        avatar(x, W / 2, 300, 72, 'S', '#5a6f8f');
+        text(x, 'Sam', 24, 406);
+        x.fillStyle = 'rgba(255,255,255,.22)'; x.beginPath(); x.roundRect(W / 2 - 170, 448, 340, 52, 26); x.fill();
+        x.strokeStyle = 'rgba(255,255,255,.85)'; x.lineWidth = 2; x.stroke();
+        x.fillStyle = '#fff';
+        for (let i = 0; i < 6; i++) { x.beginPath(); x.arc(W / 2 - 140 + i * 18, 474, 5, 0, Math.PI * 2); x.fill(); }
+        text(x, 'Session: GNOME', 15, 532, 600, .9);
+    } else {
+        text(x, '8:38', 132, 360, 300);
+        text(x, 'Tuesday, December 8', 26, 438, 500, .95);
+        text(x, 'Swipe up or press any key', 15, 740, 500, .8);
+    }
+}
+
+function drawTopBar(x, dy) {
+    x.save();
+    x.translate(0, -BAR * dy);
+    x.fillStyle = 'rgba(0,0,0,.12)'; x.fillRect(0, 0, W, BAR);
+    x.fillStyle = '#fff'; x.font = '600 15px system-ui, sans-serif'; x.textAlign = 'left'; x.textBaseline = 'middle';
+    x.fillText('8:38   Tue, Dec 8', 18, BAR / 2);
+    // Accessibility, network, battery, power: plain glyphs.
+    let rx = W - 26;
+    x.beginPath(); x.arc(rx, 18, 7, -Math.PI * .3, Math.PI * 1.3); x.lineWidth = 2; x.strokeStyle = '#fff'; x.stroke();
+    x.fillRect(rx - 1, 9, 2, 8);
+    rx -= 40; x.beginPath(); x.roundRect(rx - 12, 12, 22, 12, 3); x.stroke(); x.fillRect(rx - 10, 14, 15, 8); x.fillRect(rx + 10, 15, 2, 6);
+    rx -= 34; x.beginPath(); x.moveTo(rx, 25); x.arc(rx, 25, 13, -Math.PI * .75, -Math.PI * .25); x.closePath(); x.fill();
+    rx -= 34; x.beginPath(); x.arc(rx, 12, 3, 0, Math.PI * 2); x.fill(); x.fillRect(rx - 7, 16, 14, 2.5); x.fillRect(rx - 1.5, 16, 3, 9);
+    x.restore();
+}
+
+function drawDialog(x, a, action) {
+    if (a <= 0)
+        return;
+    x.save();
+    x.globalAlpha = a;
+    x.fillStyle = 'rgba(0,0,0,.38)'; x.fillRect(0, 0, W, H);
+    const w = 460, h = 214, l = W / 2 - w / 2, t = H / 2 - h / 2;
+    x.shadowColor = 'rgba(0,0,0,.35)'; x.shadowBlur = 28; x.shadowOffsetY = 6;
+    x.fillStyle = '#2b2d31'; x.beginPath(); x.roundRect(l, t, w, h, 28); x.fill();
+    x.shadowColor = 'transparent';
+    const restart = action === 'restart';
+    x.textAlign = 'left'; x.fillStyle = '#fff'; x.font = '600 24px system-ui, sans-serif'; x.textBaseline = 'alphabetic';
+    x.fillText(restart ? 'Restart' : 'Power Off', l + 32, t + 56);
+    x.fillStyle = 'rgba(255,255,255,.75)'; x.font = '400 16px system-ui, sans-serif';
+    x.fillText(`The system will ${restart ? 'restart' : 'power off'} automatically in 60 seconds.`, l + 32, t + 94);
+    x.fillStyle = 'rgba(255,255,255,.1)'; x.beginPath(); x.roundRect(l + w - 274, t + h - 72, 110, 44, 22); x.fill();
+    x.fillStyle = '#a8c7fa'; x.beginPath(); x.roundRect(l + w - 154, t + h - 72, 122, 44, 22); x.fill();
+    x.textAlign = 'center'; x.textBaseline = 'middle'; x.font = '600 15px system-ui, sans-serif';
+    x.fillStyle = '#fff'; x.fillText('Cancel', l + w - 219, t + h - 50);
+    x.fillStyle = '#0b2a52'; x.fillText(restart ? 'Restart' : 'Power Off', l + w - 93, t + h - 50);
+    x.restore();
+}
+
+// The click on the confirm button: a short press ripple just before time 0.
+function drawPress(x, t) {
+    if (t < -.18 || t > 0)
+        return;
+    const k = (t + .18) / .18;
+    x.save();
+    x.fillStyle = `rgba(255,255,255,${.35 * (1 - k)})`;
+    x.beginPath(); x.arc(W / 2 + 230 - 93, H / 2 + 107 - 50, 14 + 30 * k, 0, Math.PI * 2); x.fill();
+    x.restore();
+}
+
+function drawPlymouth(x, t, action) {
+    x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+    const ly = Math.round(.382 * H);
+    x.strokeStyle = '#e8e8e8'; x.lineWidth = 7;
+    x.beginPath(); x.arc(W / 2, ly, 30, 0, Math.PI * 2); x.stroke();
+    x.fillStyle = '#e8e8e8'; x.beginPath(); x.arc(W / 2, ly, 9, 0, Math.PI * 2); x.fill();
+    text(x, 'FIRMWARE LOGO', 14, ly + 58, 600, .9);
+    // Rev 47's loop: a pill grows from the left, travels, and leaves on the right every 2 s.
+    const bw = 238, bh = 9, bx = W / 2 - bw / 2, by = Math.round(.7 * H - bh / 2);
+    x.save();
+    x.beginPath(); x.roundRect(bx, by, bw, bh, bh / 2); x.clip();
+    x.fillStyle = 'rgba(255,255,255,.22)'; x.fillRect(bx, by, bw, bh);
+    const p = ((t - PLY) % 2) / 2, pill = 88;
+    const right = -pill + (bw + pill) * p * 1.0 + pill * 1;
+    const a = Math.max(0, right - pill), b = Math.min(bw, right);
+    if (b - a > 1) { x.fillStyle = '#fff'; x.beginPath(); x.roundRect(bx + a, by, b - a, bh, bh / 2); x.fill(); }
+    x.restore();
+    text(x, action === 'restart' ? 'Restarting...' : 'Shutting down...', 16, by + 38, 500, .92);
+}
+
+const scratch = document.createElement('canvas');
+scratch.width = W; scratch.height = H;
+
+function drawLogin(x, st, t) {
+    const s = scratch.getContext('2d');
+    s.setTransform(1, 0, 0, 1, 0, 0);
+    s.drawImage(wallpaper(), 0, 0);
+    const parts = st.parts === undefined ? 1 : st.parts, sc = st.scale || 1;
+    if (parts > 0) {
+        s.save();
+        s.globalAlpha = parts;
+        s.translate(W / 2, H / 2); s.scale(sc, sc); s.translate(-W / 2, -H / 2);
+        drawParts(s, S.page);
+        s.restore();
+    }
+    drawTopBar(s, st.barDy || 0);
+    drawDialog(s, t < 0 ? 1 : 1 - clamp(t / .15), S.action);
+    drawPress(s, t);
+    x.save();
+    if (st.gray || st.dim)
+        x.filter = `grayscale(${st.gray || 0}) brightness(${1 - (st.dim || 0)})`;
+    x.drawImage(scratch, 0, 0);
+    x.restore();
+    if (st.veil > 0) {
+        x.fillStyle = `rgba(0,0,0,${clamp(st.veil)})`;
+        x.fillRect(0, 0, W, H);
+    }
+}
+
+function drawAt(x, opt, t) {
+    x.setTransform(x.canvas.width / W, 0, 0, x.canvas.height / H, 0, 0);
+    if (t >= PLY)
+        return drawPlymouth(x, t, S.action);
+    const st = t < 0 ? {} : opt.at(t);
+    const gone = st.black || st.veil >= 1 || st.dim >= 1 || t >= HANDOFF + .4;
+    if (gone) {
+        x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+        return;
+    }
+    drawLogin(x, st, t);
+}
+
+function phase(opt, t) {
+    if (t < 0) return 'Restart dialog open, click at 0';
+    if (t >= PLY) return `Plymouth: ${S.action === 'restart' ? 'Restarting...' : 'Shutting down...'}`;
+    const seg = opt.segs.find(([, a, b]) => t >= a && t < b);
+    return {idle: 'Login screen still', motion: 'Exit motion', black: 'Black'}[seg ? seg[0] : 'black'];
+}
+
+/* ---- Page ---- */
+const STRIP = [.05, .12, .25, .38, .6];
+const pct = v => `${((v - T0) / (T1 - T0) * 100).toFixed(2)}%`;
+document.getElementById('cards').innerHTML = OPTIONS.map((o, i) => `
+  <section class="card${o.rec ? ' rec' : ''}">
+    <h2>${o.id} · ${o.title}<span class="tag">${o.tag}</span></h2>
+    <canvas class="screen" width="640" height="400" data-i="${i}" role="img" aria-label="${o.id}: ${o.title}, animated"></canvas>
+    <div class="tl">${o.segs.map(([k, a, b]) => `<i style="left:${pct(a)};width:calc(${pct(b)} - ${pct(a)});background:var(--${k === 'ply' ? 'ply' : k})"></i>`).join('')}<u style="left:${pct(0)}"></u><b data-ph="${i}"></b></div>
+    <div class="status"><span class="now" data-now="${i}"></span></div>
+    <div class="strip">${STRIP.map(t => `<figure><canvas width="320" height="200" data-s="${i}" data-t="${t}"></canvas><figcaption>${Math.round(t * 1000)} ms</figcaption></figure>`).join('')}</div>
+    <p>${o.text}</p>
+    <div class="st">${o.build}</div>
+  </section>`).join('');
+
+const screens = [...document.querySelectorAll('canvas.screen')];
+const stills = [...document.querySelectorAll('canvas[data-s]')];
+const heads = [...document.querySelectorAll('[data-ph]')];
+const nows = [...document.querySelectorAll('[data-now]')];
+
+function paintStills() {
+    for (const c of stills)
+        drawAt(c.getContext('2d'), OPTIONS[+c.dataset.s], +c.dataset.t);
+}
+
+let start = performance.now(), base = T0, cur = T0;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function tick(now) {
+    const span = T1 - T0;
+    const t = T0 + ((base - T0) + (now - start) / 1000 * S.speed) % span;
+    cur = t;
+    screens.forEach((c, i) => {
+        drawAt(c.getContext('2d'), OPTIONS[i], t);
+        heads[i].style.left = pct(t);
+        nows[i].textContent = `${t < 0 ? '' : '+'}${Math.round(t * 1000)} ms · ${phase(OPTIONS[i], t)}`;
+    });
+    if (!reduce)
+        requestAnimationFrame(tick);
+}
+
+function restartClock() { start = performance.now(); base = T0; if (reduce) { base = .2; tick(start); } }
+
+for (const seg of document.querySelectorAll('.seg')) {
+    seg.addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        for (const o of seg.children) o.setAttribute('aria-pressed', String(o === b));
+        const k = seg.dataset.key;
+        S[k] = k === 'speed' ? +b.dataset.v : b.dataset.v;
+        if (k !== 'speed') { paintStills(); restartClock(); } else { start = performance.now(); base = cur; }
+    });
+}
+document.getElementById('replay').addEventListener('click', restartClock);
+
+paintStills();
+if (reduce) { base = .2; tick(start); } else requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

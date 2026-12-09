@@ -1067,7 +1067,11 @@ export class QSIconMotionFeature {
                     tile.icon_name = stock.name;
                     tile.gicon = stock.gicon;
                 } else {
+                    // The tile's icon-name never changed under the owned glyph, so an equal write
+                    // stops at the bindings and leaves the cleared St.Icon blank (lock screen).
+                    // Pass through null so the name reaches the inner St.Icon again.
                     tile.gicon = null;
+                    tile.icon_name = null;
                     tile.icon_name = stock.name;
                 }
                 tile.notify(stock.gicon ? 'gicon' : 'icon-name');

@@ -413,3 +413,23 @@ Host test for the layout choice (square vs wide by span), the button set and acc
 and the visibility rule (no per-second tick while off screen). Manager: nested shell, add the widget at 2 × 2
 and 4 × 2, run a short session and a Pomodoro transition, compare with the mockups at scale 1, 1.667, 2 and
 Large Text, dark and light.
+
+## Rev 10 (2026-12-08, user): the top bar ring sits on an accent disc
+
+The user found the running chip's ring hard to see: a 2 px #474747 track on a dark purple bar. Of the
+mockups (Focus canvas, "Top bar Focus ring" boards: A soft circle, B accent circle + track, C accent disc,
+D tonal disc, E lighter track) the user picked **C**.
+
+- While a session runs (the ring is visible), the ring's 24 px circle is filled with the accent at
+  **26 % alpha** on the dark bar and **18 %** on the light bar (`#panel.chromeos-status-bar-light`).
+  The fill reaches the ring's outer edge (radius = half the ring's size).
+- **No track.** The disc's edge stands in for it; only the active arc is drawn (accent, 2 px, round caps;
+  gray in a Pomodoro break as today). At fraction 1 the arc closes the circle as today.
+- Dynamic color: the fill is the bar's own primary (`dark.primary` on `#panel`, `light.primary` on
+  `#panel.chromeos-status-bar-light`) at the same alphas.
+- The icon, the chip's hover/pressed highlight (a 24 px circle since the top bar Googlebook change) and the
+  pulse are unchanged. An inactive chip (pinned, no session) shows no disc, as the ring is hidden.
+
+### Tests and checks
+Host test: `_paint` fills the disc before the arc and draws no track at 0 < fraction < 1. Probe: the focus
+step's running state at scale 1, 1.667 and 2, dark and light bar.

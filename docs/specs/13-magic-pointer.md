@@ -1650,3 +1650,10 @@ The card holds initial focus without a style change. Only focused controls updat
 and the same 2 px inset focus rings paint without changing control sizes.
 The setup probe sends a real Tab in both schemes and checks for a main-loop gap under 50 ms, paint within
 one output period, and zero illustration relayouts or repaints with playback paused.
+
+## *Rev 2026-12-08* The active fill is the Googlebook's 24 x 24 circle (spec 06 Rev 2026-12-08)
+Every one-icon top bar button now highlights as a 24 x 24 circle, as the Googlebook draws its Magic
+Pointer launch chip. Supersedes Rev O's 34 x 26 / 34 x 24 pill: `_circle` and the scale-factor handler
+use 24 x 24 (wider by the glyph's Large Text growth: the glyph's `icon-size` + 8 px, read on the icon's
+`style-changed`), `EnergyEffect` keeps `radius: 12`, and `andromeda-magic-pointer-button` pads 6 px (the
+button's 6 px side borders leave a 24 px highlight around the 24 px fill).

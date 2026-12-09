@@ -466,9 +466,11 @@ const QuickSettingsFeature = load('features/quickSettings.js', 'QuickSettingsFea
         new BindConstraint(grid, BindCoordinate.WIDTH)];
     const constraints = new Set(stock);
     let layouts = 0;
+    const preferredHeights = {344: [533, 546], 688: [1066, 1092]};
     const overlay = new Actor({get_constraints: () => [...constraints],
         add_constraint: constraint => constraints.add(constraint),
-        remove_constraint: constraint => constraints.delete(constraint), queue_relayout: () => layouts++});
+        remove_constraint: constraint => constraints.delete(constraint), queue_relayout: () => layouts++,
+        get_preferred_height: width => preferredHeights[width]});
     const feature = new QuickSettingsFeature({}, {});
     feature._menu = {_overlay: overlay, _boxPointer: pointer};
     feature._grid = grid;
@@ -477,12 +479,12 @@ const QuickSettingsFeature = load('features/quickSettings.js', 'QuickSettingsFea
     const [constraint] = constraints;
     assert(constraints.size === 1 && constraint instanceof AllocationBindConstraint,
         'the popup no longer forwards stock grid and box pointer relayout notifications to the overlay');
-    const box = {height: 120, get_height() { return this.height; },
+    const box = {height: 716, get_height() { return this.height; },
         set_origin(x, y) { Object.assign(this, {x, y}); },
         set_size(width, height) { Object.assign(this, {width, height}); }};
     constraint.vfunc_update_allocation(overlay, box);
-    assert(box.x === 596 && box.y === 50 && box.width === 344 && box.height === 120,
-        'submenu overlay tracks the allocated grid width and the stock offsets without changing height');
+    assert(box.x === 596 && box.y === 50 && box.width === 344 && box.height === 546,
+        'submenu overlay tracks the stock offsets and takes its natural height at the allocated grid width');
     grid.allocation.get_width = () => 688;
     pointer.allocation = {x1: 1160, y1: 84};
     stock[0].offset = 32;
@@ -490,8 +492,8 @@ const QuickSettingsFeature = load('features/quickSettings.js', 'QuickSettingsFea
     stock[1].emit('notify::offset');
     assert(layouts === 1, 'stock deferred offsets still request a fresh overlay allocation');
     constraint.vfunc_update_allocation(overlay, box);
-    assert(box.x === 1192 && box.y === 100 && box.width === 688,
-        'the overlay reads the new allocation at scale 2');
+    assert(box.x === 1192 && box.y === 100 && box.width === 688 && box.height === 1092,
+        'the overlay reads the new allocation and remeasures its height at scale 2');
     assert(constraint.vfunc_update_preferred_size(overlay, 0, -1, 100, 120).every(width => width === 0) &&
         constraint.vfunc_update_preferred_size(overlay, 1, -1, 100, 120).join() === '100,120',
         'the submenu contributes its height without competing with the grid for popup width');

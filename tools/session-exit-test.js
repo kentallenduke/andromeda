@@ -37,18 +37,30 @@ class Emitter {
     }
 }
 const bindCoordinates = {SIZE: 0};
+const animationModes = {EASE_OUT_QUAD: 1, EASE_OUT_CUBIC: 2};
 class BindConstraint {
     constructor(props) { Object.assign(this, props); }
+}
+class Timeline extends Emitter {
+    constructor(props) { super(); Object.assign(this, props); }
+    set_progress_mode(mode) { this.mode = mode; }
+    get_progress() { return this.progress; }
+    start() {}
+    stop() {}
 }
 class Actor extends Emitter {
     constructor(props = {}) {
         super();
         Object.assign(this, {opacity: 255, scale_x: 1, scale_y: 1, pivot_point: {x: 0, y: 0},
-            translation_y: 0, mapped: true, width: 1920, height: 1080, children: [], constraints: []}, props);
+            translation_y: 0, mapped: true, visible: true, width: 1920, height: 1080,
+            children: [], constraints: [], eases: []}, props);
     }
     remove_transition() {}
     remove_all_transitions() {}
-    ease({duration, mode, ...props}) { Object.assign(this, props); }
+    ease({duration, mode, ...props}) {
+        this.eases.push({duration, mode});
+        Object.assign(this, props);
+    }
     set_pivot_point(x, y) { this.pivot_point = {x, y}; }
     add_accessible_state(state) { this.accessibleState = state; }
     add_constraint(constraint) {
@@ -168,9 +180,10 @@ const pushes = [];
 const pops = [];
 const main = {
     panel: new Actor({height: 36, statusArea: {}}), wm: {_destroying: new Set()},
-    layoutManager: {_backgroundGroup: background, overviewGroup: new Actor(),
+    layoutManager: {_backgroundGroup: background, overviewGroup: new Actor(), uiGroup,
         addTopChrome(actor) { uiGroup.add_child(actor); }},
-    overview: {visible: false}, sessionMode: new Emitter(),
+    overview: {visible: false}, sessionMode: Object.assign(new Emitter(), {isGreeter: false}),
+    screenShield: {_dialog: null},
     pushModal(actor, {actionMode}) {
         const previous = grabs.at(-1);
         const grab = Object.assign(new Emitter(), {actor, actionMode, is_revoked: () => grabs.at(-1) !== grab});
@@ -243,8 +256,7 @@ let soundDuration = 1500;
 const {SessionExit, sessionExitHooks, sessionExit: sharedExit, playSessionExit} = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'Meta', 'Shell',
     'St', '_', 'Main', 'ModalDialog', 'Signals', 'global', 'logError', 'soundWait', 'playLogoutSound',
     'isHiddenPlayerWindow', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {SessionExit, sessionExitHooks, sessionExit, playSessionExit};')(
-    {StateType: {HORIZONTAL: 0}}, {AnimationMode: {}, BindConstraint, BindCoordinate: bindCoordinates,
-        Timeline: class extends Emitter { set_progress_mode() {} start() {} stop() {} }},
+    {StateType: {HORIZONTAL: 0}}, {AnimationMode: animationModes, BindConstraint, BindCoordinate: bindCoordinates, Timeline},
     {Subprocess: {new() { throw new Error('a test must never launch kill'); }}, SubprocessFlags: {NONE: 0},
         Credentials: class { get_unix_pid() { return shellPid; } }},
     glib, {WindowType: types}, {ActionMode: actionModes, WindowTracker: {get_default: () => ({get_window_app: window =>
@@ -300,14 +312,32 @@ function disconnected(exit, windows) {
     'all window and actor close signals and tracking are disconnected');
 }
 
+const closeState = actor => [actor.opacity, actor.scale_x, actor.scale_y, actor.pivot_point.x, actor.pivot_point.y];
+const hasState = (actor, state) => closeState(actor).every((value, i) => value === state[i]);
+const closeEases = actor => actor.eases.length === 3 && actor.eases.every(({duration, mode}) =>
+    duration === 150 && mode === animationModes.EASE_OUT_QUAD);
+
 let exit = createExit();
+const desktop = new Actor({name: 'andromeda-desktop', opacity: 240, scale_x: 0.99, scale_y: 0.98});
+desktop.set_pivot_point(0.1, 0.2);
+const desktopState = closeState(desktop);
+background.add_child(desktop);
+const pinned = new Actor({name: 'andromeda-pinned-notes', opacity: 235, scale_x: 0.98, scale_y: 0.99});
+pinned.set_pivot_point(0.2, 0.1);
+const pinnedState = closeState(pinned);
+uiGroup.add_child(pinned);
 let window = new Window({close: true});
 window.onDelete = () => {
     assert(exit.events.length === 1 && exit.events[0].ending,
         'session-exit freezes snapshots before the first window delete');
     assert(grabs.at(-1)?.actor.reactive, 'the shield is already active before the first window delete');
+    assert(hasState(window.actor, [0, 0.8, 0.8, 0.5, 0.5]) && closeEases(window.actor) &&
+        hasState(desktop, [0, 0.96, 0.96, 0.5, 0.5]) && closeEases(desktop),
+    'desktop and window ease about their centers at confirm before the first delete');
 };
 let promise = exit.play();
+assert(hasState(pinned, [0, 0.96, 0.96, 0.5, 0.5]) && closeEases(pinned),
+    'visible pinned notes ease with the desktop at confirm');
 assert(promise === exit.play() && window.deletes === 1, 'idempotence sends one delete');
 const [firstGrab] = pushes;
 const firstShield = firstGrab?.actor;
@@ -337,9 +367,109 @@ assert(await promise, 'handoff succeeds after the wait');
 assert(grabs.at(-1) === firstGrab && firstShield.reactive && cursor.inhibits === 1,
     'the shield and hidden cursor stay through the handoff');
 exit.restore();
+assert(hasState(desktop, desktopState) && !desktop.signals.size, 'restore puts back the desktop opacity, scales and pivot');
+assert(hasState(pinned, pinnedState) && !pinned.signals.size, 'restore puts back the pinned notes opacity, scales and pivot');
+pinned.destroy();
 assert(!cursor.inhibits && cursor.calls === 2, 'restoring the exit shows the cursor once');
 assert(exit.events.length === 2 && !exit.events[1].ending,
     'restoring the exit emits false so snapshot recording can resume');
+
+for (const [animated, reduced] of [[true, false], [true, true], [false, false]]) {
+    exit = createExit(animated);
+    stSettings.reducedMotion = reduced ? 1 : 0;
+    desktop.eases.length = 0;
+    const confirmedAt = now;
+    promise = exit.play();
+    const scale = reduced ? 1 : 0.96;
+    assert(hasState(desktop, [0, scale, scale, 0.5, 0.5]), `desktop alone fades with scale ${scale}`);
+    if (animated) {
+        advance(149);
+        assert(!exit.phases.length && !exit._cover, 'desktop alone holds step two through 149 ms');
+        advance(1);
+        assert(exit.phases[0].at === confirmedAt + 150, 'desktop alone starts step two at 150 ms');
+    } else {
+        assert(!desktop.eases.length && exit.phases[0].at === confirmedAt &&
+            exit._cover._covers.get(background).opacity === 255,
+        'animations off hides the desktop and makes the cover black at confirm');
+    }
+    exit.restore();
+    assert(!await promise && hasState(desktop, desktopState), 'restoring a desktop-only exit resets the layer');
+}
+desktop.destroy();
+
+exit = createExit();
+const emptyConfirmedAt = now;
+promise = exit.play();
+assert(exit.phases[0].at === emptyConfirmedAt && !exit._closeId, 'nothing to move starts step two at confirm');
+exit.restore();
+assert(!await promise, 'an empty exit can be canceled');
+
+exit = createExit();
+const hiddenPinned = new Actor({name: 'andromeda-pinned-notes', visible: false});
+uiGroup.add_child(hiddenPinned);
+promise = exit.play();
+assert(!hiddenPinned.eases.length && !hiddenPinned.signals.size && !hiddenPinned.visible &&
+    hasState(hiddenPinned, [255, 1, 1, 0, 0]) && exit.phases[0]?.at === now,
+    'hidden pinned notes are left alone and do not delay step two');
+exit.restore();
+assert(!await promise, 'an exit with hidden pinned notes can be canceled');
+hiddenPinned.destroy();
+
+for (const [animated, reduced] of [[true, false], [true, true], [false, false]]) {
+    exit = createExit(animated);
+    main.sessionMode.isGreeter = true;
+    stSettings.reducedMotion = reduced ? 1 : 0;
+    const dialog = main.screenShield._dialog = new Actor();
+    uiGroup.add_child(dialog);
+    const signIn = new Actor({opacity: 245});
+    signIn.set_pivot_point(0.1, 0.3);
+    const hidden = new Actor({visible: false});
+    const backdrop = new Actor({name: 'andromeda-login-backdrop', opacity: 180});
+    for (const actor of [signIn, hidden, backdrop])
+        dialog.add_child(actor);
+    const initial = [signIn, hidden, backdrop].map(closeState);
+    const confirmedAt = now;
+    promise = exit.play();
+    const scale = reduced ? 1 : 0.96;
+    assert(hasState(signIn, [0, scale, scale, 0.5, 0.5]) &&
+        (animated ? closeEases(signIn) : !signIn.eases.length),
+    `greeter fades visible sign-in parts with scale ${scale} and animations ${animated}`);
+    assert([hidden, backdrop].every((actor, i) => hasState(actor, initial[i + 1]) && !actor.eases.length),
+        'hidden greeter parts and backdrop layers are untouched');
+    if (animated) {
+        advance(149);
+        assert(!exit.phases.length, 'greeter waits for the sign-in motion');
+        advance(100);
+        assert(exit.phases[0].at === confirmedAt + 150 && !exit._cover,
+            'greeter starts step two at 150 ms and has no cover until 100 ms later');
+        advance(1);
+    }
+    const cover = exit._cover._covers.get(dialog);
+    assert(exit._cover._covers.size === 2 && dialog.get_next_sibling() === cover && cover.get_parent() === uiGroup &&
+        cover.constraints[0].source === stage && cover.width === stage.width && cover.height === stage.height &&
+        cover.accessibleState === 0, 'one accessible stage-sized greeter cover sits above the dialog');
+    if (animated) {
+        const timeline = exit._cover._timeline;
+        assert(cover.opacity === 0 && timeline.duration === 250 && timeline.mode === animationModes.EASE_OUT_QUAD,
+            'the cover starts transparent and fades out the wallpaper over 250 ms with ease-out quad');
+        timeline.progress = 0.75;
+        timeline.emit('new-frame');
+        assert([...exit._cover._covers.values()].every(actor => actor.opacity === 191), 'both covers fade together');
+        timeline.progress = 1;
+        timeline.emit('completed');
+        assert(cover.opacity === 255 && !exit._cover._timeline, 'the fade ends at black');
+    } else {
+        assert(exit.phases[0].at === confirmedAt && cover.opacity === 255 && !exit._cover._timeline,
+            'animations off applies sign-in and cover end states at confirm');
+    }
+    exit.restore();
+    assert(!await promise && cover.destroyed && [signIn, hidden, backdrop].every((actor, i) =>
+        hasState(actor, initial[i]) && !actor.signals.size), 'restore removes the greeter cover and resets the actors');
+    dialog.destroy();
+    main.screenShield._dialog = null;
+    main.sessionMode.isGreeter = false;
+    stSettings.reducedMotion = 0;
+}
 
 for (const animated of [true, false]) {
     exit = createExit(animated);
@@ -520,7 +650,8 @@ promise = exit.play();
 assert(ownClients.every(client => !client.deletes && !client.signals.size) && !requests.length &&
     !exit._windows.size && !exit._pendingWindows.size,
     'Andromeda clients are never deleted, signaled or tracked, even when associated with a browser');
-assert(exit.phases[0]?.ending, 'Andromeda clients alone never hold up step two');
+advance(150);
+assert(exit.phases[0]?.ending, 'Andromeda clients alone allow step two after motion');
 advance(4000);
 assert(await promise && !exit.events.some(event => !event.ending), 'persistent Andromeda clients cannot hit the cap');
 exit.restore();
@@ -624,11 +755,15 @@ assert(!await promise, 'browser wait can be canceled');
 disconnected(exit, [...browsers, ...nonBrowsers, ...excluded]);
 
 exit = createExit();
-new Window({type: types.DESKTOP});
+const visualOnly = new Window({type: types.DESKTOP});
 promise = exit.play();
-assert(exit.phases[0].ending, 'no closable clients starts step two at confirm');
+advance(149);
+assert(!visualOnly.deletes && visualOnly.actor.opacity === 0 && !exit.phases.length,
+    'a visual-only window gets the close motion without a close request');
+advance(1);
+assert(exit.phases[0].ending, 'a visual-only window allows step two after motion');
 exit.restore();
-assert(!await promise, 'empty close set remains cancellable');
+assert(!await promise, 'a visual-only close remains cancellable');
 
 exit = createExit();
 window = new Window();

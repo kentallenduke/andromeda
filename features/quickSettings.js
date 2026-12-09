@@ -65,7 +65,7 @@ class AllocationBindConstraint extends Clutter.Constraint {
         return direction === Clutter.Orientation.HORIZONTAL ? [0, 0] : [minimum, natural];
     }
 
-    vfunc_update_allocation(_actor, box) {
+    vfunc_update_allocation(actor, box) {
         const {x1, y1} = this._source.allocation;
         const x = x1 + this._xBinding.offset;
         const y = y1 + this._yBinding.offset;
@@ -76,8 +76,9 @@ class AllocationBindConstraint extends Clutter.Constraint {
             this._origin = [x, y];
         box.set_origin(...(this._origin ?? [0, 0]));
         const width = this._grid.allocation.get_width();
+        // Measure at the allocated grid width because the overlay requests no width.
         if (Number.isFinite(width))
-            box.set_size(width, box.get_height());
+            box.set_size(width, actor.get_preferred_height(width)[1]);
     }
 });
 

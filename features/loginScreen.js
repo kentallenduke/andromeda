@@ -253,6 +253,7 @@ export class LoginScreen {
         this._incomingVeil = new St.Widget({opacity: 0});
         for (const [index, actor] of [this._blackBackdrop, this._background, this._incomingBackground,
             this._scrim, this._veil, this._incomingVeil, ...this._panelContrast].entries()) {
+            actor.name = 'andromeda-login-backdrop';
             actor.add_accessible_state(Atk.StateType.HORIZONTAL);
             dialog.insert_child_at_index(actor, index);
         }

@@ -518,3 +518,66 @@ At Shell exit, stock panel restoration can leave several shallow relayouts queue
 Mutter 51 removes one entry when the panel leaves the stage, so later entries can reach it after
 destruction. After feature teardown, session cleanup hides the panel and drains layout while the
 panel still belongs to the stage. An ordinary extension disable restores the live panel.
+
+## *Rev 15* Sign-in parts and desktop leave first, then the wallpaper (user pick 2026-12-08)
+User: "When restarting or powering down, the top bar animates out, but the login screen stays until it jumps to
+black. Create some mockups", then, on option B of `14-login-exit-mockups.html`: "Lets do B", "So B for both logging
+out and rebooting". B: what sits on the wallpaper fades and shrinks a little first (150 ms), then the bars leave and
+the wallpaper fades to black. It applies to every exit `sessionExit` plays: log out, restart and power off, from the
+user session and from the login screen. Lock and suspend are untouched. Rev 6/7's order, the window close and the
+hand-off wait stay as they are.
+
+### Cause on the login screen
+`WallpaperCover.show()` puts its cover just above `Main.layoutManager._backgroundGroup`. On the login screen the
+wallpaper and the sign-in parts are all children of the login dialog (`Main.screenShield._dialog`, which
+`features/loginScreen.js` fills with its backdrop layers), above that group, so the cover fades out of sight and the
+screen cuts to black when the Shell quits.
+
+### Step 1 (at the confirm, 150 ms, together with the window close)
+- **User session:** the desktop layer (the `andromeda-desktop` child of `Main.layoutManager._backgroundGroup`: desktop
+  icons and widgets) eases to opacity 0 and scale 0.96 about its center, 150 ms `EASE_OUT_QUAD`, with the windows. The
+  windows keep their Rev 6 close motion (opacity 0, scale 0.8). Today the layer fades with the wallpaper instead.
+  Notes pinned on top (`andromeda-pinned-notes` in `uiGroup`, above the windows where the wallpaper cover can't
+  reach) leave with the desktop layer.
+- **Login screen** (`Main.sessionMode.isGreeter`): every visible child of `Main.screenShield._dialog` except the backdrop
+  layers eases the same way (opacity 0, scale 0.96 about its own center, 150 ms `EASE_OUT_QUAD`). That is the curtain
+  clock, the user grid, the password step, the bouncer card and whatever else the page shows.
+  `features/loginScreen.js` names its backdrop layers (`_blackBackdrop`, `_background`, `_incomingBackground`,
+  `_scrim`, `_veil`, `_incomingVeil`, the two `_panelContrast` layers) `andromeda-login-backdrop` so `sessionExit`
+  can skip them without importing the feature. With the feature off the dialog has no such layers and every child fades.
+- Reduced motion (`St.ReducedMotion.REDUCE`): the scale stays 1, the fade stays.
+- Use `_remember`/`_ease` as the window motion does, so `restore()` (cancel, blocked dialog, refused restart) puts
+  opacity, scale and pivot back on each actor.
+- Step 2 waits for this motion as it waits for the window motion: it starts when the 150 ms are over and every tracked
+  window is gone. Only when there is nothing at all to move (no window, no preview or thumbnail, no desktop layer,
+  no sign-in part) does step 2 still run at the confirm.
+
+### Step 2 (as Rev 6, with a longer wallpaper fade)
+- The top bar slides up (300 ms) and `session-exit-motion` slides the taskbar, as today.
+- The wallpaper cover starts 100 ms after step 2 starts, as today, and now fades over **250 ms** with
+  `EASE_OUT_QUAD` (was 120 ms). It is black 350 ms into step 2, inside the 500 ms hand-off wait, so no exit gets longer.
+- **Login screen:** `WallpaperCover.show()` also adds one cover above `Main.screenShield._dialog` in the dialog's
+  parent, stage-sized (`BindConstraint` on `global.stage`, as the desktop cover), with the same accessible state, and
+  fades it with the others. It is destroyed and preserved like the other covers (`destroy()`, `preserve()`).
+  The `restacked` watcher stays for the desktop cover only.
+
+### Animations off
+Unchanged: end states at once (the layer and the sign-in parts go to opacity 0 with the windows), step 2
+synchronously, the cover at 255 at once.
+
+### Checks
+- `tools/session-exit-test.js`: the desktop layer eases to opacity 0 and scale 0.96 with the windows and is restored by
+  `restore()`; with only a desktop layer (no windows) step 2 starts at 150 ms, not at the confirm; with nothing to move
+  it still starts at the confirm; on the greeter the dialog's non-backdrop children ease, the `andromeda-login-backdrop`
+  children don't, and a cover is added above the dialog; the cover fade lasts 250 ms; reduced motion keeps scale 1;
+  animations off applies the end states at once.
+- Probe `sessionExit` step (user mode): at confirm + 60 ms the desktop layer is fading (0 < opacity < 255, scale < 1)
+  and no cover exists yet; when the signal comes the layer is at 0 and the cover at 255; after `restore()` the layer is
+  back at 255 and scale 1. In the `SESSION_MODE=gdm` run (if the step runs there; add it if not): at confirm + 60 ms
+  the sign-in parts are fading and the backdrop layers are not; by the hand-off the cover above the dialog is at 255.
+  One run at 1.667 is enough: no geometry changes.
+
+### Live check
+Restart from the login screen: the sign-in parts fade and shrink, the top bar slides up, the wallpaper fades to
+black, then the restart screen. Sign out with a window and some desktop icons: the windows and icons leave together,
+then the bars and the wallpaper.

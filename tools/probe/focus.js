@@ -45,6 +45,12 @@ export async function focusProbe(ext, check, {paintFrame, poll, shot, mode, wait
                 current: focus._tile.menu.box.contains(page), mapped: page.mapped,
                 pinAllocated: page._pinRow.has_allocation(), pinHeight: page._pinRow.height,
                 entryHeight: page._entry.height}))});
+        const pageActor = focus._tile.menu.actor;
+        const overlay = menu._overlay;
+        check('Focus: QS page starts at the top of the overlay and fits it', await poll(() =>
+            pageActor.mapped && pageActor.has_allocation() && !qs._details.transitioning &&
+            pageActor.allocation.y1 === 0 && Math.abs(overlay.height - pageActor.height) <= 1),
+            {pageY: pageActor.allocation.y1, overlayHeight: overlay.height, pageHeight: pageActor.height});
         if (mode === 'shots') {
             await settled('focus-quick-settings', [...focus._views].find(view => view._fromQS));
             menu.close({animate: false});
@@ -61,6 +67,10 @@ export async function focusProbe(ext, check, {paintFrame, poll, shot, mode, wait
         check('Focus: start owns DND and closes shade', await poll(() => settings.get_boolean('focus-dnd-owned') &&
             !notifications.get_boolean('show-banners') && !Main.panel.statusArea.quickSettings.menu.isOpen));
         check('Focus: bell follows DND immediately', ext.stateObj._features.get('notifications')._icon.gicon.to_string().includes('bell-off'));
+        if (mode === 'shots') {
+            await paintFrame();
+            await shot('focus-chip', focus._panel, 8);
+        }
         focus._panel.menu.open();
         await paintFrame();
         check('Focus: running bubble text is allocated', focus._bubble._countdown.height > 0);

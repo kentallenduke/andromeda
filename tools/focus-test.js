@@ -882,8 +882,32 @@ for (const scale of [1, 2]) {
         get_theme_node: () => ({get_foreground_color: () => ink,
             get_color: property => property === '-focus-accent' ? ink : track, get_length: () => 2 * scale}),
     });
-    for (const fraction of fractions)
-        FocusProgress.prototype._paint.call({fraction, ...drawing(24 * scale)});
+    const fill = {...ink, alpha: 66};
+    const width = 28 * scale, height = 24 * scale;
+    const x = width / 2, y = height / 2;
+    for (const fraction of fractions) {
+        const cr = new Cairo.Context(new Cairo.ImageSurface(Cairo.Format.ARGB32, width, height));
+        const calls = [];
+        const context = Object.fromEntries(['setSourceRGBA', 'arc', 'fill', 'setLineWidth', 'setLineCap', 'closePath', 'stroke',
+            '$dispose'].map(method => [method, (...args) => {
+            calls.push([method, ...args]);
+            cr[method](...args);
+        }]));
+        FocusProgress.prototype._paint.call({fraction, get_context: () => context, get_surface_size: () => [width, height],
+            get_theme_node: () => ({get_foreground_color: () => ink, get_color(property) {
+                assert(property === '-focus-fill', 'the panel ring reads the disc fill');
+                return fill;
+            }, get_length: () => 2 * scale})});
+
+        const source = ({red, green, blue, alpha}) => ['setSourceRGBA', red / 255, green / 255, blue / 255, alpha / 255];
+        assert(same(calls.slice(0, 3), [source(fill), ['arc', x, y, height / 2, 0, 2 * Math.PI], ['fill']]),
+            'the accent disc is filled to the outer edge before the arc');
+        const stroke = fraction > 0 ? [source(ink), ['setLineWidth', 2 * scale], ['setLineCap', Cairo.LineCap.ROUND],
+            ['arc', x, y, 11 * scale, -Math.PI / 2, -Math.PI / 2 + fraction * 2 * Math.PI],
+            ...(fraction === 1 ? [['closePath']] : []), ['stroke']] : [];
+        assert(same(calls.slice(3), [...stroke, ['$dispose']]),
+            `the disc has only the active arc at fraction ${fraction}, closed at full progress`);
+    }
     for (const [diameter, mode, fraction] of [[200, 'ready', 0], [200, 'active', 0], [168, 'active', 0.65], [168, 'ending', 1]]) {
         const dial = new FocusDial({diameter, entry: mode === 'ready' ? new Entry() : null});
         assert(dial._labels.get_children().every(actor => actor.x_align === clutter.ActorAlign.CENTER),

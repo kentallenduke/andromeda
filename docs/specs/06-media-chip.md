@@ -392,3 +392,30 @@ finish flag; wobble ignored; wheel one step per notch on both axes.
 
 - **L11** Cover art streams asynchronously into a private snapshot capped at 8 MiB. Sources can be regular local files or HTTP and HTTPS URLs, including LAN addresses. Downloads use the system proxy resolver and follow only HTTP and HTTPS redirects. The last user releasing the art cancels the transfer.
   Known limit. If a local cover path is swapped for a FIFO after the type check, cancellation may fail to release the blocked GIO worker thread. The main loop stays responsive.
+
+## *Rev 2026-12-08* Googlebook chip widths and spacing on the right (user request)
+"Match Googlebook exactly, even the dp." The Googlebook's desktop status bar (DesktopStatusBar.kt):
+`ElementSpacing` **12 dp** between chips, `ChipInternalSpacing` 6 dp, chip height
+`status_bar_chip_height` **24 sp**, a one-icon chip at least as wide as it is tall with no padding
+(a **24 dp circle**; notifications and quick-action launch chips such as Magic Pointer), a chip with more
+content padded **6 dp**, and the outermost chip `overlay_panel_margin_horizontal` **24 dp** from the
+screen edge. Andromeda had 40 px slots: 34 x 24 highlights 6 px apart, the last one 27 px from the edge.
+This replaces the 24 px icon-to-icon spacing and the one-day 34 x 24 pill (never released).
+
+- `#panel #panelRight .panel-button`: **6 px side borders** in every session mode (the two-id
+  selector outranks stock's 3 px), `-natural-hpadding` 12 (6 px inside the highlight).
+- `.chromeos-compact-button`: hpadding **10**, so a 16 px icon gives the 24 circle in a 36 px slot.
+  Glint and the Focus chip draw 24 px content: hpadding **6**. The axb35 power chip (icon and
+  watts) keeps 12. Large Text widens a circle into a pill by the icon's growth, like the chip's
+  `widthIn(min)`.
+- The right group is inset **18 px** (+ 6 px border = 24 to the highlight); the left group keeps 24.
+- The media pill and the share chip paint their own box: hpadding **6**. Screen sharing and
+  recording pills drop their 9 px margin. The login accessibility button (St.Button) pads 4 px.
+- Secondary bar (spec 84): the status pill gets 6 px borders and 6 px padding; the surface pads
+  18 px on its end side, and a side rail on that edge adds its width to 18 (24 on the clock side).
+- Glint's active fill (spec 13) becomes the **24 x 24 circle**, radius 12, widened like the other
+  circles by the glyph's Large Text growth (glyph + 8 px).
+- Icons stay 16 px (the Googlebook draws 14 sp, 16 sp for icons with embedded padding like GNOME's
+  symbolic set). The bar stays 36.
+- New probe step `topBarGaps`: every one-icon highlight 24 x 24, 12 px between neighboring
+  highlights, the end highlight 24 px from the screen edge.

@@ -174,6 +174,8 @@ working tree:
   and assets, and removes the extension only if it has the helper's ownership marker.
   The hash covers sorted copied paths and file contents, excluding compiled schemas
   and the marker, so the working tree and installed copy can be compared directly.
+- `tools/run-unit-tests.sh` also runs `tools/helper-test.sh` and `tools/package-test.sh` (about 2 minutes each, in
+  parallel with the rest), so a helper or packaging change is checked with every quick check.
 - `tools/helper-test.sh` checks the staged copy without root, including verification,
   matching hashes and rejection of a missing `lib/sessionExit.js`. Use
   `python3 -I helper/verify.py <copy>` to check an existing copy. Excluded development

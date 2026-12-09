@@ -29,7 +29,7 @@ assert(matchesSearch('top QUARTER', 'Maximize', 'From a half: its top quarter'),
 assert(!matchesSearch('top quarter', 'Maximize', ''), 'Search excludes subtitles that are hidden');
 
 const newest = NEWEST_RELEASE.version;
-assert(releaseShortName(newest) === 'Beta 9' && releaseShortName('1.2') === '1.2', 'Short release names');
+assert(releaseShortName(newest) === 'Beta 9.0.1' && releaseShortName('1.2') === '1.2', 'Short release names');
 assert(isNewTip({newIn: newest}, ''), 'A tip introduced in the latest release starts with a New badge');
 assert(isNewTip({newIn: newest}, '1.0 Beta 5.0.3'), 'An older seen release leaves the New badge visible');
 assert(!isNewTip(tip('dictation'), newest) && !isNewTip(tip('dictation'), '1.0 Beta 10'), 'Seen and newer release badges hide');

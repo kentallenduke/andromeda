@@ -47,7 +47,7 @@ export class MagicPointerFeature {
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
         });
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        this._circle = stable(new St.Bin({width: 34 * scale, height: 24 * scale,
+        this._circle = stable(new St.Bin({width: 24 * scale, height: 24 * scale,
             y_expand: false, x_expand: false, x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER, child: this._icon}));
         // PanelMenu.ButtonBox allocates its first child to the entire bar height.
@@ -59,14 +59,19 @@ export class MagicPointerFeature {
         this._buttonEnergy.intensity = 0;
         this._circle.add_effect_with_name('andromeda-energy', this._buttonEnergy);
         this._syncAssistant();
-        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', () => {
+        // The top bar's 24px circle; like the other one-icon buttons, Large Text widens it by the
+        // glyph's growth (16px glyph + 8px).
+        const syncCircle = () => {
             const circle = this._buttonEnergy?.get_actor();
             if (!circle)
                 return;
             const nextScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            circle.set_size(34 * nextScale, 24 * nextScale);
+            const glyph = this._icon.get_stage() ? this._icon.get_theme_node().get_length('icon-size') : 16 * nextScale;
+            circle.set_size(Math.max(24 * nextScale, Math.round(glyph + 8 * nextScale)), 24 * nextScale);
             this._buttonEnergy.geometry.scale = nextScale;
-        }, this);
+        };
+        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', syncCircle, this);
+        this._icon.connectObject('style-changed', syncCircle, this);
         this._panel.connectObject('button-press-event', () => {
             this.toggle();
             return Clutter.EVENT_STOP;
@@ -275,6 +280,7 @@ export class MagicPointerFeature {
         this._detector.disconnectAll();
         this._detector = null;
         this._panel.disconnectObject(this);
+        this._icon.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
         // ButtonBox.destroy() removes its wrapper too; protect that wrapper's stock parent.
         const parent = this._panel.container?.get_parent();

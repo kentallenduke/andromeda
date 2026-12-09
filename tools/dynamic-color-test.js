@@ -730,11 +730,16 @@ for (const light of [false, true]) {
     assert(choice.color === (light ? '#49494f' : '#cac5ce') &&
         choice['background-color'] === (light ? 'rgba(34, 34, 38, 0.08)' : 'rgba(229, 225, 230, 0.08)'),
     'choice pills have secondary foreground and fill in both fallback themes');
-    const focusRing = computed(actor('andromeda-focus-ring', menu), rules(fallback));
-    assert(focusRing.color === '-st-accent-color' && focusRing['-focus-track'] === (light ? '#e3e3e3' : '#474747') &&
-        focusRing.width === '24px' && focusRing.height === '24px' && focusRing['-focus-stroke'] === '2px',
-    'Focus chip keeps its 24px accent ring and 2px stroke in both themes');
-    const focusDial = computed(actor('andromeda-focus-dial', menu), rules(fallback));
+    const focusStyles = rules(fallback);
+    for (const [classes, transparency] of [['', 0.74], ['chromeos-status-bar-light', 0.82]]) {
+        const panel = actor(classes, menu, 'panel');
+        const ring = computed(actor('andromeda-focus-ring', panel), focusStyles);
+        assert(ring.color === '-st-accent-color' && ring['-focus-stroke'] === '2px' &&
+            ring.width === '24px' && ring.height === '24px', 'Focus chip keeps its 24px ring and 2px accent stroke');
+        assert(ring['-focus-fill'] === `st-transparentize(-st-accent-color, ${transparency})` && !('-focus-track' in ring),
+            'The fallback Focus disc uses the bar alpha independently of the menu theme');
+    }
+    const focusDial = computed(actor('andromeda-focus-dial', menu), focusStyles);
     assert(focusDial.color === '-st-accent-color' && focusDial['-focus-accent'] === '-st-accent-color' &&
         focusDial['-focus-track'] === tile, 'Focus dial uses the accent and the option-row fill in both themes');
     const desktop = actor(light ? 'andromeda-desktop-light' : '');
@@ -1057,11 +1062,15 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     'Focus ink follows the wallpaper scheme in either stylesheet order');
                 assert(computed(actor('andromeda-focus-secondary', ancestor), sheet).color === popupInk(scheme).textVariant,
                     'Focus secondary ink outranks the light fallback');
-                for (const [part, track] of [['dial', bubbleColors(roles, scheme).tile],
-                    ['ring', deps.hexFromArgb(roles.secondaryContainer)]]) {
-                    const values = computed(actor(`andromeda-focus-${part}`, ancestor), sheet);
-                    assert(values.color === deps.hexFromArgb(roles.primary) && values['-focus-track'] === track,
-                        `Focus ${part}: wallpaper accent and track override static colors in either stylesheet order`);
+                const dial = computed(actor('andromeda-focus-dial', ancestor), sheet);
+                assert(dial.color === deps.hexFromArgb(roles.primary) && dial['-focus-track'] === bubbleColors(roles, scheme).tile,
+                    'Focus dial accent and track override static colors in either stylesheet order');
+                for (const [classes, barRoles, alpha] of [['', dark.roles, 0.26], ['chromeos-status-bar-light', light.roles, 0.18]]) {
+                    const panel = actor(classes, ancestor, 'panel');
+                    const ring = computed(actor('andromeda-focus-ring', panel), sheet);
+                    assert(ring.color === deps.hexFromArgb(roles.primary) &&
+                        ring['-focus-fill'] === rgba(barRoles.primary, alpha) && !('-focus-track' in ring),
+                    'The dynamic Focus disc uses the panel primary and alpha in either stylesheet order');
                 }
             }
         }

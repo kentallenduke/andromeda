@@ -821,7 +821,9 @@ async function secondaryTopBar(ext, check) {
         const insets = () => {
             const clock = allocatedBounds(bar.clockButton.child);
             const status = allocatedBounds(pill);
-            return {left: clock.x - secondary.x, right: secondary.x + secondary.width - status.right,
+            // The pill's highlight sits inside its side border, like the main bar's buttons.
+            const border = pill.get_theme_node().get_border_width(St.Side.RIGHT);
+            return {left: clock.x - secondary.x, right: secondary.x + secondary.width - status.right + border,
                 clear: clock.width > 0 && status.width > 0 && clock.right <= status.x};
         };
         const checkInsets = (label, leftWidth = 0, rightWidth = 0) => until(
@@ -1008,7 +1010,13 @@ async function secondaryTopBar(ext, check) {
             await checkInsets(`with a ${edge} side rail`, right ? 0 : width, right ? width : 0);
             await clickGap(right, width + 12 * scaleFactor, Math.round(bar.height) - 1);
             await until(`the ${edge} gap beside the side rail opens its menu`, () => right ? qsOn(pill, secondary) :
-                menu.isOpen && menu.sourceActor === bar.clockButton && inside(menu.actor, secondary));
+                menu.isOpen && menu.sourceActor === bar.clockButton && inside(menu.actor, secondary), () => ({
+                qsOpen: qsMenu.isOpen, qsSource: qsMenu.sourceActor === pill, qsPointer: allocatedBounds(qsPointer),
+                qsInside: inside(qsPointer, secondary), grab: global.stage.get_grab_actor()?.constructor.name,
+                calendarOpen: menu.isOpen, pill: allocatedBounds(pill), rail: rail._restingRect,
+                hit: global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
+                    secondary.x + secondary.width - 1 - width - 12 * scaleFactor, secondary.y + Math.round(bar.height) - 1)
+                    ?.constructor.name}));
             menu.close({animate: false});
             qsMenu.close({animate: false});
             await paintFrame();
@@ -7158,6 +7166,59 @@ async function batteryColor(ext, check) {
     }
 }
 
+async function topBarGaps(ext, check) {
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const greeter = Main.sessionMode.currentMode === 'gdm';
+    const restoreScale = requested !== 1 && !greeter
+        ? await probeScale(check, requested, false, Number.isInteger(requested) && requested > 1 ? 2 : null) : null;
+    try {
+        await measureTopBarGaps(check);
+    } finally {
+        await restoreScale?.();
+        await paintFrame();
+    }
+}
+
+async function measureTopBarGaps(check) {
+    // Googlebook DesktopStatusBar: one-icon chips are 24dp circles (chipHeight, min width 24, no
+    // padding), every highlight sits ElementSpacing (12dp) from the next, and the last one
+    // PaddingHorizontal (24dp) from the screen edge.
+    await paintFrame();
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const textScale = Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
+    const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
+    const items = Main.panel._rightBox.get_children()
+        .map(container => container.get_first_child?.() ?? container)
+        .filter(button => button?.visible && button.mapped && button.width > 0 && button.has_style_class_name?.('panel-button'))
+        .map(button => {
+            const node = button.get_theme_node();
+            const [x] = button.get_transformed_position();
+            const left = node.get_border_width(St.Side.LEFT), right = node.get_border_width(St.Side.RIGHT);
+            const top = node.get_border_width(St.Side.TOP), bottom = node.get_border_width(St.Side.BOTTOM);
+            return {name: button.constructor.name, classes: button.get_style_class_name(),
+                compact: button.has_style_class_name('chromeos-compact-button') &&
+                    !button.has_style_class_name('axb35-power-indicator'),
+                x1: Math.round(x + left), x2: Math.round(x + button.width - right),
+                h: Math.round(button.height - top - bottom)};
+        })
+        .sort((a, b) => a.x1 - b.x1);
+    log(`topBarGaps: ${JSON.stringify(items)}`);
+    // The login screen can show Quick Settings alone; the user session has one-icon buttons.
+    const user = Main.sessionMode.currentMode === 'user';
+    check('topBarGaps: right side has buttons', items.length > (user ? 1 : 0), {count: items.length});
+    const iconGrowth = Math.ceil(16 * (textScale - 1)) * scale;
+    const compact = items.filter(item => item.compact);
+    check('topBarGaps: one-icon highlights are 24dp circles (wider by the icon growth under Large Text)',
+        (compact.length > 0 || !user) && compact.every(item => item.h === 24 * scale &&
+            item.x2 - item.x1 >= item.h && item.x2 - item.x1 - item.h <= iconGrowth),
+        compact.map(({name, x1, x2, h}) => ({name, w: x2 - x1, h})));
+    const gaps = items.slice(1).map((item, index) => ({after: items[index].name, gap: item.x1 - items[index].x2}));
+    check('topBarGaps: 12dp between neighboring highlights', gaps.every(({gap}) => gap === 12 * scale), gaps);
+    const monitor = Main.layoutManager.primaryMonitor;
+    const edge = rtl ? items[0].x1 - monitor.x : monitor.x + monitor.width - items.at(-1).x2;
+    check('topBarGaps: end highlight 24dp from the screen edge', edge === 24 * scale, {edge});
+}
+
 async function statusIconArrival(ext, check) {
     const offset = shellLogOffset();
     const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -8110,7 +8171,7 @@ async function clipboard(ext, check) {
     const popup = feature._popup;
     const until = (name, predicate, detail) => waitForCheck(`clipboard: ${name}`, predicate, check, detail);
     try {
-        // A one-icon top bar button paints a circle inside its borders, not a wide pill.
+        // A one-icon top bar button paints a 24px circle inside its borders (Googlebook chip).
         // Measured before probeDesktop, which leaves the panel's right box squeezed.
         const button = feature._panel;
         const node = button.get_theme_node();
@@ -8119,11 +8180,12 @@ async function clipboard(ext, check) {
             h: button.height - node.get_border_width(St.Side.TOP) - node.get_border_width(St.Side.BOTTOM),
         };
         // Large Text grows the icon, and the highlight widens with it.
+        const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const textScale = Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
-        const iconGrowth = Math.ceil(16 * (textScale - 1)) * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const iconGrowth = Math.ceil(16 * (textScale - 1)) * factor;
         check('clipboard: button highlight is a 24px circle (wider by the icon growth under Large Text)',
-            circle.w - circle.h <= iconGrowth && circle.w >= circle.h &&
-            circle.h === 24 * St.ThemeContext.get_for_stage(global.stage).scale_factor, {...circle, iconGrowth});
+            circle.w - 24 * factor <= iconGrowth && circle.w >= 24 * factor && circle.h === 24 * factor,
+            {...circle, iconGrowth});
         if (mode === 'shots') {
             button.add_style_pseudo_class('checked');
             await wait(400); // Past the panel button's 150ms transition.
@@ -18126,6 +18188,8 @@ async function gdm(ext, check) {
             Main.sessionMode.currentMode === 'gdm' && !endDialog._andromedaBlocked &&
             endDialog._messageDialogContent.get_children().filter(child => child instanceof St.Button)
                 .every(child => child === endDialog._checkBox));
+        check('gdm: end-session dialog ready for exit', await poll(() => endDialog.dialogLayout.opacity === 255));
+        await gdmSessionExit(ext, check, dialog, endDialog);
     } finally {
         endDialog.close(true);
         await poll(() => !endDialog.visible);
@@ -18134,6 +18198,51 @@ async function gdm(ext, check) {
     }
     check('gdm: per-frame avatar watcher stays clear through all greeter transitions',
         driver._greeterViolations.length === 0, driver._greeterViolations);
+}
+
+async function gdmSessionExit(ext, check, dialog, endDialog) {
+    const {sessionExit: exit} = await import(`file://${ext.path}/lib/sessionExit.js`);
+    await prepareTimedWindow();
+    const state = actor => [actor.opacity, actor.scale_x, actor.scale_y, actor.pivot_point.x, actor.pivot_point.y];
+    const saved = new Map(dialog.get_children().map(actor => [actor, state(actor)]));
+    const backdrops = [...saved.keys()].filter(actor => actor.name === 'andromeda-login-backdrop');
+    const parts = [...saved.keys()].filter(actor => actor.mapped && actor.opacity > 0 && !backdrops.includes(actor));
+    const unchanged = actor => state(actor).every((value, i) => value === saved.get(actor)[i]);
+    const next = dialog.get_next_sibling();
+    const impl = endDialog._dbusImpl;
+    const descriptor = Object.getOwnPropertyDescriptor(impl, 'emit_signal');
+    const checkboxVisible = endDialog._checkBox.visible;
+    let confirmed = false;
+    impl.emit_signal = signal => {
+        if (signal !== 'ConfirmedLogout')
+            return;
+        confirmed = true;
+        const cover = dialog.get_next_sibling();
+        check('gdm: exit hand-off has faded sign-in parts and an opaque cover above the dialog',
+            parts.length > 0 && parts.every(actor => actor.opacity === 0) && backdrops.every(unchanged) &&
+            cover?.name === 'andromeda-wallpaper-cover' && exit._cover._covers.get(dialog) === cover &&
+            cover.opacity === 255 && cover.width === global.stage.width && cover.height === global.stage.height);
+    };
+    try {
+        endDialog._checkBox.hide();
+        const confirmation = endDialog._confirm('ConfirmedLogout');
+        await wait(60);
+        check('gdm: sign-in parts fade first and the eight backdrop layers stay in place',
+            parts.length > 0 && parts.every(actor => actor.opacity > 0 && actor.opacity < saved.get(actor)[0]) &&
+            backdrops.length === 8 && backdrops.every(unchanged) && !exit._cover,
+        {parts: parts.map(state), backdrops: backdrops.length, cover: !!exit._cover});
+        await confirmation;
+        check('gdm: exit confirms after the wallpaper fade', confirmed);
+    } finally {
+        exit.restore();
+        endDialog._checkBox.visible = checkboxVisible;
+        if (descriptor)
+            Object.defineProperty(impl, 'emit_signal', descriptor);
+        else
+            delete impl.emit_signal;
+    }
+    check('gdm: exit restore resets sign-in actors and removes the cover',
+        [...saved.keys()].every(unchanged) && dialog.get_next_sibling() === next && !exit._cover);
 }
 
 // Exercise the singleton directly: no session manager, inhibitors, timer, or update service.
@@ -18455,7 +18564,9 @@ async function sessionExit(ext, check) {
     const panelY = Main.panel.translation_y;
     // Refresh after session-mode changes; old wallpaper actors may have been destroyed.
     const backgrounds = () => wallpaperGroups().flatMap(group => [group, ...group.get_children()
-        .filter(child => child.name !== 'andromeda-wallpaper-cover')]);
+        .filter(child => !['andromeda-wallpaper-cover', 'andromeda-desktop'].includes(child.name))]);
+    const desktopLayer = () => Main.layoutManager._backgroundGroup.get_children()
+        .find(actor => actor.name === 'andromeda-desktop');
     let opacities;
     const snapshot = () => { opacities = new Map(backgrounds().map(actor => [actor, actor.opacity])); };
     const unchanged = () => backgrounds().every(actor => actor.opacity === opacities.get(actor));
@@ -18577,7 +18688,7 @@ async function sessionExit(ext, check) {
     const measuredState = () => ({panel: Main.panel.translation_y === -Main.panel.height,
         bars: ext.stateObj._features.get('taskbar')?._bars.every(bar =>
             !bar.visible && bar.translation_y === bar._stashDistance) ?? true,
-        covers: covered(), backgrounds: unchanged()});
+        covers: covered(), backgrounds: unchanged(), desktop: (desktopLayer()?.opacity ?? 0) === 0});
     try {
         soundSettings.set_boolean('event-sounds', true);
         // _fadeOpen runs once after each successful open, including a blocked-dialog reopen.
@@ -18673,6 +18784,11 @@ async function sessionExit(ext, check) {
                     delete actions[method];
             }
         }
+        motionSettings.set_string('reduced-motion', 'no-preference');
+        await until('desktop exit motion enabled', () => St.Settings.get().enable_animations &&
+            St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE);
+        await probeDesktop(ext, check, 'session-exit');
+        const desktop = (await featureReady(ext, 'desktop'))._layer;
         await prepare();
         let coverAt = null;
         coverParent = Main.layoutManager._backgroundGroup.get_parent();
@@ -18691,11 +18807,14 @@ async function sessionExit(ext, check) {
         const promise = playSessionExit();
         check('session-exit: idempotent promise', promise === playSessionExit());
         await dialog._confirm('ConfirmedLogout');
-        // 14 Rev 6: with windows to close, the sound starts with the exit (step 2), 150 ms
-        // after the confirm; with none, at the confirm. Measure from the exit start.
+        await wait(60);
+        check('session-exit: desktop fades and shrinks before the cover appears',
+            desktop.opacity > 0 && desktop.opacity < 255 && desktop.scale_x < 1 && desktop.scale_y < 1 &&
+            !exit._cover && !exits.length,
+        {...measured(), desktop: [desktop.opacity, desktop.scale_x, desktop.scale_y]});
         await until('logout sound started', () => exitSounds().length > 0, 1000);
         const exitStart = exits[0] ?? 0;
-        check('session-exit: logout sound once at confirm', exitSounds().length === 1 &&
+        check('session-exit: logout sound once at step two', exitStart >= 150 && exitSounds().length === 1 &&
             exitSounds()[0].event === logoutSound && exitSounds()[0].description &&
             exitSounds()[0].cancellable === null && exitSounds()[0].elapsed - exitStart < 50, measured());
         await until('confirmation emitted', () => signals.length > 0, confirmationCeiling);
@@ -18718,6 +18837,8 @@ async function sessionExit(ext, check) {
         check('session-exit: taskbar retains the shared hook', dialog._confirm === wrapper);
         settings.set_boolean('taskbar-enabled', false);
         check('session-exit: sound alone retains hook and restores actors', dialog._confirm === wrapper && restored(), measured());
+        check('session-exit: restore returns the desktop to full opacity and scale',
+            desktop.opacity === 255 && desktop.scale_x === 1 && desktop.scale_y === 1, measured());
         await prepare(2);
         const soundOnlyConfirmation = dialog._confirm('ConfirmedReboot');
         await until('sound-only confirmation emitted', () => signals.length > 0, confirmationCeiling);
@@ -19030,6 +19151,7 @@ async function sessionExit(ext, check) {
                 ...views.map(view => view._thumbnails)].filter(actor => !isDisposed(actor)) : [];
             const target = previews.find(preview => preview.mapped) ?? fixture.windows[0].get_compositor_private();
             await prepare();
+            const desktopMotion = actorState(desktop);
             count = exitSounds().length;
             windowConfirmation = dialog._confirm('ConfirmedLogout');
             if (!instant)
@@ -19087,6 +19209,8 @@ async function sessionExit(ext, check) {
                     // Only the probe resumes after this shutdown simulation.
                     exit._shuttingDown = false;
                     Main.panel.translation_y = panelY;
+                    [desktop.opacity, desktop.scale_x, desktop.scale_y] = desktopMotion;
+                    desktop.set_pivot_point(desktopMotion[3], desktopMotion[4]);
                     stageCover.destroy();
                     stageCover = cleanup._shutdownCover = null;
                 }
@@ -42938,6 +43062,11 @@ function magicPointerUsesSystemCursor(overlay) {
         ['_cursorLayer', '_cursor', '_crosshair', '_cursorHidden'].every(field => !(field in overlay));
 }
 
+// Glint's top bar circle: 24px, widened by the glyph's Large Text growth (glyph + 8px).
+function magicPointerCircleWidth(scale) {
+    return Math.max(24 * scale, Math.round((magicPointerStatusIconSize() ?? 16 * scale) + 8 * scale));
+}
+
 function magicPointerStatusIconSize() {
     const walk = actor => [actor, ...actor.get_children().flatMap(walk)];
     const icon = walk(Main.panel.statusArea.quickSettings).find(actor => actor instanceof St.Icon &&
@@ -43679,10 +43808,10 @@ async function magicPointerEnergy(ext, check) {
             const [cw, ch] = circle.get_transformed_size();
             const glyph = feature._icon.get_theme_node().get_foreground_color();
             // 56ccf50d: the glyph follows stock's em size, including Large Text.
-            // 06 Rev 2026-11-12g: every top bar button paints 24 tall, so the active pill is 34 x 24.
+            // Every one-icon top bar button paints a 24 x 24 circle (Googlebook chip), and the active fill matches it.
             const iconSize = magicPointerStatusIconSize();
-            check(`mp-energy ${provider.id}: centered fixed 34x24px pill and dark status-size glyph`,
-                Math.abs(cw - 34 * scale) <= 0.1 && Math.abs(ch - 24 * scale) <= 0.1 &&
+            check(`mp-energy ${provider.id}: centered 24px circle (wider by the glyph under Large Text) and dark status-size glyph`,
+                Math.abs(cw - magicPointerCircleWidth(scale)) <= 0.1 && Math.abs(ch - 24 * scale) <= 0.1 &&
                 !circle.y_expand && circle.x_align === Clutter.ActorAlign.CENTER &&
                 circle.y_align === Clutter.ActorAlign.CENTER && Math.abs(feature._icon.get_theme_node().get_length('icon-size') - iconSize) <= 0.1 &&
                 glyph.red === 31 && glyph.green === 31 && glyph.blue === 31,
@@ -44089,11 +44218,11 @@ async function magicPointerPanel(ext, check, feature) {
             // St rounds the CSS length when allocating the icon's pixel size.
             const size = feature._icon.get_theme_node().get_length('icon-size');
             const stockSize = magicPointerStatusIconSize();
-            check(`mp-panel: ${light ? 'light' : 'dark'} glyph follows status icon size in the 34x24px pill`,
+            check(`mp-panel: ${light ? 'light' : 'dark'} glyph follows status icon size in the 24px circle`,
                 Math.abs(size - stockSize) < 0.1 &&
                 feature._icon.width === Math.round(size) && feature._icon.height === Math.round(size) &&
                 feature._icon.get_theme_node().get_padding(St.Side.LEFT) === 0 &&
-                feature._circle.width === 34 * scale && feature._circle.height === 24 * scale,
+                feature._circle.width === magicPointerCircleWidth(scale) && feature._circle.height === 24 * scale,
             {icon: [feature._icon.width, feature._icon.height, feature._icon.icon_size],
                 circle: [feature._circle.width, feature._circle.height], scale});
             const suffix = light ? '-light' : '';
@@ -44259,8 +44388,8 @@ async function magicPointerActivation(ext, check) {
                 checkShadows('setup', openReport);
             }});
         });
-        check('magic-pointer: activation 34x24px pill', feature._active && feature._icon.has_style_pseudo_class('active') &&
-            feature._circle.width === 34 * overlay._scale && feature._circle.height === 24 * overlay._scale &&
+        check('magic-pointer: activation 24px circle', feature._active && feature._icon.has_style_pseudo_class('active') &&
+            feature._circle.width === magicPointerCircleWidth(overlay._scale) && feature._circle.height === 24 * overlay._scale &&
             !feature._circle.y_expand && !!overlay._grab);
         check('magic-pointer: first activation starts setup before selection', overlay._setupFlow?._step === 0 &&
             overlay._selections.length === 0 && !overlay._hint.visible &&
@@ -51524,6 +51653,8 @@ async function run() {
         await step('statusIconGaps', () => statusIconGaps(ext, check));
     if ((!mode && ['user', 'gdm'].includes(Main.sessionMode.currentMode)) || only.includes('batteryColor'))
         await step('batteryColor', () => batteryColor(ext, check));
+    if ((!mode && Main.sessionMode.currentMode === 'user') || only.includes('topBarGaps'))
+        await step('topBarGaps', () => topBarGaps(ext, check));
     if ((!mode && Main.sessionMode.currentMode === 'user') || only.includes('statusIconArrival'))
         await step('statusIconArrival', () => statusIconArrival(ext, check));
     const showTopBarIconMotion = (!mode || mode === 'shots') && Main.sessionMode.currentMode === 'user';

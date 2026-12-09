@@ -55,12 +55,12 @@
     },
     "status": {
       "globs": ["features/statusBar.js", "features/statusBarFeature.js", "features/statusIcons.js", "features/battery.js", "features/clockPosition.js", "features/panelOverflow.js"],
-      "css": ["andromeda-status-", "andromeda-panel-overflow"],
-      "steps": ["panelOverflow", "batteryColor"],
+      "css": ["andromeda-status-", "andromeda-panel-overflow", "#panelRight", "chromeos-compact-button"],
+      "steps": ["panelOverflow", "batteryColor", "topBarGaps"],
       "modes": [],
       "needs": [],
       "scaled": false,
-      "secs": {"panelOverflow": 2, "batteryColor": 5}
+      "secs": {"panelOverflow": 2, "batteryColor": 5, "topBarGaps": 1}
     },
     "status-icon-gaps": {
       "globs": ["features/statusIcons.js", "lib/audioIcons.js", "lib/statusIconGaps.js", "lib/statusIconInk.js",

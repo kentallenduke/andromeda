@@ -760,3 +760,16 @@ addresses, the EDID serial. The module reads none of the files that hold them (`
 - Tag `v1.0-beta9` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
   "Andromeda 1.0 Beta 9".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 9`; `tools/tips-model-test.js` expects `Beta 9`.
+
+## *Rev 37* 1.0 Beta 9.0.1 (user request 2026-12-08: release the work of the 12-08 evening sessions)
+
+- **metadata.json:** `"version": 33`, `"version-name": "1.0 Beta 9.0.1"`. It covers the login screen and session exit
+  fade (spec 14 Rev 15), the top bar Focus ring on an accent disc (spec 54 Rev 10), the Quick Settings detail page that
+  measures its height at the grid width so the Focus page fits its panel, the lock screen's Quick Settings
+  icons that no longer go blank when icon motion turns off, and the Googlebook top bar spacing: 24 px circle
+  highlights 12 px apart, Glint's fill in the same circle (spec 06 and 13 Rev 2026-12-08).
+- **lib/whatsNew.js:** a `1.0 Beta 9.0.1` release dated `December 8, 2026`.
+- The README and FAQ testing-hours lines stay out of the public release, as in Rev 33.
+- Tag `v1.0-beta9.0.1` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
+  "Andromeda 1.0 Beta 9.0.1".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 9.0.1`; `tools/tips-model-test.js` expects `Beta 9.0.1`.

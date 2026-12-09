@@ -272,9 +272,9 @@ class Window extends Emitter {
     unmanage() { managed.delete(this); this.emit('unmanaged'); }
 }
 const stage = new Actor();
-const main = {sessionMode: Object.assign(new Emitter(), {currentMode: 'user'}),
+const main = {sessionMode: Object.assign(new Emitter(), {currentMode: 'user', isGreeter: false}),
     wm: {_destroying: new Set()}, overview: {visible: false}, panel: new Actor({statusArea: {}}),
-    layoutManager: {addTopChrome: actor => stage.add_child(actor)},
+    layoutManager: {_backgroundGroup: new Actor(), uiGroup: new Actor(), addTopChrome: actor => stage.add_child(actor)},
     pushModal() { return new Emitter(); },
     popModal() {},
     activateWindow(window) {

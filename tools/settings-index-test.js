@@ -604,7 +604,7 @@ try {
     customSettings.reset('name');
     windowBindings.reset('switch-windows');
     shellBindings.reset('switch-to-application-9');
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 9',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 9.0.1',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();

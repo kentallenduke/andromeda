@@ -199,7 +199,10 @@ export class SecondaryTopBarFeature {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         for (const [monitor, bar] of this._bars) {
             const sideBar = sideBars.find(item => item.monitorIndex === monitor.index);
-            const style = sideBar ? `padding-${sideBar._edgeName}: ${sideBar._restingRect.width / scale + 24}px;` : null;
+            // 24px to the clock; the status pill's 6px side border makes up the rest of its 24px.
+            const statusEdge = bar.surface.get_text_direction() === Clutter.TextDirection.RTL ? 'left' : 'right';
+            const inset = sideBar?._edgeName === statusEdge ? 18 : 24;
+            const style = sideBar ? `padding-${sideBar._edgeName}: ${sideBar._restingRect.width / scale + inset}px;` : null;
             if (bar.surface.get_style() === style)
                 continue;
             bar.surface.set_style(style);

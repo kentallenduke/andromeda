@@ -268,22 +268,23 @@ class FocusProgress extends St.DrawingArea {
     _paint() {
         const cr = this.get_context();
         const [width, height] = this.get_surface_size();
+        const diameter = Math.min(width, height);
+        const x = width / 2, y = height / 2;
         const node = this.get_theme_node();
-        const color = node.get_foreground_color();
-        const trackColor = node.get_color('-focus-track');
         const paint = c => cr.setSourceRGBA(c.red / 255, c.green / 255, c.blue / 255, c.alpha / 255);
+        paint(node.get_color('-focus-fill'));
+        cr.arc(x, y, diameter / 2, 0, Math.PI * 2);
+        cr.fill();
+
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const thickness = node.get_length('-focus-stroke');
-        const {active, track} = circularProgressGeometry(Math.min(width, height), thickness, this.fraction, scale);
-        cr.setLineWidth(thickness);
-        cr.setLineCap(Cairo.LineCap.ROUND);
-        for (const [shape, ink] of [[track, trackColor], [active, color]]) {
-            if (!shape)
-                continue;
-            paint(ink);
-            cr.newSubPath();
-            cr.arc(width / 2, height / 2, shape.radius, shape.start, shape.end);
-            if (shape.end - shape.start === Math.PI * 2)
+        const {active} = circularProgressGeometry(diameter, thickness, this.fraction, scale);
+        if (active) {
+            paint(node.get_foreground_color());
+            cr.setLineWidth(thickness);
+            cr.setLineCap(Cairo.LineCap.ROUND);
+            cr.arc(x, y, active.radius, active.start, active.end);
+            if (active.end - active.start === Math.PI * 2)
                 cr.closePath();
             cr.stroke();
         }

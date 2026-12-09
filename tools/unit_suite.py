@@ -17,7 +17,7 @@ import time
 
 
 SLOW_TESTS = (
-    'dynamic-color-test.js', 'admin-helper-test.js', 'runner-test.py', 'focus-test.js',
+    'package-test.sh', 'helper-test.sh', 'dynamic-color-test.js', 'admin-helper-test.js', 'runner-test.py', 'focus-test.js',
     'greeter-user-test.js', 'update-worker-test.py', 'rambler-helper-test.py',
 )
 SERIAL = ()  # Checkout-relative paths for tests that need exclusive access.
@@ -29,6 +29,9 @@ PYTHON_TESTS = (
     'release-stable-test.py',
     'rambler-cleanup-test.py', 'rambler-helper-test.py', 'install-test.py',
 )
+# The helper and packaging tests stage installs without root. They ran only by hand and rotted twice
+# (11-23, 12-08) before they joined the suite.
+SHELL_TESTS = ('helper-test.sh', 'package-test.sh')
 NODE_TEST = re.compile(rb'^const .*require\(|^import .*node:', re.MULTILINE)
 
 
@@ -51,6 +54,9 @@ def test_commands():
             continue
         interpreter = ['python3', '-I', '-B'] if name == 'stash-sandbox-host-test.py' else ['python3', '-B']
         yield test, [*interpreter, str(test)]
+    for name in SHELL_TESTS:
+        test = Path('tools', name)
+        yield test, ['bash', str(test)]
 
 
 def stop_jobs(processes):
