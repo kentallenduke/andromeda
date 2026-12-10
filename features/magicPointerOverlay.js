@@ -108,7 +108,10 @@ export class MagicPointerOverlay {
             }
             this._root.grab_key_focus();
             this._startPointerTracking();
+            // The panel circle's clone keeps the size it opened with; a display or text scale change closes Glint.
             St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', () => this.close(), this);
+            this._interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+            this._textScaleId = this._interfaceSettings.connect('changed::text-scaling-factor', () => this.close());
             for (const key of ['device', 'python']) {
                 this._settings.connectObject(`changed::magic-pointer-vision-${key}`, () => {
                     this._stopVision();
@@ -1635,6 +1638,7 @@ export class MagicPointerOverlay {
             }
             helper.exited = true;
             // Drain stdout through EOF, including a final failed report.
+            this._closeHelperStreams(helper);
         });
         return helper;
     }
@@ -1653,6 +1657,7 @@ export class MagicPointerOverlay {
                         if (helper.engine === 'chromium' && message.engine === 'chromium' &&
                             Number.isInteger(message.pid) && message.pid > 0) {
                             helper.pid = message.pid;
+                            helper.flatpak = Boolean(message.flatpak);
                             helper.available = true;
                             this._chromiumStartFailures = 0;
                             helper.resolveReady(true);
@@ -2096,7 +2101,8 @@ export class MagicPointerOverlay {
                 helper.retries = [];
                 helper.resolveReady?.(false);
                 helper.cancellable.cancel();
-                if (!helper.exited)
+                // Closing stdin lets the Flatpak helper remove any staged drops.
+                if (!helper.exited && !helper.flatpak)
                     helper.process.force_exit();
                 this._closeHelperStreams(helper);
             }
@@ -2458,7 +2464,7 @@ export class MagicPointerOverlay {
         if (!helper.stopped)
             return;
         for (const [name, busy] of [['input', 'reading'], ['output', 'writing']]) {
-            if (helper[busy] || !helper[name])
+            if (helper[busy] || !helper[name] || name === 'input' && helper.flatpak && !helper.exited)
                 continue;
             const stream = helper[name];
             helper[name] = null;
@@ -2610,6 +2616,9 @@ export class MagicPointerOverlay {
         step(() => this._sparkleGlow?.destroy());
         this._sparkleGlow = null;
         step(() => St.ThemeContext.get_for_stage(global.stage).disconnectObject(this));
+        if (this._textScaleId)
+            step(() => this._interfaceSettings.disconnect(this._textScaleId));
+        this._interfaceSettings = this._textScaleId = null;
         step(() => this._cancelHoverDelay());
         step(() => this._hint?.remove_all_transitions());
         this._tearingDown = true;

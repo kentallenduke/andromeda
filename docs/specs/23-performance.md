@@ -380,6 +380,7 @@ handlers during the assignment, so input is gated and no style changes.
 The desktop layer (every band selection), the pinned layer (every desktop item drag), the Quick Switch root and
 panel (every close) and the Phone Link panel (open and close) use it. No stock, Andromeda or generated rule
 styles `:insensitive` on these containers or under them, so looks and input stay the same.
+Overview preview headers also gate input with `setReactiveQuiet`, and their close buttons keep `:insensitive`.
 Left alone: the taskbar root, because St also syncs `hover` from that handler and the taskbar tracks hover; and
 the Quick Settings grid, which is never reactive.
 The probe checks that the desktop layer, the Quick Switch root and panel, and the Phone Link panel change
@@ -418,12 +419,24 @@ sync before redraw.
 
 The live theme supplies the other extensions' sheets in order. Andromeda builds each replacement
 off-stage with its sheet last and publishes it once. GNOME reloads first on a light/dark toggle and
-uses the requested variant for other extensions' stylesheets. Andromeda then parses the requested
-set if its files exist, falls back to the previous set if available, or restores the raw sheet.
+uses the requested variant for other extensions' stylesheets. If a reload cannot carry Andromeda's
+sheet, Andromeda selects the requested set or falls back to the previous set on a cache miss.
+When no usable palette is available, it restores the raw sheet and resets the palette and overview
+classes, including when GNOME already loaded the raw sheet.
 High Contrast and disabling the feature or extension restore the raw sheet, skipping unreadable
-custom sheets. If GNOME aborts a High Contrast reload, Andromeda resolves that stock default
-independently. Generation and compile failures keep the live theme. The `dynamicColorPerformance`
-probe checks the single sheet and the raw fallback.
+custom sheets. If GNOME aborts the reload when High Contrast is turned on or off, Andromeda resolves
+the requested stock default and logs a warning for each skipped sheet. When High Contrast is turned
+off after an aborted reload, the raw fallback uses the normal stock variant until the queued apply
+publishes the palette. Generation and compile failures keep the live theme.
+Outside High Contrast changes, an unreadable third-party sheet keeps the old palette on a light/dark switch,
+as stock GNOME and earlier Andromeda do (accepted 2026-12-09). The
+`dynamicColorPerformance` probe checks the single sheet and the raw fallback.
+Before publication, both generated sheets must parse. Runtime and persistent pairs must also be
+non-empty and match their SHA-256 content ID. Andromeda reuses verification while both files keep
+their size, modification time, change time and inode. A verification or parse failure excludes the
+failed cache entry until it can be repaired. Andromeda rebuilds in the runtime directory when
+the palette inputs are ready, even when the failed snapshot file cannot be deleted. During regeneration,
+Andromeda deletes runtime sheets with malformed UTF-8 and rewrites them at the same content-addressed paths.
 
 ## Rev — Palette installs in idle slices (2026-12-08)
 
@@ -439,9 +452,15 @@ probe, 1.667, loaded probe host) the palette-change gap fell from 526-619 ms on 
 189-437 ms; the toggle gap did not change (316-1072 vs 317-571 ms). A 50 ms budget failed on both
 trees on that host, so the check only fails a stall over 1000 ms.
 
-Zero-parse light/dark toggles and slicing the synchronous warm-startup reload are follow-ups.
-When GNOME reloads during warm startup and the saved files are ready, Andromeda compiles the
-replacement synchronously and publishes it once.
+When GNOME carries the previous palette sheet during a light/dark toggle, Andromeda keeps that
+reload live and compiles the requested palette off-stage in idle slices. On a cache miss, it
+also builds the requested variant's CSS in idle slices. Both paths publish the requested palette
+once. A warm startup reload can likewise carry the raw Andromeda sheet while the saved palette
+compiles in idle slices. Sliced compiles read unverified CSS pairs asynchronously before parsing.
+If GNOME cannot carry the previous sheet at startup, Andromeda verifies and compiles the saved
+replacement synchronously to keep startup styled.
+During slideshow extraction, a custom hue still applies to the shell and apps. Its snapshot is
+saved once the active slide is known.
 
 ## Rev — Big roots do not take :hover or :focus (2026-12-09)
 
@@ -457,3 +476,182 @@ The taskbar probe checks the root's pointer state, the button's `:hover`, and ze
 outside the button on entry and exit.
 The Phone Link, Quick Switch, desktop folder, and drawer folder probes check that the focused
 actors hold key focus without the pseudo-class.
+
+## Rev — The desk pill draws its icon motion only where it shows (2026-12-09)
+
+Desk changes start the glyph motion on faces whose opacity is above zero. A switch while the pill
+is collapsed skips the active face's Cairo repaints and leaves its static glyph in place. If hover
+or focus reveals that face during the switch, it draws from the rest face's running timeline at the
+same elapsed time. It keeps that timeline through another fade to zero and restores the static glyph
+when the motion ends. The desk number still rolls on a switch.
+
+## Rev — Soft shadows reuse their paint geometry (2026-12-09)
+
+Each soft shadow keeps its last painted rectangles, texture coordinates and configured pipelines.
+When the paint inputs match, it submits those rectangles in fresh paint nodes. Changes to size,
+scale, opacity, shape or color rebuild the cache. The atlas stays recent on every paint.
+`tools/soft-shadow-test.js` checks that repeated paints draw the same rectangles without creating
+boxes or writing uniforms or colors. It also checks that changed inputs and pipeline resets
+rebuild the cache.
+
+## Rev — The Shell's chrome group keeps its :last-child (2026-12-09)
+
+St gives the last visible child of `Main.layoutManager.uiGroup` the `:last-child` pseudo-class and moves it in an
+idle when chrome is added, raised, shown or hidden. Each move restyles the whole subtree of the actor that gains or
+loses it: about 145 actors per date menu open, and smaller moves when Quick Switch opens or a window maximizes.
+No rule styles `:last-child` on uiGroup's children.
+`lib/uiGroupStop.js` keeps a plain zero-size `Clutter.Actor` as uiGroup's last child in every session mode. When
+`notify::last-child` reports a new last child that is an `St.Widget`, it raises the stop above it before St's idle
+runs, so no St widget ever holds `:last-child` there. It does nothing when the stop or a plain actor is already
+last, so it never fights the cursor shake copy or the Quick Settings sentinel. The stop is not reactive, takes no
+space and paints nothing; `disable()` destroys it.
+The quickSwitch probe checks that the open Quick Switch root holds no `:last-child` and that uiGroup's last child
+is the stop.
+
+## Rev — Drawer containers keep their :first-child and :last-child (2026-12-09)
+
+St moves `:first-child` and `:last-child` in an idle after a child is added, removed, shown or hidden, and each
+move restyles the whole subtree of the child that gains or loses the pseudo-class. No rule styles those states on
+the drawer's containers, yet typing a search moved them on every key: the fast scroller showing and hiding moved
+`:last-child` onto the scroll view (about 580 actors), the recent row and grid showing and hiding moved both on the
+browse box, and the results list showing and hiding moved `:last-child` between browse and results.
+The drawer body, the browse box and the drawer viewport keep a plain zero-size `Clutter.Actor` as their last
+child, and the body and the browse box also as their first child. St gives a non-St child no pseudo-class, so the real children
+never gain or lose one. The stops are not reactive and take no space or focus.
+The appDrawer probe types a search and clears it, then checks that the scroll view, browse box, results list and
+fast scroller hold neither `:first-child` nor `:last-child`.
+Measured with `PERF_PSEUDO_COUNT=1` in `PROBE_MODE=interaction-perf`.
+
+## Rev — Hidden trees get their styles in input-idle slices (2026-12-09)
+
+St computes a widget's style the first time it maps, so the first open of a big hidden tree pays for every widget in
+it: the drawer's first open took 140-500 ms against about 35 ms warm, and `st_widget_ensure_style` on first use was
+3.4% of all Shell CPU on master 807271526 (stock 0.1%). The work moves to time when the user is not touching anything.
+It still runs, so it costs the same CPU, just not inside an open.
+
+`lib/styleWarmup.js` keeps one queue for the whole Shell. A feature registers the root of a tree that stays on the
+stage while hidden, with a check that says when the tree may be styled. It calls `queue()` when the tree has changed.
+- One `GLib.PRIORITY_LOW` idle source walks the queued trees depth first and calls `ensure_style()` on every St
+  widget, hidden subtrees included. It yields after 2 ms and picks up at the same place in the next idle. The walk
+  keeps child indexes, not actors, so children added, removed or destroyed between slices only skip or repeat a
+  few widgets. A widget whose style is current costs St only a flag check.
+- It runs only after 1 s without input, using the core idle monitor's uninhibitable watch.
+  It never runs before startup completes, in the overview, under a modal, with any monitor in fullscreen,
+  or while the root is mapped (St styles a mapped tree itself) or the feature's own check says no.
+- When a gate closes, the source ends. It resumes on the next idle watch and when the overview hides, fullscreen
+  changes, startup completes, or a feature queues a tree. A modal that ends without input waits for the next idle
+  period; there is no `modalEnded` patch.
+- A theme change or a new scale factor queues every registered tree again.
+- The first registration connects the signals and arms the idle watch, and the last removal disconnects and removes
+  them. A root's `destroy` removes its registration.
+
+The app drawer is the first client. It registers its root while the drawer is closed, the grid is not building,
+and no drag or gesture is running. It queues after the grid build or a grid sync finishes, after the recent row adds a button, after its light or
+dark classes change, and after a close hides the root.
+
+Quick Settings (`features/quickSettings.js`) keeps its own idle source for edit-page prebuild and for warming
+the focus chain and height cap. While that source is scheduled, it holds the shared queue so Quick Settings gets
+the available idle slices first. It releases the hold when the source finishes, a gate closes, or the feature is
+disabled. The shared queue can then resume from its saved position.
+Quick Settings uses 2 ms style slices like the shared queue, and its probe fails after 5 s without progress or at the 60 s cap.
+
+`features/qsDetails.js` `_styleTree` decorates rows, and `features/desksWindows.js` warms a hover state on mapped
+previews.
+
+The `styleWarmup` probe step dirties the closed drawer's styles and opens it at once: many drawer widgets emit
+`style-changed` during that open (at least a quarter of the tree). Then it dirties them again, waits for the queue to finish without input, and
+opens the drawer once more. Now under a tenth as many distinct widgets restyle as in the first open.
+
+## Rev — The layout picker's shadow is ready before the first drag (2026-12-09)
+
+The first drag used to build the layout picker's shadow atlas synchronously in paint. The picker
+now prepares it in idle for each distinct resource scale derived from the stage views and skips
+preparation in High Contrast. Enabling High Contrast, turning off the picker or disabling window
+tiling releases the preparations, and turning off the picker destroys its actor.
+In High Contrast, the picker also drops its shadow effect, so it holds no reference to the atlas.
+
+Prepared atlases follow the cache's least-recently-used eviction order. If cache pressure evicts
+the atlas, the drag builds it as before. `tools/window-tiling-test.js` checks the atlas keys for
+integer and fractional scales and checks preparation and cancellation on enable, scale changes,
+setting changes and disable.
+
+## Rev — Quick Switch settles :first-child and :last-child before it shows (2026-12-09)
+
+Quick Switch builds its cards when the popup delay ends. Letting St assign `:first-child` and `:last-child`
+after mapping used to restyle about 390 actors per open. Plain zero-size actors bookend the panel, the
+card row and the panel content (viewport plus scroll buttons), keeping these pseudo-classes off the panel,
+the card slots and the scroll buttons, whose visibility follows overflow and can change while the popup is open. After placement sets the scroll
+buttons' visibility, Quick Switch assigns the remaining child pseudo-classes while the subtree is unmapped.
+The panel shows in the same callback as the build, with its child styles ready for the first map and
+St's idle left to record the same visible endpoints. A quick Alt release still skips the card build.
+The quickSwitch probe checks that showing the panel moves no `:first-child` or `:last-child` in its subtree.
+
+## Rev — The layout picker settles :first-child and :last-child before its first show (2026-12-09)
+
+On the first window drag, building the layout picker queues St's child-style idles. Assigning
+`:first-child` and `:last-child` after the picker mapped used to trigger about 41 restyles and 35 ms
+of CPU work between frames. `LayoutPicker` seeds those pseudo-classes on the first and last visible
+children of the picker, each target and each glyph before parenting the picker. St's idle finds the
+classes already set, and the uiGroup stop keeps `:last-child` off the picker root.
+The `windowTiling` probe checks that neither pseudo-class moves after the first map and reports how
+many picker widgets emit `style-changed`.
+
+## Rev — The layout picker follows a scale-factor change (2026-12-09)
+
+When St's integer scale factor changes, the existing layout picker resizes its targets and glyphs
+and repositions and resizes their panes in place. The layout change refreshes shadow-atlas
+preparation, and the next drag places the same picker at the new scale.
+The picker hit-tests its targets only once it has allocated at the current scale, and that first
+allocation re-samples the pointer. A drop released in the frame before it leaves the window floating,
+as a drop before the picker's first-ever layout already does; the drop is not deferred.
+
+## Rev — A light/dark switch restyles the Shell once (2026-12-10)
+
+A light/dark switch took about 2.7 s with Andromeda and 20-30 ms in stock GNOME 51 (headless probe at scale 1.667,
+2560x1600, `PROBE_MODE=scheme-switch`). It also replaced St's theme five times, and every replacement restyles
+every mapped widget:
+1. stock `loadTheme` reloading its light or dark sheet;
+2. Andromeda publishing the generated palette pair for the new variant, about 1.7 s after the write, because the
+   compile slices waited behind stock's wallpaper decode and the relayout caused by the first restyle;
+3. the `accent-color` write when the palette's nearest accent differs between variants;
+4. and 5. the icon-theme alias that reloads running apps' icons, written and then restored.
+
+Each scheme change now replaces St's theme once, in the same frame as stock's reload:
+- **Ready theme.** After a palette pair is published, Andromeda keeps a parsed `St.Theme` for the other variant,
+  compiled off-stage in the existing low-priority slices (about 65 ms of parsing, about 16 MB held). The theme
+  retired by a publish becomes the ready theme, so switching back never parses. Nothing is prepared in High
+  Contrast or for the greeter.
+- **Substitution.** While a generated theme is installed, Andromeda wraps `St.ThemeContext.prototype.set_theme`
+  (restored in `disable()`). When stock's reload asks for the other variant and the ready theme still matches the
+  inputs (stock default sheet, application sheet, the same custom sheet list, the pair's content id and
+  verification stamp; not High Contrast, not a slideshow change, not mid-install), the ready theme is installed in
+  its place. Every failed check passes stock's call through unchanged and today's path runs, so the palette's
+  validation, raw-CSS fallback and High Contrast handling are not weakened. Ready themes are dropped on a foreign
+  theme, a sheet-list change, High Contrast or a new palette.
+- **Scheme classes.** While a generated theme is installed, the scheme-only light classes (menus, desktop, taskbar,
+  icon plates and the others that follow `isLightShell()`) stay on, and dark generated pairs drop their rules, as
+  they already do for `.andromeda-menus-light`. The classes still follow the scheme with the static palette.
+- **Icon alias.** Writing and restoring the reload alias blocks St's icon-theme handlers for the synchronous
+  write only; when app or folder icons really changed, the Shell rescans its icon theme once.
+- **Accent.** The accent bucket comes from the light palette's primary, so one wallpaper seed never moves the
+  accent between variants. Different light and dark wallpapers still write it once.
+
+Budgets (scale 1.667, quiet host, ready theme present): exactly one theme change before the new palette is live,
+and the new palette live within 1000 ms of the write (target median 400 ms). The Shell is done then; the rest is the
+app tail (GTK apps reload through a reduced-motion flip and the icon alias, each held 150 ms so other processes see
+it), which must take no longer than on master. Measured 2026-12-10 at scale 1.667, quiet host, 12 switches: the new
+palette live after 180 ms (master 1020 ms), one theme change before it (master 2), 3 in total (master 5), all work
+done after 2.5 s (master 2.9 s). With
+different light and dark wallpapers, at most 3 theme changes in total (theme, accent, icon rescan). A first switch
+before the ready theme exists, or right after a palette change, takes today's path with at most 2 theme changes.
+A switch while the screen is locked (unlock-dialog mode) behaves the same as in the session; the greeter never
+wraps `set_theme`. Extensions with their own light and dark stylesheets, a foreign sheet changed on disk since the
+ready theme was parsed, and a `set_theme` wrapper installed by another extension all keep today's path, and
+disable() leaves another extension's wrapper in place. The app-tail budget does not cover the Chromium icon refresh,
+which reloads the icon alias again 300 ms and 2 s after the switch when a Chromium-family window is open (hidden
+from St like the first one). The `scheme-switch` probe mode logs these numbers for Andromeda and stock GNOME, and
+with `PERF_LOCKED=1` on the lock screen; `dynamicColorPerformance` keeps its
+existing checks with the new change counts. `tools/dynamic-color-test.js` covers substitution, every pass-through
+case (High Contrast, slideshow, stamp mismatch, sheet-list change), reuse of the retired theme on a toggle back,
+restoring the prototype in `disable()` (also mid-prepare and with a ready theme held), and the icon-alias block
+always ending, also when the write throws.

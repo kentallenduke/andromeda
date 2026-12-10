@@ -1,6 +1,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -11,6 +12,7 @@ import {FocusModel, FocusDnd, clampDuration, clampBreak, focusAction, focusStrin
     remainingText, durationText, transitionStrings, timerSchedule, ENDING_TIME, TRANSITION_TIME} from '../lib/focusModel.js';
 import {FocusPanel, FocusProgress, FocusToggle} from './focus/panel.js';
 import {stable} from '../lib/a11y.js';
+import {addCompactButton} from '../lib/compactCircle.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {motionTime} from '../lib/motion.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
@@ -21,6 +23,40 @@ import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOp
 
 const ENDING_TITLES = ['Great job! 🎉', 'You did it! 🌟', "You're on a roll! 🎉",
     'Way to go! ⚡', 'Keep it up! 🎈', 'Done and done! ☑️'];
+
+const FocusChipLayout = GObject.registerClass(
+class FocusChipLayout extends Clutter.LayoutManager {
+    vfunc_get_preferred_width(container) {
+        const [, , width, height] = container.get_last_child().get_preferred_size();
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const size = Math.round(Math.max(width, height) + 8 * scale);
+        return [size, size];
+    }
+
+    vfunc_get_preferred_height(container) {
+        return this.vfunc_get_preferred_width(container);
+    }
+
+    vfunc_allocate(container) {
+        const [ring, icon] = container.get_children();
+        const button = container.get_parent();
+        const node = button.get_theme_node();
+        const {x1, y1} = container.allocation;
+        // The button's highlight sits inside its transparent borders.
+        const left = Math.round(node.get_border_width(St.Side.LEFT) - x1);
+        const top = Math.round(node.get_border_width(St.Side.TOP) - y1);
+        const right = Math.round(button.allocation.get_width() - node.get_border_width(St.Side.RIGHT) - x1);
+        const bottom = Math.round(button.allocation.get_height() - node.get_border_width(St.Side.BOTTOM) - y1);
+        if (ring.visible)
+            ring.allocate(new Clutter.ActorBox({x1: left, y1: top, x2: right, y2: bottom}));
+
+        const [, , naturalWidth, naturalHeight] = icon.get_preferred_size();
+        const width = Math.round(naturalWidth), height = Math.round(naturalHeight);
+        const x = Math.round((left + right - width) / 2);
+        const y = Math.round((top + bottom - height) / 2);
+        icon.allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + width, y2: y + height}));
+    }
+});
 
 export class FocusFeature {
     constructor(extension, settings) {
@@ -52,15 +88,15 @@ export class FocusFeature {
         this.pomodoroIcon = icon('andromeda-pomodoro');
         this.pinIcon = icon('andromeda-pin');
         this._panel = new PanelMenu.Button(0.5, 'Focus');
-        this._panel.add_style_class_name('chromeos-compact-button');
         this._panel.add_style_class_name('andromeda-focus-chip');
-        const content = stable(new St.Widget({layout_manager: new Clutter.BinLayout(),
-            style_class: 'andromeda-focus-chip-content', y_align: Clutter.ActorAlign.CENTER}));
+        addCompactButton(this._panel, Main.panel, St.ThemeContext.get_for_stage(global.stage));
+        const content = stable(new St.Widget({layout_manager: new FocusChipLayout(),
+            style_class: 'andromeda-focus-chip-content',
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
         this._ring = new FocusProgress();
         content.add_child(this._ring);
-        this._icon = new St.Icon({gicon: this.icon, icon_size: 16,
-            style_class: 'system-status-icon', x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER});
+        this._icon = new St.Icon({gicon: this.icon,
+            style_class: 'system-status-icon andromeda-focus-chip-icon'});
         content.add_child(this._icon);
         this._panel.add_child(content);
         const name = `${this._extension.uuid}-focus`;

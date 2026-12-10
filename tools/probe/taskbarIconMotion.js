@@ -18,6 +18,7 @@ function sameColor(a, b) {
 export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarInputReady, paintFrame,
     poll, probeScale, motionPreferenceSettled, shellLogOffset, shellErrorsSince}) {
     check('taskbar icon motion: isolated settings', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
+    const {isLightShell, wantsLightClass} = await import(`file://${ext.path}/lib/shellStyle.js`);
     const extension = ext.stateObj;
     const settings = extension._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
@@ -127,8 +128,8 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
             await until(`${edge} pills mapped`, () => primary()?._edgeName === edge &&
                 primary().launcher.mapped && primary().phone.mapped);
             await dynamicColor()?.whenIdle();
-            await until(`${edge} ${scheme} theme applied`, () =>
-                primary()?.has_style_class_name('andromeda-taskbar-light') === (scheme === 'prefer-light'));
+            await until(`${edge} ${scheme} theme applied`, () => isLightShell() === (scheme === 'prefer-light') &&
+                primary()?.has_style_class_name('andromeda-taskbar-light') === wantsLightClass());
             await motionPreferenceSettled(ext);
             await until(`${edge} animations enabled and High Contrast off`,
                 () => st.enable_animations && st.reducedMotion !== St.ReducedMotion.REDUCE && !st.high_contrast);

@@ -10,9 +10,11 @@ import {captureWorkArea, clampPosition, cleanOcrText, collisionOpacity, intersec
     shelfScrollTravel, shelfSwipeTranslation, parseOcrTsv, selectWords, nearestWord,
     wordSelectionRange, textSelectionRects, assembleOcrText, textShutterModel, textToolbarOpacity} from '../lib/screenCapture.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 import {Contrast, Hct, SchemeNeutral, SchemeTonalSpot, SchemeVibrant, argbFromRgb, hexFromArgb,
     lstarFromArgb} from '../lib/material-color-utilities/index.js';
 import {BAR_HEIGHT, barRestingRect, subtractBar} from '../lib/taskbarGeometry.js';
+import {shellStyleTestApi} from './shell-style-test-utils.js';
 
 let checks = 0;
 const assert = (condition, message) => {
@@ -347,12 +349,13 @@ const RecordingArea = new Function('GObject', 'St', 'stableTree', 'Clutter', 're
     source.slice(source.indexOf('const RecordingArea ='), source.indexOf('// An in-root popover'))
         .replace('const RecordingArea =', 'return'))(
     {registerClass: cls => cls}, {Widget: RecordingWidget}, () => {}, recordingClutter, recordingAreaRects);
+const panelBox = {height: 48};
 const Feature = new Function('Clutter', 'global', 'Main', 'holdStable', 'CaptureShelf', 'Gio', '_',
     'scale', 'toolbarModel', 'naturalSize', 'collisionOpacity', 'pillText', 'pillVisible', 'pillPlacement',
     'shutterPlacement', 'clampPosition', 'windowShutterPlacement', 'animations', 'easeActor', 'GLib', 'St', 'isDisposed', 'captureWorkArea', 'RecordingArea', 'owners', 'stableTree', 'isHiddenPlayerWindow',
     source.slice(source.indexOf('export class ScreenCaptureFeature')).replace('export class', 'return class'))(
     {...recordingClutter, TextDirection: {LTR: 0, RTL: 1}}, shell, {panel: {statusArea: {screenRecording: {container: native}}},
-        layoutManager: {primaryMonitor: bounds, primaryIndex: 0, monitors: [bounds]}},
+        layoutManager: {panelBox, primaryMonitor: bounds, primaryIndex: 0, monitors: [bounds]}},
     () => { stableHolds++; return () => { stableHolds--; }; }, ShelfStub, Gio, text => text,
     () => 1, toolbarModel, actor => actor.measured, collisionOpacity, pillText, pillVisible, pillPlacement,
     shutterPlacement, clampPosition, windowShutterPlacement, () => true,
@@ -552,6 +555,7 @@ Object.assign(positioning, {_buttons: new Map(toolbarModel().map(item => [item.i
         _areaSelector: {getGeometry: () => [100, 120, 80, 60]}, _captureButton: shutter,
         _windowSelectors: [{windows: () => [pendingWindow]}]}});
 positioning._sync();
+equal([positioning._toolbarViewport.y, positioning._toolbarBounds.y], [48, 48], 'toolbar follows the taller panel');
 assert(!projectionReads && !shutter.visible && shutter.x === undefined, 'unallocated preview is not projected or placed');
 allocated = true;
 positioning._sync();
@@ -886,6 +890,7 @@ class CaptureActor {
         this.children = [];
         this.signals = new Map();
         this.visible = this.reactive = true;
+        this.opacity = 255;
         this.measured = {width: 200, height: 40};
         Object.assign(this, props);
     }
@@ -1002,9 +1007,11 @@ const captureClutter = {...demoClutter, Actor: CaptureActor, FixedLayout: class 
         cancel() { this.emit('cancel'); }
     }, Event: {add_filter() { const id = demoSourceId++; captureFilters.add(id); return id; },
         remove_filter(id) { captureFilters.delete(id); }}};
+const captureSettings = new CaptureActor({color_scheme: 0, high_contrast: false, drag_threshold: 8});
 const captureSt = {Widget: CaptureActor, Bin: CaptureActor, BoxLayout: CaptureActor, ScrollView: CaptureActor,
     Label: CaptureActor, Button: CaptureActor, Icon: CaptureActor, PolicyType: {EXTERNAL: 0, NEVER: 1, AUTOMATIC: 2},
-    ThemeContext: {get_for_stage: () => new CaptureActor({scale_factor: 1})}, Settings: {get: () => ({drag_threshold: 8})}};
+    ThemeContext: {get_for_stage: () => new CaptureActor({scale_factor: 1})}, Settings: {get: () => captureSettings},
+    SystemColorScheme: {DEFAULT: 0, PREFER_DARK: 1, PREFER_LIGHT: 2}};
 const captureGlobal = {datadir: '/usr/share/gnome-shell', stage: new CaptureActor(), display: new CaptureActor(),
     focus_manager: {add_group() {}, remove_group() {}}, create_app_launch_context: () => ({}), get_window_actors: () => []};
 captureGlobal.stage.get_event_actor = event => event.target;
@@ -1012,7 +1019,9 @@ const captureUi = new CaptureActor({visible: false, _openingCoroutineInProgress:
 captureGlobal.stage.add_child(captureUi);
 const chromeActors = new Set();
 const captureMain = {screenshotUI: captureUi, panel: {}, messageTray: {getSources: () => []},
-    layoutManager: Object.assign(new CaptureActor(), {primaryMonitor: bounds, primaryIndex: 0, monitors: [bounds],
+    sessionMode: new CaptureActor(), getStyleVariant: () => 'dark',
+    layoutManager: Object.assign(new CaptureActor(), {panelBox: new CaptureActor({height: 36}),
+        primaryMonitor: bounds, primaryIndex: 0, monitors: [bounds],
         findMonitorForPoint: () => ({index: 0}), addChrome(actor) {
             captureGlobal.stage.add_child(actor);
             chromeActors.add(actor);
@@ -1039,7 +1048,8 @@ const demoEditor = {get_window_type: () => 0, get_title: () => 'Screenshot', get
     get_compositor_private: () => demoEditorOpen ? {} : null,
     delete() { demoEditorOpen = false; demoWindows.length = 0; }};
 const demoLaunchedUris = [];
-const captureEnv = {GObject: {registerClass: cls => cls}, PreviewLayout: class {}, St: captureSt, GLib: captureGLib, global: captureGlobal,
+const captureStyle = shellStyleTestApi(captureMain, captureSt, captureGLib);
+const captureEnv = {...captureStyle, GObject: {registerClass: cls => cls}, PreviewLayout: class {}, St: captureSt, GLib: captureGLib, global: captureGlobal,
     watchAppIdentity() {},
     Meta: {SoundPlayer: class { play_from_file() {} }},
     CaptureDragSurface: class { enable() {} disable() {} disarm() {} _queuePointer() {} _holdGesture() {} _finishGesture() {} },
@@ -1082,7 +1092,7 @@ const captureShell = {Screenshot: {composite_to_stream(...args) {
     captureComposites.push(args);
     return Promise.resolve();
 }}};
-Object.assign(captureEnv, {CaptureShelf: LifecycleShelf, isDisposed, isHiddenPlayerWindow, owners: new WeakMap(),
+Object.assign(captureEnv, {CaptureShelf: LifecycleShelf, isDisposed, isHiddenPlayerWindow, dimWhenInsensitive, owners: new WeakMap(),
     Gio: {Cancellable: Gio.Cancellable, ThemedIcon: Gio.ThemedIcon, Settings: CaptureActor}, holdStable: () => () => {},
     CaptureGrip: CaptureActor, CaptureDimensions: CaptureActor,
     CaptureSettings: class extends CaptureActor { _init() { super._init({visible: false}); } },
@@ -1092,7 +1102,7 @@ Object.assign(captureEnv, {CaptureShelf: LifecycleShelf, isDisposed, isHiddenPla
 const LifecycleFeature = new Function(...Object.keys(captureEnv),
     source.slice(source.indexOf('export class ScreenCaptureFeature')).replace('export class', 'return class'))(...Object.values(captureEnv));
 const repeated = new LifecycleFeature(null, new CaptureActor());
-Object.assign(repeated, {_hideNativeRecording() {}, _installRecordingArea() {}, _themeActor() {},
+Object.assign(repeated, {_hideNativeRecording() {}, _installRecordingArea() {},
     _windowSources: () => new Map(), _repairWindowContents() {}, _workArea: () => bounds,
     _animate(actor, _stiffness, update) { update(1); }, _queueSync() { this._syncPending = true; }});
 captureUi._panel = new CaptureActor();
@@ -1138,6 +1148,20 @@ repeated.enable();
 assert(captureEnv.Meta.SoundPlayer.prototype.play_from_file === originalCaptureSound,
     'capture enable leaves the shared Shell sound override to its owner');
 await flushCapture();
+for (const [preference, variant, expected] of [
+    ['DEFAULT', null, true], ['PREFER_DARK', null, false], ['PREFER_DARK', false, true],
+    ['PREFER_LIGHT', true, true], ['PREFER_DARK', false, true], ['PREFER_DARK', null, false], ['PREFER_LIGHT', null, true],
+]) {
+    const scheme = captureSt.SystemColorScheme[preference];
+    if (captureSettings.color_scheme !== scheme) {
+        captureSettings.color_scheme = scheme;
+        captureSettings.emit('notify::color-scheme');
+    }
+    captureStyle.setShellVariant(variant);
+    await flushCapture();
+    assert(captureUi.classes.has('andromeda-capture-light') === expected,
+        `Capture keeps its light class for generated palettes and honors static preference ${preference}/${variant}`);
+}
 for (const failure of ['throw', 'reject']) {
     compositeFailure = failure;
     for (const own of [false, true]) {
@@ -1866,6 +1890,8 @@ equal(repeated._captureStreams.size, 1, 'pending composite is tracked before dis
 // real disable signal/stream cleanup here without replaying native stock layout.
 repeated._restore = () => {};
 repeated.disable();
+assert(!captureSettings.signals.size && !captureMain.sessionMode.signals.size,
+    'capture disable disconnects shared shell style notifications');
 assert(captureEnv.Meta.SoundPlayer.prototype.play_from_file === originalCaptureSound,
     'capture disable leaves the shared Shell sound override alone');
 assert(!repeated._screenSignals.size && !watchedScreen.signals.size,
@@ -2007,7 +2033,7 @@ async function textFixture({available = true, supported = true, monitors = [boun
             KEY_Return: 65293, KEY_space: 32, EVENT_STOP: true, EVENT_PROPAGATE: false,
             CursorType: {...captureClutter.CursorType, DEFAULT: 0, TEXT: 4}},
         Main: {...captureMain, screenshotUI: ui, layoutManager: Object.assign(new CaptureActor(),
-            {primaryMonitor: monitors[0], primaryIndex: 0, monitors})},
+            {panelBox: new CaptureActor({height: 36}), primaryMonitor: monitors[0], primaryIndex: 0, monitors})},
         CaptureSettings: class extends CaptureActor {
             _init() { super._init({visible: false}); }
             dispose() { this.destroy(); }
@@ -2105,6 +2131,14 @@ equal(rectsText.map(({x, y, width, height}) => ({x, y, width, height})),
 
 const textUi = await textFixture();
 const textButton = textUi.adapter._textButton;
+const windowToggle = textUi.ui._windowButton;
+windowToggle.reactive = false;
+windowToggle.emit('notify::reactive');
+assert(windowToggle.opacity === 97 && textButton.opacity === 255 && textUi.ui._closeButton.opacity === 255,
+    'The disabled Window toggle dims independently of Text and Close');
+windowToggle.reactive = true;
+windowToggle.emit('notify::reactive');
+assert(windowToggle.opacity === 255, 'The Window toggle returns to full opacity when re-enabled');
 assert(textUi.adapter._typeGroup.get_children().every((actor, i) =>
     actor === [textUi.ui._castButton, textUi.ui._shotButton, textButton][i]), 'actual type group order');
 equal(textButton.accessible_name, 'Copy text', 'Text tooltip and accessible name');
@@ -2156,8 +2190,14 @@ assert(!textUi.ui.visible && !textUi.adapter._textCache && !textUi.adapter._text
 equal(textUi.snacks.map(args => args[1]), ['Text copied'], 'copy snackbar');
 equal(Object.values(textUi.effects), [0, 0, 0, 0, 0, 0], 'no file, sound, image clipboard, notification, screenshot signal or recording');
 equal(textUi.programLookups(), 1, 'engine lookup occurs once per enable');
-await textUi.disable();
+windowToggle.reactive = false;
+windowToggle.emit('notify::reactive');
+await textUi.disable(false);
 assert(textButton.destroyed, 'disable destroys the owned Text toggle');
+windowToggle.reactive = false;
+windowToggle.emit('notify::reactive');
+assert(windowToggle.opacity === 255, 'disable restores stock toggle opacity and releases the dimming handler');
+textUi.ui.destroy();
 
 const noEngine = await textFixture({available: false, supported: false});
 await noEngine.openText();

@@ -65,6 +65,7 @@ class Actor extends Signals {
     _init(params = {}) {
         this.children = [];
         this.classes = new Set((params.style_class ?? '').split(' '));
+        this.pseudoClasses = new Set();
         this.x = this.y = this.translation_y = 0;
         this.opacity = 255;
         this.visible = true;
@@ -102,7 +103,12 @@ class Actor extends Signals {
     show() { this.alive(); this.visible = true; }
     hide() { this.alive(); this.visible = false; }
     set_position(x, y) { this.alive(); Object.assign(this, {x, y}); }
-    set_size(width, height) { this.alive(); Object.assign(this, {width, height}); }
+    set_size(width, height) {
+        this.alive();
+        if (this.width !== width || this.height !== height)
+            this.allocated = false;
+        Object.assign(this, {width, height});
+    }
     set_pivot_point(x, y) { this.alive(); this.pivot = [x, y]; }
     set_scale(scale_x, scale_y) { this.alive(); Object.assign(this, {scale_x, scale_y}); }
     has_allocation() { this.alive(); return this.allocated === true; }
@@ -111,8 +117,12 @@ class Actor extends Signals {
     allocate(allocation) { this.set_allocation(allocation); }
     queue_relayout() { this.alive(); }
     queue_repaint() { this.alive(); this.repaints = (this.repaints ?? 0) + 1; }
+    get_effect(name) { this.alive(); return this.effects?.get(name) ?? null; }
     add_style_class_name(name) { this.alive(); this.classes.add(name); }
     remove_style_class_name(name) { this.alive(); this.classes.delete(name); }
+    add_style_pseudo_class(name) { this.alive(); this.pseudoClasses.add(name); }
+    has_style_pseudo_class(name) { this.alive(); return this.pseudoClasses.has(name); }
+    remove_style_pseudo_class(name) { this.alive(); this.pseudoClasses.delete(name); }
     ease(params) {
         this.alive();
         this.remove_all_transitions();
@@ -149,10 +159,13 @@ class Actor extends Signals {
         this.destroyed = true;
     }
 }
-const animationSettings = {enable_animations: true, reducedMotion: 0};
+class BoxLayout extends Actor {
+    vfunc_allocate(box) { this.set_allocation(box); }
+}
+const animationSettings = Object.assign(new Signals(), {enable_animations: true, reducedMotion: 0, high_contrast: false});
 const theme = new Signals();
 theme.scale_factor = 1;
-const St = {BoxLayout: Actor, Widget: Actor, DrawingArea: Actor, Icon: Actor, Settings: {get: () => animationSettings},
+const St = {BoxLayout, Widget: Actor, DrawingArea: Actor, Icon: Actor, Settings: {get: () => animationSettings},
     ReducedMotion: {REDUCE: 1}, ThemeContext: {get_for_stage: () => theme}};
 const filters = new Map(), laters = new Map();
 let nextId = 0;
@@ -192,8 +205,10 @@ const Clutter = {Actor, Orientation: {HORIZONTAL: 0, VERTICAL: 1}, ActorAlign: {
         remove_filter(id) { assert(filters.delete(id)); },
     }};
 const clickSettings = {double_click_time: 300, double_click_distance: 8};
+let viewScales = [1, 1];
 const stage = Object.assign(new Signals(), {
     get_context: () => ({get_settings: () => clickSettings}),
+    peek_stage_views: () => viewScales.map(scale => ({get_scale: () => scale})),
     queue_redraw() {},
     grab(actor) {
         const grab = new Signals();
@@ -253,20 +268,25 @@ const {clampSplitCenter, splitAtCenter, SplitDivider, animationsEnabled} = new F
     {stage, compositor}, matches, minFrameSize, tileRect, error => errors.push(error),
     (_app, size) => new St.Icon({icon_name: 'application-x-executable-symbolic', icon_size: size}), appWindowRadius);
 const {filletCorners, WindowFillets} = new Function('Cairo', 'Clutter', 'GObject', 'Shell', 'St',
-    'appWindowRadius', 'animationsEnabled', 'matches', plain(read('lib/windowFillets.js')) +
+    'appWindowRadius', 'BAR_FILL_EFFECT_NAME', 'animationsEnabled', 'matches', plain(read('lib/windowFillets.js')) +
     '\nreturn {filletCorners, WindowFillets};')(Cairo, Clutter, {registerClass: type => type},
     {util_set_hidden_from_pick: (actor, hidden) => {
         assert(!actor.parent, 'fillets never enter the pick tree');
         actor.hiddenFromPick = hidden;
-    }}, St, appWindowRadius, animationsEnabled, matches);
+    }}, St, appWindowRadius, 'andromeda-bar-fill', animationsEnabled, matches);
 const curve = [0.05, 0.7, 0.1, 1];
-const shadows = [];
-const {LayoutPicker, pickerGeometry, pickerState, pickerPart} = new Function(
-    'Atk', 'Clutter', 'GObject', 'St', 'easeActor', 'EMPHASIZED_DECELERATE', 'addSoftShadow',
-    plain(read('lib/layoutPicker.js')) + '\nreturn {LayoutPicker, pickerGeometry, pickerState, pickerPart};')(
-    {StateType: {HORIZONTAL: 1}}, Clutter, {registerClass: type => type}, St,
+const shadowAdds = [];
+const settleChildStyles = new Function('St', `${plain(read('lib/childStyles.js'))}\nreturn settleChildStyles;`)(St);
+const {LayoutPicker, pickerGeometry, pickerShadowAtlases, pickerState, pickerPart} = new Function(
+    'Atk', 'Clutter', 'GObject', 'St', 'settleChildStyles',
+    'easeActor', 'EMPHASIZED_DECELERATE', 'addSoftShadow', 'removeSoftShadow',
+    plain(read('lib/layoutPicker.js')) + '\nreturn {LayoutPicker, pickerGeometry, pickerShadowAtlases, pickerState, pickerPart};')(
+    {StateType: {HORIZONTAL: 1}}, Clutter, {registerClass: type => type}, St, settleChildStyles,
     (actor, params, easing) => { actor.transition = params; actor.curve = easing; }, curve,
-    (actor, params) => shadows.push({actor, params}));
+    (actor, params) => {
+        shadowAdds.push(actor);
+        return actor.shadow ??= params;
+    }, actor => { delete actor.shadow; });
 
 const monitor = {x: -1000, y: 200, width: 1001, height: 801, inFullscreen: false};
 const area = {x: -1000, y: 236, width: 1001, height: 709};
@@ -396,9 +416,46 @@ for (const {monitorScale, scale, settings} of windowRadiusCases) {
         actor.emit('repaint');
         assert.deepEqual(colors.at(-1), Object.values(color).map(channel => channel / 255));
     }
+    const {actor} = layer._corners.get('top-left');
+    const paintColors = [];
+    let source;
+    actor.get_context = () => ({
+        setSourceRGBA(...rgba) { source = rgba; },
+        paint() { paintColors.push(source); },
+        setOperator() {}, arc() {}, fill() {}, $dispose() {},
+    });
+    color = {red: 0, green: 0, blue: 0, alpha: 0};
+    const fill = Object.assign(new Signals(), {alpha: 1});
+    bar.effects = new Map([['andromeda-bar-fill', fill]]);
+    const repaints = actor.repaints;
+    bar.emit('notify::effect');
+    assert.equal(actor.repaints, repaints + 1, 'installing the bar fill repaints existing corners');
+    actor.emit('repaint');
+    assert.deepEqual(paintColors.splice(0), [[0, 0, 0, 1], [0, 0, 0, 0]],
+        'the fill paints black through the transparent panel CSS');
+    fill.alpha = 0.5;
+    fill.emit('notify::alpha');
+    assert.equal(actor.repaints, repaints + 2, 'the corner repaints as the bar fades');
+    color = {red: 255, green: 0, blue: 0, alpha: 51};
+    actor.emit('repaint');
+    assert.deepEqual(paintColors.splice(0), [[0, 0, 0, 0.5], [1, 0, 0, 0.2]],
+        'the animated fill stays behind translucent panel CSS');
+    color = {...color, alpha: 255};
+    actor.emit('repaint');
+    assert.deepEqual(paintColors.splice(0), [[1, 0, 0, 1]], 'opaque panel CSS covers the fill');
+    bar.effects.clear();
+    bar.emit('notify::effect');
+    assert.equal(actor.repaints, repaints + 3, 'removing the fill repaints the corner');
+    assert.equal(fill.signals.length, 0, 'removing the effect disconnects its subscribers');
+    color = {...color, alpha: 51};
+    actor.emit('repaint');
+    assert.deepEqual(paintColors.splice(0), [[1, 0, 0, 0.2]], 'CSS alone paints the corner after the fill is removed');
+    bar.effects.set('andromeda-bar-fill', fill);
+    bar.emit('notify::effect');
     const children = [...layer.children];
     layer.destroy();
     assert.equal(bar.signals.length, 0, 'destroy disconnects the color source');
+    assert.equal(fill.signals.length, 0, 'destroy disconnects the fill');
     assert(children.every(actor => actor.destroyed && !actor.transition), 'destroy cancels in-progress fades');
     bar.destroy();
 }
@@ -423,12 +480,100 @@ for (const [scale, topInset] of [[1, 0], [2, 0], [1, 36], [2, 36]]) {
     assert.equal(pickerState(monitor, false, geometry, geometry.x - 1, geometry.shownY), 'peek');
     assert.equal(pickerState(monitor, false, geometry, geometry.x - 1, monitor.y), 'peek', 'top edge beside the sheet only peeks');
 }
-const allocate = picker => picker._targets.forEach(({target}, i) => {
-    target.allocation = {x1: 10 + i * 94, x2: 94 + i * 94, y1: 10, y2: 70};
-});
+assert.deepEqual(pickerShadowAtlases(1, [1]), [[25, 40, 1]]);
+assert.deepEqual(pickerShadowAtlases(1, [1, 2]), [[25, 40, 1], [25, 40, 2]]);
+const allocate = (picker, scale = 1, targetHeight = 60) => {
+    const {x, y, width, height} = picker.geometry;
+    const box = {x1: x, y1: y, x2: x + width, y2: y + height};
+    picker._targets.forEach(({target}, i) => {
+        target.set_allocation({x1: (10 + i * 94) * scale, x2: (94 + i * 94) * scale,
+            y1: 10 * scale, y2: (10 + targetHeight) * scale});
+    });
+    picker.vfunc_allocate(box);
+};
+const pickerChildGeometry = parent => parent.get_children().map(child => ({
+    box: [child.x, child.y, child.width, child.height],
+    children: pickerChildGeometry(child),
+}));
+{
+    const picker = new LayoutPicker(1);
+    const fresh = new LayoutPicker(2);
+    const original = pickerChildGeometry(picker);
+    picker.setScale(2);
+    assert.deepEqual(pickerChildGeometry(picker), pickerChildGeometry(fresh),
+        'resizing to scale 2 matches building at scale 2');
+    assert.equal(picker._targets[0].target.width, 168);
+    picker.setScale(1);
+    assert.deepEqual(pickerChildGeometry(picker), original, 'resizing back restores the original geometry');
+    picker.destroy();
+    fresh.destroy();
+}
+{
+    const picker = new LayoutPicker(1);
+    picker.place(pickerGeometry(monitor, 1, 36));
+    const {x, shownY} = picker.geometry;
+    picker.setState('shown', null, true);
+    assert.equal(picker.boxesStale, true, 'the picker needs an initial allocation');
+    assert.equal(picker.hit(x + 74, shownY + 22), null);
+
+    picker.setState('peek', null, true);
+    allocate(picker);
+    assert.equal(picker.boxesStale, false, 'allocating in peek records the current scale');
+    picker.setState('shown', null, true);
+    assert.equal(picker.hit(x + 74, shownY + 22), 'right');
+
+    picker.setScale(2);
+    assert.equal(picker.boxesStale, true, 'changing scale invalidates the stored boxes');
+    assert.equal(picker.hit(x + 74, shownY + 22), null);
+    picker.setScale(1);
+    assert.equal(picker.boxesStale, false, 'returning to the allocated scale makes the stored boxes usable');
+    assert.equal(picker.hit(x + 74, shownY + 22), 'right');
+
+    allocate(picker, 1, 58);
+    assert.equal(picker.boxesStale, false, 'theme padding can shrink the target allocation');
+    assert.equal(picker.hit(x + 74, shownY + 22), 'right');
+    assert.equal(picker.hit(x + 74, shownY + 68), null, 'hit testing follows the allocated height');
+
+    let boxesReady = 0;
+    picker.onBoxesReady = () => {
+        assert.equal(picker.boxesStale, false, 'the callback sees the boxes at the current scale');
+        boxesReady++;
+    };
+    picker.setScale(2);
+    picker.place(pickerGeometry(monitor, 2, 36));
+    assert.equal(boxesReady, 0, 'changing scale waits for allocation');
+    allocate(picker, 2);
+    assert.equal(boxesReady, 1, 'the first allocation at scale 2 reports ready boxes');
+    allocate(picker, 2);
+    assert.equal(boxesReady, 1, 'ordinary allocations skip the callback');
+    picker.destroy();
+}
+{
+    animationSettings.high_contrast = true;
+    const picker = new LayoutPicker(1);
+    assert.equal(picker.shadow, undefined, 'a picker created in High Contrast has no shadow effect');
+    assert(!shadowAdds.includes(picker), 'construction in High Contrast skips adding the effect');
+    picker.destroy();
+    animationSettings.high_contrast = false;
+}
 const sheet = new LayoutPicker(1);
+assert.deepEqual([...sheet.pseudoClasses], [], 'the picker root has no pseudo-classes');
+const assertChildStyles = (parent, path) => {
+    const children = parent.get_children();
+    children.forEach((child, index) => {
+        const childPath = `${path}/${index}`;
+        const pseudoClasses = [];
+        if (index === 0)
+            pseudoClasses.push('first-child');
+        if (index === children.length - 1)
+            pseudoClasses.push('last-child');
+        assert.deepEqual([...child.pseudoClasses].sort(), pseudoClasses, `${childPath} pseudo-classes at construction`);
+        assertChildStyles(child, childPath);
+    });
+};
+assertChildStyles(sheet, 'picker');
 sheet.place(pickerGeometry(monitor, 1, 36));
-assert.equal(shadows.find(shadow => shadow.actor === sheet).params.radius, 40);
+assert.deepEqual(sheet.shadow, {radius: 40});
 assert.equal(sheet.visible, false, 'lazy widget starts invisible');
 sheet.setState('peek');
 assert.equal(sheet.transition.duration, 250);
@@ -557,7 +702,12 @@ const bindings = new Map();
 const layout = new Signals();
 layout.monitors = [monitor, {...monitor, x: 1, y: 0}];
 let monitorCount = layout.monitors.length;
+let monitorScales = [1, 1];
 display.get_n_monitors = () => monitorCount;
+display.get_monitor_scale = i => {
+    assert(Number.isInteger(i) && i >= 0 && i < monitorCount, `scale lookup for invalid monitor ${i}`);
+    return monitorScales[i];
+};
 const logicalMonitors = layout.monitors.map((_monitor, index) => ({get_number: () => index}));
 layout.getWorkAreaForMonitor = i => {
     assert(Number.isInteger(i) && i >= 0 && i < monitorCount, `work-area lookup for invalid monitor ${i}`);
@@ -629,15 +779,22 @@ const Meta = {WindowType: {NORMAL: 0}, MaximizeFlags: {HORIZONTAL: 1, VERTICAL: 
     keybindings_set_custom_handler: (name, handler) => { assert.equal(handler, null); bindings.delete(name); },
     GrabOp: {MOVING: 1, KEYBOARD_MOVING: 2, MOVING_UNCONSTRAINED: 3},
     LaterType: MetaLaterType};
+const pickerShadowCalls = [];
+function prepareShadowAtlas(...atlas) {
+    pickerShadowCalls.push(['prepare', ...atlas]);
+    return () => pickerShadowCalls.push(['cancel', ...atlas]);
+}
 const {WindowTilingFeature, cornerAt} = new Function(
     'Clutter', 'GLib', 'Meta', 'Mtk', 'Shell', 'St', 'Main', 'TilePreview',
-    'MonitorGroup', 'LayoutPicker', 'pickerGeometry', 'pickerState', 'copyRect', 'keyboardTileStep', 'matches', 'minFrameSize', 'tileRect', 'WindowResize',
+    'MonitorGroup', 'LayoutPicker', 'pickerGeometry', 'pickerShadowAtlases', 'pickerState', 'prepareShadowAtlas',
+    'copyRect', 'keyboardTileStep', 'matches', 'minFrameSize', 'tileRect', 'WindowResize',
     'WindowTileState', 'SplitDivider', 'clampSplitCenter', 'splitAtCenter', 'filletCorners', 'WindowFillets',
     'appWindowRadius', 'taskbarFilletRects', 'global', 'logError',
     ['lib/hiddenWindows.js', 'lib/topBars.js', 'lib/tipsUsage.js', 'features/windowTiling.js'].map(path => plain(read(path))).join('\n') +
     '\nreturn {WindowTilingFeature, cornerAt};')(
     Clutter, {SOURCE_REMOVE: false}, Meta, Mtk, {ActionMode: {NORMAL: 1, OVERVIEW: 2}}, St, Main, Preview,
-    MonitorGroup, LayoutPicker, pickerGeometry, pickerState, copyRect, keyboardTileStep, matches, minFrameSize, tileRect, Resize, WindowTileState,
+    MonitorGroup, LayoutPicker, pickerGeometry, pickerShadowAtlases, pickerState, prepareShadowAtlas,
+    copyRect, keyboardTileStep, matches, minFrameSize, tileRect, Resize, WindowTileState,
     SplitDivider, clampSplitCenter, splitAtCenter, filletCorners, WindowFillets,
     appWindowRadius, taskbarFilletRects, globals, error => errors.push(error));
 class Window extends Signals {
@@ -739,7 +896,7 @@ function stop(f) {
         cursor.signals.length + f.window.signals.length + f.settings.signals.length +
         workspaces.signals.length + overview.signals.length + theme.signals.length + panel.signals.length +
         layout.panelBox.signals.length + f.window.actor.signals.length + Main.uiGroup.signals.length +
-        sessionMode.signals.length, 0);
+        sessionMode.signals.length + stage.signals.length + animationSettings.signals.length, 0);
     assert.equal(bindings.size, 0);
     assert.equal(laters.size + filters.size, 0);
     assert(f.feature._resize.disabled);
@@ -748,6 +905,209 @@ function stop(f) {
     patchedShow.call(wm, shellwm, f.window, area, 0);
     assert.deepEqual(wm._tilePreview._rect, area);
     wm._tilePreview = null;
+}
+
+// The picker prepares an atlas for each resource scale before any drag starts.
+{
+    const off = fixture(false);
+    assert.deepEqual(pickerShadowCalls.splice(0), [], 'enable with the picker off skips preparation');
+    stop(off);
+
+    theme.scale_factor = 2;
+    monitorScales = [2, 2];
+    const f = fixture();
+    assert.deepEqual(pickerShadowCalls.splice(0), [['prepare', 50, 80, 1]],
+        'physical layout prepares at view scale 1 with monitor and theme scales of 2');
+
+    theme.scale_factor = 1;
+    theme.emit('notify::scale-factor');
+    assert.deepEqual(pickerShadowCalls.splice(0), [['cancel', 50, 80, 1], ['prepare', 25, 40, 1]],
+        'a theme scale change updates sigma and radius');
+    monitorScales = [1.6666666, 1.6666666];
+    layout.emit('monitors-changed');
+    assert.deepEqual(pickerShadowCalls.splice(0), [], 'the current views still have their old scale');
+
+    viewScales = [1.6666666];
+    stage.emit('stage-views-changed');
+    assert.deepEqual(pickerShadowCalls.splice(0), [['cancel', 25, 40, 1], ['prepare', 25, 40, 2]],
+        'a rebuilt fractional view prepares at resource scale 2');
+    viewScales = [1.5, 1.6666666];
+    stage.emit('stage-views-changed');
+    assert.deepEqual(pickerShadowCalls.splice(0), [], 'fractional views with the same ceiling share one preparation');
+
+    viewScales = [1.6666666, 1];
+    stage.emit('stage-views-changed');
+    assert.deepEqual(pickerShadowCalls.splice(0), [
+        ['cancel', 25, 40, 2], ['prepare', 25, 40, 1], ['prepare', 25, 40, 2],
+    ], 'distinct resource scales prepare in ascending order');
+    viewScales.reverse();
+    stage.emit('stage-views-changed');
+    assert.deepEqual(pickerShadowCalls.splice(0), [], 'view order keeps the same preparations');
+
+    assert.equal(f.feature._picker, null, 'the High Contrast handler runs before the first drag');
+    animationSettings.high_contrast = true;
+    animationSettings.emit('notify::high-contrast');
+    assert.deepEqual(pickerShadowCalls.splice(0), [
+        ['cancel', 25, 40, 1], ['cancel', 25, 40, 2],
+    ], 'turning High Contrast on releases every preparation');
+    stage.emit('stage-views-changed');
+    assert.deepEqual(pickerShadowCalls.splice(0), [], 'view changes skip preparation in High Contrast');
+    animationSettings.high_contrast = false;
+    animationSettings.emit('notify::high-contrast');
+    assert.deepEqual(pickerShadowCalls.splice(0), [
+        ['prepare', 25, 40, 1], ['prepare', 25, 40, 2],
+    ], 'turning High Contrast off prepares both scales again');
+
+    begin(f);
+    const picker = f.feature._picker;
+    display.emit('grab-op-end', f.window, Meta.GrabOp.MOVING);
+    noGrabHandlers(f);
+    picker.finishTransition();
+    assert.equal(picker.visible, false);
+    assert.deepEqual(picker.shadow, {radius: 40});
+    const addsBeforeContrast = shadowAdds.length;
+    animationSettings.high_contrast = true;
+    animationSettings.emit('notify::high-contrast');
+    assert.equal(picker.shadow, undefined, 'High Contrast removes the shadow effect from the hidden picker');
+    assert.deepEqual(pickerShadowCalls.splice(0), [
+        ['cancel', 25, 40, 1], ['cancel', 25, 40, 2],
+    ]);
+    animationSettings.high_contrast = false;
+    animationSettings.emit('notify::high-contrast');
+    assert.deepEqual(picker.shadow, {radius: 40}, 'turning High Contrast off restores the shadow effect');
+    assert.equal(shadowAdds.length, addsBeforeContrast + 1, 'the shadow effect is added back exactly once');
+    assert.deepEqual(pickerShadowCalls.splice(0), [
+        ['prepare', 25, 40, 1], ['prepare', 25, 40, 2],
+    ]);
+    f.settings.enabled = false;
+    f.settings.emit('changed::window-tiling-layout-picker');
+    assert(picker.destroyed, 'turning the picker off destroys the hidden actor');
+    assert.equal(f.feature._picker, null);
+    assert.equal(f.feature._pickerMonitor, -1);
+    assert.deepEqual(pickerShadowCalls.splice(0), [
+        ['cancel', 25, 40, 1], ['cancel', 25, 40, 2],
+    ], 'turning the picker off cancels every preparation');
+    f.feature._layoutChanged();
+    assert.deepEqual(pickerShadowCalls.splice(0), [], 'layout changes skip preparation while off');
+    f.settings.enabled = true;
+    f.settings.emit('changed::window-tiling-layout-picker');
+    assert.deepEqual(pickerShadowCalls.splice(0), [
+        ['prepare', 25, 40, 1], ['prepare', 25, 40, 2],
+    ], 'turning the picker back on prepares the same scales again');
+    assert.equal(f.feature._picker, null);
+    begin(f);
+    assert(f.feature._picker && f.feature._picker !== picker, 'the next drag creates a fresh picker');
+
+    stop(f);
+    assert.deepEqual(pickerShadowCalls.splice(0), [
+        ['cancel', 25, 40, 1], ['cancel', 25, 40, 2],
+    ], 'disable cancels every preparation');
+    assert.equal(f.feature._pickerShadowKey, null);
+    monitorScales = [1, 1];
+    viewScales = [1, 1];
+}
+
+{
+    const f = fixture();
+    begin(f);
+    const picker = f.feature._picker;
+    const setScale = picker.setScale.bind(picker);
+    const scales = [];
+    picker.setScale = scale => { scales.push(scale); setScale(scale); };
+    const builds = shadowAdds.length;
+    pickerShadowCalls.length = 0;
+
+    theme.scale_factor = 2;
+    theme.emit('notify::scale-factor');
+    assert.deepEqual(scales, [2], 'the theme scale handler resizes the existing picker');
+    assert.equal(f.feature._picker, picker);
+    assert.equal(picker.visible, false, 'the layout change hides the picker');
+    assert.deepEqual(pickerShadowCalls.splice(0), [['cancel', 25, 40, 1], ['prepare', 50, 80, 1]]);
+
+    begin(f);
+    assert.equal(f.feature._picker, picker, 'the next drag reuses the picker');
+    assert.equal(shadowAdds.length, builds, 'the scale change does not build another picker or shadow');
+    assert.deepEqual(picker.geometry, pickerGeometry(monitor, 2, 36));
+    stop(f);
+    pickerShadowCalls.length = 0;
+    theme.scale_factor = 1;
+}
+
+for (const dropBeforeLayout of [true, false]) {
+    const f = fixture();
+    const {feature, window} = f;
+    const floating = copyRect(window.frame);
+    begin(f);
+    const picker = feature._picker;
+    hover(f, 0, 52, 34);
+    assert.equal(feature._drag.zone.side, 'right');
+
+    theme.scale_factor = 2;
+    theme.emit('notify::scale-factor');
+    assert.equal(feature._drag, null, 'a scale change cancels the active drag');
+    assert.equal(picker.visible, false, 'cancelling the drag hides the picker');
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    noGrabHandlers(f);
+    flush();
+    await settle();
+    assert.equal(feature.getTile(window), null);
+    assert.deepEqual(window.frame, floating, 'ending the cancelled grab leaves the window floating');
+
+    display.emit('grab-op-begin', window, Meta.GrabOp.MOVING, sprite);
+    flush();
+    assert.equal(feature._picker, picker, 'the new drag reuses the picker');
+    assert.equal(picker.state, 'shown');
+    assert.equal(picker.visible, true);
+    assert.deepEqual(picker.geometry, pickerGeometry(monitor, 2, 36));
+    assert.equal(feature._drag.zone, null, 'the first pointer sample ignores the stale boxes');
+    if (!dropBeforeLayout)
+        allocate(picker, 2);
+
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    noGrabHandlers(f);
+    flush();
+    await settle();
+    assert.equal(feature.getTile(window), dropBeforeLayout ? null : 'top');
+    if (dropBeforeLayout)
+        assert.deepEqual(window.frame, floating, 'a drop before relayout leaves the window floating');
+    stop(f);
+    pickerShadowCalls.length = 0;
+    theme.scale_factor = 1;
+}
+
+{
+    const f = fixture();
+    const {feature, window} = f;
+    begin(f);
+    const picker = feature._picker;
+    theme.scale_factor = 2;
+    theme.emit('notify::scale-factor');
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+
+    animationSettings.enable_animations = false;
+    monitor.inFullscreen = true;
+    const geometry = pickerGeometry(monitor, 2, 36);
+    pointer = [geometry.x + 148, geometry.shownY + 44];
+    display.emit('grab-op-begin', window, Meta.GrabOp.MOVING, sprite);
+    flush();
+    assert.equal(picker.state, 'hidden');
+    monitor.inFullscreen = false;
+    display.emit('in-fullscreen-changed');
+    flush();
+    assert.equal(picker.state, 'shown');
+    assert.equal(feature._drag.zone, null, 'fullscreen exit samples the pointer while the boxes are stale');
+    assert.equal(laters.size, 0, 'the state change sample has already run');
+
+    allocate(picker, 2);
+    assert.equal(laters.size, 1, 'allocation queues one pointer sample');
+    assert.equal(picker._selected, null, 'selection waits for the queued sample');
+    flush();
+    assert.equal(picker._selected, 'right', 'the queued sample highlights the target under the still pointer');
+    assert.equal(feature._drag.zone.side, 'right');
+    stop(f);
+    pickerShadowCalls.length = 0;
+    theme.scale_factor = 1;
+    animationSettings.enable_animations = true;
 }
 
 // Overview panel animation leaves the desktop divider pass idle. With no half
@@ -948,6 +1308,7 @@ async function testLateDesktopTile(side, lateMatch) {
 async function testPickResize(outcome) {
     const f = fixture();
     const {feature, window} = f;
+    const stageSignals = stage.signals.length;
     const resize = feature._resize;
     const actor = window.actor;
     const original = window.get_frame_rect();
@@ -1132,9 +1493,11 @@ async function testPickResize(outcome) {
     if (outcome === 'refused')
         assert.deepEqual(window.get_frame_rect(), original, 'a partial configure rolls back to the original frame');
     assert(!snapshot || snapshot.destroyed, `${outcome}: destroy the snapshot`);
-    assert(!resize.animations.size && !resizeTimeouts.size && !stage.signals.length &&
+    assert.equal(stage.signals.length, outcome === 'disabled feature' ? 0 : stageSignals,
+        `${outcome}: disconnect the resize stage signals`);
+    assert(!resize.animations.size && !resizeTimeouts.size &&
         !sessionMode.signals.length && !compositor.unredirect && !pick.motion?.is_playing() && !pick.fade?.is_playing(),
-        `${outcome}: release the waits, signals, timelines and unredirect hold`);
+        `${outcome}: release the waits, session signals, timelines and unredirect hold`);
     flush();
     if (outcome !== 'disabled feature')
         stop(f);
@@ -1427,7 +1790,7 @@ function begin(f, point = [-500, 600]) {
     pointer = point;
     display.emit('grab-op-begin', f.window, Meta.GrabOp.MOVING, sprite);
     flush();
-    if (f.feature._picker) allocate(f.feature._picker);
+    if (f.feature._picker) allocate(f.feature._picker, theme.scale_factor);
 }
 function hover(f, target, x, y) {
     const geometry = f.feature._picker.geometry;
@@ -3201,6 +3564,38 @@ async function run() {
     assert.equal(leaving.feature._picker.geometry.shownY, 8, 'secondary monitor without a top inset floats 8 px down');
     stop(leaving);
 
+    for (const scale of [1, 2]) {
+        const f = fixture();
+        const {feature, window} = f;
+        begin(f);
+        const picker = feature._picker;
+        if (scale === 2) {
+            theme.scale_factor = scale;
+            theme.emit('notify::scale-factor');
+            display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+            begin(f);
+            assert.equal(feature._picker, picker);
+            assert.equal(picker.state, 'peek', 'the picker lays out at the new scale while peeking');
+        }
+        const geometry = pickerGeometry(layout.monitors[1], scale);
+        // Model a remap that queues layout while retaining the local target boxes.
+        picker.allocated = false;
+        for (const {target} of picker._targets)
+            target.allocated = false;
+
+        window.monitor = 1;
+        pointer = [geometry.x + 74 * scale, geometry.shownY + 22 * scale];
+        display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+        assert.deepEqual(picker.geometry, geometry);
+        noGrabHandlers(f);
+        flush();
+        await settle();
+        assert.equal(feature.getTile(window), 'right', `a monitor switch at scale ${scale} can tile before relayout`);
+        assert.deepEqual(window.frame, stockRight);
+        stop(f);
+        theme.scale_factor = 1;
+    }
+
     const maximizeOther = fixture();
     begin(maximizeOther, [500, 600]); hover(maximizeOther, 3, 11, 11);
     display.emit('grab-op-end', maximizeOther.window, Meta.GrabOp.MOVING);
@@ -3219,16 +3614,22 @@ async function run() {
         } else {
             const picker = f.feature._picker;
             hover(f, 0, 11, 11);
-            if (reason === 'monitor-during') {
-                monitor.inFullscreen = true; display.emit('in-fullscreen-changed');
-            } else if (reason === 'window-during') {
-                f.window.fullscreen = true; f.window.emit('notify::fullscreen');
-            } else {
+            if (reason === 'setting-during') {
                 f.settings.enabled = false; f.settings.emit('changed::window-tiling-layout-picker');
+                assert.equal(picker.state, 'hidden');
+                assert(picker.destroyed, 'turning the picker off during a drag destroys the actor');
+                assert.equal(f.feature._picker, null);
+                assert.equal(f.feature._pickerMonitor, -1);
+            } else {
+                if (reason === 'monitor-during') {
+                    monitor.inFullscreen = true; display.emit('in-fullscreen-changed');
+                } else {
+                    f.window.fullscreen = true; f.window.emit('notify::fullscreen');
+                }
+                assert.equal(picker.state, 'hidden');
+                assert.equal(picker.visible, false, 'fullscreen changes hide immediately without motion');
+                assert.equal(picker.opacity, 0);
             }
-            assert.equal(picker.state, 'hidden');
-            assert.equal(picker.visible, false, 'fullscreen/setting changes hide immediately without motion');
-            assert.equal(picker.opacity, 0);
             assert.equal(picker.transition, null);
             assert.equal(f.feature._drag.zone, null);
         }

@@ -340,7 +340,7 @@ const power = new PowerProfilesToggle();
 grid.add_child(power);
 
 const UnifiedMenus = new Function('Main', 'St', 'PopupMenu', 'MenuOwner', 'isForeignMenu', 'PANEL_CLASSES',
-    'isLightShell', 'usesStaticColors', 'connectShellStyle', 'disconnectShellStyle', 'addDeviceHairline', 'removeDeviceHairline',
+    'wantsLightClass', 'usesStaticColors', 'connectShellStyle', 'disconnectShellStyle', 'addDeviceHairline', 'removeDeviceHairline',
     'addSoftShadow', 'removeSoftShadow', 'MenuTray', 'deferIconScales',
     `${plain(read('lib/unifiedMenus.js'))}\nreturn UnifiedMenus;`)(Main, {Widget: Actor}, PopupMenu,
     MenuOwner, isForeignMenu, PANEL_CLASSES, () => true, () => false, () => {}, () => {},

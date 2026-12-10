@@ -67,6 +67,9 @@ static TRACE: OnceLock<bool> = OnceLock::new();
 // Shell's D-Bus call times out after 15 seconds.
 const FILE_PREPARATION: Duration = Duration::from_secs(10);
 const START_GRACE: Duration = Duration::from_secs(5);
+const CONTROL_WAIT: Duration = Duration::from_secs(5);
+// Below the Shell's 15 s call timeout: an answer or cancel never applies after the Shell gave up on it.
+const CONTROL_DEADLINE: Duration = Duration::from_secs(10);
 
 pub fn init_trace() {
     TRACE.get_or_init(|| std::env::var_os("ANDROMEDA_CONNECT_QS_TRACE").is_some_and(|v| v == "1"));
@@ -95,7 +98,35 @@ enum Action {
 struct Control {
     id: String,
     action: Action,
+    deadline: Instant,
     reply: oneshot::Sender<fdo::Result<()>>,
+}
+impl Control {
+    fn check_deadline(&self, now: Instant) -> fdo::Result<()> {
+        if now >= self.deadline {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    fn dispatch(self, transfers: &mut HashMap<String, Transfer>) {
+        let transfer = transfers.get_mut(&self.id);
+        let result = self.check_deadline(Instant::now()).and_then(|()| {
+            let transfer =
+                transfer.ok_or_else(|| fdo::Error::UnknownObject("unknown transfer".into()))?;
+            if matches!(self.action, Action::Answer(_)) && !transfer.waiting {
+                return Err(fdo::Error::InvalidArgs("transfer is not waiting".into()));
+            }
+            transfer
+                .control
+                .try_send(self.action)
+                .map_err(|_| unavailable())?;
+            transfer.waiting = false;
+            transfer.local_action = Some(self.action);
+            Ok(())
+        });
+        let _ = self.reply.send(result);
+    }
 }
 struct SendRequest {
     deadline: Instant,
@@ -353,12 +384,33 @@ async fn wait_to_start(
     }
 }
 impl QuickShare {
-    async fn command(&self, id: String, action: Action) -> fdo::Result<()> {
+    // `deadline` starts when the handler is entered, before authorization.
+    async fn command(&self, id: String, action: Action, deadline: Instant) -> fdo::Result<()> {
         let (reply, result) = oneshot::channel();
-        self.commands
-            .try_send(Command::Control(Control { id, action, reply }))
-            .map_err(|_| unavailable())?;
-        result.await.map_err(|_| unavailable())?
+        // Wait for room: a busy daemon must not reject an answer or a cancel the Shell sends once.
+        // A command that times out here was never queued; the loop drops a queued one past its deadline,
+        // and answers the rest without awaiting, so the reply always comes before the wait below ends.
+        tokio::time::timeout_at(
+            deadline.min(deadline_after(CONTROL_WAIT)),
+            self.commands.send(Command::Control(Control {
+                id,
+                action,
+                deadline,
+                reply,
+            })),
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+        tokio::time::timeout_at(
+            deadline
+                .checked_add(Duration::from_secs(1))
+                .unwrap_or(deadline),
+            result,
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?
     }
     fn send_target(&self, id: &str) -> fdo::Result<(discovery::Targets, Arc<SendPermit>)> {
         if !self
@@ -652,20 +704,22 @@ impl QuickShare {
         accept: bool,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
+        let deadline = deadline_after(CONTROL_DEADLINE);
         if accept {
             crate::callers::authorize_shell(&self.connection, Some(&header)).await?;
         } else {
             crate::callers::authorize(&self.connection, Some(&header)).await?;
         }
-        self.command(id, Action::Answer(accept)).await
+        self.command(id, Action::Answer(accept), deadline).await
     }
     async fn cancel_transfer(
         &self,
         id: String,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
+        let deadline = deadline_after(CONTROL_DEADLINE);
         crate::callers::authorize(&self.connection, Some(&header)).await?;
-        self.command(id, Action::Cancel).await
+        self.command(id, Action::Cancel, deadline).await
     }
     #[zbus(signal)]
     async fn incoming_transfer(
@@ -981,27 +1035,32 @@ pub async fn start(
         result
     }))
 }
+// Expiry runs inside the command loop, so it never takes the QuickShare interface lock: a Shell
+// Accept or Cancel holds that lock while it waits for this loop to answer.
 async fn expire(connection: &Connection, expected: u64) -> Result<()> {
     if expected == 0 {
         return Ok(());
     }
-    let iface = connection
+    let root = connection
         .object_server()
-        .interface::<_, QuickShare>(ROOT)
+        .interface::<_, crate::Connect>(ROOT)
         .await?;
-    let iface = iface.get_mut().await;
+    let mut root = root.get_mut().await;
+    if root.state.quick_share_visibility != "everyone-temporary"
+        || root.state.quick_share_visible_until != expected
     {
-        let config = iface.configuration.borrow();
-        if config.quick_share_visibility != "everyone-temporary"
-            || config.quick_share_visible_until != expected
-        {
-            return Ok(());
-        }
+        return Ok(());
     }
-    iface.persist_visibility("hidden".into()).await?;
-    iface
-        .visibility_changed(&SignalEmitter::new(connection, ROOT)?)
-        .await?;
+    let mut next = root.state.clone();
+    next.quick_share_visibility = "hidden".into();
+    next.quick_share_visible_until = 0;
+    let next = root.store.save(&next).map_err(|_| crate::storage_error())?;
+    root.state = next.clone();
+    root.configuration.send_replace(next);
+    // Announce before releasing the lock, so a Visibility change saved after this one is always announced after it.
+    property_changed(connection, "VisibleUntil", 0u64.into()).await?;
+    property_changed(connection, "Visibility", "hidden".into()).await?;
+    drop(root);
     Ok(())
 }
 async fn wait_until(deadline: Option<Instant>) {
@@ -1273,20 +1332,7 @@ async fn run(
                     },
                     Command::Control(command) => command,
                 };
-                let result = match transfers.get_mut(&command.id) {
-                    None => Err(fdo::Error::UnknownObject("unknown transfer".into())),
-                    Some(transfer) => {
-                        if matches!(command.action, Action::Answer(_)) && !transfer.waiting { Err(fdo::Error::InvalidArgs("transfer is not waiting".into())) }
-                        else {
-                            let result = transfer.control.try_send(command.action).map_err(|_| unavailable());
-                            if result.is_ok() {
-                                transfer.waiting = false;
-                                transfer.local_action = Some(command.action);
-                            }
-                            result
-                        }
-                    }
-                }; let _ = command.reply.send(result);
+                command.dispatch(&mut transfers);
             },
             Some(event) = incoming.recv() => {
                 if !visible && matches!(event, Event::LocalSendOffer { .. }) { continue; }
@@ -1528,6 +1574,13 @@ mod tests {
         });
         ready.await.unwrap();
         assert_eq!(store.state_writes(), initial_writes);
+        // An Accept or Cancel holds the QuickShare interface while it waits for the loop: expiry must not need it.
+        let quick_share = connection
+            .object_server()
+            .interface::<_, QuickShare>(ROOT)
+            .await
+            .unwrap();
+        let held = quick_share.get().await;
         tokio::time::advance(window).await;
 
         for (property, value) in [
@@ -1547,6 +1600,7 @@ mod tests {
                 body.deserialize().unwrap();
             assert_eq!(changed, HashMap::from([(property, value)]));
         }
+        drop(held);
         let saved = store.load("Test".into()).unwrap();
         assert_eq!(saved.quick_share_visibility, "hidden");
         assert_eq!(saved.quick_share_visible_until, 0);
@@ -1636,6 +1690,47 @@ mod tests {
         request.deadline = file_deadline();
         drop(result);
         assert!(!request.ready());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_queued_control_does_not_reach_a_waiting_transfer() {
+        let id = "waiting".to_string();
+        let (control, mut actions) = mpsc::channel(1);
+        let mut transfers = HashMap::from([(
+            id.clone(),
+            Transfer {
+                control,
+                local_action: None,
+                waiting: true,
+                kind: TransferKind::Incoming,
+                offered: true,
+                medium: Some("wifi-lan"),
+                start: None,
+            },
+        )]);
+        let (commands, mut queue) = mpsc::channel(1);
+        let (reply, result) = oneshot::channel();
+        commands
+            .try_send(Command::Control(Control {
+                id: id.clone(),
+                action: Action::Answer(true),
+                deadline: deadline_after(CONTROL_DEADLINE),
+                reply,
+            }))
+            .unwrap();
+        tokio::time::advance(CONTROL_DEADLINE + Duration::from_secs(1)).await;
+
+        let Command::Control(command) = queue.try_recv().unwrap() else {
+            unreachable!();
+        };
+        command.dispatch(&mut transfers);
+
+        assert_eq!(result.await.unwrap(), Err(unavailable()));
+        assert!(matches!(
+            actions.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert!(transfers[&id].waiting && transfers[&id].local_action.is_none());
     }
 
     #[tokio::test]

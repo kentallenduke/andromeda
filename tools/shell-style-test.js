@@ -55,7 +55,7 @@ const flush = () => {
 };
 const errors = [];
 const api = new Function('Main', 'St', 'Meta', 'global', 'console', `${plain(read('lib/shellStyle.js'))}
-    return {isLightShell, usesStaticColors, wantsLightShell, setDynamicShell, setShellVariant, connectShellStyle, disconnectShellStyle};`)(
+    return {isLightShell, wantsLightClass, usesStaticColors, wantsLightShell, setDynamicShell, setShellVariant, connectShellStyle, disconnectShellStyle};`)(
     Main, St, Meta, {compositor: {get_laters: () => laters}}, {error: error => errors.push(error)});
 const {isLightShell, usesStaticColors, setDynamicShell, setShellVariant, connectShellStyle, disconnectShellStyle} = api;
 for (const dynamic of [false, true]) {
@@ -157,7 +157,8 @@ assert.equal(sources.size + settings.signals.length + session.signals.length, 0)
 
 // Exercise the real uiGroup class lifecycle with the shared helper.
 class Widget extends Signals {
-    constructor() { super(['child-added', 'child-removed']); this.classes = new Set(); this.styleChanges = 0; }
+    constructor() { super(['child-added', 'child-removed', 'destroy']); this.classes = new Set(); this.styleChanges = 0; }
+    connect(name, callback) { this.connectObject(name, callback, this); }
     has_style_class_name(name) { return this.classes.has(name); }
     add_style_class_name(name) { this.styleChanges++; this.classes.add(name); }
     remove_style_class_name(name) { this.styleChanges++; this.classes.delete(name); }
@@ -197,6 +198,11 @@ setShellVariant(true);
 flush();
 assert(!usesStaticColors() && group.has_style_class_name('andromeda-menus-light'));
 expectStatic(null);
+const generatedStyleChanges = group.styleChanges;
+setShellVariant(false);
+flush();
+assert(!isLightShell() && group.has_style_class_name('andromeda-menus-light'));
+assert.equal(group.styleChanges, generatedStyleChanges, 'switching generated palettes writes no uiGroup classes');
 settings.high_contrast = true;
 settings.emit('notify::high-contrast');
 flush();
@@ -249,15 +255,24 @@ const bar = Object.assign(new Widget(), {_phoneMenu: {actor: phoneMenu}, _overfl
     _allButtons: new Function(`return {${allButtons}};`)()._allButtons, _windowButtons: new Map(),
     _overflowButtons: new Map([['app', {_menu: {actor: overflowAppMenu}}]])});
 const taskbar = {_bars: [bar], _tooltip: new Widget(), _previews: new Widget()};
-const drawer = {_panel: new Widget(), _scrim: new Widget(), _menuButton: {_menu: {actor: new Widget()}}};
+const drawer = {_panel: new Widget(), _scrim: new Widget(), _menuButton: {_menu: {actor: new Widget()}},
+    _folderView: {panel: new Widget()}, _styleWarmup: {queue() {}}};
+const sprite = new Widget();
+drawer._createFolderIcon = () => sprite;
+assert.equal(method('features/appDrawer.js', 'getDragActor').call({folderId: 'folder', _drawer: drawer}), sprite);
+const desktop = {_layer: new Widget(), _pinnedLayer: new Widget(), _folder: {panel: new Widget()}};
 const calendar = {_panel: new Widget()};
 const plate = new Widget();
+const quickSwitch = {_row: new Widget(), _panel: new Widget()};
 const setup = {actor: new Widget()};
 const views = [
     [taskbar, method('features/taskbar.js', '_syncStyle')],
     [drawer, method('features/appDrawer.js', '_syncStyle')],
+    [desktop, method('features/desktop.js', '_syncStyle')],
     [calendar, method('features/calendar.js', '_syncStyle')],
     [plate, method('lib/iconPlate.js', '_syncGlyphScheme')],
+    [quickSwitch, method('features/quickSwitch.js', '_syncStyle', {PREFIX: 'andromeda-quick-switch',
+        removeSoftShadow() {}, addSoftShadow(actor, {layers}) { actor.shadowAlpha = layers[0].alpha; }})],
     [setup, method('features/magicPointerSetup.js', '_syncStyle', {PREFIX: 'setup'})],
 ];
 for (const [owner, sync] of views)
@@ -265,25 +280,37 @@ for (const [owner, sync] of views)
 const paletteLight = method('features/dynamicColor.js', '_isLight');
 assert.equal(paletteLight.call({_greeter: true, _shellTheme: {light: true}}), true,
     'the greeter keeps its exported palette');
-for (const dynamic of [false, true, false]) {
-    setDynamicShell(dynamic);
-    session.emit('updated');
+for (const [variant, scheme, light, lightClass] of [
+    [null, St.SystemColorScheme.DEFAULT, false, false],
+    [null, St.SystemColorScheme.PREFER_LIGHT, true, true],
+    [true, St.SystemColorScheme.PREFER_LIGHT, true, true],
+    [false, St.SystemColorScheme.PREFER_DARK, false, true],
+    [null, St.SystemColorScheme.PREFER_DARK, false, false],
+]) {
+    settings.color_scheme = scheme;
+    settings.emit('notify::color-scheme');
+    setShellVariant(variant);
     flush();
-    assert.equal(paletteLight.call({_greeter: false}), dynamic, 'dynamicColor uses the same answer');
+    assert.equal(paletteLight.call({_greeter: false}), light, 'dynamicColor uses the requested variant');
     for (const view of [bar, taskbar._tooltip, taskbar._previews, appMenu, phoneMenu, overflowMenu,
         overflowAppMenu, drawer._menuButton._menu.actor])
-        assert.equal(view.has_style_class_name('andromeda-taskbar-light'), dynamic);
-    for (const view of [drawer._panel, drawer._scrim])
-        assert.equal(view.has_style_class_name('andromeda-drawer-light'), dynamic);
-    assert.equal(calendar._panel.has_style_class_name('chromeos-calendar-light'), dynamic);
-    assert.equal(plate.has_style_class_name('andromeda-themed-icons-light'), dynamic);
-    assert.equal(setup.actor.has_style_class_name('setup-dark'), !dynamic);
+        assert.equal(view.has_style_class_name('andromeda-taskbar-light'), lightClass);
+    for (const view of [drawer._panel, drawer._scrim, sprite])
+        assert.equal(view.has_style_class_name('andromeda-drawer-light'), lightClass);
+    for (const view of [desktop._layer, desktop._pinnedLayer, desktop._folder.panel, drawer._folderView.panel])
+        assert.equal(view.has_style_class_name('andromeda-desktop-light'), lightClass);
+    assert.equal(calendar._panel.has_style_class_name('chromeos-calendar-light'), lightClass);
+    assert.equal(plate.has_style_class_name('andromeda-themed-icons-light'), lightClass);
+    assert.equal(quickSwitch._panel.has_style_class_name('andromeda-quick-switch-light'), lightClass);
+    assert.equal(quickSwitch._panel.shadowAlpha, light ? 0.1 : 0.2, 'Quick Switch shadow follows the painted scheme');
+    assert.equal(setup.actor.has_style_class_name('setup-dark'), !light);
 }
 settings.high_contrast = true;
 settings.emit('notify::high-contrast');
 flush();
 assert(calendar._panel.has_style_class_name('chromeos-calendar-high-contrast'));
 assert(!calendar._panel.has_style_class_name('chromeos-calendar-light'));
+sprite.emit('destroy');
 session.emit('updated');
 for (const [owner] of views)
     disconnectShellStyle(owner);

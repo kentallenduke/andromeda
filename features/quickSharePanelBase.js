@@ -10,6 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
 import {isDisposed, stable, stableTree} from '../lib/a11y.js';
+import {settleChildStyles} from '../lib/childStyles.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {STANDARD} from '../lib/motion.js';
 import {openAnchoredPopup, closeAnchoredPopup, isAnchoredPopupOpenHeld} from '../lib/popupMotion.js';
@@ -21,6 +22,7 @@ const vertical = Clutter.Orientation.VERTICAL;
 const center = Clutter.ActorAlign.CENTER;
 export const leavingChips = new Set();
 const leavingPanels = new Map();
+const chipLostPanels = new Set();
 
 export const QuickShareChip = GObject.registerClass(
 class QuickShareChip extends PanelMenu.Button {
@@ -108,6 +110,14 @@ export function finishQuickShareChipLeaves() {
 }
 
 export function finishQuickSharePanelLeaves(fullscreenOnly = false) {
+    finishPanelLeaves(fullscreenOnly);
+    for (const panel of chipLostPanels) {
+        if (!fullscreenOnly || panel.monitor?.inFullscreen)
+            panel.actor.destroy();
+    }
+}
+
+function finishPanelLeaves(fullscreenOnly = false) {
     for (const [finish, monitor] of leavingPanels) {
         if (!fullscreenOnly || monitor?.inFullscreen)
             finish();
@@ -136,14 +146,19 @@ export function scroll(child) {
 export class QuickSharePanelBase {
     constructor(gicon, direction, onShow, monitor = null) {
         this.isOpen = false;
+        this._gicon = gicon;
         this._direction = direction;
         this._onShow = onShow;
         this._targetMonitor = monitor;
         this._theme = St.ThemeContext.get_for_stage(global.stage);
-        this.actor = stable(new ShadowedBoxLayout({orientation: vertical, style_class: 'andromeda-quick-share-panel',
+        this.actor = new ShadowedBoxLayout({orientation: vertical, style_class: 'andromeda-quick-share-panel',
             visible: false, reactive: true, can_focus: true, accessible_name: 'Swoop Share',
-            accessible_role: Atk.Role.PANEL}));
+            accessible_role: Atk.Role.PANEL});
+        this._buildOrDestroy(() => this._buildActor());
+    }
 
+    _buildActor() {
+        stable(this.actor);
         this._content = box({orientation: vertical, style_class: 'andromeda-share-content'});
         this._bodyScroll = scroll(this._content);
         this.actor.add_child(this._bodyScroll);
@@ -160,21 +175,43 @@ export class QuickSharePanelBase {
             }
             return this._keyPress(event);
         }, this.actor);
-        this._theme.connectObject('changed', () => this._queuePosition(), this.actor);
-        global.display.connectObject('workareas-changed', () => this._queuePosition(), this.actor);
-        Main.layoutManager.addTopChrome(this.actor);
-        this._addChip(gicon, direction);
-        this.actor.connect('destroy', () => {
-            if (this._destroying)
-                return;
+    }
+
+    _buildOrDestroy(build) {
+        try {
+            build();
+        } catch (error) {
             this._destroying = true;
-            this.isOpen = false;
-            this._grab = null; // Shell releases the grab on actor destruction.
-            this._stopTracking();
             this._disconnectPanel();
-            this._removeChip(false);
+            this.actor.destroy();
+            this._chip?.destroy();
+            throw error;
+        }
+    }
+
+    attach() {
+        this._buildOrDestroy(() => {
+            // Register only after the subclass and the chip are built.
+            this._addChip(this._gicon, this._direction);
+            this._theme.connectObject('changed', () => this._queuePosition(), this.actor);
+            global.display.connectObject('workareas-changed', () => this._queuePosition(), this.actor);
+            this.actor.connect('destroy', () => {
+                if (this._destroying)
+                    return;
+                this._destroying = true;
+                this.isOpen = false;
+                this._grab = null; // Shell releases the grab on actor destruction.
+                this._stopTracking();
+                this._disconnectPanel();
+                this._removeChip(false);
+                this._actorDestroyed();
+            });
+            Main.layoutManager.addTopChrome(this.actor);
         });
     }
+
+    // Shell can destroy the actor without calling destroy().
+    _actorDestroyed() {}
 
     get monitor() {
         const {monitors, primaryMonitor} = Main.layoutManager;
@@ -205,12 +242,14 @@ export class QuickSharePanelBase {
     }
 
     _addChip(gicon, direction) {
+        const index = this._chipIndex();
         const chip = this._chip = new QuickShareChip(0, '', true);
         chip._tooltipName = null;
         chip.container._andromedaOwnArrival = true;
         chip.accessible_role = Atk.Role.PUSH_BUTTON;
         chip.add_style_class_name('andromeda-share-chip');
-        const pill = box({style_class: 'andromeda-share-chip-pill', y_align: center});
+        const pill = box({style_class: 'andromeda-share-chip-pill',
+            y_expand: true, y_align: Clutter.ActorAlign.FILL});
         pill.add_child(new St.Icon({gicon, icon_size: 14, y_align: center}));
         const labels = stable(new St.Widget({layout_manager: new Clutter.BinLayout(), y_align: center}));
         const receive = direction === 'Receiving';
@@ -233,12 +272,37 @@ export class QuickSharePanelBase {
         pill.add_child(labels);
         chip.add_child(new St.Bin({child: pill}));
         stableTree(chip.container);
+        const role = this._chipRole = `andromeda-quick-share-${receive ? 'receive' : 'send'}`;
+        const {statusArea} = Main.panel;
+        let replacement;
         const markRemoving = () => {
+            if (this._chipRemoving)
+                return;
             this._chipRemoving = true;
+            this._chip = this._chipLabel = this._chipWidthLabel = null;
             this._cancelChipArrival();
         };
-        chip.connectObject('destroy', markRemoving, this);
+        chip.connectObject('destroy', () => {
+            // Shell's destroy handler deletes the role even if another chip owns it now.
+            replacement = statusArea[role];
+            markRemoving();
+        }, this);
         chip.container.connectObject('destroy', markRemoving, this);
+        // Shell clears the saved focus before _chipLost() releases the grab.
+        chip.connect_after('destroy', () => {
+            if (replacement !== chip && !isDisposed(replacement) && !statusArea[role])
+                statusArea[role] = replacement;
+            if (this._destroying)
+                return;
+            this._chipLost();
+            chipLostPanels.add(this);
+            // Destroy the popup outside the chip's destroy signal.
+            this._chipDestroySource = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this._chipDestroySource = 0;
+                this.actor.destroy();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
         const toggle = keyboard => {
             if (this.isOpen && !this._unfocused)
                 this.hide();
@@ -253,9 +317,16 @@ export class QuickSharePanelBase {
         'key-press-event', (_actor, event) =>
             [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(event.get_key_symbol())
                 ? toggle(true) : Clutter.EVENT_PROPAGATE, this.actor);
-        this._chipRole = `andromeda-quick-share-${receive ? 'receive' : 'send'}`;
-        Main.panel.addToStatusArea(this._chipRole, chip, this._chipIndex(), 'right');
+        settleChildStyles(chip);
+        Main.panel.addToStatusArea(role, chip, index, 'right');
         this._chipArrivalPending = true;
+    }
+
+    _chipLost() {
+        this._hide(true);
+        this._disconnectPanel();
+        this.actor.remove_all_transitions();
+        this.actor.hide();
     }
 
     _chipIndex() {
@@ -267,6 +338,8 @@ export class QuickSharePanelBase {
     }
 
     _setChipLabel(percent, defaultName, defaultText = 'Swoop Share') {
+        if (!this._chip)
+            return;
         const text = percent === null ? defaultText : `${this._direction} ${percent}%`;
         const changed = this._chipLabel.text !== text;
         if (changed) {
@@ -342,7 +415,8 @@ export class QuickSharePanelBase {
     }
 
     _removeChip(animate) {
-        if (this._chipRemoving)
+        // A panel that was never attached, or whose chip is already gone, has nothing to remove.
+        if (this._chipRemoving || !this._chip)
             return;
         this._chipRemoving = true;
         this._cancelChipArrival();
@@ -358,11 +432,7 @@ export class QuickSharePanelBase {
             container.remove_all_transitions();
             chip.remove_all_transitions();
             releaseChipWidth(chip);
-            // Shell's destroy handler deletes the role even if another chip owns it now.
-            const replacement = statusArea[role];
             chip.destroy();
-            if (replacement && replacement !== chip && !isDisposed(replacement) && !statusArea[role])
-                statusArea[role] = replacement;
         };
         leavingChips.add(finish);
         if (!animate || !(width > 0) || !chip.mapped || !canAnimateChip()) {
@@ -377,7 +447,7 @@ export class QuickSharePanelBase {
     }
 
     showUnfocused() {
-        if (this.isOpen || !this.monitor || this.monitor.inFullscreen)
+        if (!this._chip || this.isOpen || !this.monitor || this.monitor.inFullscreen)
             return;
         this._onShow?.();
         this._unfocused = true;
@@ -387,7 +457,7 @@ export class QuickSharePanelBase {
     }
 
     _open() {
-        finishQuickSharePanelLeaves();
+        finishPanelLeaves();
         this._bar = topBarActor(this.monitor.index);
         this._bar?.connectObject('notify::height', () => this._queuePosition(), 'destroy', () => {
             this._bar = null;
@@ -396,6 +466,9 @@ export class QuickSharePanelBase {
         this.isOpen = true;
         this.actor.can_focus = true;
         Shell.util_set_hidden_from_pick(this.actor, false);
+        // Reopening during the close fade can leave the panel mapped.
+        if (!this.actor.mapped)
+            settleChildStyles(this.actor);
         openAnchoredPopup(this.actor, 'top');
         this._position();
         this.actor.queue_relayout();
@@ -403,7 +476,7 @@ export class QuickSharePanelBase {
 
     show(fromChip = false, keyboard = true) {
         // A share hidden by the overview keeps its chip; it opens again after the overview.
-        if (!this.monitor || this.monitor.inFullscreen || Main.overview.visible || Main.overview.visibleTarget)
+        if (!this._chip || !this.monitor || this.monitor.inFullscreen || Main.overview.visible || Main.overview.visibleTarget)
             return;
         const opening = !this.isOpen;
         const receive = this._direction === 'Receiving';
@@ -432,6 +505,8 @@ export class QuickSharePanelBase {
             return;
         // Pick before dispatch so this also sees presses on Wayland clients.
         this._filter = Clutter.Event.add_filter(null, event => {
+            if (!this._chip)
+                return Clutter.EVENT_PROPAGATE;
             if ([Clutter.EventType.BUTTON_PRESS, Clutter.EventType.TOUCH_BEGIN].includes(event.type())) {
                 const target = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...event.get_coords());
                 // The receive grab routes presses on the chip to the panel.
@@ -483,7 +558,7 @@ export class QuickSharePanelBase {
     }
 
     _queuePosition() {
-        if (!this.isOpen || this._positionSource)
+        if (!this._chip || !this.isOpen || this._positionSource)
             return;
         this._positionSource = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._positionSource = 0;
@@ -494,7 +569,7 @@ export class QuickSharePanelBase {
 
     _position() {
         const monitor = this.monitor;
-        if (!monitor)
+        if (!this._chip || !monitor)
             return;
         const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
         const bar = topBarRect(monitor.index);
@@ -555,8 +630,8 @@ export class QuickSharePanelBase {
             Main.popModal(grab);
         }
         const focus = global.stage.get_key_focus();
-        if (focus && (this.actor.contains(focus) || ending && this._chip.contains(focus))) {
-            const previous = !ending && this._returnToChip && this._chip.mapped
+        if (focus && (this.actor.contains(focus) || ending && this._chip?.contains(focus))) {
+            const previous = !ending && this._returnToChip && this._chip?.mapped
                 ? this._chip : this._previousFocus;
             global.stage.set_key_focus(!isDisposed(previous) && previous.mapped ? previous : null);
         }
@@ -564,14 +639,18 @@ export class QuickSharePanelBase {
         this.actor.can_focus = false;
         this.actor.queue_relayout();
         if (this._direction === 'Receiving')
-            this._chip.remove_accessible_state(Atk.StateType.EXPANDED);
+            this._chip?.remove_accessible_state(Atk.StateType.EXPANDED);
     }
 
     _disconnectPanel() {
+        if (this._chipDestroySource)
+            GLib.source_remove(this._chipDestroySource);
+        this._chipDestroySource = 0;
+        chipLostPanels.delete(this);
         this._theme.disconnectObject(this.actor);
         global.display.disconnectObject(this.actor);
         if (!this._chipRemoving)
-            this._chip.disconnectObject(this.actor);
+            this._chip?.disconnectObject(this.actor);
     }
 
     destroy(animate = true, animatePanel = animate) {
@@ -585,7 +664,7 @@ export class QuickSharePanelBase {
             this.actor.remove_all_transitions();
             this.actor.destroy();
         };
-        if (animatePanel && this.actor.visible && !this.monitor?.inFullscreen) {
+        if (animatePanel && this._chip && this.actor.visible && !this.monitor?.inFullscreen) {
             leavingPanels.set(finish, this.monitor);
             this.actor.connectObject('destroy', () => leavingPanels.delete(finish), this);
             closeAnchoredPopup(this.actor, 'top', finish);

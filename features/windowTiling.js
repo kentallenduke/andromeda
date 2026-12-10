@@ -9,7 +9,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {TilePreview} from 'resource:///org/gnome/shell/ui/windowManager.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
-import {LayoutPicker, pickerGeometry, pickerState} from '../lib/layoutPicker.js';
+import {LayoutPicker, pickerGeometry, pickerShadowAtlases, pickerState} from '../lib/layoutPicker.js';
+import {prepareShadowAtlas} from '../lib/softShadow.js';
 import {clampSplitCenter, splitAtCenter, SplitDivider} from '../lib/splitDivider.js';
 import {appWindowRadius} from '../lib/appWindowShape.js';
 import {taskbarFilletRects} from '../lib/taskbarGeometry.js';
@@ -30,6 +31,7 @@ const DIVIDER_KEY = 'window-tiling-divider';
 const PLACEHOLDER_KEY = 'window-tiling-divider-placeholder';
 const OVERVIEW_SNAP_KEY = 'window-tiling-overview-snap';
 const SNAP_ASSIST_KEY = 'window-tiling-snap-assist';
+const LAYOUT_PICKER_KEY = 'window-tiling-layout-picker';
 const TILE_BINDINGS = ['toggle-tiled-left', 'toggle-tiled-right', 'maximize', 'unmaximize'];
 
 function overlaps(a, b) {
@@ -88,6 +90,8 @@ export class WindowTilingFeature {
         this._pointerLater = this._dropLater = this._keyFilter = 0;
         this._picker = this._pickerGrab = null;
         this._pickerMonitor = -1;
+        this._pickerShadowPreparations = [];
+        this._pickerShadowKey = null;
         this._resize = new WindowResize();
         this._resize.enable();
         this._dividers = new Map();
@@ -174,7 +178,15 @@ export class WindowTilingFeature {
                 this._queueDividers();
         }, this);
         Main.panel.connectObject('notify::mapped', () => this._queueDividers(), this);
-        this._themeContext.connectObject('notify::scale-factor', () => this._layoutChanged(), this);
+        this._themeContext.connectObject('notify::scale-factor', () => {
+            this._picker?.setScale(this._scale());
+            this._layoutChanged();
+        }, this);
+        global.stage.connectObject('stage-views-changed', () => this._preparePickerShadow(), this);
+        St.Settings.get().connectObject('notify::high-contrast', () => {
+            this._preparePickerShadow();
+            this._picker?.syncShadow();
+        }, this);
         global.workspace_manager.connectObject('active-workspace-changed', () => this._queueDividers(), this);
         Main.overview.connectObject('showing', () => this._setOverview(true),
             'hidden', () => this._setOverview(false), this);
@@ -185,12 +197,20 @@ export class WindowTilingFeature {
         }, `changed::${QUARTERS_KEY}`, () => this._queuePointer(),
         `changed::${OVERVIEW_SNAP_KEY}`, () => this._updateBindings(),
         `changed::${SNAP_ASSIST_KEY}`, () => this._updateBindings(),
+        `changed::${LAYOUT_PICKER_KEY}`, () => {
+            this._preparePickerShadow();
+            if (this._pickerGrab)
+                this._updatePointer();
+            if (!this._settings.get_boolean(LAYOUT_PICKER_KEY))
+                this._destroyPicker();
+        },
         'changed::desks-enabled', () => this._updateBindings(), this);
         this._updateBindings();
         this._updateDividerSwitchHook();
         for (const window of global.display.list_all_windows())
             this._watchWindow(window);
         this._queueDividers();
+        this._preparePickerShadow();
     }
 
     get dividerEnabled() {
@@ -504,14 +524,12 @@ export class WindowTilingFeature {
             return Clutter.EVENT_PROPAGATE;
         });
         global.backend.get_cursor_tracker().connectObject('position-invalidated', () => this._queuePointer(), this);
-        if (this._settings.get_boolean('window-tiling-layout-picker')) {
+        if (this._settings.get_boolean(LAYOUT_PICKER_KEY)) {
             // Only the active move owns picker observers. Fullscreen hides synchronously,
             // even if the pointer is stationary and no cursor sample is queued.
             this._pickerGrab = {window};
             global.display.connectObject('in-fullscreen-changed', () => this._updatePointer(), this._pickerGrab);
             window.connectObject('notify::fullscreen', () => this._updatePointer(), this._pickerGrab);
-            this._settings.connectObject('changed::window-tiling-layout-picker',
-                () => this._updatePointer(), this._pickerGrab);
         }
         this._queuePointer();
     }
@@ -573,6 +591,32 @@ export class WindowTilingFeature {
     _layoutChanged() {
         this._cancelDrag();
         this._queueDividers();
+        this._preparePickerShadow();
+    }
+
+    _preparePickerShadow() {
+        if (!this._settings.get_boolean(LAYOUT_PICKER_KEY) || St.Settings.get().high_contrast) {
+            this._releasePickerShadows();
+            return;
+        }
+        const scales = global.stage.peek_stage_views().map(view => Math.ceil(view.get_scale()));
+        const resourceScales = [...new Set(scales)].sort((a, b) => a - b);
+        const atlases = pickerShadowAtlases(this._scale(), resourceScales);
+        const key = JSON.stringify(atlases);
+        if (key === this._pickerShadowKey)
+            return;
+        this._releasePickerShadows();
+        this._pickerShadowKey = key;
+        // The first drag used to build the atlas synchronously in paint.
+        this._pickerShadowPreparations = atlases.map(([sigma, radius, resourceScale]) =>
+            prepareShadowAtlas(sigma, radius, resourceScale));
+    }
+
+    _releasePickerShadows() {
+        for (const cancel of this._pickerShadowPreparations)
+            cancel();
+        this._pickerShadowPreparations = [];
+        this._pickerShadowKey = null;
     }
 
     _setOverview(visible) {
@@ -1349,7 +1393,7 @@ export class WindowTilingFeature {
 
     _updatePicker(monitorIndex, x, y) {
         const monitor = Main.layoutManager.monitors[monitorIndex];
-        if (!this._pickerGrab || !this._settings.get_boolean('window-tiling-layout-picker') ||
+        if (!this._pickerGrab || !this._settings.get_boolean(LAYOUT_PICKER_KEY) ||
             !this._monitorExists(monitorIndex) || monitor.inFullscreen || this._drag.window.is_fullscreen()) {
             this._hidePicker(true);
             return null;
@@ -1358,6 +1402,7 @@ export class WindowTilingFeature {
         const geometry = pickerGeometry(monitor, this._scale(), topInset);
         if (!this._picker) {
             this._picker = new LayoutPicker(this._scale());
+            this._picker.onBoxesReady = () => this._queuePointer();
             Main.layoutManager.uiGroup.add_child(this._picker);
         }
         if (this._pickerMonitor !== monitorIndex) {
@@ -1379,6 +1424,15 @@ export class WindowTilingFeature {
     _hidePicker(immediate = false) {
         if (this._picker?.geometry)
             this._picker.setState('hidden', null, immediate);
+    }
+
+    _destroyPicker() {
+        if (this._picker) {
+            this._picker.remove_all_transitions();
+            this._picker.destroy();
+            this._picker = null;
+        }
+        this._pickerMonitor = -1;
     }
 
     _showPreview() {
@@ -1407,7 +1461,6 @@ export class WindowTilingFeature {
         if (this._pickerGrab) {
             global.display.disconnectObject(this._pickerGrab);
             this._pickerGrab.window.disconnectObject(this._pickerGrab);
-            this._settings.disconnectObject(this._pickerGrab);
             this._pickerGrab = null;
         }
         this._pickerMonitor = -1;
@@ -1927,13 +1980,12 @@ export class WindowTilingFeature {
         this._grabWindow = null;
         this._cancelDrag();
         this._pendingDrop = null;
-        if (this._picker) {
-            this._picker.remove_all_transitions();
-            this._picker.destroy();
-            this._picker = null;
-        }
+        this._releasePickerShadows();
+        this._destroyPicker();
         global.display.disconnectObject(this);
         global.window_manager.disconnectObject(this);
+        global.stage.disconnectObject(this);
+        St.Settings.get().disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         Main.layoutManager.panelBox.disconnectObject(this);
         Main.panel.disconnectObject(this);

@@ -664,6 +664,7 @@ export async function largeTextSurfaces(ext, check, api) {
             const selection = {paths: ['/tmp/Design review notes.txt'], size: 1024};
             const panel = new QuickSharePanel(service, selection, gicon,
                 {gicon: Gio.ThemedIcon.new('text-x-generic-symbolic'), count: 1}, () => {});
+            panel.attach();
             try {
                 panel.start();
                 // Mapping precedes the popup's held first paint and fade. Inspect

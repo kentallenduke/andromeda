@@ -1451,7 +1451,7 @@ const pendingPopupDestruction = [];
 const {menuOpenChanged} = new Function(`return {${taskbarSource.match(/^    menuOpenChanged\([\s\S]*?^    }/m)[0]}};`)();
 const barMethods = new Function('PopupMenu', 'Main', 'GroupedMenu', 'setMenuItemIcon', 'appMenuIcon', 'St', 'Clutter', 'Atk', 'Math',
     'destroyMenuAfterPaint',
-    `const isLightShell = () => Main.getStyleVariant() === 'light';
+    `const wantsLightClass = () => Main.getStyleVariant() === 'light';
     ${taskbarSource.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
     return {${taskbarSource.match(/^    _phonePopupMenu\([\s\S]*?^    }/m)[0]},
     ${taskbarSource.match(/^    _cancelPhoneAlertTimeout\([\s\S]*?^    }/m)[0]},

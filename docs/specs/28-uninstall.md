@@ -700,3 +700,15 @@ finish dialog in Settings) already is the confirmation, so it must not open GNOM
   This replaces the "`_rebootFailed` page when neither works" line in C.
 - `purge --package-erase` removes the zone overrides first, before any purge path check or the Plymouth step, because
   RPM falls back to `remove` when anything later in purge fails.
+
+## Rev 9: uninstall offers to remove the Chromium setup installed (user request 2026-12-09)
+Spec 29 Rev 17 can install Flathub's `org.chromium.Chromium` for the user, with a marker in `~/.local/state/andromeda/installed-flatpaks`. Packages stay "never removed" (Rev 6); this Flatpak can be removed without root, so uninstall offers it.
+
+- `run()` in `lib/uninstall.js` reads `readInstalledFlatpaks()` next to `readInstalledPackages()`, before the state folder goes. The `Andromeda state` step keeps `installed-flatpaks` as it keeps `installed-packages`, and the final cleanup deletes both.
+- **Prefs** (`prefsPages.js`, `Uninstall Andromeda?`): when the list has `org.chromium.Chromium` and `flatpak info --user org.chromium.Chromium` succeeds, the dialog gets a `Gtk.CheckButton` as `extra_child`: `Also remove Chromium, which setup installed for Glint`. It's checked, unless `~/.var/app/org.chromium.Chromium/config/chromium/Default` exists: then the user has opened it as their own browser, and it's unchecked.
+- **Checked:** after the user steps, run `flatpak uninstall --user -y --noninteractive org.chromium.Chromium`, best effort. Runtimes stay. A failure isn't an uninstall failure.
+- **Unchecked or failed:** the finish dialog adds `Setup installed Chromium for Glint: flatpak uninstall --user org.chromium.Chromium` (one template string), next to the packages line. Update `USER_STEPS` if the step counts toward the meter.
+- **CLI** (`uninstall-cli.js`): no prompt; it prints the same line when the marker lists Chromium.
+
+### Testing
+`tools/uninstall-test.js`: the marker read before the state folder goes; the check box absent without the marker or when `flatpak info` fails; its default with and without the `Default` folder; checked → the uninstall argv runs once, and a failure prints the line; unchecked → no argv and the line; the CLI prints the line.

@@ -771,6 +771,8 @@ WebKitGTK failed in different ways on two sites of three: Gemini runs away on th
 
 Electron and CEF were ruled out: we would ship and patch our own Chromium, and Google refuses account sign-in from embedded Chromium, which Gemini needs. Instead, a new helper drives an installed Chromium-based browser over the DevTools protocol, using a profile of its own.
 
+*Corrected by Rev AV (2026-12-09):* the pipe does reach a Flatpak browser through `flatpak run`. Snap is still untested and stays excluded.
+
 **Tested on this machine (2026-11-07, headless Brave Origin 157, a scratch profile):**
 - `--remote-debugging-pipe` (commands on fd 3, replies on fd 4, NUL-terminated JSON) works through `systemd-run --user --scope`, and through the browser's bash wrapper script.
 - `Input.dispatchDragEvent` (`dragEnter`, `dragOver`, `drop`, `data.files` = a PNG path) delivers a drop with `isTrusted: true` and the real file. `DOM.setFileInputFiles` on an `<input type=file>` works too.
@@ -1657,3 +1659,63 @@ Pointer launch chip. Supersedes Rev O's 34 x 26 / 34 x 24 pill: `_circle` and th
 use 24 x 24 (wider by the glyph's Large Text growth: the glyph's `icon-size` + 8 px, read on the icon's
 `style-changed`), `EnergyEffect` keeps `radius: 12`, and `andromeda-magic-pointer-button` pads 6 px (the
 button's 6 px side borders leave a 24 px highlight around the 24 px fill).
+
+## *Rev AV* Glint uses Flatpak Chromium browsers (user request 2026-12-09)
+Atomic systems (Silverblue, Bazzite and the like) usually have only Flatpak browsers, and Rev AF left those out, assuming the pipe can't reach them. Bundling our own Chromium was ruled out again (security updates every week, 100+ MB, and Google refuses sign-in from embedded Chromium).
+
+**Tested on this machine (2026-12-09, headless Flathub `org.chromium.Chromium` 158 in a throwaway `FLATPAK_USER_DIR`, local fixture page):**
+- `flatpak run org.chromium.Chromium --remote-debugging-pipe` with the pipe on fds 3 and 4 works: `Browser.getVersion`, `Target.createTarget`, `Target.attachToTarget` and `Runtime.evaluate`. With `--disable-blink-features=AutomationControlled`, `navigator.webdriver` is `false` and `window.chrome` exists.
+- `SystemInfo.getProcessInfo` reports the browser's pid **inside the sandbox** (2). The host process is `/app/chromium/chrome` without `--type=`, under two `bwrap` processes whose command lines also carry `--user-data-dir`. Its `/proc/<pid>/status` has `NSpid: <host pid> 2`.
+- Flatpak moves the browser into its own scope, `app-flatpak-org.chromium.Chromium-<n>.scope`, so `scopedCommand`'s limits don't reach it. It is also outside `org.gnome.Shell@user.service`, so an OOM kill there can't stop the session (Rev P).
+- The Chromium Flatpak has `filesystems=home`, so the profile under `~/.local/share/andromeda/web-chromium/` is reachable.
+
+### Discovery (`lib/compatibility.js`, GLib only; `lib/chromiumBrowser.js`)
+- New `findFlatpakChromium()`: the first executable launcher (`GLib.file_test(path, IS_EXECUTABLE)`) among these app ids, looked up in `$FLATPAK_USER_DIR/exports/bin` (default `~/.local/share/flatpak/exports/bin`) and then `/var/lib/flatpak/exports/bin`: `com.google.Chrome` (Google Chrome), `org.chromium.Chromium` (Chromium), `com.brave.Browser` (Brave), `com.microsoft.Edge` (Microsoft Edge), `com.vivaldi.Vivaldi` (Vivaldi), `io.github.ungoogled_software.ungoogled_chromium` (Chromium). Returns `{executable: <launcher path>, name, flatpak: <app id>}`.
+- `findInstalledChromium()` tries the native list first, then `findFlatpakChromium()`.
+- `findChromiumBrowser()`: when the default `https` handler's id is one of these app ids and its launcher exists in either directory, use that launcher instead of skipping it. A native default handler is handled as now.
+- The launcher runs `flatpak run <app id> "$@"`, so the helper's command, `--user-data-dir`, `browserLauncher` (fds 3 and 4) and the `--app` relaunch stay as they are. The profile is `web-chromium/<app id>` (the launcher's basename), separate from any native browser's profile. Only Chromium's manifest has been checked for home access; a browser without it fails to start, and `auto` falls back to WebKit.
+
+### The host pid (`magic-pointer-chromium.js`; pure part in `lib/chromiumOrphan.js`)
+- For a Flatpak browser, the ready line's `pid` is the **host** pid. New exported pure `hostPidFor(sandboxPid, profile, entries)`, where `entries` are `{pid, cmdline, status}` read from `/proc`: the entry whose `NSpid:` line has two or more fields with the **last** equal to `sandboxPid`, whose cmdline passes `hasChromiumProfile(cmdline, profile)` and has no `--type=` argument. No match: the start fails (`{"engine": null, "reason": "start-failed"}`), and `auto` falls back to WebKit.
+- **Orphans:** for a Flatpak profile, `SingletonLock` holds the sandbox pid, so `clearChromiumOrphan` never reads a pid from it. It scans `/proc` for the same rule instead (profile match, no `--type=`, `NSpid:` with two or more fields) and keeps the current TERM-then-KILL escalation with its identity re-check before each signal. Never `flatpak kill`: it ends every instance of the app, the user's own browsing included.
+- **Memory limits:** after the ready line, read `/proc/<host pid>/cgroup`. When its leaf is `app-flatpak-*.scope`, run `systemctl --user set-property --runtime <scope> MemoryHigh=3G MemoryMax=4G MemorySwapMax=1G` (`_spawnWebHelper`'s values) and ignore a failure. The scope holds only Glint's browser, because its profile is Glint's own.
+
+### Shell and desktop entries
+- `_watchWebWindow` (`features/magicPointerOverlay.js`) is unchanged if gate G1 holds.
+- `lib/magicPointerDesktopEntry.js`: the `StartupWMClass` brand also maps app ids: `com.google.Chrome` and `org.chromium.Chromium` → `chrome`, `com.brave.Browser` → `brave`, `com.microsoft.Edge` → `msedge`, `com.vivaldi.Vivaldi` → `vivaldi`, `io.github.ungoogled_software.ungoogled_chromium` → `chrome`. Gate G3 confirms it.
+
+### Strings
+"Flatpak and Snap versions can't be used" becomes "Snap versions can't be used" in `features/magicPointerSetup.js` (both notes, Rev AG's **Needs a browser** screen), `README.md` and `FAQ.md`. The rest of each sentence stays.
+
+### Gates with real windows
+In the nested shell (`tools/nested.sh`), with a Flatpak Chromium installed in a throwaway `FLATPAK_USER_DIR` on disk (never `/tmp`). A failing gate gets a fix rev before spec 29 Rev 17 is built.
+- **G1:** `Meta.Window.get_pid()` of the `--app` window equals the ready line's host pid. If not: for a Flatpak browser, identify the window by `get_sandboxed_app_id() === <app id>` with the existing title rules (Rev AF fixes 3-4).
+- **G2:** a second `--app` launch through the launcher opens its window in the running browser, with no "profile in use" dialog. If not: for a Flatpak browser, skip the relaunch and call `Target.createTarget({url, newWindow: true})` at once (a normal window, as in Rev AF fix 2).
+- **G3:** each assistant's window shows its own name and icon in the taskbar (Rev AH).
+- **G4 (the user):** Gemini's Google sign-in, and ChatGPT and Claude past Cloudflare, in the Flatpak profile.
+
+### Tests
+- Pure: `findFlatpakChromium` with fake export directories (user before system, order of ids, non-executable skipped); `hostPidFor` with `NSpid` fixtures, including `bwrap` entries that carry the profile argument, a `--type=renderer` child, a one-field `NSpid` (native) and a different profile; the Flatpak orphan scan.
+- `tools/magic-pointer-chromium-test.sh` with `FLATPAK_USER_DIR` pointing at a Flatpak Chromium install and no native browser in its PATH: the hand-off reaches `sent`, the ready pid is a host pid whose cmdline holds the profile, and the browser's scope has `MemoryMax=4294967296`. Skipped, with a message, when no Flatpak Chromium is found.
+- `tools/probe/magic-pointer-chromium-shell-test.sh` in the nested shell with that install: G1-G3.
+
+### Rev AV fix 1: review and headless findings (2026-12-09)
+Codex review of the first build, plus the headless Flatpak run of `tools/magic-pointer-chromium-test.sh` (native Brave passes every case on the same commit):
+1. **The relaunch started a second browser on the profile.** A second `flatpak run` gets its own pid namespace. `SingletonLock` names pid 2 there, so the new process takes the profile instead of deferring: "database is locked", and the old browser outlived its 5 s shutdown check. Tested: with `flatpak run --parent-pid=<host pid> --parent-share-pids <app id> ...` the second process sees the lock and exits with "Aborting now to avoid profile corruption", as native Chromium does, and Rev AF fix 2's `Target.createTarget` fallback opens the page. Change: for a Flatpak browser, `launchApp` runs `flatpak run --parent-pid=<ready host pid> --parent-share-pids <app id>` with the same arguments, instead of the exports/bin launcher. Whether a real-window relaunch hands its `--app` window over is gate G2.
+2. **Trusted drops can't reach the files.** The sandbox's `$XDG_RUNTIME_DIR` holds only `app`, `bus`, `doc`, `flatpak-info`, `p11-kit`, `pulse` and `wayland-0`, so `Input.dispatchDragEvent` with `$XDG_RUNTIME_DIR/andromeda/...` paths finds nothing (verified). For a Flatpak browser, the helper copies each attachment into `<profile>/glint-drops/` (mode 0700, a random file name with the original extension) and passes the copy's path. A page can still read a dropped file after send (uploads, the fixture page), so copies stay until that provider's next hand-off starts. Leftovers are removed when the helper starts, and the folder when it exits. The `failed` line still names the original path for the clipboard fallback.
+3. **Shell ignores a foreign desktop id for a sandboxed window.** GNOME Shell's window tracker matches `StartupWMClass` for a sandboxed window only to desktop ids that start with its sandbox app id. For a Flatpak browser, each assistant's entry is `<app id>.AndromedaGlint.<Provider>.desktop` (for example `org.chromium.Chromium.AndromedaGlint.Gemini.desktop`). The `org.gnome.Andromeda.MagicPointer.<Provider>.desktop` entries stay for native browsers. Icon refresh covers both names, the entries for the engine not in use are deleted when `ensureDesktopEntry` runs, and uninstall (spec 28, `lib/uninstall.js`) removes both names for each app id in Rev AV's list. Gate G3 confirms it.
+4. **A native default browser wins.** In `findChromiumBrowser()`, a default `https` handler whose command line doesn't run `flatpak` is handled as native first. The Flatpak export is used only when its command line runs `flatpak`.
+5. **The real-window probe must run on the Flatpak.** `tools/probe/magic-pointer-chromium-shell-test.sh` passes `FLATPAK_USER_DIR` (and the `XDG_RUNTIME_DIR` and session bus `flatpak run` needs) through `env -i` when it's set. In that mode it hides native browsers, asserts that discovery picked the Flatpak, records whether each later provider opened as an `--app` window or through the `Target.createTarget` fallback (printed, not failed: that's G2's answer), and checks that each assistant's window resolves to its own `Shell.App` (G3).
+
+### Rev AV fix 2: drop copies (review 2026-12-09)
+1. Cleanup never follows a link: if `glint-drops` (or a helper's folder in it) is a symlink or not a directory, leave it and skip cleanup. Only regular files are unlinked.
+2. Each helper stages into `glint-drops/<helper pid>/`. At startup a helper removes only the folders whose pid is no longer a running `gjs` process with `magic-pointer-chromium.js` in its command line; at exit, only its own. A stopping helper and a new one never touch each other's copies.
+3. Kept copies belong to the provider (a helper-level `Map` of provider → paths), not to the browser target, so closing and reopening a provider's window still deletes them at its next hand-off.
+4. Stage the copy first, then re-check that the request is still pending, then measure `dropPoint()` immediately before `dragEnter` (Rev AF fix 11).
+Not changed: a window opened by the `Target.createTarget` fallback is a normal browser window without the provider's app identity, as with native browsers since Rev AF fix 2. The real-window run showed Flatpak relaunches use `--app`.
+
+## Rev — The Glint top bar circle follows Large Text (2026-12-09)
+
+Glint's active fill follows the rounded 24sp highlight height from spec 120, with a 24px minimum.
+Its width fits the glyph plus 8px and is at least its height. The shader rounds the ends with a
+radius of half the current height. At the default text size the fill is 24 × 24px with a 12px radius.

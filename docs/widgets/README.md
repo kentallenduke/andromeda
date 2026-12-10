@@ -365,9 +365,10 @@ requires no network, npm packages, Python `jsonschema`, display, or session bus.
 
 ## Install and develop
 
-Open the desktop's widget panel, choose **Install widget**, and select a widget
-folder or `.andromeda-widget` archive. Check the preview, author, version, and listed
-programs, then choose **Install**. An existing ID offers **Replace version X**.
+Open the desktop's widget panel and choose **Install widget**. Choose **Widget file**
+to pick a `.andromeda-widget` archive or **Widget folder** to pick a widget folder.
+Check the preview, author, version, and listed programs, then choose **Install**.
+An existing ID offers **Replace version X**.
 Choose its group and **Add** to place it on the desktop.
 
 For a folder install, the install card includes **Developer mode**, off by default.

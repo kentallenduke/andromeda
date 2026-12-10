@@ -740,11 +740,13 @@ const shown = new Function('Main', 'St', 'global', 'easeActor', 'EMPHASIZED_DECE
 for (const edge of ['left', 'right', 'bottom']) {
     const side = edge !== 'bottom';
     const alertActor = {remove_all_transitions() { this.transition = null; }, hide() { this.visible = false; }};
+    let switchCancels = 0;
     const bar = {...shown, _side: side, _edgeName: edge, _monitor: {}, monitorIndex: 0,
         _hidden: false, _edge: {hide() { this.visible = false; }}, mapped: true, visible: true,
         _stashTranslation: side ? 'translation_x' : 'translation_y', _stashDistance: edge === 'left' ? -56 : 56,
         _restingRect: {x: 1920, y: 0, width: 56, height: 1080},
         feature: {interactive: true}, _finishAppAnimations() {}, _updateInput() {}, remove_all_transitions() {},
+        deskPill: {cancelPendingDeskSwitch() { switchCancels++; }},
         glowStops: 0, _stopNotificationGlows() { this.glowStops++; },
         phone: {styles: new Set(), remove_style_class_name(name) { this.styles.delete(name); }},
         _phoneGlow: {...alertActor}, _phoneAlertFill: {...alertActor},
@@ -752,6 +754,8 @@ for (const edge of ['left', 'right', 'bottom']) {
     bar._setShown(false, false);
     assert.equal(bar[bar._stashTranslation], bar._stashDistance);
     assert(!bar.visible && bar._edge.visible);
+    bar._setShown(false);
+    assert.equal(switchCancels, 1, 'an already stashed bar keeps waiting for a reveal');
     bar._setShown(true, false);
     assert.equal(bar[bar._stashTranslation], 0);
     assert(bar.visible && !bar._edge.visible);
@@ -759,6 +763,7 @@ for (const edge of ['left', 'right', 'bottom']) {
     Object.assign(bar._phoneAlertFill, {visible: true, opacity: 255, transition: {}});
     bar.phone.styles.add('andromeda-taskbar-phone-alert');
     bar._setShown(false);
+    assert.equal(switchCancels, 2, 'starting the stash slide cancels a pending desk switch');
     assert.equal(bar.glowStops, 2, 'starting the hide cancels the glows immediately');
     assert(!bar._phoneGlow.visible && bar._phoneGlow.opacity === 0 && !bar._phoneGlow.transition,
         'starting the hide also clears the phone glow and its transition immediately');

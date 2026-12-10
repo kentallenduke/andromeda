@@ -15,6 +15,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {DeskSheet} from './deskSwitcher.js';
 import {isDisposed} from '../lib/a11y.js';
+import {DeskSwipeFollower} from '../lib/deskSwipe.js';
 import {effectiveDeskSwitcherPlacement} from '../lib/desksSettings.js';
 import {PopupAnchor} from '../lib/popupAnchor.js';
 import {cancelAnchoredPopupMotion, closeAnchoredPopup, openAnchoredPopup} from '../lib/popupMotion.js';
@@ -66,8 +67,9 @@ class DeskLabelButton extends PanelMenu.Button {
         const inner = this.get_theme_node().get_content_box(new Clutter.ActorBox({
             x1: 0, y1: 0, x2: box.get_width(), y2: box.get_height(),
         }));
-        // Use the transparent borders when the name needs more vertical space.
-        const height = Math.min(Math.floor(box.get_height()), Math.ceil(child.get_preferred_height(-1)[1]));
+        // Fill the highlight area and use the transparent borders if the name needs more room.
+        const height = Math.min(Math.floor(box.get_height()),
+            Math.max(inner.get_height(), Math.ceil(child.get_preferred_height(-1)[1])));
         inner.y1 = Math.round((box.get_height() - height) / 2);
         inner.y2 = inner.y1 + height;
         child.allocate(inner);
@@ -221,6 +223,8 @@ export class DeskLabelFeature {
         Main.layoutManager.addTopChrome(this._tooltip);
         this._names = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._names.connectObject('changed::workspace-names', () => this._queueUpdate(), this);
+        this._deskSwipe = new DeskSwipeFollower(() => this._queueUpdate());
+        this._deskSwipe.enable();
         global.workspace_manager.connectObject(
             'active-workspace-changed', () => this._queueUpdate(),
             'workspace-added', () => this._queueUpdate(),
@@ -294,7 +298,8 @@ export class DeskLabelFeature {
                 openAnchoredPopup(pointer, edge(), () => {
                     reset();
                     onComplete?.();
-                }, () => !this._focusOnOpen && !this._sheet._scrollArrowsIdle && pointer.has_allocation());
+                }, () => !this._focusOnOpen && pointer.has_allocation() &&
+                    this._sheet._scrollArrows.every(({button}) => button.has_allocation()));
             }
         });
         injections.overrideMethod(pointer, 'close', original => (animation, onComplete) => {
@@ -344,6 +349,21 @@ export class DeskLabelFeature {
             }
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _menuSourceAnchor(panel, placement) {
+        if (placement) {
+            const {edge, rect} = placement;
+            const center = taskbarPillCenter(panel, edge);
+            return edge === 'bottom' ? [center, rect.y] : [edge === 'left' ? rect.x + rect.width : rect.x, center];
+        }
+        // Match BoxPointer's pointing axis and the source edge it opens from.
+        const pointer = this._panel.menu._boxPointer;
+        const box = panel.get_theme_node().get_content_box(panel.allocation);
+        const extents = panel.get_transformed_extents();
+        const {x, y} = extents.get_top_left();
+        return [x + box.x1 + box.get_width() * pointer._sourceAlignment,
+            pointer._arrowSide === St.Side.BOTTOM ? y : extents.get_bottom_right().y];
     }
 
     getTopBarLabelRect(monitorIndex) {
@@ -550,17 +570,18 @@ export class DeskLabelFeature {
             Main.layoutManager.monitors[this._taskbarPlacement.monitor.index] !== this._taskbarPlacement.monitor))
             this._taskbarAnchor.reset();
         const active = global.workspace_manager.get_active_workspace_index();
+        const shown = this._deskSwipe.index;
         const {count} = this._desks;
         const {label, previousArrow, nextArrow} = this._content;
-        label.text = this._desks.getName(active);
-        this._panel.accessible_name = `${label.text}, desk ${active + 1} of ${count}`;
-        previousArrow.visible = active > 0;
+        label.text = this._desks.getName(shown);
+        this._panel.accessible_name = `${label.text}, desk ${shown + 1} of ${count}`;
+        previousArrow.visible = shown > 0;
         nextArrow.visible = count > 1;
         if (count <= 1)
             this._content.add_style_class_name('andromeda-desk-label-single');
         else
             this._content.remove_style_class_name('andromeda-desk-label-single');
-        nextArrow.opacity = active < count - 1 ? 255 : Math.round(255 * 0.38);
+        nextArrow.opacity = shown < count - 1 ? 255 : Math.round(255 * 0.38);
         this._syncPointer(true, this._pointedPanel ?? this._panel);
         this._sheet?.update(active);
         if (this._focusOnOpen && this._sheet) {
@@ -854,15 +875,10 @@ export class DeskLabelFeature {
         }
         this._destroyClosingSheet();
         let monitorIndex = this._secondaryLabels?.get(panel)?.monitor.index;
-        let maxWidth;
+        const placement = taskbar ? this._taskbarPlacement : null;
         if (taskbar) {
-            const {monitor, edge, rect} = this._taskbarPlacement;
+            const {monitor, edge} = placement;
             monitorIndex = monitor.index;
-            if (edge !== 'bottom') {
-                const {x, width} = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
-                const available = edge === 'left' ? x + width - rect.x - rect.width : rect.x - x;
-                maxWidth = Math.max(0, Math.min(width, available - TASKBAR_MENU_GAP * unit()));
-            }
             panel.connectObject('notify::mapped', () => this._queueUpdate(),
                 'destroy', () => this._queueUpdate(), this);
             // The slot and row can move while the pill's own box stays put.
@@ -877,7 +893,16 @@ export class DeskLabelFeature {
         this._sheet = new DeskSheet(this, this._row, {
             editable: true,
             monitorIndex,
-            maxWidth,
+            sourceActor: panel,
+            sourceAnchor: () => this._menuSourceAnchor(panel, placement),
+            get maxWidth() {
+                if (!placement || placement.edge === 'bottom')
+                    return undefined;
+                const {edge, rect} = placement;
+                const {x, width} = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
+                const available = edge === 'left' ? x + width - rect.x - rect.width : rect.x - x;
+                return Math.max(0, Math.min(width, available - TASKBAR_MENU_GAP * unit()));
+            },
             activate: workspace => {
                 workspace.activate(global.get_current_time());
                 this._panel.menu.close();
@@ -959,6 +984,8 @@ export class DeskLabelFeature {
 
     disable() {
         this._enabled = false;
+        this._deskSwipe.disable();
+        this._deskSwipe = null;
         this._taskbarAnchor?.reset();
         this._taskbarAnchor = null;
         this._taskbarPlacement = null;

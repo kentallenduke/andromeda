@@ -170,3 +170,11 @@ menu open. Rev 3 replaces Behavior 1's dot rule (dot gone from the first frame /
 - Accepted limit (review, 2026-12-01): a new notification within the 640 ms DND-off motion starts the ring chip,
   which fades the source bell to 0; a sync in that fade ends the overlay early (as before Rev 3), and the chip's bell
   takes over. Not drawn on top of the chip.
+
+## Rev 4 — the bell's ring chip follows Large Text (user, 2026-12-09)
+The user saw the bell shrink while its new-notification ring played with Large Text on. The ring plays on an icon
+chip (`features/iconChip.js`, also used by the clipboard chip): a pill over the button holding a copy of the icon at
+a fixed 16px, while the resting bell grows with the text scale (24px at 1.5). The chip copy now takes the source
+icon's shown size (its content box) each time the chip is placed, and the pill grows in proportion (24px tall for a
+16px icon), capped at the top bar's height. At the default text size nothing changes. Measured first: the top bar
+glyph motions in `features/qsIconMotion.js` already draw at the resting size under Large Text, so they stay as is.

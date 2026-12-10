@@ -25,7 +25,7 @@ import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../l
 import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
     PartialDownloadTracker, partialDownloadSuffix} from '../lib/toteDownloads.js';
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
-import {watchStockSlideshow, unwatchStockSlideshow} from '../lib/wallpaperSlides.js';
+import {watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '../lib/wallpaperSlides.js';
 import {cancelImage} from '../lib/widgets/imageData.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {shouldDisableCursorShake} from '../lib/cursorShake.js';
@@ -72,11 +72,41 @@ const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT
     resolve();
     return GLib.SOURCE_REMOVE;
 }));
-async function until(predicate) {
+async function until(predicate, message = 'async fixture timed out') {
     const deadline = GLib.get_monotonic_time() + 5000000;
     while (!predicate()) {
-        assert(GLib.get_monotonic_time() < deadline, 'async fixture timed out');
+        assert(GLib.get_monotonic_time() < deadline, message);
         await wait(10);
+    }
+}
+
+async function colorDeadline(test, step, promise, feature = test.feature) {
+    const error = new Error();
+    let id;
+    const deadline = new Promise((_, reject) => {
+        id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20000, () => {
+            id = 0;
+            const reads = test.requests.filter(request => request.pending);
+            const writes = test.writeRequests.filter(request => request.pending);
+            const work = {tracked: feature._pendingWork?.size ?? 0,
+                apply: feature._applyId || 0, retry: feature._applyRetryId || 0,
+                prepare: feature._prepareId || Boolean(feature._prepareCancellable),
+                extraction: Boolean(feature._cancellable), slice: feature._shellSlice?.id ?? 0,
+                snapshots: feature._snapshotSets.size, prune: Boolean(feature._runtimePruneQueued)};
+            const pending = {requests: reads.length, totalRequests: test.requests.length,
+                readFiles: reads.map(({file}) => file.get_basename()),
+                writeRequests: writes.length, totalWriteRequests: test.writeRequests.length,
+                reloadReads: test.reloadIo?.reads.length ?? 0, work};
+            error.message = `${step} timed out after 20 s. Pending state: ${JSON.stringify(pending)}`;
+            reject(error);
+            return GLib.SOURCE_REMOVE;
+        });
+    });
+    try {
+        return await Promise.race([promise, deadline]);
+    } finally {
+        if (id)
+            GLib.source_remove(id);
     }
 }
 
@@ -114,7 +144,8 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     const off = new Set(['debug-motion-trace', 'setup-rerun-requested']);
     const iconReloads = [];
     const themeHandlers = new Map();
-    const St = {Settings: {get: () => ({})}, Icon: class {}, TextureCache: {get_default: () => ({
+    const stSettings = new GObject.Object();
+    const St = {Settings: {get: () => stSettings}, Icon: class {}, TextureCache: {get_default: () => ({
         connectObject(name, handler, owner) {
             assert(name === 'icon-theme-changed' && !themeHandlers.has(owner), 'the runtime follows icon theme changes once');
             themeHandlers.set(owner, handler);
@@ -154,13 +185,14 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     const glib = {idle_add: () => 1, source_remove() {}, get_monotonic_time: () => monotonicTime};
     const ExtensionClass = new Function('Gio', 'GLib', 'St', 'Extension', 'Main', 'ExtensionState',
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
-        'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale',
+        'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale', 'UiGroupStop',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
         'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold', 'console',
         loaderSource)(Gio, glib, St, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
-        class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
+        class { enable() {} disable() {} }, class { enable() {} disable() {} }, () => {},
+        {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
         shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
         (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {}, {log: line => logs.push(line)});
     const extension = new ExtensionClass();
@@ -585,18 +617,22 @@ function colorFixture(holdWrites = false) {
         new Map([['reduced-motion', 'no-preference']]));
     const motionSchema = {has_key: key => key === 'reduced-motion'};
     const login = signals({});
-    const system = signals({high_contrast: false, notify(name) { this.emit(`notify::${name}`); }});
+    const system = signals(Object.assign(new GObject.Object(), {
+        high_contrast: false, notify(name) { this.emit(`notify::${name}`); },
+    }));
     const themeParses = [];
     const sliceParses = [];
     class Theme {
-        constructor(params) {
+        constructor(params = {}) {
             Object.assign(this, params);
             this.custom = [];
-            themeParses.push(params.default_stylesheet);
+            if (params.default_stylesheet)
+                themeParses.push(params.default_stylesheet);
         }
         get_custom_stylesheets() { return [...this.custom]; }
         load_stylesheet(file) {
-            fileText(file);
+            if (fileText(file) === '.truncated { color:')
+                throw new Error('injected stylesheet parse failure');
             themeParses.push(file);
             this.custom.push(file);
         }
@@ -657,7 +693,7 @@ function colorFixture(holdWrites = false) {
         global: {stage: {}, get_window_actors: () => windows.map(wmClass => ({meta_window: {get_wm_class: () => wmClass}}))},
         deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage, colorWrites: {pending: Promise.resolve()},
         parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME,
-        watchStockSlideshow, unwatchStockSlideshow,
+        watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri,
         holdReducedMotion() {}, releaseReducedMotion() {},
         RELOAD_ICON_THEME, isChromiumWindowClass, writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme,
         async rescanAppIconTheme(fileIconsChanged, canRescan) {
@@ -683,11 +719,26 @@ function colorFixture(holdWrites = false) {
             const marker = JSON.stringify([wallpaper, seed, style, contrast, isDark]);
             return {scheme: {isDark, marker}, roles: {primary: marker, onPrimary: marker}};
         },
-        readText: file => main.greeterAutoRead || main.ownSheet?.equal(file) ? Promise.resolve(fileText(file)) :
-            new Promise(resolve => requests.push({file, resolve: () => resolve(fileText(file))})),
+        readText: file => main.autoRead || main.ownSheet?.equal(file) ? Promise.resolve(fileText(file)) :
+            new Promise((resolve, reject) => {
+                requests.push({file, pending: true, resolve() {
+                    if (!this.pending)
+                        return;
+                    this.pending = false;
+                    try {
+                        resolve(fileText(file));
+                    } catch (error) {
+                        reject(error);
+                    }
+                }});
+            }),
         writeText: async (file, contents) => {
-            if (holdWrites)
-                await new Promise(resolve => writeRequests.push({resolve}));
+            if (holdWrites) {
+                await new Promise(resolve => writeRequests.push({pending: true, resolve() {
+                    this.pending = false;
+                    resolve();
+                }}));
+            }
             writes.set(file.get_uri(), contents);
             GLib.file_set_contents(file.get_path(), contents);
         },
@@ -706,9 +757,9 @@ function colorFixture(holdWrites = false) {
         },
         recolorRules: value => value, extensionRoleRules: roles => roles.primary, dashRule: () => '',
     };
-    deps.IconThemeReload = new Function('GLib', 'RELOAD_ICON_THEME', 'writeReloadIconTheme', 'restoreReloadIconTheme',
+    deps.IconThemeReload = new Function('GLib', 'GObject', 'RELOAD_ICON_THEME', 'writeReloadIconTheme', 'restoreReloadIconTheme',
         iconThemeReloadSource.replace('export class', 'return class'))(
-        deps.GLib, RELOAD_ICON_THEME, writeReloadIconTheme, restoreReloadIconTheme);
+        deps.GLib, GObject, RELOAD_ICON_THEME, writeReloadIconTheme, restoreReloadIconTheme);
     const {Feature, isLightShell, generatorIdentity, seedCache, colorIdle} = new Function(...Object.keys(deps),
         shellStyleBindings + 'setDynamicShell(true);\n' +
         colorQueues +
@@ -741,8 +792,13 @@ function colorFixture(holdWrites = false) {
         reloadTimers.delete(id);
         assert(callback() === GLib.SOURCE_REMOVE, 'app reload timers run once');
     };
+    const resumeReads = () => {
+        main.autoRead = true;
+        for (const request of requests)
+            request.resolve();
+    };
     return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings, themeParses, sliceParses,
-        settingWrites, reloadTimers, reloadIo, windows, appIconRescans, runReloadTimer, motionSettings, timerGLib: deps.GLib,
+        settingWrites, reloadTimers, reloadIo, windows, appIconRescans, runReloadTimer, resumeReads, motionSettings, timerGLib: deps.GLib,
         apps, ctx, stock, stockFiles, config, main, system, signals, extension, put, directory, runtime, cache,
         wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
         generatorIdentity: () => generatorIdentity(extension)};
@@ -750,9 +806,9 @@ function colorFixture(holdWrites = false) {
 async function publishColor(test, feature = test.feature) {
     const count = test.requests.length;
     const pending = feature._apply();
-    await until(() => test.requests.length > count);
+    await until(() => test.requests.length > count, 'publishing color did not request a stylesheet');
     test.requests[count].resolve();
-    await pending;
+    await colorDeadline(test, 'publish color apply', pending, feature);
 }
 for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
     const test = colorFixture();
@@ -772,7 +828,7 @@ for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
         test.feature._enabled = false;
     test.feature._queueApply();
     test.requests[0].resolve();
-    await pending;
+    await colorDeadline(test, `${input}: discard the stale apply`, pending);
     assert(!test.css.size && !test.writes.size && !test.stats.themeSwaps && !test.apps.length,
         `${input} during CSS reads must discard the old generation before caching, writing or installing`);
     if (input === 'disable')
@@ -780,14 +836,14 @@ for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
     const current = test.feature._apply();
     await until(() => test.requests.length === 2);
     test.requests[1].resolve();
-    await current;
+    await colorDeadline(test, `${input}: install the current palette`, current);
     const [key, generated] = [...test.css][0];
     const fields = JSON.parse(key);
     const expected = JSON.stringify(fields.slice(0, 5));
     assert(generated.shell.includes(expected) && test.stats.themeSwaps === 1 && test.apps.length === 1,
         `${input}: the next generation must cache and install colors matching its complete input key`);
     const warm = test.feature._apply();
-    await warm;
+    await colorDeadline(test, `${input}: reuse the warm palette`, warm);
     assert(test.requests.length === 2 && test.stats.cssBuilds === 1 && test.stats.themeSwaps === 1,
         `${input}: a warm apply must retain the corrected palette without another theme swap`);
     const stockReload = test.stock(input === 'mode' ? 'dark' : 'light');
@@ -807,7 +863,7 @@ await until(() => lateColor.writeRequests.length === 1);
 lateColor.values.set('dynamic-color-style', 'neutral');
 lateColor.feature._queueApply();
 lateColor.writeRequests[0].resolve();
-await latePending;
+await colorDeadline(lateColor, 'discard an invalidated write', latePending);
 assert(!lateColor.stats.themeSwaps && !lateColor.feature._shellKey,
     'a generation invalidated during writes must neither install nor mark its shell key applied');
 
@@ -836,25 +892,24 @@ const sidebarSheet = slicedTheme.put('sidebar.css', '.sidebar { color: white; }'
 stockTheme.load_stylesheet(rawSheet);
 stockTheme.load_stylesheet(sidebarSheet);
 await publishColor(slicedTheme);
-assert(slicedTheme.sliceParses.length === 3 && slicedTheme.sliceParses.every(sheets => sheets.length === 1) &&
-    slicedTheme.stats.themeSwaps === 1, 'the session compiles the default and each custom sheet in separate idles');
-const compileTheme = slicedFeature._compileShellTheme;
-slicedFeature._compileShellTheme = function (...args) {
-    const pending = compileTheme.apply(this, args);
+assert(slicedTheme.sliceParses.length === 4 && slicedTheme.sliceParses.every(sheets => sheets.length === 1) &&
+    slicedTheme.stats.themeSwaps === 1, 'the session validates the default and parses each replacement sheet in separate idles');
+const compileTheme = slicedFeature._compileSessionTheme;
+slicedFeature._compileSessionTheme = function* (...args) {
     const {id} = this._shellSlice;
-    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-        assert(slicedTheme.ctx.get_theme() === this._installedTheme && slicedTheme.sliceParses.length === 4,
+    GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
+        assert(slicedTheme.ctx.get_theme() === this._installedTheme && slicedTheme.sliceParses.length === 5,
             'the previous theme stays on-stage after the first parse of its replacement');
         this.disable();
         assert(!GLib.MainContext.default().find_source_by_id(id) && !this._shellSlice,
             'disable removes the pending stylesheet idle');
         return GLib.SOURCE_REMOVE;
     });
-    return pending;
+    return yield* compileTheme.apply(this, args);
 };
 slicedTheme.values.set('dynamic-color-style', 'vivid');
 await publishColor(slicedTheme);
-await slicedFeature.whenIdle();
+await colorDeadline(slicedTheme, 'finish disable during stylesheet compilation', slicedFeature.whenIdle());
 assert(slicedTheme.ctx.get_theme().default_stylesheet.equal(slicedTheme.stockFiles.get('dark')) &&
     slicedTheme.ctx.get_theme().custom.some(file => file.equal(rawSheet)) && slicedTheme.stats.themeSwaps === 2,
     'disable during compilation restores the raw stylesheet and discards the incomplete theme');
@@ -864,7 +919,7 @@ liveSheets.main.ownSheet = liveSheets.put('stylesheet.css', '.extension { paddin
 const previousOnly = liveSheets.put('previous-only.css', 'superseded custom stylesheet');
 liveSheets.ctx.get_theme().load_stylesheet(previousOnly);
 await publishColor(liveSheets);
-await liveSheets.feature.whenIdle();
+await colorDeadline(liveSheets, 'save the live-sheet palette', liveSheets.feature.whenIdle());
 liveSheets.values.set('color-scheme', 'prefer-dark');
 const incoming = liveSheets.stock('dark');
 const incomingApplication = liveSheets.put('application.css', 'incoming application stylesheet');
@@ -873,14 +928,17 @@ const enabled = liveSheets.put('enabled.css', 'enabled during generation');
 incoming.application_stylesheet = incomingApplication;
 incoming.load_stylesheet(disabled);
 incoming.load_stylesheet(liveSheets.feature._installedSet.extension);
+const missParses = liveSheets.themeParses.length;
+const missSwaps = liveSheets.stats.themeSwaps;
 liveSheets.ctx.set_theme(incoming);
 const fallbackTheme = liveSheets.ctx.get_theme();
-assert(fallbackTheme.default_stylesheet.equal(liveSheets.feature._installedSet.shell) &&
+assert(fallbackTheme === incoming && liveSheets.themeParses.length === missParses &&
+    liveSheets.stats.themeSwaps === missSwaps &&
     liveSheets.feature._installedSet.data.variant === 'light' &&
     fallbackTheme.application_stylesheet.equal(incomingApplication) &&
     fallbackTheme.custom.map(file => file.get_uri()).join() === [disabled, liveSheets.feature._installedSet.extension]
         .map(file => file.get_uri()).join(),
-    'a cache miss restores the previous palette with the incoming application and custom sheets');
+    'a variant cache miss keeps the carried sheet live without a synchronous parse or publication');
 const liveWallpaperKey = identitySync(liveSheets.darkWallpaper);
 Object.assign(liveSheets.feature, {_seed: 2, _wallpaperKey: liveWallpaperKey,
     _wallpaper: [[liveSheets.darkWallpaper.get_uri(), liveWallpaperKey]]});
@@ -890,19 +948,21 @@ fallbackTheme.unload_stylesheet(disabled);
 fallbackTheme.load_stylesheet(enabled);
 liveSheets.ctx.emit('changed');
 liveSheets.requests[1].resolve();
-await liveApply;
+await colorDeadline(liveSheets, 'discard an apply with outdated custom sheets', liveApply);
 await publishColor(liveSheets);
-await liveSheets.feature.whenIdle();
+await colorDeadline(liveSheets, 'save the palette with the current custom sheets', liveSheets.feature.whenIdle());
 const liveTheme = liveSheets.ctx.get_theme();
-assert(liveTheme !== fallbackTheme && liveTheme.application_stylesheet.equal(incomingApplication) &&
+assert(liveTheme !== fallbackTheme && liveSheets.stats.themeSwaps === missSwaps + 1 &&
+    liveSheets.feature._installedSet.data.variant === 'dark' &&
+    liveTheme.application_stylesheet.equal(incomingApplication) &&
     liveTheme.custom.some(file => file.equal(enabled)) && !liveTheme.custom.some(file => file.equal(disabled)),
-    'the async install keeps changes to the live custom sheets made while it was building');
+    'the requested variant publishes once and keeps changes to the live custom sheets made while it was building');
 const removed = liveSheets.put('removed.css', 'loaded after palette install');
 liveTheme.load_stylesheet(removed);
 removed.delete(null);
 liveSheets.main.ownSheet.delete(null);
 liveSheets.feature.disable();
-await liveSheets.feature.whenIdle();
+await colorDeadline(liveSheets, 'restore stock sheets after disable', liveSheets.feature.whenIdle());
 assert(liveSheets.ctx.get_theme() !== liveTheme &&
     liveSheets.ctx.get_theme().default_stylesheet.equal(incoming.default_stylesheet) &&
     liveSheets.ctx.get_theme().custom.length === 1 && liveSheets.ctx.get_theme().custom[0].equal(enabled),
@@ -916,9 +976,9 @@ for (const early of [false, true]) {
     contrast.ctx.set_theme(highContrastStock);
     const feature = contrast.newFeature();
     feature.enable();
-    await feature.whenIdle();
+    await colorDeadline(contrast, 'enable in high contrast', feature.whenIdle(), feature);
     delete feature._queuePrepare;
-    await feature._apply();
+    await colorDeadline(contrast, 'queue the normal variants in high contrast', feature._apply(), feature);
     await until(() => contrast.requests.length === 1);
     assert(contrast.ctx.get_theme() === highContrastStock &&
         !contrast.cache.query_exists(null), 'cold preparation leaves high contrast active');
@@ -926,7 +986,7 @@ for (const early of [false, true]) {
         contrast.requests[0].resolve();
         await until(() => contrast.requests.length === 2);
         contrast.requests[1].resolve();
-        await feature.whenIdle();
+        await colorDeadline(contrast, 'prepare both normal variants in high contrast', feature.whenIdle(), feature);
         for (const variant of ['light', 'dark']) {
             const set = feature._preparedSets.get(variant);
             assert(set?.data.config.highContrast === false && set.shell.query_exists(null) &&
@@ -939,25 +999,26 @@ for (const early of [false, true]) {
     contrast.system.high_contrast = false;
     contrast.ctx.set_theme(contrast.stock('light'));
     if (early) {
-        assert(contrast.ctx.get_theme().default_stylesheet.equal(highContrastStock.default_stylesheet) &&
-            contrast.isLightShell(), 'a cold exit keeps the high-contrast stock CSS with static light colors');
+        assert(contrast.ctx.get_theme().default_stylesheet.equal(contrast.stockFiles.get('light')) &&
+            contrast.isLightShell(), 'a cold exit keeps the incoming stock CSS with static light colors');
         contrast.requests[0].resolve();
-        await feature.whenIdle();
+        await colorDeadline(contrast, 'cancel preparation on early high-contrast exit', feature.whenIdle(), feature);
         // Let the synthetic color-scheme notification enqueue its apply before
         // manually running the coalesced apply in this fixture.
-        await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
-            resolve();
-            return GLib.SOURCE_REMOVE;
-        }));
+        await colorDeadline(contrast, 'dispatch the variant notification after high contrast',
+            new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            })), feature);
         feature._queuePrepare = () => {};
         await publishColor(contrast, feature);
-        await feature.whenIdle();
+        await colorDeadline(contrast, 'save the palette after early high-contrast exit', feature.whenIdle(), feature);
     }
     assert(feature._installedSet && contrast.ctx.get_theme().default_stylesheet.equal(feature._installedSet.shell) &&
         feature._installedSet.data.variant === 'light' && contrast.requests.length === 2,
     `leaving cold high contrast ${early ? 'during' : 'after'} preparation installs the normal light theme`);
     feature.disable();
-    await feature.whenIdle();
+    await colorDeadline(contrast, 'disable after leaving high contrast', feature.whenIdle(), feature);
 }
 
 const flip = colorFixture();
@@ -982,18 +1043,18 @@ flip.system.connectObject('notify::color-scheme', () => {
     }
 }, flip.main);
 flip.feature.enable();
-await flip.feature.whenIdle();
+await colorDeadline(flip, 'enable the variant-switch fixture', flip.feature.whenIdle());
 // The fixture substitutes an idle for Shell's before-redraw notification.
-await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
-    resolve();
-    return GLib.SOURCE_REMOVE;
-}));
+await colorDeadline(flip, 'dispatch the startup variant notification',
+    new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
+        resolve();
+        return GLib.SOURCE_REMOVE;
+    })));
 const initial = flip.feature._apply();
 await until(() => flip.requests.length === 1);
 flip.requests[0].resolve();
-await initial;
-await flip.feature.whenIdle();
-const lightTheme = flip.ctx.get_theme();
+await colorDeadline(flip, 'install the initial light palette', initial);
+await colorDeadline(flip, 'save the initial light palette', flip.feature.whenIdle());
 const lightSet = flip.feature._installedSet;
 const lightFile = identitySync(lightSet.shell);
 const extensionFile = identitySync(lightSet.extension);
@@ -1003,11 +1064,9 @@ darkStock.application_stylesheet = application;
 for (const sheet of [custom, lightSet.extension, flip.main.ownSheet])
     darkStock.load_stylesheet(sheet);
 flip.ctx.set_theme(darkStock);
-assert(flip.ctx.get_theme() !== lightTheme && flip.ctx.get_theme().default_stylesheet.equal(lightSet.shell) &&
-    flip.ctx.get_theme().application_stylesheet.equal(application) && flip.ctx.get_theme().custom[0].equal(custom) &&
-    flip.ctx.get_theme().custom[1].equal(lightSet.extension) && flip.isLightShell() &&
-    flip.feature._stockSheet === darkStock.default_stylesheet && flip.stats.themeSwaps === 2,
-    'a missing prepared variant synchronously keeps the previous palette and matching style classes');
+assert(flip.ctx.get_theme() === darkStock && flip.isLightShell() &&
+    flip.feature._stockSheet === darkStock.default_stylesheet && flip.stats.themeSwaps === 1,
+    'a variant cache miss keeps the stock reload and previous style classes even when Main also carries raw CSS');
 flip.values.set('color-scheme', 'default');
 flip.ctx.set_theme(lightStock);
 
@@ -1018,7 +1077,7 @@ const prepare = flip.feature._prepareShell({
 }, false, new Gio.Cancellable());
 await until(() => flip.requests.length === 2);
 flip.requests[1].resolve();
-await prepare;
+await colorDeadline(flip, 'prepare the opposite wallpaper palette', prepare);
 const darkSet = flip.feature._preparedSets.get('dark');
 assert(flip.themeParses.length === parsesBeforePrepare, 'background preparation writes CSS files without compiling a theme');
 assert(darkSet.data.wallpaper[0][0] === flip.darkWallpaper.get_uri() &&
@@ -1032,26 +1091,32 @@ flip.values.set('color-scheme', 'prefer-dark');
 const swaps = flip.stats.themeSwaps;
 const parses = flip.themeParses.length;
 flip.system.notify('color-scheme');
+const reloaded = flip.ctx.get_theme();
+assert(flip.themeParses.slice(parses).map(file => file.get_uri()).join() ===
+    [darkStock.default_stylesheet, custom, lightSet.extension].map(file => file.get_uri()).join() &&
+    reloaded.custom.at(-1).equal(lightSet.extension) && flip.stats.themeSwaps === swaps,
+    'Main keeps the previous palette sheet live while Andromeda queues the prepared variant');
+flip.feature._wallpaper = darkSet.data.wallpaper;
+flip.feature._wallpaperKey = identitySync(flip.darkWallpaper);
+flip.feature._seed = 2;
+await colorDeadline(flip, 'publish the prepared dark palette', flip.feature._apply());
 const installed = flip.ctx.get_theme();
 assert(flip.themeParses.slice(parses).map(file => file.get_uri()).join() ===
-    [darkStock.default_stylesheet, custom, lightSet.extension, darkSet.shell, custom, darkSet.extension]
+    [darkStock.default_stylesheet, custom, lightSet.extension, darkSet.shell, darkSet.shell, custom, darkSet.extension]
         .map(file => file.get_uri()).join() &&
     flip.feature._stockSheet.equal(darkStock.default_stylesheet) &&
     installed.default_stylesheet.equal(darkSet.shell) && installed.application_stylesheet.equal(application) &&
     installed.custom.map(file => file.get_uri()).join() === [custom, darkSet.extension]
         .map(file => file.get_uri()).join() && !flip.isLightShell() && flip.stats.themeSwaps === swaps + 1,
-    'Main parses first and Andromeda parses and publishes the requested variant once');
+    'Andromeda validates the prepared default in idles and publishes the requested variant once');
 const variantSheet = flip.put('stylesheet-dark.css', 'another extension’s dark stylesheet');
 installed.load_stylesheet(variantSheet);
 flip.ctx.emit('changed');
 assert(flip.main.getStyleVariant() === 'dark', 'GNOME can still select variant-specific extension stylesheets');
 installed.unload_stylesheet(variantSheet);
 flip.ctx.emit('changed');
-flip.feature._wallpaper = darkSet.data.wallpaper;
-flip.feature._wallpaperKey = identitySync(flip.darkWallpaper);
-flip.feature._seed = 2;
-await flip.feature._apply();
-await flip.feature.whenIdle();
+await colorDeadline(flip, 'reuse the prepared dark palette', flip.feature._apply());
+await colorDeadline(flip, 'settle after the prepared dark reload', flip.feature.whenIdle());
 assert(flip.requests.length === 2 && flip.ctx.get_theme() === installed && flip.stats.themeSwaps === swaps + 1,
     'the async apply keeps the already installed prepared theme');
 
@@ -1066,7 +1131,7 @@ await until(() => flip.requests.length === 3);
 const cancelledPrepare = flip.feature._prepareCancellable;
 flip.feature._queueApply();
 flip.requests[2].resolve();
-await flip.feature.whenIdle();
+await colorDeadline(flip, 'cancel obsolete preparation', flip.feature.whenIdle());
 assert(cancelledPrepare.is_cancelled() && flip.writes.size === writesBeforeCancel &&
     flip.ctx.get_theme() === installed, 'input invalidation cancels background preparation before it writes or installs');
 flip.values.set('dynamic-color-contrast', 'standard');
@@ -1085,7 +1150,7 @@ assert(flip.ctx.get_theme().default_stylesheet.equal(darkSet.shell) && flip.stat
     'leaving high contrast restores the dynamic sheet inside the stock reload');
 
 flip.ctx.disconnectObject(flip.feature);
-await flip.feature.whenIdle();
+await colorDeadline(flip, 'save both palettes before disabling', flip.feature.whenIdle());
 const manifest = flip.cache.get_child('dynamic-color-dark.json');
 const manifestText = fileText(manifest);
 const cachedDark = flip.cache.get_child(darkSet.shell.get_basename());
@@ -1099,7 +1164,7 @@ assert(flip.ctx.get_theme() !== darkStock && flip.themeParses.length === parsesB
     flip.ctx.get_theme().default_stylesheet.equal(darkStock.default_stylesheet) &&
     flip.ctx.get_theme().custom.map(file => file.get_uri()).join() === [custom, flip.main.ownSheet].map(file => file.get_uri()).join(),
     'disable after a cached high contrast exit parses fresh stock, custom and raw sheets');
-await flip.feature.whenIdle();
+await colorDeadline(flip, 'restore stock after cached high contrast', flip.feature.whenIdle());
 removeTree(flip.runtime.get_parent());
 for (const mode of ['user', 'unlock-dialog']) {
     flip.main.sessionMode.currentMode = mode;
@@ -1115,7 +1180,7 @@ for (const mode of ['user', 'unlock-dialog']) {
     warm.enable();
     assert(themeAtExtraction.default_stylesheet.equal(flip.stockFiles.get('dark')) && !warm._installedTheme,
         `${mode}: startup keeps the stock theme while the disk snapshot is compiled`);
-    await warm.whenIdle();
+    await colorDeadline(flip, `${mode}: install the cached palette at enable`, warm.whenIdle(), warm);
     assert(flip.ctx.get_theme().default_stylesheet.equal(cachedDark) &&
         flip.ctx.get_theme() === warm._installedTheme && !flip.runtime.query_exists(null),
         `${mode}: sliced startup restores the matching disk snapshot after logout removes the runtime dir`);
@@ -1123,8 +1188,62 @@ for (const mode of ['user', 'unlock-dialog']) {
     assert(flip.ctx.get_theme().default_stylesheet.equal(flip.stockFiles.get('dark')) &&
         flip.ctx.get_theme().custom.length === 1 && flip.ctx.get_theme().custom[0].equal(flip.main.ownSheet),
     `${mode}: disable restores the stock theme with the raw extension sheet`);
-    await warm.whenIdle();
+    await colorDeadline(flip, `${mode}: disable the cached palette`, warm.whenIdle(), warm);
 }
+
+flip.main.sessionMode.currentMode = 'user';
+flip.values.set('color-scheme', 'default');
+const startupStock = flip.stock('dark');
+startupStock.load_stylesheet(custom);
+startupStock.load_stylesheet(flip.main.ownSheet);
+flip.ctx.set_theme(startupStock);
+const warm = flip.newFeature();
+const extractSeed = warm._extractSeed;
+let finishExtraction;
+warm._extractSeed = (...args) => new Promise(resolve => {
+    finishExtraction = () => {
+        finishExtraction = null;
+        resolve(extractSeed(...args));
+    };
+});
+delete warm._scheduleApply;
+const startupParses = flip.themeParses.length;
+const startupSlices = flip.sliceParses.length;
+const startupSwaps = flip.stats.themeSwaps;
+const startupNotify = {};
+let startupReload;
+flip.system.connectObject('notify::color-scheme', () => {
+    startupReload = {theme: flip.ctx.get_theme(), parses: flip.themeParses.length, swaps: flip.stats.themeSwaps};
+}, startupNotify);
+warm.enable();
+try {
+    await until(() => warm._installedSet);
+    assert(startupReload?.theme.default_stylesheet.equal(flip.stockFiles.get('light')) &&
+        startupReload.theme.custom.at(-1).equal(flip.main.ownSheet) &&
+        startupReload.parses === startupParses + 3 && startupReload.swaps === startupSwaps,
+    'the before-redraw reload parses only stock and its carried sheets');
+    const published = flip.ctx.get_theme();
+    const {shell, extension} = warm._installedSet;
+    const replacementParses = flip.sliceParses.slice(startupSlices + 1);
+    const expectedParses = [shell, shell, custom, extension];
+    assert(warm._seed === null && published === warm._installedTheme &&
+        warm._installedSet.data.variant === 'light' && flip.stats.themeSwaps === startupSwaps + 1 &&
+        replacementParses.length === expectedParses.length &&
+        replacementParses.every((files, i) => files.length === 1 && files[0].equal(expectedParses[i])),
+    'the warm startup snapshot compiles in idle slices and publishes before wallpaper extraction');
+    finishExtraction();
+    await colorDeadline(flip, 'settle the apply during a stock reload', warm.whenIdle(), warm);
+    assert(flip.ctx.get_theme() === published && flip.stats.themeSwaps === startupSwaps + 1,
+        'extraction completing after the warm reload reuses the published snapshot');
+} finally {
+    flip.system.disconnectObject(startupNotify);
+    finishExtraction?.();
+    warm.disable();
+    await colorDeadline(flip, 'disable after a stock reload', warm.whenIdle(), warm);
+    flip.values.set('color-scheme', 'prefer-dark');
+    stockVariant = 'dark';
+}
+
 for (const [description, invalidate, restore] of [
     ['stylesheet name', () => { flip.main.sessionMode.stylesheetName = 'different.css'; },
         () => { flip.main.sessionMode.stylesheetName = 'gnome-shell.css'; }],
@@ -1156,13 +1275,13 @@ for (const [description, invalidate, restore] of [
     assert(flip.ctx.get_theme() === startupStock && cold._installedTheme === null,
         `enable falls back to async with a manifest mismatch in ${description}`);
     cold.disable();
-    await cold.whenIdle();
+    await colorDeadline(flip, 'disable after testing a stale snapshot', cold.whenIdle(), cold);
     restore();
 }
 
 const generator = colorFixture();
 await publishColor(generator);
-await generator.feature.whenIdle();
+await colorDeadline(generator, 'save the original generator snapshot', generator.feature.whenIdle());
 const generatorManifest = generator.cache.get_child('dynamic-color-light.json');
 const oldBuild = fileText(generatorManifest);
 const oldIdentity = JSON.parse(oldBuild).config.generator;
@@ -1171,7 +1290,7 @@ const newIdentity = generator.generatorIdentity();
 assert(newIdentity !== oldIdentity, 'a palette dependency update changes the build identity');
 generator.feature._generatorIdentity = newIdentity;
 await publishColor(generator);
-await generator.feature.whenIdle();
+await colorDeadline(generator, 'save the updated generator snapshot', generator.feature.whenIdle());
 assert(generator.stats.cssBuilds === 2 && generator.stats.themeSwaps === 1 &&
     JSON.parse(fileText(generatorManifest)).config.generator === newIdentity,
     'the apply rebuilds CSS after a generator update and keeps the installed theme when the bytes match');
@@ -1185,44 +1304,143 @@ newBuild.enable();
 assert(generator.ctx.get_theme() === generatorStock && newBuild._installedSet === null,
     'enable rejects a snapshot from an older generator even though the other inputs still match');
 newBuild.disable();
-await newBuild.whenIdle();
+await colorDeadline(generator, 'disable after skipping an older generator snapshot', newBuild.whenIdle(), newBuild);
 
 const seed = colorFixture();
 const slideshow = image => `<background><static><duration>60</duration><file>${image.get_path()}</file></static></background>`;
 const slides = seed.put('wallpaper.xml', slideshow(seed.wallpaper));
+seed.main.ownSheet = seed.put('extension.css', 'own stylesheet');
 seed.values.set('picture-uri', slides.get_uri());
 delete seed.feature._extractSeed;
 seed.feature._extract();
-await seed.feature.whenIdle();
+await colorDeadline(seed, 'extract the initial slideshow seed', seed.feature.whenIdle());
 await publishColor(seed);
-await seed.feature.whenIdle();
+await colorDeadline(seed, 'save the slideshow seed snapshot', seed.feature.whenIdle());
 const seedManifest = JSON.parse(fileText(seed.cache.get_child('dynamic-color-light.json')));
 assert(seed.stats.quantizations === 1 && seedManifest.seed === 1 &&
     seedManifest.wallpaper.map(([uri]) => uri).join() === [slides.get_uri(), seed.wallpaper.get_uri()].join(),
     'the snapshot saves the quantized seed and both slideshow identities');
 seed.feature.disable();
-await seed.feature.whenIdle();
+await colorDeadline(seed, 'disable the original slideshow palette', seed.feature.whenIdle());
 seed.seedCache.clear();
 const warmSeed = seed.newFeature();
 delete warmSeed._extractSeed;
 warmSeed.enable();
-await warmSeed.whenIdle();
-await warmSeed._apply();
-await warmSeed.whenIdle();
+const unresolvedReload = seed.stock('light');
+seed.ctx.set_theme(unresolvedReload);
+assert(seed.ctx.get_theme().default_stylesheet.equal(unresolvedReload.default_stylesheet) && !warmSeed._installedSet,
+    'a bare startup reload waits for the active slideshow image');
+await colorDeadline(seed, 'restore the cached slideshow seed', warmSeed.whenIdle(), warmSeed);
+const slideshowManifest = seed.cache.get_child('dynamic-color-light.json');
+const otherSlide = [seed.darkWallpaper.get_uri(), identitySync(seed.darkWallpaper)];
+GLib.file_set_contents(slideshowManifest.get_path(), JSON.stringify({...seedManifest,
+    wallpaper: [seedManifest.wallpaper[0], otherSlide]}));
+seed.ctx.set_theme(seed.stock('light'));
+assert(!warmSeed._installedSet, 'a bare startup reload rejects a snapshot for a different slide with a valid identity');
+GLib.file_set_contents(slideshowManifest.get_path(), JSON.stringify(seedManifest));
+const startupSwapsWithSlide = seed.stats.themeSwaps;
+seed.ctx.set_theme(seed.stock('light'));
+assert(warmSeed._installedSet?.snapshot && seed.stats.themeSwaps === startupSwapsWithSlide + 1 &&
+    seed.ctx.get_theme().default_stylesheet.equal(warmSeed._installedSet.shell),
+'a bare startup reload synchronously restores the snapshot for the resolved slide');
+await colorDeadline(seed, 'apply the updated slideshow seed', warmSeed._apply(), warmSeed);
+await colorDeadline(seed, 'save the updated slideshow seed', warmSeed.whenIdle(), warmSeed);
 assert(seed.stats.quantizations === 1 && seed.stats.cssBuilds === 1 && warmSeed._seed === 1 &&
     warmSeed._wallpaperMonitors.length === 2,
     'a warm process reuses the snapshot seed and CSS while watching both wallpaper files');
 seed.seedCache.clear();
 seed.put('wallpaper.xml', `${slideshow(seed.wallpaper)}\n`);
-await warmSeed._extractSeed(slides.get_uri(), new Gio.Cancellable());
+await colorDeadline(seed, 'sample the slideshow without a watcher',
+    warmSeed._extractSeed(slides.get_uri(), new Gio.Cancellable()), warmSeed);
 assert(seed.stats.quantizations === 1,
     'editing the slideshow preserves the saved seed when it still selects the same image');
-await warmSeed.whenIdle();
+await colorDeadline(seed, 'settle the first monitored slideshow extraction', warmSeed.whenIdle(), warmSeed);
 seed.put('wallpaper-a', 'updated image in the same slideshow');
 await until(() => seed.stats.quantizations > 1);
-await warmSeed.whenIdle();
+await colorDeadline(seed, 're-extract after the slideshow file change', warmSeed.whenIdle(), warmSeed);
 warmSeed.disable();
-await warmSeed.whenIdle();
+await colorDeadline(seed, 'disable slideshow monitoring', warmSeed.whenIdle(), warmSeed);
+
+{
+    const slides = colorFixture();
+    const {feature, ctx, stats} = slides;
+    const xml = slides.put('wallpaper.xml',
+        `<background><static><duration>60</duration><file>${slides.wallpaper.get_path()}</file></static>
+        <static><duration>60</duration><file>${slides.darkWallpaper.get_path()}</file></static></background>`);
+    slides.values.set('picture-uri', xml.get_uri());
+    slides.values.set('picture-uri-dark', xml.get_uri());
+    const sample = (seed, image) => ({seed, wallpaper: [xml, image].map(file => [file.get_uri(), identitySync(file)])});
+    feature._extractSeed = async () => sample(1, slides.wallpaper);
+    let finishExtraction;
+    try {
+        feature._extract();
+        await colorDeadline(slides, 'sample the initial slide', feature.whenIdle());
+        await publishColor(slides);
+        const light = feature._installedSet;
+        const prepare = feature._prepareShell(slides.apps.at(-1).inputs, false, new Gio.Cancellable());
+        await until(() => slides.requests.length === 2);
+        slides.requests[1].resolve();
+        await colorDeadline(slides, 'prepare the opposite slideshow variant', prepare);
+        await colorDeadline(slides, 'save the prepared slideshow variant', feature.whenIdle());
+        const prepared = feature._preparedSets.get('dark');
+        assert(prepared.data.wallpaper.at(-1)[0] === slides.wallpaper.get_uri(),
+            'the prepared dark palette describes the slide before the change');
+
+        const swaps = stats.themeSwaps;
+        slides.values.set('color-scheme', 'prefer-dark');
+        feature._extractSeed = () => new Promise(resolve => {
+            finishExtraction = () => resolve(sample(2, slides.darkWallpaper));
+        });
+        feature._extract();
+        const carried = slides.stock('dark');
+        carried.load_stylesheet(light.extension);
+        ctx.set_theme(carried);
+        await colorDeadline(slides, 'apply while the new slide is being sampled', feature._apply());
+        assert(ctx.get_theme() === carried && stats.themeSwaps === swaps,
+            'a slideshow toggle keeps the carried theme while the new slide is being sampled');
+
+        finishExtraction();
+        await colorDeadline(slides, 'finish sampling the new slide', feature.whenIdle());
+        await publishColor(slides);
+        await colorDeadline(slides, 'save the active slide palette', feature.whenIdle());
+        const installed = feature._installedSet;
+        assert(installed.data.wallpaper.at(-1)[0] === slides.darkWallpaper.get_uri() &&
+            installed.data.variant === 'dark' && ctx.get_theme().default_stylesheet.equal(installed.shell) &&
+            stats.themeSwaps === swaps + 1, 'the toggle publishes only the active slide’s dark palette');
+
+        slides.values.set('dynamic-color-source', 'custom');
+        await publishColor(slides);
+        await colorDeadline(slides, 'save the custom slideshow palette', feature.whenIdle());
+        const manifest = slides.cache.get_child('dynamic-color-dark.json');
+        const savedHue = fileText(manifest);
+        const hueSwaps = stats.themeSwaps;
+        feature._extract();
+        slides.values.set('dynamic-color-custom-hue', 140);
+        await publishColor(slides);
+        const custom = feature._installedSet;
+        const hueSeed = Hct.from(140, 48, 50).toInt();
+        assert(feature._cancellable && !custom.data.wallpaper && custom.data.seed === hueSeed &&
+            slides.apps.at(-1).inputs.seed === hueSeed &&
+            ctx.get_theme().default_stylesheet.equal(custom.shell) && stats.themeSwaps === hueSwaps + 1,
+        'the custom hue reaches the shell and apps while slideshow extraction is pending');
+        assert(fileText(manifest) === savedHue, 'the custom snapshot waits for the active slide');
+
+        finishExtraction();
+        await colorDeadline(slides, 'finish sampling the custom palette wallpaper', feature.whenIdle());
+        await publishColor(slides);
+        await colorDeadline(slides, 'save the custom snapshot with the active slide', feature.whenIdle());
+        const savedCustom = JSON.parse(fileText(manifest));
+        assert(savedCustom.seed === hueSeed && savedCustom.wallpaper.at(-1)[0] === slides.darkWallpaper.get_uri(),
+            'the custom snapshot records the active slide when it becomes available');
+    } finally {
+        finishExtraction?.();
+        slides.requests.at(-1)?.resolve();
+        feature.disable();
+        await colorDeadline(slides, 'disable the slideshow palette', feature.whenIdle());
+        colorDirectories.pop();
+        removeTree(slides.directory);
+    }
+}
 
 {
     const custom = colorFixture();
@@ -1235,10 +1453,11 @@ await warmSeed.whenIdle();
     let applies = 0;
     feature._scheduleApply = () => applies++;
     feature.enable();
-    await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
-        resolve();
-        return GLib.SOURCE_REMOVE;
-    }));
+    await colorDeadline(custom, 'dispatch the startup variant notification during extraction',
+        new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        })), feature);
     const startupApplies = applies;
     custom.settings.set_string('dynamic-color-source', 'custom');
     custom.settings.set_int('dynamic-color-custom-hue', 140);
@@ -1253,15 +1472,15 @@ await warmSeed.whenIdle();
 
     const wallpaperIdentity = identitySync(custom.wallpaper);
     finishExtraction({seed: 1, wallpaper: [[custom.wallpaper.get_uri(), wallpaperIdentity]]});
-    await feature.whenIdle();
+    await colorDeadline(custom, 'finish wallpaper extraction with a custom hue', feature.whenIdle(), feature);
     await publishColor(custom, feature);
-    await feature.whenIdle();
+    await colorDeadline(custom, 'save the custom hue with wallpaper metadata', feature.whenIdle(), feature);
     delete feature._extractSeed;
     const prepare = feature._prepareShell(custom.apps.at(-1).inputs, false, new Gio.Cancellable());
     await until(() => custom.requests.length === 3);
     custom.requests[2].resolve();
-    await prepare;
-    await feature.whenIdle();
+    await colorDeadline(custom, 'prepare the opposite variant with a custom hue', prepare, feature);
+    await colorDeadline(custom, 'save the prepared custom hue', feature.whenIdle(), feature);
     const dark = feature._preparedSets.get('dark');
     assert(dark.data.seed === wanted && fileText(dark.shell).includes(`|custom:140",${wanted},`) &&
         dark.data.wallpaper[0][0] === custom.darkWallpaper.get_uri(),
@@ -1269,7 +1488,8 @@ await warmSeed.whenIdle();
 
     custom.seedCache.clear();
     const quantizations = custom.stats.quantizations;
-    const sampled = await feature._extractSeed(custom.wallpaper.get_uri(), new Gio.Cancellable());
+    const sampled = await colorDeadline(custom, 'sample wallpaper with a custom snapshot',
+        feature._extractSeed(custom.wallpaper.get_uri(), new Gio.Cancellable()), feature);
     assert(sampled.seed === 1 && custom.stats.quantizations === quantizations + 1,
         'wallpaper extraction ignores the saved custom seed');
     custom.settings.set_string('dynamic-color-source', 'wallpaper');
@@ -1278,7 +1498,7 @@ await warmSeed.whenIdle();
         feature._installedSet.data.seed === 1 && exports.at(-1) === 1 && custom.stats.quantizations === quantizations + 1,
     'returning to wallpaper uses the seed already extracted in custom mode');
     feature.disable();
-    await feature.whenIdle();
+    await colorDeadline(custom, 'disable the custom hue fixture', feature.whenIdle(), feature);
 }
 
 const runtime = colorFixture();
@@ -1308,18 +1528,18 @@ try {
     }, false, new Gio.Cancellable());
     await until(() => runtime.requests.length === 2);
     runtime.requests[1].resolve();
-    await preparation;
+    await colorDeadline(runtime, 'prepare while the snapshot copy is held', preparation);
     const prepared = runtime.feature._preparedSets.get('dark');
-    await runtime.colorIdle();
+    await colorDeadline(runtime, 'prune obsolete runtime files during the copy', runtime.colorIdle());
     GLib.file_set_contents(orphan.get_path(), 'superseded generation');
     await publishColor(runtime);
-    await runtime.colorIdle();
+    await colorDeadline(runtime, 'prune the replaced runtime palette', runtime.colorIdle());
     const installed = runtime.feature._installedSet;
     assert(!installed.shell.equal(superseded.shell) && !orphan.query_exists(null) &&
         [installed, prepared, superseded].flatMap(filesOf).every(file => file.query_exists(null)),
         'runtime pruning keeps the installed and prepared sets and files being copied to a snapshot');
     releaseCopy();
-    await runtime.feature.whenIdle();
+    await colorDeadline(runtime, 'finish the snapshot after releasing the copy', runtime.feature.whenIdle());
     const expected = new Set([unmanaged, ...filesOf(installed), ...filesOf(prepared)].map(file => file.get_basename()));
     assert(filesIn(runtime.runtime).join() === [...expected].sort().join() &&
         !runtime.dot.query_exists(null) && runtime.otherDot.query_exists(null),
@@ -1333,7 +1553,7 @@ await publishColor(atomic);
 const atomicManifest = atomic.cache.get_child('dynamic-color-light.json');
 assert(!atomicManifest.query_exists(null) && atomic.feature._installedSet.shell.query_exists(null),
     'the live shell installs before its low-priority manifest write');
-await atomic.feature.whenIdle();
+await colorDeadline(atomic, 'commit the original snapshot', atomic.feature.whenIdle());
 const previousManifest = fileText(atomicManifest);
 const previousFiles = filesIn(atomic.cache);
 for (const name of [`dynamic-color-shell-light-${'a'.repeat(64)}.css`, 'calendar-dot-FFFFFF.svg', '.snapshot-abandoned'])
@@ -1361,14 +1581,14 @@ Gio.File.prototype.move = function (destination, ...args) {
 try {
     atomic.values.set('dynamic-color-contrast', 'high');
     await publishColor(atomic);
-    await atomic.feature.whenIdle();
+    await colorDeadline(atomic, 'finish the failed snapshot commit', atomic.feature.whenIdle());
     assert(renameAttempts === 1 && fileText(atomicManifest) === previousManifest &&
         filesIn(atomic.cache).join() === previousFiles.join() && atomic.feature._installedSet.shell.query_exists(null),
     'a failed commit leaves the old snapshot and the live theme intact and prunes orphan files');
 
     failRename = false;
-    await atomic.feature._apply();
-    await atomic.feature.whenIdle();
+    await colorDeadline(atomic, 'retry the snapshot commit', atomic.feature._apply());
+    await colorDeadline(atomic, 'save and prune the replacement snapshot', atomic.feature.whenIdle());
     assert(renameAttempts === 2 && fileText(atomicManifest) !== previousManifest &&
         filesIn(atomic.cache).join() === stagedSnapshot.join() &&
         atomic.feature._installedSet.shell.query_exists(null) && atomic.dot.query_exists(null),
@@ -1382,7 +1602,7 @@ atomic.ctx.set_theme(atomic.stock('light'));
 const cached = atomic.newFeature();
 delete cached._scheduleApply;
 cached.enable();
-await cached.whenIdle();
+await colorDeadline(atomic, 'enable from the committed snapshot', cached.whenIdle(), cached);
 const cachedSet = cached._installedSet;
 assert(cachedSet?.shell.get_parent().equal(atomic.cache), 'the committed snapshot can be installed from the cache');
 const installedManifest = fileText(atomicManifest);
@@ -1393,15 +1613,153 @@ const prepared = cached._prepareShell({
 }, false, new Gio.Cancellable());
 await until(() => atomic.requests.length === 3);
 atomic.requests.at(-1).resolve();
-await prepared;
-await cached.whenIdle();
+await colorDeadline(atomic, 'prepare dark after removing the light manifest', prepared, cached);
+await colorDeadline(atomic, 'save dark while keeping the installed light files', cached.whenIdle(), cached);
 assert(atomic.cache.get_child('dynamic-color-dark.json').query_exists(null) &&
     atomic.ctx.get_theme() === cached._installedTheme &&
     [cachedSet.shell, cachedSet.extension, ...cachedSet.dots].every(file => file.query_exists(null)),
 'pruning a new snapshot keeps the cached files installed by this shell even if their manifest disappears');
 GLib.file_set_contents(atomicManifest.get_path(), installedManifest);
 cached.disable();
-await cached.whenIdle();
+await colorDeadline(atomic, 'disable the cached light palette', cached.whenIdle(), cached);
+
+for (const failure of ['hash mismatch', 'undeletable CSS', 'missing default', 'missing extension', 'Beta 9 manifest']) {
+    const recovery = colorFixture();
+    recovery.main.ownSheet = recovery.put('extension.css', 'own stylesheet');
+    const originalDelete = Gio.File.prototype.delete;
+    const feature = recovery.newFeature();
+    const denyDeletion = failure === 'undeletable CSS';
+    try {
+        await publishColor(recovery);
+        await colorDeadline(recovery, `${failure}: save the original snapshot`, recovery.feature.whenIdle());
+        const set = recovery.feature._installedSet;
+        const manifest = recovery.cache.get_child('dynamic-color-light.json');
+        const shell = fileText(set.shell);
+        const extension = fileText(set.extension);
+        const data = set.data;
+        recovery.feature.disable();
+        await colorDeadline(recovery, `${failure}: disable the original palette`, recovery.feature.whenIdle());
+        const incoming = denyDeletion ? recovery.ctx.get_theme() : recovery.stock('light');
+        const swaps = recovery.stats.themeSwaps;
+        const cachedShell = recovery.cache.get_child(set.shell.get_basename());
+        const cachedExtension = recovery.cache.get_child(set.extension.get_basename());
+        let invalid;
+        let deleteAttempts = 0;
+        if (denyDeletion) {
+            const malformed = '.truncated { color:';
+            const id = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, JSON.stringify([shell, malformed]), -1);
+            invalid = recovery.cache.get_child(`dynamic-color-extension-light-${id}.css`);
+            GLib.file_set_contents(recovery.cache.get_child(`dynamic-color-shell-light-${id}.css`).get_path(), shell);
+            GLib.file_set_contents(invalid.get_path(), malformed);
+            GLib.file_set_contents(manifest.get_path(), JSON.stringify({...data, id}));
+            Gio.File.prototype.delete = function (...args) {
+                if (this.equal(invalid)) {
+                    deleteAttempts++;
+                    throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.PERMISSION_DENIED, 'injected deletion failure');
+                }
+                return originalDelete.call(this, ...args);
+            };
+        } else if (failure === 'Beta 9 manifest') {
+            // Beta 9 wrote version 3 with the pair hash in id and its own generator identity.
+            GLib.file_set_contents(manifest.get_path(), JSON.stringify({...data, version: 3,
+                config: {...data.config, generator: 'a'.repeat(64)}}));
+        } else {
+            invalid = failure === 'missing extension' ? cachedShell : cachedExtension;
+            GLib.file_set_contents(invalid.get_path(), '');
+            if (failure === 'missing default')
+                cachedShell.delete(null);
+            if (failure === 'missing extension')
+                cachedExtension.delete(null);
+        }
+        delete feature._scheduleApply;
+        feature.enable();
+        const fallbackSwaps = swaps + Number(!denyDeletion);
+        if (!denyDeletion) {
+            recovery.ctx.set_theme(incoming);
+            assert(recovery.ctx.get_theme() !== incoming && recovery.stats.themeSwaps === fallbackSwaps &&
+                recovery.ctx.get_theme().custom.at(-1)?.equal(recovery.main.ownSheet),
+            `${failure}: a bare reload synchronously restores raw CSS`);
+        }
+        const live = recovery.ctx.get_theme();
+        await until(() => recovery.requests.length >= 2, `${failure}: the runtime rebuild did not request a stylesheet`);
+        assert(recovery.ctx.get_theme() === live && recovery.stats.themeSwaps === fallbackSwaps &&
+            (!invalid || invalid.query_exists(null)) && deleteAttempts === Number(denyDeletion),
+        `${failure}: a rejected snapshot stays off-stage and queues a runtime rebuild`);
+        // A late color-scheme notification can invalidate the apply during its read.
+        // Release both the intercepted read and any read by the replacement apply.
+        if (failure === 'missing default')
+            recovery.system.notify('color-scheme');
+        recovery.resumeReads();
+        await colorDeadline(recovery, `${failure}: rebuild the rejected snapshot`, feature.whenIdle(), feature);
+        const runtime = feature._installedSet;
+        assert(runtime.shell.get_parent().equal(recovery.runtime) && recovery.stats.themeSwaps === fallbackSwaps + 1 &&
+            recovery.ctx.get_theme().default_stylesheet.equal(runtime.shell),
+        `${failure}: the rebuilt runtime palette publishes once`);
+        const repaired = JSON.parse(fileText(manifest));
+        assert(fileText(cachedShell) === shell && fileText(cachedExtension) === extension &&
+            repaired.id === data.id && repaired.config.generator === data.config.generator,
+        `${failure}: the runtime rebuild repairs the persistent snapshot pair and manifest`);
+    } finally {
+        Gio.File.prototype.delete = originalDelete;
+        try {
+            if (feature._enabled) {
+                feature.disable();
+                recovery.resumeReads();
+                await colorDeadline(recovery, `${failure}: disable the rebuilt palette`, feature.whenIdle(), feature);
+            }
+        } finally {
+            colorDirectories.pop();
+            removeTree(recovery.directory);
+        }
+    }
+}
+
+for (const previousAvailable of [true, false]) {
+    const recovery = colorFixture();
+    const {feature, ctx, stats} = recovery;
+    recovery.main.ownSheet = recovery.put('extension.css', 'own stylesheet');
+    try {
+        await publishColor(recovery);
+        const previous = feature._installedSet;
+        const prepare = feature._prepareShell(recovery.apps.at(-1).inputs, false, new Gio.Cancellable());
+        await until(() => recovery.requests.length === 2);
+        recovery.requests[1].resolve();
+        await colorDeadline(recovery, `previous palette available=${previousAvailable}: prepare the dark variant`, prepare);
+        await colorDeadline(recovery, `previous palette available=${previousAvailable}: save the dark snapshot`, feature.whenIdle());
+        const requested = feature._preparedSets.get('dark');
+        feature._preparedSets.delete('dark');
+        GLib.file_set_contents(recovery.cache.get_child(requested.extension.get_basename()).get_path(), '');
+        let lightOverview = true;
+        feature._setLightOverview = light => { lightOverview = light; };
+        const incoming = recovery.stock('dark');
+        if (!previousAvailable) {
+            previous.shell.delete(null);
+            incoming.load_stylesheet(recovery.main.ownSheet);
+        }
+        recovery.values.set('color-scheme', 'prefer-dark');
+        const swaps = stats.themeSwaps;
+        ctx.set_theme(incoming);
+        if (previousAvailable) {
+            assert(stats.themeSwaps === swaps + 1 && feature._installedSet === previous &&
+                ctx.get_theme().default_stylesheet.equal(previous.shell) && ctx.get_theme().custom.at(-1).equal(previous.extension),
+            'a bare reload tries the previous usable palette after rejecting the requested snapshot');
+        } else {
+            assert(ctx.get_theme() === incoming && stats.themeSwaps === swaps && feature._installedSet === null &&
+                !recovery.isLightShell() && !lightOverview,
+            'a rejected snapshot clears the palette and overview classes when raw CSS is already live');
+        }
+    } finally {
+        try {
+            feature.disable();
+            recovery.resumeReads();
+            await colorDeadline(recovery, `previous palette available=${previousAvailable}: disable after the reload`,
+                feature.whenIdle());
+        } finally {
+            colorDirectories.pop();
+            removeTree(recovery.directory);
+        }
+    }
+}
 
 atomic.main.sessionMode.currentMode = 'gdm';
 atomic.main.greeterTheme = {seed: 3, light: true, style: 'standard', contrast: 'standard'};
@@ -1412,11 +1770,11 @@ coveredGreeter.enable();
 assert(coveredGreeter.greeterThemePending && atomic.ctx.get_theme() === stockGreeter,
     'GDM ignores the persistent snapshot and retains the cover until the exported theme applies');
 coveredGreeter.disable();
-await coveredGreeter.whenIdle();
+await colorDeadline(atomic, 'disable GDM while the cover is in place', coveredGreeter.whenIdle(), coveredGreeter);
 
 const greeter = colorFixture();
 greeter.main.sessionMode.currentMode = 'gdm';
-greeter.main.greeterAutoRead = true;
+greeter.main.autoRead = true;
 const ownGreeterSheet = greeter.main.ownSheet = greeter.put('stylesheet.css', 'stage { color: white; }');
 greeter.ctx.get_theme().load_stylesheet(ownGreeterSheet);
 const device = greeter.main.greeterTheme = {seed: 3, light: false, style: 'standard', contrast: 'standard'};
@@ -1439,7 +1797,7 @@ greeter.main.layoutManager.uiGroup.get_children = () => topChrome;
 greeter.ctx.disconnectObject(greeter.feature);
 const greeterFeature = greeter.newFeature();
 greeterFeature.enable();
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'prepare the device and prefetched greeter palettes', greeterFeature.whenIdle(), greeterFeature);
 const greeterTheme = greeter.ctx.get_theme();
 assert(greeterFeature._installedSet.data.seed === device.seed && greeterFeature._preparedSets.size === 3 &&
     greeter.stats.cssBuilds === 3, 'GDM prepares the device, preselected and next likely palette once');
@@ -1447,7 +1805,7 @@ assert(greeterTheme.custom.length === 1 && greeterTheme.custom[0].equal(greeterF
     fileText(greeterTheme.custom[0]).includes('stage{ color: white; }'),
 'The generated greeter stylesheet replaces the original custom sheet and retains its rules');
 greeter.ctx.set_theme(greeter.stock('light'));
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'restore the greeter palette after a stock reload', greeterFeature.whenIdle(), greeterFeature);
 assert(greeter.ctx.get_theme().default_stylesheet.equal(greeterTheme.default_stylesheet) &&
     !greeter.isLightShell() && greeter.stats.themeSwaps === 2,
     'GDM keeps the exported palette on subsequent stock theme changes');
@@ -1457,7 +1815,7 @@ assert(!greeter.cache.query_exists(null) && greeterTheme.default_stylesheet.get_
 const updateGreeter = async (theme, motion) => {
     Object.assign(loginState, {greeterShellTheme: theme, greeterThemeMotion: motion});
     greeterFeature.queueGreeterTheme();
-    await greeterFeature.whenIdle();
+    await colorDeadline(greeter, 'update greeter selection and motion', greeterFeature.whenIdle(), greeterFeature);
 };
 const initialSwaps = greeter.stats.themeSwaps;
 const installedDeviceTheme = greeter.ctx.get_theme();
@@ -1486,7 +1844,7 @@ await updateGreeter(green, false);
 assert(greeter.stats.themeSwaps === initialSwaps, 'An open or closing menu keeps the installed palette');
 menu.actor.mapped = false;
 menu.actor.emit('notify::mapped');
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'apply the greeter palette when the menu unmaps', greeterFeature.whenIdle(), greeterFeature);
 assert(greeterFeature._installedSet.data.seed === green.seed && greeter.stats.themeSwaps === initialSwaps + 1 &&
     greeter.stats.cssBuilds === 3, 'Menu unmap installs only the latest prepared palette');
 await updateGreeter({...green, light: true}, false);
@@ -1496,20 +1854,21 @@ await updateGreeter(null, false);
 assert(greeter.stats.themeSwaps === initialSwaps + 2 && greeterFeature._installedSet.data.seed === device.seed &&
     greeter.ctx.get_theme() === installedDeviceTheme, 'The shared scene restores the already parsed device theme');
 
-greeter.main.greeterAutoRead = false;
+greeter.main.autoRead = false;
 loginState.greeterShellTheme = {...device, seed: 7};
 greeterFeature.queueGreeterTheme();
 await until(() => greeter.requests.length === 1);
 const beforeMotionBuilds = greeter.stats.cssBuilds;
 loginState.greeterThemeMotion = true;
 greeterFeature.queueGreeterTheme();
-greeter.main.greeterAutoRead = true;
+greeter.main.autoRead = true;
 greeter.requests[0].resolve();
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'defer the greeter palette when motion starts during a read',
+    greeterFeature.whenIdle(), greeterFeature);
 assert(greeter.stats.cssBuilds === beforeMotionBuilds && greeter.stats.themeSwaps === initialSwaps + 2,
     'A pick starting during stylesheet I/O defers synchronous CSS generation and keeps the installed theme');
 
-greeter.main.greeterAutoRead = false;
+greeter.main.autoRead = false;
 await updateGreeter(loginState.greeterShellTheme, true);
 assert(greeter.requests.length === 1, 'Cold stylesheet preparation waits for scene motion to settle');
 loginState.greeterThemeMotion = false;
@@ -1517,14 +1876,14 @@ greeterFeature.queueGreeterTheme();
 await until(() => greeter.requests.length === 2);
 loginState.greeterShellTheme = null;
 greeterFeature.queueGreeterTheme();
-greeter.main.greeterAutoRead = true;
+greeter.main.autoRead = true;
 greeter.requests[1].resolve();
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'discard a greeter palette read after Back', greeterFeature.whenIdle(), greeterFeature);
 assert(greeter.stats.themeSwaps === initialSwaps + 2 && greeterFeature._preparedSets.size === 3 &&
     greeter.stats.cssBuilds === beforeMotionBuilds,
     'A stylesheet read that finishes after Back skips CSS generation and keeps the device palette');
 
-greeter.main.greeterAutoRead = false;
+greeter.main.autoRead = false;
 loginState._themePrefetch = [violet, {...device, seed: 8}];
 greeterFeature.queueGreeterTheme();
 await until(() => greeter.requests.length === 3);
@@ -1533,9 +1892,9 @@ greeterFeature.queueGreeterTheme();
 loginState._pageSlide = null;
 loginState._themePrefetch = [violet, {...device, seed: 9}];
 greeterFeature.queueGreeterTheme();
-greeter.main.greeterAutoRead = true;
+greeter.main.autoRead = true;
 greeter.requests[2].resolve();
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'prepare the latest greeter page after its slide', greeterFeature.whenIdle(), greeterFeature);
 assert(greeter.stats.cssBuilds === beforeMotionBuilds + 1 &&
     [...greeterFeature._preparedSets.values()].some(set => set.data.seed === 9),
     'After a completed slide only the new page prefetch renders CSS');
@@ -1548,7 +1907,7 @@ await updateGreeter(violet, false);
 assert(greeterFeature._installedSet.data.seed === device.seed, 'A mapped keyboard accent popup defers tinting');
 accentPopup.mapped = false;
 accentPopup.emit('notify::mapped');
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'apply the palette after the accent popup unmaps', greeterFeature.whenIdle(), greeterFeature);
 assert(greeterFeature._installedSet.data.seed === violet.seed, 'Unmapping the accent popup retries the tint');
 accentPopup.mapped = true;
 accentPopup.emit('notify::mapped');
@@ -1556,7 +1915,7 @@ await updateGreeter(null, false);
 assert(greeterFeature._installedSet.data.seed === violet.seed, 'A remapped accent popup still defers tinting');
 topChrome.pop();
 accentPopup.emit('destroy');
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'retry the palette after the accent popup is destroyed', greeterFeature.whenIdle(), greeterFeature);
 assert(greeterFeature._installedSet.data.seed === device.seed, 'Destroying the accent popup retries the tint');
 
 const highContrastStock = greeter.stock('high-contrast');
@@ -1572,7 +1931,7 @@ assert(installedHighContrast.default_stylesheet.equal(highContrastStock.default_
     'Entering high contrast immediately removes the copied generated stylesheet during an open menu and login motion');
 greeter.system.high_contrast = false;
 greeter.ctx.set_theme(greeter.stock('dark'));
-await greeterFeature.whenIdle();
+await colorDeadline(greeter, 'leave high contrast with an open greeter menu', greeterFeature.whenIdle(), greeterFeature);
 assert(!greeterFeature._installedSet, 'Restoring the wallpaper tint still waits for the menu and motion');
 menu.isOpen = menu.actor.mapped = false;
 await updateGreeter(null, false);
@@ -1597,7 +1956,7 @@ const cancelDuringRender = async (seed, cancel) => {
     const beforeBuilds = greeter.stats.cssBuilds;
     loginState._themePrefetch = [{...device, seed}];
     greeterFeature.queueGreeterTheme();
-    await greeterFeature.whenIdle();
+    await colorDeadline(greeter, `cancel greeter rendering for seed ${seed}`, greeterFeature.whenIdle(), greeterFeature);
     delete greeterFeature._renderShellCss;
     assert(started && !resumed && greeter.stats.cssBuilds === beforeBuilds && !greeterFeature._shellSlice &&
         ![...greeterFeature._preparedSets.values()].some(set => set.data.seed === seed),
@@ -1660,7 +2019,7 @@ const setReloadMode = mode => {
 
 let reloader = reload.newFeature();
 reloader.enable();
-await reloader.whenIdle();
+await colorDeadline(reload, 'prepare the Chromium alias at enable', reloader.whenIdle(), reloader);
 assert(icons.query_exists(null) && fileText(aliasFile) === moreWaitaAlias,
     'enable prepares the icons directory and alias for future Flatpak launches');
 expectReloadWrites([], 'enable with an ordinary theme leaves the setting alone');
@@ -1719,7 +2078,7 @@ for (const end of ['timeout', 'disable']) {
         assert(!reload.motionSettings.hasSignalOwner(reloader), `${end}: the GTK flip disconnects its watcher`);
         if (end === 'disable') {
             reloader.enable();
-            await reloader.whenIdle();
+            await colorDeadline(reload, 'reenable after interrupting the reduced-motion hold', reloader.whenIdle(), reloader);
         }
     }
     reload.motionSettings.set_string(key, 'no-preference');
@@ -1762,13 +2121,13 @@ reloader._reloadRunningApps({gtk4Changed: true, iconsChanged: true});
 expectReloadWrites(motionFlip.slice(0, 1), 'reduced motion flips first');
 reload.runReloadTimer();
 expectReloadWrites(motionFlip, 'reduced motion is restored before the icon theme flip');
-await reloader.whenIdle();
+await colorDeadline(reload, 'select the alias after restoring reduced motion', reloader.whenIdle(), reloader);
 expectReloadWrites(chromiumFlip.slice(0, 3), 'the alias is active for the second timer');
 assert(fileText(aliasFile) === moreWaitaAlias, 'the alias inherits the actual theme before it is selected');
 reload.runReloadTimer();
 expectReloadWrites(chromiumFlip, 'a combined GTK and icon update shares one round trip with Chromium');
 assert(!reload.reloadTimers.size, 'a combined update leaves no additional timer');
-assert(!reload.appIconRescans.length, 'a successful alias reload uses the native cache refresh');
+assert(!reload.appIconRescans.length, 'the alias round trip adds no rescan to the icon write’s rescan');
 
 reload.settingWrites.length = 0;
 const brave = reload.windows.pop();
@@ -1776,11 +2135,11 @@ reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
 reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
 reloader._reloadRunningApps();
 reload.runReloadTimer();
-await reloader.whenIdle();
+await colorDeadline(reload, 'select the alias for an icon-only update', reloader.whenIdle(), reloader);
 expectReloadWrites(chromiumFlip.slice(0, 3), 'an icon-only apply selects the alias without Chromium');
 reload.runReloadTimer();
 reload.runReloadTimer();
-await reloader.whenIdle();
+await colorDeadline(reload, 'select the alias for the coalesced GTK update', reloader.whenIdle(), reloader);
 reload.runReloadTimer();
 expectReloadWrites([...chromiumFlip, ...chromiumFlip], 'a coalesced GTK request preserves the queued icon refresh');
 assert(!reload.reloadTimers.size, 'the coalesced applies add one round trip');
@@ -1793,7 +2152,7 @@ expectReloadWrites([], 'a locked app reload leaves settings alone');
 assert(!reload.reloadTimers.size, 'locked app reload requests leave no timer');
 setReloadMode('user');
 reload.runReloadTimer();
-await reloader.whenIdle();
+await colorDeadline(reload, 'select the alias for a reload deferred by lock', reloader.whenIdle(), reloader);
 reload.runReloadTimer();
 expectReloadWrites(chromiumFlip, 'unlock runs the coalesced app reload with the icon refresh even without Chromium');
 assert(!reload.reloadTimers.size, 'unlock runs the locked app requests once');
@@ -1802,12 +2161,12 @@ reload.settingWrites.length = 0;
 reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
 setReloadMode('unlock-dialog');
 reload.runReloadTimer();
-await reloader.whenIdle();
+await colorDeadline(reload, 'finish an icon refresh interrupted by lock', reloader.whenIdle(), reloader);
 expectReloadWrites(motionFlip, 'a lock before the icon refresh defers the round trip');
 assert(!reload.reloadTimers.size, 'the locked session leaves no active reload timer');
-assert(reload.appIconRescans.length === 1, 'a lock during the reload falls back to a guarded cache refresh');
+assert(!reload.appIconRescans.length, 'deferring the alias adds no rescan to the icon write’s rescan');
 setReloadMode('user');
-await reloader.whenIdle();
+await colorDeadline(reload, 'resume the deferred icon refresh on unlock', reloader.whenIdle(), reloader);
 reload.runReloadTimer();
 expectReloadWrites(chromiumFlip, 'unlock completes the icon refresh without Chromium or another motion flip');
 
@@ -1817,7 +2176,7 @@ reload.motionSettings.set_string = () => false;
 reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
 assert(!reload.motionSettings.hasSignalOwner(reloader), 'a denied reduced-motion write disconnects its watcher');
 reload.motionSettings.set_string = setMotion;
-await reloader.whenIdle();
+await colorDeadline(reload, 'refresh icons after a denied reduced-motion write', reloader.whenIdle(), reloader);
 reload.runReloadTimer();
 expectReloadWrites(iconFlip, 'an unavailable reduced-motion flip still allows the icon refresh');
 reload.windows.push(brave);
@@ -1827,24 +2186,24 @@ const setIconTheme = reload.settings.set_string;
 reload.settings.set_string = () => false;
 reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
 reload.runReloadTimer();
-await reloader.whenIdle();
+await colorDeadline(reload, 'complete the reload after a denied alias selection', reloader.whenIdle(), reloader);
 reload.settings.set_string = setIconTheme;
 expectReloadWrites(motionFlip, 'a denied icon theme write still completes the app reload');
-assert(reload.appIconRescans.length === 2 && !reload.reloadTimers.size && !reloader._appReload,
-    'a denied icon theme write refreshes the Shell cache and clears the reload');
+assert(!reload.appIconRescans.length && !reload.reloadTimers.size && !reloader._appReload,
+    'a denied alias write clears the reload without a duplicate rescan');
 
 const aliasIdentity = identitySync(aliasFile);
 reload.settingWrites.length = 0;
 reloader._reloadRunningApps();
 reloader._reloadRunningApps();
 reload.runReloadTimer();
-await reloader.whenIdle();
+await colorDeadline(reload, 'begin the first of two reloads', reloader.whenIdle(), reloader);
 reloader._reloadRunningApps();
 expectReloadWrites(chromiumFlip.slice(0, 3), 'requests during either flip wait for the active reload');
 reload.runReloadTimer();
 expectReloadWrites([...chromiumFlip, motionFlip[0]], 'the queued reload starts after the icon theme restore');
 reload.runReloadTimer();
-await reloader.whenIdle();
+await colorDeadline(reload, 'begin the coalesced second reload', reloader.whenIdle(), reloader);
 reload.runReloadTimer();
 expectReloadWrites([...chromiumFlip, ...chromiumFlip], 'two requests coalesce into one additional reload');
 assert(!reload.reloadTimers.size && identitySync(aliasFile) === aliasIdentity, 'an unchanged alias file is reused');
@@ -1853,15 +2212,15 @@ reload.settingWrites.length = 0;
 reloader._reloadRunningApps();
 setReloadMode('unlock-dialog');
 reload.runReloadTimer();
-await reloader.whenIdle();
+await colorDeadline(reload, 'defer the Chromium flip when locked between flips', reloader.whenIdle(), reloader);
 expectReloadWrites(motionFlip, 'the lock between flips defers the Chromium reload');
 assert(!reload.reloadTimers.size, 'no Chromium timer starts while locked');
 setReloadMode('user');
-await reloader.whenIdle();
+await colorDeadline(reload, 'resume the Chromium flip after unlocking', reloader.whenIdle(), reloader);
 expectReloadWrites(chromiumFlip.slice(0, 3), 'unlock resumes the Chromium flip without another GTK flip');
 setReloadMode('unlock-dialog');
 setReloadMode('user');
-await reloader.whenIdle();
+await colorDeadline(reload, 'preserve the alias across a second lock and unlock', reloader.whenIdle(), reloader);
 expectReloadWrites(chromiumFlip.slice(0, 3), 'unlock leaves an alias owned by the active flip alone');
 reload.runReloadTimer();
 expectReloadWrites(chromiumFlip, 'the resumed Chromium flip restores the theme');
@@ -1872,22 +2231,22 @@ for (const duringIconFlip of [true, false]) {
     reloader._reloadRunningApps();
     if (duringIconFlip) {
         reload.runReloadTimer();
-        await reloader.whenIdle();
+        await colorDeadline(reload, 'select the alias before locking during the icon flip', reloader.whenIdle(), reloader);
     }
     reloader._reloadRunningApps(); // A second palette was written during the reload.
     setReloadMode('unlock-dialog');
     reload.runReloadTimer();
-    await reloader.whenIdle();
+    await colorDeadline(reload, `settle the reload after locking during the ${phase}`, reloader.whenIdle(), reloader);
     const firstReload = duringIconFlip ? chromiumFlip : motionFlip;
     expectReloadWrites(firstReload, `lock during the ${phase} restores the setting and defers the queued reload`);
     assert(!reload.reloadTimers.size, `lock during the ${phase} leaves no active timer`);
     setReloadMode('user');
-    await reloader.whenIdle();
+    await colorDeadline(reload, `resume the queued reload after the ${phase}`, reloader.whenIdle(), reloader);
     expectReloadWrites([...firstReload, motionFlip[0]], `unlock after the ${phase} starts with reduced motion`);
     reload.runReloadTimer();
-    await reloader.whenIdle();
+    await colorDeadline(reload, `select the queued alias after the ${phase}`, reloader.whenIdle(), reloader);
     reload.runReloadTimer();
-    await reloader.whenIdle();
+    await colorDeadline(reload, `finish the queued reload after the ${phase}`, reloader.whenIdle(), reloader);
     expectReloadWrites([...firstReload, ...chromiumFlip], `unlock after the ${phase} runs one full reload`);
     assert(!reload.reloadTimers.size, `unlock after the ${phase} leaves no extra timer`);
 }
@@ -1901,7 +2260,7 @@ for (const end of ['timeout', 'disable']) {
             reload.values.delete('icon-theme');
         reloader._reloadRunningApps();
         reload.runReloadTimer();
-        await reloader.whenIdle();
+        await colorDeadline(reload, `${end}: select the alias before a user theme change`, reloader.whenIdle(), reloader);
         expectReloadWrites(chromiumFlip.slice(0, 3), `${end}: the alias is active before restore`);
         if (nextTheme)
             reload.settings.set_string('icon-theme', nextTheme);
@@ -1909,7 +2268,7 @@ for (const end of ['timeout', 'disable']) {
             reloader.disable();
         else
             reload.runReloadTimer();
-        await reloader.whenIdle();
+        await colorDeadline(reload, `${end}: settle after a user theme change`, reloader.whenIdle(), reloader);
         expectReloadWrites([...chromiumFlip.slice(0, 3), ['icon-theme', nextTheme]],
             `${end}: ${nextTheme ? 'keeps the user’s new theme' : 'resets an originally unset theme'}`);
         assert(reload.values.get('icon-theme') === (nextTheme ?? undefined),
@@ -1917,7 +2276,7 @@ for (const end of ['timeout', 'disable']) {
         if (end === 'disable') {
             reloader = reload.newFeature();
             reloader.enable();
-            await reloader.whenIdle();
+            await colorDeadline(reload, 'reenable after disabling with a changed icon theme', reloader.whenIdle(), reloader);
         }
     }
 }
@@ -1929,53 +2288,53 @@ for (const duringIconFlip of [false, true]) {
     reloader._reloadRunningApps();
     if (duringIconFlip) {
         reload.runReloadTimer();
-        await reloader.whenIdle();
+        await colorDeadline(reload, 'select an alias that inherits the default theme', reloader.whenIdle(), reloader);
         assert(parseReloadIconTheme(fileText(aliasFile)) === 'Adwaita', 'an empty theme uses Adwaita for inheritance');
     }
     reloader._reloadRunningApps();
     reloader.disable();
-    await reloader.whenIdle();
+    await colorDeadline(reload, 'disable with an active or queued reload', reloader.whenIdle(), reloader);
     expectReloadWrites(duringIconFlip ? [...chromiumFlip.slice(0, 3), ['icon-theme', '']] : motionFlip,
         'disable restores the saved setting and discards the pending reload');
     assert(!reload.reloadTimers.size && !aliasDir.query_exists(null), 'disable removes the pending timer and unused alias');
     if (!duringIconFlip) {
         reloader = reload.newFeature();
         reloader.enable();
-        await reloader.whenIdle();
+        await colorDeadline(reload, 'reenable after disabling with a queued reload', reloader.whenIdle(), reloader);
     }
 }
 
 for (const [theme, restored] of [['MoreWaita', 'MoreWaita'], [RELOAD_ICON_THEME, null], [null, null]]) {
     if (theme !== null)
-        await writeReloadIconTheme(theme);
+        await colorDeadline(reload, 'write the saved alias before startup repair', writeReloadIconTheme(theme));
     reload.settingWrites.length = 0;
     reload.values.set('icon-theme', RELOAD_ICON_THEME);
     reloader = reload.newFeature();
     reloader.enable();
-    await reloader.whenIdle();
+    await colorDeadline(reload, 'repair a stale alias at enable', reloader.whenIdle(), reloader);
     expectReloadWrites([['icon-theme', restored]], 'enable repairs a stale alias without flipping');
     assert(fileText(aliasFile) === reloadIconThemeText(restored ?? 'Adwaita'),
         'enable prepares the alias with the repaired theme');
     assert(!reload.reloadTimers.size, 'repair does not schedule a flip');
     reloader.disable();
-    await reloader.whenIdle();
+    await colorDeadline(reload, 'disable after repairing the stale alias', reloader.whenIdle(), reloader);
 }
 
-await writeReloadIconTheme('MoreWaita');
+await colorDeadline(reload, 'write the saved alias before locked startup', writeReloadIconTheme('MoreWaita'));
 reload.settingWrites.length = 0;
 reload.values.set('icon-theme', RELOAD_ICON_THEME);
 setReloadMode('unlock-dialog');
 reloader = reload.newFeature();
 reloader.enable();
 reloader._reloadRunningApps();
-await reloader.whenIdle();
+await colorDeadline(reload, 'enable while locked with a stale alias', reloader.whenIdle(), reloader);
 expectReloadWrites([], 'the lock screen does not flip or repair app reload settings');
 reloader.disable();
-await reloader.whenIdle();
+await colorDeadline(reload, 'disable while locked with a stale alias', reloader.whenIdle(), reloader);
 assert(!reload.reloadTimers.size && aliasFile.query_exists(null), 'disable retains the active alias for later recovery');
 reloader.enable();
 setReloadMode('user');
-await reloader.whenIdle();
+await colorDeadline(reload, 'repair the stale alias on unlock', reloader.whenIdle(), reloader);
 expectReloadWrites([['icon-theme', 'MoreWaita']], 'unlock repairs a stale alias without flipping');
 assert(!reload.reloadTimers.size, 'unlock repair schedules no flip');
 
@@ -1992,7 +2351,7 @@ for (const changeDuringRead of ['lock', 'theme']) {
         reload.settings.set_string('icon-theme', 'Papirus');
     reload.reloadIo.holdRead = false;
     reload.reloadIo.reads.shift()();
-    await reloader.whenIdle();
+    await colorDeadline(reload, `settle alias repair after the ${changeDuringRead} change`, reloader.whenIdle(), reloader);
     expectReloadWrites(changeDuringRead === 'lock' ? [] : [['icon-theme', 'Papirus']],
         `repair honors a change of ${changeDuringRead === 'lock' ? 'mode' : 'theme'} during the read`);
 }
@@ -2003,21 +2362,21 @@ reloader._reloadRunningApps();
 setReloadMode('unlock-dialog');
 reload.runReloadTimer();
 reloader.disable();
-await reloader.whenIdle();
+await colorDeadline(reload, 'disable with a deferred app reload', reloader.whenIdle(), reloader);
 reloader.enable();
 setReloadMode('user');
-await reloader.whenIdle();
+await colorDeadline(reload, 'reenable after discarding the deferred app reload', reloader.whenIdle(), reloader);
 expectReloadWrites(motionFlip, 'disable discards the deferred full and Chromium reloads');
 assert(!reload.reloadTimers.size, 'reenable schedules no discarded reload');
 reloader.disable();
-await reloader.whenIdle();
+await colorDeadline(reload, 'disable after app reload tests', reloader.whenIdle(), reloader);
 print('Chromium app reload: PASS (alias at enable, guarded restore and repair, coalescing, lock and unlock)');
 
 reload.values.set('icon-theme', 'MoreWaita');
 reload.settingWrites.length = 0;
 reloader = reload.newFeature();
 reloader.enable();
-await reloader.whenIdle();
+await colorDeadline(reload, 'enable for the Chromium color-scheme tests', reloader.whenIdle(), reloader);
 const changeReloadScheme = () => {
     reload.values.set('color-scheme', reload.values.get('color-scheme') === 'prefer-dark' ? 'default' : 'prefer-dark');
     reload.settings.emit('changed::color-scheme');
@@ -2027,16 +2386,16 @@ const expectSchemeTimers = (expected, message) => {
     assert(JSON.stringify(delays) === JSON.stringify(expected), `${message}. Timers: ${delays}`);
 };
 const restoreSchemeFlip = async (previousWrites, message, pending = []) => {
-    await reloader.whenIdle();
+    await colorDeadline(reload, `${message}: select the alias`, reloader.whenIdle(), reloader);
     expectReloadWrites([...previousWrites, iconFlip[0]], `${message} selects the alias`);
     reload.runReloadTimer();
-    await reloader.whenIdle();
+    await colorDeadline(reload, `${message}: restore the theme`, reloader.whenIdle(), reloader);
     expectReloadWrites([...previousWrites, ...iconFlip], `${message} restores the theme`);
     expectSchemeTimers(pending, `${message} leaves the expected timers`);
 };
 
 changeReloadScheme();
-await reloader.whenIdle();
+await colorDeadline(reload, 'queue the portal delays after a scheme change', reloader.whenIdle(), reloader);
 expectReloadWrites([], 'a color-scheme change waits for the portal delay');
 expectSchemeTimers([300, 2000], 'a color-scheme change schedules both delays');
 reload.runReloadTimer(300);
@@ -2049,14 +2408,14 @@ const browser = reload.windows.pop();
 changeReloadScheme();
 reload.runReloadTimer(300);
 reload.runReloadTimer(2000);
-await reloader.whenIdle();
+await colorDeadline(reload, 'run the scheme timers without a Chromium window', reloader.whenIdle(), reloader);
 expectReloadWrites([], 'a color-scheme change with no Chromium window leaves settings alone');
 assert(!reload.reloadTimers.size, 'a color-scheme change with no Chromium window leaves no timer');
 reload.windows.push(browser);
 
 reload.values.set('dynamic-color-apps', false);
 changeReloadScheme();
-await reloader.whenIdle();
+await colorDeadline(reload, 'change scheme with app theming off', reloader.whenIdle(), reloader);
 expectReloadWrites([], 'a color-scheme change with app theming off leaves settings alone');
 assert(!reload.reloadTimers.size, 'a color-scheme change with app theming off leaves no timer');
 reload.values.set('dynamic-color-apps', true);
@@ -2077,10 +2436,10 @@ for (const aliasActive of [false, true]) {
     changeReloadScheme();
     reload.runReloadTimer();
     if (aliasActive)
-        await reloader.whenIdle();
+        await colorDeadline(reload, 'select the active alias before triggering the scheme timer', reloader.whenIdle(), reloader);
     // Expire the scheme delay during either alias preparation or the active alias.
     reload.runReloadTimer(300);
-    await reloader.whenIdle();
+    await colorDeadline(reload, 'defer the scheme flip until the active reload finishes', reloader.whenIdle(), reloader);
     expectReloadWrites(chromiumFlip.slice(0, 3), 'a color-scheme change waits for the running reload');
     reload.runReloadTimer();
     await restoreSchemeFlip(chromiumFlip, 'the 300 ms delay adds one Chromium-only flip after a running reload', [2000]);
@@ -2091,7 +2450,7 @@ for (const aliasActive of [false, true]) {
 reload.settingWrites.length = 0;
 changeReloadScheme();
 reload.runReloadTimer(300);
-await reloader.whenIdle();
+await colorDeadline(reload, 'select the alias for the early scheme flip', reloader.whenIdle(), reloader);
 reload.runReloadTimer(2000);
 expectReloadWrites(iconFlip.slice(0, 1), 'the settle timer waits for the active 300 ms flip');
 expectSchemeTimers([150], 'the first flip is still holding the alias after the settle timer fires');
@@ -2103,13 +2462,13 @@ for (const switchAgain of [false, true]) {
     setReloadMode('unlock-dialog');
     changeReloadScheme();
     reload.runReloadTimer(300);
-    await reloader.whenIdle();
+    await colorDeadline(reload, 'defer the early scheme flip while locked', reloader.whenIdle(), reloader);
     expectReloadWrites([], 'a color-scheme change while locked defers the Chromium flip');
     if (switchAgain)
         changeReloadScheme();
     setReloadMode('user');
     if (switchAgain) {
-        await reloader.whenIdle();
+        await colorDeadline(reload, 'honor the latest scheme delay at unlock', reloader.whenIdle(), reloader);
         expectReloadWrites([], 'unlock honors the latest color-scheme delay');
         reload.runReloadTimer(300);
     }
@@ -2136,7 +2495,7 @@ for (const appsEnabled of [true, false]) {
     await restoreSchemeFlip([], 'the 300 ms flip runs before lock', [2000]);
     setReloadMode('unlock-dialog');
     reload.runReloadTimer(2000);
-    await reloader.whenIdle();
+    await colorDeadline(reload, 'defer the settle timer while locked', reloader.whenIdle(), reloader);
     expectReloadWrites(iconFlip, 'a settle timer firing while locked defers the flip');
     expectSchemeTimers([], 'the settle timer has expired while locked');
     reload.values.set('dynamic-color-apps', appsEnabled);
@@ -2144,7 +2503,7 @@ for (const appsEnabled of [true, false]) {
     if (appsEnabled) {
         await restoreSchemeFlip(iconFlip, 'unlock resumes the deferred settle flip');
     } else {
-        await reloader.whenIdle();
+        await colorDeadline(reload, 'skip the deferred settle flip with app theming off', reloader.whenIdle(), reloader);
         expectReloadWrites(iconFlip, 'unlock skips the deferred settle flip if app theming was turned off');
         expectSchemeTimers([], 'unlock with app theming off leaves no timer');
     }
@@ -2161,12 +2520,12 @@ for (const afterFirstFlip of [false, true]) {
         expectSchemeTimers([300, 2000], 'both delays are active before disable');
     }
     reloader.disable();
-    await reloader.whenIdle();
+    await colorDeadline(reload, 'disable with pending scheme work', reloader.whenIdle(), reloader);
     expectReloadWrites(afterFirstFlip ? iconFlip : [], 'disable discards the remaining scheme work');
     expectSchemeTimers([], 'disable removes all scheme timers');
     if (!afterFirstFlip) {
         reloader.enable();
-        await reloader.whenIdle();
+        await colorDeadline(reload, 'reenable after discarding scheme work', reloader.whenIdle(), reloader);
     }
 }
 print('Chromium color-scheme reload: PASS (300 ms and 2000 ms flips, window and theming gates, coalescing, unlock, disable)');
@@ -2220,12 +2579,10 @@ const reachCache = new TestTextureCache();
 reachCache.connect('icon-theme-changed', () => reachThemeContext.emit('changed'));
 reachCache.connect('icon-theme-changed', () => iconRefreshes++);
 const reachSessionMode = {currentMode: 'user', stylesheetName: 'gnome-shell.css', disconnectObject() {}};
-const signalCalls = [];
-const guardedGObject = new Proxy(GObject, {get(target, name) {
-    if (name === 'signal_handler_block' || name === 'signal_add_emission_hook')
-        return () => { signalCalls.push(name); };
-    return target[name];
-}});
+const TestIconSettings = GObject.registerClass({Properties: {
+    'gtk-icon-theme': GObject.ParamSpec.string('gtk-icon-theme', null, null, GObject.ParamFlags.READABLE, ''),
+}}, class TestIconSettings extends GObject.Object {});
+const reachStSettings = new TestIconSettings();
 const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
     'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
@@ -2235,8 +2592,8 @@ const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObjec
     shellIconThemeSource + '\n' +
     colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
         .replace('export class', 'class') +
-    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(Gio, reachGLib, guardedGObject,
-    {Theme: ReachTheme, Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => reachThemeContext},
+    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(Gio, reachGLib, GObject,
+    {Theme: ReachTheme, Settings: {get: () => reachStSettings}, ThemeContext: {get_for_stage: () => reachThemeContext},
         TextureCache: {get_default: () => reachCache}},
     {sessionMode: reachSessionMode, getStyleVariant: () => 'dark', layoutManager: {disconnectObject() {}},
         extensionManager: {lookup: () => null}},
@@ -2287,10 +2644,11 @@ const reachState = reachDirectory.resolve_relative_path('andromeda/flatpak-overr
 const reachRead = file => new TextDecoder().decode(file.load_contents(null)[1]);
 const replaceReach = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'replace_contents_bytes_async');
 const heldReach = [];
+const reach = {requests: [], writeRequests: heldReach};
 let holdReach = true;
 Gio.File.prototype.replace_contents_bytes_async = function (...args) {
     if (holdReach && this.equal(reachFile))
-        heldReach.push(() => replaceReach.value.apply(this, args));
+        heldReach.push({pending: true, resolve: () => replaceReach.value.apply(this, args)});
     else
         replaceReach.value.apply(this, args);
 };
@@ -2302,23 +2660,60 @@ try {
     const writer = new Gio.Settings(params);
     const shellInterface = new Gio.Settings(params);
     const appInterface = new Gio.Settings(params);
-    const original = shellInterface.get_string('icon-theme');
+    const defaultTheme = shellInterface.get_string('icon-theme');
     appInterface.get_string('icon-theme');
-    const shellThemes = [];
     const appThemes = [];
-    shellInterface.connect('changed', (settings, key) => {
-        if (key === 'icon-theme')
-            shellThemes.push(settings.get_string(key));
-    });
+    let stNotifies = 0;
+    reachStSettings.connect('notify::gtk-icon-theme', () => stNotifies++);
+    shellInterface.connect('changed::icon-theme', () => reachStSettings.notify('gtk-icon-theme'));
     appInterface.connect('changed::icon-theme', (settings, key) => appThemes.push(settings.get_string(key)));
-    const iconTheme = new ReachIconThemeReload(writer);
-    assert(await iconTheme.start(() => true), 'the alias can be selected through the regular settings API');
-    reload.runReloadTimer();
-    assert(!signalCalls.length, `the alias round trip must leave GObject signal delivery alone: ${signalCalls}`);
-    const expectedThemes = [RELOAD_ICON_THEME, original].join(',');
-    assert(shellThemes.join(',') === expectedThemes && appThemes.join(',') === expectedThemes &&
-        writer.get_user_value('icon-theme') === null,
-    'the alias round trip reaches both stock Shell and GTK observers and resets the unset theme');
+    for (const userTheme of [null, 'MoreWaita']) {
+        if (userTheme)
+            writer.set_string('icon-theme', userTheme);
+        appThemes.length = 0;
+        const before = stNotifies;
+        const iconTheme = new ReachIconThemeReload(writer, reachStSettings);
+        assert(await colorDeadline(reload, 'select the alias via the settings API', iconTheme.start(() => true)),
+            'the alias can be selected through the regular settings API');
+        assert(stNotifies === before, 'St’s icon-theme signal is blocked during the alias write');
+        reachStSettings.notify('gtk-icon-theme');
+        assert(stNotifies === before + 1, 'St’s icon-theme signal is unblocked during the hold');
+        reload.runReloadTimer();
+        assert(stNotifies === before + 1, 'St’s icon-theme signal is blocked during the restore');
+        reachStSettings.notify('gtk-icon-theme');
+        assert(stNotifies === before + 2, 'St’s icon-theme signal is unblocked after the restore');
+        assert(appThemes.join(',') === [RELOAD_ICON_THEME, userTheme ?? defaultTheme].join(',') &&
+            (writer.get_user_value('icon-theme')?.deep_unpack() ?? null) === userTheme,
+        'GTK receives both writes and the original user or default setting is restored');
+    }
+
+    for (const failingTheme of [RELOAD_ICON_THEME, 'MoreWaita']) {
+        const error = new Error('injected icon-theme write failure');
+        const setString = writer.set_string;
+        writer.set_string = function (key, value) {
+            if (value === failingTheme) {
+                reachStSettings.notify('gtk-icon-theme');
+                throw error;
+            }
+            return setString.call(this, key, value);
+        };
+        const iconTheme = new ReachIconThemeReload(writer, reachStSettings);
+        const before = stNotifies;
+        let failure;
+        try {
+            if (await colorDeadline(reload, 'start the alias with a failing write', iconTheme.start(() => true)))
+                reload.runReloadTimer();
+        } catch (e) {
+            failure = e;
+        } finally {
+            delete writer.set_string;
+        }
+        assert(failure === error && stNotifies === before, 'St’s icon-theme signal stays blocked when either write throws');
+        reachStSettings.notify('gtk-icon-theme');
+        assert(stNotifies === before + 1, 'St’s icon-theme signal is unblocked after either write throws');
+        writer.set_string('icon-theme', 'MoreWaita');
+    }
+    print('icon alias shield: PASS (selection, restore, reset, notifications outside the writes, and exceptions)');
 
     setAppColorIconSessionCheck(() => true);
     const appIcons = [SETTINGS_ICON_PATH, ABOUT_ICON_PATH].map(path => {
@@ -2371,14 +2766,14 @@ try {
     feature._extractSeed = () => extraction.promise;
     feature._extract();
     gate.resolve();
-    await firstApply;
+    await colorDeadline(reach, 'finish the invalidated app theming apply', firstApply, feature);
     assert(!idle && feature._seed === null && !reachFile.query_exists(null),
         'an invalidated apply finishing must not settle while extraction can still queue its replacement');
     extraction.resolve(1);
     await until(() => heldReach.length === 1);
     assert(!idle, 'idle must include a reach write queued by the replacement generation');
-    heldReach.shift()();
-    await pending;
+    heldReach.shift().resolve();
+    await colorDeadline(reach, 'finish the replacement app theming apply', pending, feature);
     const keyFile = new GLib.KeyFile();
     keyFile.load_from_file(reachFile.get_path(), GLib.KeyFileFlags.NONE);
     assert(keyFile.get_string_list('Context', 'filesystems').join(';') ===
@@ -2391,21 +2786,22 @@ try {
     'apply removes the retired marker-only Computer tint, tints folders and preserves the user override');
     assert(iconsMatch() && JSON.stringify(feature.reloads) === '[[true,true]]',
         'GTK CSS, folder icons and the About tint request one shared reload while Settings stays stock');
-    assert(shellRestyles === 2 && iconRescans === 0 && iconRefreshes === 0,
-        'one user wallpaper apply publishes CSS and accent once each and relies on the queued GTK alias for icons');
+    await until(() => iconRefreshes >= 1);
+    assert(shellRestyles === 3 && iconRescans === 1 && iconRefreshes === 1,
+        'one user wallpaper apply publishes CSS and accent once each and refreshes the changed icons once');
 
     const manifestIdentity = identitySync(tintManifest);
     const appIconIdentities = appIcons.map(({file}) => identitySync(file));
     const applyAgain = async () => {
         feature._queueApply();
-        await feature.whenIdle();
+        await colorDeadline(reach, 'reapply app theming', feature.whenIdle(), feature);
     };
     const stagingFile = folder.get_parent().get_child('.andromeda-tint-stale-apply');
     readers.write(stagingFile, 'leftover icon write');
     await applyAgain();
     assert(!stagingFile.query_exists(null), 'an unchanged apply removes a leftover staging file');
-    assert(feature.reloads.length === 1 && iconRescans === 0 && shellRestyles === 2 &&
-        iconRefreshes === 0 && identitySync(tintManifest) === manifestIdentity &&
+    assert(feature.reloads.length === 1 && iconRescans === 1 && shellRestyles === 3 &&
+        iconRefreshes === 1 && identitySync(tintManifest) === manifestIdentity &&
         !computer.query_exists(null) &&
         appIcons.every(({file}, index) => identitySync(file) === appIconIdentities[index]),
     'unchanged SVGs and manifest are reused without a reload');
@@ -2414,9 +2810,8 @@ try {
     await applyAgain();
     assert(JSON.stringify(feature.reloads) === '[[true,true],[false,true]]' && !computer.query_exists(null) &&
         reachRead(documents) === tintedIcon('#5a9b3d'), 'a folder-only tint change triggers the shared reload');
-    assert(!signalCalls.length, `the cache refresh must leave GObject signal delivery alone: ${signalCalls}`);
-    await until(() => iconRefreshes > 0);
-    assert(iconRescans === 1 && iconRefreshes === 1 && shellRestyles === 3,
+    await until(() => iconRefreshes >= 2);
+    assert(iconRescans === 2 && iconRefreshes === 2 && shellRestyles === 4,
         'an icon-only apply with the alias deferred refreshes and restyles the Shell once');
     assert(iconsMatch(), 'Settings and About stay stock with the apps palette style');
     const searchPathMtime = () => reachDirectory.get_child('icons')
@@ -2427,19 +2822,19 @@ try {
         readers.write(file, staleIcon(stock));
         await applyAgain();
         assert(searchPathMtime() > before && iconsMatch() && JSON.stringify(feature.reloads.at(-1)) === '[false,true]' &&
-            feature.reloads.length === reloads + 1 && iconRescans === reloads,
+            feature.reloads.length === reloads + 1 && iconRescans === reloads + 1,
         `a change to ${file.get_basename()} alone triggers one reload`);
     }
     const reloads = feature.reloads.length;
     readers.write(computer, 'user computer');
     await applyAgain();
-    assert(reachRead(computer) === 'user computer' && feature.reloads.length === reloads,
+    assert(reachRead(computer) === 'user computer' && feature.reloads.length === reloads && iconRescans === reloads,
         'an unowned Computer overlay survives an apply');
     readers.write(computer, tintedIcon('#438de6'));
     readers.write(tintManifest, 'scalable/devices/computer.svg\nscalable/places/folder-documents.svg\n');
     await applyAgain();
     assert(!computer.query_exists(null) && reachRead(tintManifest) === 'scalable/places/folder-documents.svg\n' &&
-        feature.reloads.length === reloads + 1 && JSON.stringify(feature.reloads.at(-1)) === '[false,true]',
+        feature.reloads.length === reloads + 1 && iconRescans === reloads + 1 && JSON.stringify(feature.reloads.at(-1)) === '[false,true]',
     'removing the retired Computer tint alone requests one icon reload');
     const restyles = shellRestyles;
     reachCache.emit('icon-theme-changed');
@@ -2464,13 +2859,13 @@ try {
     await until(() => heldReach.length === 1);
     assert(!idle && retried && !reachFile.query_exists(null),
         'idle must follow retry idles and wait for the old instance undo before the new write');
-    heldReach.shift()();
-    await reenabled;
+    heldReach.shift().resolve();
+    await colorDeadline(reach, 'reapply app theming after reenable', reenabled, next);
     assert(reachFile.query_exists(null) && reachSettings.accent === 'yellow',
         'the re-enabled instance must finish applying after teardown');
     next._queueApply();
     next.disable();
-    await next.whenIdle();
+    await colorDeadline(reach, 'undo app theming after disable', next.whenIdle(), next);
     assert(!next._applyId && !next._applyRetryId && !next._pendingWork.size &&
         !reachFile.query_exists(null) && !reachState.query_exists(null) && reachSettings.accent === 'red',
     'disable must release queued idle promises and settle only after complete undo');
@@ -2483,14 +2878,14 @@ try {
     reachSettings.apps = false;
     const removing = reachFixture();
     removing._queueApply();
-    await removing.whenIdle();
+    await colorDeadline(reach, 'remove orphaned app theming files', removing.whenIdle(), removing);
     assert(!computer.get_parent().query_exists(null) && !tintManifest.query_exists(null) && reachRead(folder) === 'user folder',
         'teardown removes the marker-only orphan and its empty directory without a manifest');
     assert(!removing.reloads.length, 'icon-only teardown requests no settings round trip');
     for (const {file, stock} of appIcons)
         readers.write(file, staleIcon(stock));
     removing._queueApply();
-    await removing.whenIdle();
+    await colorDeadline(reach, 'restore and reload both stock icons', removing.whenIdle(), removing);
     assert(iconsMatch() && JSON.stringify(removing.reloads) === '[[false,true]]',
         'apps theming off restores and reloads both stock icons in one apply');
 
@@ -2526,7 +2921,7 @@ try {
                 reload.runReloadTimer();
             }
         }
-        await idle;
+        await colorDeadline(reach, `${scenario}: restore stock app icons`, idle, restoring);
         expectReloadWrites(flips ? iconFlip : [], `${scenario}: expected icon theme writes`);
         assert(reload.settings.get_string('icon-theme') === 'MoreWaita' &&
             !reload.reloadTimers.size && !extension._restoredAppIconsReload && !restoreAlias.query_exists(null),
@@ -2563,7 +2958,8 @@ try {
         owner._shuttingDown = true;
         interrupted.disable();
         advanceTimestamp();
-        await interrupted.whenIdle();
+        await colorDeadline(reach, 'restore stock files after interrupting the timestamp write',
+            interrupted.whenIdle(), interrupted);
         assert(iconRescans === rescans && !interrupted.reloads.length && iconsMatch(),
             'shutdown during the search path timestamp write skips the late St rescan and restores stock files');
     } finally {
@@ -2571,7 +2967,7 @@ try {
     }
 
     setAppColorIconSessionCheck(() => false);
-    assert(!await syncAppColorIcons(true) && iconsMatch(),
+    assert(!await colorDeadline(reach, 'skip app icon sync outside the user session', syncAppColorIcons(true), removing) && iconsMatch(),
         'lock and greeter paths leave both initialized icons alone');
 } finally {
     setAppColorIconSessionCheck(() => false);
@@ -2895,6 +3291,11 @@ drawer._grid = {get_text_direction: () => 0, layout_manager: {
 }};
 drawer._queueLayout = () => {};
 drawer._syncRecentRow = () => {};
+let styleQueues = 0;
+drawer._styleWarmup = {queue() {
+    assert(!drawer._gridBuildId, 'queue styles after the last grid slice');
+    styleQueues++;
+}};
 let created = 0;
 drawer._createAppButton = app => {
     created++;
@@ -2916,7 +3317,7 @@ function drain() {
     }
 }
 drain();
-assert(created === 250 && batches > 1 && largest <= 4 && !drawer._gridBuildId,
+assert(created === 250 && batches > 1 && largest <= 4 && !drawer._gridBuildId && styleQueues === 1,
     'large installation must populate in budgeted idle chunks');
 drawer._terms = ['app-00'];
 assert(drawer._matchApps().map(app => app.get_id()).join(',') === appIds.slice(0, 5).join(','),
@@ -2935,7 +3336,7 @@ assert(created === 251 && drawer._gridButtons.length === 250 && drawer._gridButt
 const reversed = [...appIds].reverse();
 storedDrawerLayout = serializeLayout(reversed.map(app => ({app})));
 drawer._buildGrid();
-assert(!idles.size && drawer._gridButtons.every((button, i) => button.app.get_id() === reversed[i] &&
+assert(!idles.size && styleQueues === 3 && drawer._gridButtons.every((button, i) => button.app.get_id() === reversed[i] &&
     button.meta.left_attach === i % drawer._columns && button.meta.top_attach === Math.floor(i / drawer._columns)),
 'the full retained grid moves into its new order before any idle can run');
 const laterId = 'app-later';

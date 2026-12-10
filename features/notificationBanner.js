@@ -49,9 +49,29 @@ export class NotificationBanner {
         tray._pointerInNotification = false;
         tray._updateNotificationTimeout(0);
         bin.connectObject('notify::hover', () => {
-            if (!bin.hover)
+            const [point] = global.backend.get_cursor_tracker().get_pointer();
+            const atRest = this._pointerAtRest(point.x, point.y);
+            if (bin.hover) {
+                this._popUnderHover = atRest;
+            } else {
                 this._hoverWaived = false;
+                this._popUnderHover = false;
+                // St also clears hover when the bin unmaps.
+                if (bin.mapped && !atRest)
+                    this._restX = this._restY = null;
+            }
             this._syncTimer();
+        }, this);
+        bin.connectObject('captured-event', (_actor, event) => {
+            if (this._popUnderHover && event.type() === Clutter.EventType.MOTION) {
+                const [x, y] = event.get_coords();
+                if (!this._pointerAtRest(x, y)) {
+                    this._popUnderHover = false;
+                    this._restX = this._restY = null;
+                    this._syncTimer();
+                }
+            }
+            return Clutter.EVENT_PROPAGATE;
         }, this);
         tray.connectObject('queue-changed', () => this._syncTimer(), this);
         global.stage.connectObject('notify::key-focus', () => this._syncTimer(), this);
@@ -112,11 +132,20 @@ export class NotificationBanner {
         }
     }
 
+    _pointerAtRest(x, y) {
+        return this._restX != null &&
+            Math.abs(x - this._restX) < 1 && Math.abs(y - this._restY) < 1;
+    }
+
     _watchBanner() {
         const banner = this._tray._banner;
         if (banner === this._banner)
             return;
         this._banner = banner;
+        const [point] = global.backend.get_cursor_tracker().get_pointer();
+        this._restX = point.x;
+        this._restY = point.y;
+        this._popUnderHover = false;
         this._hoverWaived = false;
         const notification = this._notification = banner.notification;
         notification.connectObject('notify::urgency', () => {
@@ -131,10 +160,11 @@ export class NotificationBanner {
     }
 
     _paused() {
+        const hovering = this._bin.hover && !this._hoverWaived && !this._popUnderHover;
         const focus = global.stage.get_key_focus();
         const replying = focus instanceof Clutter.Text && this._banner?.contains(focus) &&
             (focus.editable || focus.get_parent() instanceof St.Entry);
-        return !this._tray._userActiveWhileNotificationShown || (this._bin.hover && !this._hoverWaived) || replying;
+        return !this._tray._userActiveWhileNotificationShown || hovering || replying;
     }
 
     // A swipe that springs back leaves the pointer on the banner. Until the pointer

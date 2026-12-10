@@ -3,15 +3,16 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St?version=51';
-import {identitySync} from '../lib/appColors.js';
+import {identitySync, io, writeText} from '../lib/appColors.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION} from '../lib/dynamicColorManifest.js';
 import {shellStyleTestApi} from './shell-style-test-utils.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
-const read = file => new TextDecoder().decode(file.load_contents(null)[1]);
+const loadContents = Gio.File.prototype.load_contents;
+const read = file => new TextDecoder().decode(loadContents.call(file, null)[1]);
 const source = read(root.resolve_relative_path('features/dynamicColor.js'));
 const methods = source.slice(source.indexOf('export class DynamicColorFeature'));
-const method = name => methods.match(new RegExp(`^    (?:async )?${name}\\([\\s\\S]*?^    }`, 'm'))[0];
+const method = name => methods.match(new RegExp(`^    (?:async )?\\*?${name}\\([\\s\\S]*?^    }`, 'm'))[0];
 const wiring = source.slice(source.indexOf("        St.Settings.get().connectObject(\n", source.indexOf('// Switching light')),
     source.indexOf('\n    }\n\n    get greeterThemePending'));
 let checks = 0;
@@ -23,12 +24,13 @@ function assert(condition, message) {
 
 // The greeter can unload at shutdown. Both session writers must construct an
 // off-stage theme, and the session's only set_theme call belongs to _publish.
-const writers = [...methods.matchAll(/^    (?:async )?(\w+)\([^\n]*\) \{([\s\S]*?)^    }/gm)]
+const writers = [...methods.matchAll(/^    (?:async )?\*?(\w+)\([^\n]*\) \{([\s\S]*?)^    }/gm)]
     .filter(([, , body]) => /\.(?:un)?load_stylesheet\(/.test(body)).map(([, name]) => name);
-assert(writers.join() === '_prepareGreeterShell,_createShellTheme,_compileShellTheme,_publish,disable' &&
+assert(writers.join() === '_prepareGreeterShell,_createShellTheme,_compileSessionTheme,_publish,disable' &&
     /if \(this\._greeter\) \{[^]*?\.unload_stylesheet\([^]*?} else if/.test(method('disable')) &&
-    /const replacement = new St\.Theme[^]*?replacement\.load_stylesheet\(/.test(method('_compileShellTheme')) &&
-    /if \(!theme\) \{[^]*?theme = new St\.Theme[^]*?theme\.load_stylesheet\(/.test(method('_publish')) &&
+    /const theme = new St\.Theme[^]*?theme\.load_stylesheet\(/.test(method('_compileSessionTheme')) &&
+    /this\._runShellSlices\(this\._compileSessionTheme\(/.test(method('_compileShellTheme')) &&
+    /this\._compileSessionTheme\([^]*?theme = new St\.Theme[^]*?theme\.load_stylesheet\(/.test(method('_publish')) &&
     (method('_publish').match(/\.set_theme\(/g) ?? []).length === 1,
 'Session stylesheets are loaded only on off-stage themes');
 
@@ -95,14 +97,19 @@ async function run() {
     };
     let constructions = 0;
     const shell = {Settings: {get: () => system}, Theme: class {
-        constructor(properties) {
-            constructions++;
+        constructor(properties = {}) {
+            if (properties.default_stylesheet)
+                constructions++;
             return new St.Theme(properties);
         }
     }};
     const style = shellStyleTestApi(main, shell, GLib, laters);
     const {setDynamicShell, wantsLightShell, isLightShell} = style;
-    const deps = {Gio, GLib, Main: main, St: shell, global: {datadir: path}, identitySync, parseShellManifest, ...style,
+    const warnings = [];
+    const logs = {warn: message => warnings.push(message), error: console.error};
+    const deps = {Gio, GLib, Main: main, St: shell, global: {datadir: path}, identitySync, io, writeText,
+        parseShellManifest, SHELL_SNAPSHOT_VERSION, ...style,
+        console: logs,
         dynamicColorStats: stats, cancelImage() {}, unwatchStockSlideshow() {},
         colorWrites: {pending: Promise.resolve()}, snapshotWrites: Promise.resolve(),
         async pruneShellFiles() {}, async removeReloadIconTheme() {}};
@@ -152,6 +159,7 @@ async function run() {
     // The simulated extension manager uses the original calls. Guard every theme
     // that has been published, including one saved and later taken off-stage.
     const themeMethods = new Map();
+    let defaultValidations = 0;
     for (const name of ['load_stylesheet', 'unload_stylesheet']) {
         const original = St.Theme.prototype[name];
         themeMethods.set(name, original);
@@ -160,6 +168,8 @@ async function run() {
                 guardError = new Error(`Andromeda called ${name} on the live theme`);
                 throw guardError;
             }
+            if (name === 'load_stylesheet' && file.get_basename().startsWith('dynamic-color-shell-'))
+                defaultValidations++;
             return original.call(this, file);
         };
     }
@@ -215,7 +225,7 @@ async function run() {
     const inputsFor = isLight => ({isLight, variant: isLight ? 'light' : 'dark', ownSheet: raw, stylesheetName: 'gnome-shell.css',
         wallpaperUri: wallpaper.get_uri(), wallpaper: [[wallpaper.get_uri(), identitySync(wallpaper)]],
         config: {isLight, generator: 'a'.repeat(64)},
-        ownIdentity: identitySync(raw), lightOverview: false});
+        ownIdentity: identitySync(raw), lightOverview: false, customHue: null});
     function start() {
         const theme = new St.Theme({default_stylesheet: mainDefault});
         for (const sheet of [alpha, beta, raw])
@@ -223,6 +233,8 @@ async function run() {
         feature = new Feature({_shuttingDown: false, uuid: 'fixture'}, null);
         scheduled = 0;
         Object.assign(feature, {_enabled: true, _exportMode: 'user', _themeContext: ctx,
+            _seed: null, _settings: {...signalOwner, get_boolean: () => false, get_string: () => 'standard'},
+            _interface: {...signalOwner, get_string: () => ''},
             _liveTheme: theme, _liveSheets: theme.get_custom_stylesheets(),
             _stockSheet: mainDefault, _highContrastSheet: null, _installedTheme: null, _installedSet: null,
             _shellInputs: (light = wantsLightShell()) => inputsFor(light),
@@ -234,12 +246,15 @@ async function run() {
         setDynamicShell(true);
         wire.call(feature, main, shell);
     }
-    function makeSet(isLight) {
+    function makeSet(isLight, changed = {}) {
         const inputs = inputsFor(isLight);
-        const set = shellSet({...inputs, version: SHELL_SNAPSHOT_VERSION, id: (++n).toString(16).padStart(64, '0'), seed: n,
+        const shell = `/* ${++n} */\n${changed.shell ?? contents('stock', '#882299')}`;
+        const extension = changed.extension ?? contents('andromeda', '#993322');
+        const id = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, JSON.stringify([shell, extension]), -1);
+        const set = shellSet({...inputs, version: SHELL_SNAPSHOT_VERSION, id, seed: n,
             stock: [stockIdentity(stock[inputs.variant]), null], dots: []});
-        put(set.shell.get_basename(), contents('stock', '#882299'));
-        put(set.extension.get_basename(), contents('andromeda', '#993322'));
+        put(set.shell.get_basename(), shell);
+        put(set.extension.get_basename(), extension);
         return set;
     }
     function prepare(set) {
@@ -276,12 +291,14 @@ async function run() {
         });
         async function toggle(isDark) {
             const count = constructions;
-            await transition(`toggle to ${isDark ? 'dark' : 'light'}`, 1, () => {
+            await transition(`toggle to ${isDark ? 'dark' : 'light'}`, 1, async () => {
                 system.dark = isDark;
                 system.notify('color-scheme');
                 flush();
+                assert(constructions === count, 'the reload keeps the carried sheet without parsing the replacement');
+                await feature._apply();
             });
-            assert(emissions[0] === 'foreign' && emissions[1] === 'andromeda' && constructions === count + 1,
+            assert(emissions[0] === 'foreign' && emissions.at(-1) === 'andromeda' && constructions === count + 1,
                 'GNOME reloads first and Andromeda compiles and publishes once');
             assert(mainDefault.equal(stock[main.getStyleVariant()]) && isLightShell() === !isDark,
                 'Main and the installed palette use the requested variant');
@@ -317,7 +334,39 @@ async function run() {
             assert(scheduled === queued + 2, 'both in-place edits requeue a pending apply');
         });
         await toggle(false);
-        await toggle(true);
+        const darkCss = {shell: read(dark.shell), extension: read(dark.extension), dots: [], stock: dark.data.stock};
+        await transition('truncated prepared dark sheet on a toggle', 0, async () => {
+            assert(feature._preparedSets.get('dark').shell.equal(dark.shell), 'the dark pair is prepared in memory');
+            put(dark.extension.get_basename(), '');
+            system.dark = true;
+            system.notify('color-scheme');
+            flush();
+            const reloaded = ctx.get_theme();
+            const inputs = {...inputsFor(false), seed: dark.data.seed, generation: feature._applyGeneration = {}};
+            const queued = scheduled;
+            assert(!await feature._applyShell(null, null, null, inputs, 'truncated prepared pair') && ctx.get_theme() === reloaded,
+                'a truncated prepared pair keeps the carried theme live');
+            assert(!feature._preparedSets.has('dark') && scheduled === queued + 1,
+                'rejecting the prepared pair drops it and queues a rebuild');
+        });
+        await transition('rebuild the rejected prepared pair', 1, async () => {
+            const inputs = {...inputsFor(false), seed: dark.data.seed, generation: feature._applyGeneration = {}};
+            feature._buildShell = async () => darkCss;
+            assert(await feature._applyShell(null, null, null, inputs, 'rebuild prepared pair') &&
+                ctx.get_theme().default_stylesheet.equal(dark.shell) && read(dark.extension) === darkCss.extension,
+            'the rebuilt dark pair publishes both valid sheets');
+            delete feature._buildShell;
+        });
+        await transition('rewrite a runtime pair with malformed UTF-8', 0, async () => {
+            const set = makeSet(false);
+            const generated = {shell: read(set.shell), extension: read(set.extension), dots: [], stock: set.data.stock};
+            const inputs = {...inputsFor(false), seed: set.data.seed, generation: feature._applyGeneration = {}};
+            for (const file of [set.shell, set.extension])
+                file.replace_contents(new Uint8Array([0xff]), null, false, Gio.FileCreateFlags.NONE, null);
+            const rewritten = await feature._writeShellSet(generated, inputs);
+            assert(rewritten.shell.equal(set.shell) && read(set.shell) === generated.shell &&
+                read(set.extension) === generated.extension, 'both runtime sheets are rewritten at their original paths');
+        });
         await transition('enable another extension while dark', 0, () => {
             managerSheet = variants[main.getStyleVariant()];
             assert(managerSheet.equal(variants.dark), 'the extension manager selects stylesheet-dark.css');
@@ -343,21 +392,70 @@ async function run() {
         await transition('warm startup reload with a saved palette', 1, async () => {
             const count = constructions;
             flush();
+            assert(emissions.join() === 'foreign' && constructions === count &&
+                ctx.get_theme().default_stylesheet.equal(stock.light) &&
+                ctx.get_theme().get_custom_stylesheets().at(-1).equal(raw),
+            'warm startup keeps the complete stock reload with the raw sheet already on stage');
+            const files = [light.shell, light.extension];
+            const asyncReads = [];
+            let syncReads = 0;
+            const loadAsync = Gio.File.prototype.load_contents_async;
+            Gio.File.prototype.load_contents = function (...args) {
+                if (files.some(file => file.equal(this)))
+                    syncReads++;
+                return loadContents.call(this, ...args);
+            };
+            Gio.File.prototype.load_contents_async = function (...args) {
+                if (files.some(file => file.equal(this)))
+                    asyncReads.push(this.get_basename());
+                return loadAsync.call(this, ...args);
+            };
+            try {
+                const compiling = feature._apply();
+                await Promise.resolve();
+                assert(constructions === count, 'the warm snapshot leaves the stock theme live while verification starts');
+                await compiling;
+                assert(syncReads === 0 && asyncReads.join() === names(files),
+                    'the first warm snapshot verification reads both generated sheets asynchronously');
+            } finally {
+                Gio.File.prototype.load_contents = loadContents;
+                Gio.File.prototype.load_contents_async = loadAsync;
+            }
             assert(emissions.join() === 'foreign,andromeda' && constructions === count + 1 &&
-                ctx.get_theme().default_stylesheet.equal(light.shell), 'warm startup compiles and publishes during the Main reload');
+                ctx.get_theme().default_stylesheet.equal(light.shell), 'warm startup publishes once after the sliced compile');
             const inputs = {...inputsFor(true), seed: light.data.seed, generation: feature._applyGeneration = {}};
             assert(await feature._applyShell(null, null, null, inputs, 'warm startup') && constructions === count + 1,
                 'the queued apply reuses the palette installed by the warm startup reload');
         });
 
-        await transition('Main reload with requested set on disk', 1, () => stockReload(stock.light));
+        await transition('Main reload with requested set on disk', 1, async () => {
+            const count = defaultValidations;
+            stockReload(stock.light);
+            const reloaded = ctx.get_theme();
+            assert(reloaded.get_custom_stylesheets().at(-1).equal(light.extension),
+                'the stock reload carries the previous generated sheet while the saved palette compiles');
+            const compiling = feature._apply();
+            await Promise.resolve();
+            await Promise.resolve();
+            assert(feature._shellSlice, 'the reload starts a cancellable compile');
+            editLive('unload_stylesheet', beta);
+            editLive('load_stylesheet', beta);
+            await compiling;
+            assert(ctx.get_theme() === reloaded && !feature._shellSlice,
+                'custom sheet changes discard the pending compile and keep the complete reload live');
+            await feature._apply();
+            assert(defaultValidations === count, 'an unchanged generated default needs no second validation parse');
+        });
         assert(ctx.get_theme().default_stylesheet.equal(light.shell), 'Main reload uses the wanted set');
-        await transition('Main reload without requested set on disk', 1, () => {
+        await transition('Main reload without requested set on disk', 0, () => {
+            const count = constructions;
             dark.extension.delete(null);
             system.dark = true;
             stockReload(stock.dark);
+            assert(constructions === count && ctx.get_theme().get_custom_stylesheets().at(-1).equal(light.extension),
+                'Main carries the old palette sheet without a synchronous Andromeda parse');
         });
-        assert(ctx.get_theme().default_stylesheet.equal(light.shell), 'Main reload keeps the previous set on a miss');
+        assert(ctx.get_theme().default_stylesheet.equal(stock.dark), 'the requested stock default stays live during a miss');
 
         await transition('compile failure leaves the live palette', 0, async () => {
             const broken = makeSet(false);
@@ -379,44 +477,180 @@ async function run() {
                 ctx.get_theme() === before, 'the sliced compile keeps the live theme when the default cannot be read');
             delete feature._findShellSet;
         });
-        await transition('missing default during a synchronous reload compile', 0, () => {
+        await transition('missing default during a reload compile', 0, async () => {
             feature._findShellSet = () => missingDefault;
             stockReload(stock.dark);
+            await feature._apply();
             assert(ctx.get_theme().default_stylesheet.equal(stock.dark) && emissions.join() === 'foreign',
-                'the failed synchronous compile leaves the theme that Main just published');
+                'the failed compile leaves the theme that Main just published');
             delete feature._findShellSet;
         });
+        for (const [sheet, corruption] of [['extension', '.truncated { color:'], ['shell', ''],
+            ['extension', ''], ['extension', contents('andromeda', '#993323')]]) {
+            const malformed = corruption.startsWith('.truncated');
+            const broken = makeSet(false, malformed ? {[sheet]: corruption} : {});
+            const file = broken[sheet];
+            put('dynamic-color-dark.json', JSON.stringify(broken.data));
+            const inputs = {...inputsFor(false), seed: broken.data.seed, generation: feature._applyGeneration = {}};
+            if (!malformed) {
+                const sameSize = corruption.length > 0;
+                const mtime = new Gio.FileInfo();
+                mtime.set_attribute_uint64('time::modified', 1000000000);
+                mtime.set_attribute_uint32('time::modified-usec', 0);
+                const restoreMtime = () => file.set_attributes_from_info(mtime, Gio.FileQueryInfoFlags.NONE, null);
+                if (sameSize)
+                    restoreMtime();
+                const original = feature._findShellSet(inputs);
+                assert(await feature._compileShellTheme(ctx.get_theme(), original, inputs),
+                    'the original snapshot verifies and parses');
+                if (sameSize) {
+                    const identity = identitySync(file);
+                    const inode = () => file.query_info('unix::inode', Gio.FileQueryInfoFlags.NONE, null)
+                        .get_attribute_uint64('unix::inode');
+                    const originalInode = inode();
+                    const stream = file.open_readwrite(null);
+                    try {
+                        stream.get_output_stream().write_all(new TextEncoder().encode(corruption), null);
+                    } finally {
+                        stream.close(null);
+                    }
+                    restoreMtime();
+                    assert(identitySync(file) === identity && inode() === originalInode && read(file) === corruption,
+                        'the in-place rewrite preserves the old identity stamp and inode');
+                } else {
+                    put(file.get_basename(), corruption);
+                }
+            }
+            const originalDelete = Gio.File.prototype.delete;
+            Gio.File.prototype.delete = function (...args) {
+                if (this.equal(file))
+                    throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.PERMISSION_DENIED, 'injected deletion failure');
+                return originalDelete.call(this, ...args);
+            };
+            try {
+                await transition(`unusable cached ${sheet} with ${JSON.stringify(corruption)}`, 0, async () => {
+                    const live = ctx.get_theme();
+                    const queued = scheduled;
+                    assert(!await feature._applyShell(null, null, null, inputs, 'invalid cache') &&
+                        ctx.get_theme() === live, 'invalid cached CSS keeps the live theme');
+                    assert(file.query_exists(null) && !feature._findShellSet(inputs) && scheduled === queued + 1,
+                        'a file left on disk is excluded from later applies and queues a rebuild');
+                });
+            } finally {
+                Gio.File.prototype.delete = originalDelete;
+            }
+        }
+        for (const sheet of ['shell', 'extension']) {
+            for (const sliced of [true, false]) {
+                const broken = makeSet(false, {[sheet]: '.truncated { color:'});
+                const file = broken[sheet];
+                put('dynamic-color-dark.json', JSON.stringify(broken.data));
+                const inputs = {...inputsFor(false), seed: broken.data.seed, generation: feature._applyGeneration = {}};
+                await transition(`truncated cached ${sheet} during ${sliced ? 'sliced compile' : 'Main reload'}`, 0, async () => {
+                    assert(feature._findShellSet(inputs).shell.equal(broken.shell), 'the readable cache is selected');
+                    const queued = scheduled;
+                    const logged = warnings.length;
+                    if (sliced) {
+                        const live = ctx.get_theme();
+                        assert(!await feature._applyShell(null, null, null, inputs, 'truncated cache') &&
+                            ctx.get_theme() === live, 'a failed sliced compile keeps the live theme');
+                    } else {
+                        stockReload(stock.dark);
+                        await feature._apply();
+                        assert(ctx.get_theme().default_stylesheet.equal(stock.dark) && emissions.join() === 'foreign',
+                            'a failed reload compile keeps the theme Main published');
+                    }
+                    assert(warnings.length === logged + 1 && warnings.at(-1).includes(file.get_basename()),
+                        'the failed parse logs once for the generated sheet');
+                    assert(!file.query_exists(null) && !feature._findShellSet(inputs) && scheduled === queued + 1,
+                        'the failed cache file is removed and an apply is queued to rebuild it');
+                });
+            }
+        }
+        const savedLight = read(light.shell);
         await transition('Main reload with no usable set', 1, () => {
+            system.dark = false;
             light.shell.delete(null);
-            stockReload(stock.dark);
+            stockReload(stock.light);
         });
-        assert(ctx.get_theme().default_stylesheet.equal(stock.dark) && ctx.get_theme().get_custom_stylesheets().at(-1).equal(raw),
+        assert(ctx.get_theme().default_stylesheet.equal(stock.light) && ctx.get_theme().get_custom_stylesheets().at(-1).equal(raw),
             'Main reload uses raw CSS when both sets are unavailable');
-        put(light.shell.get_basename(), contents('stock', '#882299'));
+        system.dark = true;
+        put(light.shell.get_basename(), savedLight);
         await transition('palette ready after raw fallback', 1, () => install(light));
 
         await transition('High Contrast on', 1, () => { system.high_contrast = true; system.notify('high-contrast'); });
         assert(ctx.get_theme().default_stylesheet.equal(stock['high-contrast']) &&
             ctx.get_theme().get_custom_stylesheets().at(-1).equal(raw), 'high contrast uses raw CSS');
-        await transition('High Contrast off without a ready set', 1, () => {
+        const rejected = makeSet(false);
+        put('dynamic-color-dark.json', JSON.stringify(rejected.data));
+        put(rejected.extension.get_basename(), '');
+        await transition('High Contrast off with a rejected snapshot', 0, () => {
+            const logged = warnings.length;
             system.high_contrast = false;
             system.notify('high-contrast');
+            assert(warnings.length === logged + 1 && warnings.at(-1).includes(rejected.extension.get_basename()),
+                'the saved palette fails verification after GNOME loads the normal theme');
         });
-        assert(ctx.get_theme().default_stylesheet.equal(stock['high-contrast']), 'a cold exit keeps the high contrast default');
+        assert(ctx.get_theme().default_stylesheet.equal(stock.dark) &&
+            ctx.get_theme().get_custom_stylesheets().at(-1).equal(raw) && !feature._highContrastSheet,
+        'a rejected snapshot leaves the incoming normal default and raw CSS live');
         const nextDark = makeSet(false);
         await transition('palette ready after High Contrast', 1, () => install(nextDark));
-        await transition('High Contrast on after Main aborts its reload', 1, () => {
-            beta.delete(null);
-            system.high_contrast = true;
-            system.notify('high-contrast');
-            assert(reloadError?.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND) && emissions.join() === 'andromeda',
-                'the unreadable custom sheet prevents a GNOME publication');
-            assert(ctx.get_theme().default_stylesheet.equal(stock['high-contrast']) &&
-                names(ctx.get_theme().get_custom_stylesheets()) === 'alpha.css,stylesheet.css',
-            'the fallback resolves the High Contrast default and skips the missing custom sheet');
+        async function enableHighContrastAfterAbortedReload() {
+            await transition('High Contrast on after Main aborts its reload', 1, () => {
+                beta.delete(null);
+                reloadError = null;
+                system.high_contrast = true;
+                system.notify('high-contrast');
+                assert(reloadError?.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND) && emissions.join() === 'andromeda',
+                    'the unreadable custom sheet prevents a GNOME publication');
+                assert(ctx.get_theme().default_stylesheet.equal(stock['high-contrast']) &&
+                    names(ctx.get_theme().get_custom_stylesheets()) === 'alpha.css,stylesheet.css',
+                'the fallback resolves the High Contrast default and skips the missing custom sheet');
+                put('beta.css', contents('beta', '#a82fa0'));
+                editLive('load_stylesheet', beta);
+            });
+        }
+        await enableHighContrastAfterAbortedReload();
+        for (const ready of [true, false]) {
+            const set = ready ? nextDark : makeSet(false);
+            const generated = {shell: read(set.shell), extension: read(set.extension), dots: [], stock: set.data.stock};
+            if (!ready) {
+                feature._preparedSets.delete('dark');
+                set.shell.delete(null);
+                set.extension.delete(null);
+            }
+            const inputs = {...inputsFor(false), seed: set.data.seed};
+            const available = feature._findShellSet(inputs);
+            assert(ready ? available?.shell.equal(set.shell) : !available, 'the fixture has the expected ready palette');
+            await transition(`High Contrast off after Main aborts its reload ${ready ? 'with' : 'without'} a ready set`, 1, () => {
+                beta.delete(null);
+                reloadError = null;
+                const logged = warnings.length;
+                const queued = scheduled;
+                system.high_contrast = false;
+                system.notify('high-contrast');
+                assert(reloadError?.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND) && emissions.join() === 'andromeda',
+                    'GNOME aborts the reload when High Contrast is turned off');
+                assert(ctx.get_theme().default_stylesheet.equal(stock.dark) && !feature._highContrastSheet &&
+                    names(ctx.get_theme().get_custom_stylesheets()) === 'alpha.css,stylesheet.css',
+                'the fallback restores the normal stock variant and drops the unreadable sheet');
+                assert(warnings.slice(logged).some(message => message.includes("can't restore stylesheet beta.css")) &&
+                    scheduled === queued + 1, 'the fallback warns about the unreadable sheet and queues an apply');
+            });
+            await transition('palette apply after the aborted reload', 1, async () => {
+                if (!ready)
+                    feature._buildShell = async () => generated;
+                inputs.generation = feature._applyGeneration;
+                assert(await feature._applyShell(null, null, null, inputs, 'High Contrast off') &&
+                    ctx.get_theme().default_stylesheet.equal(set.shell), 'the queued apply publishes the palette');
+                delete feature._buildShell;
+            });
             put('beta.css', contents('beta', '#a82fa0'));
             editLive('load_stylesheet', beta);
-        });
+            await enableHighContrastAfterAbortedReload();
+        }
         await transition('High Contrast off with a ready set', 1, () => {
             system.dark = false;
             system.high_contrast = false;

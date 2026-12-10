@@ -10,11 +10,14 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {formatTime} from 'resource:///org/gnome/shell/misc/dateUtils.js';
 
-import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {deferIconScales} from '../lib/deskIcon.js';
 import {addDeviceHairline} from '../lib/hairline.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {weatherGicon} from '../lib/weather.js';
+import {focusFeature} from '../lib/focusAvailability.js';
+import {glanceFocusRing, retainGlanceSource} from '../lib/glanceSource.js';
+import {singleLineText} from '../lib/widgets/text.js';
 import {weatherCondition} from '../lib/widgets/weather.js';
 import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
 
@@ -28,6 +31,7 @@ export class CalendarFeature {
         this._enabled = true;
         this._signals = [];
         this._fadeSerial = 0;
+        this._glanceEventId = null;
         this._dateMenu = Main.panel.statusArea.dateMenu;
         const menu = this._dateMenu;
         this._calendar = menu._calendar;
@@ -132,6 +136,9 @@ export class CalendarFeature {
         this._syncSession();
         this._calendar._update();
         this._syncWeekdate();
+        this._glance = retainGlanceSource(this._settings);
+        this._watch(this._glance.source, 'changed', () => this._syncGlance());
+        this._syncGlance();
         this._syncDate();
     }
 
@@ -212,6 +219,7 @@ export class CalendarFeature {
         header.add_child(this._weather);
         day.add_child(header);
         day.add_child(this._divider());
+        this._buildGlance(day);
         this._selectedDay = this._label('chromeos-calendar-day-label chromeos-calendar-secondary');
         day.add_child(this._stable(new St.Bin({style_class: 'chromeos-calendar-day-heading',
             child: this._selectedDay})));
@@ -229,6 +237,64 @@ export class CalendarFeature {
             () => this._openDetails('clocks', this._clocks));
         this._clocks.accessible_name = 'World clocks';
         day.add_child(this._clocks);
+    }
+
+    _buildGlance(day) {
+        const row = this._box('chromeos-calendar-event-box', Clutter.Orientation.HORIZONTAL);
+        const lead = this._stable(new St.Widget({style_class: 'chromeos-calendar-glance-lead',
+            layout_manager: new Clutter.BinLayout(), y_align: Clutter.ActorAlign.CENTER}));
+        this._glanceAccent = this._stable(new St.Widget({style_class: 'chromeos-calendar-event-accent',
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+        this._glanceRing = glanceFocusRing('chromeos-calendar-glance-ring', () => this._glance.source.current.state?.fraction ?? 0);
+        this._glanceRing.hide();
+        lead.add_child(this._glanceAccent);
+        lead.add_child(this._glanceRing);
+        row.add_child(lead);
+        const text = this._box('');
+        text.x_expand = true;
+        this._glanceTitle = this._label('chromeos-calendar-event-title');
+        this._glanceStatus = this._label('chromeos-calendar-event-time');
+        this._glanceStatus.opacity = 209; // St ignores CSS opacity: 82%
+        text.add_child(this._glanceTitle);
+        text.add_child(this._glanceStatus);
+        row.add_child(text);
+        this._glanceCard = this._button('chromeos-calendar-glance', row, () => {
+            if (this._glance.source.current.state.kind === 'focus') {
+                const focus = focusFeature(this._extension);
+                if (focus) {
+                    this._dateMenu.menu.close();
+                    focus.openSettings();
+                }
+            } else {
+                this._activate(this._dateMenu._eventsItem);
+            }
+        });
+        this._glanceCard.hide();
+        day.add_child(this._glanceCard);
+    }
+
+    _syncGlance() {
+        const {state, calendarTitle, calendarStatus} = this._glance.source.current;
+        this._glanceCard.visible = !!state;
+        if (state) {
+            const focus = state.kind === 'focus';
+            const title = singleLineText(calendarTitle);
+            if (this._glanceTitle.text !== title)
+                this._glanceTitle.text = title;
+            if (this._glanceStatus.text !== calendarStatus)
+                this._glanceStatus.text = calendarStatus;
+            this._glanceCard.accessible_name = focus ? `${title}, ${calendarStatus}, Show Focus settings`
+                : `${title}, ${calendarStatus}`;
+            this._glanceAccent.visible = !focus;
+            this._glanceRing.visible = focus;
+            if (focus)
+                this._glanceRing.queue_repaint();
+        }
+        const id = state?.event?.id ?? null;
+        if (this._glanceEventId !== id) {
+            this._glanceEventId = id;
+            this._syncEvents();
+        }
     }
 
     _backRow(name, title) {
@@ -378,7 +444,7 @@ export class CalendarFeature {
     _syncStyle() {
         const highContrast = St.Settings.get().high_contrast;
         for (const [styleClass, enabled] of [
-            ['chromeos-calendar-light', !highContrast && isLightShell()],
+            ['chromeos-calendar-light', !highContrast && wantsLightClass()],
             ['chromeos-calendar-high-contrast', highContrast],
         ]) {
             if (enabled)
@@ -435,7 +501,10 @@ export class CalendarFeature {
         const end = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
         // Clear the previous day even while the new day's source is loading.
         const events = this._source && !this._source.isLoading ? this._source.getEvents(start, end) : [];
+        const glanceId = this._glanceEventId;
         for (const event of events) {
+            if (glanceId !== null && glanceId === event.id)
+                continue;
             const row = this._box('chromeos-calendar-event-box', Clutter.Orientation.HORIZONTAL);
             row.add_child(this._stable(new St.Widget({style_class: 'chromeos-calendar-event-accent',
                 y_align: Clutter.ActorAlign.CENTER})));
@@ -630,6 +699,7 @@ export class CalendarFeature {
             view.remove_transition('opacity');
         for (const [object, id] of this._signals)
             object.disconnect(id);
+        this._glance.release();
         this._source.disconnect(this._sourceSignal);
         delete this._calendar.setDate;
         this._panel.remove_style_class_name('chromeos-calendar-weeks');

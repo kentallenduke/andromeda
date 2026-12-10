@@ -1,6 +1,8 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {roundTopBarHeight} from '../lib/topBarHeight.js';
+
 const assert = (condition, message) => {
     if (!condition)
         throw new Error(message);
@@ -135,6 +137,7 @@ class Widget extends Signals {
 
     get_children() { return [...this.children]; }
     get_first_child() { return this.children[0]; }
+    vfunc_get_preferred_height() { return this.preferredHeight; }
     insert_child_at_index(child, index) { this.children.splice(index, 0, child); }
     insert_child_below(child, sibling) { this.insert_child_at_index(child, this.children.indexOf(sibling)); }
     contains(actor) { return actor === this || this.children.some(child => child.contains(actor)); }
@@ -444,9 +447,9 @@ function quickSettingsFixture() {
 
 const featureSource = new TextDecoder().decode(
     root.resolve_relative_path('features/secondaryTopBar.js').load_contents(null)[1]);
-const SecondaryBar = new Function('St', 'Clutter', 'GObject', 'Atk', 'stable', 'StatusMirror',
+const SecondaryBar = new Function('St', 'Clutter', 'GObject', 'Atk', 'stable', 'StatusMirror', 'global', 'roundTopBarHeight',
     `${featureSource.slice(featureSource.indexOf('const StatusPill'), featureSource.indexOf('export class SecondaryTopBarFeature'))}
-    return SecondaryBar;`)(St, Clutter, GObject, {Role: {MENU: 0}}, stable, StatusMirror);
+    return SecondaryBar;`)(St, Clutter, GObject, {Role: {MENU: 0}}, stable, StatusMirror, shell, roundTopBarHeight);
 const SecondaryTopBarFeature = new Function('Main', 'PopupAnchor', 'secondaryMonitors', 'setSecondaryBar',
     'clearSecondaryBars', 'isDisposed', 'Clutter', 'GLib', 'Meta', 'global', 'removeTopBarTooltip',
     `${featureSource.slice(featureSource.indexOf('export class SecondaryTopBarFeature')).replace('export ', '')}
@@ -462,6 +465,19 @@ const volumeIcon = new Icon({icon_name: 'volume-symbolic'});
 teardownIndicators.add_child(teardownIcon);
 teardownIndicators.add_child(volumeIcon);
 const teardownBar = new SecondaryBar(secondary, {box: new Widget()}, teardownIndicators);
+const savedScale = theme.scale_factor;
+for (const scale of [1, 2]) {
+    theme.scale_factor = scale;
+    for (const [minimum, natural, expectedMinimum, expectedNatural] of [
+        [36, 36, 36, 36], [41.99, 41.99, 42, 42], [47.99, 48.6, 48, 49],
+    ]) {
+        teardownBar.preferredHeight = [minimum * scale, natural * scale];
+        const [actualMinimum, actualNatural] = teardownBar.vfunc_get_preferred_height(-1);
+        assert(actualMinimum === expectedMinimum * scale && actualNatural === expectedNatural * scale,
+            'secondary bar rounds both preferred heights on the same grid as the primary panel');
+    }
+}
+theme.scale_factor = savedScale;
 const mirrorActor = teardownBar.statusPill.child;
 teardownFeature._bars.set(secondary, teardownBar);
 for (const first of [volumeIcon, teardownIcon]) {

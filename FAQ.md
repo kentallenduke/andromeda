@@ -139,8 +139,8 @@ Run the install command from the README again, then log out and back in.
 
 ### Glint can't open my assistant, or opens a basic window
 
-Glint needs a Chromium-based browser installed as a normal system package, such as Chromium, Google
-Chrome, Brave, Microsoft Edge or Vivaldi. Flatpak and Snap browsers can't be used, and neither can
+Glint needs a Chromium-based browser installed as a system package or Flatpak, such as Chromium, Google
+Chrome, Brave, Microsoft Edge or Vivaldi. Snap versions can't be used, and neither can
 Firefox. Without one, Glint uses a basic WebKit window, where some assistant sites may not work
 well.
 

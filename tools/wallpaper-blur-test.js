@@ -5,7 +5,8 @@ import GLib from 'gi://GLib';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import {loadWallpaper as decodeWallpaper, wallpaperIdentity as fileIdentity,
     clearWallpaperCache, resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
-import {loadSlideshow, nextChange, slideAt, watchStockSlideshow, unwatchStockSlideshow} from '../lib/wallpaperSlides.js';
+import {loadSlideshow, nextChange, slideAt, watchStockSlideshow, unwatchStockSlideshow,
+    isStockWallpaperUri} from '../lib/wallpaperSlides.js';
 
 import {coverDimensions} from '../lib/widgets/imageSizing.js';
 import {pixbufFromImage} from '../lib/widgets/imagePixbuf.js';
@@ -186,7 +187,7 @@ const dependencies = {
     LOCK_SIGMA: 30, DESKS_SIGMA: 17.8205, REDUCTION: 4, MAX_ENTRIES: 16, MAX_BYTES: 64 * 1024 * 1024,
     loadWallpaper: () => new Promise(resolve => (completeDecode = resolve)),
     wallpaperSize: () => Promise.resolve(null), wallpaperIdentity: fileIdentity, resolveWallpaperBlend: null, wallpaperSlideTimeout,
-    watchStockSlideshow, unwatchStockSlideshow,
+    watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri,
     decodeImage: () => { throw new Error('Unexpected direct greeter decode'); }, pixbufFromImage,
     prepare() { draws++; return {}; }, snippets: new Map(), filterTemplates: new Map(),
 };

@@ -10,10 +10,12 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
 import {holdStable, stable, stableTree} from '../lib/a11y.js';
 import {ASSISTANTS} from '../lib/assistants.js';
+import {addCompactButton} from '../lib/compactCircle.js';
 import {EnergyEffect, prepareEnergy} from '../lib/energyEffect.js';
 import {ensureDesktopEntry} from '../lib/magicPointerDesktopEntry.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {markUsed} from '../lib/tipsUsage.js';
+import {roundTopBarHeight} from '../lib/topBarHeight.js';
 import {WiggleDetector} from '../lib/wiggleDetector.js';
 import {MagicPointerOverlay} from './magicPointerOverlay.js';
 
@@ -39,14 +41,15 @@ export class MagicPointerFeature {
                 this.toggle();
         });
         this._panel = new PanelMenu.Button(0.0, 'Glint', true);
-        this._panel.add_style_class_name('chromeos-compact-button');
+        const themeContext = St.ThemeContext.get_for_stage(global.stage);
+        addCompactButton(this._panel, Main.panel, themeContext);
         this._panel.add_style_class_name('andromeda-magic-pointer-button');
         this._icon = new St.Icon({
             gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/magic-pointer-cursor-symbolic.svg`),
             style_class: 'system-status-icon andromeda-magic-pointer-icon',
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
         });
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const scale = themeContext.scale_factor;
         this._circle = stable(new St.Bin({width: 24 * scale, height: 24 * scale,
             y_expand: false, x_expand: false, x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER, child: this._icon}));
@@ -59,18 +62,20 @@ export class MagicPointerFeature {
         this._buttonEnergy.intensity = 0;
         this._circle.add_effect_with_name('andromeda-energy', this._buttonEnergy);
         this._syncAssistant();
-        // The top bar's 24px circle; like the other one-icon buttons, Large Text widens it by the
-        // glyph's growth (16px glyph + 8px).
+        // Follow the panel font for the fill height and leave room for the glyph.
         const syncCircle = () => {
-            const circle = this._buttonEnergy?.get_actor();
-            if (!circle)
-                return;
-            const nextScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const nextScale = themeContext.scale_factor;
+            const [hasHighlight, highlight] = Main.panel.get_theme_node().lookup_length('-andromeda-highlight-height', false);
+            const minHeight = 24 * nextScale;
+            const height = hasHighlight ? Math.max(minHeight, roundTopBarHeight(highlight, nextScale)) : minHeight;
             const glyph = this._icon.get_stage() ? this._icon.get_theme_node().get_length('icon-size') : 16 * nextScale;
-            circle.set_size(Math.max(24 * nextScale, Math.round(glyph + 8 * nextScale)), 24 * nextScale);
-            this._buttonEnergy.geometry.scale = nextScale;
+            const {geometry} = this._buttonEnergy;
+            geometry.scale = nextScale;
+            geometry.radius = height / (2 * nextScale);
+            this._circle.set_size(Math.max(height, Math.round(glyph + 8 * nextScale)), height);
         };
-        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', syncCircle, this);
+        themeContext.connectObject('notify::scale-factor', syncCircle, this);
+        Main.panel.connectObject('style-changed', syncCircle, this);
         this._icon.connectObject('style-changed', syncCircle, this);
         this._panel.connectObject('button-press-event', () => {
             this.toggle();
@@ -84,6 +89,7 @@ export class MagicPointerFeature {
         }, this);
         Main.panel.addToStatusArea(`${this._extension.uuid}-magic-pointer`, this._panel);
         placeInStatusArea(this._panel, 'magic-pointer');
+        syncCircle();
         this._overlay = new MagicPointerOverlay(this._extension, this._settings, this._panel,
             () => this._setActive(false), this._buttonEnergy, () => {
                 if (this._enabled && !this._active)
@@ -281,6 +287,7 @@ export class MagicPointerFeature {
         this._detector = null;
         this._panel.disconnectObject(this);
         this._icon.disconnectObject(this);
+        Main.panel.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
         // ButtonBox.destroy() removes its wrapper too; protect that wrapper's stock parent.
         const parent = this._panel.container?.get_parent();

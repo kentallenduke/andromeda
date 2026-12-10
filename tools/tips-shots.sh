@@ -39,7 +39,7 @@ if ! kill -0 "$broadway_pid" 2>/dev/null || [[ ! -S $temp/broadway22.socket ]]; 
 fi
 
 for theme in light dark; do
-    for view in home detail new shortcuts dictation; do
+    for view in home detail new update shortcuts dictation; do
         timeout 15 gjs -m "$here/tips-shot.js" "$theme" "$view" "$out/$view-$theme.png" "$temp"
     done
 done

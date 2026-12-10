@@ -448,9 +448,21 @@ Switching from the covered desk to the empty desk plays S1 next and shows the nu
 Switching from the empty desk to the covered desk plays S1 previous and shows the number roll as the bar slides away.
 With the pointer holding the bar open, keyboard switches in both directions play S1 and show the number roll.
 
+Rev 2026-12-10 — A stashed bar starts S1 and the number roll for the latest desk switch when its pill glyph maps.
+
 ## Rev — Overview timing with the taskbar present (2026-12-07)
 
 The overview probe checks the rendered state against its Clutter tick and records wall time and late paints for diagnosis.
 With the taskbar off and no icon geometry, consecutive paints jumped from 0.036 to 0.587 during a 146 ms frame gap.
 That crossing satisfies the timed sample if both rendered previews still follow the expected fallback path.
 Finger-driven samples still require their requested progress, and the desk pill keeps its specified motion.
+
+## Rev 2026-12-10: the overview Disappear starts when the overview starts moving
+The overview holds its opening clock through setup and its first paint, which took ~95 ms at 1.667 after a desk was
+added (Beta 11 release confirmation, taskbarDeskPill "two desks in overview"). The pill started its 100 ms Disappear on
+`showing`, so the whole fade fell inside that frame and the pill vanished in one step.
+- `deskPillState().shown` still turns false on `showing` (Rev 4 B).
+- On `showing`, the pill's appear and presence timelines start when the overview controls' state adjustment leaves
+  `ControlsState.HIDDEN`, so the Disappear runs alongside the overview's own motion.
+- Any other target (overview hiding, a reversal, a forced snap, teardown) drops the wait and runs as before.
+- `tools/desk-pill-test.js` pins the order, reversal and forced snap.

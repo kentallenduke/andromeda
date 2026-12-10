@@ -65,6 +65,7 @@ async function test() {
         const actor = {visible: true, hide() { this.visible = false; }, get mapped() { return this.visible; }};
         Object.assign(drawer, {
             _enabled: true, isOpen: true, _monitorIndex: 0, _actor: actor, _extension: {_features: new Map()},
+            _styleWarmup: {queue() {}},
             _panel: {opacity: 255}, _sheetMotion: {}, _shiftRange: 800, _previous: new Map(),
             _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _browse: {remove_transition() {}},
             _cancelHandleDrag() {}, _closeMenu() {}, _closeFolder() {}, _cancelSearch() {}, _cancelResultsRender() {},

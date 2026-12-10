@@ -119,6 +119,7 @@ const bindings = {
     HoverTooltip: class { enable() {} hide() {} },
     StatusNotifierWatcher: class { enable() {} },
     easeActor(actor, props) { eases.push({actor, props}); }, STANDARD: {}, addSoftShadow() {}, placeInStatusArea() {},
+    addCompactButton() {},
 };
 const SystemTrayFeature = new Function(...Object.keys(bindings),
     source.slice(source.indexOf('const CATEGORIES')).replace('export class', 'return class'))

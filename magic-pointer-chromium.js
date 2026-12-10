@@ -6,7 +6,7 @@ import GLib from 'gi://GLib';
 
 import {ASSISTANTS} from './lib/assistants.js';
 import {findChromiumBrowser} from './lib/chromiumBrowser.js';
-import {clearChromiumOrphan} from './lib/chromiumOrphan.js';
+import {chromiumProcessEntries, clearChromiumOrphan, hostPidFor} from './lib/chromiumOrphan.js';
 import {handoffFailureReason, handoffScript} from './lib/handoffScript.js';
 import {canOpenPopupExternally, popupStaysInApp} from './lib/webPopupRules.js';
 
@@ -113,6 +113,116 @@ function browserLauncher() {
     loop.run();
 }
 
+function limitFlatpakScope(pid) {
+    try {
+        const [, bytes] = GLib.file_get_contents(`/proc/${pid}/cgroup`);
+        const scope = new TextDecoder().decode(bytes).match(/\/(app-flatpak-[^/\n]+\.scope)$/m)?.[1];
+        if (scope)
+            Gio.Subprocess.new(['systemctl', '--user', 'set-property', '--runtime', scope,
+                'MemoryHigh=3G', 'MemoryMax=4G', 'MemorySwapMax=1G'],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+    } catch {
+        // The browser can exit before the scope is found, and systemd is optional.
+    }
+}
+
+function appLaunchCommand(command, flatpak, pid, url, size) {
+    const args = command.slice(1).filter(arg => !arg.startsWith('--window-size='));
+    const launcher = flatpak ? ['flatpak', 'run', `--parent-pid=${pid}`, '--parent-share-pids', flatpak] : [command[0]];
+    return [...launcher, ...args, `--window-size=${size.width},${size.height}`, `--app=${url}`];
+}
+
+function isDropDirectory(directory) {
+    return !GLib.file_test(directory, GLib.FileTest.IS_SYMLINK) && GLib.file_test(directory, GLib.FileTest.IS_DIR);
+}
+
+function isHelperDropDirectory(directory) {
+    return isDropDirectory(GLib.path_get_dirname(directory)) && isDropDirectory(directory);
+}
+
+function removeDrop(path) {
+    if (isHelperDropDirectory(GLib.path_get_dirname(path)) &&
+        !GLib.file_test(path, GLib.FileTest.IS_SYMLINK) && GLib.file_test(path, GLib.FileTest.IS_REGULAR))
+        GLib.unlink(path);
+}
+
+function removeDrops(directory) {
+    if (!isHelperDropDirectory(directory))
+        return;
+    let entries;
+    try {
+        entries = GLib.Dir.open(directory, 0);
+    } catch {
+        return;
+    }
+    let name;
+    while ((name = entries.read_name()) !== null)
+        removeDrop(`${directory}/${name}`);
+    entries.close();
+    if (isHelperDropDirectory(directory))
+        GLib.rmdir(directory);
+}
+
+function dropHelperIsRunning(pid) {
+    try {
+        const [, bytes] = GLib.file_get_contents(`/proc/${pid}/cmdline`);
+        const [command, ...args] = new TextDecoder().decode(bytes).split('\0');
+        return GLib.path_get_basename(command) === 'gjs' &&
+            args.some(arg => GLib.path_get_basename(arg) === 'magic-pointer-chromium.js');
+    } catch (error) {
+        // An unreadable command line may still belong to a live helper.
+        return !error.matches(GLib.FileError, GLib.FileError.NOENT);
+    }
+}
+
+function removeStaleDrops(root) {
+    if (!isDropDirectory(root))
+        return;
+    let entries;
+    try {
+        entries = GLib.Dir.open(root, 0);
+    } catch {
+        return;
+    }
+    let name;
+    while ((name = entries.read_name()) !== null)
+        if (/^[1-9]\d*$/.test(name) && !dropHelperIsRunning(name))
+            removeDrops(`${root}/${name}`);
+    entries.close();
+}
+
+function ensureDropDirectory(directory) {
+    if (GLib.file_test(directory, GLib.FileTest.IS_SYMLINK) ||
+        GLib.mkdir_with_parents(directory, 0o700) !== 0 || !isDropDirectory(directory) ||
+        GLib.chmod(directory, 0o700) !== 0)
+        throw new Error('Could not create the browser drop directory');
+}
+
+async function copyDrop(directory, path, cancellable) {
+    ensureDropDirectory(GLib.path_get_dirname(directory));
+    ensureDropDirectory(directory);
+    const name = GLib.path_get_basename(path);
+    const dot = name.lastIndexOf('.');
+    const extension = dot > 0 ? name.slice(dot) : '';
+    const copy = `${directory}/${GLib.uuid_string_random()}${extension}`;
+    const source = Gio.File.new_for_path(path);
+    const target = Gio.File.new_for_path(copy);
+    try {
+        await new Promise((resolve, reject) => source.copy_async(target, Gio.FileCopyFlags.NONE,
+            GLib.PRIORITY_DEFAULT, cancellable, null, (file, result) => {
+                try {
+                    resolve(file.copy_finish(result));
+                } catch (error) {
+                    reject(error);
+                }
+            }));
+        return copy;
+    } catch (error) {
+        removeDrop(copy);
+        throw error;
+    }
+}
+
 function run(browser) {
     const loop = new GLib.MainLoop(null, false);
     const cancellable = new Gio.Cancellable();
@@ -136,6 +246,10 @@ function run(browser) {
         command.push('--headless=new');
     else if (TEST && GLib.getenv('WAYLAND_DISPLAY'))
         command.push('--ozone-platform=wayland');
+    const dropRoot = browser.flatpak ? `${profile}/glint-drops` : null;
+    const dropDirectory = dropRoot ? `${dropRoot}/${new Gio.Credentials().get_unix_pid()}` : null;
+    if (dropRoot)
+        removeStaleDrops(dropRoot);
     const process = Gio.Subprocess.new(['gjs', '-m', scriptPath, '--browser', ...command,
         '--remote-debugging-pipe', `--app=${firstUrl}`],
     Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE);
@@ -150,10 +264,12 @@ function run(browser) {
     const launches = new Set();
     const startupTitles = new Set();
     const pendingHandOffs = new Set();
+    const dropCopies = new Set();
+    const keptDrops = new Map();
     let serial = 0, requestSerial = 0, pollSource = 0, titlePollSource = 0, closingSource = 0;
     let titlePolling = false;
     let stopped = false, closing = false, ready = false, opening = 0, sawProviderPage = false;
-    let pipeAnswered = false, orphanProfile = null;
+    let pipeAnswered = false, orphanProfile = null, pid;
     let buffer = new Uint8Array(0);
     let writes = Promise.resolve(), requests = Promise.resolve();
     const decoder = new TextDecoder();
@@ -202,7 +318,15 @@ function run(browser) {
         // Closing both ends also ends the browser if the helper is killed.
         pipeInput.close_async(GLib.PRIORITY_DEFAULT, null, finishClose);
         writes.finally(() => pipeOutput.close_async(GLib.PRIORITY_DEFAULT, null, finishClose));
-        loop.quit();
+        if (dropDirectory) {
+            // A cancelled copy can still be unwinding on a Gio worker.
+            Promise.allSettled(dropCopies).then(() => {
+                removeDrops(dropDirectory);
+                loop.quit();
+            });
+        } else {
+            loop.quit();
+        }
     }
 
     function finishClose(stream, result) {
@@ -453,9 +577,8 @@ function run(browser) {
 
     function launchApp(url, size) {
         // A running browser ignores --window-size on a forwarded launch; it applies when this starts it.
-        const launchCommand = command.filter(arg => !arg.startsWith('--window-size='));
-        const launch = Gio.Subprocess.new([...launchCommand, `--window-size=${size.width},${size.height}`,
-            `--app=${url}`], Gio.SubprocessFlags.STDOUT_SILENCE);
+        const launch = Gio.Subprocess.new(appLaunchCommand(command, browser.flatpak, pid, url, size),
+            Gio.SubprocessFlags.STDOUT_SILENCE);
         launches.add(launch);
         launch.wait_async(null, (source, result) => {
             source.wait_finish(result);
@@ -729,6 +852,9 @@ function run(browser) {
     function clearPending(record) {
         const request = record.pending;
         record.pending = null;
+        // The page can still read a dropped file after send, so copies last until the next hand-off.
+        if (request?.drops.size)
+            keptDrops.set(record.provider, [...request.drops.values()]);
         request?.resolveDone();
         if (request?.timeout)
             GLib.source_remove(request.timeout);
@@ -763,9 +889,32 @@ function run(browser) {
         });
     }
 
+    async function stageDrop(record, request, index, path) {
+        if (request.drops.has(index))
+            return request.drops.get(index);
+        const copying = copyDrop(dropDirectory, path, cancellable).then(copy => {
+            if (record.pending !== request) {
+                removeDrop(copy);
+                return null;
+            }
+            request.drops.set(index, copy);
+            return copy;
+        });
+        dropCopies.add(copying);
+        try {
+            return await copying;
+        } catch {
+            throw new Error('attachment');
+        } finally {
+            dropCopies.delete(copying);
+        }
+    }
+
     async function onStage(record, request, message) {
         if (record.pending !== request || message.id !== request.id || message.generation !== request.generation)
             return;
+        if (message.stage === 'sent')
+            clearPending(record);
         if (TEST && message.stage !== 'failed' || message.stage === 'sent')
             print(JSON.stringify({...message, handoff: request.handoff}));
         if (message.stage === 'composer') {
@@ -776,15 +925,30 @@ function run(browser) {
                 throw new Error('invalid-drop');
             const path = request.paths[message.index];
             request.failedIndex = message.index;
-            const data = {items: [], files: [path], dragOperationsMask: 1};
             if (message.retry && Number.isFinite(RETRY_DELAY) && RETRY_DELAY > 0)
                 await pauseDrop(request, RETRY_DELAY);
             if (record.pending !== request)
                 return;
-            const dropPoint = () => evaluate(record, `window.__andromedaHandoff?.id === ${request.id} &&
-                window.__andromedaHandoff.generation === ${request.generation}
-                ? window.__andromedaHandoff.dropPoint() : null`);
-            let point = await dropPoint() ?? {x: message.x, y: message.y};
+            if (!path)
+                throw new Error('invalid-drop');
+            const file = dropDirectory ? await stageDrop(record, request, message.index, path) : path;
+            if (record.pending !== request)
+                return;
+            const canRetry = () => evaluate(record, `(() => {
+                const token = window.__andromedaHandoff;
+                return token?.id === ${request.id} && token.generation === ${request.generation} &&
+                    token.canRetry(${message.index}, ${message.dropSerial});
+            })()`);
+            const dropPoint = async () => {
+                if ((message.retry && !await canRetry()) || record.pending !== request)
+                    return null;
+                return await evaluate(record, `window.__andromedaHandoff?.id === ${request.id} &&
+                    window.__andromedaHandoff.generation === ${request.generation}
+                    ? window.__andromedaHandoff.dropPoint() : null`) ?? {x: message.x, y: message.y};
+            };
+            let point = await dropPoint();
+            if (!point || record.pending !== request)
+                return;
             if (point.covered && !request.escaped.has(message.index)) {
                 request.escaped.add(message.index);
                 for (const type of ['keyDown', 'keyUp']) {
@@ -800,18 +964,17 @@ function run(browser) {
                     await pauseDrop(request, 100);
                     if (record.pending !== request)
                         return;
-                    point = await dropPoint() ?? {x: message.x, y: message.y};
+                    point = await dropPoint();
+                    if (!point || record.pending !== request)
+                        return;
                 } while (point.covered && GLib.get_monotonic_time() < deadline);
             }
-            if (!path || !Number.isFinite(point.x) || !Number.isFinite(point.y))
+            if (!Number.isFinite(point.x) || !Number.isFinite(point.y))
                 throw new Error('invalid-drop');
+            const data = {items: [], files: [file], dragOperationsMask: 1};
             let dropped = false;
             for (const type of ['dragEnter', 'dragOver', 'drop']) {
-                if (message.retry && !await evaluate(record, `(() => {
-                    const token = window.__andromedaHandoff;
-                    return token?.id === ${request.id} && token.generation === ${request.generation} &&
-                        token.canRetry(${message.index}, ${message.dropSerial});
-                })()`))
+                if (type !== 'dragEnter' && message.retry && !await canRetry())
                     return;
                 if (record.pending !== request)
                     return;
@@ -840,8 +1003,6 @@ function run(browser) {
             // Read the synchronous sent report before a submit can replace the document.
             for (const report of queue ?? [])
                 await onStage(record, request, report);
-        } else if (message.stage === 'sent') {
-            clearPending(record);
         } else if (message.stage === 'failed' || message.stage === 'attachment-failed') {
             request.failedIndex = message.index ?? request.failedIndex;
             fail(record, request, message.reason ?? (message.stage === 'attachment-failed' ? 'attachment' : 'error'));
@@ -921,6 +1082,9 @@ function run(browser) {
                 request.resolveDone();
                 return;
             }
+            for (const copy of keptDrops.get(provider) ?? [])
+                removeDrop(copy);
+            keptDrops.delete(provider);
             record.pending = request;
             request.timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
                 Math.max(1, Math.ceil((request.deadline - GLib.get_monotonic_time()) / 1000)), () => {
@@ -976,7 +1140,8 @@ function run(browser) {
                     url && !stopped && !closing) {
                     const request = {id: ++requestSerial, handoff: message.handoff, delivered: false,
                         signIn: message.signIn === true,
-                        generation: 0, text: message.text, paths: message.signIn === true ? [] : message.images, escaped: new Set(),
+                        generation: 0, text: message.text, paths: message.signIn === true ? [] : message.images,
+                        escaped: new Set(), drops: new Map(),
                         size: Number.isInteger(message.placement?.width) && message.placement.width > 0 &&
                             Number.isInteger(message.placement?.height) && message.placement.height > 0
                             ? {width: message.placement.width, height: message.placement.height}
@@ -1004,14 +1169,19 @@ function run(browser) {
     });
     (async () => {
         const {processInfo} = await cdp('SystemInfo.getProcessInfo');
-        const pid = processInfo.find(info => info.type === 'browser')?.id;
+        pid = processInfo.find(info => info.type === 'browser')?.id;
+        if (pid && browser.flatpak)
+            pid = hostPidFor(pid, profile, chromiumProcessEntries(profile));
         if (!pid)
             throw new Error('Browser process id unavailable');
         await cdp('Target.setDiscoverTargets', {discover: true});
         if (stopped)
             return;
         ready = true;
-        print(JSON.stringify({engine: 'chromium', pid, browser: browser.name}));
+        print(JSON.stringify({engine: 'chromium', pid, browser: browser.name,
+            ...(browser.flatpak ? {flatpak: browser.flatpak} : {})}));
+        if (browser.flatpak)
+            limitFlatpakScope(pid);
         read();
     })().catch(error => {
         if (!stopped) {
@@ -1039,7 +1209,7 @@ if (ARGV[0] === '--browser') {
                 (pid, signal) => {
                     if (TEST)
                         print(JSON.stringify({stage: 'orphan', pid, signal}));
-                }))
+                }, {flatpak: browser.flatpak}))
                 result = run(browser);
             if (!result.ready)
                 print(JSON.stringify({engine: null, reason: 'start-failed'}));

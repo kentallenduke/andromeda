@@ -2,8 +2,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {io} from '../lib/appColors.js';
-import {readBuildCommit, readUpdateState, runUpdateWorker, UpdateState, updateReceiveGate, updateStateDirectory,
-    updateSourceDirectory, updateWorkerAvailable, validateUpdateState} from '../lib/updateState.js';
+import {readBuildCommit, readUpdateState, runUpdateWorker, UpdateState, updateReceiveGate, updateReleasesFile,
+    updateStateDirectory, updateSourceDirectory, updateWorkerAvailable, validateUpdateState} from '../lib/updateState.js';
 
 function assert(condition, message) {
     if (!condition)
@@ -75,6 +75,14 @@ try {
         onChanged?.();
     });
     assert(GLib.file_test(path, GLib.FileTest.IS_DIR), 'Creates directory before monitoring');
+    const notesPath = `${path}/whats-new-${sha}.json`;
+    assert(updateReleasesFile(sha) === null, 'A commit without a release notes file has no path');
+    GLib.file_set_contents(notesPath, '{}');
+    GLib.file_set_contents(`${path}/whats-new-invalid.json`, '{}');
+    assert(updateReleasesFile(sha) === notesPath && updateReleasesFile(sha, path) === notesPath,
+        'Finds notes for a commit in the selected state directory');
+    assert(updateReleasesFile(sha, root) === null && updateReleasesFile('invalid') === null &&
+        updateReleasesFile(null) === null, 'Requires both a commit target and a file in the given directory');
     const waitFor = phase => new Promise((resolve, reject) => {
         source = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2000, () => {
             source = 0;

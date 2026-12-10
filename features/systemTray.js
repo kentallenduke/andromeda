@@ -10,6 +10,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {HoverTooltip} from '../lib/hoverTooltip.js';
+import {addCompactButton} from '../lib/compactCircle.js';
 import {easeActor, STANDARD} from '../lib/motion.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
@@ -37,7 +38,7 @@ export class SystemTrayFeature {
         this._icons = new TrayIcons();
         this._panel = new PanelMenu.Button(0.5, 'System tray');
         this._panel.accessible_name = 'System tray';
-        this._panel.add_style_class_name('chromeos-compact-button');
+        addCompactButton(this._panel, Main.panel, St.ThemeContext.get_for_stage(global.stage));
         this._panel.add_style_class_name('andromeda-system-tray-button');
         const stack = new St.Widget({layout_manager: new Clutter.BinLayout(),
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});

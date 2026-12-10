@@ -63,6 +63,7 @@ function device(id, name, type, paired = false) {
     const proxy = new Proxy(Object.fromEntries(Object.entries({Id: id, Name: name, Type: type,
         Paired: paired, Connected: paired, Reachable: true, PairState: '', VerificationKey: ''})
         .map(([key, value]) => [key, new GLib.Variant(typeof value === 'boolean' ? 'b' : 's', value)])));
+    proxy.g_name_owner = manager.owner;
     const object = {proxy, get_object_path: () => path,
         get_interface: iface => iface === `${CONNECT_INTERFACE}.Device` ? proxy : null};
     manager.objects.push(object);
@@ -95,21 +96,26 @@ assert(adapter.list.find(item => item.id === 'z').quickShareTrusted, 'trust read
 const paths = ['/tmp/one', '/tmp/two'];
 const sendToken = new Gio.Cancellable();
 paired.proxy.reply = new GLib.Variant('(s)', ['linked-id']);
-assert(await adapter.prepareFiles('z', paths, sendToken) === 'linked-id', 'Device.PrepareFiles returns the transfer id');
+assert(await adapter.prepareFiles('z', paths, manager.owner, sendToken) === 'linked-id', 'Device.PrepareFiles returns the transfer id');
 const sendCall = paired.proxy.calls.at(-1);
 assert(sendCall.method === 'PrepareFiles' && sendCall.parameters.get_type_string() === '(as)' &&
     JSON.stringify(sendCall.parameters.deep_unpack()) === JSON.stringify([paths]) &&
     sendCall.flags === Gio.DBusCallFlags.NO_AUTO_START && sendCall.cancellable === sendToken,
 'Device.PrepareFiles sends the exact path array on the paired device proxy');
+const beforeReplacement = paired.proxy.calls.length;
+paired.proxy.g_name_owner = ':1.replacement';
+assert(!await adapter.prepareFiles('z', paths, manager.owner, sendToken) && paired.proxy.calls.length === beforeReplacement,
+    'the device proxy must still belong to the Quick Share owner before preparing');
+paired.proxy.g_name_owner = manager.owner;
 delete paired.proxy.reply;
 paired.proxy.error = new Error('send failed');
-assert(!await adapter.prepareFiles('z', paths, sendToken), 'a failed send reports no transfer id');
+assert(!await adapter.prepareFiles('z', paths, manager.owner, sendToken), 'a failed send reports no transfer id');
 delete paired.proxy.error;
 const beforeOffline = paired.proxy.calls.length;
 paired.proxy.set('Connected', 'b', false);
-assert(!await adapter.prepareFiles('z', paths, sendToken) && paired.proxy.calls.length === beforeOffline,
+assert(!await adapter.prepareFiles('z', paths, manager.owner, sendToken) && paired.proxy.calls.length === beforeOffline,
     'a reachable but disconnected device cannot send');
-assert(!await adapter.prepareFiles('a', paths, sendToken) && !unpaired.proxy.calls.some(call => call.method === 'PrepareFiles'),
+assert(!await adapter.prepareFiles('a', paths, manager.owner, sendToken) && !unpaired.proxy.calls.some(call => call.method === 'PrepareFiles'),
     'an unpaired device cannot send');
 paired.proxy.set('Connected', 'b', true);
 await tick();

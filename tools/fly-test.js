@@ -56,7 +56,9 @@ const assertCenteredReset = (widget, s) => {
 const setTimelineBezier = (transition, ...curve) => { transition.curve = curve; };
 const motion = e.load('lib/motion.js', 'EMPHASIZED_DECELERATE');
 const flySource = plain('lib/widgets/fly.js');
-const bindings = {...e.bindings, ...motion, setTimelineBezier};
+const math = Object.create(Math);
+math.random = () => { throw new Error('Fly test requires an injected random source'); };
+const bindings = {...e.bindings, ...motion, setTimelineBezier, Math: math};
 const {FlyWidget, FlyState, clampFly, startlesFly, flyAllowed, nearestFlyEdge, drawFly, getRuntime} =
     new Function(...Object.keys(bindings), `${flySource}; return {
         FlyWidget, FlyState, clampFly, startlesFly, flyAllowed, nearestFlyEdge, drawFly, getRuntime: () => shared};`)(...Object.values(bindings));
@@ -109,8 +111,8 @@ const event = (type, slot = 0, button = 1) => ({type: () => type, get_button: ()
     get_coords: () => [200, 200], get_event_sequence: () => ({get_slot: () => slot})});
 let menus = 0;
 const saves = [], bSaves = [];
-const a = new FlyWidget({showItemMenu: () => menus++, config: {other: 'keep'}, saveConfig: config => saves.push(config)});
-const b = new FlyWidget({saveConfig: config => bSaves.push(config)});
+const a = new FlyWidget({random: () => 0.75, showItemMenu: () => menus++, config: {other: 'keep'}, saveConfig: config => saves.push(config)});
+const b = new FlyWidget({random: () => 0.5, saveConfig: config => bSaves.push(config)});
 a.x = a.y = 100; b.x = 400; b.y = 300;
 for (const widget of [a, b]) { e.allocate(widget, 96, 96); e.mapped(widget, true); }
 assert(e.idles.size === 2 && !e.laters.size && !e.timers.size && !getRuntime()._timeline, 'first geometry waits for idle without a redraw or clock');
@@ -142,8 +144,9 @@ assert(a._flies[0]._state.mode === 'resting' && !e.laters.size && !e.idles.size,
 e.tick(10); e.setPointer([a._flies[0]._state.x + 50, a._flies[0]._state.y]); e.tracker.emit('position-invalidated');
 assert(a._flies[0]._state.mode === 'resting', 'speed uses consecutive samples, including a slow sample near the fly');
 e.tick(10); e.setPointer([a._flies[0]._state.x + 20, a._flies[0]._state.y]); e.tracker.emit('position-invalidated');
-assert(a._flies[0]._state.mode === 'flying' && a._flies[0]._state.duration >= 1.5 && a._flies[0]._state.duration <= 3 && getRuntime()._timeline?.running,
-    'fast approach inside 60 dp takes off for 1.5–3 s without waiting for a frame');
+assert(a._flies[0]._state.mode === 'flying' && a._flies[0]._state.duration === 2.625 &&
+    a._flies[0]._state.speed === 512.5 && getRuntime()._timeline?.running,
+'fast approach inside 60 dp uses the injected duration and speed without waiting for a frame');
 assert(e.tracker.signals.length === 1, 'another resting fly retains the shared tracker');
 b._flies[0]._begin('flying');
 assert(e.tracker.signals.length === 1 && e.timelines.filter(timeline => timeline.running).length === 1 && !e.timers.size,
@@ -151,7 +154,6 @@ assert(e.tracker.signals.length === 1 && e.timelines.filter(timeline => timeline
 for (let i = 0; i < 300 && getRuntime()._timeline; i++) e.frame();
 assert(!getRuntime()._timeline && [a, b].every(widget => widget._flies[0]._state.mode === 'resting'), 'landed flies stop the actual shared ticker');
 assert(e.timers.size === 2, 'landing arms one rest deadline per fly');
-a._flies[0]._state.random = () => 0.8;
 a._flies[0]._begin('walking');
 assert(getRuntime()._timeline?.running, 'walking uses the shared frame clock');
 for (let i = 0; i < 130 && a._flies[0]._state.mode === 'walking'; i++) e.frame();
@@ -212,7 +214,6 @@ a.get_context = context;
 e.flushIdle();
 a.emit('repaint'); a._flies[0]._fly.emit('repaint');
 b._flies[0]._begin('flying'); e.frame();
-b._flies[0]._state.random = () => 0.5;
 const flyingSpot = {x: b._flies[0]._state.x, y: b._flies[0]._state.y, heading: b._flies[0]._state.heading};
 assert(b._flies[0]._event(event(e.clutter.EventType.BUTTON_PRESS)) && b.isSquashed() &&
     Object.entries(flyingSpot).every(([key, value]) => b._flies[0]._state[key] === value), 'primary click squashes a flying fly on the spot and is consumed');
@@ -224,7 +225,7 @@ a.callFlyHome(); a._flies[0]._begin('flying');
 assert(JSON.stringify(a._flies[0]._state) === dead && !e.timers.size, 'squashed fly remains indefinitely, including stale recall and state transitions');
 
 const restoredSaves = [];
-const restored = new FlyWidget({config: JSON.parse(JSON.stringify(persisted)), saveConfig: config => restoredSaves.push(config)});
+const restored = new FlyWidget({random: () => 0.5, config: JSON.parse(JSON.stringify(persisted)), saveConfig: config => restoredSaves.push(config)});
 restored.x = 800; restored.y = 500;
 e.allocate(restored, 96, 96); e.mapped(restored, true); e.flushIdle();
 assert(restored.isSquashed() && restored._flies[0]._state.x === spot.x && restored._flies[0]._state.y === spot.y &&
@@ -261,7 +262,7 @@ for (const [saved, expected, monitor, changed] of [
     [{x: 1700, y: 260, angle: 0.3, monitor: 0}, {x: 1700, y: 296}, 1, true],
 ]) {
     const writes = [];
-    const widget = new FlyWidget({config: {squashed: [saved]}, saveConfig: config => writes.push(config)});
+    const widget = new FlyWidget({random: () => 0.5, config: {squashed: [saved]}, saveConfig: config => writes.push(config)});
     e.allocate(widget, 96, 96); e.mapped(widget, true); e.flushIdle();
     assert(widget._flies[0]._monitor === monitor && widget._flies[0]._state.x === expected.x && widget._flies[0]._state.y === expected.y &&
         widget._flies[0]._state.heading === saved.angle, 'restore uses the saved work area, or clamps missing/outside points to the primary monitor');
@@ -339,10 +340,9 @@ e.settings.enable_animations = false; e.settings.emit('notify::enable-animations
 assert([a, b].every(widget => widget._flies[0]._state.parked && !widget._flies[0]._fly.visible) && !getRuntime()._timeline &&
     !e.timers.size && !e.tracker.signals.length, 'reduced motion rests on home card without external actor or clocks');
 a.emit('repaint');
-const still = new FlyWidget();
+const still = new FlyWidget({random: () => 0.5});
 e.allocate(still, 96, 96); e.mapped(still, true); e.flushIdle();
 const sugarSpot = {x: still._flies[0]._state.x, y: still._flies[0]._state.y, heading: still._flies[0]._state.heading};
-still._flies[0]._state.random = () => 0.5;
 still._flies[0]._event(event(e.clutter.EventType.BUTTON_PRESS));
 assert(still.isSquashed() && still._flies[0]._fly.visible && !still._flies[0]._fly.eases && still._flies[0]._fly.scale_x === 1.3 && still._flies[0]._fly.scale_y === 0.7 &&
     !e.timers.size && !getRuntime()._timeline && !e.tracker.signals.length, 'with animations off, squash becomes flat immediately without an ease or sources');
@@ -401,8 +401,10 @@ assert(nearestFlyEdge({x: 450, y: 50}, screen).y === 0 && nearestFlyEdge({x: 980
 
 // Rev 8: old count settings never create another fly or survive a config save.
 e.setWorkArea({x: 0, y: 36, width: 1600, height: 900});
+e.setPointer([0, 999]);
 const singleSaves = [];
-const single = new FlyWidget({config: {flies: 2, other: 'kept'}, saveConfig: config => singleSaves.push(config)});
+let arrivalRoll = 0;
+const single = new FlyWidget({random: () => arrivalRoll, config: {flies: 2, other: 'kept'}, saveConfig: config => singleSaves.push(config)});
 e.allocate(single, 96, 96); e.mapped(single, true); e.flushIdle();
 const [firstFly] = single._flies;
 assert(single._flies.length === 1 && firstFly._state.parked && firstFly._state.x === single._home().x &&
@@ -413,7 +415,6 @@ single.setConfig({flies: 2, other: 'kept'}); e.flushIdle();
 assert(single._flies.length === 1 && single._flies[0] === instance && firstFly._fly === flyActor &&
     singleSaves.length === 1 && !('flies' in singleSaves[0]) && singleSaves[0].other === 'kept',
     'config saves discard the old count without resizing or replacing the fly');
-firstFly._state.random = () => 0;
 firstFly._begin('grooming');
 assert(e.timers.size === 1 && [...e.timers.values()][0].delay === 90 && !getRuntime()._timeline,
     'rub hands uses one 90 ms timeout chain');
@@ -431,45 +432,60 @@ assert(single.isSquashed() && single._config.squashed.length === 1 && single.acc
     single._resetLabel.text === 'Reset fly' && !e.timers.size && !getRuntime()._timeline && !e.tracker.signals.length,
     'the single squash persists, exposes Reset fly and leaves no running sources');
 menuRows(single)[0].callback(); e.flushIdle();
-assert(!single.isSquashed() && single._flies[0]._state.parked && flyActor.destroyed && single._config.other === 'kept',
-    'Reset fly clears the squash and restores a fresh fly on its home');
+assert(!single.isSquashed() && firstFly._state.parked && firstFly._state.duration === 4 && flyActor.destroyed && single._config.other === 'kept',
+    'Reset fly clears the squash and restores a fresh fly with the seeded rest duration');
 
-// Leaving fades only in its last 600 ms; absence has one timeout and no pick.
-firstFly._begin('leaving', {duration: 1.2});
-for (let i = 0; i < 6; i++) e.frame(100);
-assert(firstFly._fly.opacity === 255, 'leaving stays opaque before the last 600 ms');
-for (let i = 0; i < 3; i++) e.frame(100);
-assert(firstFly._fly.opacity > 0 && firstFly._fly.opacity < 255, 'leaving eases out during its last 600 ms');
-for (let i = 0; i < 4 && firstFly._state.mode !== 'away'; i++) e.frame(100);
-const awayTimer = e.timers.get(firstFly._timer);
-assert(firstFly._state.mode === 'away' && !firstFly._fly.visible && firstFly._fly.opacity === 0 && !firstFly._fly.reactive &&
-    awayTimer.delay >= 20000 && awayTimer.delay <= 180000 && e.timers.size === 1 && !getRuntime()._timeline && single.isAway(),
+// The monitor extends beyond the work area, so every edge produces a flight path.
+const singleMonitor = e.layoutManager.monitors[0];
+e.layoutManager.monitors[0] = {...singleMonitor, x: 0, y: 0, width: 1600, height: 1000};
+for (const [seed, axis, edge] of [[0, 'x', 16], [0.25, 'x', 1584], [0.5, 'y', 16], [0.75, 'y', 984], [1 - Number.EPSILON, 'y', 984]]) {
+    arrivalRoll = seed;
+    firstFly._begin('leaving', {duration: 1.2});
+    for (let i = 0; i < 6; i++) e.frame(100);
+    assert(firstFly._fly.opacity === 255, 'leaving stays opaque before the last 600 ms');
+    for (let i = 0; i < 3; i++) e.frame(100);
+    assert(firstFly._fly.opacity > 0 && firstFly._fly.opacity < 255, 'leaving eases out during its last 600 ms');
+    for (let i = 0; i < 4 && firstFly._state.mode !== 'away'; i++) e.frame(100);
+    const awayTimer = e.timers.get(firstFly._timer);
+    assert(firstFly._state.mode === 'away' && !firstFly._fly.visible && firstFly._fly.opacity === 0 && !firstFly._fly.reactive &&
+        awayTimer.delay >= 20000 && awayTimer.delay <= 180000 && e.timers.size === 1 && !getRuntime()._timeline && single.isAway(),
     'away fly hides with exactly one 20 s–3 min return timeout and no frame source');
-const noPicks = [];
-firstFly._fly.vfunc_pick({log_pick: box => noPicks.push(box)});
-assert(!noPicks.length && !firstFly._event(event(e.clutter.EventType.BUTTON_PRESS)) && !firstFly.isSquashed() &&
-    !startlesFly(firstFly._state, firstFly._state.x, firstFly._state.y, 1e5), 'invisible away fly cannot pick, squash or startle');
-e.overview.emit('showing');
-assert(!e.timers.size && !getRuntime()._timeline && !firstFly._fly.visible, 'overview suspends the absence deadline');
-e.tick(1000);
-e.overview.emit('hidden'); e.flushIdle();
-assert(firstFly._state.mode === 'away' && !firstFly._fly.visible && e.timers.size === 1 && !getRuntime()._timeline,
-    'showing the desktop resumes the single absence timeout without making the fly visible');
-const awayState = JSON.stringify(firstFly._state);
-e.tick(awayTimer.delay - 1);
-assert(JSON.stringify(firstFly._state) === awayState && !getRuntime()._timeline, 'absence does no work before its single deadline');
-e.tick(1);
-assert(firstFly._state.mode === 'arriving' && firstFly._fly.visible && firstFly._fly.opacity === 0 &&
-    !e.timers.has(firstFly._timer) && getRuntime()._timeline?.running, 'deadline starts an arrival just inside a random edge at zero opacity');
-firstFly._fly.vfunc_pick({log_pick: box => noPicks.push(box)});
-assert(!noPicks.length, 'zero-opacity arrival also has an empty pick');
-for (let i = 0; i < 3; i++) e.frame(100);
-assert(firstFly._fly.opacity > 0 && firstFly._fly.opacity < 255, 'arrival eases in during its first 600 ms');
-for (let i = 0; i < 3; i++) e.frame(100);
-assert(firstFly._fly.opacity === 255, 'arrival reaches full opacity at 600 ms');
-for (let i = 0; i < 45 && firstFly._state.mode === 'arriving'; i++) e.frame(100);
-assert(firstFly._state.mode === 'resting' && !firstFly._state.parked && !getRuntime()._timeline &&
-    firstFly._state.x >= firstFly._bounds.x && firstFly._state.y >= firstFly._bounds.y, 'natural curved arrival lands in the work area and stops frames');
+    const noPicks = [];
+    firstFly._fly.vfunc_pick({log_pick: box => noPicks.push(box)});
+    assert(!noPicks.length && !firstFly._event(event(e.clutter.EventType.BUTTON_PRESS)) && !firstFly.isSquashed() &&
+        !startlesFly(firstFly._state, firstFly._state.x, firstFly._state.y, 1e5), 'invisible away fly cannot pick, squash or startle');
+    e.overview.emit('showing');
+    assert(!e.timers.size && !getRuntime()._timeline && !firstFly._fly.visible, 'overview suspends the absence deadline');
+    e.tick(1000);
+    e.overview.emit('hidden'); e.flushIdle();
+    assert(firstFly._state.mode === 'away' && !firstFly._fly.visible && e.timers.size === 1 && !getRuntime()._timeline,
+        'showing the desktop resumes the single absence timeout without making the fly visible');
+    const awayState = JSON.stringify(firstFly._state);
+    e.tick(awayTimer.delay - 1);
+    assert(JSON.stringify(firstFly._state) === awayState && !getRuntime()._timeline, 'absence does no work before its single deadline');
+    e.tick(1);
+    const {x, y, target, duration, speed} = firstFly._state;
+    assert(firstFly._state.mode === 'arriving' && firstFly._state[axis] === edge && duration === 1 + seed * 3 &&
+        speed === 250 + seed * 350 && firstFly._fly.visible && firstFly._fly.opacity === 0 &&
+        !e.timers.has(firstFly._timer) && getRuntime()._timeline?.running,
+    `seed ${seed} starts an arrival at the expected edge, duration and speed at zero opacity`);
+    firstFly._fly.vfunc_pick({log_pick: box => noPicks.push(box)});
+    assert(!noPicks.length, 'zero-opacity arrival also has an empty pick');
+    for (let i = 0; i < 3; i++) e.frame(100);
+    assert(firstFly._fly.opacity > 0 && firstFly._fly.opacity < 255, 'arrival eases in during its first 600 ms');
+    assert((target.x - x) * (firstFly._state.y - y) - (target.y - y) * (firstFly._state.x - x) > 0,
+        `seed ${seed} follows a curved arrival path`);
+    for (let i = 0; i < 3; i++) e.frame(100);
+    assert(firstFly._fly.opacity === 255, 'arrival reaches full opacity at 600 ms');
+    for (let i = 0; i < 45 && firstFly._state.mode === 'arriving'; i++) e.frame(100);
+    const bounds = firstFly._bounds;
+    assert(firstFly._state.mode === 'resting' && !firstFly._state.parked && !getRuntime()._timeline &&
+        firstFly._state.x === target.x && firstFly._state.y === target.y &&
+        target.x >= bounds.x + 16 && target.x <= bounds.x + bounds.width - 16 &&
+        target.y >= bounds.y + 16 && target.y <= bounds.y + bounds.height - 16,
+    `seed ${seed} lands at its target in the work area and stops frames`);
+}
+e.layoutManager.monitors[0] = singleMonitor;
 firstFly._begin('away');
 assert(e.timers.size === 1 && !getRuntime()._timeline && !e.tracker.signals.length && single.isAway(),
     'an absent fly owns one return deadline without a ticker or pointer tracker');
@@ -495,7 +511,7 @@ e.settings.enable_animations = true;
 const oldSaved = {x: 200, y: 180, angle: 0.3, monitor: 0};
 for (const saved of [oldSaved, [oldSaved, {x: 500, y: 500, angle: 2, monitor: 0}], [null, oldSaved]]) {
     const migrationSaves = [];
-    const migrated = new FlyWidget({config: {flies: 2, squashed: saved}, saveConfig: config => migrationSaves.push(config)});
+    const migrated = new FlyWidget({random: () => 0.5, config: {flies: 2, squashed: saved}, saveConfig: config => migrationSaves.push(config)});
     e.allocate(migrated, 96, 96); e.mapped(migrated, true); e.flushIdle();
     const expected = Array.isArray(saved) ? saved[0] : saved;
     assert(migrated._flies.length === 1 && migrated._config.squashed.length === 1 &&
@@ -525,7 +541,8 @@ for (const s of [1, 2]) {
     e.setScale(s);
     e.setWorkArea({x: 0, y: 0, width: 1600 * s, height: 1000 * s});
     e.setPointer([0, 0]);
-    const widget = new FlyWidget();
+    let roll = 0.5;
+    const widget = new FlyWidget({random: () => roll});
     widget.x = 500 * s; widget.y = 300 * s;
     e.allocate(widget, 96 * s, 96 * s); e.mapped(widget, true); e.flushIdle();
     const [one] = widget._flies;
@@ -556,7 +573,7 @@ for (const s of [1, 2]) {
     assert(one._state.mode === 'resting' && one._state.x === home.x && one._state.y === home.y &&
         !one._state.parked && !widget.isAway() && !getRuntime()._timeline && e.timers.size === 1,
     'exactly 80 dp permits landing on sugar and resumes an ordinary rest deadline');
-    one._state.random = () => 0;
+    roll = 0;
     e.tick(e.timers.get(one._timer).delay);
     assert(one._state.mode === 'walking' && getRuntime()._timeline?.running,
         'a called-home fly leaves rest for its normal weighted life, without another recall or reset');
@@ -564,7 +581,7 @@ for (const s of [1, 2]) {
     pointerAt(one._state.x + 200 * s, one._state.y);
     e.tick(1000); pointerAt(one._state.x + 50 * s, one._state.y);
     e.tick(1000); pointerAt(one._state.x, one._state.y);
-    one._state.random = () => 0.5;
+    roll = 0.5;
     assert(one._state.mode === 'resting' && one._event(event(e.clutter.EventType.BUTTON_PRESS)) && one.isSquashed(),
         'a slow pointer approach can still squash a resting fly after it was called home');
 
@@ -593,11 +610,10 @@ for (const s of [1, 2]) {
 
     // The bounded fallback chooses the farthest usable point of the card.
     e.setPointer([0, 0]);
-    const fallback = new FlyWidget();
+    const fallback = new FlyWidget({random: () => 0.5});
     fallback.x = 500 * s; fallback.y = 300 * s;
     e.allocate(fallback, 96 * s, 96 * s); e.mapped(fallback, true); e.flushIdle();
     for (const fly of fallback._flies) {
-        fly._state.random = () => 0.5;
         fly._state.x = 900 * s; fly._state.y = 600 * s;
         fly._begin('flying');
     }
@@ -647,14 +663,13 @@ const seeded = seed => () => {
 };
 const sampleMisses = seed => {
     e.setPointer([500, 400]);
-    const widget = new FlyWidget(), random = seeded(seed), outcomes = [];
+    const widget = new FlyWidget({random: seeded(seed)}), outcomes = [];
     widget.x = 460; widget.y = 360;
     e.allocate(widget, 80, 80); e.mapped(widget, true); e.flushIdle();
     for (let i = 0; i < 2048; i++) {
         const fly = widget._flies[0];
         if (widget.isSquashed()) { widget.resetFly(); e.flushIdle(); }
         else fly._park();
-        fly._state.random = random;
         const touch = i % 2 === 0;
         assert(fly._event(event(touch ? e.clutter.EventType.TOUCH_BEGIN : e.clutter.EventType.BUTTON_PRESS, 9)),
             'each live click or tap is consumed, including misses');
@@ -683,13 +698,13 @@ for (const s of [1, 1.667, 2]) {
     for (const [x, y] of [[40, 40], [800, 500], [1560, 960]]) {
         const origin = {x: x * s, y: y * s};
         e.setPointer([origin.x, origin.y]);
-        const widget = new FlyWidget();
+        let roll = () => 0.5;
+        const widget = new FlyWidget({random: () => roll()});
         widget.x = origin.x - 40 * s; widget.y = origin.y - 40 * s;
         e.allocate(widget, 80 * s, 80 * s); e.mapped(widget, true); e.flushIdle();
         const fly = widget._flies[0];
         const random = seeded(6);
-        let first = true;
-        fly._state.random = () => { if (first) { first = false; return 0.349999; } return random(); };
+        roll = () => { roll = random; return 0.349999; };
         assert(fly._event(event(e.clutter.EventType.BUTTON_PRESS)) && fly._state.mode === 'escaping' &&
             fly._state.speed === 900 && fly._state.duration === 0.4 && !widget.isSquashed(),
         'a roll just below 35% escapes at 900 dp/s for 0.4 s without squashing');
@@ -716,12 +731,13 @@ for (const s of [1, 1.667, 2]) {
 e.setScale(1);
 e.setWorkArea({x: 0, y: 0, width: 1600, height: 1000});
 e.setPointer([800, 500]);
-const silent = new FlyWidget({config: {other: 'kept'}});
+let silentRoll = 0;
+const silent = new FlyWidget({random: () => silentRoll, config: {other: 'kept'}});
 silent.x = 760; silent.y = 460;
 e.allocate(silent, 80, 80); e.mapped(silent, true); e.flushIdle();
 const escapingFly = silent._flies[0];
 const escapeClick = () => {
-    escapingFly._state.random = () => 0;
+    silentRoll = 0;
     return escapingFly._event(event(e.clutter.EventType.BUTTON_PRESS));
 };
 assert(escapeClick() && escapingFly._state.mode === 'escaping' && !silent.isSquashed() && soundPlayerCalls === 0,
@@ -737,7 +753,7 @@ assert(!escapingFly._event(event(e.clutter.EventType.BUTTON_PRESS)) &&
     !escapingFly._event(event(e.clutter.EventType.TOUCH_BEGIN, 11)),
     'a fully transparent arrival cannot be clicked');
 escapingFly._park();
-escapingFly._state.random = () => 0.35;
+silentRoll = 0.35;
 assert(escapingFly._event(event(e.clutter.EventType.BUTTON_PRESS)) && silent.isSquashed(),
     'a roll exactly at 35% squashes');
 silent.resetFly(); e.flushIdle();

@@ -59,6 +59,8 @@ Spec 71 (2026-11-18) strengthens the top bar scrim over busy wallpapers: when th
 
 Spec 115 (2026-12-06) adds lock screen clock styles: ten original faces (Adwaita Sans/Mono, analog, weather, and bundled OFL Caveat and Fredoka), Android's nine clock colors with a tone slider, and Large/Small size, picked on the Lock & Login preferences page. Lock screen only; the login screen keeps the default clock.
 
+[Spec 121](121-at-a-glance.md) (2026-12-09) adds Android's At a Glance: when an event is 30 min away or under way, it replaces the weather on the top bar clock and on the lock screen's date row. It also gets a card in the calendar's Day view and a state in the At a Glance widget (a headline layout at two rows). Focus sessions show in the calendar and the widget. Key `glance-hide-details` (row "Hide event details") keeps titles off the top bar and the lock screen. Later revisions add flights, time to leave and packages. Check: `gjs -m tools/glance-test.js`.
+
 Spec 01 Rev (2026-11-16) turns the full-width "N apps are active" row into a regular Active apps tile (board ActiveAppsTile) that moves, resizes and removes like any other tile.
 
 Spec 74 (2026-11-20) builds Computer in Files as Andromeda's own clean-room work: a Computer page with drive groups, usage bars and pinned folders, storage breakdown with Free up space, eject help and drive health notifications, the phone as a drive, folder sizes, Copy path, sidebar customization and a hybrid column view with preview. Nobody reads the removed third-party plugin's code (see the spec's clean-room rule).
@@ -117,6 +119,12 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 [Spec 112](112-keyboard-shortcuts.md) (2026-12-06) adds a Keyboard page to preferences: Andromeda, desk, window, taskbar, system and accessibility shortcuts as keycap rows, an Edit shortcut dialog (add, remove, record with system shortcuts inhibited, conflict Replace, reset), GNOME custom shortcuts and Reset all. The typed shortcut entry rows on other pages become the same keycap rows.
 
 [Spec 117](117-right-to-left.md) (2026-12-07) fixes right-to-left reading order, spacing, alignment and input in the app drawer, notifications, end-session dialogs, Quick Settings, top bar, taskbar and system tray. Rev 2 mirrors the app grid, the widget gallery and the Up next widget, and aligns app-supplied text by its own direction.
+
+[Spec 118](118-keyboard-menu.md) (2026-12-09) turns the input-source (language) menu into the Googlebook Keyboard panel: a "Keyboard" header with layout and settings icon buttons, one rounded row per source with its short name, the current source filled with the accent, and IBus properties below in the same row shape. Always on, no key.
+
+[Spec 119](119-a11y-menu.md) (2026-12-09) turns the top-bar accessibility menu into the Keyboard menu's Googlebook panel: an "Accessibility" header with a settings button, and one connected list of rows with an icon, the name and the stock switch, the icon in the accent while on. It extracts the panel shared with spec 118 into `lib/menuPanel.js`. Always on, no key.
+
+[Spec 120](120-top-bar-large-text.md) (2026-12-09) makes the top bar follow Large Text: highlights are 24sp tall and the bar grows from 36px only when they need it.
 
 ## Workflow (per spec)
 

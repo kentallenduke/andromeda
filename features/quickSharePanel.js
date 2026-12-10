@@ -16,25 +16,35 @@ const vertical = Clutter.Orientation.VERTICAL;
 const center = Clutter.ActorAlign.CENTER;
 
 export class QuickSharePanel extends QuickSharePanelBase {
-    constructor(service, selection, gicon, tile, onEnd, phones = null, onShow = null, onTargetsChanged = null, monitor = null) {
+    constructor(service, selection, gicon, tile, onEnd, phones = null, onShow = null, onTargetsChanged = null,
+        monitor = null, onSendEnded = null) {
         super(gicon, 'Sending', onShow, monitor);
+        this._buildOrDestroy(() => {
+            this._service = service;
+            this._phones = 'text' in selection ? null : phones;
+            this._selection = selection;
+            this._onEnd = onEnd;
+            this._onSendEnded = onSendEnded;
+            this._onTargetsChanged = onTargetsChanged;
+            this._deviceRows = new Map();
+            this._sendState = 'discovering';
+            this._discoveryReady = false;
+            this._endButtonClicked = false;
+            this._info = {};
+            this._deviceName = null;
+            this._buildSend(tile);
+        });
+    }
+
+    _buildSend(tile) {
         this.actor.add_style_class_name('andromeda-share-send-panel');
-        this._service = service;
-        this._phones = phones;
-        this._selection = selection;
-        this._onEnd = onEnd;
-        this._onTargetsChanged = onTargetsChanged;
-        this._deviceRows = new Map();
-        this._sendState = 'discovering';
-        this._info = {};
-        this._deviceName = null;
         this._closeButton = stable(new St.Button({accessible_name: 'Close', can_focus: true,
             style_class: 'andromeda-share-close', child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 20})}));
         this._closeButton.connectObject('clicked', () => {
             if (this.isOpen)
                 this.hide();
         }, this.actor);
-        const {header, tileBin} = this._header(quickShareSummary(selection), this._closeButton);
+        const {header, tileBin} = this._header(quickShareSummary(this._selection), this._closeButton);
         this._tileBin = tileBin;
         this._content.add_child(header);
 
@@ -82,12 +92,13 @@ export class QuickSharePanel extends QuickSharePanelBase {
         const actions = box({style_class: 'andromeda-share-actions', x_align: Clutter.ActorAlign.END});
         this._endButton = new St.Button({can_focus: true, style_class: 'notification-button andromeda-share-end'});
         this._doneButton = new St.Button({can_focus: true, style_class: 'andromeda-share-done'});
-        const end = () => {
-            if (this.isOpen)
-                this.destroy(null);
-        };
         for (const button of [this._endButton, this._doneButton]) {
-            button.connectObject('clicked', end, this.actor);
+            button.connectObject('clicked', () => {
+                if (!this.isOpen)
+                    return;
+                this._endButtonClicked = button === this._endButton;
+                this.destroy();
+            }, this.actor);
             actions.add_child(button);
         }
         this._content.add_child(actions);
@@ -105,22 +116,27 @@ export class QuickSharePanel extends QuickSharePanelBase {
     }
 
     start(keyboard = false) {
+        this._ownerGeneration = this._service.ownerGeneration;
         this._phones?.connectObject('changed', () => this._renderDevices(), this.actor);
-        this._service.connectObject('devices-changed', () => this._renderDevices(),
+        this._service.connectObject('devices-changed', () => {
+            if (this._discoveryStarted())
+                this._renderDevices();
+        },
             'transfer', (_service, id, state, info) => {
                 if (id === this._transferId)
                     this._transfer(state, info);
             },
             'changed', () => this._syncService(), this.actor);
+        this._discoveryRequest = this._service.startDiscovery();
         this._renderDevices();
         this.show(false, keyboard);
-        this._service.startDiscovery().then(ok => {
-            if (this._closed)
+        this._discoveryRequest.then(ok => {
+            if (this._closed || this._ownerGeneration !== this._service.ownerGeneration)
                 return;
             if (ok) {
                 this._discoveryReady = true;
                 this._syncService();
-            } else if (this._sendState === 'discovering') {
+            } else if (ok === false && this._sendState === 'discovering') {
                 if (this._linkedDevice()) {
                     this._info.discovering = false;
                     this._render();
@@ -131,7 +147,18 @@ export class QuickSharePanel extends QuickSharePanelBase {
         });
     }
 
+    _discoveryStarted() {
+        // Isolated panel adapters report readiness through the start reply.
+        return this._service.isDiscoveryStarted?.(this._discoveryRequest) ?? this._discoveryReady;
+    }
+
     _syncService() {
+        if (this._closed)
+            return;
+        if (this._ownerGeneration !== this._service.ownerGeneration) {
+            this._transfer('failed', {});
+            return;
+        }
         const state = this._service.state;
         if (this._sendState !== 'discovering') {
             if (!state.connected)
@@ -139,7 +166,7 @@ export class QuickSharePanel extends QuickSharePanelBase {
             return;
         }
         // StartDiscovery clears the last browser's failure before replying.
-        if (this._discoveryReady) {
+        if (this._discoveryStarted()) {
             if (state.discoveryFailed || !state.connected) {
                 // The linked phone doesn't need Quick Share discovery.
                 if (state.connected && this._linkedDevice()) {
@@ -152,7 +179,7 @@ export class QuickSharePanel extends QuickSharePanelBase {
             }
             this._info.discovering = state.discovering;
         }
-        this._render();
+        this._renderDevices();
     }
 
     _open() {
@@ -169,13 +196,14 @@ export class QuickSharePanel extends QuickSharePanelBase {
     }
 
     _renderDevices() {
-        if (this._sendState !== 'discovering')
+        if (this._closed || this._sendState !== 'discovering')
             return;
         const linked = this._linkedDevice();
+        const nearby = this._discoveryStarted() ? this._service.devices : [];
         const devices = linked
             ? [{...linked, linked: true, icon: 'phone-symbolic', typeLabel: 'Phone · Linked'},
-                ...this._service.devices.filter(device => device.protocol === 'localsend' || device.name !== linked.name)]
-            : this._service.devices;
+                ...nearby.filter(device => device.protocol === 'localsend' || device.name !== linked.name)]
+            : nearby;
         for (const [path, row] of this._deviceRows) {
             if (devices.some(device => device.path === path))
                 continue;
@@ -236,21 +264,34 @@ export class QuickSharePanel extends QuickSharePanelBase {
         this._closeButton.grab_key_focus();
         this._render();
         const service = this._service;
-        const paths = this._selection.paths;
-        const send = device.linked ? service.sendLinkedFiles(this._phones, device.id, paths) :
-            service.sendFiles(device.id, paths);
+        const {text, isUrl, paths} = this._selection;
+        let error;
+        const onPrepared = id => {
+            if (this._closed || quickShareDialogState(this._sendState).terminal)
+                return;
+            this._transferId = id;
+            const latest = service.transferState(id);
+            if (latest && quickShareDialogState(latest.state).terminal)
+                this._transfer(latest.state, latest.info);
+        };
+        const send = text !== undefined ? service.sendText(device.id, text, isUrl, reason => { error = reason; }) :
+            device.linked ? service.sendLinkedFiles(this._phones, device.id, paths, onPrepared) :
+                service.sendFiles(device.id, paths, onPrepared);
         send.then(id => {
+            // Connect can leave after the service resolves the send and before the panel sees its id.
+            if (this._ownerGeneration !== service.ownerGeneration)
+                return;
             if (this._closed || quickShareDialogState(this._sendState).terminal) {
-                if (id)
+                if (id && id !== this._transferId)
                     service.cancelTransfer(id);
                 return;
             }
             if (!id) {
-                this._transfer('failed', {});
+                this._transfer('failed', {error});
                 return;
             }
             this._transferId = id;
-            // The first signal can precede the SendFiles reply on the bus.
+            // The first signal can precede the send reply on the bus.
             const latest = service.transferState(id);
             if (latest)
                 this._transfer(latest.state, latest.info);
@@ -292,8 +333,8 @@ export class QuickSharePanel extends QuickSharePanelBase {
     }
 
 
-    _syncHints(looking) {
-        const empty = looking && !this._deviceRows.size && !(this._service.state.hiddenNearby > 0);
+    _syncHints(looking, hasHiddenNearby = false) {
+        const empty = looking && !this._deviceRows.size && !hasHiddenNearby;
         if (!empty) {
             if (this._hintSource)
                 GLib.source_remove(this._hintSource);
@@ -302,6 +343,8 @@ export class QuickSharePanel extends QuickSharePanelBase {
         } else if (!this._hintSource && !this._computerHint.visible) {
             this._hintSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20000, () => {
                 this._hintSource = 0;
+                if (this._closed)
+                    return GLib.SOURCE_REMOVE;
                 this._computerHint.show();
                 this._queuePosition();
                 return GLib.SOURCE_REMOVE;
@@ -317,6 +360,8 @@ export class QuickSharePanel extends QuickSharePanelBase {
     }
 
     _render(view = quickShareDialogState(this._sendState, this._deviceName, this._info)) {
+        if (this._closed)
+            return;
         this._setChipLabel(view.progress === null ? null : view.percent,
             this._deviceName !== null ? 'Swoop Share, sending' : 'Swoop Share, looking for devices');
         this._message.text = view.message;
@@ -339,8 +384,9 @@ export class QuickSharePanel extends QuickSharePanelBase {
         // Drop the device-list height in the same frame as the content changes.
         if (!this._scroll.visible)
             this.actor.height = -1;
-        this._hiddenPhoneCard.visible = view.devices && view.spinner && this._service.state.hiddenNearby > 0;
-        this._syncHints(view.devices);
+        const hasHiddenNearby = view.devices && this._discoveryStarted() && this._service.state.hiddenNearby > 0;
+        this._hiddenPhoneCard.visible = view.spinner && hasHiddenNearby;
+        this._syncHints(view.devices, hasHiddenNearby);
         this._endButton.visible = !view.terminal;
         this._doneButton.visible = view.terminal;
         (view.terminal ? this._doneButton : this._endButton).label = view.button;
@@ -378,20 +424,36 @@ export class QuickSharePanel extends QuickSharePanelBase {
         this._onTargetsChanged?.([]);
     }
 
-    destroy(result = null, animate = true, animatePanel = animate) {
+    _release(result) {
         if (this._closed)
             return;
         this._closed = true;
+        const sendEnded = ['connecting', 'waiting', 'transferring'].includes(this._sendState);
+        if (sendEnded && this._endButtonClicked)
+            this._onSendEnded?.();
         this._syncHints(false);
         this._clearEstimate();
         this._spinner.stop();
         this._phones?.disconnectObject(this.actor);
         this._service.disconnectObject(this.actor);
-        if (this._transferId && !quickShareDialogState(this._sendState).terminal)
+        if (sendEnded && this._transferId)
             this._service.cancelTransfer(this._transferId);
-        this._service.stopDiscovery();
-        super.destroy(animate, animatePanel);
+        this._service.stopDiscovery(sendEnded);
         this._onTargetsChanged?.([]);
         this._onEnd(result);
+    }
+
+    _chipLost() {
+        super._chipLost();
+        this._release(null);
+    }
+
+    _actorDestroyed() {
+        this._release(null);
+    }
+
+    destroy(result = null, animate = true, animatePanel = animate) {
+        this._release(result);
+        super.destroy(animate, animatePanel);
     }
 }

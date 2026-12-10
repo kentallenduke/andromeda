@@ -3,7 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GnomeBG from 'gi://GnomeBG?version=4.0';
 import {loadSlideshow, slideAt, nextChange, isDarkImage, isTimeOfDay,
-    STOCK_WALLPAPER_URI, watchStockSlideshow, unwatchStockSlideshow} from '../lib/wallpaperSlides.js';
+    STOCK_WALLPAPER_URI, isStockWallpaperUri, watchStockSlideshow, unwatchStockSlideshow} from '../lib/wallpaperSlides.js';
 import {trackStockSlideshow} from '../lib/stockSlideshow.js';
 import {Signals} from './power-saver-test-utils.js';
 
@@ -14,6 +14,9 @@ function assert(condition, message) {
 
 const script = Gio.File.new_for_uri(import.meta.url);
 const root = script.get_parent().get_parent();
+const prismEmberName = 'andromeda-prism-ember.xml';
+const outlineName = 'andromeda-outline.xml';
+const prismEmberUri = `file:///usr/share/backgrounds/andromeda/${prismEmberName}`;
 const local = (month, day, hour, minute = 0, year = 2026) =>
     GLib.DateTime.new_local(year, month, day, hour, minute, 0).to_unix();
 
@@ -86,12 +89,31 @@ async function check(file) {
     }
 }
 
-async function checkStock(file) {
+async function checkStock(file, outline) {
     const show = await loadSlideshow(file);
     const gnome = new GnomeBG.BGSlideShow({file});
     assert(gnome.load() && isTimeOfDay(show), 'both parsers load the generated stock wallpaper');
     assert(show.start === gnome.get_start_time() && show.totalDuration === gnome.get_total_duration(),
         'the generated anchor and total match GnomeBG');
+    const outlineShow = await loadSlideshow(outline);
+    const outlineGnome = new GnomeBG.BGSlideShow({file: outline});
+    assert(outlineGnome.load() && isTimeOfDay(outlineShow), 'both parsers load the generated Outline wallpaper');
+    assert(outlineShow.start === show.start && outlineShow.totalDuration === show.totalDuration &&
+        outlineShow.slides.length === show.slides.length, 'both calendars cover the same period and slide count');
+    const outlineImage = image => image && image.replace(/-(light|dark)\.jxl$/, '-beta-outline-$1.jxl');
+    for (const [index, {duration, image, from}] of show.slides.entries()) {
+        const slide = outlineShow.slides[index];
+        assert(slide.duration === duration && slide.image === outlineImage(image) && slide.from === outlineImage(from),
+            `Outline has the same timing and matching artwork at slide ${index}`);
+    }
+    const sample = (now, label) => {
+        const slide = checkSlide(gnome, show, now, label);
+        const beta = checkSlide(outlineGnome, outlineShow, now, `${label} with Outline`);
+        assert(beta.image === outlineImage(slide.image) && beta.from === outlineImage(slide.from) &&
+            beta.endsAt === slide.endsAt && beta.progress === slide.progress && beta.dark === slide.dark,
+        `both wallpapers are on the same slide at ${label}`);
+        return slide;
+    };
     const phases = [[6, 'ember-light'], [11, 'prism-light'], [17, 'ember-dark'], [21, 'prism-dark']];
     const path = name => `/usr/share/backgrounds/andromeda/${name}.jxl`;
     assert(show.start === local(2, 28, 6) && show.start + show.totalDuration === local(4, 1, 6, 0, 2027),
@@ -102,9 +124,9 @@ async function checkStock(file) {
             const previous = path(phases.at(index - 1)[1]);
             const label = `${year}-${month}-${day} at ${hour}:00`;
             const at = local(month, day, hour, 0, year);
-            const before = checkSlide(gnome, show, at - 1, `one second before ${label}`);
-            const start = checkSlide(gnome, show, at, label);
-            const after = checkSlide(gnome, show, at + 60, `one minute after ${label}`);
+            const before = sample(at - 1, `one second before ${label}`);
+            const start = sample(at, label);
+            const after = sample(at + 60, `one minute after ${label}`);
             assert(before.image === previous && before.from === null && before.endsAt === at,
                 `the previous image holds until ${label}`);
             assert(start.image === path(image) && start.dark === (hour >= 17) &&
@@ -146,14 +168,27 @@ async function checkStock(file) {
 
 // GNOME keeps the slideshow it parsed. Andromeda pairs the calendar with that
 // animation once and never writes GNOME's cache or reads a later file for it.
-async function checkTracking(file, earlier, later) {
-    const publish = edition => edition.copy(file, Gio.FileCopyFlags.OVERWRITE, null, null);
-    const load = () => {
-        const animation = new GnomeBG.BGSlideShow({file});
+async function checkTracking(prismEmberFile, earlier, later, outlineFile) {
+    // Give the temporary calendars their installed URIs while reading the real files.
+    const atUri = (source, uri) => ({
+        get_uri: () => uri,
+        query_info_async: source.query_info_async.bind(source),
+        load_contents_async: source.load_contents_async.bind(source),
+    });
+    const file = atUri(prismEmberFile, prismEmberUri);
+    const outline = atUri(outlineFile, STOCK_WALLPAPER_URI);
+    const publish = edition => edition.copy(prismEmberFile, Gio.FileCopyFlags.OVERWRITE, null, null);
+    const load = (source = prismEmberFile, trackedFile = file) => {
+        const animation = new GnomeBG.BGSlideShow({file: source});
         assert(animation.load(), 'GnomeBG loads the calendar at the stock URI');
-        return animation;
+        return {
+            file: trackedFile,
+            get_start_time: animation.get_start_time.bind(animation),
+            get_total_duration: animation.get_total_duration.bind(animation),
+            get_num_slides: animation.get_num_slides.bind(animation),
+            get_current_slide: animation.get_current_slide.bind(animation),
+        };
     };
-    file.get_uri = () => STOCK_WALLPAPER_URI;
     const schema = 'org.gnome.desktop.background';
     const gnome = load();
     const cache = new Signals({_animations: {[schema]: gnome}}, ['file-changed']);
@@ -168,8 +203,9 @@ async function checkTracking(file, earlier, later) {
         const early = await loadSlideshow(file);
         Object.assign(background, {_animation: gnome, isLoaded: true});
         manager.emit('loaded');
-        assert(changes === 1 && early.start === gnome.get_start_time() && await loadSlideshow(file) !== early,
-            'before GNOME has loaded the wallpaper the file stands in, then consumers are told to pair');
+        assert(early.start === gnome.get_start_time(), 'the file has the same start before GNOME loads the wallpaper');
+        assert(changes === 1, 'loading a stock wallpaper notifies consumers');
+        assert(await loadSlideshow(file) !== early, 'loading the wallpaper pairs a new schedule');
         changes = 0;
         // The native object was loaded in New York before these consumers
         // resolved the installed calendar in Phoenix.
@@ -180,6 +216,10 @@ async function checkTracking(file, earlier, later) {
         const now = local(7, 15, 15);
         assert(checkSlide(gnome, theme, now, '15:00 Phoenix after switching from New York').dark,
             'the theme follows the active dark wallpaper after a time-zone change');
+        const unpairedOutline = await loadSlideshow(outline);
+        assert(unpairedOutline.start === local(2, 28, 6) &&
+            slideAt(unpairedOutline, now).image.endsWith('/prism-beta-outline-light.jxl'),
+        'loading Outline while Prism & Ember is on screen reads Outline and uses its local anchor');
         assert(nextChange(theme, now, 'dark') === local(7, 16, 3),
             'the next switch follows the loaded animation across the time-zone change');
 
@@ -225,18 +265,29 @@ async function checkTracking(file, earlier, later) {
             const slide = checkSlide(held, paired, local(month, day, hour, minute), label);
             assert(slide.dark === (hour < 6 || hour >= 17), `the theme matches the wallpaper on screen at ${label}`);
         }
+        const outlineAnimation = load(outlineFile, outline);
+        const beforeSwitch = await loadSlideshow(outline);
+        background._animation = cache._animations[schema] = outlineAnimation;
+        manager.emit('changed');
+        const outlinePaired = await loadSlideshow(outline);
+        assert(changes === 3 && outlinePaired !== beforeSwitch && await loadSlideshow(outline) === outlinePaired,
+            'switching to Outline pairs its own animation and notifies consumers');
     } finally {
         stop();
         unwatchStockSlideshow(observer);
         GLib.setenv('TZ', 'America/New_York', true);
-        delete file.get_uri;
     }
 }
 
 if (ARGV.length) {
+    assert(STOCK_WALLPAPER_URI === `file:///usr/share/backgrounds/andromeda/${outlineName}` &&
+        isStockWallpaperUri(STOCK_WALLPAPER_URI) && isStockWallpaperUri(prismEmberUri) &&
+        !isStockWallpaperUri('file:///usr/share/backgrounds/andromeda/other.xml'),
+    'the stock URI helper accepts both wallpapers and Outline is the default');
     await check(Gio.File.new_for_path(ARGV[0]));
-    await checkStock(Gio.File.new_for_path(ARGV[1]));
-    await checkTracking(...ARGV.slice(1, 4).map(path => Gio.File.new_for_path(path)));
+    const [stock, earlier, later, outline] = ARGV.slice(1).map(path => Gio.File.new_for_path(path));
+    await checkStock(stock, outline);
+    await checkTracking(stock, earlier, later, outline);
     print('wallpaper slides tests passed');
 } else {
     const dir = root.get_child(`.wallpaper-slides-test-${GLib.uuid_string_random()}`);
@@ -244,7 +295,8 @@ if (ARGV.length) {
     const fixture = dir.get_child('show.xml');
     const source = dir.get_child('clock.c');
     const library = dir.get_child('clock.so');
-    const stock = dir.get_child('andromeda-prism-ember.xml');
+    const stock = dir.get_child(prismEmberName);
+    const outline = dir.get_child(outlineName);
     const editions = ['2026-02-10', '2026-02-11'].map(date => dir.get_child(`edition-${date}.xml`));
     try {
         source.replace_contents(`
@@ -263,17 +315,18 @@ int64_t g_get_real_time(void) {
         const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
         launcher.setenv('TMPDIR', dir.get_path(), true);
         launcher.spawnv(['cc', '-shared', '-fPIC', '-o', library.get_path(), source.get_path(), '-ldl']).wait_check(null);
-        for (const [output, date] of [[stock, '2026-03-01'], [editions[0], '2026-02-10'], [editions[1], '2026-02-11']]) {
+        for (const [output, date, template = prismEmberName] of [[stock, '2026-03-01'],
+            [editions[0], '2026-02-10'], [editions[1], '2026-02-11'], [outline, '2026-03-01', outlineName]]) {
             launcher.spawnv(['python3', '-I', root.resolve_relative_path('packaging/wallpaper-calendar.py').get_path(),
-                root.resolve_relative_path('data/backgrounds/andromeda/andromeda-prism-ember.xml').get_path(),
+                root.resolve_relative_path(`data/backgrounds/andromeda/${template}`).get_path(),
                 output.get_path(), '--zone', 'America/New_York', '--date', date]).wait_check(null);
         }
         launcher.setenv('TZ', 'America/New_York', true);
         launcher.setenv('LD_PRELOAD', library.get_path(), true);
         launcher.spawnv(['gjs', '-m', script.get_path(), fixture.get_path(), stock.get_path(),
-            ...editions.map(file => file.get_path())]).wait_check(null);
+            ...editions.map(file => file.get_path()), outline.get_path()]).wait_check(null);
     } finally {
-        for (const file of [fixture, source, library, stock, ...editions]) {
+        for (const file of [fixture, source, library, stock, outline, ...editions]) {
             if (file.query_exists(null))
                 file.delete(null);
         }

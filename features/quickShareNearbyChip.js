@@ -32,7 +32,8 @@ export class QuickShareNearbyChip {
         chip.accessible_role = Atk.Role.PUSH_BUTTON;
         chip.accessible_name = accessibleName;
         chip.add_style_class_name('andromeda-share-chip');
-        const pill = new St.BoxLayout({style_class: 'andromeda-share-chip-pill', y_align: center});
+        const pill = new St.BoxLayout({style_class: 'andromeda-share-chip-pill',
+            y_expand: true, y_align: Clutter.ActorAlign.FILL});
         pill.add_child(new St.Icon({gicon: this._gicon, icon_size: 14, y_align: center}));
         this._label = new St.Label({text: label, y_align: center, accessible_role: Atk.Role.REDUNDANT_OBJECT});
         this._label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;

@@ -332,7 +332,7 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
     'requirementsMet', 'hasNautilusPythonAsync',
     'appIcon', 'settingsIcon', 'PopupMenu', 'stableTree',
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
-    'isLightShell', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
+    'wantsLightClass', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
     'DrawerDictionaryCard', 'parseDictionaryQuery', 'indexText', 'indexItem', 'matchIndex', 'markUsed',
     `${plain('lib/quickSettingsOpen.js')}\n${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
     source.match(/^export (function compareApps[\s\S]*?^})/m)[1] + '\n' +
@@ -1616,7 +1616,7 @@ delete drawer.close;
 delete drawer._animateSearchState;
 delete drawer._applySearchProgress;
 Object.assign(drawer, {_grid: new Actor(), _sheetMotion: {}, _scrim: {}, _shiftRange: 800,
-    _surface: {setAlpha() {}}, _warmTranslation: null, _position() {}, syncStacking() {}});
+    _surface: {setAlpha() {}}, _warmTranslation: null, _position() {}, syncStacking() {}, _styleWarmup: {queue() {}}});
 drawer.close(false);
 drawer.open();
 drawer._entry.set_text('display');

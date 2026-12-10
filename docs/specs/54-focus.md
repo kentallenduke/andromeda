@@ -152,8 +152,8 @@ Top to bottom, in our QS detail page style (rounded containers like the other de
 
 ## Top bar
 
-- A Focus chip in the status area, just left of the notification bell, in the same 24 dp chip style as
-  the other status chips (spec 06 Rev 12g).
+- A Focus chip in the status area, just left of Stash (spec 06 Rev 2026-12-09; it was just left of the
+  notification bell before), in the same 24 dp chip style as the other status chips (spec 06 Rev 12g).
 - **Visible** when `focus-pinned` is true (the default), or during a session or ending moment even when
   unpinned (then it behaves like ChromeOS's tray). Hidden on lock and login screens.
 - Inactive: the Focus icon only. Active: the icon inside a 2 dp progress ring (primary) showing the
@@ -433,3 +433,11 @@ D tonal disc, E lighter track) the user picked **C**.
 ### Tests and checks
 Host test: `_paint` fills the disc before the arc and draws no track at 0 < fraction < 1. Probe: the focus
 step's running state at scale 1, 1.667 and 2, dark and light bar.
+
+## Rev 11 (2026-12-09, user): the top bar chip grows with Large Text
+The user saw the Focus chip stay the same size under Large Text while the other top bar icons grew. The icon had a
+fixed 16px size from JS, overriding the `em` size the other status icons take from the stylesheet, and the chip content
+and ring were a fixed 24px. The icon now takes its size from CSS at `1.091em` like Glint's (16px at the default text
+size). The chip content prefers the icon's natural size plus 8 logical px (24px at the default text size).
+The 2px ring follows the button highlight's outline as a circle at the default text size and as a stadium when the
+bubble widens.

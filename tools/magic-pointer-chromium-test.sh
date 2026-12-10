@@ -1,11 +1,21 @@
 #!/bin/bash
 # Headless installed Chromium, a scratch profile and loopback fixtures only.
 # Run outside the Codex sandbox; no GNOME Shell or provider sites are needed.
+# Set FLATPAK_USER_DIR to test its org.chromium.Chromium instead of a native browser.
 set -euo pipefail
 mp_chromium_repo=$(realpath "$(dirname "$0")/..")
-mp_chromium_tmp=$(mktemp -d /tmp/andromeda-chromium-test.XXXXXX)
+mp_chromium_flatpak=0
+if [[ -n ${FLATPAK_USER_DIR:-} && -f $FLATPAK_USER_DIR/exports/bin/org.chromium.Chromium &&
+    -x $FLATPAK_USER_DIR/exports/bin/org.chromium.Chromium ]]; then
+    mp_chromium_flatpak=1
+    # The sandbox can read the host home directory and has its own /tmp.
+    mp_chromium_tmp=$(mktemp -d "$HOME/.andromeda-chromium-test.XXXXXX")
+else
+    echo 'SKIP: Flatpak Chromium launcher not found under FLATPAK_USER_DIR'
+    mp_chromium_tmp=$(mktemp -d /tmp/andromeda-chromium-test.XXXXXX)
+fi
 trap 'rm -rf "$mp_chromium_tmp"' EXIT
-python3 - "$mp_chromium_repo" "$mp_chromium_tmp" <<'PY'
+python3 - "$mp_chromium_repo" "$mp_chromium_tmp" "$mp_chromium_flatpak" <<'PY'
 import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +32,8 @@ import time
 from urllib.parse import urlsplit
 import zlib
 
-repo, scratch = map(Path, sys.argv[1:])
+repo, scratch = map(Path, sys.argv[1:3])
+flatpak_mode = sys.argv[3] == '1'
 gjs = shutil.which('gjs')
 if not gjs:
     print('SKIP: gjs is not installed')
@@ -34,12 +45,38 @@ env = dict(os.environ, ANDROMEDA_MAGIC_POINTER_WEB_TEST='local-fixtures',
 env.pop('ANDROMEDA_MAGIC_POINTER_CHROMIUM_FIRST_URL', None)
 for name in ('data', 'cache', 'config', 'empty'):
     (scratch / name).mkdir(mode=0o700)
+if flatpak_mode:
+    programs = scratch / 'bin'
+    programs.mkdir(mode=0o700)
+    for name in ('gjs', 'flatpak', 'systemctl', 'kill'):
+        executable = shutil.which(name)
+        assert executable, f'{name} is required for the Flatpak Chromium fixture'
+        (programs / name).symlink_to(Path(executable).absolute())
+    env.update(PATH=str(programs), XDG_DATA_DIRS=str(scratch / 'empty'), XDG_CONFIG_DIRS=str(scratch / 'empty'))
+    applications = scratch / 'data/applications'
+    applications.mkdir()
+    (applications / 'org.chromium.Chromium.desktop').write_text(
+        '[Desktop Entry]\nType=Application\nName=Chromium\nExec=flatpak run org.chromium.Chromium %u\n'
+        'MimeType=x-scheme-handler/https;\n')
+    (scratch / 'config/mimeapps.list').write_text('[Default Applications]\n'
+                                                  'x-scheme-handler/https=org.chromium.Chromium.desktop;\n')
 discovery = scratch / 'browser.js'
 discovery.write_text(f"import {{findChromiumBrowser}} from {json.dumps((repo / 'lib/chromiumBrowser.js').as_uri())};\n"
                      "print(JSON.stringify(findChromiumBrowser()));\n")
-browser = json.loads(subprocess.check_output([gjs, '-m', str(discovery)], env=env, text=True))
-if not browser:
-    print('SKIP: no supported Chromium browser is installed')
+
+def discover(environment):
+    return json.loads(subprocess.check_output([gjs, '-m', str(discovery)], env=environment, text=True))
+
+browser = discover(env)
+if flatpak_mode:
+    launcher = Path(env['FLATPAK_USER_DIR']) / 'exports/bin/org.chromium.Chromium'
+    assert browser and browser.get('flatpak') == 'org.chromium.Chromium' and Path(browser['executable']) == launcher, browser
+elif browser and browser.get('flatpak'):
+    # Ignore a Flatpak default handler when looking for a native test browser.
+    env.update(XDG_DATA_DIRS=str(scratch / 'empty'), XDG_CONFIG_DIRS=str(scratch / 'empty'))
+    browser = discover(env)
+if not browser or (not flatpak_mode and browser.get('flatpak')):
+    print('SKIP: no supported native Chromium browser is installed')
     sys.exit(77)
 profile = scratch / 'data/andromeda/web-chromium' / Path(browser['executable']).name
 if 'brave-origin' in Path(browser['executable']).name or 'brave origin' in browser['name'].lower():
@@ -158,6 +195,21 @@ def has_profile(pid):
     argument = os.fsencode(f'--user-data-dir={profile}')
     return argument in args or len(args) == 1 and b' ' + argument + b' ' in b' ' + args[0] + b' '
 
+def check_flatpak_ready(pid):
+    assert has_profile(pid), f'Flatpak ready pid {pid} must use {profile}'
+    cgroup = Path(f'/proc/{pid}/cgroup').read_text()
+    leaves = (line.rsplit('/', 1)[-1] for line in cgroup.splitlines())
+    scope = next((leaf for leaf in leaves if leaf.startswith('app-flatpak-') and leaf.endswith('.scope')), None)
+    assert scope, cgroup
+    deadline = time.monotonic() + 5
+    while True:
+        memory = subprocess.run(['systemctl', '--user', 'show', '-p', 'MemoryMax', scope],
+                                env=env, capture_output=True, text=True, timeout=5)
+        if memory.returncode == 0 and memory.stdout.strip() == 'MemoryMax=4294967296':
+            return
+        assert time.monotonic() < deadline, f'{scope}: {memory.stdout}{memory.stderr}'
+        time.sleep(.05)
+
 def wait_dead(pid):
     deadline = time.monotonic() + 5
     while alive(pid) and time.monotonic() < deadline:
@@ -199,6 +251,8 @@ def start(startup=False, tag='initial'):
     ready = next(stage for stage in stages if 'engine' in stage)
     assert ready.get('engine') == 'chromium' and isinstance(ready.get('pid'), int) and ready['pid'] > 0, ready
     assert ready.get('browser') and alive(ready['pid']), ready
+    if flatpak_mode:
+        check_flatpak_ready(ready['pid'])
     return ready['pid']
 
 def stage(request_id, name):
@@ -314,12 +368,20 @@ try:
     wait_dead(pid)
     print('PASS SIGKILL closes the DevTools pipe and ends the browser within five seconds')
 
+    if flatpak_mode:
+        print('PASS Flatpak ready reports the host profile pid and its scope has MemoryMax=4294967296')
     absent_env = dict(env, PATH=str(scratch / 'empty'), XDG_DATA_DIRS=str(scratch / 'empty'),
-                      XDG_CONFIG_DIRS=str(scratch / 'empty'))
-    absent = subprocess.run([gjs, '-m', str(repo / 'magic-pointer-chromium.js')], input=b'',
-                            stdout=subprocess.PIPE, stderr=errors, env=absent_env, timeout=5, check=True)
-    assert [json.loads(line) for line in absent.stdout.splitlines()] == [{'engine': None, 'reason': 'not-found'}], absent.stdout
-    print('PASS no browser on PATH: engine null, reason not-found')
+                      XDG_CONFIG_DIRS=str(scratch / 'empty'), XDG_CONFIG_HOME=str(scratch / 'empty'),
+                      XDG_DATA_HOME=str(scratch / 'empty'), FLATPAK_USER_DIR=str(scratch / 'empty'))
+    remaining = discover(absent_env)
+    if remaining:
+        assert remaining.get('flatpak') and remaining['executable'].startswith('/var/lib/flatpak/exports/bin/'), remaining
+        print('SKIP: the system Flatpak exports still contain a browser for the no-browser case')
+    else:
+        absent = subprocess.run([gjs, '-m', str(repo / 'magic-pointer-chromium.js')], input=b'',
+                                stdout=subprocess.PIPE, stderr=errors, env=absent_env, timeout=5, check=True)
+        assert [json.loads(line) for line in absent.stdout.splitlines()] == [{'engine': None, 'reason': 'not-found'}], absent.stdout
+        print('PASS no browser on PATH or in Flatpak exports: engine null, reason not-found')
     print('DONE')
 finally:
     if helper is not None:

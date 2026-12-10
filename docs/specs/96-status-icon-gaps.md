@@ -260,3 +260,11 @@ reads headset, Bluetooth, Wi-Fi.
   and after the volume indicator is restored, so the stock order comes back exactly.
 - Checks: the `statusIconGaps` order assertion becomes headset, then the Bluetooth group, then the primary network
   icon, also after the volume indicator hides and comes back. Run at scale 1, 1.667 and 2.
+
+## Rev 7 (2026-12-09, user): the battery follows Large Text
+The user saw the top bar battery stay the same size under Large Text while the other status icons grew. The battery
+is drawn, not an icon: it was sized from a fixed 13 logical px height (`BATTERY_HEIGHT`, the 13sp of the Googlebook
+status bar). Like an sp size, it now scales with the text scale: its height comes from the stylesheet in `em`
+(13px at the default text size), read from the drawing's theme node and refreshed on style changes, and its width
+keeps following `batteryIconSize()`. The charging chip that grows over the battery scales with the same ratio, capped
+at the top bar's height. Every size stays the same at the default text size.

@@ -12,6 +12,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {registerPanelMenuManager} from '../lib/panelMenus.js';
+import {addCompactButton} from '../lib/compactCircle.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
@@ -259,7 +260,7 @@ export class ToteFeature {
         addSoftShadow(this._panel.menu.box);
         this._panel.accessible_name = STASH_ACCESSIBLE_NAME;
         this._panel.add_style_class_name('chromeos-tote-button');
-        this._panel.add_style_class_name('chromeos-compact-button');
+        addCompactButton(this._panel, Main.panel, St.ThemeContext.get_for_stage(global.stage));
         // The panel button stretches its child to the full bar height; center the
         // fixed-size preview stack instead of pinning it to the top.
         this._tray = new St.Widget({layout_manager: new Clutter.BinLayout(),

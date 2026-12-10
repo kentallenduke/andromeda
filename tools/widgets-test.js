@@ -29,6 +29,7 @@ import {quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {greeterDimensionsFit} from '../lib/greeterTheme.js';
 import {cookiePoints} from '../lib/focusProgress.js';
+import {glanceTexts} from '../lib/glance.js';
 import {mergePeripherals, peripheralBatteryText, peripheralIcon, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {coverRangeCrop, imageByteLimit, orientationSwapsAxes, sampleDimensions} from '../lib/widgets/imageSizing.js';
 import {writeArtFixture, writeMediaArtFixtures} from './probe/probe-ext/mediaArtFixture.js';
@@ -63,7 +64,8 @@ const plain = source => (source.includes("import {checklistPreviewText, softLine
     (source.includes("from '../analogDial.js'") ? plain(read('lib/analogDial.js')) : '') +
     source.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')
         .replace(calendarLabelImport.test(source) ? /\blabel\(/g : /$^/g, 'calendarLabel(');
-const fadeNoteScroll = new Function('GLib', `${plain(read('lib/widgets/note.js')).match(/function fadeNoteScroll\([\s\S]*?\n\}/)[0]}; return fadeNoteScroll;`)(GLib);
+const loadFadeNoteScroll = glib => new Function('GLib', 'St',
+    `${plain(read('lib/widgets/note.js')).match(/function fadeNoteScroll\([\s\S]*?\n\}/)[0]}; return fadeNoteScroll;`)(glib, {ScrollBar});
 let checks = 0;
 function assert(value, message) {
     if (!value)
@@ -293,8 +295,9 @@ class Actor {
     _init(props = {}) {
         this.children = [];
         this.signals = [];
+        this.pseudoClasses = new Set();
         Object.assign(this, {width: 0, height: 0, x: 0, y: 0, scale_x: 1, scale_y: 1, text: '', visible: true}, props);
-        this.clutter_text = {set() {}, set_attributes() {}, connectObject() {}};
+        this.clutter_text = {set(values) { Object.assign(this, values); }, set_attributes() {}, connectObject() {}};
         if (props.child)
             this.add_child(props.child);
     }
@@ -330,6 +333,7 @@ class Actor {
         this.children.splice(index, 0, actor);
     }
     set_child(actor) { this.add_child(actor); }
+    get_children() { return this.children; }
     get_first_child() { return this.children[0]; }
     get_child_at_index(index) { return this.children[index]; }
     destroy_all_children() { for (const child of this.children) child.destroy(); this.children = []; }
@@ -351,8 +355,8 @@ class Actor {
     set_text_direction(direction) { this.text_direction = direction; }
     has_style_class_name(name) { return String(this.style_class ?? '').split(/\s+/).includes(name); }
     remove_style_class_name() {}
-    add_style_pseudo_class() {}
-    remove_style_pseudo_class() {}
+    add_style_pseudo_class(name) { this.pseudoClasses.add(name); }
+    remove_style_pseudo_class(name) { this.pseudoClasses.delete(name); }
     add_constraint() {}
     add_action_full(name, phase, action) { (this.actions ??= []).push(Object.assign(action, {name, phase})); }
     set_primary_icon() {}
@@ -540,12 +544,19 @@ const weatherModel = new Function('Gio', 'GWeather', 'GLib', 'St', 'GObject', 'P
 }
 
 class Scrollable extends Actor {}
+class ScrollBar extends Actor {}
+function addScrollbars(scroll, adjustment = new Actor({value: 0})) {
+    scroll.vadjustment = adjustment;
+    scroll.add_child(new ScrollBar({adjustment: new Actor(), opacity: 255}));
+    scroll.add_child(new ScrollBar({adjustment, opacity: 255}));
+}
+const fadeNoteScroll = loadFadeNoteScroll(GLib);
 class ScrollView extends Actor {
-    _init(props) { super._init(props); this.vadjustment = new Actor({value: 0}); }
+    _init(props) { super._init(props); addScrollbars(this); }
     set_child(actor) {
         if (!(actor instanceof Scrollable))
             throw new Error('ScrollView child must implement StScrollable');
-        super.set_child(actor);
+        this.insert_child_at_index(actor, 0);
     }
 }
 class LiveWidget extends Actor {
@@ -570,10 +581,13 @@ const contactBookState = {available: false, users: new Set()};
 const pickerContacts = {ref(callback) { contactBookState.users.add(callback); callback(); return () => contactBookState.users.delete(callback); }};
 const focusAvailability = new Actor();
 let focusEnabled = false;
+let pickerTextDirection = 0;
+const helpLaunches = [], helpResults = [], focusScrolls = [];
+const launchContext = {};
 const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib', 'GObject', 'Atk', 'Pango', 'Shell', 'Main', 'global',
     'weatherClient', 'addSoftShadow', 'ClockWidget', 'BatteryWidget', 'CalendarWidget', 'WeatherWidget', 'weatherAvailable',
     'NotesWidget', 'ChronographWidget', 'IconPlate', 'setTimelineBezier', 'contactsSource', 'contactsAvailable', 'missingWidget',
-    'focusAvailability', 'focusFeature',
+    'focusAvailability', 'focusFeature', 'ensureActorVisibleInScrollView',
     `${shellStyleBindings}\nconst CalendarView = CalendarWidget;
     const BallWidget = ClockWidget, EyesWidget = ClockWidget, FlyWidget = ClockWidget, CatWidget = ClockWidget;
     const DiskSpaceWidget = ClockWidget, SystemMonitorWidget = ClockWidget, NetworkMonitorWidget = ClockWidget;
@@ -587,26 +601,35 @@ const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib'
     ${plain(read('lib/widgetDrag.js'))}\nconst thirdPartyWidgets = registryStub, mergeWidgets = (ours, extra) => [...ours, ...extra];
     const MissingWidget = ClockWidget;
     ${desktopWidgetSource}\n${plain(read('features/widgetPicker.js'))}
-    return {WIDGETS, WidgetPicker, ClockFaceChooser, showWidgetPicker};`)(
+    return {WIDGETS, WidgetPicker, ClockFaceChooser, showWidgetPicker, setShellVariant};`)(
     registryStub, {FileIcon: class { constructor(props) { Object.assign(this, props); } },
         ThemedIcon: class { constructor(props) { Object.assign(this, props); } },
-        File: {new_for_path: path => ({path})}},
+        File: {new_for_path: path => ({path})},
+        AppInfo: {launch_default_for_uri_async(uri, context, cancellable, callback) {
+            helpLaunches.push({uri, context, cancellable, callback});
+        }, launch_default_for_uri_finish: result => helpResults.push(result)}},
     {Widget: Actor, BoxLayout: Scrollable, Viewport: Scrollable, ScrollView, Label: Actor, Button, Bin: Actor,
         Entry: Actor, Icon: Actor, PolicyType: {NEVER: 0, AUTOMATIC: 1},
         ThemeContext: {get_for_stage: () => theme}, Settings: {get: () => widgetSettings}},
     {FixedLayout: Layout, BinLayout: Layout, FlowLayout: Layout, BindConstraint: Layout, BindCoordinate: {SIZE: 0},
+        ActorBox: class extends Layout { get_width() { return this.x2 - this.x1; } },
         LongPressGesture: class extends Actor { get_point_event() { return this.event; } }, EventPhase: {CAPTURE: 1}, BUTTON_PRIMARY: 1,
         Orientation: {HORIZONTAL: 0, VERTICAL: 1}, ActorAlign: {CENTER: 0, END: 1, START: 2, FILL: 3}, TextDirection: {RTL: 1},
+        get_default_text_direction: () => pickerTextDirection,
         AnimationMode: {EASE_OUT_CUBIC: 0}},
     {idle_add(_priority, callback) { idles.set(++nextIdle, callback); return nextIdle; },
         source_remove(id) { idles.delete(id); }},
-    {registerClass: klass => klass}, {StateType: {HORIZONTAL: 0}, Role: {DIALOG: 0}}, {EllipsizeMode: {END: 0, NONE: 1}},
+    {registerClass: klass => klass}, {StateType: {HORIZONTAL: 0}, Role: {DIALOG: 0}}, Pango,
     {ActionMode: {POPUP: 0}, AppSystem: {get_default: () => ({lookup_app: id => installedApps.get(id)})}}, main,
-    {stage, display: new Signals(), focus_manager: {add_group: actor => groups.add(actor), remove_group: actor => groups.delete(actor)}},
+    {stage, display: new Signals(), focus_manager: {add_group: actor => groups.add(actor), remove_group: actor => groups.delete(actor)},
+        create_app_launch_context(timestamp, workspace) {
+            assert(timestamp === 0 && workspace === -1, 'widget help uses the default app launch context');
+            return launchContext;
+        }},
     () => client, () => {}, LiveWidget, LiveWidget, LiveWidget, LiveWidget, () => weather, LiveWidget, LiveWidget,
     class extends Actor { _init(app, diameter) { super._init({app, diameter}); } },
     (transition, ...points) => { transition.bezier = points; }, pickerContacts, () => contactBookState.available, missingWidget,
-    focusAvailability, () => focusEnabled);
+    focusAvailability, () => focusEnabled, (view, actor) => focusScrolls.push({view, actor}));
 const flushIdles = () => {
     for (const [id, callback] of [...idles]) {
         idles.delete(id);
@@ -705,6 +728,23 @@ flushIdles();
 assert(contactBookState.users.size === 1, 'Contacts subscribes after the first painted frame');
 flushIdles();
 pickerModule.WidgetPicker.prototype._refresh = pickerRefresh;
+function trackStyleClasses(actor) {
+    actor.add_style_class_name = name => {
+        if (!actor.has_style_class_name(name))
+            actor.style_class = [actor.style_class, name].filter(Boolean).join(' ');
+    };
+    actor.remove_style_class_name = name => {
+        if (actor.has_style_class_name(name))
+            actor.style_class = actor.style_class.split(/\s+/).filter(style => style !== name).join(' ');
+    };
+}
+trackStyleClasses(picker);
+for (const [variant, expected] of [[true, true], [false, true], [null, false]]) {
+    pickerModule.setShellVariant(variant);
+    flushIdles();
+    assert(picker.has_style_class_name('andromeda-widget-light') === expected,
+        `The open widget picker updates its light class for palette ${variant}`);
+}
 {
     const previews = [...picker.previews.values()], rows = [...picker._rows.values()], gridRows = [...picker.grid.children];
     const key = picker._refreshKey;
@@ -1097,12 +1137,46 @@ assert(!feature._dialogs.size && !groups.size && !grabs.size && !idles.size && !
     next._columns = columns;
     registryStub.definitions = [external, rejected, systemWidget]; registryStub.emit('changed'); flushIdles();
     const wrapper = next._apps.children.find(group => group.children.includes(next._rows.get('group:Clock')));
+    install.emit('clicked', 1);
     wrapper.children[1].emit('clicked', 1);
-    assert(next._installing && next.grid.children[0].children[0].text === 'Manage widgets', 'trailing overflow opens per-widget Remove actions');
+    assert(next._installing && next.grid.children[0].children[0].text === 'Manage widgets' &&
+        next._rows.get('group:Clock').pseudoClasses.has('checked') && !install.pseudoClasses.has('checked'),
+    'trailing overflow opens per-widget Remove actions with its own row checked');
     const manage = next.grid.children[0];
     manage.children[1].emit('clicked', 1);
     assert(next.grid.children[0].children[0].text === 'Remove Example? It will disappear from your desktop.', 'Remove requires a concrete confirm card');
     next.grid.children[0].children[1].emit('clicked', 1);
+    assert(next._rows.get('group:Clock').pseudoClasses.has('checked'), 'canceling removal keeps the group checked');
+    let resolveRemoval, rejectRemoval;
+    registryStub.onRemove = () => new Promise((resolve, reject) => { resolveRemoval = resolve; rejectRemoval = reject; });
+    const confirmRemoval = () => {
+        wrapper.children[1].emit('clicked', 1);
+        next.grid.get_first_child().children[1].emit('clicked', 1);
+        return next.grid.get_first_child().children.at(-1).signals.find(signal => signal.name === 'clicked').callback();
+    };
+    const failedRemoval = confirmRemoval();
+    wrapper.children[1].emit('clicked', 1);
+    const newManageCard = next.grid.get_first_child();
+    rejectRemoval(new Error('Remove failed'));
+    await failedRemoval;
+    assert(next._installing && next.grid.get_first_child() === newManageCard,
+        'a stale removal failure preserves a new Manage widgets card in the same group');
+    const completedRemoval = confirmRemoval();
+    install.emit('clicked', 1);
+    const installCard = next.grid.get_first_child();
+    registryStub.onRescan = () => {
+        registryStub.definitions = [systemWidget];
+        registryStub.emit('changed');
+    };
+    resolveRemoval();
+    await completedRemoval;
+    assert(next._installing && next.grid.get_first_child() === installCard && idles.size === 1,
+        'a stale removal success preserves the Install card and leaves the registry refresh queued');
+    flushIdles();
+    assert(!next._rows.has('group:Clock') && next.grid.get_first_child() === installCard,
+        'the registry refresh updates the sidebar and preserves the Install card');
+    registryStub.onRemove = registryStub.onRescan = null;
+    registryStub.definitions = [external, rejected, systemWidget];
     next.entry.text = 'searchable description'; next._refresh();
     assert(next._rows.has('group:Clock') && !next._rows.has('Clock'), 'search includes external descriptions');
     next.close();
@@ -1169,6 +1243,8 @@ for (const [selector, values] of [
     ['preview-title', ['font-size: 10.5pt']], ['detail', ['font-size: 10.5pt']],
     ['preview-content', ['spacing: 8px']], ['preview-details', ['padding: 0 4px']],
     ['add', ['padding: 11px 8px', 'border-radius: 50px']], ['add-content', ['spacing: 8px']],
+    ['install-tile', ['min-height: 76px', 'padding: 0 20px 0 14px', 'border-radius: 24px']],
+    ['install-note', ['padding: 0 4px']], ['install-link-label', ['font-size: 10.5pt', 'font-weight: 500']],
 ]) {
     const rule = css.match(new RegExp(`\\.andromeda-widget-${selector} \\{([^}]+)\\}`))[1];
     assert(values.every(value => rule.includes(value)), `${selector}: source sizes/padding/type are applied`);
@@ -1268,8 +1344,87 @@ assert(clockPlate.app === installedApps.get('org.gnome.clocks.desktop') && clock
     'installed Clock uses IconPlate at the source MEDIUM size');
 assert(iconsPicker._rows.get('Featured').children[0].children[0].children[0].gicon.file.path === '/ext/icons/andromeda-widgets-symbolic.svg',
     'Featured uses the widget glyph in the primary/onPrimary container');
+for (const [app, category, classes, size] of [
+    ['Notes', 'note', 'andromeda-widget-app-icon', 28], ['Battery', 'battery', 'andromeda-widget-app-icon', 28],
+]) {
+    const circle = iconsPicker._rows.get(app).children[0].children[0];
+    assert(circle.style_class === classes && circle.child.icon_size === size &&
+        circle.child.gicon.file.path === `/ext/icons/andromeda-${category}-category-symbolic.svg`,
+    `${app} uses its category glyph and the specified circle and icon size`);
+}
+assert(!css.includes('.andromeda-widget-app-icon.note') && !css.includes('.andromeda-widget-app-icon.battery'),
+    'Notes and Battery have no custom circle colors in either theme');
 iconsPicker.close();
 installedApps.clear();
+
+for (const [direction, linkIndex, page] of [[0, 0, 'INSTALL.md'], [1, 1, 'README.md']]) {
+    pickerTextDirection = direction;
+    const next = pickerModule.showWidgetPicker(feature); flushIdles();
+    const row = next._installRow;
+    row.emit('clicked', 1);
+    const [card] = next.grid.children;
+    const [heading, intro, file, folder, note, links] = card.children;
+    assert(row.can_focus && row.pseudoClasses.has('checked') && [...next._rows.values()].every(other => !other.pseudoClasses.has('checked')) &&
+        next.previews.size === 0 && !next._chooser, 'selecting Install checks only its row and shows a card without spawning a helper');
+    assert(card.style_class === 'andromeda-widget-install-card' && heading.text === 'Install a widget' &&
+        intro.text === 'Add a widget someone shared with you, or one you’re making.' && intro.clutter_text.line_wrap,
+    'Install starts with a heading and wrapping introduction on the inline card');
+    for (const [tile, title, subtitle, glyph] of [
+        [file, 'Widget file', 'A packaged .andromeda-widget file', 'package-x-generic-symbolic'],
+        [folder, 'Widget folder', 'A folder with manifest.json, for widgets you’re making', 'folder-symbolic'],
+    ]) {
+        const [circle, names, arrow] = tile.child.children;
+        assert(tile.can_focus && tile.x_expand && tile.has_style_class_name('andromeda-widget-create') &&
+            circle.style_class === 'andromeda-widget-featured-icon' && circle.child.icon_name === glyph && circle.child.icon_size === 24 &&
+            names.children[0].text === title && names.children[1].text === subtitle && names.children[1].clutter_text.line_wrap &&
+            arrow.icon_name === 'go-next-symbolic' && arrow.icon_size === 16, `${title} has the correct focusable tile, text and icons`);
+    }
+    assert(note.text === 'Only install widgets from people you trust. Widgets that run programs list them before you install.' &&
+        note.clutter_text.line_wrap && note.has_style_class_name('andromeda-widget-local-detail'), 'install note wraps in the detail style');
+    assert(links.children.map(link => link.accessible_name).join() === 'How to install widgets,Make your own widget' &&
+        links.children[0].child.children[0].gicon.names[0] === 'help-browser-symbolic' &&
+        links.children[1].child.children[0].gicon.file.path.endsWith('/andromeda-widgets-symbolic.svg') && links.children.every(link => {
+            const [icon, name, open] = link.child.children;
+            return link.can_focus && icon.icon_size === 16 && name.clutter_text.line_wrap &&
+                open.gicon.file.path.endsWith('/andromeda-open-symbolic.svg') && open.icon_size === 14 && open.opacity === 161;
+        }), 'the help row has two focusable links with labeled leading and trailing icons');
+    for (const control of [file, folder, ...links.children]) {
+        const calls = focusScrolls.length;
+        control.emit('key-focus-in');
+        assert(focusScrolls.length === calls + 1 && focusScrolls.at(-1).view === next.right && focusScrolls.at(-1).actor === control,
+            `${control.accessible_name} scrolls into the right pane on keyboard focus`);
+    }
+    links.get_theme_node = () => ({get_length: () => 4});
+    links.set_allocation = () => {};
+    links.set_text_direction(direction);
+    for (const link of links.children) {
+        link.get_preferred_width = () => [40, 180];
+        link.get_preferred_height = width => [30, width < 180 ? 50 : 30];
+        link.allocate = box => { link.box = box; };
+    }
+    assert(links.vfunc_get_preferred_height(400).join() === '30,30' && links.vfunc_get_preferred_height(350).join() === '64,64' &&
+        links.vfunc_get_preferred_height(150).join() === '104,104', 'the link row reserves space for stacked links and wrapped labels');
+    links.vfunc_allocate({get_width: () => 400});
+    assert(links.children.map(link => link.box.x1).join() === (direction ? '220,36' : '0,184'),
+        'links follow the reading direction when they fit on one line');
+    links.vfunc_allocate({get_width: () => 150});
+    assert(links.children.every(link => link.box.x1 === 0 && link.box.x2 === 150) && links.children[1].box.y1 === 54,
+        'stacked links fit the pane and follow the first link’s wrapped height');
+    next.entry.text = 'no widgets match this'; next._refresh();
+    assert(row.pseudoClasses.has('checked') && next.grid.children[0] === card, 'search refreshes preserve the selected Install card');
+    next.entry.text = ''; next._refresh();
+    next._rows.get('Notes').emit('clicked', 1);
+    assert(!row.pseudoClasses.has('checked') && next._rows.get('Notes').pseudoClasses.has('checked') && card.destroyed &&
+        next.previews.has('note'), 'selecting another row clears Install and restores previews');
+    row.emit('clicked', 1);
+    next.grid.children[0].children.at(-1).children[linkIndex].emit('clicked', 1);
+    const launch = helpLaunches.at(-1);
+    assert(helpLaunches.length === linkIndex + 1 && launch.uri === `https://github.com/kentallenduke/andromeda/blob/stable/docs/widgets/${page}` &&
+        launch.context === launchContext && launch.cancellable === null && next.destroyed, 'help opens its public URI and closes the picker');
+    launch.callback(null, page);
+    assert(helpResults.at(-1) === page, 'the help launch completes even after the picker closes');
+}
+pickerTextDirection = 0;
 
 // Picker recognition shares Rev 13's native timer/slop; clicks and scrolling retain their paths.
 {
@@ -1397,7 +1552,7 @@ assert(reduced.destroyed && feature.added.at(-1).kind === 'note', 'reduced motio
         NOTE_COLORS, noteSurface, noteAttributes, changeText, formatRange, length, lineRange, movePosition, noteKeyEdit,
         stylesAt, textChange, toggleBullets, chars, replaceRange} = env;
         ${shellStyleBindings}\n${plain(read('lib/widgets/note.js')).replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/note.js').get_uri()))}\nreturn NoteWidget;`)({
-        St: {BoxLayout: Scrollable, ScrollView, Entry, Button, Icon: Actor, Settings: {get: () => noteSettings},
+        St: {BoxLayout: Scrollable, ScrollView, ScrollBar, Entry, Button, Icon: Actor, Settings: {get: () => noteSettings},
             PolicyType: {NEVER: 0, AUTOMATIC: 1}},
         Clutter: {ActorAlign: {START: 0}, Orientation: {VERTICAL: 1},
             KEY_Escape: 27, KEY_Return: 13, KEY_KP_Enter: 14, KEY_ISO_Enter: 15, KEY_BackSpace: 8,
@@ -3761,6 +3916,7 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
         get_n_children() { return this.children.length; }
         get_last_child() { return this.children.at(-1); }
         insert_child_at_index(child, index) { this.children.splice(index, 0, child); child.parent = this; }
+        insert_child_below(child, sibling) { this.insert_child_at_index(child, this.children.indexOf(sibling)); }
         add_effect() {}
         set_allocation(box) { this.box = box; }
         allocate(box) { this.box = box; }
@@ -3800,7 +3956,7 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
     const clutter = {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0, FILL: 1}, TextDirection: {RTL: 1}, BinLayout: class {},
         ActorBox: class {constructor(props) {Object.assign(this, props);}}, AnimationMode: {EASE_IN_OUT_QUAD: 0}};
     const gobject = {registerClass: klass => klass}, atk = {StateType: {HORIZONTAL: 0}};
-    const shell = {panel: {statusArea: {}}, layoutManager: {primaryMonitor: {x: 0, y: 0, width: 2560, height: 1600},
+    const shell = {panel: {statusArea: {}}, getStyleVariant: () => 'dark', layoutManager: {primaryMonitor: {x: 0, y: 0, width: 2560, height: 1600},
         uiGroup: new LocalActor(), findMonitorForActor: () => null}};
     shell.layoutManager.uiGroup.set_child_above_sibling = () => {};
     const queries = [];
@@ -3809,8 +3965,8 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
         query_info_finish: () => ({get_file_type: () => Gio.FileType.DIRECTORY})};
     const loadImage = () => { const image = new LocalActor(); decoded.push(image); return image; };
     const ui = new Function('St', 'GObject', 'Clutter', 'Gio', 'GLib', 'Atk', 'Pango', 'Main', 'ModalDialog', 'localFolder', 'global',
-        'RoundedBoxClip', 'RevealBounds', 'loadImage', `${plain(read('lib/widgets/localWidget.js'))};
-        return {LocalCard, PathDialog, accessible, avatar, button, column, fileRow, fileThumbnail, hoverTooltips, iconButton, label, openUri};`)(
+        'RoundedBoxClip', 'RevealBounds', 'loadImage', `${shellStyleBindings}\n${plain(read('lib/widgets/localWidget.js'))};
+        return {LocalCard, PathDialog, accessible, avatar, button, column, fileRow, fileThumbnail, hoverTooltips, iconButton, label, openUri, setShellVariant};`)(
         st, gobject, clutter, Gio, glib, atk, Pango, shell, {ModalDialog: Dialog},
         value => value === '/pending' ? pendingFolder : localFolder(value), {stage: {}}, class {}, class {}, loadImage);
     for (const count of [1, 2, 3, 4]) {
@@ -3926,12 +4082,24 @@ print(JSON.stringify(counts));
         for (const [id, callback] of [...renderIdles]) { renderIdles.delete(id); callback(); }
     };
     const {DeskIcon} = new Function('GLib', 'GObject', 'St', `${plain(read('lib/deskIcon.js'))}; return {DeskIcon};`)(glib, gobject, st);
+    const glanceSource = new Signals();
+    let glanceUsers = 0, focusOpens = 0;
+    const retainGlanceSource = () => {
+        glanceUsers++;
+        return {source: glanceSource, release: () => glanceUsers--};
+    };
+    const setGlance = (state, now = new Date(0)) => {
+        glanceSource.current = {state, now, ...glanceTexts(state, {formatTime: () => '10:00'})};
+        glanceSource.emit('changed');
+    };
     const dashboard = new Function('St', 'GObject', 'Clutter', 'Gio', 'GioUnix', 'GLib', 'Atk', 'Main', 'global', 'shareCalendarRange', 'addDays', 'dayStart', 'Pango',
         'openCalendar', 'timeFormat', 'watchClock', 'filesSource', 'editNote', 'weatherClient', 'previewWeather', 'weatherGicon', 'AnimationUtils', 'appMenuIcon', 'DeskIcon', 'cookiePoints',
+        'retainGlanceSource', 'glanceFocusRing', 'focusFeature',
         ...Object.keys(ui), `${plain(read('lib/widgets/dashboard.js')).replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/dashboard.js').get_uri()))}; return {UpNextWidget, GlanceWidget, nextEvents};`)(
         st, gobject, clutter, Gio, GioUnix, dashboardGLib, atk, shell, {stage: {}}, shareCalendarRange, addDays, dayStart, Pango, () => {}, () => '%H:%M',
         (_owner, callback) => { ticks.add(callback); return () => ticks.delete(callback); }, filesSource, () => {}, () => null,
         weatherModel.previewWeather, info => info.get_icon_name(), {adjustAnimationTime: ms => ms}, name => new Gio.ThemedIcon({name: `andromeda-${name}-symbolic`}), DeskIcon, cookiePoints,
+        retainGlanceSource, () => new LocalActor(), () => ({openSettings() { focusOpens++; }}),
         ...Object.values(ui));
     const now = new Date(2026, 10, 11, 9);
     const photos = [0, 1].map(i => ({name: `Photo ${i}`, uri: `file:///photo${i}.png`, mime: 'image/png', size: 1000,
@@ -4210,6 +4378,53 @@ print(JSON.stringify(counts));
     for (const actor of [dashboardActor, glance]) { actor.mapped = true; actor.emit('notify::mapped'); }
     assert(dashboardActor._state.events[0] === event && glance._event === event && eventSource.users.size === 2,
         'Up next and At a Glance share the coordinated EDS source');
+    const winner = {...event, id: 'review'};
+    const other = {...event, id: 'other', summary: 'Workshop', date: new Date(+event.date + 30 * 60_000)};
+    const openedGlanceEvents = [];
+    const placements = [{w: 4, h: 1}, {w: 8, h: 2}].map(noteItem => new dashboard.GlanceWidget({
+        ...context, settings: {}, saveConfig() {}, noteItem, eventSource, openCalendar: date => openedGlanceEvents.push(date),
+    }));
+    const [compact, tall] = placements;
+    eventSource.events = [winner, other];
+    setGlance({kind: 'event-soon', event: winner, minutes: 10});
+    for (const actor of placements) { actor.mapped = true; actor.emit('notify::mapped'); }
+    assert(glanceUsers === 2 && compact._glancePill.visible && compact._weatherButton.visible &&
+        compact._pillStatus.text === 'In 10 min' && !compact._headlineLayout.visible,
+    '4×1 At a Glance keeps its weather and replaces the event section with the countdown pill');
+    assert(tall._headlineLayout.visible && !tall._glancePill.visible && tall._headline.text === 'Review in 10 min' &&
+        tall._footerEvent.text === 'Workshop 10:30' && tall._footerWeatherButton.visible &&
+        tall._footerDate.text === tall._day.text,
+    '8×2 At a Glance shows the headline, date, weather and next other event');
+    for (const mapped of [false, true]) { tall.mapped = mapped; tall.emit('notify::mapped'); }
+    assert(tall._headlineLayout.visible && tall._footerEvent.text === 'Workshop 10:30',
+        'remapping with a live state retains the glance source before the first synchronous event update');
+    let stockTaps = 0;
+    shell.panel.statusArea.dateMenu = {_eventsItem: {reactive: true, vfunc_clicked: () => stockTaps++}};
+    for (const control of [compact._glancePill, tall._headlineButton]) control.emit('clicked', 1);
+    assert(stockTaps === 2 && !openedGlanceEvents.length, 'both event layouts do what the calendar card does');
+    shell.panel.statusArea.dateMenu._eventsItem.reactive = false;
+    for (const control of [compact._glancePill, tall._headlineButton]) control.emit('clicked', 1);
+    assert(openedGlanceEvents.length === 2 && openedGlanceEvents.every(date => date === winner.date),
+        'without a calendar app both event layouts open the winning event date');
+    delete shell.panel.statusArea.dateMenu;
+    setGlance({kind: 'focus', phase: 'focus', minutes: 5, endTime: +event.date * 1000, fraction: 0.5});
+    assert(compact._pillTitle.text === 'Focus' && compact._pillStatus.text === '5 min left' &&
+        tall._headlineDetail.text === 'Ends at 10:00' && tall._footerEvent.text === 'Review 10:00',
+    'Focus uses its own status without suppressing the next calendar event');
+    setGlance(null);
+    setGlance({kind: 'focus', phase: 'focus', minutes: 5, endTime: +event.date * 1000, fraction: 0.5},
+        new Date(+winner.date + 30_000));
+    assert(tall._footerEvent.text === 'Workshop 10:30',
+        'the footer filters at the instant the one-shot changed state, not at the last minute tick');
+    tall._headlineButton.emit('clicked', 1);
+    assert(focusOpens === 1, 'the Focus headline opens Focus settings');
+    setGlance(null);
+    assert(placements.every(actor => actor._eventButton.visible && actor._weatherButton.visible &&
+        !actor._headlineLayout.visible && !actor._glancePill.visible), 'an empty glance restores the regular layout at both spans');
+    for (const actor of placements) actor.destroy();
+    assert(!glanceUsers && !glanceSource.users.size, 'destroy disconnects and releases the live glance source');
+    eventSource.events = [event];
+    eventSource.emit('changed');
     assert(dashboard.nextEvents([{...event, end: now}, event], now).length === 1, 'next-event selection drops events ending at the current time');
     let changes = 0;
     const redraw = dashboardActor._render.bind(dashboardActor);
@@ -4306,6 +4521,10 @@ print(JSON.stringify(counts));
     const newEvent = up._actions[0];
     assert(tooltip.style_class === 'andromeda-widget-tooltip' && !tooltip.visible && newEvent.track_hover &&
         up._refreshButton.track_hover, 'Up next icon buttons carry a hidden hover tooltip');
+    trackStyleClasses(up);
+    trackStyleClasses(tooltip);
+    up.add_style_class_name('andromeda-widget-light');
+    ui.setShellVariant(false);
     Object.assign(newEvent, {x: 100, y: 500, width: 56, height: 56, hover: true, mapped: true});
     tooltip.get_preferred_width = () => [0, 80];
     const beforeHover = timerId;
@@ -4314,6 +4533,14 @@ print(JSON.stringify(counts));
     timers.get(beforeHover + 1)(); timers.delete(beforeHover + 1);
     assert(tooltip.visible && tooltip.text === 'New event' && tooltip.x === 88 && tooltip.y === 564,
         'Up next tooltip names the hovered button, centered below it');
+    assert(!tooltip.has_style_class_name('andromeda-widget-tooltip-light'),
+        'A dark palette uses the dark tooltip style under a widget with the permanent light class');
+    ui.setShellVariant(true);
+    newEvent.emit('notify::hover');
+    timers.get(timerId)(); timers.delete(timerId);
+    assert(tooltip.has_style_class_name('andromeda-widget-tooltip-light'),
+        'The light palette gives the next tooltip its light style');
+    ui.setShellVariant(null);
     newEvent.emit('clicked', 1);
     assert(!tooltip.visible, 'Clicking hides the Up next tooltip');
     const beforeLeave = timerId;
@@ -5552,20 +5779,21 @@ if (!seedMode || name === 'seedWithPayload')
         idle_add(_priority, callback) { sources.set(++next, callback); return next; },
         timeout_add(_priority, _delay, callback) { sources.set(++next, callback); return next; },
         source_remove(id) { sources.delete(id); }};
-    const fade = new Function('GLib', `${plain(read('lib/widgets/note.js')).match(/function fadeNoteScroll\([\s\S]*?\n\}/)[0]}; return fadeNoteScroll;`)(glib);
+    const fade = loadFadeNoteScroll(glib);
     const run = () => { const [id, callback] = sources.entries().next().value; sources.delete(id); callback(); };
     for (const duringIdle of [false, true]) {
-        const scroll = new Actor(), adjustment = new Actor({value: 0}), classes = new Set();
-        scroll.vadjustment = adjustment;
+        const scroll = new ScrollView(), adjustment = scroll.vadjustment, classes = new Set();
+        const [horizontal, vertical] = scroll.get_children();
         scroll.add_style_class_name = name => classes.add(name);
         scroll.remove_style_class_name = name => classes.delete(name);
         fade(scroll);
-        assert(!classes.has('scrolling') && !sources.size, 'settled note has no thumb or fade source');
+        assert(vertical.opacity === 0 && horizontal.opacity === 255 && !classes.has('scrolling') && !sources.size,
+            'The note starts with its vertical scrollbar transparent and no fade source');
         adjustment.value = 10; adjustment.emit('notify::value');
         assert(!classes.has('scrolling') && sources.size === 1, 'adjustment changes defer scrollbar restyling out of allocation');
         if (!duringIdle) {
-            run(); assert(classes.has('scrolling'), 'scrolling reveals the thumb');
-            run(); assert(!classes.has('scrolling') && !sources.size, 'the thumb hides after scrolling stops');
+            run(); assert(vertical.opacity === 255 && classes.has('scrolling'), 'scrolling reveals the thumb');
+            run(); assert(vertical.opacity === 0 && !classes.has('scrolling') && !sources.size, 'the thumb hides after scrolling stops');
             adjustment.value = 20; adjustment.emit('notify::value'); run();
         }
         scroll.destroy();
@@ -5587,7 +5815,7 @@ if (!seedMode || name === 'seedWithPayload')
     }
     for (const duringIdle of [false, true]) {
         const dialog = new Actor(), view = new Actor(), adjustment = new Adjustment({value: 0});
-        view.vadjustment = adjustment;
+        addScrollbars(view, adjustment);
         // The widget picker's destroy_all_children disposes the adjustment before the
         // ScrollView's destroy signal runs; teardown must not touch it at all.
         view.defaultHandlers = {destroy() { adjustment.disposed = true; }};
@@ -6175,7 +6403,10 @@ if (!seedMode || name === 'seedWithPayload')
     const {DeskIcon} = load('lib/deskIcon.js', 'DeskIcon');
     const {UpNextWidget, GlanceWidget} = load('lib/widgets/dashboard.js', 'UpNextWidget, GlanceWidget', {...ui, DeskIcon, cookiePoints});
     const {WeatherWidget} = load('lib/widgets/weather.js', 'WeatherWidget');
-    const {NoteWidget} = load('lib/widgets/note.js', 'NoteWidget', {}, true);
+    class NoteScrollView extends QAActor {
+        _init(props) { super._init(props); addScrollbars(this); }
+    }
+    const {NoteWidget} = load('lib/widgets/note.js', 'NoteWidget', {St: {...st, ScrollView: NoteScrollView, ScrollBar}}, true);
     const {NotesWidget, noteCollectionLayout} = load('lib/widgets/noteViews.js', 'NotesWidget, noteCollectionLayout',
         {NoteWidget}, true);
     const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 1, 1);

@@ -459,7 +459,7 @@ export class QSDetails {
         menu.box.insert_child_at_index(header, 0);
         created.add(header);
         if (subtitle) {
-            const label = new St.Label({text: subtitle, style_class: 'chromeos-details-subtitle'});
+            const label = new St.Label({text: subtitle, style_class: 'chromeos-details-subtitle', opacity: 191});
             label.clutter_text.line_wrap = true;
             menu.box.insert_child_at_index(label, 1);
             created.add(label);
@@ -551,6 +551,7 @@ export class QSDetails {
 
     _mirrorPowerSubtitle(page) {
         const {menu} = page;
+        const {box} = menu;
         const source = menu._headerSubtitle;
         const label = new St.Label({style_class: 'chromeos-details-subtitle'});
         label.clutter_text.line_wrap = true;
@@ -559,16 +560,24 @@ export class QSDetails {
             label.visible = source.visible;
         };
         sync();
+        const syncOpacity = () => {
+            label.opacity = box.has_style_class_name('axb35-power-qs-menu') ? 255 : 191;
+        };
+        syncOpacity();
         // Below the header so readings can appear without moving the title.
         menu.box.insert_child_at_index(label, 1);
         page.created.add(label);
         source.connectObject('notify::text', sync, 'notify::visible', sync, label);
+        box.connectObject('notify::style-class', syncOpacity, label);
         this._scope(page, [source, label], dying => {
             if (dying !== source)
                 source.disconnectObject(label);
         });
+        this._scope(page, [box, label], dying => {
+            if (dying !== box)
+                box.disconnectObject(label);
+        });
 
-        const {box} = menu;
         const contrastClass = 'axb35-power-high-contrast';
         const hadContrastClass = box.has_style_class_name(contrastClass);
         const owner = {};
@@ -1833,7 +1842,7 @@ export class QSDetails {
         header.add_child(new St.Widget({width: 36 * St.ThemeContext.get_for_stage(global.stage).scale_factor}));
         view.add_child(header);
         const subtitle = new St.Label({text: `Scan this QR code to join “${ssid}”`,
-            style_class: 'chromeos-details-subtitle'});
+            style_class: 'chromeos-details-subtitle', opacity: 191});
         subtitle.clutter_text.line_wrap = true;
         view.add_child(subtitle);
         const status = new St.Label({text: 'Loading…', x_align: Clutter.ActorAlign.CENTER});
@@ -2745,7 +2754,7 @@ export class QSDetails {
             child: new St.BoxLayout({style_class: 'chromeos-details-device', x_expand: true})});
         const labels = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
             x_expand: true, y_align: Clutter.ActorAlign.CENTER});
-        const context = new St.Label({style_class: 'chromeos-details-context'});
+        const context = new St.Label({style_class: 'chromeos-details-context', opacity: 191});
         const deviceName = new St.Label({style_class: 'chromeos-details-device-name'});
         labels.add_child(context);
         labels.add_child(deviceName);

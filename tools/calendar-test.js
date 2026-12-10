@@ -3,6 +3,9 @@ import Gio from 'gi://Gio';
 import './motion-test-utils.js';
 import GLib from 'gi://GLib';
 import System from 'system';
+import {glanceTexts} from '../lib/glance.js';
+import {sameDay} from '../lib/widgets/calendarData.js';
+import {singleLineText} from '../lib/widgets/text.js';
 
 // Exercise the sheet's data, focus and teardown without a display or D-Bus.
 export function calendarTests(loadClass, assert) {
@@ -135,7 +138,18 @@ export function calendarTests(loadClass, assert) {
     }
     const settings = Object.assign(new Signals(), {enable_animations: true, high_contrast: false});
     const source = Object.assign(new Signals(), {isLoading: false,
-        getEvents: start => [{summary: `Day ${start.getDate()}`, date: start, end: start}]});
+        getEvents: start => [{id: 'calendar-event', summary: `Day ${start.getDate()}`, date: start, end: start}]});
+    const glanceSource = new Signals();
+    let glanceUsers = 0, focusOpens = 0, eventOpens = 0;
+    const retainGlanceSource = () => {
+        glanceUsers++;
+        return {source: glanceSource, release: () => glanceUsers--};
+    };
+    const setGlance = state => {
+        glanceSource.current = {state, ...glanceTexts(state, {formatTime: () => '15:00'})};
+        glanceSource.emit('changed');
+    };
+    setGlance(null);
     const calendar = Object.assign(new StockCalendar({x_align: 'original-align'}), {
         _headerFormatWithoutYear: '%B', _headerFormat: '%B %Y', _selectedDate: new Date(),
         _settings: Object.assign(new Settings(), {weekdate: true}), _useWeekdate: true,
@@ -158,7 +172,7 @@ export function calendarTests(loadClass, assert) {
     box.add_child(content);
     const pointer = {_sourceAlignment: 0.5, setPosition() {}};
     const menu = Object.assign(new Signals(), {box, actor: new Actor(), _arrowAlignment: 0.5,
-        _boxPointer: pointer, setSourceAlignment(value) { pointer._sourceAlignment = value; }});
+        _boxPointer: pointer, setSourceAlignment(value) { pointer._sourceAlignment = value; }, close() {}});
     const info = {
         is_valid: () => true, get_conditions: () => '-', get_sky: () => undefined,
         get_value_temp: () => [false, undefined], get_value_apparent: () => [true, NaN],
@@ -171,6 +185,7 @@ export function calendarTests(loadClass, assert) {
     const dateMenu = {menu, _calendar: calendar, _date: date, _displaysSection: displays,
         _weatherItem: {_weatherClient: weather}, _clocksItem: clocks,
         _eventsItem: Object.assign(new Signals(), {_eventSource: source, reactive: true,
+            vfunc_clicked() { eventOpens++; },
             _formatEventTime() { return ' \u20073:00 PM \u2013 \u2007\u20073:30 PM  '; }})};
     const main = {panel: {statusArea: {dateMenu}}, sessionMode: Object.assign(new Signals(), {allowSettings: true}),
         getStyleVariant: () => 'dark'};
@@ -188,6 +203,7 @@ export function calendarTests(loadClass, assert) {
     const Calendar = loadClass('features/calendar.js',
         ['Atk', 'Clutter', 'Gio', 'GLib', 'GWeather', 'Pango', 'Shell', 'St', 'Main', 'formatTime',
             'deferIconScales', 'addDeviceHairline', 'addSoftShadow', 'removeSoftShadow', 'weatherGicon', 'weatherCondition',
+            'glanceFocusRing', 'retainGlanceSource', 'focusFeature', 'sameDay', 'singleLineText',
             'global', ...Object.keys(style)],
         [{StateType: {HORIZONTAL: 1}}, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, BoxLayout: Layout,
             BinLayout: Layout, GridLayout: Layout, ActorAlign: {START: 1, CENTER: 2},
@@ -200,7 +216,9 @@ export function calendarTests(loadClass, assert) {
         actor => actor.effects.set('andromeda-soft-shadow', true),
         actor => actor.effects.delete('andromeda-soft-shadow'), () => 'weather-icon',
         info => [info.get_conditions(), info.get_sky()].map(value => value?.trim() ?? '')
-            .find(value => value && !['-', '–'].includes(value) && value.toLowerCase() !== 'unknown') ?? '', {stage}, ...Object.values(style)]);
+            .find(value => value && !['-', '–'].includes(value) && value.toLowerCase() !== 'unknown') ?? '',
+        () => Object.assign(new Actor(), {queue_repaint() {}}), retainGlanceSource,
+        () => ({openSettings() { focusOpens++; }}), sameDay, singleLineText, {stage}, ...Object.values(style)]);
     const feature = new Calendar({}, {});
     feature.enable();
     const finish = () => { for (const view of Object.values(feature._views)) view.finish(); };
@@ -229,6 +247,33 @@ export function calendarTests(loadClass, assert) {
         'no forecasts leaves the hourly strip empty');
     assert(feature._events.get_children()[0].child.get_children()[1].get_children()[1].text ===
         '3:00 PM \u2013 3:30 PM', 'event rows remove figure-space padding, collapse spaces and trim');
+    const today = new Date(calendar._selectedDate);
+    const event = {id: 'calendar-event', summary: 'Review', date: today, end: new Date(+today + 3600_000)};
+    const card = feature._glanceCard;
+    assert(feature._views.day.get_children()[2] === card && !card.visible && glanceUsers === 1,
+        'the calendar builds one hidden card after its header divider');
+    setGlance({kind: 'event-soon', event, minutes: 6});
+    assert(card.visible && feature._glanceTitle.text === 'Review' &&
+        feature._glanceStatus.text === 'In 6 min · 15:00' && feature._events.get_children().length === 0,
+    'the card replaces the winning event list row today by ID');
+    card.emit('clicked');
+    assert(eventOpens === 1, 'the card reuses the calendar event action');
+    calendar.setDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1));
+    assert(card.visible && feature._events.get_children().length === 0,
+        "the card's event stays off another day's list too (a just-after-midnight event never shows twice)");
+    calendar.setDate(today);
+    setGlance({kind: 'focus', phase: 'short', minutes: 5, endTime: +today * 1000, fraction: 0.5});
+    assert(card.visible && feature._glanceRing.visible && !feature._glanceAccent.visible &&
+        feature._glanceTitle.text === 'Break · 5 min left' && feature._events.get_children().length === 1,
+    'a break switches the card to its Focus ring and restores the event row');
+    const row = feature._events.get_children()[0];
+    setGlance({kind: 'focus', phase: 'short', minutes: 4, endTime: +today * 1000, fraction: 0.4});
+    assert(feature._glanceTitle.text === 'Break · 4 min left' && feature._events.get_children()[0] === row,
+        'a Focus minute updates the existing card without rebuilding event rows');
+    card.emit('clicked');
+    assert(focusOpens === 1, 'the Focus card opens Focus settings');
+    setGlance(null);
+    assert(!card.visible, 'the card hides when its state ends');
 
     const now = GLib.DateTime.new_now_local().to_unix();
     const forecasts = [1800, 3600, 5400, 9000, 12600, 16200, 19800].map((seconds, i) => ({
@@ -355,6 +400,7 @@ export function calendarTests(loadClass, assert) {
     const panel = feature._panel;
     feature.disable();
     assert(!watchedArea, 'disable releases the calendar icon watch');
+    assert(!glanceUsers && !glanceSource.signals.size, 'disable releases the calendar glance source and its signal');
     abandoned();
     assert(watched.every(([object, id]) => !object.signals.has(id)) && source.signals.size === 0 &&
         calendar._settings.signals.size === 1, 'disable disconnects owned signals and retains stock settings handlers');

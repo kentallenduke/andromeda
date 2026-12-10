@@ -108,7 +108,10 @@ rm -f -- "%{_libexecdir}/andromeda/.andromeda-helper-installed"
 %firewalld_reload
 %{__python3} -I "%{_libexecdir}/andromeda/wallpaper-calendar.py" \
     "%{_datadir}/andromeda/andromeda-prism-ember.xml" \
-    "%{_datadir}/backgrounds/andromeda/andromeda-prism-ember.xml"
+    "%{_datadir}/backgrounds/andromeda/andromeda-prism-ember.xml" || exit $?
+%{__python3} -I "%{_libexecdir}/andromeda/wallpaper-calendar.py" \
+    "%{_datadir}/andromeda/andromeda-outline.xml" \
+    "%{_datadir}/backgrounds/andromeda/andromeda-outline.xml"
 
 %preun
 if [ "$1" -eq 0 ]; then
@@ -127,13 +130,22 @@ fi
 %{_datadir}/gnome-shell/extensions/andromeda@kent/
 %{_datadir}/glib-2.0/schemas/20_andromeda.gschema.override
 %dir %{_datadir}/backgrounds/andromeda
-%{_datadir}/backgrounds/andromeda/*.jxl
+%{_datadir}/backgrounds/andromeda/prism-light.jxl
+%{_datadir}/backgrounds/andromeda/prism-dark.jxl
+%{_datadir}/backgrounds/andromeda/ember-light.jxl
+%{_datadir}/backgrounds/andromeda/ember-dark.jxl
+%{_datadir}/backgrounds/andromeda/prism-beta-outline-light.jxl
+%{_datadir}/backgrounds/andromeda/prism-beta-outline-dark.jxl
+%{_datadir}/backgrounds/andromeda/ember-beta-outline-light.jxl
+%{_datadir}/backgrounds/andromeda/ember-beta-outline-dark.jxl
 %ghost %attr(0644,root,root) %{_datadir}/backgrounds/andromeda/andromeda-prism-ember.xml
+%ghost %attr(0644,root,root) %{_datadir}/backgrounds/andromeda/andromeda-outline.xml
 %{_datadir}/gnome-background-properties/andromeda.xml
 %{_datadir}/sounds/andromeda-os/
 %{_datadir}/icons/Andromeda/
 %dir %{_datadir}/andromeda
 %{_datadir}/andromeda/andromeda-prism-ember.xml
+%{_datadir}/andromeda/andromeda-outline.xml
 %dir %{_libexecdir}/andromeda
 %{_libexecdir}/andromeda/andromeda-admin
 %{_libexecdir}/andromeda/paths.json

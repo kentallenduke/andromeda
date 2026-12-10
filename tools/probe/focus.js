@@ -1,4 +1,6 @@
 import Gio from 'gi://Gio';
+import St from 'gi://St';
+
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 // Uses only the probe's isolated settings profile; never the user's dconf.
@@ -67,10 +69,24 @@ export async function focusProbe(ext, check, {paintFrame, poll, shot, mode, wait
         check('Focus: start owns DND and closes shade', await poll(() => settings.get_boolean('focus-dnd-owned') &&
             !notifications.get_boolean('show-banners') && !Main.panel.statusArea.quickSettings.menu.isOpen));
         check('Focus: bell follows DND immediately', ext.stateObj._features.get('notifications')._icon.gicon.to_string().includes('bell-off'));
-        if (mode === 'shots') {
-            await paintFrame();
-            await shot('focus-chip', focus._panel, 8);
-        }
+        await paintFrame();
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const textScale = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).get_double('text-scaling-factor');
+        const iconHeight = focus._icon.allocation.get_height();
+        const button = focus._panel, ring = focus._ring;
+        const node = button.get_theme_node();
+        const paddingBox = [node.get_border_width(St.Side.LEFT), node.get_border_width(St.Side.TOP),
+            button.allocation.get_width() - node.get_border_width(St.Side.RIGHT),
+            button.allocation.get_height() - node.get_border_width(St.Side.BOTTOM)];
+        const content = ring.get_parent().allocation;
+        const {x1, y1, x2, y2} = ring.allocation;
+        const ringBox = [x1 + content.x1, y1 + content.y1, x2 + content.x1, y2 + content.y1];
+        const ringMatchesBubble = ringBox.every((edge, i) => Math.abs(edge - paddingBox[i]) <= 1);
+        const ringInsideButton = button.get_transformed_extents().contains_rect(ring.get_transformed_extents());
+        check('Focus: chip icon and ring follow the text scale', focus._icon.mapped && ring.mapped &&
+            Math.abs(iconHeight - Math.round(16 * textScale * scale)) <= 1 &&
+            ringMatchesBubble && ringInsideButton, {iconHeight, ringBox, paddingBox, ringInsideButton, scale, textScale});
+        if (mode === 'shots') await shot('focus-chip', focus._panel, 8);
         focus._panel.menu.open();
         await paintFrame();
         check('Focus: running bubble text is allocated', focus._bubble._countdown.height > 0);

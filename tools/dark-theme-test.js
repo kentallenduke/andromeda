@@ -5,7 +5,7 @@ import GLib from 'gi://GLib';
 import {desiredDark, nextChange, formatMinute, scheduleSubtitle, wallpaperSubtitle, wallpaperChange, changeSubtitle,
     wallpaperScheduleFile, loadWallpaperSchedule} from '../lib/darkThemeSchedule.js';
 import {slideAt, watchStockSlideshow, unwatchStockSlideshow, stockSlideshowChanged,
-    STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
+    STOCK_WALLPAPER_URI, isStockWallpaperUri} from '../lib/wallpaperSlides.js';
 import {sunEvents} from '../lib/widgets/skyModel.js';
 import {environment} from './widget-test-utils.js';
 import {Settings, Signals, Saver} from './power-saver-test-utils.js';
@@ -152,7 +152,7 @@ const {DarkThemeFeature} = e.load('features/darkTheme.js', 'DarkThemeFeature', {
     Main: main, ExtensionState: {ACTIVE: 1},
     desiredDark: (time, options) => desiredDark(time, {...options, timezone: utcZone}),
     nextChange: (time, options) => nextChange(time, {...options, timezone: utcZone}), scheduleSubtitle,
-    wallpaperChange, changeSubtitle, STOCK_WALLPAPER_URI,
+    wallpaperChange, changeSubtitle, isStockWallpaperUri,
     slideAt, watchStockSlideshow, unwatchStockSlideshow, wallpaperScheduleFile, loadWallpaperSchedule: (file, cancellable) => {
         wallpaperLoading = loadWallpaperSchedule(wallpaperFiles.get(file.get_uri()), cancellable);
         return wallpaperLoading;

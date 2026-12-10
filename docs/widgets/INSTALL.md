@@ -14,7 +14,7 @@ A `.andromeda-widget` file is a packaged widget, ready to install.
 
 1. Right-click the desktop and choose **Browse widgets**.
 2. At the end of the list on the left, choose **Install widget**.
-3. Choose **Choose file**, then pick the `.andromeda-widget` file.
+3. On the **Install a widget** card, choose **Widget file**, then pick the `.andromeda-widget` file.
 4. Andromeda checks the widget and shows an install card with its name, author,
    version and a live preview. If the widget runs programs on your computer, the
    card lists each one. Read the list before you continue.
@@ -30,7 +30,7 @@ A widget's layout can't run code, but its listed programs run as you.
 A widget folder contains a `manifest.json` and a layout file. Its name is the
 widget's ID, such as `com.example.Hello`.
 
-Follow the steps above, but choose **Choose folder** in step 3 and pick the widget
+Follow the steps above, but choose **Widget folder** in step 3 and pick the widget
 folder itself, not the folder that contains it.
 
 The install card for a folder also has a **Developer mode** switch, which is off

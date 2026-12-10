@@ -1,7 +1,12 @@
-/* Googlebook's 36dp bar leaves a 24dp painted pill, in every session mode. */
+/* Googlebook's 36dp bar grows with its 24sp painted pills. */
 #panel,
 .andromeda-secondary-bar {
-    height: 36px;
+    height: auto;
+    min-height: 36px;
+}
+
+#panel {
+    -andromeda-highlight-height: 1.636em;
 }
 
 .andromeda-secondary-bar {
@@ -28,6 +33,7 @@
 .andromeda-secondary-bar .panel-button.andromeda-desk-label,
 .andromeda-secondary-bar .andromeda-secondary-status,
 .andromeda-secondary-bar .panel-button.clock-display .clock {
+    min-height: 1.636em;
     border-top-width: 6px !important;
     border-bottom-width: 6px !important;
     border-top-color: transparent !important;
@@ -36,8 +42,15 @@
 
 #panel .panel-button.clock-display,
 .andromeda-secondary-bar .panel-button.clock-display {
+    min-height: 0;
     border-top-width: 0 !important;
     border-bottom-width: 0 !important;
+}
+
+/* The media highlight is a child that fills the bar inside these margins. */
+#panel .chromeos-media-pill {
+    margin-top: 6px;
+    margin-bottom: 6px;
 }
 
 /* GNOME's unseen-notifications dot beside the lock screen's clock. The user session moves
@@ -57,6 +70,10 @@
 .andromeda-secondary-bar .system-status-icon {
     icon-size: 1.091em;
     margin: 0 4px;
+}
+
+.andromeda-battery-icon {
+    -andromeda-battery-height: 0.886em;
 }
 
 #panel .privacy-indicator,
@@ -360,7 +377,6 @@
     font-size: 9.75pt;
     font-weight: 600;
 }
-.chromeos-clipboard-clear:insensitive { opacity: 0.4; }
 
 /* The charging chip's pill, drawn in its foreground color: a fixed neutral dark gray rather
    than a wallpaper (Material You) tone, so the green battery inside reads on any wallpaper
@@ -1748,6 +1764,51 @@
     min-height: 52px;
 }
 
+.chromeos-calendar-row.chromeos-calendar-glance {
+    min-height: 52px;
+    border-radius: 16px;
+    margin: 0 0 8px 0;
+    padding: 0 8px 0 12px;
+    background-color: #4a4458;
+    color: #e8def8;
+}
+
+.chromeos-calendar-glance.chromeos-calendar-row:rtl {
+    padding: 0 12px 0 8px;
+}
+
+.chromeos-calendar-row.chromeos-calendar-glance:hover,
+.chromeos-calendar-row.chromeos-calendar-glance:focus,
+.chromeos-calendar-row.chromeos-calendar-glance:focus:hover {
+    background-color: st-mix(#4a4458, #e8def8, 92%);
+}
+
+.chromeos-calendar-row.chromeos-calendar-glance:active,
+.chromeos-calendar-row.chromeos-calendar-glance:active:hover,
+.chromeos-calendar-row.chromeos-calendar-glance:active:focus {
+    background-color: st-mix(#4a4458, #e8def8, 88%);
+}
+
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance {
+    background-color: #e8def8;
+    color: #1d192b;
+}
+
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:hover,
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:focus,
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:focus:hover {
+    background-color: st-mix(#e8def8, #1d192b, 92%);
+}
+
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:active,
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:active:hover,
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:active:focus {
+    background-color: st-mix(#e8def8, #1d192b, 88%);
+}
+
+.chromeos-calendar-glance-lead { width: 28px; }
+.chromeos-calendar-glance-ring { width: 22px; height: 22px; color: -st-accent-color; }
+
 .chromeos-calendar-event-box {
     spacing: 12px;
 }
@@ -1917,7 +1978,7 @@
     spacing: 0.6em;
 }
 
-/* Use margins and padding in every state so the clock's inset shadow and solid fill share a box. */
+/* Use margins and padding in every state so the clock fills the same box. */
 .andromeda-runtime #panel .panel-button.clock-display .clock,
 .andromeda-runtime .andromeda-secondary-bar .panel-button.clock-display .clock {
     border-radius: 999px;
@@ -1930,6 +1991,95 @@
     margin-bottom: 6px;
 }
 
+/* Stock clock highlights need fills on the borderless label. */
+.andromeda-runtime #panel .panel-button.clock-display:hover .clock,
+.andromeda-runtime #panel .panel-button.clock-display:focus .clock,
+.andromeda-runtime .andromeda-secondary-bar .panel-button.clock-display:hover .clock,
+.andromeda-runtime .andromeda-secondary-bar .panel-button.clock-display:focus .clock {
+    background-color: rgba(255, 255, 255, 0.17);
+    box-shadow: none;
+}
+
+.andromeda-runtime #panel .panel-button.clock-display:active .clock,
+.andromeda-runtime #panel .panel-button.clock-display:checked .clock,
+.andromeda-runtime .andromeda-secondary-bar .panel-button.clock-display:active .clock,
+.andromeda-runtime .andromeda-secondary-bar .panel-button.clock-display:checked .clock {
+    background-color: rgba(255, 255, 255, 0.28);
+    box-shadow: none;
+}
+
+/* The label's :hover takes the place of .panel-button in specificity so later light fills win. */
+.andromeda-runtime #panel .clock-display:active .clock:hover,
+.andromeda-runtime #panel .clock-display:checked .clock:hover,
+.andromeda-runtime .andromeda-secondary-bar .clock-display:active .clock:hover,
+.andromeda-runtime .andromeda-secondary-bar .clock-display:checked .clock:hover {
+    background-color: rgba(255, 255, 255, 0.32);
+    box-shadow: none;
+}
+
+/* Stock light panels tint the clock with dark ink. */
+.andromeda-menus-light #panel .panel-button.clock-display:hover .clock,
+.andromeda-menus-light #panel .panel-button.clock-display:focus .clock {
+    background-color: rgba(33, 35, 29, 0.17);
+    box-shadow: none;
+}
+
+.andromeda-menus-light #panel .panel-button.clock-display:active .clock,
+.andromeda-menus-light #panel .panel-button.clock-display:checked .clock {
+    background-color: rgba(33, 35, 29, 0.28);
+    box-shadow: none;
+}
+
+.andromeda-menus-light #panel .clock-display:active .clock:hover,
+.andromeda-menus-light #panel .clock-display:checked .clock:hover {
+    background-color: rgba(33, 35, 29, 0.32);
+    box-shadow: none;
+}
+
+/* Keep stock's white highlights on lock, login, and overview. */
+.andromeda-menus-light #panel.unlock-screen .clock-display:hover .clock,
+.andromeda-menus-light #panel.unlock-screen .clock-display:focus .clock,
+.andromeda-menus-light #panel.login-screen .clock-display:hover .clock,
+.andromeda-menus-light #panel.login-screen .clock-display:focus .clock {
+    background-color: rgba(255, 255, 255, 0.17);
+    box-shadow: none;
+}
+
+.andromeda-menus-light #panel.unlock-screen .clock-display:active .clock,
+.andromeda-menus-light #panel.unlock-screen .clock-display:checked .clock,
+.andromeda-menus-light #panel.login-screen .clock-display:active .clock,
+.andromeda-menus-light #panel.login-screen .clock-display:checked .clock {
+    background-color: rgba(255, 255, 255, 0.28);
+    box-shadow: none;
+}
+
+/* St counts standalone states in specificity with an explicit *. */
+.andromeda-menus-light #panel.unlock-screen *:active .clock:hover,
+.andromeda-menus-light #panel.unlock-screen *:checked .clock:hover,
+.andromeda-menus-light #panel.login-screen *:active .clock:hover,
+.andromeda-menus-light #panel.login-screen *:checked .clock:hover {
+    background-color: rgba(255, 255, 255, 0.32);
+    box-shadow: none;
+}
+
+.andromeda-menus-light #panel:overview .clock-display:hover .clock,
+.andromeda-menus-light #panel:overview .clock-display:focus .clock {
+    background-color: rgba(251, 251, 241, 0.17);
+    box-shadow: none;
+}
+
+.andromeda-menus-light #panel:overview .clock-display:active .clock,
+.andromeda-menus-light #panel:overview .clock-display:checked .clock {
+    background-color: rgba(251, 251, 241, 0.28);
+    box-shadow: none;
+}
+
+.andromeda-menus-light #panel:overview *:active .clock:hover,
+.andromeda-menus-light #panel:overview *:checked .clock:hover {
+    background-color: rgba(251, 251, 241, 0.32);
+    box-shadow: none;
+}
+
 .andromeda-secondary-bar .clock {
     transition-duration: 150ms;
 }
@@ -1940,6 +2090,14 @@
 
 .chromeos-clock-weather .chromeos-weather-icon {
     icon-size: 18px;
+}
+
+.chromeos-clock-weather .chromeos-glance-label {
+    max-width: 12em;
+}
+
+.chromeos-lock-weather .chromeos-glance-label {
+    max-width: 18em;
 }
 
 /* DesktopStatusBar.Dimensions.PaddingHorizontal = overlay_panel_margin_horizontal
@@ -1994,7 +2152,7 @@
     -natural-hpadding: 10px;
 }
 
-/* Glint and Focus draw 24px content (the active fill, the ring): no padding inside the circle. */
+/* Glint and Focus draw their own chip content (the active fill and the ring), without inner padding. */
 #panel #panelRight .panel-button.chromeos-compact-button.andromeda-magic-pointer-button,
 #panel #panelRight .panel-button.chromeos-compact-button.andromeda-focus-chip {
     -natural-hpadding: 6px;
@@ -2436,10 +2594,6 @@
     box-shadow: inset 0 0 0 100px rgba(255, 255, 255, 0.1);
 }
 
-.chromeos-media-button:insensitive {
-    opacity: 0.4;
-}
-
 .chromeos-media-play {
     width: 72px;
     height: 48px;
@@ -2581,7 +2735,7 @@
     border-radius: 9px;
     color: #141718;
     background-color: #e3e3e3;
-    transition-duration: 0;
+    transition-duration: 0ms;
 }
 
 .chromeos-media-pill-play:hover {
@@ -2636,24 +2790,32 @@
 
 #panel.chromeos-status-bar .panel-button:hover,
 #panel.chromeos-status-bar .panel-button:focus,
+.andromeda-secondary-bar .andromeda-secondary-status:hover,
+.andromeda-secondary-bar .andromeda-secondary-status:focus {
+    box-shadow: inset 0 0 0 100px rgba(255, 255, 255, 0.17);
+}
+
 #panel.chromeos-status-bar .panel-button.clock-display:hover .clock,
 #panel.chromeos-status-bar .panel-button.clock-display:focus .clock,
-.andromeda-secondary-bar .andromeda-secondary-status:hover,
-.andromeda-secondary-bar .andromeda-secondary-status:focus,
 .andromeda-secondary-bar-surface .panel-button.clock-display:hover .clock,
 .andromeda-secondary-bar-surface .panel-button.clock-display:focus .clock {
-    box-shadow: inset 0 0 0 100px rgba(255, 255, 255, 0.17);
+    background-color: rgba(255, 255, 255, 0.17);
+    box-shadow: none;
 }
 
 #panel.chromeos-status-bar .panel-button:active,
 #panel.chromeos-status-bar .panel-button:checked,
+.andromeda-secondary-bar .andromeda-secondary-status:active,
+.andromeda-secondary-bar .andromeda-secondary-status:checked {
+    box-shadow: inset 0 0 0 100px rgba(255, 255, 255, 0.28);
+}
+
 #panel.chromeos-status-bar .panel-button.clock-display:active .clock,
 #panel.chromeos-status-bar .panel-button.clock-display:checked .clock,
-.andromeda-secondary-bar .andromeda-secondary-status:active,
-.andromeda-secondary-bar .andromeda-secondary-status:checked,
 .andromeda-secondary-bar-surface .panel-button.clock-display:active .clock,
 .andromeda-secondary-bar-surface .panel-button.clock-display:checked .clock {
-    box-shadow: inset 0 0 0 100px rgba(255, 255, 255, 0.28);
+    background-color: rgba(255, 255, 255, 0.28);
+    box-shadow: none;
 }
 
 #panel.chromeos-status-bar .panel-button.clock-display:hover,
@@ -2687,32 +2849,40 @@
 /* GNOME draws the hover and pressed highlights as white inset shadows; darken them instead. */
 #panel.chromeos-status-bar-light .panel-button:hover,
 #panel.chromeos-status-bar-light .panel-button:focus,
-#panel.chromeos-status-bar-light .panel-button.clock-display:hover .clock,
-#panel.chromeos-status-bar-light .panel-button.clock-display:focus .clock,
 #panel .panel-button.chromeos-status-bar-light:hover,
 #panel .panel-button.chromeos-status-bar-light:focus,
+.andromeda-secondary-bar-surface.chromeos-status-bar-light .andromeda-secondary-status:hover,
+.andromeda-secondary-bar-surface.chromeos-status-bar-light .andromeda-secondary-status:focus {
+    box-shadow: inset 0 0 0 100px rgba(0, 0, 0, 0.1);
+}
+
+#panel.chromeos-status-bar-light .panel-button.clock-display:hover .clock,
+#panel.chromeos-status-bar-light .panel-button.clock-display:focus .clock,
 #panel .panel-button.clock-display.chromeos-status-bar-light:hover .clock,
 #panel .panel-button.clock-display.chromeos-status-bar-light:focus .clock,
-.andromeda-secondary-bar-surface.chromeos-status-bar-light .andromeda-secondary-status:hover,
-.andromeda-secondary-bar-surface.chromeos-status-bar-light .andromeda-secondary-status:focus,
 .andromeda-secondary-bar-surface.chromeos-status-bar-light .panel-button.clock-display:hover .clock,
 .andromeda-secondary-bar-surface.chromeos-status-bar-light .panel-button.clock-display:focus .clock {
-    box-shadow: inset 0 0 0 100px rgba(0, 0, 0, 0.1);
+    background-color: rgba(0, 0, 0, 0.1);
+    box-shadow: none;
 }
 
 #panel.chromeos-status-bar-light .panel-button:active,
 #panel.chromeos-status-bar-light .panel-button:checked,
-#panel.chromeos-status-bar-light .panel-button.clock-display:active .clock,
-#panel.chromeos-status-bar-light .panel-button.clock-display:checked .clock,
 #panel .panel-button.chromeos-status-bar-light:active,
 #panel .panel-button.chromeos-status-bar-light:checked,
+.andromeda-secondary-bar-surface.chromeos-status-bar-light .andromeda-secondary-status:active,
+.andromeda-secondary-bar-surface.chromeos-status-bar-light .andromeda-secondary-status:checked {
+    box-shadow: inset 0 0 0 100px rgba(0, 0, 0, 0.16);
+}
+
+#panel.chromeos-status-bar-light .panel-button.clock-display:active .clock,
+#panel.chromeos-status-bar-light .panel-button.clock-display:checked .clock,
 #panel .panel-button.clock-display.chromeos-status-bar-light:active .clock,
 #panel .panel-button.clock-display.chromeos-status-bar-light:checked .clock,
-.andromeda-secondary-bar-surface.chromeos-status-bar-light .andromeda-secondary-status:active,
-.andromeda-secondary-bar-surface.chromeos-status-bar-light .andromeda-secondary-status:checked,
 .andromeda-secondary-bar-surface.chromeos-status-bar-light .panel-button.clock-display:active .clock,
 .andromeda-secondary-bar-surface.chromeos-status-bar-light .panel-button.clock-display:checked .clock {
-    box-shadow: inset 0 0 0 100px rgba(0, 0, 0, 0.16);
+    background-color: rgba(0, 0, 0, 0.16);
+    box-shadow: none;
 }
 
 #panel.chromeos-status-bar-light .panel-button.clock-display:hover,
@@ -2837,18 +3007,23 @@
 }
 .andromeda-menus-light .andromeda-desk-label-scroll-arrow { color: #1f1f1f; }
 .andromeda-desk-label-scroll-icon { icon-size: 20px; }
-.andromeda-desk-label-scroll-circle { border-radius: 18px; }
+.andromeda-desk-label-scroll-circle {
+    border-radius: 18px;
+    background-color: #474747;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+}
+.andromeda-menus-light .andromeda-desk-label-scroll-circle { background-color: #e2e2e2; }
 .andromeda-desk-label-scroll-arrow:hover .andromeda-desk-label-scroll-circle {
-    background-color: rgba(230, 225, 229, 0.08);
+    background-color: #545354;
 }
 .andromeda-desk-label-scroll-arrow:active .andromeda-desk-label-scroll-circle {
-    background-color: rgba(230, 225, 229, 0.12);
+    background-color: #5a595a;
 }
 .andromeda-menus-light .andromeda-desk-label-scroll-arrow:hover .andromeda-desk-label-scroll-circle {
-    background-color: rgba(31, 31, 31, 0.08);
+    background-color: #d2d2d2;
 }
 .andromeda-menus-light .andromeda-desk-label-scroll-arrow:active .andromeda-desk-label-scroll-circle {
-    background-color: rgba(31, 31, 31, 0.12);
+    background-color: #cbcbcb;
 }
 .andromeda-desk-label-card { padding: 0; border-width: 0; background-color: transparent; }
 .andromeda-desk-label-card:focus .andromeda-desk-switcher-card,
@@ -2903,6 +3078,206 @@
 }
 .andromeda-desk-label-add-icon { icon-size: 18px; }
 
+/* Shared menu panel. Font sizes use the 96 dpi equivalents so Large Text scales them. */
+.popup-menu-content.andromeda-menu-panel {
+    padding: 14px 0;
+    spacing: 0;
+    border: 0;
+    border-radius: 36px;
+    background-color: #303030;
+    color: #E3E3E3;
+    box-shadow: none;
+}
+.popup-menu.andromeda-menu-panel-popup { min-width: 0; }
+.andromeda-menu-panel-popup > .popup-menu {
+    min-width: 0;
+    margin-bottom: 1.75em;
+}
+.andromeda-menus-light .popup-menu-content.andromeda-menu-panel {
+    background-color: #c6c6c6;
+    color: #1F1F1F;
+}
+.andromeda-menu-panel .popup-menu-item.andromeda-panel-header {
+    height: auto;
+    min-height: 50px;
+    spacing: 4px;
+    margin: 0 0 6px;
+    padding: 0 14px 0 30px;
+    border: 0;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+.andromeda-menu-panel .popup-menu-item.andromeda-panel-header:rtl { padding: 0 30px 0 14px; }
+.andromeda-menu-panel .andromeda-panel-title,
+.andromeda-menu-panel .andromeda-panel-button { color: #E3E3E3; }
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-title,
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-button { color: #1F1F1F; }
+.andromeda-menu-panel .andromeda-panel-title { font-size: 12pt; font-weight: 600; }
+.andromeda-menu-panel .andromeda-panel-button {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 18px;
+    background-color: transparent;
+}
+.andromeda-menu-panel .andromeda-panel-icon { icon-size: 20px; }
+.andromeda-menu-panel .andromeda-panel-button:hover,
+.andromeda-menu-panel .andromeda-panel-button:focus { background-color: rgba(227, 227, 227, 0.08); }
+.andromeda-menu-panel .andromeda-panel-button:active { background-color: rgba(227, 227, 227, 0.12); }
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-button:hover,
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-button:focus { background-color: rgba(31, 31, 31, 0.08); }
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-button:active { background-color: rgba(31, 31, 31, 0.12); }
+
+.popup-menu-content.andromeda-menu-panel .popup-menu-item.andromeda-panel-row,
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property {
+    margin: 2px 14px 0;
+    height: auto;
+    border: 0;
+    background-image: none;
+    box-shadow: none;
+}
+.popup-menu-content.andromeda-menu-panel .popup-menu-item.andromeda-panel-row {
+    padding: 0;
+    background-color: transparent;
+    transition-duration: 0ms;
+}
+.andromeda-menu-panel .andromeda-panel-row > .andromeda-panel-row-content {
+    color: #E3E3E3;
+    background-color: #474747;
+}
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-row > .andromeda-panel-row-content {
+    color: #1F1F1F;
+    background-color: #e2e2e2;
+}
+.andromeda-menu-panel .andromeda-panel-row:hover > .andromeda-panel-row-content,
+.andromeda-menu-panel .andromeda-panel-row:focus > .andromeda-panel-row-content {
+    background-color: st-mix(#474747, #E3E3E3, 92%);
+}
+.andromeda-menu-panel .andromeda-panel-row:active > .andromeda-panel-row-content {
+    background-color: st-mix(#474747, #E3E3E3, 88%);
+}
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-row:hover > .andromeda-panel-row-content,
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-row:focus > .andromeda-panel-row-content {
+    background-color: st-mix(#e2e2e2, #1F1F1F, 92%);
+}
+.andromeda-menus-light .andromeda-menu-panel .andromeda-panel-row:active > .andromeda-panel-row-content {
+    background-color: st-mix(#e2e2e2, #1F1F1F, 88%);
+}
+.andromeda-menu-panel .andromeda-panel-row:focus > .andromeda-panel-row-content,
+.andromeda-menu-panel .andromeda-panel-button:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
+
+/* Spec 118. Keyboard sources and properties. */
+.popup-menu-content.andromeda-keyboard-menu {
+    width: 320px;
+    min-width: 320px;
+    max-width: 320px;
+}
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-row { border-radius: 20px; }
+.andromeda-keyboard-menu .andromeda-keyboard-source-content {
+    min-height: 44px; /* 52px with vertical padding. */
+    padding: 4px 14px 4px 6px;
+    spacing: 0;
+    border-radius: 20px;
+}
+.andromeda-keyboard-menu .andromeda-keyboard-source-content:rtl { padding: 4px 6px 4px 14px; }
+.andromeda-keyboard-menu .andromeda-keyboard-badge {
+    width: 24px;
+    min-height: 24px;
+    margin: 8px 16px 8px 8px;
+    font-weight: 700;
+    text-align: center;
+}
+.andromeda-keyboard-menu .andromeda-keyboard-badge:rtl { margin: 8px 8px 8px 16px; }
+.andromeda-keyboard-menu .andromeda-keyboard-badge-11 { font-size: 8.25pt; }
+.andromeda-keyboard-menu .andromeda-keyboard-badge-9 { font-size: 6.75pt; }
+.andromeda-keyboard-menu .andromeda-keyboard-badge-8 { font-size: 6pt; }
+.andromeda-keyboard-menu .andromeda-keyboard-name { font-size: 10.5pt; font-weight: 600; }
+.andromeda-keyboard-menu .andromeda-keyboard-subtitle { font-size: 9pt; font-weight: 500; letter-spacing: 0.4px; }
+
+.andromeda-keyboard-menu .popup-menu-section.andromeda-keyboard-properties {
+    margin: 14px 0 0;
+    padding: 0;
+    spacing: 0;
+}
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property {
+    min-height: 48px;
+    padding: 0 16px;
+    font-size: 10.5pt;
+    font-weight: 400;
+    color: #E3E3E3;
+    background-color: #474747;
+}
+.andromeda-keyboard-menu .popup-sub-menu.andromeda-keyboard-submenu {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+    box-shadow: none;
+}
+.andromeda-keyboard-menu .andromeda-keyboard-submenu .popup-menu-item.andromeda-keyboard-property { padding: 0 16px; }
+.andromeda-menus-light .andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property {
+    color: #1F1F1F;
+    background-color: #e2e2e2;
+}
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property:hover,
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property:focus {
+    background-color: st-mix(#474747, #E3E3E3, 92%);
+}
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property:active {
+    background-color: st-mix(#474747, #E3E3E3, 88%);
+}
+.andromeda-menus-light .andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property:hover,
+.andromeda-menus-light .andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property:focus {
+    background-color: st-mix(#e2e2e2, #1F1F1F, 92%);
+}
+.andromeda-menus-light .andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property:active {
+    background-color: st-mix(#e2e2e2, #1F1F1F, 88%);
+}
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-property:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-source.andromeda-keyboard-current > .andromeda-keyboard-source-content {
+    color: -st-accent-fg-color;
+    background-color: -st-accent-color;
+}
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-source.andromeda-keyboard-current:hover > .andromeda-keyboard-source-content,
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-source.andromeda-keyboard-current:focus > .andromeda-keyboard-source-content {
+    background-color: st-mix(-st-accent-color, -st-accent-fg-color, 92%);
+}
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-source.andromeda-keyboard-current:active > .andromeda-keyboard-source-content {
+    background-color: st-mix(-st-accent-color, -st-accent-fg-color, 88%);
+}
+.andromeda-keyboard-menu .popup-menu-item.andromeda-keyboard-source.andromeda-keyboard-current:focus > .andromeda-keyboard-source-content {
+    box-shadow: inset 0 0 0 2px -st-accent-fg-color;
+}
+
+/* Spec 119. Connected accessibility switch rows. */
+.popup-menu-content.andromeda-a11y-menu {
+    width: 360px;
+    min-width: 360px;
+    max-width: 360px;
+}
+.andromeda-a11y-menu .andromeda-a11y-content {
+    min-height: 52px;
+    padding: 0 16px 0 18px;
+    spacing: 0;
+    border-radius: 4px;
+}
+.andromeda-a11y-menu .andromeda-a11y-content > StLabel {
+    font-size: 10.5pt;
+    font-weight: 500;
+}
+.andromeda-a11y-menu .andromeda-a11y-content:rtl { padding: 0 18px 0 16px; }
+.andromeda-a11y-first > .andromeda-a11y-content { border-radius: 20px 20px 4px 4px; }
+.andromeda-a11y-last > .andromeda-a11y-content { border-radius: 4px 4px 20px 20px; }
+.andromeda-a11y-only > .andromeda-a11y-content { border-radius: 20px; }
+.andromeda-a11y-menu .andromeda-a11y-icon {
+    icon-size: 20px;
+    margin: 0 16px 0 0;
+}
+.andromeda-a11y-menu .andromeda-a11y-icon:rtl { margin: 0 0 0 16px; }
+.andromeda-a11y-menu .andromeda-a11y-on .andromeda-a11y-icon { color: -st-accent-color; }
+
 /* Pressed pill: a top bar button whose menu is open turns solid white with its icons
    inverted, like ChromeOS's shelf. Images, such as Stash's previews, keep their colors.
    Over a bright wallpaper (black icons) the pill is black with white icons instead. */
@@ -2944,7 +3319,8 @@
 .andromeda-secondary-bar-surface.chromeos-pressed-pill .panel-button.clock-display:active .clock:hover,
 .andromeda-secondary-bar-surface.chromeos-pressed-pill .panel-button.clock-display:checked .clock:hover {
     color: #000;
-    box-shadow: inset 0 0 0 100px #fff;
+    background-color: #fff;
+    box-shadow: none;
 }
 
 #panel.chromeos-pressed-pill.chromeos-status-bar-light .panel-button:active,
@@ -2997,7 +3373,8 @@
 .andromeda-secondary-bar-surface.chromeos-pressed-pill.chromeos-status-bar-light .panel-button.clock-display:active .clock:hover,
 .andromeda-secondary-bar-surface.chromeos-pressed-pill.chromeos-status-bar-light .panel-button.clock-display:checked .clock:hover {
     color: #fff;
-    box-shadow: inset 0 0 0 100px #000;
+    background-color: #000;
+    box-shadow: none;
 }
 
 #panel .panel-button.chromeos-notifications-button:active,
@@ -4062,7 +4439,7 @@
  * about in AGENTS.md. */
 .andromeda-runtime StScrollBar > .vhandle, .andromeda-runtime StScrollBar > .hhandle {
     background-color: -st-accent-color; border: 0; border-radius: 3px;
-    padding: 0; margin: 0; transition-duration: 0; box-shadow: 0 0 0 1px -st-accent-color;
+    padding: 0; margin: 0; transition-duration: 0ms; box-shadow: 0 0 0 1px -st-accent-color;
 }
 .andromeda-runtime StScrollBar > .vhandle:hover, .andromeda-runtime StScrollBar > .hhandle:hover,
 .andromeda-runtime StScrollBar > .vhandle:active, .andromeda-runtime StScrollBar > .hhandle:active {
@@ -4305,7 +4682,6 @@
 .chromeos-details-internet .chromeos-details-entry.chromeos-details-connected { margin: 0; }
 .chromeos-details-subtitle, .chromeos-details-context,
 .chromeos-details .bt-menu-placeholder { color: inherit; }
-.chromeos-details-context, .chromeos-details-subtitle { opacity: 0.75; }
 .chromeos-details .chromeos-details-entry.chromeos-details-button { min-height: 40px; }
 
 .chromeos-details-bluetooth .chromeos-details-entry.chromeos-details-connected { margin: 0; }
@@ -4339,7 +4715,7 @@
 .quick-toggle-menu.chromeos-details.axb35-power-qs-menu .chromeos-details-header { margin-bottom: 0; }
 .quick-toggle-menu.chromeos-details.axb35-power-qs-menu .chromeos-details-title { font-size: 12pt; }
 .quick-toggle-menu.chromeos-details.axb35-power-qs-menu .chromeos-details-subtitle {
-    margin: 0; opacity: 1; font-size: 9.375pt; font-feature-settings: "tnum";
+    margin: 0; font-size: 9.375pt; font-feature-settings: "tnum";
 }
 .quick-toggle-menu.chromeos-details.axb35-power-qs-menu .popup-menu-section { margin-top: 8px; spacing: 4px; }
 .quick-toggle-menu.chromeos-details.axb35-power-qs-menu .chromeos-details-entry {
@@ -4948,7 +5324,6 @@
 }
 .andromeda-wifi-dialog .prompt-dialog-password-entry:focus { box-shadow: inset 0 0 0 2px #536524; }
 .andromeda-wifi-dialog .caps-lock-warning-label { font-size: 9.75pt; color: #ba1a1a; }
-.andromeda-wifi-dialog .modal-dialog-button:insensitive { opacity: 0.38; }
 
 /* Quick Share panels. Point sizes follow Large Text. */
 .andromeda-quick-share-panel { -andromeda-share-panel-gap: 8px; }
@@ -5031,11 +5406,12 @@
 .andromeda-share-receive-card .notification-button,
 .andromeda-share-send-panel .notification-button { padding: 0 20px; }
 #panel #panelRight .panel-button.andromeda-share-chip { -natural-hpadding: 6px; -minimum-hpadding: 4px; }
+/* Measure the pill in the panel font and keep the smaller font on its labels. */
 .andromeda-share-chip-pill {
-    min-height: 24px; border-radius: 999px; spacing: 6px; padding: 0 10px;
-    font-size: 9.75pt; font-weight: 600; background-color: -st-accent-color; color: -st-accent-fg-color;
+    margin: 6px 0; min-height: 1.636em; border-radius: 999px; spacing: 6px; padding: 0 10px;
+    font-weight: 600; background-color: -st-accent-color; color: -st-accent-fg-color;
 }
-.andromeda-share-chip-pill StLabel { font-feature-settings: "tnum"; }
+.andromeda-share-chip-pill StLabel { font-size: 9.75pt; font-feature-settings: "tnum"; }
 .andromeda-share-chip:focus .andromeda-share-chip-pill { box-shadow: inset 0 0 0 2px -st-accent-fg-color; }
 
 /* Spec 12 rev 3: stock overview cards and thumbnails. */
@@ -5686,17 +6062,20 @@
 
 .andromeda-bouncer .user-widget .user-icon { icon-size: 190px; border-radius: 95px; }
 
-/* First-run setup keeps its own palette before the desktop theme starts. */
+/* First-run setup keeps its own palette before the desktop theme starts.
+   The pill fills the bar between 6px margins and is at least 1.636em of the panel font, so it matches the other
+   highlights at every text scale, smaller text included (spec 120). */
 .andromeda-setup-panel-pill {
     spacing: 6px;
     padding: 0 10px;
-    height: 24px;
-    border-radius: 12px;
+    margin: 6px 0;
+    min-height: 1.636em;
+    border-radius: 999px;
     background-color: -st-accent-color;
     color: -st-accent-fg-color;
-    font-size: 9.75pt;
     font-weight: 500;
 }
+.andromeda-setup-panel-pill StLabel { font-size: 9.75pt; }
 
 .modal-dialog.andromeda-setup-dialog.andromeda-setup-dialog {
     width: 720px;
@@ -6641,9 +7020,15 @@
 .andromeda-widget-face-name { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ }
 .andromeda-widget-face-backdrop { padding: 8px; border-radius: 18px; background-color: #403c4c; }
 .andromeda-widget-face-sample { margin: 0; }
-.andromeda-widget-app-icon.battery { background-color: #4a90e2; color: white; }
-.andromeda-widget-app-icon.note { background-color: #0b57d0; color: white; }
 .andromeda-widget-create { min-height: 52px; padding: 0 16px; border-radius: 26px; background-color: #4a4458; color: #e8def8; }
+.andromeda-widget-install-tile { min-height: 76px; padding: 0 20px 0 14px; border-radius: 24px; }
+.andromeda-widget-install-tile:rtl { padding: 0 14px 0 20px; }
+.andromeda-widget-install-tile:hover, .andromeda-widget-install-tile:focus { background-color: #403a4d; }
+.andromeda-widget-install-note { padding: 0 4px; }
+.andromeda-widget-install-links { spacing: 4px; }
+.andromeda-widget-install-link.andromeda-widget-local-button { padding: 10px 14px; border-radius: 20px; }
+.andromeda-widget-install-link-content { spacing: 8px; }
+.andromeda-widget-install-link-label { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ font-weight: 500; }
 .andromeda-widget-note-entry { padding: 0; border: none; background-color: transparent; color: inherit; font-size: 13.5pt; /* 18px at 96 dpi, following the text scale. */ }
 .andromeda-widget-note-entry:focus { border: none; box-shadow: none; }
 .andromeda-qs-note { border-radius: 28px; }
@@ -6700,9 +7085,11 @@
 .andromeda-widget-light .andromeda-widget-unavailable { background-color: rgba(0,0,0,0.06); color: #49454f; }
 .andromeda-widget-light .andromeda-widget-add { background-color: #6750a4; color: #ffffff; }
 .andromeda-widget-light .andromeda-widget-app-icon { background-color: #e8def8; color: #1d192b; }
-.andromeda-widget-light .andromeda-widget-app-icon.battery { background-color: #4a90e2; color: white; }
-.andromeda-widget-light .andromeda-widget-app-icon.note { background-color: #0b57d0; color: white; }
 .andromeda-widget-light .andromeda-widget-create { background-color: #e8def8; color: #1d192b; }
+.andromeda-widget-light .andromeda-widget-install-tile:hover,
+.andromeda-widget-light .andromeda-widget-install-tile:focus { background-color: #dcd2ed; }
+.andromeda-widget-light .andromeda-widget-install-link:hover,
+.andromeda-widget-light .andromeda-widget-install-link:focus { background-color: rgba(29,27,32,0.08); }
 .andromeda-widget-light .andromeda-widget-featured-icon { background-color: white; color: #6750a4; }
 .andromeda-desktop-light .andromeda-widget-weekday,
 .andromeda-widget-light .andromeda-widget-weekday,
@@ -6751,7 +7138,6 @@
 .andromeda-capture-group .andromeda-capture-toggle:checked:active { border-radius: 18px 18px 18px 18px; }
 .andromeda-capture-toggle StIcon { icon-size: 20px; }
 .andromeda-capture-icon-button StIcon { icon-size: 24px; }
-.andromeda-capture-toggle:insensitive { opacity: 0.38; }
 .andromeda-capture-shutter { padding: 8px 16px; min-height: 20px; border: none; border-radius: 1000px; font-size: 10.5pt; font-weight: 500; box-shadow: none; }
 .andromeda-capture-dimensions { padding: 12px 16px; border-radius: 1000px; font-size: 12pt; font-weight: 500; box-shadow: none; }
 .andromeda-capture-tooltip { padding: 8px; border-radius: 360px; font-size: 10.5pt; font-weight: 500; }
@@ -6917,8 +7303,6 @@
 .andromeda-widget-notes { spacing: 8px; }
 .andromeda-widget-note-header { min-height: 28px; }
 .andromeda-widget-note-title { font-size: 13.5pt; /* 18px at 96 dpi, following the text scale. */ font-weight: 500; }
-.andromeda-widget-note-scroll StScrollBar { opacity: 0; }
-.andromeda-widget-note-scroll.scrolling StScrollBar { opacity: 1; }
 .andromeda-widget-note-collection-title { font-size: 13.5pt; /* 18px at 96 dpi, following the text scale. */ font-weight: 500; }
 .andromeda-widget-note-excerpt { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ color: #cac4d0; }
 .andromeda-widget-note-inline-body.andromeda-widget-note-inline-body { margin: 0; padding: 0; background-color: transparent; border-radius: 0; }
@@ -6961,7 +7345,6 @@
 .andromeda-widget-media-progress { height: 12px; -barlevel-height: 4px; -slider-handle-radius: 4px; }
 .andromeda-widget-media-scrim { padding: 12px; background-gradient-direction: vertical; }
 .andromeda-widget-media-cover { border-radius: 28px; }
-.andromeda-widget-media-controls .andromeda-widget-local-action:insensitive { opacity: 0.38; }
 .andromeda-widget-toggle-circle.andromeda-widget-local-action { width: 48px; height: 48px; min-width: 0; min-height: 0; padding: 0; border-radius: 24px; }
 .andromeda-widget-toggle-circle:focus { border: 2px solid; }
 .andromeda-widget-toggle-title { font-size: 8.25pt; /* 11px at 96 dpi, following the text scale. */ text-align: center; }
@@ -7023,6 +7406,54 @@
 .andromeda-widget-photo-open { padding: 0; background-color: transparent; }
 .andromeda-widget-glance-weather { spacing: 4px; }
 .andromeda-widget-glance-date { font-size: 9.75pt; /* 13px at 96 dpi, following the text scale. */ }
+.andromeda-widget-glance-pill.andromeda-widget-local-button {
+    border-radius: 18px;
+    padding: 0 8px;
+}
+.andromeda-widget-glance-pill, .andromeda-widget-glance-circle { background-color: #4a4458; color: #e8def8; }
+.andromeda-widget-glance-pill.andromeda-widget-local-button:hover,
+.andromeda-widget-glance-pill.andromeda-widget-local-button:focus {
+    background-color: st-mix(#4a4458, #e8def8, 92%);
+}
+.andromeda-widget-glance-pill.andromeda-widget-local-button:active { background-color: st-mix(#4a4458, #e8def8, 88%); }
+.andromeda-widget-glance-pill-content, .andromeda-widget-glance-footer { spacing: 8px; }
+.andromeda-widget-glance-lead, .andromeda-widget-glance-ring { width: 20px; height: 20px; }
+.andromeda-widget-glance-circle { width: 48px; height: 48px; border-radius: 24px; }
+.andromeda-widget-glance-ring-large { width: 26px; height: 26px; }
+.andromeda-widget-glance-ring, .andromeda-widget-glance-ring-large { color: #d0bcff; }
+.andromeda-widget-glance-accent { width: 4px; height: 20px; border-radius: 2px; background-color: #d0bcff; }
+.andromeda-widget-glance-circle .andromeda-widget-glance-accent { height: 26px; }
+.andromeda-widget-glance-title { font-size: 10.5pt; font-weight: 500; }
+.andromeda-widget-glance-status { font-size: 9pt; }
+.andromeda-widget-glance-layout { spacing: 8px; }
+.andromeda-widget-glance-heading { spacing: 12px; }
+.andromeda-widget-glance-headline { font-size: 19.5pt; font-weight: 400; }
+.andromeda-widget-glance-detail { font-size: 10.5pt; }
+.andromeda-widget-glance-footer { padding-left: 60px; }
+.andromeda-widget-glance-footer:rtl { padding: 0 60px 0 0; }
+.andromeda-widget-glance-footer StIcon { icon-size: 18px; }
+.andromeda-widget-glance-next { spacing: 4px; }
+.andromeda-widget-glance-next-accent { width: 3px; height: 14px; border-radius: 2px; background-color: #d0bcff; }
+.andromeda-desktop-light .andromeda-widget-glance-pill, .andromeda-widget-light .andromeda-widget-glance-pill,
+.andromeda-desktop-light .andromeda-widget-glance-circle, .andromeda-widget-light .andromeda-widget-glance-circle {
+    background-color: #e8def8;
+    color: #1d192b;
+}
+.andromeda-desktop-light .andromeda-widget-glance-pill:hover, .andromeda-widget-light .andromeda-widget-glance-pill:hover,
+.andromeda-desktop-light .andromeda-widget-glance-pill:focus, .andromeda-widget-light .andromeda-widget-glance-pill:focus {
+    background-color: st-mix(#e8def8, #1d192b, 92%);
+}
+.andromeda-desktop-light .andromeda-widget-glance-pill:active, .andromeda-widget-light .andromeda-widget-glance-pill:active {
+    background-color: st-mix(#e8def8, #1d192b, 88%);
+}
+.andromeda-desktop-light .andromeda-widget-glance-ring, .andromeda-widget-light .andromeda-widget-glance-ring,
+.andromeda-desktop-light .andromeda-widget-glance-ring-large, .andromeda-widget-light .andromeda-widget-glance-ring-large {
+    color: #6750a4;
+}
+.andromeda-desktop-light .andromeda-widget-glance-accent, .andromeda-widget-light .andromeda-widget-glance-accent,
+.andromeda-desktop-light .andromeda-widget-glance-next-accent, .andromeda-widget-light .andromeda-widget-glance-next-accent {
+    background-color: #6750a4;
+}
 .andromeda-desktop-light .andromeda-widget-local, .andromeda-widget-light .andromeda-widget-local { background-color: #f3edf7; color: #1d1b20; }
 .andromeda-desktop-light .andromeda-widget-local-detail, .andromeda-widget-light .andromeda-widget-local-detail,
 .andromeda-desktop-light .andromeda-widget-focus .andromeda-focus-dial-caption,
@@ -7412,7 +7843,6 @@
 }
 .andromeda-focus-step.andromeda-focus-break-step { width: 36px; height: 36px; border-radius: 18px; }
 .andromeda-focus-step:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
-.andromeda-focus-button:insensitive, .andromeda-focus-step:insensitive { opacity: 0.38; }
 .andromeda-focus-row {
     /* St adds padding to the content minimum. */
     min-height: 40px; padding: 8px 14px 8px 8px;
@@ -7427,9 +7857,9 @@
 .andromeda-focus-option-icon { width: 40px; height: 40px; border-radius: 20px; background-color: #3d3d3d; }
 .andromeda-focus-option-icon StIcon { icon-size: 20px; }
 .andromeda-focus-switch-contents .toggle-switch { width: 40px; height: 25px; }
-.andromeda-focus-chip-content { width: 24px; height: 24px; }
+#panel .panel-button .system-status-icon.andromeda-focus-chip-icon { icon-size: 1.091em; padding: 0; }
 .andromeda-focus-ring {
-    width: 24px; height: 24px; color: -st-accent-color; -focus-stroke: 2px;
+    color: -st-accent-color; -focus-stroke: 2px;
     -focus-fill: st-transparentize(-st-accent-color, 0.74);
 }
 #panel.chromeos-status-bar-light .andromeda-focus-ring { -focus-fill: st-transparentize(-st-accent-color, 0.82); }

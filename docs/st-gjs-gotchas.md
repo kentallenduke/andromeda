@@ -4,6 +4,9 @@ Each one has bitten this project. Read this before writing, briefing or reviewin
 Mutter or GJS code. Linked from AGENTS.md.
 - St CSS is not a browser engine: no grid, flex or variables. `font-family` takes one
   unquoted family or `inherit`; a quoted or comma list fails to parse.
+- St ignores CSS `opacity` (a nested proof painted `opacity: 0.2` identically to none).
+  Dim with actor `opacity` from JS (e.g. on `notify::reactive` for `:insensitive`) or with an
+  alpha in `color`/`background-color`. `tools/css-opacity-test.js` fails on the property.
 - Setting `-arrow-background-color` on a BoxPointer paints square corners behind popups.
 - Stock `Dialog._dialog` is `ALWAYS` offscreen, so effects painting outside its box are cropped;
   set the surface to `AUTOMATIC_FOR_OPACITY`.
@@ -98,6 +101,9 @@ Mutter or GJS code. Linked from AGENTS.md.
 - An St restyle that hasn't been cached re-matches every mapped widget in the subtree against all loaded CSS (~1.5 ms per
   widget here); an inline style that changes every frame (e.g. a swipe's border-radius) defeats the cache. Keep hover/class
   changes out of motion windows.
+- St updates `:first-child` and `:last-child` in an idle after children change. Each change on a mapped
+  subtree restyles the whole subtree and blocked the Swoop Share arrival animation for about 200 ms.
+  Seed new subtrees with `settleChildStyles()` from `lib/childStyles.js` while they are still unmapped.
 - A root that tracks hover or takes key focus restyles its subtree each time St toggles its pseudo-class.
   When no selector styles the root's state, track hover from crossings in a field and skip the St
   `vfunc_key_focus_in()` chain-up on roots that receive key focus.
@@ -111,3 +117,9 @@ Mutter or GJS code. Linked from AGENTS.md.
   whole Shell aborts). Setting `natural_width = 0` on an ellipsizing label does exactly that; to keep a label
   from widening its parent, override `vfunc_get_preferred_width` and return `[minimum, minimum]`.
 
+- Every `St.ThemeContext` 'changed' restyles every mapped widget synchronously, and St never coalesces two of them.
+  Besides `set_theme` and `load_stylesheet`/`unload_stylesheet` on the live theme, writing `accent-color` and
+  writing the GTK icon theme (St's icon theme reloads, then the context emits 'changed') each cost a full restyle:
+  writing and restoring an icon-theme alias to reload app icons restyled the whole Shell twice per light/dark
+  switch (spec 23 Rev 2026-12-10, 100-350 ms each). Block the St.Settings `notify::gtk-icon-theme` handlers for
+  the synchronous write only (unblock in `finally`), and rescan once when icons really changed.

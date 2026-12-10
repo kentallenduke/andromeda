@@ -11,7 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import {Switch} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {CLOCK_FACES, clockFace, allWidgets} from '../lib/desktopWidgets.js';
 import {focusAvailability} from '../lib/focusAvailability.js';
 import {parseManifest, parseLayout, installLabel} from '../lib/widgets/declarativeModel.js';
@@ -34,6 +34,7 @@ const positive = (value, fallback) => Number.isFinite(value) && value > 0 ? valu
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
 const unit = () => Math.max(1, positive(St.ThemeContext.get_for_stage(global.stage).scale_factor, 1));
 const FEATURED = ['clock-analog', 'battery', 'calendar', 'weather', 'note', 'up-next'];
+const INSTALL = 'install';
 
 // Large enough for every app row and two rows of three previews; clamped to the work area.
 // Source TwoPaneLayout uses .37/.63 weights; TitledFloatingSheet caps the sheet at 1040 × 800 dp.
@@ -62,6 +63,54 @@ const originOf = actor => {
         ? {x, y, width, height} : null;
 };
 const label = (text, style, props = {}) => new St.Label({text, style_class: style, min_width: 0, ...props});
+
+// The picker scrolls to the minimum height, so reserve both rows when the links wrap.
+const InstallLinks = GObject.registerClass(
+class InstallLinks extends St.Widget {
+    _init() {
+        super._init({style_class: 'andromeda-widget-install-links', x_expand: true});
+        this.add_accessible_state(Atk.StateType.HORIZONTAL);
+    }
+
+    vfunc_get_preferred_width() {
+        const [first, second] = this.get_children();
+        const [min1, width1] = first.get_preferred_width(-1);
+        const [min2, width2] = second.get_preferred_width(-1);
+        return [Math.max(min1, min2), width1 + width2 + this.get_theme_node().get_length('spacing')];
+    }
+
+    _measure(forWidth) {
+        const spacing = Math.round(this.get_theme_node().get_length('spacing'));
+        const sizes = this.get_children().map(child => {
+            const width = Math.ceil(child.get_preferred_width(-1)[1]);
+            const w = forWidth < 0 ? width : Math.min(width, forWidth);
+            return {width: w, height: Math.ceil(child.get_preferred_height(w)[1])};
+        });
+        const [first, second] = sizes;
+        const wraps = forWidth >= 0 && first.width + spacing + second.width > forWidth;
+        const height = wraps ? first.height + spacing + second.height : Math.max(first.height, second.height);
+        return {sizes, spacing, wraps, height};
+    }
+
+    vfunc_get_preferred_height(forWidth) {
+        const {height} = this._measure(forWidth);
+        return [height, height];
+    }
+
+    vfunc_allocate(box) {
+        this.set_allocation(box);
+        const width = Math.round(box.get_width());
+        const {sizes, spacing, wraps} = this._measure(width);
+        const rtl = this.get_text_direction() === Clutter.TextDirection.RTL;
+        this.get_children().forEach((child, index) => {
+            const size = sizes[index];
+            const offset = index && !wraps ? sizes[0].width + spacing : 0;
+            const x = rtl ? width - offset - size.width : offset;
+            const y = index && wraps ? sizes[0].height + spacing : 0;
+            child.allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + size.width, y2: y + size.height}));
+        });
+    }
+});
 
 // No ModalDialog: the root owns the modal grab and all of its actor/source lifetime.
 const WidgetSurface = GObject.registerClass(
@@ -142,7 +191,7 @@ class WidgetSurface extends St.Widget {
         theme.connectObject('notify::scale-factor', () => this.close(), this);
         const syncStyle = () => {
             if (this._alive)
-                this[isLightShell() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-widget-light');
+                this[wantsLightClass() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-widget-light');
         };
         connectShellStyle(syncStyle, this);
         syncStyle();
@@ -598,7 +647,8 @@ class WidgetPicker extends WidgetSurface {
             .filter(app => !builtinApps.includes(app)).sort((a, b) =>
                 available.find(widget => groupOf(widget) === a).app.localeCompare(available.find(widget => groupOf(widget) === b).app));
         const apps = ['Featured', ...builtinApps, ...externalApps];
-        if (!available.some(w => this.selectedApp === 'Featured' ? FEATURED.includes(w.kind) : groupOf(w) === this.selectedApp))
+        if (this.selectedApp !== INSTALL &&
+            !available.some(w => this.selectedApp === 'Featured' ? FEATURED.includes(w.kind) : groupOf(w) === this.selectedApp))
             this.selectedApp = available.some(w => FEATURED.includes(w.kind)) ? 'Featured' : (available[0] ? groupOf(available[0]) : 'Featured');
         const appActors = [];
         for (const [app, cached] of this._rowCache) {
@@ -631,14 +681,12 @@ class WidgetPicker extends WidgetSurface {
             if (app !== 'Featured' && appIcon) {
                 content.add_child(new IconPlate(appIcon, 48));
             } else {
-                const category = app === 'Battery' ? 'battery' : app === 'Notes' ? 'note' : null;
-                content.add_child(new St.Bin({style_class: app === 'Featured'
-                    ? 'andromeda-widget-featured-icon' : `andromeda-widget-app-icon${category ? ` ${category}` : ''}`,
+                content.add_child(new St.Bin({style_class: app === 'Featured' ? 'andromeda-widget-featured-icon' : 'andromeda-widget-app-icon',
                 child: new St.Icon({gicon: definition?.thirdParty && /\.(svg|png)$/i.test(definition.icon ?? '')
                     ? new Gio.FileIcon({file: Gio.File.new_for_path(`${definition.folder}/${definition.icon}`)})
                     : this._icon(app === 'Featured' ? 'andromeda-widgets-symbolic'
-                    : category ? `andromeda-${category}-category-symbolic` : definition?.thirdParty ? definition.icon || definition.fallbackIcon : definition.fallbackIcon),
-                icon_size: category ? 48 : app === 'Featured' ? 32 : 28})}));
+                    : app === 'Battery' ? 'andromeda-battery-category-symbolic' : definition?.thirdParty ? definition.icon || definition.fallbackIcon : definition.fallbackIcon),
+                icon_size: app === 'Featured' ? 32 : 28})}));
             }
             const names = accessible(vertical({y_align: Clutter.ActorAlign.CENTER}));
             names.add_child(label(app === 'Featured' ? app : singleLineText(definition.app), 'andromeda-widget-app-title'));
@@ -681,9 +729,10 @@ class WidgetPicker extends WidgetSurface {
             installNames.add_child(label('From a file or folder', 'andromeda-widget-app-subtitle'));
             installContent.add_child(installNames);
             const install = new St.Button({style_class: 'andromeda-widget-app-row', child: installContent, can_focus: true});
-            install.connectObject('clicked', () => this._chooseInstall(), this);
+            install.connectObject('clicked', () => this.selectApp(INSTALL), this);
             this._installRow = install;
         }
+        this._installRow[this.selectedApp === INSTALL ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('checked');
         appActors.push(this._installRow);
         appActors.forEach((actor, index) => {
             if (!this._appActors.includes(actor))
@@ -692,21 +741,27 @@ class WidgetPicker extends WidgetSurface {
                 this._apps.set_child_at_index(actor, index);
         });
         this._appActors = appActors;
-        if (!this._installing) this._showPreviews(available);
+        if (!this._installing) {
+            if (this.selectedApp === INSTALL) this._showInstallStart();
+            else this._showPreviews(available);
+        }
         // Selection can fall back when a query or availability removes its last entry.
         this._refreshKey = JSON.stringify([this.entry.text.trim().toLocaleLowerCase(), this.selectedApp, this._installing === true,
             definitions.map(entry => entry.key)]);
     }
 
     selectApp(app) {
-        if (!this._alive || this._dragging || this._installBusy || !this._rows.has(app))
+        if (!this._alive || this._dragging || this._installBusy || (app !== INSTALL && !this._rows.has(app)))
             return;
         this.selectedApp = app;
         this._installing = false;
+        this._installerCancel = null;
         this._cleanInstall();
         for (const [name, row] of this._rows)
             row[name === app ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('checked');
-        this._showPreviews(this._available());
+        this._installRow[app === INSTALL ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('checked');
+        if (app === INSTALL) this._showInstallStart();
+        else this._showPreviews(this._available());
         this.right.vadjustment.value = 0;
     }
 
@@ -824,8 +879,8 @@ class WidgetPicker extends WidgetSurface {
         return card;
     }
 
-    _cardText(card, text) {
-        const line = label(text, 'andromeda-widget-local-text');
+    _cardText(card, text, style = 'andromeda-widget-local-text') {
+        const line = label(text, style);
         line.clutter_text.set({line_wrap: true, ellipsize: Pango.EllipsizeMode.NONE});
         card.add_child(line);
     }
@@ -842,16 +897,68 @@ class WidgetPicker extends WidgetSurface {
         this._inlineCard(`Can't install: ${error.message}`);
     }
 
-    _chooseInstall() {
+    _showInstallStart() {
+        const card = this._inlineCard('Install a widget');
+        this._cardText(card, 'Add a widget someone shared with you, or one you’re making.');
+        const scrollToFocus = actor => ensureActorVisibleInScrollView(this.right, actor);
+        for (const [kind, icon, title, subtitle] of [
+            ['file', 'package-x-generic-symbolic', 'Widget file', 'A packaged .andromeda-widget file'],
+            ['folder', 'folder-symbolic', 'Widget folder', 'A folder with manifest.json, for widgets you’re making'],
+        ]) {
+            const content = accessible(new St.BoxLayout({style_class: 'andromeda-widget-app-content', x_expand: true}));
+            content.add_child(new St.Bin({style_class: 'andromeda-widget-featured-icon', y_align: Clutter.ActorAlign.CENTER,
+                child: new St.Icon({icon_name: icon, icon_size: 24})}));
+            const names = accessible(vertical({x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
+            this._cardText(names, title, 'andromeda-widget-app-title');
+            this._cardText(names, subtitle, 'andromeda-widget-app-subtitle');
+            content.add_child(names);
+            content.add_child(new St.Icon({icon_name: 'go-next-symbolic', icon_size: 16, y_align: Clutter.ActorAlign.CENTER}));
+            const tile = new St.Button({style_class: 'andromeda-widget-create andromeda-widget-install-tile',
+                child: content, can_focus: true, x_expand: true, accessible_name: title});
+            tile.connectObject('clicked', () => this._chooseInstall(kind), 'key-focus-in', scrollToFocus, this);
+            card.add_child(tile);
+        }
+        this._cardText(card, 'Only install widgets from people you trust. Widgets that run programs list them before you install.',
+            'andromeda-widget-local-detail andromeda-widget-install-note');
+        const links = new InstallLinks();
+        for (const [title, icon, page] of [
+            ['How to install widgets', 'help-browser-symbolic', 'INSTALL.md'],
+            ['Make your own widget', 'andromeda-widgets-symbolic', 'README.md'],
+        ]) {
+            const content = accessible(new St.BoxLayout({style_class: 'andromeda-widget-install-link-content'}));
+            content.add_child(new St.Icon({gicon: this._icon(icon), icon_size: 16, y_align: Clutter.ActorAlign.CENTER}));
+            const name = label(title, 'andromeda-widget-install-link-label', {y_align: Clutter.ActorAlign.CENTER});
+            name.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR, ellipsize: Pango.EllipsizeMode.NONE});
+            content.add_child(name);
+            content.add_child(new St.Icon({gicon: this._icon('andromeda-open-symbolic'), icon_size: 14,
+                opacity: 161, y_align: Clutter.ActorAlign.CENTER}));
+            const link = new St.Button({style_class: 'andromeda-widget-local-button andromeda-widget-install-link',
+                child: content, can_focus: true, accessible_name: title});
+            link.connectObject('clicked', () => this._openInstallHelp(page), 'key-focus-in', scrollToFocus, this);
+            links.add_child(link);
+        }
+        card.add_child(links);
+    }
+
+    _openInstallHelp(page) {
+        const uri = `https://github.com/kentallenduke/andromeda/blob/stable/docs/widgets/${page}`;
+        Gio.AppInfo.launch_default_for_uri_async(uri, global.create_app_launch_context(0, -1), null, (_app, result) => {
+            try { Gio.AppInfo.launch_default_for_uri_finish(result); }
+            catch (error) { console.warn(`Andromeda widget help: ${error.message}`); }
+        });
+        this.close();
+    }
+
+    _chooseInstall(kind) {
         if (this._chooser || this._closing || this._installBusy) return;
         this._cleanInstall();
         this._installerCancel?.cancel();
         this._installerCancel = new Gio.Cancellable();
         try {
             const chooser = this._chooser = Gio.Subprocess.new(['gjs', '-m',
-                `${this.feature._extension.path}/widget-installer.js`],
+                `${this.feature._extension.path}/widget-installer.js`, kind],
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
-            // The native chooser needs its own application's input grab.
+            // Release the picker grab before handing focus to the chooser.
             if (this._grab) {
                 this._grab.disconnectObject(this); Main.popModal(this._grab); this._grab = null;
             }
@@ -964,7 +1071,7 @@ class WidgetPicker extends WidgetSurface {
             const actions = accessible(new St.BoxLayout({style_class: 'andromeda-widget-install-actions',
                 orientation: Clutter.Orientation.HORIZONTAL, x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
             card.add_child(actions);
-            const cancel = this._cardButton(actions, 'Cancel', () => { this._cleanInstall(); this._installing = false; this._refresh(); });
+            const cancel = this._cardButton(actions, 'Cancel', () => this.selectApp(INSTALL));
             actions.add_child(accessible(new St.Widget({x_expand: true})));
             const installed = allWidgets().find(entry => entry.kind === definition.kind)?.manifest;
             const install = this._cardButton(actions, installLabel(installed), async () => {
@@ -999,19 +1106,22 @@ class WidgetPicker extends WidgetSurface {
 
     _removeOptions(definitions) {
         if (this._installBusy) return;
+        const app = groupOf(definitions[0]);
+        if (this.selectedApp !== app) this.selectApp(app);
         this._cleanInstall();
         const card = this._inlineCard('Manage widgets');
         for (const definition of definitions)
             this._cardButton(card, definitions.length === 1 ? 'Remove widget' : `Remove ${definition.title}`, () => {
                 const confirm = this._inlineCard(`Remove ${definition.title}? It will disappear from your desktop.`);
+                const isCurrent = () => this._alive && !this._closing && this.grid.get_first_child() === confirm;
                 this._cardButton(confirm, 'Cancel', () => { this._installing = false; this._refresh(); });
                 this._cardButton(confirm, 'Remove widget', async () => {
                     try {
                         await thirdPartyWidgets.remove(definition);
                         await thirdPartyWidgets.rescan();
-                        if (this._alive && !this._closing) { this._installing = false; this._refresh(); }
+                        if (isCurrent()) { this._installing = false; this._refresh(); }
                     } catch (error) {
-                        if (this._alive && !this._closing) this._inlineCard(`Can't remove: ${error.message}`);
+                        if (isCurrent()) this._inlineCard(`Can't remove: ${error.message}`);
                     }
                 }, true);
             });

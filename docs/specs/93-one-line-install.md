@@ -604,3 +604,39 @@ Rev 8's ending.
   instead of nothing; never change that key. The ending line stays.
 - Not fixed: a helper warning on stderr during the uninstall can print over the throbber line. Piping the helper's
   stderr would need a reader to keep the helper from blocking; warnings are rare and still readable.
+
+## Rev 13 (2026-12-09): Andromeda Outline is the beta's stock wallpaper
+User: "beta-outline should be the beta default wallpaper", then picked "Extension beta too": the extension's prerelease
+builds install **Andromeda Outline** and set it the way Rev 7 sets Prism & Ember. Prism & Ember stays installed as a
+choice. Outline is original Andromeda artwork (`~/Documents/AndromedaOS/branding/wallpapers/artwork/beta-outline/`,
+credited in that repo's `CREDITS.md`): the Prism layout as lit outlines with a glass betta ("beta") fish. It has no baked-in
+text; a "prerelease" label overlay is a separate, unbuilt feature.
+
+- **Files (already in the tree):** `data/backgrounds/andromeda/{prism,ember}-beta-outline-{light,dark}.jxl` (5120x3200
+  16-bit JXL, 1.3 MB total) and `data/backgrounds/andromeda/andromeda-outline.xml`, the daily template. It is
+  `andromeda-prism-ember.xml` with only the four image paths changed, so both slideshows share spec 81's schedule
+  (6:00 Ember light, 11:00 Prism light, 17:00 Ember dark, 21:00 Prism dark, 1-minute fades).
+- **Install:** the four JXLs go next to Prism & Ember's (meson `install_data`, RPM `%files`). The template is installed
+  to `datadir/andromeda/` and compiled to `/usr/share/backgrounds/andromeda/andromeda-outline.xml` everywhere the stock
+  one is compiled: the meson install script, the RPM `%post` (plus `%ghost` entry) and `andromeda-wallpaper.service`
+  (one more `ExecStart=` line). Never in `packaging/extension-files.py`.
+- **Picker:** `data/gnome-background-properties/andromeda.xml` gets a first entry "Andromeda Outline" for the new
+  slideshow; "Andromeda Prism & Ember" stays.
+- **Defaults:** the three keys in `data/glib-2.0/20_andromeda.gschema.override` and the URI that `install.sh` sets on a
+  first install become `file:///usr/share/backgrounds/andromeda/andromeda-outline.xml`. Rev 7's rules are unchanged: set
+  only on a first install, only when the slideshow file exists, all three keys writable or none, marker as before. An
+  update never touches a user's wallpaper, so existing installs keep Prism & Ember; accounts that never picked a
+  wallpaper follow the new system default.
+- **Both slideshows are "stock":** everything that today compares against `STOCK_WALLPAPER_URI` (`lib/wallpaperSlides.js`
+  and its users: `lib/stockSlideshow.js`, `lib/wallpaperBlur.js`, `features/darkTheme.js`, `features/statusBarFeature.js`)
+  treats either URI as the stock slideshow, so the time-of-day theme and accent switch, blur and status bar behave the
+  same on Outline. Uninstall resets a key whose value is either URI.
+- **At 1.0:** the release that drops "Beta" switches the default back to Prism & Ember (the override and `install.sh`'s
+  URI; one constant each). Whether Outline then stays in the picker is decided at that point.
+- **Tests:** `tools/package-test.sh` covers the new files (mode 0644, exact bytes, both slideshows parse, every path
+  exists in the stage, the picker lists both, none in `extension-files.py` output). `tools/install-test.py`: a first
+  install sets the Outline URI. `tools/uninstall-test.js`: a key on either URI is reset; any other is kept.
+  `tools/wallpaper-slides-test.js`: the Outline template compiles and gives the same slide at each test time as Prism &
+  Ember. The probe coverage entry for the slideshow lists the new template.
+- **README:** the line naming the installed slideshow names Outline as the beta's default and Prism & Ember as the other
+  choice.

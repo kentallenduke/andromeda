@@ -23,9 +23,9 @@ from unittest.mock import patch
 INSTALLER = Path(__file__).resolve().parents[1] / 'install.sh'
 INSTALL_COMMAND = ['flock', '/run/andromeda-install.lock', 'meson', 'install', '-C', 'build']
 SYSTEM_METADATA = '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json'
-SLIDESHOW_LINE = 'local slideshow=/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+SLIDESHOW_LINE = 'local slideshow=/usr/share/backgrounds/andromeda/andromeda-outline.xml'
 SOUND_INDEX = '/usr/share/sounds/andromeda-os/index.theme'
-WALLPAPER = "'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'"
+WALLPAPER = "'file:///usr/share/backgrounds/andromeda/andromeda-outline.xml'"
 FIRST_INSTALL_ENDING = 'Log out and log back in. Andromeda will ask you to finish setting it up.'
 UPDATE_ENDING = 'Log out and log back in to finish updating Andromeda.'
 ENABLE_WARNING = 'Could not turn on Andromeda. Turn it on in the Extensions app after you log back in.'
@@ -65,14 +65,15 @@ class InstallManifestTest(unittest.TestCase):
                 'helper': '/usr/custom-libexec/andromeda/andromeda-admin',
             }))
             manifest = helper / 'install-manifest.json'
-            wallpaper = '/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+            wallpapers = ['/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml',
+                          '/usr/share/backgrounds/andromeda/andromeda-outline.xml']
 
             def write(firefox_source=policy_source):
                 # /tmp is shared. Keep the production ownership check on the manifest file itself.
                 with patch.dict(firefox, {'open_directory': lambda path, **opts:
                                          open_directory(path, create=opts.get('create', True))}):
-                    write_manifest(root, helper, [wallpaper, wallpaper], [extension, icon.parent], firefox_source,
-                                   policy=policy_target, owner=os.geteuid())
+                    write_manifest(root, helper, [*wallpapers, wallpapers[0]], [extension, icon.parent],
+                                   firefox_source, policy=policy_target, owner=os.geteuid())
                 return json.loads(manifest.read_text())
 
             policy_entry = '/etc/firefox/policies/policies.json'
@@ -99,7 +100,7 @@ class InstallManifestTest(unittest.TestCase):
             self.assertEqual(installed['files'], sorted({
                 '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json',
                 '/usr/custom-libexec/andromeda/andromeda-admin', str(generated_schema),
-                str(icon), wallpaper, policy_entry,
+                str(icon), *wallpapers, policy_entry,
             }))
             self.assertEqual(installed['firefoxPolicySha256'], hashlib.sha256(policy_source.read_bytes()).hexdigest())
             self.assertEqual(write(), installed, 'A reinstall retains the hash of an unchanged owned policy')
@@ -247,7 +248,7 @@ class InstallWallpaperTest(unittest.TestCase):
         self.installer.write_text(installer.replace(SYSTEM_METADATA, '"$TEST_SYSTEM_METADATA"')
                                   .replace(SLIDESHOW_LINE, 'local slideshow="$TEST_SLIDESHOW"')
                                   .replace(SOUND_INDEX, '"$TEST_SOUND_INDEX"'))
-        self.slideshow = self.root / 'system/andromeda-prism-ember.xml'
+        self.slideshow = self.root / 'system/andromeda-outline.xml'
         self.sound_index = self.root / 'system/sounds/andromeda-os/index.theme'
         self.home = self.root / 'home'
         self.state = self.root / 'state'

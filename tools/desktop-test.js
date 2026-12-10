@@ -590,7 +590,7 @@ class ShortcutChooserStub {
     close() { this.closed = true; }
 }
 let deleteTreeCalls = 0, rejectTargetIo = false;
-const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix', 'GLib', 'GObject', 'arrange', 'enumerate', 'freeCell', 'gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'io',
+const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function('Gio', 'GioUnix', 'GLib', 'GObject', 'arrange', 'enumerate', 'freeCell', 'gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'io',
     'keepBothName', 'overlaps', 'placeDrives', 'spans', 'desktopChanged', 'allWidgets', 'widgetDefinition', 'thirdPartyWidgets', 'providerWidgets', 'LoginManager', 'clipboardFiles', 'ATTRIBUTES',
     'Clutter', 'St', 'Main', 'global', 'unit', 'accessible', 'NOTE_COLORS', 'BALL_COLORS', 'BALL_SIZES', 'ballColor', 'ballSize',
     'PopupMenu', 'NoteColourRow', 'ItemSwitch', 'setIconCircles', 'setIconShape', 'setThemedIcons', 'DND', 'setDesktopHost', 'Mtk', 'setTimelineBezier',
@@ -605,7 +605,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     shellStyleBindings + folderValues + '\n' + widgetGeometrySource + '\n' +
     source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0] + '\n' +
     source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'class') +
-    '\nreturn {DesktopFeature, PROPERTIES_LAUNCH};')(
+    '\nreturn {DesktopFeature, PROPERTIES_LAUNCH, setShellVariant};')(
     hostGio, hostGioUnix, hostGLib, GObject, arrange, hostEnumerate, freeCell, gridSize, legacyGridSize, DESKTOP_PITCH, hostIo, keepBothName, overlaps, placeDrives, spans, () => {}, () => widgets, kind => widgets.find(widget => widget.kind === kind),
     {connectObject() {}, disconnectObject() {}, enable() {}, disable() {}, async rescan() {}, refresh() {}, cancelCommands() {}},
     {syncInstances() {}}, {getLoginManager: () => new Signals()},
@@ -2490,6 +2490,15 @@ for (const widget of [false, true]) {
         'twelve swatches sit in three rows of four so they fit the menu card');
     assert(swatches[0].style_class.includes('selected') && swatches.every(button =>
         button.child.style.includes('width: 24px; height: 24px; border-radius: 12px;')), 'swatches use plain integer-sized circles and mark the current color');
+    const schemeColors = NOTE_COLORS.findIndex(color => color.light && color.dark && color.light !== color.dark);
+    for (const [variant, lightClass] of [[true, true], [false, true], [null, false]]) {
+        setShellVariant(variant);
+        await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => { resolve(); return GLib.SOURCE_REMOVE; }));
+        const ink = variant ? 'light' : 'dark';
+        assert(palette.children[0].has_style_class_name('andromeda-widget-light') === lightClass &&
+            swatches[schemeColors].child.style.includes(NOTE_COLORS[schemeColors][ink]),
+        `Desktop swatch rows keep their generated light class and paint the actual ${ink} palette`);
+    }
     swatches[6].emit('clicked');
     assert(store.notes.get(item.config.noteId).color === 'fog' && !menu.isOpen, 'choosing a color persists it and closes the menu');
     feature.itemMenu(actor); await rows.at(-1).callback();

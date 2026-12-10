@@ -3,7 +3,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {ASSISTANTS} from '../lib/assistants.js';
-import {clearChromiumOrphan, hasChromiumProfile} from '../lib/chromiumOrphan.js';
+import {chromiumProcessEntries, clearChromiumOrphan, hasChromiumProfile, hostPidFor} from '../lib/chromiumOrphan.js';
+import {FLATPAK_BROWSERS} from '../lib/compatibility.js';
 
 const assert = (condition, message) => {
     if (!condition)
@@ -40,21 +41,29 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
     const dataDir = GLib.dir_make_tmp('mp-site-icon-XXXXXX');
     const cache = `${dataDir}/andromeda/assistant-icons`;
     const applications = `${dataDir}/applications`;
-    const shortcut = name => `${applications}/org.gnome.Andromeda.MagicPointer.${name}.desktop`;
+    const shortcut = (name, appId) => appId ? `${applications}/${appId}.AndromedaGlint.${name}.desktop`
+        : `${applications}/org.gnome.Andromeda.MagicPointer.${name}.desktop`;
+    const appIds = [undefined, ...FLATPAK_BROWSERS.map(([id]) => id)];
     const extensionPath = root.get_path();
     const desktop = read('lib/magicPointerDesktopEntry.js');
     let browser = null;
-    const ensureDesktopEntry = new Function('Gio', 'GLib', 'ASSISTANTS', 'findChromiumBrowser', 'magicPointerEngine',
+    const ensureDesktopEntry = new Function('Gio', 'GLib', 'ASSISTANTS', 'findChromiumBrowser', 'magicPointerEngine', 'FLATPAK_BROWSERS',
         desktop.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn ensureDesktopEntry;')(
         Gio, Object.create(GLib, {get_user_data_dir: {value: () => dataDir}}), ASSISTANTS, () => browser,
-        choice => choice === 'webkit' ? {engine: 'webkit'} : browser && {engine: 'chromium'});
+        choice => choice === 'webkit' ? {engine: 'webkit'} : browser && {engine: 'chromium'}, FLATPAK_BROWSERS);
     const ensure = choice => ensureDesktopEntry(extensionPath, {get_string: () => choice}, null);
     const exec = 'xdg-open https://gemini.google.com/app';
     const wmClass = 'brave-gemini.google.com__app-Default';
-    const readEntry = name => {
+    const readEntry = (name, appId) => {
         const entry = new GLib.KeyFile();
-        entry.load_from_file(shortcut(name), GLib.KeyFileFlags.KEEP_TRANSLATIONS);
+        entry.load_from_file(shortcut(name, appId), GLib.KeyFileFlags.KEEP_TRANSLATIONS);
         return key => entry.get_string('Desktop Entry', key);
+    };
+    const assertActive = activeId => {
+        for (const appId of appIds)
+            for (const {name} of ASSISTANTS)
+                assert(GLib.file_test(shortcut(name, appId), GLib.FileTest.EXISTS) === (appId === activeId),
+                    `Only the selected browser's shortcut set should exist: ${shortcut(name, appId)}`);
     };
     try {
         GLib.mkdir_with_parents(cache, 0o700);
@@ -78,16 +87,255 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
         browser = {executable: '/usr/bin/brave-browser'};
         await ensure('chromium');
         assert(readEntry('Claude')('StartupWMClass') === 'brave-claude.ai__new-Default', 'Chromium creates missing shortcuts');
+        assertActive(undefined);
         print('Chromium site icons: bounded PNG and embedded ICO PNG, SVG rejection and pinned shortcut refresh PASS');
+        for (const [appId, brand] of [
+            ['com.google.Chrome', 'chrome'],
+            ['org.chromium.Chromium', 'chrome'],
+            ['com.brave.Browser', 'brave'],
+            ['com.microsoft.Edge', 'msedge'],
+            ['com.vivaldi.Vivaldi', 'vivaldi'],
+            ['io.github.ungoogled_software.ungoogled_chromium', 'chrome'],
+        ]) {
+            browser = {executable: `/var/lib/flatpak/exports/bin/${appId}`, flatpak: appId};
+            await ensure('chromium');
+            assertActive(appId);
+            assert(readEntry('Claude', appId)('StartupWMClass') === `${brand}-claude.ai__new-Default`, `WM class for ${appId}`);
+            assert(readEntry('Gemini', appId)('Icon') === `${cache}/gemini.png`, `PNG icon for ${appId}`);
+        }
+        GLib.unlink(`${cache}/gemini.png`);
+        await ensure('webkit');
+        assert(readEntry('Gemini', browser.flatpak)('Icon') === `${extensionPath}/icons/magic-pointer.svg`,
+            'WebKit refreshes a retained Flatpak shortcut to the bundled icon');
+        browser = {executable: '/usr/bin/brave-browser'};
+        await ensure('chromium');
+        assertActive(undefined);
+        assert(GLib.file_test(shortcut('Web'), GLib.FileTest.EXISTS), 'Switching browser families preserves the WebKit entry');
+        print('Chromium desktop entries: native IDs, all Flatpak IDs, icon refresh and stale set removal PASS');
     } finally {
-        for (const name of ['Web', ...ASSISTANTS.map(provider => provider.name)])
-            GLib.unlink(shortcut(name));
+        GLib.unlink(shortcut('Web'));
+        for (const appId of appIds)
+            for (const {name} of ASSISTANTS)
+                GLib.unlink(shortcut(name, appId));
         GLib.rmdir(applications);
         GLib.unlink(`${cache}/gemini.png`);
         GLib.unlink(`${cache}/gemini.svg`);
         GLib.rmdir(cache);
         GLib.rmdir(`${dataDir}/andromeda`);
         GLib.rmdir(dataDir);
+    }
+}
+
+{
+    const source = read('magic-pointer-chromium.js');
+    const helpers = source.slice(source.indexOf('function appLaunchCommand('), source.indexOf('function run('));
+    const appLaunchCommand = new Function(`${helpers}\nreturn appLaunchCommand;`)();
+    const appId = 'org.chromium.Chromium';
+    const launcher = `/var/lib/flatpak/exports/bin/${appId}`;
+    const flags = ['--user-data-dir=/scratch path', '--test-type', '--ozone-platform=wayland'];
+    const url = 'http://127.0.0.1/fixture';
+    const size = {width: 601, height: 799};
+    const argumentsFor = executable => [executable, ...flags, '--window-size=640,845'];
+    const tail = [...flags, '--window-size=601,799', `--app=${url}`];
+    assert(JSON.stringify(appLaunchCommand(argumentsFor(launcher), appId, 12345, url, size)) ===
+        JSON.stringify(['flatpak', 'run', '--parent-pid=12345', '--parent-share-pids', appId, ...tail]),
+    'Flatpak relaunch joins the ready host PID namespace and keeps the browser arguments');
+    const native = '/usr/bin/chromium';
+    assert(JSON.stringify(appLaunchCommand(argumentsFor(native), undefined, 12345, url, size)) ===
+        JSON.stringify([native, ...tail]), 'Native relaunch uses its original executable and arguments');
+    print('Chromium app relaunch: native argv and Flatpak host PID namespace PASS');
+
+    const profile = GLib.dir_make_tmp('mp-chromium-drops-XXXXXX');
+    const selection = `${profile}/selection with spaces.PNG`;
+    const dropRoot = `${profile}/glint-drops`;
+    const pid = new Gio.Credentials().get_unix_pid();
+    const dropDirectory = `${dropRoot}/${pid}`;
+    const removeTree = file => {
+        const flags = Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS;
+        if (file.query_file_type(flags, null) === Gio.FileType.DIRECTORY) {
+            const entries = file.enumerate_children('standard::name', flags, null);
+            try {
+                for (let entry = entries.next_file(null); entry; entry = entries.next_file(null))
+                    removeTree(entries.get_child(entry));
+            } finally {
+                entries.close(null);
+            }
+        }
+        file.delete(null);
+    };
+    let helper, stop, exited;
+    try {
+        const lines = [], calls = [], events = [];
+        const records = new Map();
+        let quit;
+        exited = new Promise(resolve => (quit = resolve));
+        const fixture = new Function('Gio', 'GLib', 'dropDirectory', 'records', 'print', 'cdp', 'loop', 'calls',
+            `${helpers}
+            const copyFile = copyDrop;
+            copyDrop = async (...args) => {
+                calls.push('copy-started');
+                const file = await copyFile(...args);
+                calls.push('copy-finished');
+                return file;
+            };
+            const TEST = false, RETRY_DELAY = 0, initialUrl = 'http://127.0.0.1';
+            const dropCopies = new Set(), keptDrops = new Map(), launches = new Set(), pendingHandOffs = new Set();
+            const waiters = new Set(), commands = new Map(), targets = new Map(), providerTargets = new Set();
+            const cancellable = new Gio.Cancellable();
+            const pipeInput = {close_async() {}}, pipeOutput = pipeInput, writes = Promise.resolve();
+            const evaluate = async (_record, expression) => {
+                if (expression.includes('.dropPoint()')) {
+                    calls.push('dropPoint');
+                    return {x: 10, y: 20};
+                }
+                if (expression.includes('.canRetry(')) {
+                    calls.push('canRetry');
+                    return true;
+                }
+                return null;
+            };
+            const handoffFailureReason = reason => reason;
+            const hostOf = url => url, findTarget = async () => ({targetId: 'replacement', title: 'Replacement'});
+            const stopIcon = () => {}, finishClose = () => {}, startIcon = () => {}, updateTitlePoll = () => {}, poll = () => {};
+            let stopped = false, closing = false, sawProviderPage = false, opening = 0;
+            let pollSource = 0, titlePollSource = 0, closingSource = 0;
+            ${source.slice(source.indexOf('    function stop('), source.indexOf('    function finishClose('))}
+            ${source.slice(source.indexOf('    function clearPending('), source.indexOf('    async function poll('))}
+            ${source.slice(source.indexOf('    async function handOff('), source.indexOf('    function read()'))}
+            return {onStage, stop, handOff, copyDrop, removeDrops, removeStaleDrops};`)(
+            Gio, GLib, dropDirectory, records, line => lines.push(JSON.parse(line)), async (method, params) => {
+                if (method === 'Target.attachToTarget')
+                    return {sessionId: 'replacement-session'};
+                if (method === 'Input.dispatchDragEvent') {
+                    calls.push(params.type);
+                    events.push(params);
+                }
+                return null;
+            }, {quit}, calls);
+        const {onStage, handOff, copyDrop, removeDrops, removeStaleDrops} = fixture;
+        stop = fixture.stop;
+
+        GLib.file_set_contents(selection, 'selection bytes');
+        const linkTarget = `${profile}/link-target/${pid}`;
+        GLib.mkdir_with_parents(linkTarget, 0o700);
+        const protectedFile = `${linkTarget}/original`;
+        GLib.file_set_contents(protectedFile, 'keep');
+        for (const [link, target] of [[dropRoot, GLib.path_get_dirname(linkTarget)], [dropDirectory, linkTarget]]) {
+            Gio.File.new_for_path(link).make_symbolic_link(target, null);
+            removeStaleDrops(dropRoot);
+            removeDrops(dropDirectory);
+            const [copy] = await Promise.allSettled([copyDrop(dropDirectory, selection, null)]);
+            assert(copy.status === 'rejected' && GLib.file_test(link, GLib.FileTest.IS_SYMLINK) &&
+                GLib.file_test(protectedFile, GLib.FileTest.IS_REGULAR), 'Drop staging and cleanup leave directory links alone');
+            GLib.unlink(link);
+            GLib.mkdir_with_parents(dropRoot, 0o700);
+        }
+
+        const helperScript = `${profile}/magic-pointer-chromium.js`;
+        GLib.file_set_contents(helperScript, "import GLib from 'gi://GLib';\nprint('ready');\nnew GLib.MainLoop(null, false).run();\n");
+        helper = Gio.Subprocess.new(['gjs', '-m', helperScript], Gio.SubprocessFlags.STDOUT_PIPE);
+        const input = new Gio.DataInputStream({base_stream: helper.get_stdout_pipe()});
+        try {
+            assert(input.read_line_utf8(null)[0] === 'ready', 'Scratch GJS helper is running');
+        } finally {
+            input.close(null);
+        }
+        const liveDirectory = `${dropRoot}/${helper.get_identifier()}`;
+        const liveFile = `${liveDirectory}/copy.PNG`;
+        GLib.mkdir_with_parents(liveDirectory, 0o700);
+        GLib.file_set_contents(liveFile, 'live copy');
+        GLib.mkdir_with_parents(dropDirectory, 0o700);
+        const staleFile = `${dropDirectory}/stale.PNG`;
+        const staleLink = `${dropDirectory}/file-link`;
+        GLib.file_set_contents(staleFile, 'stale copy');
+        Gio.File.new_for_path(staleLink).make_symbolic_link(protectedFile, null);
+        removeStaleDrops(dropRoot);
+        assert(GLib.file_test(liveFile, GLib.FileTest.IS_REGULAR) && !GLib.file_test(staleFile, GLib.FileTest.EXISTS),
+            'Startup keeps the running Glint helper and reaps copies for an unrelated GJS process');
+        assert(GLib.file_test(staleLink, GLib.FileTest.IS_SYMLINK) && GLib.file_test(protectedFile, GLib.FileTest.IS_REGULAR),
+            'Cleanup only unlinks regular files');
+        GLib.unlink(staleLink);
+
+        const record = {provider: 'gemini', targetId: 'original'};
+        const other = {provider: 'claude'};
+        records.set(record.provider, record);
+        records.set(other.provider, other);
+        const request = id => ({id, generation: 1, paths: [selection], drops: new Map(),
+            escaped: new Set(), deadline: GLib.get_monotonic_time() + 10000000, resolveDone() {}});
+        const stage = (current, name, retry = 0) => {
+            const pending = current.pending;
+            return onStage(current, pending,
+                {id: pending.id, generation: pending.generation, stage: name, index: 0, dropSerial: 1, retry});
+        };
+        const paste = async (current, retry = 0) => {
+            await stage(current, 'paste', retry);
+            const file = current.pending.drops.get(0);
+            assert(events.at(-1).data.files[0] === file, 'Trusted drop uses the staged path');
+            assert(file.startsWith(`${dropDirectory}/`) && /^[0-9a-f-]{36}\.PNG$/.test(GLib.path_get_basename(file)),
+                'Staging uses a random name with the original extension');
+            assert(new TextDecoder().decode(GLib.file_get_contents(file)[1]) === 'selection bytes', 'Staging copies the file bytes');
+            return file;
+        };
+        record.pending = request(1);
+        calls.length = 0;
+        const sentFile = await paste(record);
+        assert(calls.join() === 'copy-started,copy-finished,dropPoint,dragEnter,dragOver,drop',
+            'The copy completes before the drop point is measured and the drag starts');
+        const info = Gio.File.new_for_path(dropDirectory).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+        assert((info.get_attribute_uint32('unix::mode') & 0o777) === 0o700, 'Drop directory must be private');
+        calls.length = 0;
+        assert(await paste(record, 1) === sentFile, 'Repeated drops reuse the request copy');
+        assert(calls.join() === 'canRetry,dropPoint,dragEnter,canRetry,dragOver,canRetry,drop',
+            'The retry checks eligibility before measuring the drop point');
+        await stage(record, 'sent');
+        records.delete(record.provider);
+        await handOff({provider: record.provider, url: 'http://127.0.0.1',
+            request: {...request(2), signIn: true, paths: []}});
+        const replacement = records.get(record.provider);
+        assert(replacement.targetId === 'replacement' && GLib.file_test(sentFile, GLib.FileTest.IS_REGULAR),
+            'Opening a replacement window preserves the provider\'s staged file');
+
+        other.pending = request(3);
+        const failedFile = await paste(other);
+        assert(failedFile !== sentFile, 'An independent request gets a distinct file');
+        await stage(other, 'attachment-failed');
+        assert(GLib.file_test(failedFile, GLib.FileTest.IS_REGULAR), 'Failure keeps the staged file until the next hand-off');
+        assert(lines.at(-1).stage === 'failed' && lines.at(-1).image === selection, 'Failure reports the original attachment path');
+
+        await handOff({provider: record.provider, url: 'http://127.0.0.1', request: request(4)});
+        assert(!GLib.file_test(sentFile, GLib.FileTest.EXISTS) &&
+            GLib.file_test(failedFile, GLib.FileTest.IS_REGULAR), 'The next hand-off clears just that provider\'s kept copies');
+        const exitingFile = await paste(replacement);
+        other.pending = request(5);
+        calls.length = 0;
+        const pendingCopy = stage(other, 'paste');
+        assert(calls.join() === 'copy-started', 'The next copy is in flight when the helper stops');
+        stop();
+        await exited;
+        await Promise.allSettled([pendingCopy]);
+        assert(!calls.includes('dropPoint'), 'A request superseded during the copy never measures a drop point');
+        assert(![failedFile, exitingFile].some(file => GLib.file_test(file, GLib.FileTest.EXISTS)) &&
+            !GLib.file_test(dropDirectory, GLib.FileTest.EXISTS),
+            'Helper exit removes its kept, existing and in-flight copies and its directory');
+        assert(GLib.file_test(liveFile, GLib.FileTest.IS_REGULAR), 'Helper exit leaves the other helper\'s copies alone');
+        helper.force_exit();
+        helper.wait(null);
+        helper = null;
+        removeStaleDrops(dropRoot);
+        assert(!GLib.file_test(liveDirectory, GLib.FileTest.EXISTS), 'Startup removes the folder for a dead helper');
+        assert(GLib.file_test(selection, GLib.FileTest.IS_REGULAR), 'Cleanup preserves the clipboard fallback source');
+        print('Chromium Flatpak attachments: private staging, symlink guards, helper liveness, provider retention, fresh drop points and exit cleanup PASS');
+    } finally {
+        if (stop) {
+            stop();
+            await exited;
+        }
+        if (helper) {
+            if (helper.get_identifier() !== null)
+                helper.force_exit();
+            helper.wait(null);
+        }
+        removeTree(Gio.File.new_for_path(profile));
     }
 }
 
@@ -136,6 +384,21 @@ const reportedSignal = (pid, signal) => {
     signals.push(signal);
 };
 try {
+    const chrome = `/app/chromium/chrome\0${argument}\0`;
+    const decoys = [
+        {pid: 10, cmdline: `/usr/bin/bwrap\0${chrome}`, status: 'NSpid:\t10\n'},
+        {pid: 11, cmdline: `/usr/bin/bwrap\0${chrome}`, status: 'NSpid:\t11\t2\n'},
+        {pid: 12, cmdline: `${chrome}--type=renderer\0`, status: 'NSpid:\t12\t2\n'},
+        {pid: 13, cmdline: chrome, status: 'NSpid:\t2\n'},
+        {pid: 14, cmdline: `/app/chromium/chrome\0${argument}-other\0`, status: 'NSpid:\t14\t2\n'},
+        {pid: 15, cmdline: chrome, status: 'NSpid:\t15\t2\t3\n'},
+        {pid: 16, cmdline: `/app/chromium/chrome ${argument} --type=renderer\0`, status: 'NSpid:\t16\t2\n'},
+    ];
+    assert(hostPidFor(2, profile, decoys) === null, 'wrapper, child, native, other profile and ancestor namespace do not match');
+    const browser = {pid: 17, cmdline: chrome, status: 'Name:\tchrome\nNSpid:\t17\t5\t2\nState:\tS\n'};
+    assert(hostPidFor(2, profile, [...decoys, browser]) === 17, 'host pid comes from the browser with the matching innermost pid');
+    print('Flatpak Chromium host PID: wrappers, renderer children, profiles and nested PID namespaces PASS');
+
     assert(!clearChromiumOrphan(profile, reportedSignal), 'missing lock must do nothing');
     const unrelated = spawn(`${profile}-other`);
     setLock(unrelated);
@@ -158,6 +421,26 @@ try {
     const [, cmdline] = GLib.file_get_contents(`/proc/${changed.get_identifier()}/cmdline`);
     assert(hasChromiumProfile(new TextDecoder().decode(cmdline), `${profile}-changed`), 'process must survive with its new profile');
     print('Chromium orphan: exact argv/title matching, missing/foreign/mismatched/stale locks, 2 s escalation and profile recheck PASS');
+
+    const nativeOrphan = spawn(profile);
+    const flatpakOrphan = spawn(profile);
+    const browserPid = Number(flatpakOrphan.get_identifier());
+    setLock(nativeOrphan);
+    const entries = [...chromiumProcessEntries(profile)];
+    const orphanEntry = entries.find(({pid}) => pid === browserPid);
+    assert(orphanEntry && entries.some(({pid}) => pid === Number(nativeOrphan.get_identifier())),
+        'the /proc reader must find both scratch processes');
+    assert(!clearChromiumOrphan(profile, reportedSignal, {flatpak: true, entries}),
+        'without a namespace match the scan must ignore a matching native lock');
+    orphanEntry.status = `NSpid:\t${browserPid}\t2\n`;
+    assert(clearChromiumOrphan(profile, (pid, signal) => {
+        assert(pid === browserPid, 'only the namespaced orphan should receive a signal');
+        reportedSignal(pid, signal);
+    }, {flatpak: true, entries}), 'the Flatpak orphan scan finds and clears the browser using its host pid');
+    flatpakOrphan.wait(null);
+    assert(flatpakOrphan.get_if_signaled() && flatpakOrphan.get_term_sig() === 15 && nativeOrphan.get_identifier() !== null,
+        'the namespaced orphan gets TERM and the native process survives');
+    print('Flatpak Chromium orphan: /proc scan ignores SingletonLock and signals only the namespaced browser PASS');
 } finally {
     for (const process of processes) {
         // All of these pids were directly started above; no process scan or pkill.
@@ -190,6 +473,27 @@ const shell = {
 };
 const MagicPointerOverlay = new Function('GLib', 'ASSISTANTS', 'console', 'Gio', 'St', 'Main', 'global', source)(
     GLib, [{id: 'gemini'}], {warn: message => warnings.push(message)}, gio, st, {notify() {}}, shell);
+
+for (const flatpak of [false, true]) {
+    const overlay = new MagicPointerOverlay({}, {});
+    overlay._stopWebPlacement = () => {};
+    const actions = [];
+    const stream = name => ({close_async() { actions.push(name); }});
+    const helper = {flatpak, requests: new Map(), cancellable: new Gio.Cancellable(),
+        process: {force_exit() { actions.push('kill'); }},
+        input: stream('stdout'), output: stream('stdin')};
+    overlay._webHelper = helper;
+    overlay._stopWebHelper();
+    if (flatpak) {
+        assert(actions.join() === 'stdin', 'Stopping Flatpak Chromium sends EOF and keeps stdout open during cleanup');
+        helper.exited = true;
+        overlay._closeHelperStreams(helper);
+        assert(actions.join() === 'stdin,stdout', 'Flatpak stdout closes after the helper exits');
+    } else {
+        assert(actions.join() === 'kill,stdout,stdin', 'Native Chromium keeps its immediate shutdown path');
+    }
+}
+print('Chromium teardown: stdin EOF for Flatpak drop cleanup and native immediate shutdown PASS');
 
 function fixture(webkitReady = true) {
     const overlay = new MagicPointerOverlay({}, {get_string: () => 'auto'});

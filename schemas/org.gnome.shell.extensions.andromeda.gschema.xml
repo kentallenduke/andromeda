@@ -808,6 +808,10 @@
       <default>true</default>
       <summary>Show the current weather beside the top bar date</summary>
     </key>
+    <key name="glance-hide-details" type="b">
+      <default>false</default>
+      <summary>Hide event titles in the top bar and on the lock screen</summary>
+    </key>
     <key name="status-bar-enabled" type="b">
       <default>true</default>
       <summary>Android-style top bar: a gradient over the wallpaper, black icons over bright wallpapers and a black bar when a window reaches it</summary>

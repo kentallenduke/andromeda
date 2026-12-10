@@ -9,6 +9,7 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 
 import {hardRequirementsMet, parsePretend, runChecks} from './lib/compatibility.js';
 import {AnimationScale} from './lib/animationScale.js';
+import {UiGroupStop} from './lib/uiGroupStop.js';
 import {shouldDisableCursorShake} from './lib/cursorShake.js';
 import {enableReducedMotionHold, disableReducedMotionHold} from './lib/reducedMotionHold.js';
 import {releaseGreeterSoundTheme, soundThemeWrapper} from './lib/soundThemeWrapper.js';
@@ -109,6 +110,8 @@ const FEATURES = [
     // Shell's fixed-file sounds follow event-sounds, without a switch.
     ['sound-theme', ['soundTheme.js', 'SoundThemeFeature'], ['user', 'unlock-dialog']],
     ['status-icons', ['statusIcons.js', 'StatusIconsFeature'], ['user', 'unlock-dialog', 'gdm']],
+    ['keyboard-menu', ['keyboardMenu.js', 'KeyboardMenuFeature'], ['user', 'unlock-dialog', 'gdm']],
+    ['accessibility-menu', ['accessibilityMenu.js', 'AccessibilityMenuFeature'], ['user', 'unlock-dialog']],
     ['notifications', ['notifications.js', 'NotificationsFeature'], ['user']],
     ['notification-copy-code', ['copyCode.js', 'CopyCodeFeature'], ['user']],
     ['drive-health-notifications', ['driveHealth.js', 'DriveHealthFeature'], ['user']],
@@ -225,6 +228,8 @@ export default class Andromeda extends Extension {
         // Global Shell preference in user, unlock-dialog and gdm, including setup.
         this._animationScale = new AnimationScale(this._settings, St.Settings.get());
         this._animationScale.enable();
+        this._uiGroupStop = new UiGroupStop();
+        this._uiGroupStop.enable();
         if (mode !== 'gdm') {
             if (existingInstall(this._settings))
                 this._settings.set_string('setup-stage', 'finished');
@@ -633,7 +638,7 @@ export default class Andromeda extends Extension {
             return;
         this._restoredAppIconsPending = false;
         // This runs on the color write queue so a re-enable waits for the stock icon refresh.
-        const reload = this._restoredAppIconsReload = new runtime.IconThemeReload(settings);
+        const reload = this._restoredAppIconsReload = new runtime.IconThemeReload(settings, St.Settings.get());
         try {
             await new Promise((resolve, reject) => {
                 reload.start(canFlip, resolve).then(started => {
@@ -652,7 +657,8 @@ export default class Andromeda extends Extension {
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
             'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater', 'update-notice',
-            'screen-keyboard', 'hot-corners', 'desk-label', 'settings-app', 'tips', 'nudges'].includes(name) ? null
+            'screen-keyboard', 'hot-corners', 'desk-label', 'settings-app', 'tips', 'nudges', 'keyboard-menu',
+            'accessibility-menu'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'
@@ -943,6 +949,8 @@ export default class Andromeda extends Extension {
         this._disableRuntime();
         this._animationScale?.disable();
         this._animationScale = null;
+        this._uiGroupStop?.disable();
+        this._uiGroupStop = null;
         this.disablingExtension = false;
         this._features = null;
         this._settingsSignals = null;

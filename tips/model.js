@@ -23,6 +23,29 @@ export function shouldMarkReleaseSeen(seenVersion) {
     return seenVersion.localeCompare(NEWEST_RELEASE.version, 'en', {numeric: true}) < 0;
 }
 
+function hasStringFields(value, required, optional) {
+    return value && typeof value === 'object' && !Array.isArray(value) && typeof value[required] === 'string' &&
+        optional.every(key => !Object.hasOwn(value, key) || typeof value[key] === 'string');
+}
+
+export function updateReleases(json, installedVersion = NEWEST_RELEASE.version) {
+    if (json?.schema !== 1 || typeof json.target !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(json.target) ||
+        !Array.isArray(json.releases))
+        return null;
+
+    const releases = [];
+    for (const release of json.releases.slice(0, 20)) {
+        if (!hasStringFields(release, 'version', ['date']) || !Array.isArray(release.items) || !release.items.length)
+            return null;
+        const items = release.items.slice(0, 30);
+        if (!items.every(item => hasStringFields(item, 'title', ['subtitle', 'icon', 'tip'])))
+            return null;
+        if (release.version.localeCompare(installedVersion, 'en', {numeric: true}) > 0)
+            releases.push({...release, items});
+    }
+    return releases.length ? releases.sort((a, b) => b.version.localeCompare(a.version, 'en', {numeric: true})) : null;
+}
+
 export function isNewTip(tip, seenVersion) {
     return tip.newIn === NEWEST_RELEASE.version && shouldMarkReleaseSeen(seenVersion);
 }

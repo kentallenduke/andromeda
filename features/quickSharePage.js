@@ -99,20 +99,30 @@ export class QuickSharePage {
         this._trustedDevices.add_child(this._linkPhoneButton);
         this.actor.add_child(this._trustedDevices);
 
-        const tiles = box({style_class: 'andromeda-quick-share-actions', x_expand: true});
-        tiles.layout_manager.homogeneous = true;
-        this.sendButton = this._tile('document-send-symbolic', 'Send files', actions.send);
-        this.receivedButton = this._tile('folder-download-symbolic', 'Received', actions.received);
+        const tiles = box({orientation: VERTICAL, style_class: 'andromeda-quick-share-actions', x_expand: true});
+        const sendRow = box({style_class: 'andromeda-quick-share-actions'});
+        sendRow.layout_manager.homogeneous = true;
+        this.sendButton = this._tile('document-send-symbolic', 'Send files', actions.send, true);
+        this.sendTextButton = this._tile('edit-paste-symbolic', 'Send copied text', actions.sendText, true);
+        this.receivedButton = this._tile('folder-download-symbolic', 'Received', actions.received, true);
         this.receivedButton.accessible_name = 'Received files';
-        tiles.add_child(this.sendButton);
+        sendRow.add_child(this.sendButton);
+        sendRow.add_child(this.sendTextButton);
+        tiles.add_child(sendRow);
         tiles.add_child(this.receivedButton);
         this.actor.add_child(tiles);
     }
 
-    _tile(iconName, text, callback) {
+    _tile(iconName, text, callback, wrap = false) {
         const content = box({style_class: 'andromeda-quick-share-tile-content', x_expand: true});
         content.add_child(new St.Icon({icon_name: iconName, icon_size: 22, y_align: CENTER}));
-        content.add_child(label(text, 'andromeda-quick-share-tile-label'));
+        const title = label(text, 'andromeda-quick-share-tile-label');
+        if (wrap) {
+            content.request_mode = Clutter.RequestMode.HEIGHT_FOR_WIDTH;
+            title.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+                ellipsize: Pango.EllipsizeMode.NONE});
+        }
+        content.add_child(title);
         const button = new St.Button({style_class: 'andromeda-quick-share-tile', can_focus: true, x_expand: true,
             accessible_name: text, child: content});
         button.connect('clicked', () => callback());

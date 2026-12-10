@@ -356,6 +356,101 @@ async function windowInteractions(window, tiling, {run, requireState, requireSoo
     }
 }
 
+function startPseudoCount() {
+    const owner = {};
+    const hooked = new WeakSet();
+    const watched = [];
+    const destroyed = new WeakSet();
+    const states = new WeakMap();
+    const parents = new Map();
+
+    const countActors = actor => {
+        let count = 1;
+        for (const child of actor.get_children())
+            count += countActors(child);
+        return count;
+    };
+    const pseudoChanged = widget => {
+        if (destroyed.has(widget))
+            return;
+        const state = states.get(widget);
+        const first = widget.has_style_pseudo_class('first-child');
+        const last = widget.has_style_pseudo_class('last-child');
+        const moves = Number(first !== state.first) + Number(last !== state.last);
+        if (!moves)
+            return;
+        state.first = first;
+        state.last = last;
+
+        // A removed child can lose its pseudo-classes after it is detached.
+        const parent = widget.get_parent() || state.parent;
+        if (!parent || destroyed.has(parent))
+            return;
+        const names = [];
+        for (let actor = parent; actor && names.length < 4; actor = actor.get_parent()) {
+            const styleClass = actor instanceof St.Widget && actor.get_style_class_name();
+            names.push(styleClass || actor.name || actor.constructor.name);
+        }
+        const path = names.join(' < ');
+        let tally = parents.get(path);
+        if (!tally) {
+            tally = {path, moves: 0, actors: 0, mappedActors: 0};
+            parents.set(path, tally);
+        }
+        const actors = moves * countActors(widget);
+        tally.moves += moves;
+        tally.actors += actors;
+        if (widget.is_mapped())
+            tally.mappedActors += actors;
+    };
+    const markDestroyed = actor => destroyed.add(actor);
+    const hook = (actor, parent) => {
+        if (hooked.has(actor)) {
+            const state = states.get(actor);
+            if (state)
+                state.parent = parent;
+            return;
+        }
+        hooked.add(actor);
+        watched.push(actor);
+        try {
+            actor.connectObject('destroy', markDestroyed, 'child-added', hookChild, owner);
+            if (actor instanceof St.Widget) {
+                states.set(actor, {parent, first: actor.has_style_pseudo_class('first-child'),
+                    last: actor.has_style_pseudo_class('last-child')});
+                actor.connectObject('notify::pseudo-class', pseudoChanged, owner);
+            }
+            for (const child of actor.get_children())
+                hook(child, actor);
+        } catch {
+            // An earlier child-added handler may have destroyed this actor.
+        }
+    };
+    const hookChild = (parent, child) => hook(child, parent);
+    hook(global.stage, null);
+
+    return () => {
+        for (const actor of watched) {
+            if (destroyed.has(actor))
+                continue;
+            try {
+                actor.disconnectObject(owner);
+            } catch {
+                // The actor may already have been disposing when it was hooked.
+            }
+        }
+        const tallies = [...parents.values()];
+        let moves = 0, actors = 0, mappedActors = 0;
+        for (const tally of tallies) {
+            moves += tally.moves;
+            actors += tally.actors;
+            mappedActors += tally.mappedActors;
+        }
+        const top = tallies.sort((a, b) => b.mappedActors - a.mappedActors || b.actors - a.actors).slice(0, 20);
+        return {moves, actors, mappedActors, top};
+    };
+}
+
 export async function interactionPerf(ext, check, {out, wait, poll, log, featureReady, probeScale, windowMotionDone}) {
     check('interaction-perf: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     const desks = positiveInt('PERF_DESKS', 3);
@@ -370,6 +465,7 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
     const features = ext?.stateObj._features ?? new Map();
     const extensionPath = ext?.path ?? GLib.getenv('PROBE_EXTENSION_DIR');
     const children = [], interactions = [], frames = [];
+    const pseudoCounts = GLib.getenv('PERF_PSEUDO_COUNT') === '1' ? {} : null;
     const manager = global.workspace_manager;
     const seat = global.stage.context.get_backend().get_default_seat();
     const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
@@ -415,40 +511,49 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
             return;
         }
         log(`interaction-perf: ${scenario} START`);
-        for (let rep = 0; rep < reps; rep++) {
-            const events = [];
-            const measure = async (sub, input, tail = 250, settled = null) => {
-                const t0_us = now();
-                const input_us = [];
-                await input(t0_us, time => input_us.push(time));
-                await wait(tail);
-                if (settled)
-                    await requireSoon(settled, `${sub} did not settle`);
-                const event = {scenario, rep, sub, t0_us, t1_us: now()};
-                if (input_us.length)
-                    event.input_us = input_us;
-                events.push(event);
-            };
-            try {
-                await exercise(measure);
-                interactions.push({scenario, rep, sub: null, t0_us: events[0].t0_us, t1_us: events.at(-1).t1_us},
-                    ...events);
-            } catch (error) {
-                check(`interaction-perf: ${scenario} ran all reps`, false,
-                    {rep, error: String(error)}, false, {fatal: false});
+        const stopPseudoCount = pseudoCounts ? startPseudoCount() : null;
+        try {
+            for (let rep = 0; rep < reps; rep++) {
+                const events = [];
+                const measure = async (sub, input, tail = 250, settled = null) => {
+                    const t0_us = now();
+                    const input_us = [];
+                    await input(t0_us, time => input_us.push(time));
+                    await wait(tail);
+                    if (settled)
+                        await requireSoon(settled, `${sub} did not settle`);
+                    const event = {scenario, rep, sub, t0_us, t1_us: now()};
+                    if (input_us.length)
+                        event.input_us = input_us;
+                    events.push(event);
+                };
                 try {
-                    await recover?.();
-                } catch (recoveryError) {
-                    check(`interaction-perf: ${scenario} recovered`, false,
-                        {rep, error: String(recoveryError)}, false, {fatal: false});
+                    await exercise(measure);
+                    interactions.push({scenario, rep, sub: null, t0_us: events[0].t0_us, t1_us: events.at(-1).t1_us},
+                        ...events);
+                } catch (error) {
+                    check(`interaction-perf: ${scenario} ran all reps`, false,
+                        {rep, error: String(error)}, false, {fatal: false});
+                    try {
+                        await recover?.();
+                    } catch (recoveryError) {
+                        check(`interaction-perf: ${scenario} recovered`, false,
+                            {rep, error: String(recoveryError)}, false, {fatal: false});
+                    }
+                    move(center);
+                    await wait(settleMs);
+                    return;
                 }
-                move(center);
                 await wait(settleMs);
-                return;
             }
-            await wait(settleMs);
+            log(`interaction-perf: ${scenario} END reps=${reps}`);
+        } finally {
+            if (stopPseudoCount) {
+                const summary = stopPseudoCount();
+                pseudoCounts[scenario] = summary;
+                log(`interaction-perf: pseudo-count ${scenario} ${JSON.stringify(summary)}`);
+            }
         }
-        log(`interaction-perf: ${scenario} END reps=${reps}`);
     };
 
     try {
@@ -663,5 +768,7 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
         GLib.file_set_contents(`${out}/interactions.json`, JSON.stringify(interactions));
         GLib.file_set_contents(`${out}/frames.json`, JSON.stringify(frames));
         children.forEach(child => child.force_exit());
+        if (pseudoCounts)
+            GLib.file_set_contents(`${out}/pseudo-count.json`, JSON.stringify(pseudoCounts));
     }
 }

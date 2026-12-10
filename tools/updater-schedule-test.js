@@ -1,5 +1,8 @@
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 
+import {updateReleasesFile} from '../lib/updateState.js';
+import {removeTempTree} from './temp-dir-test-utils.js';
 import {plain} from './widget-test-utils.js';
 
 function assert(condition, message) {
@@ -26,8 +29,7 @@ const clock = {
     SOURCE_REMOVE: false,
 };
 const gio = {Cancellable: Gio.Cancellable, SubprocessFlags: {NONE: 0}, Subprocess: {new(argv) {
-    assert(argv.join(' ') === 'gjs -m /extension/tips/main.js --whats-new', 'The updater launches the Tips page');
-    const launch = {};
+    const launch = {argv};
     launches.push(launch);
     return launch;
 }}};
@@ -38,13 +40,14 @@ const waitForTips = (process, method, finish, cancellable) => new Promise((resol
 const signals = {disconnectObject() {}};
 const main = {layoutManager: {...signals, panelBox: signals}, overview: signals};
 const launchTips = new Function('Gio', `${plain('lib/tipsLauncher.js')}\nreturn launchTips;`)(gio);
-const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', 'Gio', 'io', 'Main', 'global', 'logError', 'launchTips', `
+const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', 'Gio', 'io', 'Main', 'global',
+    'logError', 'launchTips', 'updateReleasesFile', `
     ${plain('features/updater.js')}
     return UpdaterFeature;
 `)(clock, {Orientation: {}, ActorAlign: {}}, (command, {cancellable}) => {
     assert(command === 'check', 'The timer runs a check');
     return new Promise(resolve => checks.push({cancellable, resolve}));
-}, gio, waitForTips, main, {display: signals}, () => {}, launchTips);
+}, gio, waitForTips, main, {display: signals}, () => {}, launchTips, updateReleasesFile);
 const session = {firstCheckAt: 160};
 let lastCheck = 0;
 let prefsPage;
@@ -57,6 +60,7 @@ const extension = {path: '/extension', openPreferences: () => aboutOpens++};
 const createFeature = () => Object.assign(new UpdaterFeature(extension, settings), {
     _session: session,
     _cancellable: new Gio.Cancellable(),
+    _snapshot: {phase: 'idle'},
 });
 
 function startCheck(delay) {
@@ -112,11 +116,16 @@ feature.disable();
 feature = createFeature();
 const failedExit = new Error('Tips exited unsuccessfully');
 
-function startTips() {
+function startTips(releasesPath = null) {
     const done = feature._openWhatsNew();
+    const launch = launches.at(-1);
+    const argv = ['gjs', '-m', '/extension/tips/main.js', '--whats-new'];
+    if (releasesPath)
+        argv.push('--releases', releasesPath);
+    assert(JSON.stringify(launch.argv) === JSON.stringify(argv), `Unexpected Explore argv: ${launch.argv}`);
     const [id, timer] = Array.from(timers.entries()).at(-1);
     assert(timer.delay === 5000, 'Tips has a five-second startup window');
-    return {done, launch: launches.at(-1), id, timer};
+    return {done, launch, id, timer};
 }
 
 let attempt = startTips();
@@ -154,3 +163,28 @@ for (const {launch, done} of pending) {
 }
 assert(aboutOpens === 1 && !timers.size, 'Disabling clears both startup timeouts and suppresses their fallbacks');
 print('PASS: Updater Tips fallback on early failure, late exits and disable');
+
+const directory = GLib.dir_make_tmp('andromeda update schedule-XXXXXX');
+try {
+    feature = createFeature();
+    feature._state = {directory};
+    const target = 'a'.repeat(40);
+    const releasesPath = `${directory}/whats-new-${target}.json`;
+    feature._snapshot = {phase: 'available', target};
+    attempt = startTips();
+    attempt.launch.resolve(true);
+    await attempt.done;
+
+    GLib.file_set_contents(releasesPath, '{}');
+    attempt = startTips(releasesPath);
+    attempt.launch.resolve(true);
+    await attempt.done;
+
+    feature._snapshot.phase = 'ready-to-install';
+    attempt = startTips();
+    attempt.launch.resolve(true);
+    await attempt.done;
+} finally {
+    removeTempTree(Gio.File.new_for_path(directory));
+}
+print('PASS: Updater passes release notes only for available updates with a file');

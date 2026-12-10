@@ -10,7 +10,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
-import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {followInk} from '../lib/widgets/note.js';
 import {NotesWidget} from '../lib/widgets/noteViews.js';
 import {desktopStore} from '../lib/desktopStore.js';
@@ -106,7 +106,7 @@ export class QSQuickNote {
     }
 
     _appearance() {
-        if (isLightShell())
+        if (wantsLightClass())
             this._card.add_style_class_name('andromeda-widget-light');
         else
             this._card.remove_style_class_name('andromeda-widget-light');

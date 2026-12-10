@@ -263,3 +263,181 @@ UI. Feature disable still releases the service watcher and integrations. The hos
 Settings actors before firing Connect's name-vanished and name-appeared callbacks.
 Shell destruction of the receive panel also clears its chip and pending UI work. Late offers stay queued
 while the Quick Settings anchor is gone.
+
+## Rev 2026-12-09 — Send copied text; ending a send sounds like a failure (user request, 1.0 Beta 11)
+
+User, 2026-12-09: Swoop Share should send clipboard text to a nearby device, and ending a send from the send panel
+should play the "file failed to send" sound. User picks: a **Send copied text** tile next to **Send files** in the
+Swoop Share page; the sound plays only when a device was already picked.
+
+### 1. Send copied text
+The daemon already has `SendText(nearby_id: s, text: s, is_url: b) → s` on the Quick Share object
+(`connect/daemon/src/quickshare/mod.rs` `send_text`, Shell-only). It starts at once and returns the transfer id;
+there is **no** `StartTransfer` step (unlike `PrepareFiles`). It sends over Quick Share and LocalSend, and LocalSend
+rejects long text with the `text-too-long` error that `quickShareDialogState` already shows. No daemon change.
+
+- **Page** (`features/quickSharePage.js`): the action tiles become two rows. Row 1: **Send files** and
+  **Send copied text** (`edit-paste-symbolic`), equal width. Row 2: **Received**, full width. Same tile style and
+  spacing as today (`andromeda-quick-share-actions` spacing between rows too). Labels come from their preferred
+  size: at 1.667 with Large Text no label may clip (let the label wrap to two lines rather than ellipsize).
+  The accessible name of the new tile is "Send copied text".
+- **Clipboard read** (`features/quickShare.js`, new `actions.sendText`): read `St.Clipboard` CLIPBOARD text only
+  when the tile is clicked, never on page open and never by polling. Async `get_text`; ignore the reply if the
+  feature was disabled or another click came in meanwhile.
+  - Text that is empty or only whitespace (or a non-text clipboard, `get_text` gives null): don't open the send
+    panel; close Quick Settings and post the usual Swoop Share notification with the title "Nothing to send" and
+    the body "Copy some text first, then try again." (each its own string).
+  - Otherwise send the text **unchanged** (no trimming of what is sent). `isUrl` is true when the trimmed text
+    is a single `http://` or `https://` URL with no whitespace (`GLib.Uri.parse` succeeds).
+  - Open the normal send panel through `_showSendPanel` with a text selection
+    `{text, isUrl, size: <UTF-8 byte length>}` (no `paths`), with the same busy, fullscreen and overview checks as
+    files.
+- **Panel and summary** (`features/quickSharePanel.js`, `lib/quickShare.js`):
+  - `quickShareSummary` for a text selection: "Copied text" or "Copied link", suffix ` · <size>` as for files.
+    The copied text itself is never shown in the panel.
+  - The tile glyph is `insert-text-symbolic` / `insert-link-symbolic` (the receive kinds' glyphs); no thumbnail.
+  - The linked-phone row is left out for a text selection (Phone Link has no text send); nearby devices,
+    including LocalSend ones, are listed as usual.
+  - Picking a device calls a new `QuickShareService.sendText(nearbyId, text, isUrl)`, which goes through the same
+    queue, send records and cancel path as `sendFiles` (so End Swoop Share cancels it the same way) but skips
+    `StartTransfer`. The panel then follows the transfer exactly as for files: "Sent to <device>", the sent
+    sound, failure messages, notifications.
+- `markUsed(…, 'swoop-share')` on success as today.
+
+### 2. Ending a running send plays the failed sound
+- The **End Swoop Share** button is the only way a user cancels a send (X and Escape only hide the panel; the send
+  goes on). When it is clicked while the panel's send state is `connecting`, `waiting` or `transferring`, play
+  `quick-share-failed` (fallback `dialog-warning`) once, as feedback to the click (`feedback: true`).
+- No sound when it ends the panel while `discovering` (no device picked yet), on **Done** after a finished send,
+  or when the panel is destroyed by anything other than that click (disable, fullscreen, session lock).
+- Once per end: the transfer the user ended must not play a second failed sound when the daemon later reports it
+  `canceled` or `failed`. Remember the ended transfer id (or the pending send, if `SendText`/`PrepareFiles` hasn't
+  replied yet) and skip `_playTransferSound` for it.
+- The panel reports the end to the feature through a callback; `QuickShareFeature` plays the sound through its
+  `_playSound`, so the existing notification-sound and session-mode rules apply.
+
+### Tests (`tools/quick-share-test.js`)
+- `quickShareSummary` and the glyph for text and link selections; `isUrl` detection (URL, URL with spaces around
+  it, text containing a URL, `ftp://`, empty).
+- `sendText` calls `SendText` with `(ssb)`, never `StartTransfer`; End during a pending `SendText` cancels the id
+  once it arrives.
+- The click handler: empty, whitespace-only and null clipboard → notification, no panel; a stale reply after
+  disable or a second click is ignored; no clipboard read without a click.
+- Sound: End while `connecting`/`waiting`/`transferring` plays `quick-share-failed` once, and the later daemon
+  `canceled`/`failed` signal for that id plays nothing; End while `discovering`, Done after `done`, and a destroy
+  from disable play nothing.
+- The text panel has no linked-phone row.
+
+## Rev 2026-12-09 b — Send and receive panels survive Shell destroying their actors (review follow-up)
+
+Found by the Codex review of the Rev 2026-12-09 branch. User, 2026-12-09: don't defer it; finish it now.
+
+The Shell can destroy a panel's actor without going through `destroy()` (Shell teardown, a chrome rebuild). The
+base's actor `destroy` handler (`features/quickSharePanelBase.js`) releases the grab, tracking, panel signals and
+the chip, but subclasses get no say:
+- **Send panel** (`features/quickSharePanel.js`): `_closed` stays false. The feature keeps `_sendPanel`, the hint and
+  estimate timers keep running, discovery isn't stopped, and a `SendFiles`/`SendText`/`PrepareFiles` reply or a
+  cached transfer state that arrives later renders into disposed widgets. The send also isn't cancelled.
+- **Receive panel** (`features/quickShareReceivePanel.js`): the feature already drops it on actor destroy (Rev
+  2026-12-08), but a pending scroll-to-focus `after-paint` handler on the stage and its idle source survive.
+
+Change:
+- The base's actor `destroy` handler calls a new overridable `_actorDestroyed()` hook as its last step, only when
+  the destroy didn't come from `destroy()` (the existing `_destroying` guard). The base hook does nothing.
+- The send panel moves the release part of `destroy()` into one idempotent method used by both paths:
+  set `_closed`, `_syncHints(false)`, `_clearEstimate()`, stop the spinner, disconnect phones and service, cancel a
+  non-terminal transfer, `stopDiscovery()` (so a pending send is cancelled when its id arrives, through the
+  existing `_send` path), `onTargetsChanged([])`, then `onEnd(null)`. `destroy()` keeps its order: release, then
+  `super.destroy(...)`. `_actorDestroyed()` runs only the release. No user-end sound on this path, no notification.
+- The receive panel's `_actorDestroyed()` calls `_cancelScrollToFocus()`.
+- Everything after release that reaches the panel (send promise `then`, `_transfer`, `_render`, service and
+  phone signals) already returns early on `_closed`; check every such entry point and add the guard where missing.
+
+Tests (`tools/quick-share-test.js`): destroying the send panel's actor directly while discovering, while a send
+reply is pending (the reply later arrives with an id that is then cancelled, and nothing renders), and while
+transferring (the transfer is cancelled once); each leaves no GLib source, clears the feature's `_sendPanel`, posts
+no notification and plays no sound; a later `destroy()` call is a no-op. Destroying the receive panel's actor with
+a scroll-to-focus pending leaves no stage handler or idle source.
+
+Review follow-ups (same day):
+- Any panel teardown that cancels a send in `connecting`, `waiting` or `transferring` silences that send, whether
+  its id is known or still pending: End, the Shell destroying the actor, or the feature's own destroy (lock,
+  disable). Later daemon outcomes for it play no sound. Only End plays its one immediate failed sound.
+- **Outgoing outcomes (design after three review rounds, Fable 2026-12-09):** two rules that don't depend on each
+  other, with no deferral.
+  - **Usage at the signal:** any `done` that reaches the feature's `_transfer` for an id without a finished receive
+    record calls `markUsed(…, 'swoop-share')` right away. It needs no id join. `markUsed` is idempotent, so a
+    silenced send, or one disabled before its reply, still records usage.
+  - **Sound joined in the service, once per send record:** `QuickShareService._endSend(send, sends, state, info)`
+    deletes the record and, unless `send.discovery.silent` is set, emits `send-outcome(state, error)`. The
+    feature plays sent or failed from that signal. Both places that see a send record reach a terminal state call
+    it: the `TransferChanged` loop, and the cached-state check right after the method reply. The old `outgoing`
+    signal, `_pendingSendResults`, `afterSendIdentified`, the feature's `_outgoing` Map, `_silentOutgoing` and
+    `_trackOutgoing` are gone.
+  - **Silence is one flag:** `discovery.silent`, set synchronously by `stopDiscovery(true)` in the panel's
+    `_release`. That covers a known id and a pending one alike. End plays its sound in `_release` (through
+    `onSendEnded`) before it stops discovery.
+  - Accepted, by rule: an outgoing transfer without a send record (a cancel the daemon accepted, then a racing
+    outcome; a reply that timed out after 15 s) makes no sound. A receive that finishes `done` without an offer the
+    Shell saw records usage with no sound or notification.
+- `_queueScrollToFocus()` does nothing once the receive panel is closed, so focus that the Shell restores during
+  teardown can't queue stage work.
+- **Receive recovery (design after review #8, Fable 2026-12-09):**
+  - **One owed state.** `_restoreReceive` means "a chip and panel rebuild is owed"; `_receiveAnchorBox` is only where it
+    waits for the Quick Settings anchor. Three things set it: unlock, `recoverPanel` (the chip is lost or the panel
+    actor is destroyed unexpectedly) and a create that found no anchor. It is cleared by the first `_syncReceive`
+    that gets past the anchor check, by a `_syncReceive` that may not create, by `_endReceive()` (overview, monitor
+    change, fullscreen) and by disable (`_cancelReceiveRestore()`). It stays set until then: the sync idle reads it
+    and doesn't pop it.
+  - **Losing the chip and losing the panel actor share one feature path**, `recoverPanel`: drop the panel, clear the
+    timeout, `_queueReceive(true)`. Queued results (`inPanel`) stay through it, so a finished transfer still shows
+    Received and its file actions on the rebuilt chip, and the normal timeout or dismissal ends them.
+  - **Grab and focus release stay in `_hide()`.** The reaction to chip loss runs from `chip.connect_after('destroy')`,
+    so stock Shell has already dropped its saved focus for the destroyed chip and `popModal` never focuses a detached
+    actor. It is still synchronous inside `chip.destroy()`, so a send panel is still closed, silenced and cancelled
+    at once.
+  - **An owed rebuild never happens in the overview:** `allowCreate ||= _restoreReceive && !overview`. An ask comes
+    back on the overview's `hidden` as before.
+  - Accepted: an offer's chip rebuilt during fullscreen lands in the hidden top bar like a fresh offer's; its panel
+    can't open until fullscreen ends.
+  - Accepted: a rebuilt ask that already showed its panel comes back as a chip with its panel closed; one that never
+    showed (a modal was up) opens unfocused when it can, as the original would have. A result's 10 s timeout restarts
+    after a rebuild.
+- An outgoing send gets one `CancelTransfer`, shared by every request to end it; its reply ends the send record, accepted or rejected (no retry timer: Connect rejects a cancel only for an unknown id, a full control channel or, before this rev, a full command backlog, which now waits up to 5 s for room). Records belong to the Connect process that made them and are dropped, with no further call, when it leaves or is replaced. Disable cancels each unfinished send once, as soon as its id is known. A terminal state always wins: a pending send matches against the state cache it started with, so a finished transfer is never cancelled.
+- A queued send belongs to its discovery's Connect process. If that process has left or been replaced when the send runs, it fails before preparation, with no call to the replacement and no second failure sound.
+- Discovery binds to the attached Connect proxy before enabling Quick Share, so a connected linked phone can still send files if Quick Share activation fails.
+- Accepted: after disable the Shell no longer listens to Connect. A send whose reply arrives after disable gets its one
+  `CancelTransfer` even if Connect already finished it, and calls to a Connect process that left in that window go to its
+  old unique name with no auto-start; both fail harmlessly (tests drive both).
+- Connect starts its 10 s answer and cancel deadline at handler entry, before authorization. That deadline is the only correctness bound. The 5 s queue wait is a soft cap. A command admitted to the queue after 5 s but before its deadline applies normally and its reply still reaches the caller, which waits until 1 s after the deadline.
+- Connect's temporary-visibility expiry runs inside the command loop but never takes the QuickShare interface lock, which a Shell Accept or Cancel holds while it waits for the loop: it saves `hidden` under the root state lock and announces `VisibleUntil` and `Visibility` directly (a daemon test holds that lock through the expiry); it announces both while it still holds the root state lock, so a later Visibility change is always announced after it.
+- A return to the user session restores an active receive even if Quick Settings destroyed the Swoop Share tile.
+- The feature watches the right box's `destroy` from enable to disable; after it, no receive restore is owed, queued or built.
+- Destroying the right box retires panel results. From then on finished receives appear only as notifications, including results posted after unlock, and dismissing a notification frees its record.
+- If the overview suppresses an owed receive restore, retire the panel results so dismissing their notifications frees the records. Pending offers return when the overview emits `hidden`.
+- A queued send checks that its Quick Settings anchor is still a live child of the right box. Destroying the box removes the timeout, and a panel joins top chrome only after its constructor and chip setup succeed.
+- Queued work belongs to its Connect owner, with first attachment allowed for a request made while Connect is absent. An answer or receive cancel keeps its original proxy, and a stale reply cannot mark the replacement Unavailable.
+- Accept, Decline and receive Cancel, including a failed Accept's fallback cancel, dispatch directly to the original Connect proxy while outgoing work is pending. Replies affect only their own owner generation.
+- A failed GetManagedObjects snapshot leaves the Connect owner and its transfer signals live. Only a confirmed departure retires its proxy and advances the owner generation.
+- Phone Link prepares files only when its device proxy belongs to the Connect owner that would start the transfer.
+- Panel teardown sends one best-effort `StopDiscovery` to the owner that received `StartDiscovery`, even if the start reply was lost, provided that owner is still present.
+- A reopened send panel searches until its own discovery starts, with the linked phone available independently. A queued nearby send whose target is missing from the current started discovery fails locally with one failure sound.
+- Accepted: a fresh receive result can build the chip in the overview with all current records, even while a rebuild is owed. An owed rebuild alone never builds the chip there.
+- The `Connect restarts at any point` lifecycle operation checks owner-bound calls, discovery off after close, live-owner tile and chip state, inert stale replies and errors, and the existing source, sound, usage, focus and grab invariants. `QUICK_SHARE_LIFECYCLE=full` runs every restart boundary.
+- On the same Connect owner, the next discovery retries a rejected `StopDiscovery` once and exposes nearby rows only after both `StopDiscovery` and `StartDiscovery` succeed. If the retry fails, the panel keeps searching and the linked phone stays available.
+- If panel construction or `attach()` throws, destroy the partial actor tree and any chip already created, then rethrow the original error.
+- A nearby `PrepareFiles` or `SendText` reply of `UnknownObject` fails like a locally missing target, with one failure sound while the send is live and silence after teardown.
+- A failed Accept sends one fallback `CancelTransfer` only while its service context and Connect owner are still current and the error is other than `Gio.IOErrorEnum.CANCELLED`. The failed receive finishes without waiting for the fallback reply.
+- A user Cancel while Accept is pending owns the receive outcome. A rejected Accept after that click leaves the service healthy and adds no fallback cancel or failed receive.
+- The hidden-phone card and its suppression of the delayed computer hint use `HiddenNearby` only after the panel's own discovery has started.
+
+## Rev — receive ask arrival stall (2026-12-10)
+
+The receive ask auto-opens as its top-bar chip grows over 250 ms. A Shell main-thread profile showed a
+177–264 ms block just after the panel fade and chip width animations started, with about 85% of the time
+spent matching St selectors. `st_widget_update_child_styles` ran in an idle and restyled mapped subtrees
+as it set `:first-child` and `:last-child` at successive levels. The chip jumped from zero to full width
+in one frame.
+
+Seed those pseudo-classes on the chip before it joins the status area and on the panel before it maps.
+A panel reopened during its close fade is still mapped and skips seeding.

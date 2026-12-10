@@ -30,7 +30,7 @@ def local_timestamp(wall, zone):
 def render(template, zone, today):
     daily = ET.parse(template).getroot()
     if daily.tag != 'background':
-        raise ValueError('Prism & Ember must be a GNOME slideshow')
+        raise ValueError(f'{template.name} must be a GNOME slideshow')
     anchor = daily.find('starttime')
     opening = time(*(int(anchor.findtext(field)) for field in ('hour', 'minute', 'second')))
     phases = []
@@ -41,11 +41,11 @@ def render(template, zone, today):
             images = ('from', 'to') if slide.tag == 'transition' else ('file',)
             if not duration.is_integer() or duration <= 0 or any(
                     not Path(slide.findtext(image, '').strip()).is_absolute() for image in images):
-                raise ValueError('Prism & Ember slides need positive whole seconds and absolute image paths')
+                raise ValueError(f'{template.name} slides need positive whole seconds and absolute image paths')
             elapsed += int(duration)
             phases.append((slide, timedelta(seconds=elapsed)))
     if elapsed != 86400:
-        raise ValueError('Prism & Ember must have a 24-hour wall-clock schedule')
+        raise ValueError(f'{template.name} must have a 24-hour wall-clock schedule')
 
     # Include the phase before today's first fade. Use an unambiguous anchor
     # so GNOME's mktime and the renderer agree.

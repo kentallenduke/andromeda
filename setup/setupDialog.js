@@ -92,11 +92,10 @@ export function normalizeChoices(saved) {
         choices.quickShareVisibilityPending = saved.quickShareVisibilityPending;
     if (typeof saved?.look === 'string' && Object.hasOwn(LOOKS, saved.look))
         choices.look = saved.look;
-    // Legacy Tool switches were independent opt-outs. The new flags describe
-    // the work implied by the feature choices and available on this computer.
+    // Preserve saved Tool opt-outs for Wi-Fi Direct and Stash scripts.
     const hasNewShape = Object.keys(OPT_PAGES).some(key => typeof saved?.[key] === 'boolean');
     choices.wifiDirect = choices.quickShare && (!hasNewShape || saved.wifiDirect !== false);
-    choices.installChromium = choices.glint && (!hasNewShape || saved.installChromium !== false);
+    choices.installChromium = choices.glint;
     choices.phoneFiles = choices.phone;
     choices.toteScripts = !hasNewShape || saved.toteScripts !== false;
     return choices;
@@ -589,7 +588,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
 
     _choiceAvailable(page) {
         if (page === 'glint')
-            return this._checks.magicAvailable || this._checks.chromiumAvailable;
+            return this._checks.magicAvailable || this._checks.chromiumAvailable || this._checks.flatpakChromiumAvailable;
         if (page === 'quickShare' || page === 'phone')
             return this._checks.phone.available;
         if (page === 'dictation')
@@ -1074,8 +1073,10 @@ class SetupDialog extends ModalDialog.ModalDialog {
             this._radioGroup(rows, this._choices.quickShareVisibility, value => this._choices.quickShareVisibility = value);
             text.add_child(group);
         } else {
-            const extra = page === 'glint' && this._chromiumInstallable() ? ' Setup installs Chromium if you need it.' : '';
-            text.add_child(label((page === 'phone' ? this._phoneSubtitle() ?? note : note) + extra, 'andromeda-setup-note'));
+            const installable = page === 'glint' && this._chromiumInstallable();
+            const detail = installable ? `${note} Setup installs Chromium if you need it.`
+                : page === 'phone' ? this._phoneSubtitle() ?? note : note;
+            text.add_child(label(detail, 'andromeda-setup-note'));
         }
         const choose = value => {
             this._choices[page] = value;
@@ -1118,14 +1119,25 @@ class SetupDialog extends ModalDialog.ModalDialog {
     }
 
     _effectiveChoices() {
-        return normalizeChoices({...this._choices,
+        const choices = normalizeChoices({...this._choices,
             ...Object.fromEntries(Object.keys(OPT_PAGES).map(page => [page, this._choices[page] && this._choiceAvailable(page)])),
-            wifiDirect: this._wifiDirect(), installChromium: this._choices.glint && this._chromiumInstallable(),
+            wifiDirect: this._wifiDirect(),
             toteScripts: this._settings.get_boolean('tote-enabled') && Boolean(GLib.find_program_in_path('nautilus'))});
+        choices.installChromium = this._chromiumChosen();
+        return choices;
     }
 
     _chromiumInstallable() {
-        return this._checks.chromiumAvailable && !findInstalledChromium();
+        return (this._checks.chromiumAvailable || this._checks.flatpakChromiumAvailable) &&
+            !findInstalledChromium(this._pretend);
+    }
+
+    _chromiumChosen() {
+        return this._choices.glint && this._choiceAvailable('glint') && this._chromiumInstallable();
+    }
+
+    _flatpakChromiumPending() {
+        return this._checks.flatpakChromiumAvailable && this._chromiumChosen();
     }
 
     _pendingPackages() {
@@ -1138,7 +1150,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
             pending.push('nautilus-python');
         if (this._choices.phone && this._choiceAvailable('phone') && !GLib.find_program_in_path('sshfs'))
             pending.push('sshfs');
-        if (this._choices.glint && this._chromiumInstallable())
+        if (this._checks.chromiumAvailable && this._chromiumChosen())
             pending.push('chromium');
         return pending;
     }
@@ -1178,6 +1190,9 @@ class SetupDialog extends ModalDialog.ModalDialog {
         core.push('Sounds and cursors');
         core.forEach((title, index) => this._row(always, core.length, index, title, '', false, 'ok')
             .add_style_class_name('andromeda-setup-row-compact'));
+        const pending = this._pendingPackages();
+        if (this._flatpakChromiumPending())
+            pending.push('chromium');
         const shown = this._dotPages.slice(1);
         shown.forEach((page, index) => {
             const title = page === 'look' ? 'Look' : page === 'webSuggestions' ? 'Web suggestions' : OPT_PAGES[page].title;
@@ -1208,7 +1223,6 @@ class SetupDialog extends ModalDialog.ModalDialog {
         else if (this._needsPassword())
             note = `You'll enter your password once, to set up the login screen, boot animation and the apps Andromeda needs. ${note}`;
         this._body.add_child(label(note, 'andromeda-setup-note'));
-        const pending = this._pendingPackages();
         if (pending.length && Gio.NetworkMonitor.get_default().get_connectivity() !== Gio.NetworkConnectivity.FULL)
             this._body.add_child(label(`Connect to the internet to install ${pending.join(', ')}.`, 'andromeda-setup-note'));
         if (this._powerNote())
@@ -1521,10 +1535,18 @@ class SetupDialog extends ModalDialog.ModalDialog {
             'andromeda-setup-body'));
         if (items.length) {
             const group = column({style_class: 'andromeda-setup-rows'});
-            items.forEach((item, index) =>
-                this._row(group, items.length, index, item.title, item.detail, false, 'warn'));
+            const flatpakRetry = items.find(item => item.steps?.includes('flatpak-chromium'));
+            items.forEach((item, index) => {
+                const row = this._row(group, items.length, index, item.title, item.detail, false, 'warn');
+                if (item === flatpakRetry) {
+                    const button = this._button('Try again', () => this._gate.restart(this, [item]),
+                        'andromeda-setup-text-button');
+                    button.y_align = Clutter.ActorAlign.CENTER;
+                    row.child.add_child(button);
+                }
+            });
             this._body.add_child(group);
-            const retry = items.filter(item => item.steps?.length);
+            const retry = items.filter(item => item !== flatpakRetry && item.steps?.length);
             if (retry.length) {
                 const button = this._button('Try again', () => this._gate.restart(this, retry),
                     'andromeda-setup-text-button');

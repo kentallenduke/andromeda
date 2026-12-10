@@ -23,6 +23,8 @@ import {assembleOcrText, captureWorkArea, clampPosition, collisionOpacity, neare
     pillPlacement, pillText, pillVisible, recordingAreaRects, selectWords, shutterPlacement,
     textSelectionRects, textShutterModel, toolbarModel, windowShutterPlacement, wordSelectionRange} from '../lib/screenCapture.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
+import {usesStaticColors, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 
 const owners = new WeakMap();
 const animations = () => St.Settings.get().enable_animations &&
@@ -253,9 +255,9 @@ export class ScreenCaptureFeature {
         this._resultSaves = new Set();
         this._drag = 'none';
         this._watchActor(this._ui);
-        this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
-        this._interface.connectObject('changed::color-scheme', () => {
-            this._themeActor(this._ui);
+        connectShellStyle(() => {
+            if (this._adapted)
+                this._themeActor(this._ui);
             if (this._recordingArea)
                 this._themeActor(this._recordingArea);
             if (this._chip) {
@@ -445,6 +447,8 @@ export class ScreenCaptureFeature {
                 actor.style_class = id === 'close' ? 'andromeda-capture-icon-button' : 'andromeda-capture-toggle';
                 actor.set_style(null);
                 actor.can_focus = true;
+                if (id !== 'close')
+                    dimWhenInsensitive(actor, 0.38, this);
             }
             actor.connectObject('notify::checked', () => this._queueSync(),
                 'notify::reactive', () => this._queueSync(), 'notify::visible', () => this._queueSync(), this);
@@ -463,6 +467,7 @@ export class ScreenCaptureFeature {
                 // Same packing as the stock toggles _move() places in the group;
                 // the default FILL stretched it to the toolbar's full height.
                 x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+            dimWhenInsensitive(this._textButton, 0.38);
             this._typeGroup.add_child(this._textButton);
             this._buttons.set('text', this._textButton);
             this._textButton.connectObject('clicked', () => this._setTextMode(!this._textMode), this);
@@ -666,6 +671,7 @@ export class ScreenCaptureFeature {
             this._shelf?.dispose();
             this._queueSync();
         }, this);
+        Main.layoutManager.panelBox.connectObject('notify::height', () => this._queueSync(), this);
         global.display.connectObject('workareas-changed', () => this._queueSync(), this);
         St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', () => {
             this._shelf?.dispose();
@@ -680,10 +686,9 @@ export class ScreenCaptureFeature {
     _themeActor(actor) {
         if (isDisposed(actor))
             return;
-        if (this._interface.get_string('color-scheme') === 'prefer-dark')
-            actor.remove_style_class_name('andromeda-capture-light');
-        else
-            actor.add_style_class_name('andromeda-capture-light');
+        // The static capture UI defaults to light unless dark is explicitly preferred.
+        const light = !usesStaticColors() || St.Settings.get().color_scheme !== St.SystemColorScheme.PREFER_DARK;
+        actor[light ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-capture-light');
     }
 
     _installRecordingArea() {
@@ -1037,9 +1042,10 @@ export class ScreenCaptureFeature {
         const toolbarWidth = Math.min(monitor.width, toolbar.width);
         this._toolbarViewport.set_size(toolbarWidth, toolbar.height);
         this._toolbarViewport.set_pivot_point(0.5, 0);
-        this._toolbarViewport.set_position(monitor.x + (monitor.width - toolbarWidth) / 2, monitor.y + 36 * s);
-        this._toolbarBounds = {x: monitor.x + (monitor.width - toolbarWidth) / 2,
-            y: monitor.y + 36 * s, width: toolbarWidth, height: toolbar.height};
+        const toolbarX = monitor.x + (monitor.width - toolbarWidth) / 2;
+        const toolbarY = monitor.y + Main.layoutManager.panelBox.height;
+        this._toolbarViewport.set_position(toolbarX, toolbarY);
+        this._toolbarBounds = {x: toolbarX, y: toolbarY, width: toolbarWidth, height: toolbar.height};
         const [x, y, width, height] = ui._areaSelector.getGeometry();
         const region = {x, y, width, height};
         // Text mode fades the viewport instead (_fadeTextToolbar); leave the row
@@ -1823,7 +1829,8 @@ export class ScreenCaptureFeature {
         if (this._eventFilter)
             Clutter.Event.remove_filter(this._eventFilter);
         this._eventFilter = null;
-        this._interface.disconnectObject(this);
+        disconnectShellStyle(this);
+        Main.layoutManager.panelBox.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         global.display.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
@@ -1927,8 +1934,9 @@ export class ScreenCaptureFeature {
             actor.y_expand = saved.yExpand;
             actor.label_actor = isDisposed(saved.labelActor) ? null : saved.labelActor;
             actor.accessible_name = saved.accessibleName;
-            actor.opacity = saved.opacity;
             actor.reactive = saved.reactive;
+            // Restore opacity after the toggle's reactivity handler runs.
+            actor.opacity = saved.opacity;
             actor.can_focus = saved.canFocus;
             actor.accessible_description = saved.description;
             actor.set_position(saved.x, saved.y);

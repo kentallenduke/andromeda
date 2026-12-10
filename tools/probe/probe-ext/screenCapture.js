@@ -262,8 +262,9 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
                 await paintFrame();
                 const s = St.ThemeContext.get_for_stage(global.stage).scale_factor;
                 const toolbar = feature._toolbarBounds;
-                check(`screen-capture ${dynamic}/${scheme}: top36 height64`,
-                    Math.abs(toolbar.y - monitor.y - 36 * s) <= 1 && Math.abs(toolbar.height - 64 * s) <= 1, toolbar);
+                check(`screen-capture ${dynamic}/${scheme}: 64dp toolbar below the panel`,
+                    Math.abs(toolbar.y - monitor.y - Main.layoutManager.panelBox.height) <= 1 &&
+                    Math.abs(toolbar.height - 64 * s) <= 1, toolbar);
                 const [cx, cy] = ui._captureButton.get_transformed_position();
                 const [cw, ch] = ui._captureButton.get_transformed_size();
                 check('screen-capture: shutter clears toolbar plus16', cx + cw <= toolbar.x - 16 * s ||

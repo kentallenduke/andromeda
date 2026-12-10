@@ -24,7 +24,9 @@ from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, 
 
 HERE = ROOT / 'tools/probe'
 LOCK = '/run/user/1000/andromeda-heavy.lock'
-SLOT2_MEMORY = 8 * 1024 * 1024  # MemAvailable is in KiB.
+# MemAvailable (KiB) needed to open slot 2. USER 12-10: the memory guard is 1 GB, so slot 2 opens at 2 GiB
+# (a probe shell takes ~1 GB); PROBE_SLOT2_MEMORY_MB overrides it.
+SLOT2_MEMORY = int(os.environ.get('PROBE_SLOT2_MEMORY_MB', 2 * 1024)) * 1024
 CACHE = Path.home() / '.cache/andromeda-probe'
 REQUIRED_SWEEP_STEPS = {'overviewDeskExit': {'s1', 's1667', 's2'}}
 

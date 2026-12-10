@@ -1,5 +1,5 @@
 // Source-isolated picker actors and a controllable child process; no Shell or GTK session.
-import {environment, Signals} from './widget-test-utils.js';
+import {environment, plain, Signals} from './widget-test-utils.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -15,7 +15,8 @@ function fixture() {
     class Actor extends env.Actor {
         _init(properties = {}) {
             super._init(properties);
-            this.clutter_text = new Signals();
+            this.clutter_text = new Signals({set(values) { Object.assign(this, values); }});
+            this.pseudoClasses = new Set();
             this.text ??= '';
             if (properties.child) this.add_child(properties.child);
         }
@@ -23,16 +24,23 @@ function fixture() {
         set_pivot_point() {}
         set_primary_icon() {}
         set_child(child) { this.add_child(child); }
+        insert_child_at_index(child, index) { this.children.splice(index, 0, child); child.parent = this; }
+        destroy_all_children() { for (const child of [...this.children]) child.destroy(); }
         add_style_class_name() {}
         remove_style_class_name() {}
+        add_style_pseudo_class(name) { this.pseudoClasses.add(name); }
+        remove_style_pseudo_class(name) { this.pseudoClasses.delete(name); }
         hide() { this.alive(); this.visible = false; focus = null; events.push('hide'); }
         show() { this.alive(); this.visible = true; events.push('show'); }
         grab_key_focus() { this.alive(); focus = this; events.push('focus'); }
         ease(properties) { properties.onComplete?.(); }
         get_transition() { return null; }
     }
+    class ScrollView extends Actor {
+        _init(properties) { super._init(properties); this.vadjustment = {value: 0}; }
+    }
     class Child {
-        constructor() { this.pid = String(4000 + children.length); this.exits = 0; children.push(this); }
+        constructor(argv) { this.argv = argv; this.pid = String(4000 + children.length); this.exits = 0; children.push(this); }
         get_identifier() { return this.pid; }
         communicate_utf8_async(input, cancellable, callback) { this.callback = callback; }
         communicate_utf8_finish(result) {
@@ -64,53 +72,65 @@ function fixture() {
     const prepared = [], errors = [];
     const {WidgetPicker} = env.load('features/widgetPicker.js', 'WidgetPicker', {
         Gio: {...bindings.Gio, SubprocessFlags: {STDOUT_PIPE: 1, STDERR_PIPE: 2},
+            FileIcon: class { constructor(properties) { Object.assign(this, properties); } },
             Subprocess: {new(argv, flags) {
-                assert(argv.join() === 'gjs,-m,/ext/widget-installer.js' && flags === 3,
-                    'chooser launches the existing helper with output pipes');
+                assert(flags === 3, 'chooser launches the helper with output pipes');
                 if (spawnError) throw spawnError;
-                return new Child();
+                return new Child(argv);
             }}},
         St: {...bindings.St, Widget: Actor, BoxLayout: Actor, Button: Actor, Label: Actor,
-            Icon: Actor, Bin: Actor, Entry: Actor, ScrollView: Actor,
+            Icon: Actor, Bin: Actor, Entry: Actor, ScrollView,
             PolicyType: {NEVER: 0, AUTOMATIC: 1}, ThemeContext: {get_for_stage: () => theme}},
         Clutter: {...bindings.Clutter, FixedLayout: class {}, BinLayout: class {}, BindConstraint: class {},
-            BindCoordinate: {SIZE: 0}, Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0, END: 1}},
+            BindCoordinate: {SIZE: 0}, Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0, END: 1},
+            get_default_text_direction: () => 0, TextDirection: {RTL: 1}},
         Atk: {StateType: {HORIZONTAL: 1}, Role: {DIALOG: 1}},
+        Pango: {EllipsizeMode: {NONE: 0}, WrapMode: {WORD_CHAR: 0}},
         Shell: {ActionMode: {POPUP: 1}}, Main: main,
         global: {...bindings.global, focus_manager: {
             add_group: actor => groups.add(actor), remove_group: actor => groups.delete(actor)}},
-        isLightShell: () => false, connectShellStyle() {}, disconnectShellStyle() {},
+        wantsLightClass: () => false, connectShellStyle() {}, disconnectShellStyle() {},
         allWidgets: () => [], thirdPartyWidgets: registry, weatherClient: () => null, focusAvailability: new Signals(),
         contactsSource: {ref: () => () => {}}, addSoftShadow() {},
         easeActor() {}, motionTime: value => value, STANDARD_DECELERATE: [],
     });
-    // Keep the real construction/destruction paths; preview rendering is covered by widgets-test.js.
-    WidgetPicker.prototype._refresh = () => {};
+    // Packaging and install-card rendering are covered by declarative-widgets-test.js.
     WidgetPicker.prototype._prepareInstall = uri => prepared.push(uri);
-    WidgetPicker.prototype._inlineCard = message => errors.push(message);
+    const inlineCard = WidgetPicker.prototype._inlineCard;
+    WidgetPicker.prototype._inlineCard = function (title) {
+        if (title.startsWith("Can't install:")) errors.push(title);
+        return inlineCard.call(this, title);
+    };
     env.settings.enable_animations = false;
     const feature = {_enabled: true, _extension: {path: '/ext'}, _dialogs: new Set()};
     const picker = new WidgetPicker(feature).open();
     env.tick(0);
+    picker._installRow.emit('clicked', 1);
+    const startCard = picker.grid.children[0];
+    assert(!children.length && startCard.children[0].text === 'Install a widget', 'the start card opens without a chooser');
     events.length = 0;
     const handlers = () => display.signals.filter(signal => signal.signal === 'window-created');
-    const start = () => {
+    const choose = kind => startCard.children[kind === 'file' ? 2 : 3].emit('clicked', 1);
+    const start = (kind = 'file') => {
         events.length = 0;
         const grab = picker._grab;
-        picker._chooseInstall();
+        choose(kind);
+        const child = children.at(-1);
+        assert(child.argv.join() === `gjs,-m,/ext/widget-installer.js,${kind}`, `the ${kind} tile passes one argument to the helper`);
         assert(!picker.visible && !picker._grab && !grabs.size && !grab.signals.length,
             'starting the chooser hides the whole picker and releases its grab and grab signals');
         assert(events.indexOf('pop') < events.indexOf('hide'), 'the modal grab is popped before hiding');
         assert(handlers().length === 1 && picker._chooserWindowId,
             'one window-created handler is tracked on the picker');
         assert(!env.timers.size && !env.laters.size && !env.idles.size, 'the chooser waits without polling or timers');
-        return children.at(-1);
+        return child;
     };
     const restored = () => {
         assert(picker.visible && grabs.has(picker._grab) && grabs.size === 1,
             'completion shows the picker and reacquires exactly one modal grab');
         assert(focus === (picker.entry ?? picker.closeButton), 'completion restores picker key focus');
         assert(!picker._chooser && !handlers().length, 'completion clears the child and window-created handler');
+        assert(picker._installRow.pseudoClasses.has('checked'), 'completion keeps Install checked');
         assert(display.signals.filter(signal => signal.signal === 'workareas-changed').length === 1,
             'completion preserves the work-area close handler without duplicates');
     };
@@ -121,12 +141,12 @@ function fixture() {
         'destroy releases all picker signals, dialogs, focus groups, grabs and sources');
     };
     return {picker, feature, children, activated, display, grabs, prepared, errors, start, restored, cleanup,
-        handlers, setSpawnError: error => { spawnError = error; }, setRevokeGrab: () => { revokeGrab = true; }};
+        choose, startCard, handlers, setSpawnError: error => { spawnError = error; }, setRevokeGrab: () => { revokeGrab = true; }};
 }
 
 {
     const f = fixture(), child = f.start();
-    f.picker._chooseInstall();
+    f.choose('folder');
     assert(f.children.length === 1 && f.handlers().length === 1, 'a second request cannot launch another chooser');
     const other = new Signals({get_pid: () => Number(child.pid) + 1});
     f.display.emit('window-created', other);
@@ -147,10 +167,11 @@ function fixture() {
     assert(!late.signals.length, 'chooser exit drops a pending shown handler');
     f.display.emit('window-created', window);
     assert(f.activated.length === 1, 'completed chooser no longer activates windows');
-    const next = f.start();
+    const next = f.start('folder');
     next.complete();
     f.restored();
     assert(f.prepared.length === 1, 'canceling a later chooser does not repeat the previous selection');
+    assert(f.picker.grid.children[0] === f.startCard && !f.startCard.destroyed, 'chooser cancel restores the same start card');
     f.cleanup();
 }
 
@@ -193,7 +214,7 @@ for (const result of [
 {
     const f = fixture();
     f.setSpawnError(new Error('Spawn failed'));
-    f.picker._chooseInstall();
+    f.choose('file');
     f.restored();
     assert(f.errors.length === 1, 'spawn failure leaves a visible picker with an error');
     f.cleanup();
@@ -216,6 +237,73 @@ for (const result of [
     assert(f.picker.destroyed && !f.prepared.length && !f.handlers().length && !f.grabs.size,
         'a revoked replacement grab closes the picker without preparing a widget');
     f.cleanup();
+}
+
+// Exercise the helper's window contract without a display or session bus.
+const runHelper = new Function('Gtk', 'Gio', 'GLib', 'ARGV', 'print', plain('widget-installer.js'));
+const packageUri = 'file:///tmp/Hello.andromeda-widget';
+for (const [kind, response, uri] of [
+    ['file', 'choose', packageUri], ['file', 'activate', packageUri], ['folder', 'choose', 'file:///tmp/Hello'],
+    ['folder', 'cancel', null], ['file', 'close', null],
+]) {
+    const replies = [], events = [];
+    let window;
+    class Application extends Signals {
+        run(args) {
+            assert(!args.length && this.flags === 1, 'the helper consumes its mode and keeps NON_UNIQUE');
+            this.emit('activate');
+            assert(events.join() === 'hold,present' && window.application === this, 'a held application presents its own window');
+            const {child: chooser, header, defaultWidget} = window;
+            const choose = header.end, cancel = header.start;
+            assert(window.title === `Choose widget ${kind}` && window.default_width === 760 && window.default_height === 520 &&
+                chooser instanceof FileChooserWidget && chooser.action === (kind === 'file' ? 1 : 2),
+            `the ${kind} window contains the expected chooser`);
+            assert(cancel.label === 'Cancel' && choose.label === 'Choose' && choose.cssClass === 'suggested-action' &&
+                defaultWidget === choose, 'the header packs Cancel at the start and the default Choose button at the end');
+            assert(kind === 'file' ? chooser.filters.length === 1 && chooser.filters[0].name === 'Andromeda widgets' &&
+                chooser.filters[0].pattern === '*.andromeda-widget' : !chooser.filters.length, 'only the file chooser filters packages');
+            choose.emit('clicked');
+            assert(!replies.length && events.join() === 'hold,present', 'Choose waits for a selection');
+            chooser.file = {get_uri: () => uri ?? packageUri};
+            if (response === 'choose') choose.emit('clicked');
+            if (response === 'activate') chooser.activate_file();
+            if (response === 'cancel') cancel.emit('clicked');
+            if (response === 'close') assert(window.emit('close-request') === true, 'close-request handles window closure');
+            window.emit('close-request');
+        }
+        hold() { events.push('hold'); }
+        release() { events.push('release'); }
+        quit() { events.push('quit'); }
+    }
+    class ApplicationWindow extends Signals {
+        constructor(properties) { super(properties); window = this; }
+        set_titlebar(header) { this.header = header; }
+        set_default_widget(button) { this.defaultWidget = button; }
+        set_child(child) { this.child = child; }
+        present() { events.push('present'); }
+        destroy() { events.push('destroy'); }
+    }
+    class HeaderBar {
+        pack_start(button) { this.start = button; }
+        pack_end(button) { this.end = button; }
+    }
+    class Button extends Signals {
+        add_css_class(name) { this.cssClass = name; }
+    }
+    class FileChooserWidget extends Signals {
+        constructor(properties) { super(properties); this.filters = []; this.file = null; }
+        add_filter(filter) { this.filters.push(filter); }
+        get_file() { return this.file; }
+        activate_file() { window.defaultWidget.emit('clicked'); }
+    }
+    class FileFilter extends Signals {
+        add_pattern(pattern) { this.pattern = pattern; }
+    }
+    runHelper({Application, ApplicationWindow, HeaderBar, Button, FileChooserWidget, FileFilter,
+        FileChooserAction: {OPEN: 1, SELECT_FOLDER: 2}},
+        {ApplicationFlags: {NON_UNIQUE: 1}}, {set_prgname() {}, set_application_name() {}}, [kind], reply => replies.push(reply));
+    assert(replies.join() === JSON.stringify(uri) && events.join() === 'hold,present,destroy,release,quit',
+        `the ${kind} chooser sends one JSON reply and quits on ${response}`);
 }
 
 print(`widget install chooser: ${checks} checks passed`);

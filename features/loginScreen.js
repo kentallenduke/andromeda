@@ -26,6 +26,7 @@ import {dressBouncerPrompt, undressBouncerPrompt, bouncerActions, allocateBounce
     bindBouncerActions, bouncerCardStyle, createBouncerCard, syncBouncerActions, syncBouncerCard, syncBouncerUser,
     bouncerInk, syncBouncerFieldInk, syncBouncerMessageInk} from '../lib/bouncer.js';
 import {destroyFromStockParent, holdStable, isDisposed, stable} from '../lib/a11y.js';
+import {addLoginA11yPanel} from '../lib/a11yMenuRows.js';
 import {deferIconScales} from '../lib/deskIcon.js';
 import {allocateGreeterWallpaper, greeterScenePixelSize, greeterWallpaperTexture, rememberGreeterUid,
     userGreeterAllowed} from '../lib/greeterCover.js';
@@ -951,6 +952,7 @@ export class LoginScreen {
         pointer.setPosition(button, 1);
         Main.panel.menuManager.addMenu(menu);
         button.connectObject('destroy', () => (this._a11y = null), this);
+        this._a11ySaved.undoPanel = addLoginA11yPanel(menu);
     }
 
     _restoreA11y(dying) {
@@ -959,6 +961,9 @@ export class LoginScreen {
             return;
         const menu = button._menu;
         menu.close({animate: false});
+        const saved = this._a11ySaved;
+        saved.undoPanel();
+        this._a11ySaved = null;
         Main.panel.menuManager.removeMenu(menu);
         button.disconnectObject(this);
         this._a11y = null;
@@ -967,7 +972,6 @@ export class LoginScreen {
             button.destroy();
             return;
         }
-        const saved = this._a11ySaved;
         button.style = saved.style;
         button.style_class = saved.styleClass;
         button.child.style_class = saved.iconClass;

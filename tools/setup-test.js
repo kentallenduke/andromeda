@@ -8,7 +8,10 @@ import Pango from 'gi://Pango';
 import System from 'system';
 
 import {findChromiumBrowser} from '../lib/chromiumBrowser.js';
-import {hardRequirementsMet, parsePretend, RAMBLER_PYTHON, runChecks} from '../lib/compatibility.js';
+import {CHROMIUM_FLATPAK_ID, findFlatpakChromium, FLATPAK_BROWSERS, hardRequirementsMet, parsePretend, RAMBLER_PYTHON,
+    runChecks} from '../lib/compatibility.js';
+import {io, readTextWithEtag, writeText} from '../lib/appColors.js';
+import {fixedFile, info} from '../lib/ownedFiles.js';
 import {syncBundledSoundTheme, selectSoundTheme} from '../setup/soundTheme.js';
 import {clearSoundThemeCache, DISABLED, themeSoundPath} from '../lib/soundTheme.js';
 import {phoneConflict} from '../lib/phoneConflict.js';
@@ -26,6 +29,78 @@ const assert = (condition, message) => {
 };
 function source(path) {
     return new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
+}
+
+function checkFlatpakChromium() {
+    const temp = GLib.dir_make_tmp('andromeda-flatpak-test-XXXXXX');
+    const userDir = `${temp}/user`;
+    const systemDir = `${temp}/system`;
+    const launchers = [];
+    const chrome = 'com.google.Chrome';
+    const chromium = 'org.chromium.Chromium';
+    const brave = 'com.brave.Browser';
+    const find = appId => findFlatpakChromium({userDir, systemDir, appId});
+    const launcher = (dir, id, mode) => {
+        const path = `${dir}/exports/bin/${id}`;
+        launchers.push(path);
+        GLib.file_set_contents(path, '# Test launcher\n');
+        assert(GLib.chmod(path, mode) === 0, 'must set the test launcher mode');
+        return path;
+    };
+    try {
+        for (const dir of [userDir, systemDir])
+            GLib.mkdir_with_parents(`${dir}/exports/bin`, 0o700);
+        assert(find() === null, 'empty Flatpak export directories have no browser');
+        launcher(userDir, chrome, 0o600);
+        const systemChrome = launcher(systemDir, chrome, 0o700);
+        launcher(userDir, brave, 0o700);
+        assert(find()?.flatpak === brave, 'user Flatpak exports win over system exports and skip non-executable launchers');
+        const userChromium = launcher(userDir, chromium, 0o700);
+        const browser = find();
+        assert(browser?.executable === userChromium && browser.flatpak === chromium && browser.name === 'Chromium',
+            'Flatpak IDs are tried in order regardless of launcher creation order');
+        assert(find(chrome)?.executable === systemChrome, 'a specific Flatpak ID can fall back to the system launcher');
+        const systemChromium = launcher(systemDir, chromium, 0o700);
+        assert(find(chromium)?.executable === userChromium, 'the same Flatpak ID uses its user launcher first');
+        GLib.unlink(userChromium);
+        assert(find(chromium)?.executable === systemChromium, 'the same Flatpak ID also works from a system installation');
+
+        const native = {executable: '/usr/bin/chromium', name: 'Chromium'};
+        let pretend = '';
+        let command = 'google-chrome-stable %U';
+        const defaultApp = {get_id: () => `${chrome}.desktop`, get_commandline: () => command,
+            get_executable: () => 'google-chrome-stable', get_name: () => 'Native Chrome'};
+        const findBrowser = new Function('Gio', 'findFlatpakChromium', 'findInstalledChromium', 'FLATPAK_BROWSERS', 'nativeExecutable', 'parsePretend',
+            source('lib/chromiumBrowser.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
+            '\nreturn findChromiumBrowser;')({AppInfo: {get_default_for_uri_scheme: () => defaultApp}},
+            ({appId}) => find(appId), () => native, FLATPAK_BROWSERS, executable => `/usr/bin/${executable}`,
+            () => parsePretend(pretend));
+        const nativeDefault = findBrowser();
+        assert(nativeDefault.executable === '/usr/bin/google-chrome-stable' && nativeDefault.name === 'Native Chrome' &&
+            !nativeDefault.flatpak, 'a native https handler wins even when its ID has a Flatpak export');
+        for (command of [`flatpak run ${chrome} %U`, `"/usr/bin/flatpak" run ${chrome} %U`,
+            `env TEST=1 /usr/bin/flatpak run ${chrome} %U`]) {
+            const flatpakDefault = findBrowser();
+            assert(flatpakDefault.executable === systemChrome && flatpakDefault.flatpak === chrome,
+                'the default Flatpak https handler takes precedence over native discovery');
+        }
+        command = `/usr/bin/flatpak run ${chrome} %U`;
+        GLib.unlink(systemChrome);
+        assert(findBrowser() === native, 'a Flatpak default handler without an executable export falls back to installed browsers');
+        pretend = 'no-chromium';
+        command = `flatpak run ${brave} %U`;
+        assert(findBrowser() === null, 'no-chromium hides both the default HTTPS handler and installed browser fallback');
+    } finally {
+        for (const path of launchers)
+            GLib.unlink(path);
+        for (const dir of [userDir, systemDir]) {
+            GLib.rmdir(`${dir}/exports/bin`);
+            GLib.rmdir(`${dir}/exports`);
+            GLib.rmdir(dir);
+        }
+        GLib.rmdir(temp);
+    }
+    print('Setup: Flatpak Chromium export precedence, ID order, executable-only discovery and default browser PASS');
 }
 
 function checkDictationCompatibility(checkGdm) {
@@ -275,6 +350,7 @@ function checkLabelLineHeights(prefix, css, js) {
 
 export async function setupTests() {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    checkFlatpakChromium();
     checkIllustrations();
     const colorsSource = source('features/dynamicColor.js');
     const recolor = new Function(colorsSource.slice(colorsSource.indexOf('function parseRules('),
@@ -284,8 +360,8 @@ export async function setupTests() {
         .replaceAll('-st-accent-fg-color', '#221133').replaceAll('-st-accent-color', '#eeccff'));
     assert(!themed.includes('andromeda-setup') && themed.includes('#eeccff'),
         'wallpaper recoloring must leave every setup control on the same native GNOME accent');
-    assert(JSON.stringify(parsePretend('requirements, ubuntu,ignored, atomic, no-gdm, no-dictation')) ===
-        JSON.stringify({requirements: true, distro: 'atomic', noGdm: true, noDictation: true}),
+    assert(JSON.stringify(parsePretend('requirements, ubuntu,ignored, atomic, no-gdm, no-dictation, no-chromium')) ===
+        JSON.stringify({requirements: true, distro: 'atomic', noGdm: true, noDictation: true, noChromium: true}),
     'pretend flags must share one parser');
     assert(parsePretend('no-gdm').noGdm && !parsePretend().noGdm, 'no-gdm must be opt-in');
     const checkGdm = () => true;
@@ -385,7 +461,7 @@ export async function setupTests() {
         '"look":"dark","wifiDirect":false,"installChromium":false}');
     const saved = normalizeChoices(legacySaved);
     assert(saved.quickShareVisibility === 'everyone' && saved.look === 'dark' && !saved.phoneFiles &&
-        !saved.wifiDirect && !saved.installChromium, 'new choices round trip with their derived state');
+        !saved.wifiDirect && saved.installChromium, 'saved choices round trip and Chromium follows Glint');
     assert(saved.dictation === false, 'a saved setup from before Dictation defaults to No thanks');
     const resumeChecks = {blocked: {}, dictationAvailable};
     assert(resumeSetupPage(legacySaved, resumeChecks) === 'dictation' &&
@@ -441,9 +517,11 @@ export async function setupTests() {
         () => nautilusPython, normalizeChoices, OPT_PAGES);
     const packageDialog = new PackageDialog();
     Object.assign(packageDialog, {_choices: {...choices, dictation: true}, _settings: {get_boolean: () => true},
-        _checks: {packagesAvailable: true, chromiumAvailable: true, magicAvailable: true,
+        _checks: {packagesAvailable: true, chromiumAvailable: true, flatpakChromiumAvailable: false, magicAvailable: true,
             phone: {available: true}, loginAvailable: false, bootAvailable: false, dictationAvailable}});
     const expectPending = ids => assert(packageDialog._pendingPackages().join(',') === ids, `pending packages: ${ids}`);
+    expectPending('tesseract,nautilus-python,sshfs,chromium');
+    packageDialog._choices.installChromium = false;
     expectPending('tesseract,nautilus-python,sshfs,chromium');
     assert(packageDialog._wifiDirectStep() && packageDialog._needsPassword(), 'Quick Share implies Wi-Fi Direct when supported');
     packageDialog._wifiDirectReason = 'Unsupported Wi-Fi device';
@@ -474,19 +552,32 @@ export async function setupTests() {
     browser = {name: 'Chromium'};
     programs = new Set(['tesseract', 'sshfs', 'nautilus']);
     expectPending('');
-    assert(packageDialog._effectiveChoices().toteScripts && packageDialog._loginScreen() && packageDialog._bootAnimation(),
-        'Files integration is core, and first run requests both available admin steps');
+    assert(packageDialog._effectiveChoices().toteScripts && !packageDialog._effectiveChoices().installChromium &&
+        packageDialog._loginScreen() && packageDialog._bootAnimation(),
+    'Files integration is core, first run requests both admin steps, and an installed browser satisfies Glint');
     packageDialog._adminStatus = {installed: true, gdmConfigured: true, plymouth: {active: true}, wifiDirect: {granted: true}};
     assert(!packageDialog._loginScreen() && !packageDialog._bootAnimation() && !packageDialog._wifiDirectStep() &&
         !packageDialog._needsPassword(), 'rerun skips admin steps already completed');
     browser = null;
     packageDialog._adminStatus = null;
+    Object.assign(packageDialog._checks, {magicAvailable: false, chromiumAvailable: false, flatpakChromiumAvailable: true,
+        loginAvailable: false, bootAvailable: false, phone: {available: false}, packagesAvailable: false});
+    assert(packageDialog._choiceAvailable('glint') && packageDialog._effectiveChoices().installChromium &&
+        packageDialog._flatpakChromiumPending() && !packageDialog._pendingPackages().length && !packageDialog._needsPassword(),
+    'Flatpak makes Glint available and schedules Chromium without a password');
+    packageDialog._choices.glint = false;
+    assert(!packageDialog._effectiveChoices().installChromium && !packageDialog._flatpakChromiumPending(),
+        'turning off Glint skips the Flatpak step');
+    packageDialog._choices.glint = true;
+
     const compatibility = new Function('Gio', 'GLib', source('lib/compatibility.js').replace(/^import .*;\n/gm, '')
         .replace(/^export /gm, '') +
-        '\nreturn {runChecks, readSetupPower, gdmRunning, andromedaSoundPath, andromedaSoundThemeInstalled};');
+        '\nreturn {findInstalledChromium, runChecks, readSetupPower, gdmRunning, andromedaSoundPath, andromedaSoundThemeInstalled};');
+    let flatpakLauncher = '';
+    const nativeLauncher = GLib.find_program_in_path('gjs');
     const fakeGLib = new Proxy(GLib, {get(target, key) {
-        return {find_program_in_path: command => programs.has(command) ? `/bin/${command}` : null,
-            file_test: path => path.endsWith('.typelib'),
+        return {find_program_in_path: command => !programs.has(command) ? null : command === 'chromium' ? nativeLauncher : `/bin/${command}`,
+            file_test: path => path.endsWith('.typelib') || path === flatpakLauncher,
             get_user_data_dir: () => '/user', get_system_data_dirs: () => ['/system', '/other']}[key] ?? target[key];
     }});
     const previewChecks = new Function('GLib', 'Config', source('tools/andromeda-test/compatibility.js')
@@ -497,12 +588,32 @@ export async function setupTests() {
         preview.rows[1].subtitle.includes('Login screen, boot animation and package changes are off. Sounds still install per user.'),
     'the atomic preview describes the disabled system changes and available per-user sounds');
     programs = new Set(['apt-get']);
-    const {runChecks: fixtureChecks} = compatibility(Gio, fakeGLib);
+    const {runChecks: fixtureChecks, findInstalledChromium: fixtureBrowser} = compatibility(Gio, fakeGLib);
     assert(fixtureChecks({shellVersion: '51', checkGdm}).packagesAvailable,
         'a supported manager on a mutable system enables packages');
     programs.clear();
     assert(fixtureChecks({shellVersion: '51', checkGdm}).packagesReason === 'No supported package manager',
         'no manager explains package unavailability');
+    const chromiumChecks = flags => fixtureChecks({shellVersion: '51', checkGdm, pretend: parsePretend(flags)});
+    for (const [flags, commands, expected] of [
+        ['atomic', ['flatpak', 'apt-get'], true], ['ubuntu', ['flatpak', 'apt-get'], true],
+        ['other', ['flatpak'], true], ['other', ['flatpak', 'apt-get'], false],
+        ['atomic', [], false], ['atomic', ['flatpak', 'chromium'], false],
+    ]) {
+        programs = new Set(commands);
+        const checks = chromiumChecks(flags);
+        assert(checks.flatpakChromiumAvailable === expected && (!expected ||
+            (!checks.chromiumAvailable && checks.magicReason === 'Setup can install Chromium for it' &&
+                checks.rows.some(row => row.title === 'Glint' && row.state === 'ok'))),
+        `Flatpak Chromium availability follows ${flags} with ${commands.join(', ')}`);
+    }
+    programs = new Set(['flatpak']);
+    flatpakLauncher = '/var/lib/flatpak/exports/bin/com.google.Chrome';
+    assert(fixtureBrowser()?.flatpak === 'com.google.Chrome' && !chromiumChecks('atomic').flatpakChromiumAvailable &&
+        fixtureBrowser(parsePretend('no-chromium')) === null && chromiumChecks('atomic,no-chromium').flatpakChromiumAvailable,
+    'an installed Flatpak browser prevents the offer unless no-chromium hides discovery');
+    flatpakLauncher = '';
+    print('Setup: Flatpak Chromium availability, no-chromium and password-free choice PASS');
     programs = new Set(['python3', 'pkexec', 'dconf']);
     for (const [options, passes] of [
         [{checkGdm}, true],
@@ -537,7 +648,8 @@ export async function setupTests() {
     class CheckActor {
         children = [];
         constructor(params) { Object.assign(this, params); }
-        add_accessible_state() {}
+        add_accessible_state(state) { if (state === 1) this.checked = true; }
+        remove_accessible_state(state) { if (state === 1) this.checked = false; }
         add_style_class_name() {}
         add_child(child) { this.children.push(child); }
         get_children() { return this.children; }
@@ -555,7 +667,8 @@ export async function setupTests() {
     let routeChecks;
     const Pages = new Function('OPT_PAGES', 'LOOKS', 'VISIBILITIES', 'hardRequirementsMet', 'column', 'label', 'St',
         'defaultChoices', 'normalizeChoices',
-        'Atk', 'Clutter', 'SetupRowLayout', 'Gio', 'ModalDialog', 'runChecks', 'Config', 'Main', 'SetupIllustration', `
+        'Atk', 'Clutter', 'SetupRowLayout', 'Gio', 'ModalDialog', 'runChecks', 'Config', 'Main', 'SetupIllustration',
+        'GLib', 'findInstalledChromium', 'hasNautilusPython', `
         ${pick('export const RELEASE_TAG', 'const CHOICE_KEYS =').replace('export ', '')}
         return class {
         ${pick('    _onKey(event)', '    close(timestamp)')}
@@ -564,19 +677,21 @@ export async function setupTests() {
         ${pick('    _button(', '    _openAccessibility(')}
         ${pick('    _runChecks()', '    async _checkPhone(')}
         ${pick('    _checkAgain()', '    _powerNote()')}
-        ${pick('    _powerNote()', '    _setChecked(')}
+        ${pick('    _powerNote()', '    _radioGroup(')}
         ${pick('    _optPage(page)', '    _lookPage()')}
-        ${pick('    _wifiDirect()', '    _readyPage()')}
+        ${pick('    _effectiveChoices()', '    _readyPage()')}
         ${pick('    _readyPage()', '    _syncReady(')}
         ${pick('    _previewLook(value)', '    _effectiveChoices(')}
         ${pick('    _donePage()', '    _failedPage()')}
     }`)(OPT_PAGES, LOOKS, VISIBILITIES, hardRequirementsMet, params => new CheckActor(params),
         (text, styleClass) => ({text, styleClass}), {Bin: CheckActor, Button: CheckActor, BoxLayout: CheckActor, Icon: CheckActor,
-            Label: CheckActor, Widget: CheckActor}, defaultChoices, normalizeChoices, {StateType: {HORIZONTAL: 0}},
+            Label: CheckActor, Widget: CheckActor}, defaultChoices, normalizeChoices,
+        {StateType: {HORIZONTAL: 0, CHECKED: 1}, Role: {CHECK_BOX: 0}},
         setupClutter,
         class {}, {File: Gio.File, FileIcon: Gio.FileIcon,
             NetworkMonitor: {get_default: () => ({get_connectivity: () => 1})}, NetworkConnectivity: {FULL: 4}},
-        {State: {CLOSING: 3}}, () => routeChecks, {PACKAGE_VERSION: '51'}, {sessionMode: {currentMode: 'user'}}, class {});
+        {State: {CLOSING: 3}}, () => routeChecks, {PACKAGE_VERSION: '51'}, {sessionMode: {currentMode: 'user'}}, class {},
+        fakeGLib, fixtureBrowser, () => nautilusPython);
     const featurePages = Object.assign(new Pages(), {_body: new CheckActor(), dialogLayout: {}, _gate: {path: root.get_path()},
         _choices: defaultChoices(), _animationsEnabled: () => false, _chromiumInstallable: () => false,
         _actions() {}, _radioGroup() {}});
@@ -594,6 +709,22 @@ export async function setupTests() {
     assert(glintIcon.style_class === 'andromeda-setup-feature-icon' && glintIcon.child.gicon instanceof Gio.FileIcon &&
         glintIcon.child.gicon.get_file().equal(glintFile) && glintFile.query_exists(null) &&
         !labelsIn(featurePages._body).includes('Beta'), 'Glint keeps its bare icon and has no Beta pill');
+    const flatpakPage = Object.assign(new Pages(), {_body: new CheckActor(), _checks: packageDialog._checks,
+        _choices: defaultChoices(), _dotPages: ['welcome', 'glint', 'look'], _gate: featurePages._gate,
+        dialogLayout: {}, _animationsEnabled: () => false, _actions() {}, _syncReady() {}});
+    flatpakPage._optPage('glint');
+    const glintLabels = labelsIn(flatpakPage._body);
+    assert(glintLabels.some(line => line.endsWith('Setup installs Chromium if you need it.')) &&
+        !glintLabels.includes('Install Chromium for Glint'), 'Glint explains the automatic Chromium install');
+    for (const glint of [true, false]) {
+        flatpakPage._choices.glint = glint;
+        flatpakPage._body = new CheckActor();
+        flatpakPage._readyPage();
+        const summary = labelsIn(flatpakPage._body);
+        assert(summary.includes('Glint') && !summary.includes('Chromium browser for Glint') &&
+            !summary.some(line => line.includes('password')),
+        'Ready lists Glint and never asks for a password for Chromium alone');
+    }
     featurePages._body = new CheckActor();
     featurePages._optPage('quickShare');
     const [shareText] = featurePages._body.children[0].children;
@@ -1105,6 +1236,7 @@ export async function setupTests() {
         _showPage(page) { this._page = page; }, _syncReady() {},
         _effectiveChoices: () => choices, _loginScreen: () => true,
         _bootAnimation: () => true, _pendingPackages: () => ['tesseract', 'chromium'], _wifiDirectStep: () => false,
+        _flatpakChromiumPending: () => false,
     });
     const run = async (gate, dialog, start = () => gate.restart(dialog)) => {
         let pending;
@@ -1904,6 +2036,108 @@ export async function setupTests() {
     dryGate.reboot(dryDialog);
     assert(dryDialog.closed && dryLines.at(-1) === 'Andromeda setup: dry run, would reboot' &&
         !dryGate.events.includes('reboot'), 'Restart now logs and closes during a dry run without calling either bus');
+
+    const markerRoot = GLib.dir_make_tmp('andromeda-flatpak-setup-test-XXXXXX');
+    const marker = `${markerRoot}/andromeda/installed-flatpaks`;
+    const markers = new Function('Gio', 'GLib', 'readTextWithEtag', 'writeText', 'fixedFile', 'info',
+        `${source('lib/setupPackages.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}
+        return {readInstalledFlatpaks, recordInstalledFlatpaks};`)(Gio, {get_user_state_dir: () => markerRoot},
+        readTextWithEtag, writeText, fixedFile, info);
+    const flatpakCommands = [
+        ['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', 'https://dl.flathub.org/repo/flathub.flatpakrepo'],
+        ['flatpak', 'install', '--user', '-y', '--noninteractive', 'flathub', 'org.chromium.Chromium'],
+    ];
+    try {
+        for (const [scenario, initialStderr = '', detail] of [
+            ['fresh'], ['installed'], ['installed after remote-add'], ['dry run'],
+            ['host resolution', 'Error: Could not resolve host: dl.flathub.org\nCommand failed\n', 'No internet connection'],
+            ['unknown service', 'Error: Name or service not known\nCommand failed\n', 'No internet connection'],
+            ['DNS error', 'Error resolving “dl.flathub.org”\nCommand failed\n', 'No internet connection'],
+            ['other error', 'Error: install failed\n  Remote refused the app\n', 'Remote refused the app'],
+        ]) {
+            const spawns = [];
+            const checks = [];
+            const warnings = [];
+            const messages = [];
+            let stderr = initialStderr;
+            const flatpakGio = {Cancellable: Gio.Cancellable, SubprocessFlags: Gio.SubprocessFlags,
+                Subprocess: {new(argv) {
+                    spawns.push(argv);
+                    const error = argv[1] === 'install' ? stderr : '';
+                    return {
+                        communicate_utf8_async(_input, cancellable, callback) {
+                            assert(!cancellable.is_cancelled(), 'Chromium subprocess uses the live setup cancellable');
+                            callback(this, null);
+                        },
+                        communicate_utf8_finish: () => [true, null, error],
+                        get_successful: () => !error,
+                    };
+                }}};
+            const flatpakGate = makeGate(gateClass({Gio: flatpakGio, io, CHROMIUM_FLATPAK_ID,
+                recordInstalledFlatpaks: markers.recordInstalledFlatpaks,
+                findFlatpakChromium({appId}) {
+                    assert(appId === CHROMIUM_FLATPAK_ID, 'the install guard checks for Chromium itself');
+                    checks.push(spawns.length);
+                    return scenario === 'installed' || (scenario === 'installed after remote-add' && spawns.length === 1);
+                },
+                console: {log: line => messages.push(line), warn: line => warnings.push(line), error: logError},
+            }));
+            Object.defineProperty(flatpakGate, 'dryRun', {value: scenario === 'dry run'});
+            const flatpakDialog = Object.assign(new Pages(), makeDialog(), {_body: new CheckActor(), _gate: flatpakGate,
+                dialogLayout: {}, _actions() {}, _effectiveChoices: () => ({...choices, quickShare: false, phone: false}),
+                _flatpakChromiumPending: () => true, _pendingPackages: () => [], _wifiDirectStep: () => false,
+                _loginScreen: () => false, _bootAnimation: () => false,
+                _syncReady() { throw new Error('Flatpak alone must never wait for authentication'); },
+            });
+            await run(flatpakGate, flatpakDialog);
+            const {requested, steps} = flatpakGate.captured;
+            assert(flatpakDialog._page === 'done' && !requested.length &&
+                steps[0].text === 'Installing Chromium for Glint…' && steps[0].pace === 60000 &&
+                steps.map(step => step.name).join() === 'flatpak-chromium,themes,andromeda',
+            'Chromium is a user-session progress step with a 60-second time constant');
+            const expected = ['dry run', 'installed'].includes(scenario) ? []
+                : scenario === 'installed after remote-add' ? flatpakCommands.slice(0, 1) : flatpakCommands;
+            assert(JSON.stringify(spawns) === JSON.stringify(expected),
+                `${scenario}: run exactly the Flatpak commands needed`);
+            const expectedChecks = scenario === 'dry run' ? '' : scenario === 'installed' ? '0' : '0,1';
+            assert(checks.join() === expectedChecks, `${scenario}: check for Chromium before remote-add and before install`);
+            assert((await markers.readInstalledFlatpaks()).join() === (scenario === 'fresh' ? CHROMIUM_FLATPAK_ID : '') &&
+                GLib.file_test(marker, GLib.FileTest.EXISTS) === (scenario === 'fresh'),
+            `${scenario}: only a fresh successful install writes the marker`);
+            assert(flatpakGate.events.includes('refresh-glint') === ['fresh', 'installed', 'installed after remote-add'].includes(scenario),
+                `${scenario}: refresh Glint when Chromium is ready`);
+            if (scenario === 'dry run') {
+                assert(flatpakCommands.every(argv => messages.includes(`Andromeda setup: would run ${argv.join(' ')}`)),
+                    'dry run logs both commands without spawning them');
+            }
+            if (stderr) {
+                const [item] = flatpakDialog._result.items;
+                assert(item.title === "Chromium wasn't installed" && warnings.length === 1 && item.detail === detail,
+                `${scenario}: Done reports the network problem or last stderr line`);
+                const other = {title: "The login screen wasn't set up", detail: 'Fixture', steps: ['login'], packages: []};
+                flatpakDialog._result.items.push(other);
+                flatpakDialog._donePage();
+                const retry = flatpakDialog._body.children.find(child => child.style_class === 'andromeda-setup-rows')
+                    .children[0].child.children.find(child => child.label === 'Try again');
+                stderr = '';
+                const eventsBefore = flatpakGate.events.length;
+                await run(flatpakGate, flatpakDialog, retry.activate);
+                assert(flatpakGate.captured.steps.map(step => step.name).join() === 'flatpak-chromium' &&
+                    flatpakGate.events.slice(eventsBefore).join() === 'refresh-glint' &&
+                    JSON.stringify(spawns.slice(2)) === JSON.stringify(flatpakCommands) &&
+                    (await markers.readInstalledFlatpaks()).join() === CHROMIUM_FLATPAK_ID &&
+                    flatpakDialog._result.items.length === 1 && flatpakDialog._result.items[0] === other,
+                'Try again reruns only Chromium, records and refreshes it, and preserves other failures');
+            }
+            GLib.unlink(marker);
+        }
+    } finally {
+        GLib.unlink(marker);
+        GLib.rmdir(`${markerRoot}/andromeda`);
+        GLib.rmdir(markerRoot);
+    }
+    print('Setup: Flatpak Chromium commands, dry run, ownership marker, failure details and scoped retry PASS');
+
     const setupCalls = [];
     const combined = makeGate(gateClass({
         adminArgv: (_path, action, ...flags) => {
@@ -2377,12 +2611,12 @@ export async function setupTests() {
     const stableImports = ['gi://GLib', 'gi://Gio', 'gi://St',
         'resource:///org/gnome/shell/extensions/extension.js', 'resource:///org/gnome/shell/ui/main.js',
         'resource:///org/gnome/shell/misc/extensionUtils.js', 'resource:///org/gnome/shell/misc/config.js',
-        './lib/compatibility.js', './lib/animationScale.js', './lib/cursorShake.js', './lib/reducedMotionHold.js',
+        './lib/compatibility.js', './lib/animationScale.js', './lib/uiGroupStop.js', './lib/cursorShake.js', './lib/reducedMotionHold.js',
         './lib/soundThemeWrapper.js'];
     assert(staticImports.length === stableImports.length && staticImports.every(path => stableImports.includes(path)),
         'extension static imports must stay inside the stable gate boundary');
     const evaluate = new AsyncFunction('Extension', 'Main', 'Gio', 'GLib', 'St', 'Config', 'ExtensionState',
-        'hardRequirementsMet', 'parsePretend', 'runChecks', 'importModule', 'moduleUrl', 'logError', 'AnimationScale',
+        'hardRequirementsMet', 'parsePretend', 'runChecks', 'importModule', 'moduleUrl', 'logError', 'AnimationScale', 'UiGroupStop',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'shouldDisableCursorShake',
         'enableReducedMotionHold', 'disableReducedMotionHold',
         extensionSource.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', 'moduleUrl')
@@ -2505,7 +2739,7 @@ export async function setupTests() {
                 errors.push(error);
                 if (!importFailure)
                     throw error;
-            }, AnimationScale, () => soundCalls.push('releaseGreeterSoundTheme'),
+            }, AnimationScale, RuntimeFeature, () => soundCalls.push('releaseGreeterSoundTheme'),
             {enable: () => soundCalls.push('wrapper.enable'), sync: () => soundCalls.push('wrapper.sync'),
                 disable: () => soundCalls.push('wrapper.disable')}, shouldDisableCursorShake, () => {}, () => {});
         const extension = new Andromeda();

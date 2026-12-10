@@ -99,13 +99,14 @@ const loginMain = {layoutManager: {panelBox: {visible: false}, disconnectObject(
     }},
 }};
 const handoffErrors = [];
+const loginA11yPanels = [];
 const LoginScreen = new Function('scale', 'allocate', 'allocateCurtain', 'allocateBouncer', 'Main',
     'Clutter', 'GLib', 'global', 'St', 'QrCode', 'Avatar', 'AuthPromptStatus', 'easeCurtain', 'FROM_BOUNCER_TIME', 'motionEnabled',
     'easeActor', 'isDisposed', 'loginGridColumns', 'loginGridSlideOffset', 'loginRepack',
     'loginRect', 'destroyFromStockParent', 'removeWallpaperBlur', 'undressBouncerPrompt',
     'TO_BOUNCER_TIME', 'syncCurtainBackdrop', 'loginBackTarget', 'setTimelineBezier', 'SCENE_FADE_TIME', 'syncCurtainVeil',
     'PANEL_LIGHT', 'SCENE_COVER_GRACE', 'SCENE_NAVIGATION_GRACE', 'logError', 'rememberGreeterUid', 'releaseGreeterImage',
-    'allocateGreeterWallpaper', 'bouncerInk', 'syncBouncerFieldInk', 'syncBouncerMessageInk',
+    'allocateGreeterWallpaper', 'bouncerInk', 'syncBouncerFieldInk', 'syncBouncerMessageInk', 'addLoginA11yPanel',
     `${loginSource.slice(loginSource.indexOf('function setStyle('), loginSource.indexOf('// All login children'))}
     ${loginSource.slice(loginSource.indexOf('class LoginScreen {'),
         loginSource.indexOf('export class LoginScreenFeature'))}\nreturn LoginScreen;`)(
@@ -120,7 +121,11 @@ const LoginScreen = new Function('scale', 'allocate', 'allocateCurtain', 'alloca
     () => ({x: 0, y: 0, width: 18, height: 12}), actor => actor.destroy(), () => {}, () => {},
     250, (...args) => syncCurtainBackdrop(...args), loginBackTarget, () => {}, 300, () => {}, 'chromeos-status-bar-light',
     1500, 300, error => handoffErrors.push(error), () => {}, () => {}, allocateGreeterWallpaper,
-    (...args) => bouncerInk(...args), (...args) => syncBouncerFieldInk(...args), (...args) => syncBouncerMessageInk(...args));
+    (...args) => bouncerInk(...args), (...args) => syncBouncerFieldInk(...args), (...args) => syncBouncerMessageInk(...args),
+    menu => {
+        loginA11yPanels.push(menu);
+        return () => loginA11yPanels.splice(loginA11yPanels.indexOf(menu), 1);
+    });
 const warming = new LoginScreen({}, {});
 {
     const selection = {visible: false};
@@ -722,6 +727,8 @@ print('Login layout: zero-sized empty footer, primary wallpaper and stage-sized 
                     menu._arrowAlignment === 1 && pointer._sourceAlignment === (rtl ? 0 : 1),
                 'panel styling and downward end alignment must replace the stock footer appearance');
                 assert(!overlay.visible && !placeholder.visible, 'the unused submenu actors stay unmapped');
+                assert(loginA11yPanels.length === 1 && loginA11yPanels[0] === menu,
+                    'the moved menu must get the accessibility panel');
                 if (dying) {
                     bottom.disposed = true;
                     Object.defineProperty(dialog, '_a11yMenuButton', {get() {
@@ -729,6 +736,7 @@ print('Login layout: zero-sized empty footer, primary wallpaper and stage-sized 
                     }});
                 }
                 login._restoreA11y(dying);
+                assert(!loginA11yPanels.length, 'teardown must undo the accessibility panel first');
                 assert(!panelManager._menus.length && !login._a11y && right.children.length === 1,
                     'teardown must release the panel button and menu registration');
                 if (dying) {

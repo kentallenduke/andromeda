@@ -322,6 +322,14 @@ const DesksFeature = loadModel(Main, global);
 const deskFeature = new DesksFeature({}, {});
 assert(!('clearAll' in deskFeature), 'the desks feature has no bulk close action');
 Object.assign(deskFeature, {_enabled: true, _overview: feature});
+for (const [count, canAdd] of [[13, true], [14, false], [16, false]]) {
+    global.workspace_manager.n_workspaces = count;
+    assert.equal(deskFeature.count, count);
+    assert.equal(deskFeature.canAddDesk, canAdd);
+    if (!canAdd)
+        assert.equal(deskFeature.addDesk(), null);
+}
+delete global.workspace_manager.n_workspaces;
 Object.defineProperty(deskFeature, 'count', {value: 3});
 global.workspace_manager.get_workspace_by_index = index => ({index});
 assert.equal(deskFeature._neighbor(1).index, 2);
@@ -3659,7 +3667,7 @@ for (const [monitorScale, monitorWidth, monitorHeight] of [[1, 2560, 1600], [1, 
             get_vertical_padding: () => 12 * s, get_border_width: () => 0,
             get_content_box: box => boxAt(6 * s, box.get_width() - 6 * s)};
         const actor = {_porthole: area, _maxThumbnailScale: 0.09, get_theme_node: () => node};
-        for (count of [2, 4, 6, 16]) {
+        for (count of [2, 4, 6, 14, 16]) {
             actor._thumbnails = Array.from({length: count});
             const strip = {};
             const layout = ui._stripLayoutBox(actor, boxAt(0, area.width), strip);

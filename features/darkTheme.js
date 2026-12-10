@@ -7,7 +7,7 @@ import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js
 
 import {desiredDark, nextChange, scheduleSubtitle, wallpaperChange, changeSubtitle,
     wallpaperScheduleFile, loadWallpaperSchedule} from '../lib/darkThemeSchedule.js';
-import {slideAt, watchStockSlideshow, unwatchStockSlideshow, STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
+import {slideAt, watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '../lib/wallpaperSlides.js';
 import {watchSky} from '../lib/widgets/skySource.js';
 
 const NIGHT_THEME_SWITCHER = 'nightthemeswitcher@romainvigier.fr';
@@ -51,7 +51,7 @@ export class DarkThemeFeature {
         this._background.connectObject('changed::picture-uri', queueWallpaperReload,
             'changed::picture-uri-dark', queueWallpaperReload, this);
         watchStockSlideshow(this, () => {
-            if (wallpaperScheduleFile(this._background)?.get_uri() === STOCK_WALLPAPER_URI)
+            if (isStockWallpaperUri(wallpaperScheduleFile(this._background)?.get_uri()))
                 queueWallpaperReload();
         });
         this._skyOwner = {};

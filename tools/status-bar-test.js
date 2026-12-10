@@ -14,7 +14,16 @@ const assert = (condition, message) => {
         throw new Error(message);
 };
 
-assert(!new BarFill().enabled, 'the transparent fill starts disabled');
+{
+    const fill = new BarFill();
+    assert(!fill.enabled, 'the transparent fill starts disabled');
+    const alphas = [];
+    fill.connect('notify::alpha', () => alphas.push(fill.alpha));
+    fill.alpha = 1;
+    fill.alpha = 1;
+    fill.alpha = 0;
+    assert(alphas.join(',') === '1,0', 'the fill notifies its fillets when the painted alpha changes');
+}
 
 function textureSample(valueAt, alphaAt = null) {
     const width = 64, height = 8;

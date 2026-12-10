@@ -17,6 +17,7 @@ import {CheckBox} from 'resource:///org/gnome/shell/ui/checkBox.js';
 
 import {setWifiDialogFeature} from '../lib/wifiDialogBridge.js';
 import {setLabelLineHeight} from '../lib/textLayout.js';
+import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 
 const TYPES = NM.UtilsSecurityType;
 
@@ -62,17 +63,17 @@ class WifiDialog extends ModalDialog.ModalDialog {
             const valid = validPassword(network._securityType, this._entry.text);
             this._connectButton.reactive = valid;
             this._connectButton.can_focus = valid;
-            this._connectButton.opacity = valid ? 255 : Math.round(255 * 0.38);
         });
         this._entry.clutter_text.connect('activate', submit);
         this._connectButton.reactive = false;
         this._connectButton.can_focus = false;
-        this._connectButton.opacity = Math.round(255 * 0.38);
         this.buttonLayout.layout_manager.homogeneous = false;
         this.buttonLayout.layout_manager.spacing = 8;
         this.buttonLayout.x_align = Clutter.ActorAlign.END;
-        for (const button of this.buttonLayout.get_children())
+        for (const button of this.buttonLayout.get_children()) {
             button.x_expand = false;
+            dimWhenInsensitive(button, 0.38);
+        }
         this.setInitialKeyFocus(this._entry);
     }
 });
@@ -214,8 +215,12 @@ export class WifiDialogFeature {
         set(dialog.buttonLayout.layout_manager, 'homogeneous', false);
         set(dialog.buttonLayout.layout_manager, 'spacing', 8);
         set(dialog.buttonLayout, 'x_align', Clutter.ActorAlign.END);
-        for (const button of dialog.buttonLayout.get_children())
+        saved.buttons = dialog.buttonLayout.get_children();
+        for (const button of saved.buttons) {
             set(button, 'x_expand', false);
+            saved.properties.push([button, 'opacity', button.opacity]);
+            dimWhenInsensitive(button, 0.38, this);
+        }
         saved.checks = [];
         for (const secret of dialog._content.secrets) {
             if (!secret.password)
@@ -230,12 +235,6 @@ export class WifiDialogFeature {
             content.insert_child_at_index(check, content.get_children().indexOf(secret.entry) + 1);
             saved.checks.push(check);
         }
-        const button = dialog._okButton.button;
-        set(button, 'opacity', button.reactive ? 255 : Math.round(255 * 0.38));
-        button.connectObject('notify::reactive', () => {
-            button.opacity = button.reactive ? 255 : Math.round(255 * 0.38);
-        }, this);
-        saved.button = button;
         saved.clearContent = decorateContent(dialog, content);
         saved.content = content;
         content.title = NM.utils_ssid_to_utf8(connection.get_setting_wireless().get_ssid().get_data());
@@ -267,7 +266,8 @@ export class WifiDialogFeature {
             dialog.disconnectObject(this);
             removeDialogShadow(dialog.dialogLayout._dialog);
             dialog.dialogLayout._dialog.remove_style_class_name('andromeda-wifi-dialog');
-            saved.button.disconnectObject(this);
+            for (const button of saved.buttons)
+                button.disconnectObject(this);
             for (const check of saved.checks)
                 check.destroy();
             for (const [actor, property, value] of saved.properties)

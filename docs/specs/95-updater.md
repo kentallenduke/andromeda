@@ -562,3 +562,51 @@ User, with a screenshot of the banner cut to "Andromeda ...": "Title of the card
 The Rev 6 notification's title becomes **"Update installed"** (was "Andromeda was updated"); the source title stays
 "Andromeda", so the header still names the app. Body, actions and timing don't change. The probe step looks for the
 new title.
+
+## Rev 8 (2026-12-09): What's New shows the update's notes (user request, Beta 11)
+User: "If the user clicks on \"what's new\" on the update chip, it should not point to the Explore page with the
+current build, it should go to the Explore page with the new update build." Until now the card's What's New ran the
+installed `tips/main.js --whats-new`, which imports the installed `lib/whatsNew.js`, so it listed what the user
+already has.
+
+**Timing.** The fix lives in the installed worker, Shell and Explore. Updating from Beta 10 to Beta 11 still shows
+Beta 10's notes; the update's own notes show from the first update offered to a Beta 11 install.
+
+**Worker: notes as JSON, never as code.** When a check finds a target (`describe_target`), the worker reads
+`git show <target>:lib/whatsNew.js` in andromeda-source (the target is already fetched). Nothing from the target
+commit is ever executed or imported. The worker:
+1. Refuses a file over 256 KiB (no notes; not a check error).
+2. Parses it with a strict literal parser in Python (no `eval`, no JS engine): optional leading comments and
+   whitespace, then exactly `export const RELEASES = <array>;` and nothing after but whitespace and comments.
+   Values: arrays and objects (identifier or quoted keys, trailing commas allowed), single- or double-quoted strings
+   with the escapes `\\ \' \" \n \t \uXXXX`, numbers, `true`, `false`, `null`. Anything else (template literals,
+   identifiers as values, spreads, calls, imports) fails the parse.
+3. Keeps only the known fields, each a string: release `version`, `date` (optional); item `title`, `subtitle`,
+   `icon`, `tip` (each optional except `title`). A release needs `version` and a non-empty `items` list. At most the
+   first 20 releases and 30 items per release.
+4. Writes `{"schema": 1, "target": "<sha>", "releases": [...]}` to `whats-new-<target>.json` in the update state
+   directory (tmp file + rename, mode 0600), then deletes every other `whats-new-*.json` there.
+
+A check that finds no target (idle) deletes them all. A missing file, failed parse or empty result writes
+nothing, logs one line to stderr, and is not a check error. No state.json key: the name comes from `state.target`.
+
+**Shell.** `lib/updateState.js` gains `updateReleasesFile(target, directory = updateStateDirectory())`, which
+returns the file's path when `target` is a commit and the file exists, else `null`. The card's What's New
+(phase `available`) passes it to `launchTips.whatsNew(...).open(releasesPath)`, which adds `--releases <path>`
+after `--whats-new`. The Rev 6 "Update installed" notification is unchanged: after an install the disk already
+holds the new build, so its plain `--whats-new` is right.
+
+**Explore.** New option `--releases PATH`. `tips/main.js` reads the file with Gio (at most 256 KiB),
+`JSON.parse`s it, and passes it through `updateReleases(json, installedVersion)` in `tips/model.js`: it validates
+the shape above (schema 1, string fields only, the same 20/30 caps) and keeps only releases whose `version` is
+newer than the installed `NEWEST_RELEASE.version` (the same `localeCompare(..., 'en', {numeric: true})` as
+`shouldMarkReleaseSeen`). If the file is missing, unreadable, invalid or has no newer release, Explore logs one
+line and opens the installed notes, as before. This also applies when Explore is already open: the running
+instance gets the command line and rebuilds the page.
+
+Update mode on the What's new page: the hero shows the newest update version, the dim line reads "Available to
+install" (was "Updated <date>"), the first group is titled "New in this update" (was "New in this version"), and
+the group below, "Also in this update", lists any other newer releases (in place of "Earlier versions", hidden if
+there are none). "See tip" links stay only for tips the installed build has (`visibleTips`). Showing the page in
+update mode doesn't write `tips-seen-version`. `--whats-new` without `--releases` returns the page to the
+installed notes. Home's "What's new in …" link and the New badges keep using the installed notes.

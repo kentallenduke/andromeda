@@ -109,14 +109,14 @@ function iconFor(extensionDir, name, size) {
         new Gtk.Image({icon_name: name, pixel_size: size});
 }
 
-function homePage({art, icon, readShortcut, settings, showTip, showPage, menu}) {
+function homePage({art, icon, readShortcut, settings, showTip, showPage, showWhatsNew, menu}) {
     const box = pageBox(14);
     const hero = withClasses(new Gtk.Box({spacing: 20}), 'tips-hero');
     const text = column(6, {valign: Gtk.Align.CENTER, hexpand: true});
     text.append(label('Welcome to Andromeda', ['title-1']));
     text.append(label('Get to know your desktop with these tips and tricks.', ['dim-label']));
     const links = new Gtk.Box({spacing: 8, margin_top: 10});
-    links.append(button(`What’s new in ${releaseShortName(NEWEST_RELEASE.version)}`, () => showPage('new'),
+    links.append(button(`What’s new in ${releaseShortName(NEWEST_RELEASE.version)}`, () => showWhatsNew(),
         'pill', 'suggested-action'));
     links.append(button('Keyboard shortcuts', () => showPage('shortcuts'), 'pill'));
     text.append(links);
@@ -305,46 +305,73 @@ function whatsNewPage({art, icon, showTip, settings}) {
     const box = pageBox(18);
     const hero = withClasses(new Gtk.Box({spacing: 20}), 'tips-hero');
     const text = column(4, {valign: Gtk.Align.CENTER});
-    text.append(label(NEWEST_RELEASE.version, ['title-1']));
-    if (NEWEST_RELEASE.date)
-        text.append(label(`Updated ${NEWEST_RELEASE.date}`, ['dim-label']));
+    const version = label('', ['title-1']);
+    const status = label('', ['dim-label']);
+    text.append(version);
+    text.append(status);
     hero.append(text);
     box.append(hero);
 
-    const newest = new Adw.PreferencesGroup({title: 'New in this version'});
-    const links = [];
-    for (const item of NEWEST_RELEASE.items) {
-        const row = textRow(Adw.ActionRow, {title: item.title, subtitle: item.subtitle});
-        row.add_prefix(icon(item.icon, 20));
-        if (item.tip) {
-            const link = button('See tip', () => showTip(item.tip));
-            link.valign = Gtk.Align.CENTER;
-            row.add_suffix(link);
-            links.push({id: item.tip, link});
-        }
-        newest.add(row);
-    }
-    box.append(newest);
-    const earlier = new Adw.PreferencesGroup({title: 'Earlier versions'});
-    for (const release of RELEASES.slice(1)) {
-        const row = textRow(Adw.ExpanderRow, {title: release.version, subtitle: release.date ?? ''});
-        for (const item of release.items)
-            row.add_row(textRow(Adw.ActionRow, {title: item.title, subtitle: item.subtitle}));
-        earlier.add(row);
-    }
-    box.append(earlier);
-
-    const page = new Adw.NavigationPage({tag: 'new', title: 'What’s new', child: toolbar(box).view});
+    const groups = column(18);
+    box.append(groups);
+    const {view} = toolbar(box);
+    const page = new Adw.NavigationPage({tag: 'new', title: 'What’s new', child: view});
     hero.prepend(art('welcome', 120, 'tips-art', page));
-    page.connect('showing', () => {
-        if (shouldMarkReleaseSeen(settings.get_string('tips-seen-version')))
-            settings.set_string('tips-seen-version', NEWEST_RELEASE.version);
-    });
-    return {page, update: () => {
+    const links = [];
+    let currentReleases;
+    const update = () => {
         const tips = visibleTips(settings);
         for (const {id, link} of links)
             link.visible = tips.some(tip => tip.id === id);
-    }};
+    };
+    const setReleases = releases => {
+        if (releases === currentReleases)
+            return;
+        currentReleases = releases;
+        const [latest, ...older] = releases ?? RELEASES;
+        version.label = latest.version;
+        status.label = releases ? 'Available to install' : latest.date ? `Updated ${latest.date}` : '';
+        status.visible = !!status.label;
+
+        while (groups.get_first_child())
+            groups.remove(groups.get_first_child());
+        links.length = 0;
+        const newest = new Adw.PreferencesGroup({title: releases ? 'New in this update' : 'New in this version'});
+        for (const item of latest.items) {
+            const row = textRow(Adw.ActionRow, {title: item.title, subtitle: item.subtitle});
+            // Resolve icon names only within the installed icon catalog.
+            if (item.icon && /^[a-zA-Z0-9_-]+$/.test(item.icon))
+                row.add_prefix(icon(item.icon, 20));
+            if (item.tip) {
+                const link = button('See tip', () => showTip(item.tip));
+                link.valign = Gtk.Align.CENTER;
+                row.add_suffix(link);
+                links.push({id: item.tip, link});
+            }
+            newest.add(row);
+        }
+        groups.append(newest);
+        if (older.length) {
+            const earlier = new Adw.PreferencesGroup({title: releases ? 'Also in this update' : 'Earlier versions'});
+            for (const release of older) {
+                const row = textRow(Adw.ExpanderRow, {title: release.version, subtitle: release.date});
+                for (const item of release.items)
+                    row.add_row(textRow(Adw.ActionRow, {title: item.title, subtitle: item.subtitle}));
+                earlier.add(row);
+            }
+            groups.append(earlier);
+        }
+        view.content.vadjustment.value = 0;
+        update();
+    };
+
+    const markSeen = () => {
+        if (!currentReleases && shouldMarkReleaseSeen(settings.get_string('tips-seen-version')))
+            settings.set_string('tips-seen-version', NEWEST_RELEASE.version);
+    };
+    page.connect('showing', markSeen);
+    setReleases(null);
+    return {page, update, setReleases, markSeen};
 }
 
 function shortcutsPage({readShortcut, settings, openPrefs}) {
@@ -428,6 +455,13 @@ export function createTipsWindow(application, {extensionDir, settings, session, 
             nav.pop_to_tag('home');
         nav.push_by_tag(tag);
     };
+    const showWhatsNew = (releases = null) => {
+        news.setReleases(releases);
+        if (nav.visible_page === news.page)
+            news.markSeen();
+        else
+            showPage('new');
+    };
     const showTip = id => {
         const tips = visibleTips(settings);
         const tip = tips.find(candidate => candidate.id === id);
@@ -454,7 +488,7 @@ export function createTipsWindow(application, {extensionDir, settings, session, 
     menu.append('Show tips while I work', 'win.tips-nudges');
     menu.append('About Andromeda', 'win.about');
 
-    const context = {art, icon, readShortcut, settings, session, showTip, showPage, openPrefs, menu};
+    const context = {art, icon, readShortcut, settings, session, showTip, showPage, showWhatsNew, openPrefs, menu};
     const detailNav = new Adw.NavigationPage({tag: 'detail'});
     const home = homePage(context);
     const news = whatsNewPage(context);
@@ -485,8 +519,7 @@ export function createTipsWindow(application, {extensionDir, settings, session, 
         return false;
     });
     home.update();
-    news.update();
     shortcuts.update();
     session.start(updateDetail);
-    return {window, showTip, showPage};
+    return {window, showTip, showPage, showWhatsNew};
 }

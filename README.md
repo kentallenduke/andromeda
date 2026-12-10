@@ -16,7 +16,7 @@ preferences.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-dark.webp">
-  <img src="docs/screenshots/desktop-light.webp" alt="The default Andromeda desktop: the Up next widget on the left, Computer, Home, Documents and Andromeda Settings on the right, the top bar above and the taskbar below, all tinted violet to match the Prism &amp; Ember wallpaper">
+  <img src="docs/screenshots/desktop-light.webp" alt="The Andromeda desktop: the Up next widget on the left, Computer, Home, Documents and Andromeda Settings on the right, the top bar above and the taskbar below, all tinted violet to match the Prism &amp; Ember wallpaper">
 </picture>
 
 > [!NOTE]
@@ -128,7 +128,7 @@ Change the wallpaper and the shell's colors follow:
   </tr>
 </table>
 
-<sub>Screenshots show the default desktop with Prism &amp; Ember, the time-of-day wallpaper from Andromeda OS (afternoon, and night for the dark theme). Photos: Palouse hills by
+<sub>Screenshots show the desktop with Prism &amp; Ember, a time-of-day wallpaper from Andromeda OS (afternoon, and night for the dark theme). Photos: Palouse hills by
 <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (CC BY 4.0),
 the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0),
 Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>.</sub>
@@ -193,8 +193,8 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 | **Runtime packages** | `gjs`, `gtk4`, `libadwaita`, `python3`, `polkit`, `dconf`, and `webkitgtk6.0` for Glint's fallback window |
 | **To build** | `meson` 1.3 or later, `glib2-devel`, `python3`, `gjs`, `cargo`, `rust`, `gcc`, `python3-cairo`, `python3-gobject`, `librsvg2`, `python3-numpy`, `python3-pillow` |
 
-Glint works best with a Chromium-based browser installed as a normal system package, such as
-Chromium, Google Chrome, Brave, Microsoft Edge or Vivaldi. Flatpak and Snap versions can't be used,
+Glint works best with a Chromium-based browser installed as a system package or Flatpak, such as
+Chromium, Google Chrome, Brave, Microsoft Edge or Vivaldi. Snap versions can't be used,
 and neither can Firefox. Without one, Glint falls back to a basic WebKit window, and some assistant
 sites may not work well in it.
 
@@ -239,6 +239,8 @@ Andromeda's preferences, opened from the Extensions app.
 Andromeda sets a system default of minimize, maximize and close on window title bars.
 Each account's own button layout takes precedence.
 
+Andromeda Outline is the beta's default wallpaper, and Andromeda Prism & Ember is also available in the wallpaper picker.
+
 An RPM spec is in `packaging/andromeda.spec`.
 
 ## Uninstall
@@ -265,7 +267,8 @@ cleanup fails, run `sudo ninja -C build uninstall` in the folder you installed f
 window button and wallpaper defaults, rebuild the system schema cache with
 `sudo glib-compile-schemas /usr/share/glib-2.0/schemas`. Then remove
 `/etc/firefox/policies/policies.json` if it only holds Andromeda Stash's entry. Also remove
-`/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml` and the rest of
+`/usr/share/backgrounds/andromeda/andromeda-outline.xml`,
+`/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml`, and the rest of
 `/usr/share/gnome-shell/extensions/andromeda@kent` and `/usr/share/icons/Andromeda`.
 The install scripts create these files.
 

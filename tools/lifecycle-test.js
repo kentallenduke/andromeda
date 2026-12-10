@@ -45,10 +45,20 @@ let otherUpdates = 0;
 let stockDestroyed = false;
 for (const signal of ['changed', 'changed', 'notify::has-calendars'])
     calendarSource.connect(signal, () => {
-        assert(!stockDestroyed, 'late CalendarServer updates must never reach destroyed actors');
+        // Count first: GJS logs an exception thrown in a signal callback and emit() returns.
         calendarUpdates++;
+        assert(!stockDestroyed, 'late CalendarServer updates must never reach destroyed actors');
     });
 calendarSource.connect('notify::is-loading', () => otherUpdates++);
+const BtClient = GObject.registerClass({Signals: {'devices-changed': {}}}, class BtClient extends GObject.Object {});
+const btClient = new BtClient();
+let btUpdates = 0;
+btClient.connect('devices-changed', () => {
+    btUpdates++;
+    assert(!stockDestroyed, 'BlueZ device changes in the shutdown loop must never reach the destroyed indicator');
+});
+// The stock toggle connects with connectObject and disconnects that id when it is destroyed.
+const toggleHandler = btClient.connect('devices-changed', () => {});
 const panelBox = {
     visible: true, pendingLayouts: 0,
     hide() { this.visible = false; },
@@ -81,7 +91,8 @@ class Widget {
         this.parent.children = this.parent.children.filter(actor => actor !== this);
     }
 }
-const main = {layoutManager: {uiGroup: group, panelBox}, panel: {statusArea: {dateMenu: {_eventSource: calendarSource}}},
+const main = {layoutManager: {uiGroup: group, panelBox}, panel: {statusArea: {dateMenu: {_eventSource: calendarSource},
+    quickSettings: {_bluetooth: {_client: btClient}}}},
     overview: {_modal: true, _grab: {}, _syncGrab() { this._modal = true; }},
     popModal(grab) { assert(!!grab, 'only pop an owned grab'); },
     wm: {_windowMenuManager: {showWindowMenuForWindow() {}}}, sessionMode: {hasWmMenus: true}};
@@ -109,7 +120,9 @@ cleanup.enable();
 cleanup.disable();
 calendarSource.emit('changed');
 calendarSource.notify('has-calendars');
-assert(calendarUpdates === 3 && panelBox.visible, 'regular disable keeps stock calendar updates and the panel');
+btClient.emit('devices-changed');
+assert(calendarUpdates === 3 && btUpdates === 1 && panelBox.visible,
+    'regular disable keeps stock calendar and Bluetooth updates and the panel');
 cleanup.enable();
 assert(!cleanup.coverShutdown() && !stage.children.length, 'a shutdown without an exit has no cover');
 const wrapper = exit.play;
@@ -148,6 +161,11 @@ calendarSource.emit('changed');
 calendarSource.notify('has-calendars');
 calendarSource.notify('is-loading');
 assert(calendarUpdates === 3 && otherUpdates === 1, 'shutdown disconnects calendar UI callbacks only');
+btClient.emit('devices-changed');
+assert(btUpdates === 1, 'shutdown blocks the stock Bluetooth indicator from its client');
+assert(GObject.signal_handler_is_connected(btClient, toggleHandler),
+    "shutdown leaves the stock toggle's handler for the toggle's own disconnect by id");
+btClient.disconnect(toggleHandler);
 const cover = stage.children[0];
 assert(cover.name === 'andromeda-exit-cover' && cover.opacity === 255 && !cover.reactive && cover.stable &&
     cover.width === stage.width && cover.height === stage.height && !cover.destroyed,

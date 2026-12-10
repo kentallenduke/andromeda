@@ -19,6 +19,7 @@ import {WindowPreview} from 'resource:///org/gnome/shell/ui/windowPreview.js';
 import {RoundedClip} from '../lib/roundedClip.js';
 import {DeskIcon} from '../lib/deskIcon.js';
 import {fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
+import {setReactiveQuiet} from '../lib/quietReactive.js';
 
 const PREFIX = 'andromeda-desks';
 const HEADER_HEIGHT = 26;
@@ -909,7 +910,7 @@ export class DesksWindows {
                 const dragging = preview.inDrag;
                 const interactive = chrome === 1 && !data.hidden && !dragging && reactive;
                 checkHoverWarmup ||= interactive && !data.header.reactive;
-                setChanged(data.header, 'reactive', interactive);
+                setReactiveQuiet(data.header, interactive);
                 setChanged(data.header, 'opacity', dragging ? 0 : headerOpacity);
                 if (chrome > 0) {
                     const canClose = preview._windowCanClose();

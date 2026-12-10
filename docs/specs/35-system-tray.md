@@ -10,8 +10,8 @@ Add a user-session-only `SystemTrayFeature` (`features/systemTray.js`), gated by
 “Show icons from apps that use the legacy tray”. Hide and tear down on lock and GDM.
 Metadata keeps the extension's existing UUID, supported Shell versions and schema.
 
-A compact chevron sits immediately left of clipboard, Glint, notifications and Quick
-Settings (right of Stash/media). It disappears without non-Passive items. Use
+A compact chevron sits immediately left of AXB35 Power, clipboard, Magic Pointer, notifications and Quick
+Settings, right of the stock keyboard indicator (spec 06 Rev 2026-12-09). It disappears without non-Passive items. Use
 andromeda-expand-more-symbolic at the shared system-status-icon size, rotating 180° over
 150 ms through motion.js STANDARD. Inherit the compact neighbors' ink, opacity, button
 padding and hover pill. Center the icon square within the full-height PanelMenu child;

@@ -2,9 +2,18 @@
 # Real Andromeda + Chromium Wayland windows in an isolated headless Shell; loopback sites only.
 # Run outside the Codex sandbox. Requires GNOME Shell 51, a supported browser and WebKitGTK 6.
 # No gsettings CLI, real dconf, user browser profiles, or provider sites are used.
+# Set FLATPAK_USER_DIR to a scratch Chromium install to check the Flatpak gates.
 set -euo pipefail
 mp_shell_repo=$(realpath "$(dirname "$0")/../..")
-mp_shell_tmp=$(mktemp -d /tmp/mp-chromium-shell.XXXXXX)
+mp_shell_flatpak_env=()
+if [[ -n ${FLATPAK_USER_DIR:-} ]]; then
+    mp_shell_flatpak_env=(FLATPAK_USER_DIR="$(realpath "$FLATPAK_USER_DIR")"
+        MP_SHELL_FLATPAK_RUNTIME="${XDG_RUNTIME_DIR:?Flatpak needs the host runtime directory}"
+        MP_SHELL_FLATPAK_BUS="${DBUS_SESSION_BUS_ADDRESS:?Flatpak needs the host session bus}")
+    mp_shell_tmp=$(mktemp -d "$HOME/.mp-chromium-shell.XXXXXX")
+else
+    mp_shell_tmp=$(mktemp -d /tmp/mp-chromium-shell.XXXXXX)
+fi
 mp_shell_cleanup() {
     local mp_shell_status=$?
     trap - EXIT
@@ -35,6 +44,7 @@ cat > "$mp_shell_driver/extension.js" <<'DRIVER'
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -163,6 +173,12 @@ export default class FixtureDesktop extends Extension {
                 const launch = Gio.SubprocessLauncher.prototype.spawnv;
                 Gio.SubprocessLauncher.prototype.spawnv = function (argv) {
                     if (engine === 'chromium') {
+                        if (GLib.getenv('FLATPAK_USER_DIR')) {
+                            this.setenv('XDG_RUNTIME_DIR', GLib.getenv('MP_SHELL_FLATPAK_RUNTIME'), true);
+                            this.setenv('DBUS_SESSION_BUS_ADDRESS', GLib.getenv('MP_SHELL_FLATPAK_BUS'), true);
+                            this.setenv('WAYLAND_DISPLAY',
+                                `${GLib.get_user_runtime_dir()}/${GLib.getenv('WAYLAND_DISPLAY')}`, true);
+                        }
                         if (driver._fixture.failStartOnce &&
                             GLib.getenv('ANDROMEDA_MAGIC_POINTER_WEB_TEST') === 'local-fixtures') {
                             this.setenv('ANDROMEDA_MAGIC_POINTER_CHROMIUM_FAIL_START', '1', true);
@@ -229,6 +245,15 @@ export default class FixtureDesktop extends Extension {
             if (Main.extensionManager.lookup(uuid)?.stateObj?._features?.has('magic-pointer'))
                 this._overlay();
             reply(this._snapshot());
+        } else if (command.action === 'provider-apps') {
+            const apps = Shell.AppSystem.get_default();
+            const tracker = Shell.WindowTracker.get_default();
+            const windows = global.display.list_all_windows();
+            reply({entries: command.classes.map(wmClass => apps.lookup_startup_wmclass(wmClass)?.get_id()),
+                windows: command.windows.map(id => {
+                    const window = windows.find(item => windowId(item) === id);
+                    return window ? tracker.get_window_app(window)?.get_id() : null;
+                })});
         } else if (command.action === 'configure') {
             const overlay = this._overlay();
             overlay._stopWebHelper();
@@ -336,13 +361,14 @@ magic-pointer-wiggle=false
 magic-pointer-vision-device='off'
 magic-pointer-web-engine='auto'
 KF
-# No inherited session bus, DISPLAY, Chromium headless flag, or real XDG profile.
+# Shell uses a private bus and runtime dir. Pass the host values separately for flatpak run.
 env -i PATH=/usr/bin:/bin LANG=C.UTF-8 USER="${USER:-probe}" HOME="$mp_shell_tmp" \
     XDG_RUNTIME_DIR="$mp_shell_tmp/runtime" XDG_CONFIG_HOME="$mp_shell_tmp/config" \
     XDG_DATA_HOME="$mp_shell_tmp/data" XDG_CACHE_HOME="$mp_shell_tmp/cache" \
     GSETTINGS_BACKEND=keyfile GDK_BACKEND=wayland WAYLAND_DISPLAY=wl-mp-chromium-test \
     ANDROMEDA_UNINSTALL_FAKE=1 \
     ANDROMEDA_MAGIC_POINTER_WEB_TEST=local-fixtures \
+    "${mp_shell_flatpak_env[@]}" \
     timeout --kill-after=10 390 dbus-run-session -- python3 -I - "$mp_shell_repo" "$mp_shell_tmp" <<'PY'
 import base64
 import hashlib
@@ -367,11 +393,49 @@ started = time.monotonic()
 deadline = started + 340
 gjs = shutil.which('gjs')
 assert gjs, 'gjs is required'
+gnome_shell = shutil.which('gnome-shell')
+assert gnome_shell, 'gnome-shell is required'
 (scratch / 'bin/gjs').symlink_to(gjs)
+flatpak_dir = os.environ.get('FLATPAK_USER_DIR')
+shell_env = dict(os.environ)
+chromium_id = 'org.chromium.Chromium'
+if flatpak_dir:
+    compatibility = (repo / 'lib/compatibility.js').read_text()
+    browser_list = re.search(r'^const BROWSERS = \[(.*?)^\];', compatibility, re.M | re.S)
+    assert browser_list, 'Could not find BROWSERS in lib/compatibility.js'
+    native_browsers = set(re.findall(r"^\s*\['([^']+)',", browser_list[1], re.M))
+    assert native_browsers, 'Could not read native browser commands from lib/compatibility.js'
+    programs = scratch / 'flatpak-bin'
+    programs.mkdir()
+    # Keep Shell dependencies such as bwrap and desktop entry commands such as xdg-open.
+    linked = set()
+    for directory in os.get_exec_path():
+        directory = Path(directory).absolute()
+        if not directory.is_dir():
+            continue
+        for executable in directory.iterdir():
+            name = executable.name
+            if name in native_browsers or name in linked:
+                continue
+            if executable.is_file() and os.access(executable, os.X_OK):
+                (programs / name).symlink_to(executable)
+                linked.add(name)
+    shell_env['PATH'] = str(programs)
+    applications = scratch / 'data/applications'
+    applications.mkdir()
+    (applications / f'{chromium_id}.desktop').write_text(
+        f'[Desktop Entry]\nType=Application\nName=Chromium\nExec=flatpak run {chromium_id} %u\n'
+        'MimeType=x-scheme-handler/https;\n')
+    (scratch / 'config/mimeapps.list').write_text(
+        f'[Default Applications]\nx-scheme-handler/https={chromium_id}.desktop;\n')
 discovery = scratch / 'browser.js'
 discovery.write_text(f"import {{findChromiumBrowser}} from {json.dumps((repo / 'lib/chromiumBrowser.js').as_uri())};\n"
                      "print(JSON.stringify(findChromiumBrowser()));\n")
-browser = json.loads(subprocess.check_output([gjs, '-m', str(discovery)], text=True, timeout=10))
+browser = json.loads(subprocess.check_output([gjs, '-m', str(discovery)], env=shell_env, text=True, timeout=10))
+if flatpak_dir:
+    launcher = Path(flatpak_dir) / 'exports/bin' / chromium_id
+    assert browser and browser.get('flatpak') == chromium_id and Path(browser['executable']) == launcher, browser
+    print(f'PASS discovery picked {launcher} with no native browser on PATH', flush=True)
 if not browser:
     print('SKIP: no supported Chromium browser is installed', flush=True)
     sys.exit(77)
@@ -786,7 +850,8 @@ def expected_rect(state):
 
 def launch(tag, provider='gemini', mode='accept', image_png=png):
     before = status()
-    response = command('launch', provider=provider, url=f'{base}/fixture?provider={provider}&tag={tag}&mode={mode}',
+    path = f'/fixture/{provider}' if flatpak_dir else '/fixture'
+    response = command('launch', provider=provider, url=f'{base}{path}?provider={provider}&tag={tag}&mode={mode}',
                        text=f'Question for {tag}', png=base64.b64encode(image_png).decode())
     return dict(tag=tag, provider=provider, png=image_png, before=before, **response)
 
@@ -893,20 +958,62 @@ def stop_shell():
 def interrupted(signum, _frame):
     raise SystemExit(f'Interrupted by signal {signum}')
 
+flatpak_providers = (('gemini', 'Gemini', 'gemini.google.com__app'),
+                     ('chatgpt', 'ChatGPT', 'chatgpt.com__'),
+                     ('claude', 'Claude', 'claude.ai__new'))
+flatpak_ids = [f'{chromium_id}.AndromedaGlint.{name}.desktop' for _, name, _ in flatpak_providers]
+fixture_classes = [f'chrome-127.0.0.1__fixture_{provider}-Default' for provider, _, _ in flatpak_providers]
 
-signal.signal(signal.SIGTERM, interrupted)
-signal.signal(signal.SIGINT, interrupted)
-failed = False
-try:
-    shell = subprocess.Popen(['gnome-shell', '--headless', '--virtual-monitor', '1366x1000',
-                              '--virtual-monitor', '1000x700', '--no-x11',
-                              '--wayland-display=' + os.environ['WAYLAND_DISPLAY']], stdout=log, stderr=log)
-    # First command can be queued before the driver loads; wait for real features too.
-    command('status', timeout=25)
-    until(lambda state: state['state'] == 1 and state['available'] and state['desktop'],
-          description='Andromeda magic-pointer and desktop')
-    assert (Path(os.environ['XDG_RUNTIME_DIR']) / os.environ['WAYLAND_DISPLAY']).is_socket()
 
+def prepare_flatpak_entries():
+    applications = scratch / 'data/applications'
+    entries = [applications / desktop_id for desktop_id in flatpak_ids]
+    until(lambda _state: all(entry.is_file() for entry in entries), description='generated Flatpak provider entries')
+    for entry, (_, _, app_name), fixture_class in zip(entries, flatpak_providers, fixture_classes):
+        contents = entry.read_text()
+        wm_class = f'StartupWMClass=chrome-{app_name}-Default'
+        assert wm_class in contents.splitlines(), (entry, contents)
+        # Point the generated entries at the local app windows for this probe.
+        temporary = entry.with_suffix('.tmp')
+        temporary.write_text(contents.replace(wm_class, f'StartupWMClass={fixture_class}'))
+        temporary.replace(entry)
+
+    last_entries = None
+
+    def loopback_entries_indexed(_state):
+        nonlocal last_entries
+        last_entries = command('provider-apps', classes=fixture_classes, windows=[])['entries']
+        return last_entries == flatpak_ids
+
+    # Shell rebuilds the index asynchronously before emitting installed-changed.
+    try:
+        until(loopback_entries_indexed, description='Shell has indexed the loopback StartupWMClass values')
+    except AssertionError:
+        print(f'Last provider entries for {fixture_classes} were {last_entries!r}, expected {flatpak_ids}',
+              file=sys.stderr, flush=True)
+        print(f'Directory listing for {applications} is {sorted(entry.name for entry in applications.iterdir())}',
+              file=sys.stderr, flush=True)
+        raise
+
+
+def flatpak_gates(gemini, chatgpt):
+    claude_request = launch('third-provider', provider='claude')
+    _, claude = placed(claude_request)
+    ready, = [message for message in messages(snapshot) if message.get('engine') == 'chromium']
+    assert ready.get('flatpak') == chromium_id, ready
+    windows = [gemini, chatgpt, claude]
+    assert all(window['pid'] == ready['pid'] for window in windows), (windows, ready)
+    print(f"G1 PASS: each Flatpak window has the ready host PID {ready['pid']}", flush=True)
+    for provider in ('chatgpt', 'claude'):
+        fallback = any(message.get('stage') == 'fallback-window' and message.get('provider') == provider
+                       for message in messages(snapshot))
+        print(f"G2 {provider}: {'Target.createTarget fallback' if fallback else '--app relaunch'}", flush=True)
+    apps = command('provider-apps', classes=fixture_classes, windows=[window['id'] for window in windows])
+    assert apps['windows'] == flatpak_ids, f"G3: expected {flatpak_ids}, got {apps['windows']}; windows={windows}"
+    print(f"G3 PASS: each Flatpak window resolves to its own Shell app ({', '.join(apps['windows'])})", flush=True)
+
+
+def launch_cases():
     first = launch('first')
     first_receipt, first_window = placed(first)
     placement = next(entry for entry in snapshot['providers'] if entry['window'] == first_window['id'])
@@ -953,7 +1060,11 @@ try:
                    for message in messages(snapshot))
     print(f"PASS 3 second provider opens and places a new {'DevTools fallback' if fallback else 'app'} window; "
           f"wm_class={third_window['wm_class']!r} title={third_window['title']!r}", flush=True)
+    return first_window, third_window
 
+
+def native_cases():
+    global startup_destination, orphan_process
     startup_destination = f'{base}/fixture?provider=gemini&tag=after-startup&mode=accept'
     redirect_startup.set()
     configure(fixture=dict(startupUrl=f'{base}/startup'))
@@ -1549,8 +1660,33 @@ try:
     assert logged, failures
     assert all(re.fullmatch(r'Glint: (gemini|chatgpt|claude) hand-off failed: ([a-z-]+)', warning) and
                warning.rsplit(': ', 1)[-1] in reasons for warning in logged), logged
+
+
+signal.signal(signal.SIGTERM, interrupted)
+signal.signal(signal.SIGINT, interrupted)
+failed = False
+try:
+    shell = subprocess.Popen([gnome_shell, '--headless', '--virtual-monitor', '1366x1000',
+                              '--virtual-monitor', '1000x700', '--no-x11',
+                              '--wayland-display=' + os.environ['WAYLAND_DISPLAY']],
+                             env=shell_env, stdout=log, stderr=log)
+    # First command can be queued before the driver loads; wait for real features too.
+    command('status', timeout=25)
+    until(lambda state: state['state'] == 1 and state['available'] and state['desktop'],
+          description='Andromeda magic-pointer and desktop')
+    assert (Path(os.environ['XDG_RUNTIME_DIR']) / os.environ['WAYLAND_DISPLAY']).is_socket()
+
+    if flatpak_dir:
+        prepare_flatpak_entries()
+    gemini, chatgpt = launch_cases()
+    if flatpak_dir:
+        flatpak_gates(gemini, chatgpt)
+    else:
+        native_cases()
     stop_shell()
     wait_dead(set(owned), time.monotonic() + 5)
+    if flatpak_dir:
+        assert not (profile / 'glint-drops').exists(), 'The helper left its drop directory after shutdown'
 except BaseException:
     failed = True
     print('FAIL: latest Shell facts:\n' + json.dumps(snapshot, indent=2), file=sys.stderr, flush=True)

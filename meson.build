@@ -55,23 +55,34 @@ custom_target('build-info', output: 'build-info.json',
   install: true, install_dir: extension_dir, install_mode: 'rw-r--r--')
 
 wallpaper_dir = datadir / 'backgrounds/andromeda'
-stock_wallpaper = 'andromeda-prism-ember.xml'
-wallpaper_xml = wallpaper_dir / stock_wallpaper
-wallpaper_template = datadir / 'andromeda' / stock_wallpaper
+prism_ember_wallpaper = 'andromeda-prism-ember.xml'
+outline_wallpaper = 'andromeda-outline.xml'
+wallpaper_xml = wallpaper_dir / prism_ember_wallpaper
+wallpaper_template = datadir / 'andromeda' / prism_ember_wallpaper
+outline_xml = wallpaper_dir / outline_wallpaper
+outline_template = datadir / 'andromeda' / outline_wallpaper
 wallpaper_calendar = helper_dir / 'wallpaper-calendar.py'
 install_data(
   'data/backgrounds/andromeda/prism-light.jxl',
   'data/backgrounds/andromeda/prism-dark.jxl',
   'data/backgrounds/andromeda/ember-light.jxl',
   'data/backgrounds/andromeda/ember-dark.jxl',
+  'data/backgrounds/andromeda/prism-beta-outline-light.jxl',
+  'data/backgrounds/andromeda/prism-beta-outline-dark.jxl',
+  'data/backgrounds/andromeda/ember-beta-outline-light.jxl',
+  'data/backgrounds/andromeda/ember-beta-outline-dark.jxl',
   install_dir: wallpaper_dir, install_mode: 'rw-r--r--')
-configure_file(input: 'data/backgrounds/andromeda/andromeda-prism-ember.xml',
-  output: stock_wallpaper, copy: true,
-  install_dir: datadir / 'andromeda', install_mode: 'rw-r--r--')
+foreach wallpaper : [prism_ember_wallpaper, outline_wallpaper]
+  configure_file(input: 'data/backgrounds/andromeda' / wallpaper,
+    output: wallpaper, copy: true,
+    install_dir: datadir / 'andromeda', install_mode: 'rw-r--r--')
+endforeach
 install_data('packaging/wallpaper-calendar.py',
   install_dir: helper_dir, install_mode: 'rw-r--r--')
 meson.add_install_script(python, '-I', files('packaging/wallpaper-calendar.py'),
   wallpaper_template, wallpaper_xml, '--meson-install')
+meson.add_install_script(python, '-I', files('packaging/wallpaper-calendar.py'),
+  outline_template, outline_xml, '--meson-install')
 
 systemd = dependency('systemd', required: false)
 systemd_system_dir = '/usr/lib/systemd/system'
@@ -82,7 +93,7 @@ endif
 configure_file(input: 'data/systemd/andromeda-wallpaper.service.in',
   output: 'andromeda-wallpaper.service',
   configuration: {'HELPER': wallpaper_calendar, 'TEMPLATE': wallpaper_template,
-    'WALLPAPER': wallpaper_xml},
+    'WALLPAPER': wallpaper_xml, 'OUTLINE_TEMPLATE': outline_template, 'OUTLINE_WALLPAPER': outline_xml},
   install_dir: systemd_system_dir, install_mode: 'rw-r--r--')
 install_symlink('andromeda-wallpaper.service', pointing_to: '../andromeda-wallpaper.service',
   install_dir: systemd_system_dir / 'graphical.target.wants')
@@ -90,7 +101,7 @@ install_symlink('andromeda-wallpaper.service', pointing_to: '../andromeda-wallpa
 install_data('data/gnome-background-properties/andromeda.xml',
   install_dir: datadir / 'gnome-background-properties', install_mode: 'rw-r--r--')
 meson.add_install_script(python, '-I', files('packaging/compile-schemas.py'),
-  glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os', wallpaper_xml)
+  glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os', wallpaper_xml, outline_xml)
 
 system_schemas_dir = datadir / 'glib-2.0/schemas'
 install_data('data/glib-2.0/20_andromeda.gschema.override',
@@ -275,5 +286,5 @@ endif
 meson.add_install_script(python, '-I', files('packaging/install-manifest.py'),
   helper_dir, '--tree', extension_dir, '--tree', datadir / 'sounds/andromeda-os',
   installed_cursors, shared_install_sources,
-  wallpaper_xml, '--firefox-source', firefox_policy_source,
+  wallpaper_xml, outline_xml, '--firefox-source', firefox_policy_source,
   skip_if_destdir: true)

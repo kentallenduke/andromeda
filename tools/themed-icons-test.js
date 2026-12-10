@@ -1115,11 +1115,11 @@ const code = source.replace(/^import .*;\n/gm, '').replaceAll('export function '
 const deskIconSource = new TextDecoder().decode(root.resolve_relative_path('lib/deskIcon.js').load_contents(null)[1])
     .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const RESIZE_FILL = 1;
-const {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon, deferIconScales} = new Function(
+const {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon, deferIconScales, setShellVariant} = new Function(
     'Atk', 'Clutter', 'Cogl', 'Gio', 'GdkPixbuf', 'GLib', 'GObject', 'St', 'Main', 'global', 'generateThemedMask',
     'io', 'findChromiumMonochrome', 'isWebApp', 'shippedThemedIcon', 'themedIconNames', 'appIcon', 'currentApp', 'watchAppIdentity',
     'cancelImage', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback', 'withImageFallback', 'generateIconShapeMask', 'iconShapeRadii',
-    `${shellStyleBindings}\nsetDynamicShell(true);\n${deskIconSource}\n${code}\nreturn {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon, deferIconScales};`)(
+    `${shellStyleBindings}\nsetDynamicShell(true);\n${deskIconSource}\n${code}\nreturn {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon, deferIconScales, setShellVariant};`)(
     {StateType: {HORIZONTAL: 1}}, {BinLayout: class {}, FixedLayout: class {}, Actor, Text, ActorAlign: {CENTER: 1},
         ContentGravity: {RESIZE_FILL}}, {PixelFormat: {RGBA_8888: 1, RGB_888: 2}}, Gio, GdkPixbuf, glib,
     {Object: GObject.Object, registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1},
@@ -1343,6 +1343,12 @@ sessionMode.colorScheme = 'force-dark';
 sessionMode.emit('updated');
 await flush();
 assert(!webView.classes.has('andromeda-themed-icons-light'), 'force-dark session overrides prefer-light');
+for (const [variant, expected] of [[true, true], [false, true], [null, false]]) {
+    setShellVariant(variant);
+    await flush();
+    assert(webView.classes.has('andromeda-themed-icons-light') === expected,
+        `Detached icon plates update their light class for palette ${variant}`);
+}
 sessionMode.colorScheme = 'prefer-dark';
 sessionMode.emit('updated');
 await flush();

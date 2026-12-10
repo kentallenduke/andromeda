@@ -336,8 +336,8 @@ export class MagicPointerSetup {
                 this._gap(8);
             }
             this._content.add_child(this._label(step === 'browser'
-                ? "Flatpak and Snap versions can't be used."
-                : "Flatpak and Snap versions can't be used. Without a Chromium browser, Glint uses a basic WebKit window, and Gemini may hang in it.", 'note'));
+                ? "Snap versions can't be used."
+                : "Snap versions can't be used. Without a Chromium browser, Glint uses a basic WebKit window, and Gemini may hang in it.", 'note'));
             this._gap(24);
             const actions = [['Close', () => this.dismiss()]];
             if (step === 'chromium')

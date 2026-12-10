@@ -20,12 +20,14 @@ import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js'
 
 import {acquireMediaController, releaseMediaController, MediaCard} from './media.js';
 import {loadWallpaper, resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
-import {watchStockSlideshow, unwatchStockSlideshow, STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
+import {watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '../lib/wallpaperSlides.js';
 import {supportsDarkText, wallpaperRegion} from './statusBar.js';
 import {makeSwipeDismissable} from './swipeDismiss.js';
 import {removeWallpaperBlur} from '../lib/wallpaperBlur.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {WeatherBadge} from '../lib/weather.js';
+import {GlanceBadge} from '../lib/clockFormat.js';
+import {retainGlanceSource} from '../lib/glanceSource.js';
 import {parseClockSettings} from '../lib/lockClockFaces.js';
 import {createCurtain, syncCurtainClock, sizeCurtain, allocateCurtain, curtainProgress, easeCurtain,
     createCurtainScrim, syncCurtainVeil, syncCurtainBackdrop, setCurtainClockFace, CLOCK_PADDING,
@@ -210,7 +212,7 @@ function watchLockWallpaper(changed = null) {
     iface.connectObject('changed::color-scheme', load, owner);
     watchStockSlideshow(owner, () => {
         const dark = iface.get_string('color-scheme') === 'prefer-dark';
-        if (background.get_string(dark ? 'picture-uri-dark' : 'picture-uri') === STOCK_WALLPAPER_URI)
+        if (isStockWallpaperUri(background.get_string(dark ? 'picture-uri-dark' : 'picture-uri')))
             load();
     });
     loginManager.connectObject('prepare-for-sleep', (_manager, suspending) => {
@@ -228,7 +230,7 @@ function watchLockWallpaper(changed = null) {
 
 // One unlock dialog dressed as Android's lock screen.
 class LockScreen {
-    constructor(dialog, extensionPath, settings, media, avatars, unlockAnimation) {
+    constructor(dialog, extensionPath, settings, media, avatars, unlockAnimation, glanceSource) {
         this.dialog = dialog;
         this._alive = true;
         this._mainBox = dialog._stack.get_parent();
@@ -272,6 +274,10 @@ class LockScreen {
         ({large: this.large, date: this.date, lockIcon: this.lockIcon, charging: this.charging} = this._curtain);
         this._weather = new WeatherBadge('chromeos-lock-date chromeos-lock-weather', () => this._syncClock());
         this.date.get_parent().add_child(this._weather.actor);
+        this._glanceSource = glanceSource;
+        this._glance = new GlanceBadge('chromeos-lock-date chromeos-lock-weather');
+        this.date.get_parent().add_child(this._glance.actor);
+        glanceSource.connectObject('changed', () => this._syncClock(), this);
         dialog._clock._hint.hide();
 
         for (const actor of [this.large, this.lockIcon, this.charging])
@@ -374,7 +380,14 @@ class LockScreen {
             }
         }, this);
 
-        dialog._clock._wallClock.connectObject('notify::clock', () => this._syncClock(), this);
+        dialog._clock._wallClock.connectObject('notify::clock', () => {
+            this._glanceSource.tick();
+            this._syncClock();
+        }, this);
+        dialog.connectObject('notify::mapped', () => {
+            if (dialog.mapped)
+                this._syncClock();
+        }, this);
         this._interface.connectObject('changed::clock-format', () => this._syncClock(), this);
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._themeContext.connectObject('notify::scale-factor', () => this._syncLargeSize(),
@@ -766,7 +779,11 @@ class LockScreen {
     _syncClock() {
         if (!this._alive || !this.dialog.get_stage())
             return;
-        const now = syncCurtainClock(this._curtain, this._interface, this._weather);
+        const texts = this._glanceSource.current;
+        const glance = texts.lock;
+        this._glance.sync(texts.lockTitle, texts.lockStatus);
+        this._weather.setSuppressed(!!glance);
+        const now = syncCurtainClock(this._curtain, this._interface, this._weather, glance);
         for (const state of this._rows.values())
             this._syncRowTimes(state, now);
     }
@@ -1211,6 +1228,8 @@ class LockScreen {
     // restore is false when the dialog itself is going away.
     destroy(restore = true) {
         this._alive = false;
+        this._glanceSource.disconnectObject(this);
+        this.dialog.disconnectObject(this);
         if (this._clockFaceLater)
             global.compositor.get_laters().remove(this._clockFaceLater);
         this._clockFaceLater = 0;
@@ -1329,6 +1348,7 @@ export class LockScreenFeature {
     enable() {
         this._enabled = true;
         const feature = this;
+        this._glance = retainGlanceSource(this._settings);
         this._media = acquireMediaController();
         this._stopWallpaper = watchLockWallpaper();
         const avatars = this._avatars = new Map();
@@ -1389,7 +1409,8 @@ export class LockScreenFeature {
                 message.destroy();
             box._players.clear();
             box._updateVisibility();
-            const lock = new LockScreen(dialog, this._extension.path, this._settings, this._media, avatars, this._unlockAnimation);
+            const lock = new LockScreen(dialog, this._extension.path, this._settings, this._media, avatars,
+                this._unlockAnimation, this._glance.source);
             locks.set(dialog, lock);
             notificationLocks.set(box, lock);
             lock.setPowerSaver(this._powerSaver.active);
@@ -1514,6 +1535,7 @@ export class LockScreenFeature {
         this._locks.clear();
         this._avatars.clear();
         this._notificationLocks.clear();
+        this._glance.release();
         releaseMediaController();
         for (const field of Object.keys(this))
             this[field] = null;

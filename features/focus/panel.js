@@ -15,7 +15,8 @@ import {stable, stableTree} from '../../lib/a11y.js';
 import {FocusDial} from '../../lib/focusDial.js';
 import {clampDuration, stepDuration, stepBreak, pomodoroNextText, transitionStrings,
     durationText, MINUTE} from '../../lib/focusModel.js';
-import {circularProgressGeometry} from '../../lib/focusProgress.js';
+import {stadiumPath} from '../../lib/focusProgress.js';
+import {dimWhenInsensitive} from '../../lib/insensitiveOpacity.js';
 
 const column = style => stable(new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
     style_class: style, x_expand: true}));
@@ -50,6 +51,7 @@ const button = (text, action, {tonal = false, icon = null, accessibleName = text
     contents.add_child(title);
     const actor = stable(new St.Button({child: contents, accessible_name: accessibleName, can_focus: true, x_expand: true,
         style_class: `andromeda-focus-button ${tonal ? 'andromeda-focus-tonal' : 'andromeda-focus-filled'}`}));
+    dimWhenInsensitive(actor, 0.38);
     actor.connect('clicked', action);
     return actor;
 };
@@ -66,6 +68,7 @@ const stepButton = (up, action, small = false) => {
     const actor = stable(new St.Button({label: up ? '+' : '−', can_focus: true, y_align: Clutter.ActorAlign.CENTER,
         style_class: small ? 'andromeda-focus-tonal andromeda-focus-step andromeda-focus-break-step'
             : 'andromeda-focus-tonal andromeda-focus-step'}));
+    dimWhenInsensitive(actor, 0.38);
     actor.connect('clicked', action);
     return actor;
 };
@@ -268,23 +271,33 @@ class FocusProgress extends St.DrawingArea {
     _paint() {
         const cr = this.get_context();
         const [width, height] = this.get_surface_size();
-        const diameter = Math.min(width, height);
-        const x = width / 2, y = height / 2;
         const node = this.get_theme_node();
         const paint = c => cr.setSourceRGBA(c.red / 255, c.green / 255, c.blue / 255, c.alpha / 255);
+        const trace = path => {
+            for (const {type, x, y, radius, start, end} of path) {
+                if (type === 'arc')
+                    cr.arc(x, y, radius, start, end);
+                else if (type === 'line')
+                    cr.lineTo(x, y);
+                else
+                    cr.moveTo(x, y);
+            }
+        };
         paint(node.get_color('-focus-fill'));
-        cr.arc(x, y, diameter / 2, 0, Math.PI * 2);
+        if (width === height)
+            cr.arc(width / 2, height / 2, width / 2, 0, Math.PI * 2);
+        else
+            trace(stadiumPath(width, height, 0, 1));
         cr.fill();
 
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const thickness = node.get_length('-focus-stroke');
-        const {active} = circularProgressGeometry(diameter, thickness, this.fraction, scale);
-        if (active) {
+        const active = stadiumPath(width, height, thickness / 2, this.fraction);
+        if (active.length && thickness > 0) {
             paint(node.get_foreground_color());
             cr.setLineWidth(thickness);
             cr.setLineCap(Cairo.LineCap.ROUND);
-            cr.arc(x, y, active.radius, active.start, active.end);
-            if (active.end - active.start === Math.PI * 2)
+            trace(active);
+            if (this.fraction >= 1)
                 cr.closePath();
             cr.stroke();
         }

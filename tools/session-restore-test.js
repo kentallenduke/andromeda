@@ -149,7 +149,7 @@ class Window extends Signals {
     close() { windows = windows.filter(window => window !== this); this.emit('unmanaged'); }
 }
 let additions = 0;
-const desks = {get count() { return manager.n_workspaces; }, get canAddDesk() { return this.count < 16; },
+const desks = {get count() { return manager.n_workspaces; }, get canAddDesk() { return this.count < 14; },
     addDesk() { if (!this.canAddDesk) return null; additions++; manager.n_workspaces++; return {}; }};
 const extension = {_features: new Map([['desks', desks]]), path: '/test-extension', openPreferences() { this.prefsOpened = true; }};
 const errors = [];
@@ -235,15 +235,20 @@ const scaled = placement(record({monitor: {index: 4, x: 100, y: 100, width: 1600
 equal(scaled, {monitor: 0, frame: {x: -700, y: 123, width: 400, height: 262}}, 'missing monitor uses primary and scales into work area');
 equal(placement(record({frame: {x: -2000, y: 4000, width: 5000, height: 2000}}), monitors, 0, area).frame,
     area(1), 'oversized frame is clamped inside work area');
-manager.n_workspaces = 15;
-const mapped = mapDesks([record({desk: 15}), record({desk: 19})], desks, manager);
-equal(manager.n_workspaces, 16, 'restore adds desk 16 synchronously through addDesk');
-equal(mapped.map(entry => [entry.desk, entry.overflow]), [[15, false], [15, true]], 'overflow lands on desk 16');
+manager.n_workspaces = 13;
+const mapped = mapDesks([record({desk: 13}), record({desk: 19})], desks, manager);
+equal(manager.n_workspaces, 14, 'restore adds desk 14 synchronously through addDesk');
+equal(mapped.map(entry => [entry.desk, entry.overflow]), [[13, false], [13, true]], 'overflow lands on desk 14');
 const before = additions;
 mapDesks([record({desk: 20})], desks, manager);
-assert(additions === before, 'second restore cannot create desk 17');
-equal(mapDesks([record({desk: 20})], null, manager)[0].desk, 15, 'desks off uses last stock workspace');
+assert(additions === before, 'second restore cannot create desk 15');
+equal(mapDesks([record({desk: 20})], null, manager)[0].desk, 13, 'desks off uses last stock workspace');
 equal(mapDesks([record({desk: 20})], desks, manager, 1)[0].desk, 1, 'template target overrides recorded desk');
+manager.n_workspaces = 16;
+const [saved, overflow] = mapDesks([record({desk: 15}), record({desk: 19})], desks, manager);
+equal([saved.desk, saved.overflow, overflow.desk, overflow.overflow, manager.n_workspaces],
+    [15, false, 15, true, 16], 'restore keeps existing desks above the limit');
+manager.n_workspaces = 14;
 cleanup();
 
 app = new App('Editor.desktop');
@@ -325,8 +330,8 @@ handle = launchRecords([record({desk: 19, state: 'maximized', minimized: true})]
 window = new Window(app); window.actor.mapped = true;
 shell.display.emit('window-created', window); await redraw();
 equal(await handle.done, {placed: 1, missing: 0, overflow: 1}, 'overflow is reported after placement');
-assert(handle.overflowDesk === 15, 'overflow report names the actual destination, even if a dynamic blank desk appears');
-assert(window.flags === 3 && window.minimized && window.desk === 15 && !window.activations,
+assert(handle.overflowDesk === 13, 'overflow report names the actual destination, even if a dynamic blank desk appears');
+assert(window.flags === 3 && window.minimized && window.desk === 13 && !window.activations,
     'floating frame, maximized state and minimized flag are applied without focus');
 cleanup();
 
@@ -345,7 +350,7 @@ window.app = app; window.actor.mapped = true; window.emit('shown');
 await redraw();
 equal(await handle.done, {placed: 1, missing: 0, overflow: 1}, 'desk removal during launch clamps to the current last desk');
 assert(window.desk === 1 && window.frame.width === 500, 'missing tiling feature falls back to saved floating frame');
-manager.n_workspaces = 16;
+manager.n_workspaces = 14;
 cleanup();
 
 app = new App('Editor.desktop');

@@ -18,19 +18,42 @@ function bounds(actor) {
     return {x, y, right: x + rect.get_width(), bottom: y + rect.get_height()};
 }
 
+// Spec 120: a share or update pill fills the bar between 6px margins, so it is as tall as the bar's other
+// highlights at every text scale (24px in the 36px bar below text scale 1).
+export function checkPillFillsBar(check, name, chip) {
+    const find = actor => actor.has_style_class_name?.('andromeda-share-chip-pill')
+        ? actor : actor.get_children().map(find).find(Boolean) ?? null;
+    const pill = find(chip);
+    // The bar itself must not grow for the pill: 36px at text scale 1, highlight + 12px above it (spec 120).
+    const textScale = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).get_double('text-scaling-factor');
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const highlight = Math.max(24, Math.round(24 * textScale)) * scale;
+    const bar = highlight + 12 * scale;
+    check(name, !!pill?.has_allocation() && Math.abs(pill.height - highlight) <= scale &&
+        Math.abs(Main.panel.height - bar) <= scale,
+    {height: pill?.height, highlight, bar: Main.panel.height, expectedBar: bar, scale}, true);
+}
+
 function checkLabelFits(check, name, label) {
     if (!label?.mapped || !label.has_allocation() || !label.get_paint_opacity()) {
         check(name, false, {text: label?.text, ready: false});
         return;
     }
-    const width = label.allocation.get_width();
+    const [width, height] = label.allocation.get_size();
     const [, naturalWidth] = label.get_preferred_width(-1);
     // A tile marquee allocates its label at full width and clips it to the slot.
     const parent = label.get_parent();
     const clipWidth = parent.clip_to_allocation ? parent.allocation.get_width() : width;
-    const ellipsized = label.clutter_text.get_layout().is_ellipsized();
-    check(name, !ellipsized && Math.min(width, clipWidth) + 1 >= naturalWidth,
-        {text: label.text, width, clipWidth, naturalWidth, ellipsized});
+    const clipHeight = parent.clip_to_allocation ? parent.allocation.get_height() : height;
+    const text = label.clutter_text;
+    const layout = text.get_layout();
+    const ellipsized = layout.is_ellipsized();
+    const wrapped = layout.is_wrapped();
+    const textWidth = wrapped ? layout.get_pixel_extents()[1].width / text.get_resource_scale() : naturalWidth;
+    const [, naturalHeight] = label.get_preferred_height(width);
+    check(name, !ellipsized && Math.min(width, clipWidth) + 1 >= textWidth &&
+        Math.min(height, clipHeight) + 1 >= naturalHeight,
+    {text: label.text, width, height, clipWidth, clipHeight, textWidth, naturalHeight, wrapped, ellipsized});
 }
 
 function hasButtonFocus(actor) {
@@ -151,11 +174,16 @@ function checkReceiveCardIcon(check, name, block, scale) {
     {stagePx: {card, icon, source, title: titleBox, body: bodyBox, buttons: buttonBoxes, rows}}, true);
 }
 
+// The page opens in ~0.7 s at normal load (a 500 ms crossfade), but the probe opens Quick Settings before its idle
+// style warm-up has run, and under parallel probe load (10-15 on 6 cores) the cold open took 4-8 s, on master
+// before and after spec 121 alike. Readiness is the check here; the time is logged with it.
+const PAGE_READY_MS = 10000;
+
 async function quickSharePageProbe(ext, feature, check, {paintFrame, poll, shot}) {
     const {_service: service, _tile: tile, _page: page} = feature;
     const qs = Main.panel.statusArea.quickSettings.menu;
     const details = ext.stateObj._features.get('quick-settings')._details;
-    const {actor: surface, helperLabel, noticeLabel} = page;
+    const {actor: surface, helperLabel, noticeLabel, sendButton, sendTextButton, receivedButton} = page;
     const card = surface.get_first_child();
     const pageReady = () => qs.isOpen && tile.menu.isOpen && details._active?.item === tile &&
         !details.transitioning && surface.mapped && surface.has_allocation() &&
@@ -172,12 +200,37 @@ async function quickSharePageProbe(ext, feature, check, {paintFrame, poll, shot}
         checkLabelFits(check, 'Quick Share: tile subtitle fits', subtitle);
         state.visibility = 'hidden';
         service.emit('changed');
+        const openStart = GLib.get_monotonic_time();
         tile.menu.open();
         await paintFrame();
-        const opened = await poll(pageReady, 3000);
-        check('Quick Share: details page opens and allocates', opened);
+        const opened = await poll(pageReady, PAGE_READY_MS);
+        check('Quick Share: details page opens and allocates', opened,
+            {ms: Math.round((GLib.get_monotonic_time() - openStart) / 1000)});
         if (!opened)
             return;
+        const tiles = [sendButton, sendTextButton, receivedButton];
+        const mapped = tiles.every(button => button.mapped);
+        check('Quick Share: tiles are all mapped', mapped,
+            tiles.map(button => ({name: button.accessible_name, mapped: button.mapped})));
+        if (mapped) {
+            const [files, copiedText, received] = tiles.map(bounds);
+            const filesWidth = files.right - files.x;
+            const copiedTextWidth = copiedText.right - copiedText.x;
+            const receivedWidth = received.right - received.x;
+            const tileGap = Math.max(files.x, copiedText.x) - Math.min(files.right, copiedText.right);
+            check('Quick Share: tiles Send files and Send copied text share a row at equal widths',
+                Math.abs(files.y - copiedText.y) <= 1 && Math.abs(filesWidth - copiedTextWidth) <= 1 && tileGap > 0,
+                {files, copiedText, tileGap});
+            check('Quick Share: tiles Received sits below and spans both Send tiles and their gap',
+                received.y >= Math.max(files.bottom, copiedText.bottom) &&
+                Math.abs(receivedWidth - (filesWidth + copiedTextWidth + tileGap)) <= 1,
+                {files, copiedText, received, tileGap});
+        }
+        for (const button of tiles) {
+            const title = button.get_child().get_children().find(child => child instanceof St.Label);
+            checkLabelFits(check, `Quick Share: tiles ${button.accessible_name} label fits`, title);
+        }
+        await shot('quick-share-page-tiles', surface, 8);
         const baseHeight = card.height;
         const gap = 8 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         check('Quick Share: missing BluetoothSupport hides the notice', !noticeLabel.visible && !noticeLabel.mapped);
@@ -191,7 +244,7 @@ async function quickSharePageProbe(ext, feature, check, {paintFrame, poll, shot}
             state.bluetoothSupport = support;
             service.emit('changed');
             await paintFrame();
-            const ready = await poll(pageReady, 3000);
+            const ready = await poll(pageReady, PAGE_READY_MS);
             check(`Quick Share: ${support} details page is ready to capture`, ready);
             check(`Quick Share: ${support} notice appears inside the card`, card.contains(noticeLabel) &&
                 noticeLabel.visible && noticeLabel.mapped && noticeLabel.height > 0 &&
@@ -352,6 +405,7 @@ async function checkNearbyChip(ext, feature, check, {
         const label = feature._nearbyChip?._label;
         check('Quick Share: the nearby chip says Device nearby', label?.text === 'Device nearby');
         checkLabelFits(check, 'Quick Share: nearby label fits', label);
+        checkPillFillsBar(check, 'Quick Share: nearby pill fills the bar', chip);
         pointAt(pointer, chip);
         await paintFrame();
         click();
@@ -595,6 +649,7 @@ async function quickShareReceiveProbe(ext, feature, check, {
         const chipReady = await poll(() => chip.mapped && chip.has_allocation() && chip.opacity === 255);
         const chipWidth = chipReady ? chip.width : 0;
         checkLabelFits(check, 'Quick Share: receive chip label fits', panel._chipLabel);
+        checkPillFillsBar(check, 'Quick Share: receive pill fills the bar', chip);
 
         window.make_fullscreen();
         if (!await poll(() => Main.layoutManager.primaryMonitor.inFullscreen)) {
@@ -734,7 +789,11 @@ async function quickShareReceiveProbe(ext, feature, check, {
         resultPanel.show(true);
         const [first, last] = dismissIds.map(transfer => resultPanel._blocks.get(transfer).dismiss);
         if (first && last) {
-            await poll(() => resultPanel.actor.opacity === 255);
+            // Dismissing mid-open would start the close fade from a partial opacity and scale.
+            const panel = resultPanel.actor;
+            check('Quick Share: the result panel finishes opening before the dismiss', await poll(() =>
+                panel.opacity === 255 && panel.scale_x === 1 && panel.scale_y === 1 &&
+                !['opacity', 'scale-x', 'scale-y'].some(property => panel.get_transition(property)), 5000));
             last.grab_key_focus();
             last.emit('clicked', 1);
             check('Quick Share: dismiss removes only its result and keeps the chip', !resultPanel._blocks.has(dismissIds[1]) &&
@@ -890,9 +949,14 @@ export async function quickShareProbe(ext, check, {
     const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const savedPointer = global.get_pointer().slice(0, 2);
     const gicon = new Gio.FileIcon({file: Gio.File.new_for_path(`${ext.path}/icons/andromeda-quick-share-symbolic.svg`)});
-    const createPanel = (adapter, selection) => new QuickSharePanel(adapter, selection, gicon, {
-        gicon: Gio.ThemedIcon.new('text-x-generic-symbolic'), count: (selection.files ?? selection.paths).length,
-    }, () => {}, null, null, keys => feature?._syncTargets(keys));
+    const createPanel = (adapter, selection) => {
+        const panel = new QuickSharePanel(adapter, selection, gicon, {
+            gicon: Gio.ThemedIcon.new('text-x-generic-symbolic'), count: (selection.files ?? selection.paths).length,
+        }, () => {}, null, null, keys => feature?._syncTargets(keys));
+        // Like the feature: the panel registers its chrome and chip only in attach().
+        panel.attach();
+        return panel;
+    };
     const animations = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     const motion = St.Settings.get();
@@ -934,6 +998,7 @@ export async function quickShareProbe(ext, check, {
             checkPanelMotion(check, 'send panel opens', surface, () => panel.start(), {opening: true, poll}),
             checkChipArrival(check, 'send', panel._chip, poll),
         ]);
+        checkPillFillsBar(check, 'Quick Share: send pill fills the bar', panel._chip);
         check('Quick Share: send opens with panel focus and no control focus ring', global.stage.key_focus === surface &&
             !hasButtonFocus(surface));
         await poll(() => surface.opacity === 255);

@@ -97,3 +97,22 @@ indicators: left box 0–207, right box clamped to 380–760 with a natural widt
   popup lists the hidden items and opens their menus pointing at the dots, items come back
   when dummies are removed, RTL, and no "Can't update stage views" lines in the shell log.
   No probe runs (user rule); add a probe step for the overnight sweep.
+
+## Rev 2026-12-09: a recording chip never collapses
+
+User 12-09: "keep the recording chip visible like ChromeOS". ChromeOS keeps its stop-recording tray button visible
+when the status area is short of room. Here, the status area is ranked (spec 06 Rev 2026-12-09) with the recording
+chips innermost, so they were the first items to collapse into the dots.
+
+- Never hidden, like Quick Settings: Andromeda's recording chip (`statusArea['andromeda-capture-recording']`) and the
+  stock `screenRecording` and `screenSharing` indicators, while they are visible. They stay visible and in their ranked
+  slot. Collapsing passes over them and hides the next item outward instead.
+- The helper in `lib/panelOverflow.js` takes a set of never-hide indices in place of the single index. If the
+  never-hide items alone are wider than the space, they stay visible and every other item hides. That is the same
+  rule as for Quick Settings alone.
+- The dots keep their place at the inner end of the visible items, which puts them just left of a visible recording
+  chip in LTR (mirrored in RTL). The popup lists only hidden items.
+- Nothing else changes: order, arrivals and the dots' look.
+
+Testing: `tools/panel-overflow-test.js` covers a never-hide item at the inner end with others collapsing past it,
+several never-hide items, and never-hide items alone over the width. A probe step for the overnight sweep is optional.

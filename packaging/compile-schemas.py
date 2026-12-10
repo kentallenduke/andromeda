@@ -80,7 +80,7 @@ def remove_stale_local_sound_theme(sound_theme):
 
 
 compiler = sys.argv[1]
-extension, sound_theme, wallpaper_xml = map(Path, sys.argv[2:])
+extension, sound_theme, *wallpaper_xmls = map(Path, sys.argv[2:])
 destdir = os.environ.get('DESTDIR', '')
 installed = Path(destdir + str(extension))
 try:
@@ -93,9 +93,9 @@ except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError)
     print('Warning: could not list installed files; stale files kept', file=sys.stderr)
 else:
     expected.update({extension / 'schemas/gschemas.compiled',
-                     extension / '.andromeda-admin-copy', sound_theme / '.andromeda-managed', wallpaper_xml})
+                     extension / '.andromeda-admin-copy', sound_theme / '.andromeda-managed', *wallpaper_xmls})
     ancestors = {parent for path in expected | directories for parent in path.parents}
-    for tree in (extension, sound_theme, wallpaper_xml.parent):
+    for tree in (extension, sound_theme, wallpaper_xmls[0].parent):
         prune(tree, destdir, expected, directories, ancestors)
 
 destination = installed / 'schemas'

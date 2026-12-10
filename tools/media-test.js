@@ -107,7 +107,7 @@ function art(url, ready = true) {
     return entry;
 }
 const methods = ['_syncArt', '_setArt', '_cancelArtDecode', '_disconnectArtUpdate', '_queueArtDecode', '_decodeArt', '_showArt',
-    '_finishArtFade', '_stopTimeline', '_destroy', '_syncNavigation', 'setPreview', '_syncInteractivity'];
+    '_finishArtFade', '_stopTimeline', '_destroy', '_syncNavigation', 'setPreview', '_syncInteractivity', '_dimButton'];
 const decodeRequests = [];
 const artHelpers = source.slice(source.indexOf('async function decodeMediaImage'), source.indexOf('// Repeated box blurs'));
 const Fixture = new Function('St', 'Clutter', 'global', 'GLib', 'Main', 'Atk', 'acquireArt', 'releaseArt', 'Gio', 'Cogl',
@@ -417,6 +417,31 @@ async function retryArtDecodes() {
 
 function navigation() {
     const card = fixture();
+    class Button extends Actor {
+        connect(signal, callback) {
+            if (signal === 'notify::reactive')
+                this.reactiveChanged = callback;
+        }
+    }
+    const buildButton = new Function('St', 'Clutter', `return {${method(cardSource, '_button')}}._button;`)(
+        {Button, Icon: Actor}, {...Clutter, ActorAlign: {CENTER: 0}});
+    const dimming = new Function(`return {${method(cardSource, '_dimButton')}, ${method(cardSource, 'setPreview')}};`)();
+    card._dimButton = dimming._dimButton;
+    card._buttons = [];
+    card._preview = false;
+    const previous = buildButton.call(card, 'media-skip-backward-symbolic', 'Previous track', () => {});
+    assert.equal(previous.opacity, 255, 'an available media button starts fully opaque');
+    previous.reactive = false;
+    previous.reactiveChanged();
+    assert.equal(previous.opacity, 102, 'an unavailable media button dims to 40 percent');
+    const host = {_buttons: card._buttons, _dimButton: dimming._dimButton, _preview: false, _locked: true,
+        _syncInteractivity() {}};
+    dimming.setPreview.call(host, true);
+    assert.equal(previous.opacity, 255, 'a preview card shows its off buttons at full strength');
+    dimming.setPreview.call(host, false);
+    assert.equal(previous.opacity, 102, 'leaving preview dims a button that stayed off');
+    const preview = buildButton.call({...card, _preview: true, _buttons: []}, 'media-skip-forward-symbolic', 'Next', () => {});
+    assert.equal(preview.opacity, 255, 'a button built for a preview card starts at full strength');
     for (const key of ['_previous', '_next', '_previousSlot', '_nextSlot', '_elapsed', '_total'])
         card[key] = {};
     card._syncNavigation();
@@ -728,6 +753,7 @@ function carousel() {
             for (const key of ['_open', '_device', '_pip', '_close', '_playPause', '_slider',
                 '_previous', '_next', '_previousSlot', '_nextSlot', '_elapsed', '_total'])
                 this[key] = new Widget();
+            this._buttons = [this._pip, this._close, this._playPause, this._previous, this._next];
             this._syncInteractivity();
         }
     }
@@ -1234,14 +1260,17 @@ function pillMarquee() {
         marqueeSource.slice(marqueeSource.indexOf('const LabelMarquee'), marqueeSource.indexOf('export function tileLabelsBox')) +
         'return LabelMarquee;')(Clutter, {Widget}, register, {...globals, compositor}, {SOURCE_REMOVE: 0},
         {LaterType: {BEFORE_REDRAW: 0}}, () => true, marqueeMotion);
-    const MediaPillBox = new Function('Clutter', 'St', 'GObject', 'global',
+    const panel = {height: 36};
+    const MediaPillBox = new Function('Clutter', 'St', 'GObject', 'Main',
         source.slice(source.indexOf('const MediaPillBox'), source.indexOf('let waveSnippet')) + 'return MediaPillBox;')(
-        Clutter, {...St, BoxLayout}, register, globals);
+        Clutter, {...St, BoxLayout}, register, {panel});
     const box = (x1, y1, x2, y2) => new Clutter.ActorBox({x1, y1, x2, y2});
     for (scale of [1, 2]) {
         for (const direction of [Clutter.TextDirection.LTR, Clutter.TextDirection.RTL]) {
+            panel.height = 36 * scale;
+            let titleHeight = 32 * scale;
             const label = new Actor({get_preferred_width: () => [0, 180 * scale],
-                get_preferred_height: () => [32 * scale, 32 * scale]});
+                get_preferred_height: () => [titleHeight, titleHeight]});
             const fade = {setGeometry(_width, _height, rtl) { this.rtl = rtl; }};
             const title = new LabelMarquee({direction, label, _copy: new Actor(), _repeatOnHover: true,
                 _themeContext: St.ThemeContext.get_for_stage(), _fadeWidth: 12, _fade: fade,
@@ -1277,6 +1306,10 @@ function pillMarquee() {
             title._timeline.progress = 0.25;
             title._timeline.signals['new-frame'](title._timeline);
             assert.equal(Math.sign(label.translation_x), titleRtl ? 1 : -1, 'the track direction sets the scroll direction');
+            panel.height = 48 * scale;
+            titleHeight = 54 * scale;
+            pill.allocate(box(30, 0, 30 + 140 * scale, 36 * scale));
+            assert.equal(title.allocation.get_height(), panel.height, 'a taller panel raises the title cap');
         }
     }
 }

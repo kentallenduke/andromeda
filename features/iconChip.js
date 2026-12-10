@@ -20,6 +20,7 @@ import {motionTime, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motio
 // A solid pill with a tinted copy of a top bar icon, grown over its button with the
 // battery charging chip's timings and easing (StatusBarSystemEventAnimator.kt). The pill's
 // color comes from the stylesheet, so dynamic color can theme it.
+const ICON_SIZE = 16;
 const HOLD_LENGTH = 1000;
 const fadeIn = cubicBezier(...STANDARD_DECELERATE);
 const fadeOut = cubicBezier(...STANDARD_ACCELERATE);
@@ -37,6 +38,7 @@ export class IconChip {
         this._width = 0;
         this._height = 0;
         this._pillWidth = 0;
+        this._iconSizeIdle = 0;
         this._actor = new St.Widget({
             reactive: false,
             opacity: 0,
@@ -52,7 +54,7 @@ export class IconChip {
         // texture when the chip first appears; recoloring on demand stutters.
         this.icon = new DeskIcon({
             style_class: 'chromeos-icon-chip-icon',
-            icon_size: 16,
+            icon_size: ICON_SIZE,
             opacity: 0,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
@@ -66,14 +68,16 @@ export class IconChip {
             this.icon = null;
             this._unbindIcon();
         }, this);
-        sourceIcon.connectObject('destroy', () => {
-            this._sourceIcon = null;
-            this._unbindIcon();
-        }, this);
+        sourceIcon.connectObject('notify::allocation', () => this._queueIconSizeSync(),
+            'destroy', () => {
+                this._sourceIcon = null;
+                this._unbindIcon();
+            }, this);
         this._actor.add_child(this._pill);
         this._actor.add_child(this.icon);
         Main.layoutManager.uiGroup.insert_child_above(this._actor, Main.layoutManager.panelBox);
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
+        this._syncIconSize();
         Main.layoutManager.connectObject('monitors-changed', () => this._queueReset(), this);
         this._themeContext.connectObject('notify::scale-factor', () => this._queueReset(), this);
     }
@@ -161,17 +165,50 @@ export class IconChip {
         return width > 0 && [x, y, width].every(Number.isFinite) ? {x, y, width} : null;
     }
 
+    _sourceIconSize() {
+        const source = this._sourceIcon;
+        if (!source.has_allocation())
+            return 0;
+        const box = source.get_theme_node().get_content_box(source.allocation);
+        const size = Math.round(Math.min(box.get_width(), box.get_height()));
+        return Number.isFinite(size) && size > 0 ? size : 0;
+    }
+
+    _queueIconSizeSync() {
+        if (!this.icon || this._iconSizeIdle)
+            return;
+        // Resize outside allocation so the mapped copy loads its texture before play.
+        this._iconSizeIdle = GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
+            this._iconSizeIdle = 0;
+            this._syncIconSize();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _syncIconSize() {
+        const size = Math.round(this._sourceIconSize() / this._themeContext.scaleFactor);
+        if (size > 0 && this.icon.icon_size !== size)
+            this.icon.icon_size = size;
+    }
+
     _place() {
         const button = this._buttonBounds();
         const panel = Main.panel.get_transformed_extents();
-        if (!button || ![panel.get_y(), panel.get_height()].every(Number.isFinite))
+        const panelHeight = panel.get_height();
+        if (!button || ![panel.get_y(), panelHeight].every(Number.isFinite))
             return false;
         const {scaleFactor} = this._themeContext;
-        this._height = CHIP_HEIGHT * scaleFactor;
+        const baseHeight = CHIP_HEIGHT * scaleFactor;
+        // Match the resting icon, which grows with the text scale.
+        const iconSize = this._sourceIconSize();
+        this._height = iconSize
+            ? Math.min(panelHeight, Math.max(baseHeight, Math.round(iconSize * CHIP_HEIGHT / ICON_SIZE)))
+            : baseHeight;
+        const heightRatio = Math.max(1, this._height / baseHeight);
         this._width = Math.max(this._height, Math.round(button.width));
-        this._minWidth = CHIP_MIN_ANIMATION_WIDTH * scaleFactor;
-        this._radius = CHIP_CORNER_RADIUS * scaleFactor;
-        this._buttonOffsetY = panel.get_y() - button.y + (panel.get_height() - this._height) / 2;
+        this._minWidth = Math.round(CHIP_MIN_ANIMATION_WIDTH * scaleFactor * heightRatio);
+        this._radius = Math.round(CHIP_CORNER_RADIUS * scaleFactor * heightRatio);
+        this._buttonOffsetY = panel.get_y() - button.y + (panelHeight - this._height) / 2;
         this._originX = Math.round(button.x + (button.width - this._width) / 2);
         this._originY = Math.round(button.y + this._buttonOffsetY);
         this._actor.set_size(this._width, this._height);
@@ -330,6 +367,10 @@ export class IconChip {
     }
 
     _unbindIcon() {
+        if (this._iconSizeIdle) {
+            GLib.source_remove(this._iconSizeIdle);
+            this._iconSizeIdle = 0;
+        }
         this._iconBinding?.unbind();
         this._iconBinding = null;
     }

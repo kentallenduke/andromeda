@@ -215,3 +215,74 @@ commands it can run).
   install the packed Hello sample through **Install widget**, add Hello, Uptime and Disk, resize
   each across its layout keys, light and dark, Refresh Uptime, remove Hello from the picker and see
   its instance leave the desktop, then reinstall. Journal: no CRITICAL, no JS ERROR.
+
+## Rev 1 (2026-12-09): Install widget card with help, tonal Notes and Battery icons
+
+User pick A from the mockups (https://claude.ai/artifact/7shTdRFHYxmByyWpZTDPn8). The separate
+"Install widget" window (Choose file / Choose folder / Cancel, no help) is replaced by a card inside
+the picker.
+
+**Install row selects like any row.** Clicking **Install widget** (or Enter/Space on it) checks that
+row, unchecks the others and shows the *start card* in the right pane. No helper process starts yet.
+The row stays checked for the whole install flow: the start card, "Checking widget…", the install
+card and any "Can't install: …" card. Selecting another row (`selectApp`) leaves the flow as today.
+The remove flow (Manage widgets) is unchanged and keeps its group row checked.
+
+**Start card** (same `andromeda-widget-install-card` surface, top to bottom):
+- Heading "Install a widget" (`andromeda-widget-local-title`).
+- Text "Add a widget someone shared with you, or one you're making." (`andromeda-widget-local-text`,
+  typographic apostrophe).
+- Two tiles, full width, `St.Button` with `can_focus`, 76 px minimum height, radius 24, tonal
+  background (the `andromeda-widget-create` colors), padding 0 20 0 14, content spacing 16:
+  a 48 px `andromeda-widget-featured-icon` circle with a 24 px glyph, a title (16 px, the app-title
+  style) over a wrapping subtitle (the app-subtitle style), and a trailing 16 px `go-next-symbolic`
+  (always that name: St loads Adwaita's `-rtl` variant itself in RTL).
+  - **Widget file**: `package-x-generic-symbolic`, subtitle "A packaged .andromeda-widget file".
+  - **Widget folder**: `folder-symbolic`, subtitle "A folder with manifest.json, for widgets you're making".
+  Hover and focus add the 8% on-color state layer (onSecondaryContainer over secondaryContainer),
+  as the app rows do: it lightens in dark mode and darkens in light mode. A tile or link that gets
+  keyboard focus scrolls into view in the right pane.
+- Note (`andromeda-widget-local-detail`, wrapping, 4 px side padding): "Only install widgets from
+  people you trust. Widgets that run programs list them before you install."
+- A wrapping row of two link buttons (flat, radius 20, padding 10 14, hover/focus wash like
+  `andromeda-widget-local-button`): a 16 px leading icon, a 14 px medium label, and a 14 px trailing
+  `andromeda-open-symbolic` at 63% opacity.
+  - **How to install widgets** (`help-browser-symbolic`) opens
+    `https://github.com/kentallenduke/andromeda/blob/stable/docs/widgets/INSTALL.md`.
+  - **Make your own widget** (`andromeda-widgets-symbolic`) opens
+    `https://github.com/kentallenduke/andromeda/blob/stable/docs/widgets/README.md`.
+  A link opens the URI in the default browser (`Gio.AppInfo.launch_default_for_uri_async` with
+  `global.create_app_launch_context`) and closes the picker. The installed extension has no `docs/`,
+  so the links go to the public repo.
+
+**Choosing.** A tile starts `widget-installer.js` with one argument, `file` or `folder`. The helper's
+only window is the chooser itself: a `Gtk.ApplicationWindow` titled "Choose widget file" / "Choose
+widget folder" holding a `Gtk.FileChooserWidget`, built like `quick-share-chooser.js` (header bar with
+**Cancel** at the start and a `suggested-action` **Choose** at the end; the `*.andromeda-widget`
+filter for files; activating a file chooses it). Not `Gtk.FileChooserNative`: GTK sends that to the
+file chooser portal, whose window belongs to another process, so the picker could not raise it, and
+with no portal it answers Cancel at once. The helper prints the chosen URI as JSON (or `null` on
+Cancel or close) and quits. The picker hides while the chooser is open and raises the chooser's window
+exactly as today (the window-created/shown handling stays: the chooser is the helper's window now).
+Cancel in the chooser brings the picker back with the start card. A chosen file or folder continues
+into the existing checking → install card flow unchanged, except that the install card's **Cancel**
+returns to the start card instead of the previous group. Leaving the flow while "Checking widget…"
+runs doesn't kill the check: its result is dropped and its staging folder deleted, as on a newer
+choice. A removal that finishes after the user moved on doesn't replace the current card.
+
+**Notes and Battery icons.** The Notes and Battery group rows use the generic tonal
+`andromeda-widget-app-icon` circle (no `note`/`battery` class, no blue) with their category glyphs
+(`andromeda-note-category-symbolic`, `andromeda-battery-category-symbolic`) at 28 px, like every
+other row (user, 2026-12-09). The `.andromeda-widget-app-icon.note` and `.battery` rules are removed
+from `stylesheet.css` and from `features/dynamicColor.js`.
+
+**Docs.** `docs/widgets/INSTALL.md` and the README.md section that mention **Choose file** /
+**Choose folder** describe the new card: choose **Install widget**, then **Widget file** or
+**Widget folder**.
+
+**Checks.** `widgets-test`, `widget-install-chooser-test` and `declarative-widgets-test` cover: the
+Install row checks and the others uncheck; the start card's tiles, note and links; a tile spawns
+the helper with `file`/`folder`; chooser cancel restores the start card; install-card Cancel returns
+to the start card; selecting another row unchecks Install; a link launches its URI and closes the
+picker; the Notes and Battery rows have no category class and a 28 px icon. Nested at 1.667 (light and dark) and
+Large Text: compare with the mockup's option A, then pick the packed Hello sample through Widget file.

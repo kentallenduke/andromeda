@@ -8,6 +8,7 @@ import Cairo from 'cairo';
 import * as Model from '../lib/focusModel.js';
 import * as Progress from '../lib/focusProgress.js';
 import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES} from '../lib/greeterScheme.js';
+import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 
 const {SECOND, MINUTE, ENDING_TIME, TRANSITION_TIME, clampDuration, stepDuration, clampBreak, stepBreak, FocusModel, FocusDnd,
     timerSchedule, focusStrings, focusAction, focusVisible, digitalTime, durationText, focusAllowsSource, pomodoroNextText} = Model;
@@ -15,41 +16,44 @@ let checks = 0;
 const assert = (value, message) => { if (!value) throw new Error(message); checks++; };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const near = (a, b) => Math.abs(a - b) < 1e-9;
-const fractions = [0, 0.01, 0.5, 0.97, 1];
-for (const scale of [1, 1.5, 2]) {
-    const diameter = 24 * scale, stroke = 2 * scale, radius = 11 * scale;
-    const noon = -Math.PI / 2, fullEnd = 3 * Math.PI / 2;
-    // Independent cap geometry: intersect the endpoint's cap circle with the ring.
-    const capAngle = Math.acos(1 - (stroke / 2) ** 2 / (2 * radius ** 2));
+const fractions = [0, 0.01, 0.25, 0.5, 0.97, 1];
+{
+    const {stadiumPath} = Progress;
+    const noon = -Math.PI / 2;
     for (const fraction of fractions) {
-        const {active, track, stop} = Progress.circularProgressGeometry(diameter, stroke, fraction, scale);
-        assert(Boolean(active) === (fraction > 0) && Boolean(track) === (fraction <= 0.5) && stop === null,
-            `circular ${fraction}: active/track visibility and no stop dot at scale ${scale}`);
-        if (active) {
-            assert(active.radius === radius && near(active.start, noon) &&
-                near(active.end, noon + fraction * 2 * Math.PI),
-            `circular ${fraction}: primary arc advances clockwise from noon by the elapsed fraction`);
-        }
-        if (fraction === 0) {
-            assert(track.radius === radius && near(track.start, noon) && near(track.end, fullEnd),
-                'circular zero: full unbroken track');
-        } else if (track) {
-            assert(track.radius === radius && track.end > track.start &&
-                near(track.start, active.end + 4 * scale / radius + 2 * capAngle) &&
-                near(track.end, fullEnd - 4 * scale / radius - 2 * capAngle),
-            `circular ${fraction}: track endpoints compensate for both round caps`);
-            assert(near((track.start - active.end - 2 * capAngle) * radius, 4 * scale) &&
-                near((active.start + 2 * Math.PI - track.end - 2 * capAngle) * radius, 4 * scale),
-            `circular ${fraction}: visible gap is 4dp along the circle at both ends`);
+        assert(same(stadiumPath(24, 24, 1, fraction), fraction === 0 ? [] : [
+            {type: 'arc', x: 12, y: 12, radius: 11, start: noon, end: noon + fraction * 2 * Math.PI},
+        ]), `a square ring follows the original circle at fraction ${fraction}`);
+    }
+    for (const [width, height] of [[32, 24], [24, 32]]) {
+        assert(stadiumPath(width, height, 1, 0).length === 0, 'zero progress has no outline');
+        for (const [fraction, endX, endY] of [[0.25, width - 1, height / 2], [0.5, width / 2, height - 1], [1, width / 2, 1]]) {
+            const [start, ...segments] = stadiumPath(width, height, 1, fraction);
+            assert(same(start, {type: 'move', x: width / 2, y: 1}), 'the stadium path starts at top center');
+            let {x, y} = start;
+            let length = 0;
+            for (const segment of segments) {
+                if (segment.type === 'arc') {
+                    const {radius, start: from, end: to} = segment;
+                    assert(radius === 11 && to > from && near(x, segment.x + radius * Math.cos(from)) &&
+                        near(y, segment.y + radius * Math.sin(from)), 'each clockwise arc continues at the tangent');
+                    x = segment.x + radius * Math.cos(to);
+                    y = segment.y + radius * Math.sin(to);
+                    length += radius * (to - from);
+                } else {
+                    assert(segment.type === 'line' && (near(x, segment.x) || near(y, segment.y)),
+                        'each straight segment follows the horizontal or vertical edge');
+                    length += Math.hypot(segment.x - x, segment.y - y);
+                    ({x, y} = segment);
+                }
+            }
+            assert(near(x, endX) && near(y, endY) && near(length, fraction * (16 + 22 * Math.PI)),
+                `the ${width}×${height} path covers ${fraction} of the inset perimeter clockwise`);
         }
     }
-}
-{
-    const geometry = Progress.circularProgressGeometry;
-    assert(same(geometry(200, 2, -1, 1), geometry(200, 2, 0, 1)) &&
-        same(geometry(200, 2, 2, 1), geometry(200, 2, 1, 1)), 'chip ring clamps elapsed fractions');
-    assert(same(geometry(0, 2, 0.5, 1), {active: null, track: null, stop: null}),
-        'empty chip ring allocation has no shapes');
+    assert(same(stadiumPath(32, 24, 1, -1), []) && same(stadiumPath(32, 24, 1, 2), stadiumPath(32, 24, 1, 1)),
+        'the stadium clamps elapsed fractions');
+    assert(stadiumPath(32, 0, 1, 0.5).length === 0, 'an empty ring allocation has no outline');
 }
 for (const [radius, lobes, depth] of [[84, 9, 0.08], [65.5, 7, 0.12]]) {
     const points = Progress.cookiePoints(radius, lobes, depth);
@@ -510,7 +514,8 @@ const clutter = {Orientation: {HORIZONTAL: 0, VERTICAL: 1}, ActorAlign: {FILL: 0
 let themeScale = 1;
 const st = {BoxLayout: Actor, Widget: Actor, Bin: Actor, Label, Button: Actor, Icon: Actor, Entry, DrawingArea: Actor,
     Settings: {get: () => animation}, ReducedMotion: {REDUCE: 1},
-    ThemeContext: {get_for_stage: () => ({scale_factor: themeScale})}};
+    ThemeContext: {get_for_stage: () => ({scale_factor: themeScale})},
+    Side: {LEFT: 'left', TOP: 'top', RIGHT: 'right', BOTTOM: 'bottom'}};
 const pango = {SCALE: Pango.SCALE, EllipsizeMode: {NONE: 0, END: 1}, WrapMode: {WORD_CHAR: 1}, Alignment: {CENTER: 1}};
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -733,8 +738,8 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
             const option = style('andromeda-focus-row andromeda-focus-switch-row', states);
             const expected = stateColors[i] ?? row;
             assert(tonal['background-color'] === expected && option['background-color'] === expected &&
-                tonal['box-shadow'] === (focus ? `inset 0 0 0 2px ${primary}` : undefined) &&
-                tonal.opacity === (i === 5 ? '0.38' : undefined), 'round step buttons share option fills and keep focus and disabled states');
+                tonal['box-shadow'] === (focus ? `inset 0 0 0 2px ${primary}` : undefined),
+            'round step buttons share option fills and show their focus ring');
         }
         assert(style('andromeda-focus-button andromeda-focus-tonal')['background-color'] === row &&
             style('andromeda-focus-button andromeda-focus-filled')['background-color'] === primary,
@@ -833,9 +838,9 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
             buttons[role] = container;
             place({container}, role);
         }
-        assert([buttons.clipboard, buttons['magic-pointer'], buttons.focus, buttons.notifications, settings]
+        assert([buttons.focus, buttons.clipboard, buttons['magic-pointer'], buttons.notifications, settings]
             .every((actor, index) => box.children[index] === actor),
-            'Focus stays immediately left of the bell across asynchronous feature order');
+            'Focus stays left of clipboard on the Stash side, with the bell next to Quick Settings across enable orders');
     }
 }
 const laters = new Map();
@@ -849,7 +854,7 @@ const compositor = {get_laters: () => ({
     },
     remove(id) { assert(laters.delete(id), 'remove an existing Meta later'); },
 })};
-const common = {...Model, ...Progress, Cairo, global: {stage: {}, compositor},
+const common = {...Model, ...Progress, Cairo, dimWhenInsensitive, global: {stage: {}, compositor},
     Atk: {StateType: {}, Role: {SWITCH: 1}}, Clutter: clutter, GLib: glib, Meta,
     GObject: {registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}}, St: st,
     stable: actor => actor, stableTree: actor => actor};
@@ -883,30 +888,39 @@ for (const scale of [1, 2]) {
             get_color: property => property === '-focus-accent' ? ink : track, get_length: () => 2 * scale}),
     });
     const fill = {...ink, alpha: 66};
-    const width = 28 * scale, height = 24 * scale;
-    const x = width / 2, y = height / 2;
-    for (const fraction of fractions) {
-        const cr = new Cairo.Context(new Cairo.ImageSurface(Cairo.Format.ARGB32, width, height));
-        const calls = [];
-        const context = Object.fromEntries(['setSourceRGBA', 'arc', 'fill', 'setLineWidth', 'setLineCap', 'closePath', 'stroke',
-            '$dispose'].map(method => [method, (...args) => {
-            calls.push([method, ...args]);
-            cr[method](...args);
-        }]));
-        FocusProgress.prototype._paint.call({fraction, get_context: () => context, get_surface_size: () => [width, height],
-            get_theme_node: () => ({get_foreground_color: () => ink, get_color(property) {
-                assert(property === '-focus-fill', 'the panel ring reads the disc fill');
-                return fill;
-            }, get_length: () => 2 * scale})});
+    const height = 24 * scale;
+    for (const width of [height, 32 * scale]) {
+        const x = width / 2, y = height / 2;
+        const trace = (inset, fraction) => Progress.stadiumPath(width, height, inset, fraction).map(segment => {
+            if (segment.type === 'arc')
+                return ['arc', segment.x, segment.y, segment.radius, segment.start, segment.end];
+            return [segment.type === 'line' ? 'lineTo' : 'moveTo', segment.x, segment.y];
+        });
+        for (const fraction of fractions) {
+            const cr = new Cairo.Context(new Cairo.ImageSurface(Cairo.Format.ARGB32, width, height));
+            const calls = [];
+            const context = Object.fromEntries(['setSourceRGBA', 'arc', 'moveTo', 'lineTo', 'fill', 'setLineWidth',
+                'setLineCap', 'closePath', 'stroke', '$dispose'].map(method => [method, (...args) => {
+                calls.push([method, ...args]);
+                cr[method](...args);
+            }]));
+            FocusProgress.prototype._paint.call({fraction, get_context: () => context, get_surface_size: () => [width, height],
+                get_theme_node: () => ({get_foreground_color: () => ink, get_color(property) {
+                    assert(property === '-focus-fill', 'the panel ring reads the accent fill');
+                    return fill;
+                }, get_length: () => 2 * scale})});
 
-        const source = ({red, green, blue, alpha}) => ['setSourceRGBA', red / 255, green / 255, blue / 255, alpha / 255];
-        assert(same(calls.slice(0, 3), [source(fill), ['arc', x, y, height / 2, 0, 2 * Math.PI], ['fill']]),
-            'the accent disc is filled to the outer edge before the arc');
-        const stroke = fraction > 0 ? [source(ink), ['setLineWidth', 2 * scale], ['setLineCap', Cairo.LineCap.ROUND],
-            ['arc', x, y, 11 * scale, -Math.PI / 2, -Math.PI / 2 + fraction * 2 * Math.PI],
-            ...(fraction === 1 ? [['closePath']] : []), ['stroke']] : [];
-        assert(same(calls.slice(3), [...stroke, ['$dispose']]),
-            `the disc has only the active arc at fraction ${fraction}, closed at full progress`);
+            const source = ({red, green, blue, alpha}) => ['setSourceRGBA', red / 255, green / 255, blue / 255, alpha / 255];
+            const fillPath = width === height ? [['arc', x, y, height / 2, 0, 2 * Math.PI]] : trace(0, 1);
+            assert(same(calls.slice(0, fillPath.length + 2), [source(fill), ...fillPath, ['fill']]),
+                'the accent fill reaches the outer edge before the stroke');
+            const activePath = width === height ?
+                [['arc', x, y, 11 * scale, -Math.PI / 2, -Math.PI / 2 + fraction * 2 * Math.PI]] : trace(scale, fraction);
+            const stroke = fraction > 0 ? [source(ink), ['setLineWidth', 2 * scale], ['setLineCap', Cairo.LineCap.ROUND],
+                ...activePath, ...(fraction === 1 ? [['closePath']] : []), ['stroke']] : [];
+            assert(same(calls.slice(fillPath.length + 2), [...stroke, ['$dispose']]),
+                `the ${width}×${height} chip draws only the active outline at fraction ${fraction}, closed at full progress`);
+        }
     }
     for (const [diameter, mode, fraction] of [[200, 'ready', 0], [200, 'active', 0], [168, 'active', 0.65], [168, 'ending', 1]]) {
         const dial = new FocusDial({diameter, entry: mode === 'ready' ? new Entry() : null});
@@ -996,13 +1010,42 @@ const env = {...common, GLib: glib, Gio: gio, Main: main, PanelMenu: {Button: Pa
     focusAvailability: new Signals(), cancelQuickSettingsOpen() {},
     openQuickSettings(_owner, _extension, then) { qs.menu.open(); then(); },
     addSoftShadow() {}, motionTime: value => value, placeInStatusArea() {},
+    addCompactButton(button) { button.add_style_class_name('chromeos-compact-button'); },
     configureShadeReveal: (menu, options) => {
         menu.reveal = options;
         return {destroy() { delete menu.reveal; }};
     },
     themeSound: (name, fallback) => { themeRequests.push([name, fallback]); return themeResult ?? name; },
     global: {display: {get_sound_player: () => ({play_from_theme: (...args) => sounds.push(args)})}}};
-const Feature = new Function(...Object.keys(env), `${strip(read('features/focus.js'))}\nreturn FocusFeature;`)(...Object.values(env));
+const {FocusFeature: Feature, FocusChipLayout} = new Function(...Object.keys(env),
+    `${strip(read('features/focus.js'))}\nreturn {FocusFeature, FocusChipLayout};`)(...Object.values(env));
+{
+    const layout = new FocusChipLayout();
+    const box = (x1, y1, width, height) => new clutter.ActorBox({x1, y1, x2: x1 + width, y2: y1 + height});
+    for (const scale of [1, 2]) {
+        themeScale = scale;
+        const border = 6 * scale, panelHeight = 36 * scale;
+        for (const textScale of [0.75, 1, 1.5]) {
+            const iconSize = 16 * textScale * scale, contentSize = iconSize + 8 * scale;
+            const button = {allocation: box(120, 4, contentSize + 2 * border, panelHeight),
+                get_theme_node: () => ({get_border_width: () => border})};
+            const ring = {visible: true, allocate(allocation) { this.allocation = allocation; }};
+            const icon = {get_preferred_size: () => [iconSize, iconSize, iconSize, iconSize], allocate: ring.allocate};
+            const contentY = Math.max(0, (panelHeight - contentSize) / 2);
+            const content = {allocation: box(border, contentY, contentSize, Math.min(contentSize, panelHeight)),
+                get_children: () => [ring, icon], get_last_child: () => icon, get_parent: () => button};
+            assert(same(layout.vfunc_get_preferred_width(content), [contentSize, contentSize]) &&
+                same(layout.vfunc_get_preferred_height(content), [contentSize, contentSize]),
+            'the chip content prefers the natural icon size plus 8 logical px in both dimensions');
+            layout.vfunc_allocate(content);
+            assert(same(ring.allocation, box(0, border - contentY, contentSize, 24 * scale)),
+                `the ring covers the padding box at text scale ${textScale} and scale factor ${scale}`);
+            assert(same(icon.allocation, box(4 * scale, (panelHeight - iconSize) / 2 - contentY, iconSize, iconSize)),
+                'the icon stays centered at its natural size');
+        }
+    }
+    themeScale = 1;
+}
 const smallMethod = read('features/qsEdit.js').match(/^    _small\(record, small\) \{[\s\S]*?^    }/m)[0];
 const resizeFocus = new Function(`return {${smallMethod}}._small;`)();
 const initial = {'focus-duration': 25, 'focus-dnd': true, 'focus-pinned': true, 'focus-used': false,
@@ -1579,8 +1622,12 @@ assert(read('features/qsDetails.js').includes("FocusToggle: ['Focus', '']") &&
         feature.editBreak(long, 1);
         assert(!steps[0].reactive && !steps[0].can_focus && steps[1].accessible_name ===
             `Add 1 minute. ${long ? 'Long' : 'Short'} break`, 'break minimum and accessible next step');
+        steps[0].emit('notify::reactive');
+        assert(steps[0].opacity === 97, 'The disabled break step dims');
         steps[1].emit('clicked');
         assert((long ? feature.longBreak : feature.shortBreak) === 2, 'break stepper edits the matching setting');
+        steps[0].emit('notify::reactive');
+        assert(steps[0].opacity === 255, 'The available break step returns to full opacity');
         feature.editBreak(long, 5);
         assert(steps[0].accessible_name.startsWith('Reduce 1 minute.') && steps[1].accessible_name.startsWith('Add 5 minutes.'),
             'break accessibility follows the changing step');
@@ -1768,4 +1815,4 @@ for (const pomodoro of [false, true]) {
     feature.finish(); feature.disable(); assertClean(feature);
     assert(!settings.signals.size, 'Focus listeners are disconnected');
 }
-print(`Focus: ${checks} checks PASS (Rev 8 dial geometry and control palettes, M3 chip ring, Pomodoro phases, steppers, persistence, ownership, schedule, strings, first use, pin, lock, transitions, chimes, Rev 1 ending, Rev 5 popup close freeze, Rev 6 row layout and cleanup)`);
+print(`Focus: ${checks} checks PASS (Rev 8 dial geometry and control palettes, chip layout and ring geometry, Pomodoro phases, steppers, persistence, ownership, schedule, strings, first use, pin, lock, transitions, chimes, Rev 1 ending, Rev 5 popup close freeze, Rev 6 row layout and cleanup)`);

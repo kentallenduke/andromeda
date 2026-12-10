@@ -17,6 +17,8 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {ClipboardEmptyPaste} from './clipboardEmptyPaste.js';
 import {IconChip} from './iconChip.js';
 import {bindCardScrollbar} from '../lib/cardScrollbar.js';
+import {addCompactButton} from '../lib/compactCircle.js';
+import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 import {isTerminal, pressKey} from '../lib/insertText.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
@@ -175,7 +177,7 @@ export class ClipboardFeature {
         this._panel = new PanelMenu.Button(0.5, 'Clipboard');
         this._panel.accessible_name = 'Clipboard';
         this._panel.add_style_class_name('chromeos-clipboard-button');
-        this._panel.add_style_class_name('chromeos-compact-button');
+        addCompactButton(this._panel, Main.panel, this._themeContext);
         const icon = new St.Icon({
             icon_name: 'edit-paste-symbolic',
             style_class: 'system-status-icon',
@@ -931,11 +933,9 @@ export class ClipboardFeature {
             label: 'Clear all', style_class: 'chromeos-clipboard-clear', x_expand: true,
             reactive: this._items.length > 0, can_focus: this._items.length > 0,
         });
-        // St CSS has no opacity property, so dim the insensitive pill here.
-        if (!clear.reactive) {
+        if (!clear.reactive)
             clear.add_style_pseudo_class('insensitive');
-            clear.opacity = 102;
-        }
+        dimWhenInsensitive(clear, 0.4);
         clear.connect('clicked', () => {
             this._clearRecent();
         });

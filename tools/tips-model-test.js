@@ -5,7 +5,8 @@ import GLib from 'gi://GLib';
 import {ANDROMEDA, MUTTER, SHORTCUT_GROUPS} from '../lib/shortcutCatalog.js';
 import {GLINT_SHAKE_STEP, TIPS} from '../lib/tipsCatalog.js';
 import {FEATURE_KEYS, formatAccelerator, isNewTip, matchesSearch, NEWEST_RELEASE, pagerNeighbors,
-    releaseShortName, shortcutSubtitle, shouldMarkReleaseSeen, STARTER_TIPS, tipDetail, visibleTips} from '../tips/model.js';
+    releaseShortName, shortcutSubtitle, shouldMarkReleaseSeen, STARTER_TIPS, tipDetail,
+    updateReleases, visibleTips} from '../tips/model.js';
 import {createShortcutReader, loadSettings} from '../tips/session.js';
 import {removeTempTree} from './temp-dir-test-utils.js';
 
@@ -29,12 +30,36 @@ assert(matchesSearch('top QUARTER', 'Maximize', 'From a half: its top quarter'),
 assert(!matchesSearch('top quarter', 'Maximize', ''), 'Search excludes subtitles that are hidden');
 
 const newest = NEWEST_RELEASE.version;
-assert(releaseShortName(newest) === 'Beta 10' && releaseShortName('1.2') === '1.2', 'Short release names');
+assert(releaseShortName(newest) === 'Beta 11' && releaseShortName('1.2') === '1.2', 'Short release names');
 assert(isNewTip({newIn: newest}, ''), 'A tip introduced in the latest release starts with a New badge');
 assert(isNewTip({newIn: newest}, '1.0 Beta 5.0.3'), 'An older seen release leaves the New badge visible');
-assert(!isNewTip(tip('dictation'), newest) && !isNewTip(tip('dictation'), '1.0 Beta 10'), 'Seen and newer release badges hide');
+assert(!isNewTip(tip('dictation'), newest) && !isNewTip(tip('dictation'), '1.0 Beta 11'), 'Seen and newer release badges hide');
 assert(!isNewTip({newIn: '1.0 Beta 5.0.3'}, '') && !isNewTip(tip('glint'), ''), 'Only current release items can be New');
-assert(!shouldMarkReleaseSeen(newest) && !shouldMarkReleaseSeen('1.0 Beta 10'), 'Opening the page needs no redundant write');
+assert(!shouldMarkReleaseSeen(newest) && !shouldMarkReleaseSeen('1.0 Beta 11'), 'Opening the page needs no redundant write');
+
+const release = (version, items = [{title: 'A change'}]) => ({version, items});
+const notes = (...releases) => ({schema: 1, target: 'a'.repeat(40), releases});
+const offered = updateReleases(notes(release('1.0 Beta 12'), release('1.0 Beta 10'), release(newest),
+    release('1.0 Beta 13')));
+assert(offered.map(({version}) => version).join() === '1.0 Beta 13,1.0 Beta 12',
+    'Update notes include newer releases in numeric version order');
+assert(updateReleases(notes(release('1.0 Beta 12')), '1.0 Beta 12') === null,
+    'Update notes are absent when nothing is newer than the installed release');
+for (const json of [null, {...notes(release('1.0 Beta 12')), schema: 2}, {...notes(), target: 'invalid'},
+    {...notes(), releases: {}}, notes(release(11)), notes({...release('1.0 Beta 12'), date: false}),
+    notes(release('1.0 Beta 12', [])), notes(release('1.0 Beta 12', [{subtitle: 'Missing title'}])),
+    notes(release('1.0 Beta 12', [{title: 1}])), notes(release('1.0 Beta 12', [{title: 'Change', subtitle: 1}])),
+    notes(release('1.0 Beta 12', [{title: 'Change', icon: null}])),
+    notes(release('1.0 Beta 12', [{title: 'Change', tip: {id: 'focus'}}]))]) {
+    assert(updateReleases(json) === null, `Rejects malformed update notes ${JSON.stringify(json)}`);
+}
+const manyItems = Array.from({length: 31}, (_, index) => ({title: `Change ${index + 1}`}));
+const manyReleases = Array.from({length: 21}, (_, index) => release(`1.0 Beta ${index + 12}`, manyItems));
+const capped = updateReleases(notes(...manyReleases));
+assert(capped.length === 20 && capped[0].version === '1.0 Beta 31' &&
+    capped.every(({items}) => items.length === 30 && items.at(-1).title === 'Change 30'),
+    'Update notes use at most the first 20 releases and the first 30 items per release');
+print('PASS: Tips update release notes validation, sorting, filtering and caps');
 
 let neighbors = pagerNeighbors(visibleTips(settings), 'glint');
 assert(neighbors.previous.id === 'dictation' && neighbors.next.id === 'swoop-share', 'Pager wraps at the first tip');
@@ -71,6 +96,52 @@ assert(formatAccelerator(range, () => 'disabled') === '', 'An unset range has no
 print('PASS: Tips visibility, search, New badges, pager, detail variants and shortcut formatting');
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const [, mainBytes] = root.resolve_relative_path('tips/main.js').load_contents(null);
+const mainSource = new TextDecoder().decode(mainBytes);
+const readerSource = mainSource.slice(mainSource.indexOf('const MAX_RELEASES_BYTES'), mainSource.indexOf('\nlet tips;'));
+const makeReader = new Function('Gio', 'GLib', 'updateReleases', 'console', `${readerSource}\nreturn readReleases;`);
+const releaseLimit = 256 * 1024;
+const releaseJson = JSON.stringify(notes(release('1.0 Beta 12')));
+for (const [name, content, expected] of [
+    ['at the byte limit', releaseJson.padEnd(releaseLimit), true],
+    ['over the byte limit', releaseJson.padEnd(releaseLimit + 100), 'exceed 256 KiB'],
+    ['malformed JSON', '{', ''],
+    ['without newer releases', JSON.stringify(notes(release(newest))), 'contain no newer release'],
+    ['missing file', null, 'File not found'],
+]) {
+    const bytes = new TextEncoder().encode(content ?? '');
+    const warnings = [];
+    let offset = 0;
+    let closed = false;
+    const file = {
+        query_info() {
+            if (content === null)
+                throw new Error('File not found');
+            return {get_file_type: () => Gio.FileType.REGULAR};
+        },
+        read: () => ({
+            read_bytes(count) {
+                const chunk = bytes.subarray(offset, offset + Math.min(count, 64 * 1024));
+                offset += chunk.length;
+                return new GLib.Bytes(chunk);
+            },
+            close() { closed = true; },
+        }),
+    };
+    const readReleases = makeReader({File: {new_for_path: () => file}, FileType: Gio.FileType,
+        FileQueryInfoFlags: Gio.FileQueryInfoFlags}, GLib, updateReleases, {warn: message => warnings.push(message)});
+    const result = readReleases({get_cwd: () => '/tmp'}, 'whats-new.json');
+    assert(offset === Math.min(bytes.length, releaseLimit + 1) && closed === (content !== null), `Bound and close the read ${name}`);
+    if (expected === true) {
+        assert(result?.[0].version === '1.0 Beta 12' && !warnings.length, 'Read valid notes at the byte limit');
+    } else {
+        assert(result === null && warnings.length === 1 && !warnings[0].includes('\n') &&
+            warnings[0].startsWith('Andromeda Explore could not read update release notes: ') &&
+            warnings[0].includes(expected), `Fall back with one warning ${name}`);
+    }
+}
+print('PASS: Explore bounds and closes release notes reads and warns once on fallback');
+
 const extension = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-tips-test-XXXXXX'));
 try {
     const schemas = extension.get_child('schemas');

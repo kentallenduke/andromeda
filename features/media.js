@@ -965,8 +965,7 @@ class MediaPillBox extends St.BoxLayout {
         const x = rtl ? content.x1 : content.x2 - titleWidth;
         // Use the bar's transparent inset for tall glyphs. Allocate the marquee only
         // at its final height so relayouts don't restart the hover scroll.
-        const textHeight = Math.min(Math.ceil(title.get_preferred_height(-1)[1]),
-            36 * St.ThemeContext.get_for_stage(global.stage).scale_factor);
+        const textHeight = Math.min(Math.ceil(title.get_preferred_height(-1)[1]), Main.panel.height);
         const y = Math.round((box.get_height() - textHeight) / 2);
         title.allocate(new Clutter.ActorBox({x1: x, x2: x + titleWidth, y1: y, y2: y + textHeight}));
     }
@@ -1452,6 +1451,7 @@ export class MediaCard {
         this._control = control;
         this._locked = locked;
         this._preview = preview;
+        this._buttons = [];
         this._artLayers = [];
         this.actor = new St.Widget({style_class: 'chromeos-media-card',
             layout_manager: new Clutter.BinLayout(), x_expand: true, reactive: locked});
@@ -1700,11 +1700,19 @@ export class MediaCard {
             reactive: !this._preview,
             accessible_name: accessibleName, y_align: Clutter.ActorAlign.CENTER,
             child: new St.Icon({icon_name: iconName, icon_size: 16})});
+        // St ignores CSS opacity. Preview cards turn every button off but show them at full strength.
+        button.connect('notify::reactive', () => this._dimButton(button));
+        this._buttons.push(button);
+        this._dimButton(button);
         button.connect('clicked', () => {
             if (!this._preview)
                 callback();
         });
         return button;
+    }
+
+    _dimButton(button) {
+        button.opacity = button.reactive || this._preview ? 255 : 102;
     }
 
     setPreview(preview) {
@@ -1714,6 +1722,9 @@ export class MediaCard {
         if (!preview && !this._locked && this.actor.mapped)
             this._pip.visible = this._control.recheckPictureInPicture();
         this._syncInteractivity();
+        // A button that stays off, such as Previous at the first track, gets no notify::reactive.
+        for (const button of this._buttons)
+            this._dimButton(button);
     }
 
     _syncInteractivity() {
@@ -2510,7 +2521,7 @@ export class MediaPill {
         this._mixer = Volume.getMixerControl();
         this.button = new PanelMenu.Button(1, 'Media controls');
         this.button.add_style_class_name('chromeos-media-pill-button');
-        const box = new MediaPillBox({style_class: 'chromeos-media-pill', y_align: Clutter.ActorAlign.CENTER});
+        const box = new MediaPillBox({style_class: 'chromeos-media-pill'});
         this._icon = new St.Icon({icon_size: 18, y_align: Clutter.ActorAlign.CENTER});
         this._hoverPlayPause = new St.Button({style_class: 'chromeos-media-pill-play',
             child: new St.Icon({icon_size: 14}), can_focus: false, visible: false,

@@ -38,7 +38,7 @@ TEXT = re.compile(r'\bSt\.Label\b|\b(?:font[\w-]*|text[-_]scal[\w-]*|text-[\w-]+
                   r'|letter-spacing|line-height|bold[\s_-]*text|_saveOriginals)\b', re.I)
 TEXT_CLASS = re.compile(r'(?:^|-)(?:font|label|text|title|subtitle)(?:-|$)')
 OVERVIEW_ONLY = set('overviewStateRace desksRev3 desksDrag desksWindowDrag desksPreviewHover overviewSnap desksNewDeskPill '
-                    'desksCardScale desksLeftWall overviewDeskExit overviewExitShift deskLabel snapAssist'.split())
+                    'desksCardScale desksLeftWall overviewDeskExit overviewExitShift deskLabel deskSwipeFollow snapAssist'.split())
 GDM_MODES = ('gdm', 'gdm-card')
 GDM_STARTUP = 'startupModules'
 LANES = {

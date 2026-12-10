@@ -7,7 +7,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import * as Config from 'resource:///org/gnome/Shell/Extensions/js/misc/config.js';
 
-import {parsePretend, runChecks} from './lib/compatibility.js';
+import {CHROMIUM_FLATPAK_ID, parsePretend, runChecks} from './lib/compatibility.js';
 import {adminArgv, AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAccess, checkPolkitAction,
     watchWifiDirectAccess, wifiDirectAccessAvailable, wifiDirectAllowed, wifiDirectCleanupPending, wifiDirectGrantPresent,
     wifiDirectStatus, WIFI_DIRECT_MANUAL_INSTALL, WIFI_DIRECT_PACKAGE_REQUIRED, WIFI_DIRECT_TITLE} from './lib/adminHelper.js';
@@ -17,6 +17,7 @@ import {readDisplayEdids} from './lib/oledDetect.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
 import {packageRemovalCommand, requestRestart, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
 import {createUninstallProgress} from './lib/uninstallProgress.js';
+import {readInstalledFlatpaks} from './lib/setupPackages.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, PhoneDevices} from './lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from './lib/quickShare.js';
 import {GalaxyView} from './prefsGalaxy.js';
@@ -218,6 +219,8 @@ export class PreferencesPages {
         settings.bind('desks-enabled', deskSwitcher, 'sensitive', Gio.SettingsBindFlags.GET);
         page.add(this._group('Bar', [
             this._switch(settings, 'clock-left-weather', 'Weather in top bar'),
+            this._switch(settings, 'glance-hide-details', 'Hide event details',
+                'Show only the time in the top bar and on the lock screen'),
             deskSwitcher,
             this._switch(settings, 'status-icons-hide-volume', 'Hide volume icon',
                 'The volume slider stays in Quick Settings. A headset icon shows while headphones are connected'),
@@ -1485,10 +1488,41 @@ export class PreferencesPages {
         row.add_suffix(button);
         row.activatable_widget = button;
         const group = this._group('Reset and uninstall', [rerun, reset, row]);
-        button.connect('clicked', () => {
+        let chromiumLookup = null;
+        button.connect('unrealize', () => chromiumLookup?.cancel());
+        button.connect('clicked', async () => {
             const window = button.get_root();
+            const request = chromiumLookup = new Gio.Cancellable();
+            const closeId = window.connect('close-request', () => {
+                request.cancel();
+                return false;
+            });
+            button.sensitive = false;
+            let chromiumInstalled = false;
+            try {
+                const flatpaks = await readInstalledFlatpaks();
+                if (!request.is_cancelled() && flatpaks.includes(CHROMIUM_FLATPAK_ID)) {
+                    await command(['flatpak', 'info', '--user', CHROMIUM_FLATPAK_ID], true, request);
+                    chromiumInstalled = true;
+                }
+            } catch {
+                // The recorded app may have been removed already.
+            } finally {
+                window.disconnect(closeId);
+                chromiumLookup = null;
+            }
+            if (request.is_cancelled() || window !== button.get_root())
+                return;
+            button.sensitive = true;
             const dialog = new Adw.AlertDialog({heading: 'Uninstall Andromeda?',
                 body: `This restores stock GNOME, including the login screen and boot animation, and removes this extension. It also deletes your clipboard history, Stash pins, Glint sign-ins and downloaded models, and desk names. The files you pinned are not touched. This can't be undone.`});
+            let removeChromium;
+            if (chromiumInstalled) {
+                const profile = `${GLib.get_home_dir()}/.var/app/${CHROMIUM_FLATPAK_ID}/config/chromium/Default`;
+                removeChromium = new Gtk.CheckButton({label: 'Also remove Chromium, which setup installed for Glint',
+                    active: !GLib.file_test(profile, GLib.FileTest.EXISTS)});
+                dialog.set_extra_child(removeChromium);
+            }
             dialog.add_response('cancel', 'Cancel');
             dialog.add_response('uninstall', 'Uninstall');
             dialog.default_response = dialog.close_response = 'cancel';
@@ -1544,10 +1578,13 @@ export class PreferencesPages {
                 });
                 let result;
                 try {
-                    result = await uninstall({settings, path: this.path, chooseAccounts, onProgress: (fraction, label) => {
-                        if (windowAlive)
-                            setProgress(fraction, label);
-                    }}).catch(error => ({failures: [error.message]}));
+                    result = await uninstall({
+                        settings, path: this.path, chooseAccounts, removeChromium: removeChromium?.active === true,
+                        onProgress: (fraction, label) => {
+                            if (windowAlive)
+                                setProgress(fraction, label);
+                        },
+                    }).catch(error => ({failures: [error.message]}));
                     if (windowAlive && !result.canceled && !result.failures.length) {
                         setProgress(1, 'Done');
                         await new Promise(resolve => {
@@ -2163,7 +2200,7 @@ export class PreferencesPages {
     }
 }
 
-function command(argv, captureOutput = false) {
+function command(argv, captureOutput = false, cancellable = null) {
     return new Promise((resolve, reject) => {
         let proc;
         try {
@@ -2173,7 +2210,7 @@ function command(argv, captureOutput = false) {
             reject(error);
             return;
         }
-        proc.communicate_utf8_async(null, null, (_source, result) => {
+        proc.communicate_utf8_async(null, cancellable, (_source, result) => {
             try {
                 const [, stdout, stderr] = proc.communicate_utf8_finish(result);
                 if (!proc.get_successful())

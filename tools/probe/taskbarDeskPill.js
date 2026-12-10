@@ -1,7 +1,7 @@
 // Spec 108: PROBE_STEPS=taskbarDeskPill with PROBE_SCALE=1|1.6666667|2 (MONITOR=2560x1600) and
 // PROBE_TEXT_SCALE=1.25. PROBE_MODE=shots also saves desk-pill-{collapsed,expanded}-{dark,light},
-// desk-pill-menu-dark, desk-pill-{collapsed,expanded}-16-dark and
-// desk-pill-side-{left,right}-{dark,light,expanded-dark,menu-dark,16-dark}.
+// desk-pill-menu-dark, desk-pill-{collapsed,expanded}-14-dark and
+// desk-pill-side-{left,right}-{dark,light,expanded-dark,menu-dark,14-dark}.
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
@@ -18,6 +18,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     checkDeskSheetSpacing, tapKey, shots}) {
     const step = 'taskbarDeskPill';
     const {isDisposed} = await import(`file://${ext.path}/lib/a11y.js`);
+    const {isLightShell, wantsLightClass} = await import(`file://${ext.path}/lib/shellStyle.js`);
     const {DESK_PILL_FADE_IN_DURATION, DESK_PILL_FADE_OUT_DURATION} = await import(`file://${ext.path}/lib/deskPill.js`);
     const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
@@ -343,8 +344,9 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     const scheme = async (bar, value) => {
         iface.set_string('color-scheme', value);
         await dynamicColor()?.whenIdle();
-        await until(`${value} taskbar colors`, () =>
-            bar.has_style_class_name('andromeda-taskbar-light') === (value === 'prefer-light'));
+        // Spec 23 Rev 12-10: the light class stays on while the generated stylesheet picks the variant.
+        await until(`${value} taskbar colors`, () => isLightShell() === (value === 'prefer-light') &&
+            bar.has_style_class_name('andromeda-taskbar-light') === wantsLightClass());
         await motionPreferenceSettled(ext);
         await paintFrame();
     };
@@ -482,14 +484,13 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             activate();
             await until(`${name}: desk ${index + 1} settles`, () => atRest(index, index === 1 || keepShown));
         };
-        for (const face of pill._faces) {
-            const play = face.motion.play;
-            face.motion.play = function (...args) {
-                const result = play.apply(this, args);
-                played.push(`${args.join(' ')}${result ? '' : ' (skipped)'}`);
-                return result;
-            };
-        }
+        const restMotion = pill._faces[0].motion;
+        const play = restMotion.play;
+        restMotion.play = function (...args) {
+            const result = play.apply(this, args);
+            played.push(`${args.join(' ')}${result ? '' : ' (skipped)'}`);
+            return result;
+        };
         let frames;
         try {
             frames = await sampled(bar, async () => {
@@ -503,14 +504,13 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
                 numberY: pill._numbers[0].translation_y, oldOpacity: pill._faces[0].oldNumber.opacity,
                 glyph: glyphMoving(), text: pill._numbers[0].text}));
         } finally {
-            for (const face of pill._faces)
-                delete face.motion.play;
+            delete restMotion.play;
         }
         const passed = switches.every(({key, text}) =>
-            played.filter(entry => entry === key).length === pill._faces.length &&
+            played.filter(entry => entry === key).length === 1 &&
             frames.some(frame => frame.text === text && frame.mapped && frame.offset < bar._stashDistance &&
                 (frame.roll || frame.numberY !== 0 || frame.oldOpacity > 0)));
-        expect(`${name}: S1 plays on both faces and the number rolls on screen`, passed,
+        expect(`${name}: S1 plays on the rest face and the number rolls on screen`, passed,
             {frames, played, bar: {before, after: barState(), stashDistance: bar._stashDistance}});
     };
 
@@ -955,14 +955,14 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             const moving = () => pill._faces.some(face => face.motion.visible);
             const atRest = () => !moving() && !pill._roll && pill._faces.every(({number, oldNumber}) =>
                 number.translation_y === 0 && number.opacity === 255 && oldNumber.opacity === 0 && oldNumber.text === '');
-            const plays = (name, key, act, done) => until(`motion: ${name}`, () => {
+            const plays = (name, key, act, done, faces = 1) => until(`motion: ${name}`, () => {
                 if (act) {
                     act();
                     act = null;
                 }
-                return played.filter(entry => entry === key).length === 2 && moving();
+                return played.filter(entry => entry === key).length === faces && moving();
             }, 3000).then(() => until(`motion: ${name} ends at rest`, () => atRest() && done(), 3000));
-            await plays('next desk plays S1 next on both faces and rolls the number', 'S1 next',
+            await plays('next desk plays S1 next on the rest face and rolls the number', 'S1 next',
                 () => manager.get_workspace_by_index(2).activate(global.get_current_time()),
                 () => pill._numbers.every(number => number.text === '3'));
             played.length = 0;
@@ -976,16 +976,16 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             await plays('removing a desk plays R1', 'R1 remove', () => desks.removeDesk(3),
                 () => manager.n_workspaces === 3 && desksSettled());
             played.length = 0;
-            await plays('opening the desk menu plays M1 open', 'M1 open', () => pill._openMenu(), () => label().menuOpen);
+            await plays('opening the desk menu plays M1 open', 'M1 open', () => pill._openMenu(), () => label().menuOpen, 2);
             played.length = 0;
-            await plays('closing the desk menu plays M1 close', 'M1 close', () => pill.closeMenu(), () => !label().menuOpen);
+            await plays('closing the desk menu plays M1 close', 'M1 close', () => pill.closeMenu(), () => !label().menuOpen, 2);
             for (const face of pill._faces)
                 delete face.motion.play;
             expect('motion: no skipped plays', !played.some(entry => entry.endsWith('(skipped)')), played);
             await collapsed(bar, 'glyph motions');
         }
 
-        // Sixteen desks: two digits fit, there is no seventeenth, and the arrows end at 1 and 16.
+        // At the 14-desk limit, two digits fit and the arrows end at 1 and 14.
         wm.set_strv('workspace-names', []);
         // The pill is sized for two digits from the start: nothing moves from desk 9 to desk 10 (Large Text).
         await setDesks(9, 8);
@@ -997,40 +997,40 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         await collapsed(bar, '10 desks');
         expect('the pill and its slot keep their size from desk 9 to desk 10', [...size(pill), slotLength(bar)].join() === nine &&
             numberFits(pill, pill._restFace), {nine, ten: [...size(pill), slotLength(bar)].join(), metrics: pill._metrics});
-        await setDesks(16, 15);
-        await until('16 desks: the pill shows 16', () => pill._numbers.every(number => number.text === '16') &&
-            pill.accessible_name === 'Desktop 16, desktop 16 of 16' && settled(bar));
-        await collapsed(bar, '16 desks');
-        expect('16 desks: the same size as with 9', [...size(pill), slotLength(bar)].join() === nine,
-            {nine, sixteen: [...size(pill), slotLength(bar)].join()});
-        expect('16 desks: the number fits the collapsed pill', numberFits(pill, pill._restFace) &&
+        await setDesks(14, 13);
+        await until('14 desks: the pill shows 14', () => pill._numbers.every(number => number.text === '14') &&
+            pill.accessible_name === 'Desktop 14, desktop 14 of 14' && settled(bar));
+        await collapsed(bar, '14 desks');
+        expect('14 desks: the same size as with 9', [...size(pill), slotLength(bar)].join() === nine,
+            {nine, fourteen: [...size(pill), slotLength(bar)].join()});
+        expect('14 desks: the number fits the collapsed pill', numberFits(pill, pill._restFace) &&
             size(pill).join() === [pill._metrics.pill * scale, pill._metrics.thickness * scale].join() &&
             slotLength(bar) === pill._metrics.collapsedSlot * scale && (textScale !== 1 || pill._metrics.pill === 68),
         {size: size(pill), metrics: pill._metrics, face: allocatedBounds(pill._restFace),
             numbers: pill._numbers.map(allocatedBounds)});
-        expect('16 desks: there is no seventeenth', !desks.canAddDesk && desks.addDesk() === null &&
-            manager.n_workspaces === 16, {count: manager.n_workspaces});
-        await capture('desk-pill-collapsed-16-dark', bar);
-        await expand(bar, '16 desks');
-        expect('16 desks: the number fits the middle segment', numberFits(pill, pill._activeFace) &&
+        expect('14 desks: adding another desk is disabled', !desks.canAddDesk && desks.addDesk() === null &&
+            manager.n_workspaces === 14, {count: manager.n_workspaces});
+        await capture('desk-pill-collapsed-14-dark', bar);
+        await expand(bar, '14 desks');
+        expect('14 desks: the number fits the middle segment', numberFits(pill, pill._activeFace) &&
             size(pill._activeFace)[0] === pill._metrics.pill * scale,
         {face: allocatedBounds(pill._activeFace), numbers: pill._numbers.map(allocatedBounds)});
-        expect('16 desks: the next arrow is inert at 38 %, the previous one is not', arrowName(pill._next) === null &&
-            arrowInk(pill._next) === inert && arrowName(pill._previous) === 'Switch to Desktop 15' &&
+        expect('14 desks: the next arrow is inert at 38 % and the previous one is active', arrowName(pill._next) === null &&
+            arrowInk(pill._next) === inert && arrowName(pill._previous) === 'Switch to Desktop 13' &&
             arrowInk(pill._previous) === 255, {next: arrowName(pill._next), previous: arrowName(pill._previous)});
-        await capture('desk-pill-expanded-16-dark', bar);
+        await capture('desk-pill-expanded-14-dark', bar);
         await move(...center(pill._next));
-        await until('16 desks: pointer on the next arrow keeps the pill open', () => pill.hover && pill.expanded && !pill.sliding);
+        await until('14 desks: pointer on the next arrow keeps the pill open', () => pill.hover && pill.expanded && !pill.sliding);
         await click();
         await wait(300);
-        expect('16 desks: the inert next arrow does nothing', manager.get_active_workspace_index() === 15 &&
-            manager.n_workspaces === 16 && !label().menuOpen && !pill._next.get_first_child().hover);
+        expect('14 desks: the inert next arrow does nothing', manager.get_active_workspace_index() === 13 &&
+            manager.n_workspaces === 14 && !label().menuOpen && !pill._next.get_first_child().hover);
         await away();
-        await collapsed(bar, '16 desks after the inert arrow');
+        await collapsed(bar, '14 desks after the inert arrow');
         manager.get_workspace_by_index(0).activate(global.get_current_time());
-        await until('16 desks: on desk 1 the previous arrow is the inert one', () =>
+        await until('14 desks: on desk 1 the previous arrow is the inert one', () =>
             manager.get_active_workspace_index() === 0 && desksSettled() && pill._numbers.every(number => number.text === '1') &&
-            pill.accessible_name === 'Desktop 1, desktop 1 of 16' && arrowName(pill._previous) === null &&
+            pill.accessible_name === 'Desktop 1, desktop 1 of 14' && arrowName(pill._previous) === null &&
             arrowInk(pill._previous) === inert && arrowName(pill._next) === 'Switch to Desktop 2' &&
             arrowInk(pill._next) === 255 && settled(bar));
         await setDesks(4, 1);
@@ -1225,22 +1225,22 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             await collapsed(bar, `${edge} after the switch`);
 
             // Two digits in the 36 px rail pill.
-            await setDesks(16, 15);
-            await until(`${edge}: the pill shows 16`, () => pill._numbers.every(number => number.text === '16') && settled(bar));
-            await collapsed(bar, `${edge} with 16 desks`);
-            expect(`${edge}: 16 fits the collapsed pill and leaves its size alone`, numberFits(pill, pill._restFace) &&
+            await setDesks(14, 13);
+            await until(`${edge}: the pill shows 14`, () => pill._numbers.every(number => number.text === '14') && settled(bar));
+            await collapsed(bar, `${edge} with 14 desks`);
+            expect(`${edge}: 14 fits the collapsed pill and leaves its size alone`, numberFits(pill, pill._restFace) &&
                 size(pill).join() === [pill._metrics.thickness * scale, pill._metrics.pill * scale].join() &&
                 (textScale !== 1 || pill._metrics.pill === 62),
             {size: size(pill), metrics: pill._metrics, face: allocatedBounds(pill._restFace),
                 numbers: pill._numbers.map(allocatedBounds)});
-            await capture(`desk-pill-side-${edge}-16-dark`, bar);
-            await expand(bar, `${edge} with 16 desks`);
-            expect(`${edge}: 16 fits the middle segment and the down arrow is inert`, numberFits(pill, pill._activeFace) &&
+            await capture(`desk-pill-side-${edge}-14-dark`, bar);
+            await expand(bar, `${edge} with 14 desks`);
+            expect(`${edge}: 14 fits the middle segment and the down arrow is inert`, numberFits(pill, pill._activeFace) &&
                 arrowName(pill._next) === null && arrowInk(pill._next) === inert &&
-                arrowName(pill._previous) === 'Switch to Desktop 15',
+                arrowName(pill._previous) === 'Switch to Desktop 13',
             {face: allocatedBounds(pill._activeFace), numbers: pill._numbers.map(allocatedBounds)});
             await away();
-            await collapsed(bar, `${edge} after 16 desks`);
+            await collapsed(bar, `${edge} after 14 desks`);
         };
         settings.set_boolean(showNameKey, true);
         await sideBar('left');

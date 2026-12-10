@@ -22,6 +22,7 @@ import {TraySwipeMotion} from './traySwipeMotion.js';
 import {holdStable, stable} from '../lib/a11y.js';
 import {peripheralPowerBatteryNotification} from '../lib/alertSounds.js';
 import {bindCardScrollbar} from '../lib/cardScrollbar.js';
+import {addCompactButton} from '../lib/compactCircle.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {PullDownMenu} from '../lib/pullDownMenu.js';
 import {configureShadeReveal} from '../lib/shadeReveal.js';
@@ -451,7 +452,7 @@ export class NotificationsFeature {
         this._notificationSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
         this._panel = new PanelMenu.Button(0.5, 'Notifications');
         this._panel.accessible_name = 'Notifications';
-        this._panel.add_style_class_name('chromeos-compact-button');
+        addCompactButton(this._panel, Main.panel, St.ThemeContext.get_for_stage(global.stage));
         this._panel.add_style_class_name('chromeos-notifications-button');
         this._icons = Object.fromEntries(['bell', 'bell-dot', 'bell-off'].map(name => [name,
             new Gio.FileIcon({file: Gio.File.new_for_path(`${this._extension.path}/icons/${name}-symbolic.svg`)})]));

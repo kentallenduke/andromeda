@@ -164,6 +164,7 @@ class Actor {
     add_accessible_state() {}
     remove_accessible_state() {}
     add_child(child) { this.children.push(child); child.parent = this; }
+    get_first_child() { return this.children[0]; }
     destroy_all_children() { for (const child of [...this.children]) child.destroy(); }
     destroy() {
         if (this.dead) throw new Error('Disposed actor touched');
@@ -471,14 +472,14 @@ documents.set(addedFolder, {manifest: JSON.stringify({...base, id: addedId}),
     layout: JSON.stringify(doc(text('Installed'))), preview: JSON.stringify({...doc(text('Preview')), background: 'surfaceContainerHigh'})});
 const cleaned = [], pickerWarnings = [];
 const pickerClutter = {ActorAlign: {START: 0, CENTER: 1, END: 2, FILL: 3}, Orientation: {HORIZONTAL: 0, VERTICAL: 1},
-    FixedLayout: class {}};
+    FixedLayout: class {}, TextDirection: {RTL: 1}, get_default_text_direction: () => 0};
 const pickerMain = {layoutManager: {primaryMonitor: {}}, sessionMode: {currentMode: 'user'}};
-const {WidgetPicker, PreviewViewport} = new Function('St', 'GObject', 'Atk', 'Clutter', 'Gio', 'GLib', 'Pango', 'Main', 'Switch',
+const {WidgetPicker, PreviewViewport, INSTALL} = new Function('St', 'GObject', 'Atk', 'Clutter', 'Gio', 'GLib', 'Pango', 'Main', 'Switch',
     'thirdPartyWidgets', 'allWidgets', 'parseManifest', 'parseLayout', 'installLabel', 'DeclarativeWidget',
     'packageProcess', 'userWidgetRoot', 'widgetCache', 'deleteTree', 'console', 'global',
-    `${plain('features/widgetPicker.js')}; return {WidgetPicker, PreviewViewport};`)(
-    {Widget: Actor, Button: Actor, BoxLayout: Actor, Label: Actor}, {registerClass}, {StateType: {HORIZONTAL: 1, CHECKED: 2}, Role: {SWITCH: 1}},
-    pickerClutter, Gio, fakeGLib, {EllipsizeMode: {NONE: 0}}, pickerMain,
+    `${plain('features/widgetPicker.js')}; return {WidgetPicker, PreviewViewport, INSTALL};`)(
+    {...st, Bin: Actor}, {registerClass}, {StateType: {HORIZONTAL: 1, CHECKED: 2}, Role: {SWITCH: 1}},
+    pickerClutter, Gio, fakeGLib, Pango, pickerMain,
     class extends Actor {
         _init(state) { super._init(); this.state = state; }
     }, fallback, () => fallback.definitions,
@@ -487,8 +488,10 @@ const {WidgetPicker, PreviewViewport} = new Function('St', 'GObject', 'Atk', 'Cl
     // The picker takes its Contacts subscription after its first painted frame.
     {stage: {connect: () => 1, disconnect() {}}});
 const picker = Object.create(WidgetPicker.prototype), refreshes = [];
-Object.assign(picker, {_alive: true, _closing: false, _installerCancel: null, _scale: 1,
-    feature: {_enabled: true}, _rightPane: {width: 350}, grid: new Actor(), previews: new Map(), right: {vadjustment: {}},
+const installRow = new Actor({checked: false, add_style_pseudo_class() { this.checked = true; },
+    remove_style_pseudo_class() { this.checked = false; }});
+Object.assign(picker, {_alive: true, _closing: false, _installerCancel: null, _scale: 1, _rows: new Map(), _installRow: installRow,
+    feature: {_enabled: true, _extension: {path: '/ext'}}, _rightPane: {width: 350}, grid: new Actor(), previews: new Map(), right: {vadjustment: {}},
     _refresh() { refreshes.push({group: this.selectedApp, kinds: fallback.definitions.map(entry => entry.kind)}); }});
 holdScans = true;
 picker.open();
@@ -501,10 +504,14 @@ assert(picker._refreshIdle && timers.has(picker._refreshIdle), 'registry changes
 { const id = picker._refreshIdle; const {callback} = timers.get(id); timers.delete(id); callback(); }
 assert(refreshes.length === 1 && !picker._refreshIdle, 'picker refreshes once after its opening rescan');
 fakeGLib.source_remove(picker._idle); picker._idle = 0;
-await picker._prepareInstall(Gio.File.new_for_path(addedFolder).get_uri());
+picker.selectApp(INSTALL);
+const preparing = picker._prepareInstall(Gio.File.new_for_path(addedFolder).get_uri());
+assert(installRow.checked && picker.grid.children[0].children[0].text === 'Checking widget…', 'Install stays checked while the widget is checked');
+await preparing;
 assert(picker._installerCancel instanceof Gio.Cancellable && !picker._installerCancel.is_cancelled() && picker._staged,
     '_prepareInstall creates and stores a cancellable when called directly');
 const installCard = picker.grid.children[0];
+assert(installRow.checked && installCard.children[0].text === base.name, 'Install stays checked on the install confirmation card');
 const developerRow = installCard.children.find(child => child.accessible_name === 'Developer mode');
 assert(developerRow && developerRow.child.children.at(-1).state === false, 'folder install offers Developer mode off by default');
 const viewport = installCard.children.find(child => child instanceof PreviewViewport);
@@ -569,10 +576,32 @@ assert(picker.grid.children[0].children.find(child => child.accessible_name === 
     'each install card resets Developer mode to off');
 picker._cleanInstall();
 documents.set('/tmp/test.andromeda-widget', {...documents.get(addedFolder), folder: addedFolder});
+picker.selectApp(INSTALL);
+picker._installerCancel = null;
 await picker._prepareInstall('file:///tmp/test.andromeda-widget');
-assert(!picker.grid.children[0].children.some(child => child.accessible_name === 'Developer mode'),
+const archiveCard = picker.grid.children[0];
+assert(!archiveCard.children.some(child => child.accessible_name === 'Developer mode'),
     'archive install card has no Developer mode switch');
-picker._cleanInstall();
+const installsBeforeCancel = installCalls.length, cleanupsBeforeCancel = cleaned.length;
+click(archiveCard.children.at(-1).children[0]);
+assert(archiveCard.dead && picker.grid.children[0].children[0].text === 'Install a widget' && installRow.checked &&
+    picker.selectedApp === INSTALL && picker._installing && !picker._staged && cleaned.length === cleanupsBeforeCancel + 1 &&
+    installCalls.length === installsBeforeCancel, 'install-card Cancel cleans staging and returns to the checked start card');
+picker.entry = {text: ''};
+const featuredRow = new Actor({add_style_pseudo_class() { this.checked = true; },
+    remove_style_pseudo_class() { this.checked = false; }});
+picker._rows.set('Featured', featuredRow);
+const abandonedPrepare = picker._prepareInstall('file:///tmp/test.andromeda-widget');
+const abandonedCancellable = picker._installerCancel, cleanupsBeforeLeaving = cleaned.length;
+picker.selectApp('Featured');
+const featuredPreview = picker.grid.get_first_child();
+assert(featuredRow.checked && !installRow.checked && picker._installerCancel === null && !abandonedCancellable.is_cancelled(),
+    'selecting another row leaves the old prepare running and drops its cancellable');
+await abandonedPrepare;
+assert(cleaned.length === cleanupsBeforeLeaving + 1 && cleaned.at(-1) === '/tmp/widget-stage' && !picker._staged &&
+    picker.grid.get_first_child() === featuredPreview && !picker._installing,
+    'the abandoned prepare cleans its staging directory and preserves the selected preview');
+picker.selectApp(INSTALL);
 const sessionCallback = read('features/desktop.js').match(/Main\.sessionMode\.connectObject\('updated', (async \(\) => \{[\s\S]*?\n        \}), this\);/)[1];
 const sessionEvents = [];
 const onSessionUpdated = new Function('Main', 'thirdPartyWidgets', `return ${sessionCallback};`).call(
@@ -588,8 +617,9 @@ pickerMain.sessionMode.currentMode = 'user'; await onSessionUpdated();
 assert(sessionEvents.join() === 'cancel,unlock', 'session unlock refreshes widgets after discovery completes');
 prepareError = new Error('Invalid package'); picker._installerCancel = null;
 await picker._prepareInstall('file:///tmp/bad.andromeda-widget');
-assert(picker._installerCancel instanceof Gio.Cancellable && picker.grid.children[0].children[0].text === "Can't install: Invalid package",
-    '_prepareInstall failure without a cancellable shows the inline error and resolves');
+assert(picker._installerCancel instanceof Gio.Cancellable && installRow.checked &&
+    picker.grid.children[0].children[0].text === "Can't install: Invalid package",
+'preparation failure shows the inline error and keeps Install checked');
 const installErrors = [];
 picker._installError = error => { installErrors.push(error.message); };
 picker._installerCancel.cancel();

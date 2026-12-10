@@ -702,3 +702,25 @@ Levels: the same loudest moment as the pair they replace (max momentary -16.2 LU
 cc6b4e64e4818263150fc9aed5a6652b); the old ones are the AndromedaOS theme's
 `accepted/history/power-{plug,unplug}.felt-2026-12-08.oga`. No code change. The system/GDM copy
 (`/usr/share/sounds`) follows with the next packaged install.
+
+## *Rev 21* Charger plugged in and unplugged 6 dB louder (user, 2026-12-09)
+User: "Make the charge plug and charge unplug louder". Rev 20's pair, unchanged in notes and voice, rendered again
+6 dB louder: low pure tones around A3 and E4 that laptop speakers barely carry at the theme's usual level.
+
+Levels: max momentary -10.2 LUFS for `power-plug` and -11.2 for `power-unplug` (Rev 20: -16.2 and -17.2); peaks
+-2.5 and -3.4 dBFS. Made by `make_alt_r3_louder.py` in the AndromedaOS sounds workspace. Bundled files only (md5
+1329fd4d2de61733180cc8f8b04e626e and 8d25bd37b47028fe98224f976461efe9); Rev 20's are the AndromedaOS theme's
+`accepted/history/power-{plug,unplug}.soft-2026-12-09.oga`. No code change. The system/GDM copy (`/usr/share/sounds`)
+follows with the next packaged install.
+
+## *Rev 22* Charger plugged in and unplugged ring out to silence (user, 2026-12-09)
+User, on Rev 21: "the ending sounds abrupt, fade to 0". The files were 0.85 s, but the last note falls 20 dB every
+0.32 s: the cosine fade over the last quarter second cut it at about -25 dBFS, which Rev 21's 6 dB raise made
+audible. The same pair at the same level in 1.3 s files: the last note falls to about -45 dBFS on its own, then the
+fade takes it to exact zero. The user picked this on a before/after board for both sounds.
+
+Levels unchanged from Rev 21 (max momentary -10.2 / -11.2 LUFS, peaks -2.5 / -3.4 dBFS). Made by
+`make_alt_r3_fade.py` in the AndromedaOS sounds workspace. Bundled files only (md5 b6926ead24a23fb5da725ddc5ea09718
+and 650690ace90799d617358fff4b1fb25c); Rev 21's are the AndromedaOS theme's
+`accepted/history/power-{plug,unplug}.louder-2026-12-09.oga`. No code change. The system/GDM copy
+(`/usr/share/sounds`) follows with the next packaged install.

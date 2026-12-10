@@ -32,8 +32,8 @@ const GLib = {PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 1, SOURCE_REMOVE: fals
     idle_add: (_priority, callback) => addSource(callback),
     timeout_add: (_priority, _delay, callback) => addSource(callback),
     source_remove: id => assert(sources.delete(id))};
-const manager = {active: 1, get_active_workspace_index() { return this.active; }, connectObject() {}, disconnectObject() {}};
-const Main = {panel: {addToStatusArea() {}}, sessionMode: {connectObject() {}, disconnectObject() {}, panel: {left: ['activities']}},
+const Main = {wm: {}, panel: {addToStatusArea() {}},
+    sessionMode: {connectObject() {}, disconnectObject() {}, panel: {left: ['activities']}},
     layoutManager: {addTopChrome() {}, connectObject() {}, disconnectObject() {}}};
 let capturedMenu = null;
 let pointer = [0, 0];
@@ -101,6 +101,7 @@ class Widget {
     show() { this.visible = true; }
     destroy() { this.destroyed = true; }
 }
+const manager = Object.assign(new Widget(), {active: 1, get_active_workspace_index() { return this.active; }});
 class Settings extends Widget {
     constructor(value = true) { super(); this.value = value; }
     values = new Map([['desk-switcher-placement', 'top-bar']]);
@@ -142,6 +143,8 @@ const St = {
     ThemeContext: {get_for_stage: () => theme},
 };
 const shell = {workspace_manager: manager, stage, display: new Widget(), get_pointer: () => pointer};
+const DeskSwipeFollower = new Function('Main', 'global',
+    `${plain(read('lib/deskSwipe.js'))}\nreturn DeskSwipeFollower;`)(Main, shell);
 const PopupAnchor = new Function('Clutter', 'GLib', 'GObject', 'St', 'Main', 'global', 'isDisposed',
     `${plain(read('lib/popupAnchor.js'))}\nreturn PopupAnchor;`)(Clutter, GLib, GObject, St, Main, shell,
     actor => !actor || actor.destroyed);
@@ -162,7 +165,7 @@ const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Functio
     'GObject', 'St', 'Clutter', 'GLib', 'Graphene', 'Main', 'global', 'DeskSheet', 'PanelMenu', 'Pango', 'Atk',
     'Gio', 'PopupMenu', 'addSoftShadow', 'PopupAnchor', 'secondaryMonitors', 'topBarActor',
     'effectiveDeskSwitcherPlacement', 'taskbarEdge', 'isDisposed', 'InjectionManager', 'getShadeReveal',
-    'PopupAnimation', 'openAnchoredPopup', 'closeAnchoredPopup', 'cancelAnchoredPopupMotion',
+    'PopupAnimation', 'openAnchoredPopup', 'closeAnchoredPopup', 'cancelAnchoredPopupMotion', 'DeskSwipeFollower',
     `${plain(read('features/deskLabel.js'))}\nreturn {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature};`)(
     GObject, St,
     Clutter, GLib, {Point3D: class { constructor(coords) { Object.assign(this, coords); } }}, Main,
@@ -177,7 +180,7 @@ const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Functio
             return false;
         popupClose = null;
         return true;
-    });
+    }, DeskSwipeFollower);
 
 {
     const feature = new DeskLabelFeature();
@@ -195,7 +198,8 @@ const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Functio
     assert.equal(popupOpen, undefined);
     feature._taskbarAnchor = {anchor: {}};
     feature._taskbarPlacement = {edge: 'bottom'};
-    feature._sheet = {_scrollArrowsIdle: 1};
+    const arrow = {allocated: true, has_allocation() { return this.allocated; }};
+    feature._sheet = {_scrollArrows: [{button: arrow}]};
     feature._focusOnOpen = true;
     pointer.open(PopupAnimation.FULL);
     assert.equal(pointer.animation, PopupAnimation.NONE, 'the taskbar opens the stock pointer without a competing ease');
@@ -203,12 +207,13 @@ const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Functio
     assert.equal(popupOpen.edge, 'bottom');
     assert(!popupOpen.ready());
     pointer.allocated = true;
-    feature._sheet._scrollArrowsIdle = 0;
     assert(!popupOpen.ready(), 'initial card focus is still pending');
     feature._focusOnOpen = false;
-    feature._sheet._scrollArrowsIdle = 2;
-    assert(!popupOpen.ready(), 'scroll-arrow layout is still pending');
-    feature._sheet._scrollArrowsIdle = 0;
+    // Spec 12 Rev 72 Settle I4 (lines 2836–2837): arrows follow the fade
+    // immediately, so the open animation waits for their actual allocation.
+    arrow.allocated = false;
+    assert(!popupOpen.ready(), 'the scroll arrow still needs allocation');
+    arrow.allocated = true;
     assert(popupOpen.ready());
     popupOpen.completed();
     assert(pointer.opacity === 255 && pointer.scale.every(value => value === 1));
@@ -262,23 +267,23 @@ for (const scale of [1, 2]) {
         const {label, previousArrow, nextArrow} = content;
         Object.assign(previousArrow, sized(16 * scale, 20 * scale));
         Object.assign(nextArrow, sized(16 * scale, 20 * scale));
-        const allocate = () => {
+        const allocate = (barHeight = 36 * scale) => {
             const width = content.vfunc_get_preferred_width()[1];
-            button.vfunc_allocate(new Clutter.ActorBox({x1: 30, x2: 30 + width, y1: 10, y2: 10 + 36 * scale}));
+            button.vfunc_allocate(new Clutter.ActorBox({x1: 30, x2: 30 + width, y1: 10, y2: 10 + barHeight}));
             return width;
         };
         for (const [textScale, expectedNameHeight] of [[1, 20], [1.25, 20], [1.5, 24], [2, 32]]) {
             const textHeight = 16 * textScale * scale;
             const nameHeight = expectedNameHeight * scale;
-            const chipHeight = nameHeight + 2 * pad;
+            const chipHeight = Math.round(24 * textScale) * scale;
+            const barHeight = chipHeight + 12 * scale;
             Object.assign(label, sized(50 * scale, Math.max(20 * scale, textHeight)));
-            assert.equal(allocate(), 91 * scale);
+            assert.equal(allocate(barHeight), 91 * scale);
             assert.equal(content.allocation.get_width(), 91 * scale, 'the fill spans the button width');
             assert.equal(content.allocation.get_height(), chipHeight, `chip height at text scale ${textScale}`);
-            assert.equal(content.allocation.y1, (36 * scale - chipHeight) / 2, 'the chip stays centered');
+            assert.equal(content.allocation.y1, 6 * scale, 'the chip stays centered');
             assert.equal(label.box.get_height(), nameHeight, `name height at text scale ${textScale}`);
-            assert.equal(label.box.y1, pad);
-            assert.equal(label.box.y2 + pad, chipHeight, 'Large Text preserves both edges of padding');
+            assert.equal(label.box.y1, (chipHeight - nameHeight) / 2, 'the name stays centered inside the padding');
             assert.equal(previousArrow.box.get_height(), 20 * scale, 'arrow height stays fixed');
             assert.equal(previousArrow.box.y1, (chipHeight - 20 * scale) / 2, 'the arrows stay centered');
         }
@@ -304,6 +309,7 @@ for (const scale of [1, 2]) {
 }
 const feature = new DeskLabelFeature({}, new Settings());
 assert.equal(sources.size, 0, 'constructor has no effects');
+feature._deskSwipe = {get index() { return manager.active; }, disable() {}};
 let switches = [];
 const deskNames = ['A', 'B', 'C'];
 feature._desks = {count: 3, getName: index => deskNames[index],
@@ -780,6 +786,35 @@ scrollFeature.disable();
 assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
 
 {
+    const tracker = new Widget();
+    Main.wm._workspaceAnimation = {_swipeTracker: tracker, _switchData: {
+        baseMonitorGroup: {findClosestWorkspace: progress => ({index: () => Math.round(progress)})},
+    }};
+    const labels = new DeskLabelFeature({_features: new Map([['desks', feature._desks]])}, new Settings());
+    labels._place = () => {};
+    const savedActive = manager.active;
+    manager.active = 0;
+    labels.enable();
+    const {label, previousArrow, nextArrow} = labels._content;
+    const sheetCalls = [];
+    labels._sheet = {update: index => sheetCalls.push(['update', index]),
+        focusCard: index => sheetCalls.push(['focus', index]), destroy() {}};
+    labels._focusOnOpen = true;
+    stage.focus = labels._panel.menu.actor;
+    tracker.emit('update', 1.51);
+    assert.equal(label.text, deskNames[0], 'the label waits for the idle');
+    fire(labels._idle);
+    assert.equal(label.text, deskNames[2]);
+    assert.equal(labels._panel.accessible_name, `${deskNames[2]}, desk 3 of 3`);
+    assert.deepEqual([previousArrow.visible, nextArrow.visible, nextArrow.opacity], [true, true, 97]);
+    assert.deepEqual(sheetCalls, [['update', 0], ['focus', 0]], 'the sheet still tracks the active desk');
+    stage.focus = null;
+    labels.disable();
+    delete Main.wm._workspaceAnimation;
+    manager.active = savedActive;
+}
+
+{
     const settings = new Settings();
     const labels = new DeskLabelFeature({_features: new Map([['desks', feature._desks]])}, settings);
     const {barRestingRect} = new Function(`${plain(read('lib/taskbarGeometry.js'))}\nreturn {barRestingRect};`)();
@@ -893,6 +928,9 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
         assert(labels.menuOpen && menu.sourceActor === anchor && boxPointer.source === anchor);
         assert.equal(boxPointer._userArrowSide, side);
         assert.equal(capturedMenu.monitorIndex, secondary.index);
+        const alongBar = edge === 'bottom' ? 0 : 1;
+        assert.equal(capturedMenu.sourceAnchor()[alongBar], edge === 'bottom' ? 340 : 520,
+            'the drag snapshot uses the popup’s pill center');
         const box = {get_size: () => [240, 140], set_origin(x, y) { this.x = x; this.y = y; }};
         labels._positionTaskbarPopup(box);
         const bar = getBarRect();
@@ -910,6 +948,8 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
             taskbarRow.allocation.y1 = 300;
             taskbarRow.emit('notify::allocation');
         }
+        assert.equal(capturedMenu.sourceAnchor()[alongBar], edge === 'bottom' ? 450 : 320,
+            'the drag snapshot reads the live anchor before the popup relayout idle');
         anchor.emit('notify::allocation');
         assert.equal(popupRelayouts, relayoutsAtOpen, 'allocation defers the popup relayout');
         assert.equal(sources.size, 2, 'anchor changes coalesce into one idle');
@@ -987,7 +1027,7 @@ const popupActor = {};
 const renameEntry = {};
 let initialFocus = 0;
 const opening = Object.assign(Object.create(DeskLabelFeature.prototype), {
-    _place() {}, _syncPointer() {}, _desks: {count: 3, getName: () => 'B'},
+    _place() {}, _syncPointer() {}, _desks: {count: 3, getName: () => 'B'}, _deskSwipe: {index: manager.active},
     _panel: {menu: {actor: popupActor}}, _content: {label: {}, previousArrow: {}, nextArrow: {},
         remove_style_class_name() {}},
     _sheet: {update() {}, focusCard(active) { initialFocus++; assert.equal(active, manager.active); }},
@@ -1136,4 +1176,4 @@ for (const [requested, monitor, st, passed] of [
     else
         assert.throws(verify, /deskLabel: display scale mismatch/);
 }
-console.log('desk-label: PASS (layout, hit ranges, grab routing, touch, scroll, hover, tooltip, cleanup, fallback colors, probe scales)');
+console.log('desk-label: PASS (layout, hit ranges, grab routing, touch, scroll, swipe, hover, tooltip, cleanup, fallback colors, probe scales)');

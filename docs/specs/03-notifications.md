@@ -162,7 +162,8 @@ Replace all of that with the following.
   continues with what was left; the time is not reset.
   After a resume the banner stays at least **500 ms** (remaining = max(remaining, 500)).
   There's no extra 200/600 ms leave delay and no 20 px "still near" extension.
-- A banner that pops up under a resting pointer counts as hovered; it stays paused until the pointer leaves.
+- ~~A banner that pops up under a resting pointer counts as hovered; it stays paused until the pointer leaves.~~
+  Superseded by Rev (2026-12-09): a pop-under is not a hover until the pointer moves.
 - While the banner's reply field has focus, the timer is paused. When focus leaves, it resumes like a hover leave.
 - An update to the notification on screen restarts it at the full 5000 ms
   and also sets the 500 ms minimum.
@@ -440,3 +441,31 @@ whose title already wraps, don't change.
   1 = full wrapped height, clipped in between), so the card grows in one motion instead of jumping a line first.
   With animations off or reduced motion, it jumps.
 - Holds at scale 1, 1.667 and 2 and with Large Text (sizes from Pango and preferred sizes, never constants).
+
+## *Rev (2026-12-09)* A banner under a resting pointer still times out (user report)
+User: "phone link notifications never dismiss unless you hover your cursor over it." The pointer was probably resting
+where banners appear (the cursor hides while the user types). Rev (2026-11-20) said "A banner that pops up under a
+resting pointer counts as hovered; it stays paused until the pointer leaves", so the banner stayed up until a
+hover-in and leave resumed it. Phone Link banners are taller (device row) and arrive unprompted, so they hit it most.
+Stock GNOME doesn't count a pop-under as a hover either. This Rev replaces that one line:
+
+- **Pop-under is not a hover:** when a new banner starts to show, note the pointer position. If the bin's hover turns
+  on while the pointer is still at that position, the hover doesn't pause the timer: it runs on its normal budget.
+- **Real motion pauses:** the first pointer motion over the banner that moves at least **1 logical px** on either axis
+  from the noted position ends the waiver, and from then on the hover pause, leave resume and 500 ms minimum work as in
+  Rev (2026-11-20). Positions are the cursor tracker's float coordinates. The 1 px threshold keeps fractional
+  coordinates of a pointer that hasn't moved from counting as motion.
+- Accepted (user 2026-12-09, review round 3): a sub-pixel move doesn't end the waiver, and a sub-pixel edge crossing
+  that returns to the noted position keeps it. Both only let a banner time out normally.
+- A leave ends the waiver too; a later re-entry pauses normally.
+- An update to the banner on screen (same banner) keeps the noted position. A new banner, including a same-ID repost
+  that replaces the one on screen, notes the position again.
+- The swipe spring-back waiver (Rev 2026-12-07) is separate and unchanged: motion over the banner does not end it,
+  only a leave does.
+- Reply focus still pauses, idle still waits for user activity, and CRITICAL still never times out.
+
+### Checks
+- Probe `notificationBanners`: with the pointer resting on the banner area, a newly posted banner keeps a running timer
+  while `hover` is true and hides within its 5 s budget (by 5.6 s) without the pointer moving. A second banner under a
+  resting pointer then pauses after a small motion inside it and hides after the pointer leaves.
+- Nested shell (1280x800): a resting pointer no longer holds a banner; moving over it still holds it.

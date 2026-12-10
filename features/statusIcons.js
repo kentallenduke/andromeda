@@ -9,6 +9,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {acquireOutputIcons, outputHeadphoneKind} from '../lib/audioIcons.js';
+import {addCompactButton} from '../lib/compactCircle.js';
 import {deferIconScales} from '../lib/deskIcon.js';
 import {PanelLeaveCopy} from '../lib/leaveCopy.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
@@ -1053,7 +1054,8 @@ export class StatusIconsFeature {
                 const {container} = companion;
                 this._companionNext = container.get_next_sibling();
                 placeInStatusArea(companion, 'axb35-power');
-                companion.add_style_class_name('chromeos-compact-button');
+                this._releaseCompanionCircle = addCompactButton(companion, Main.panel,
+                    St.ThemeContext.get_for_stage(global.stage));
                 const menuBox = companion.menu?.box;
                 // The first reveal reads the menu radius before calling PopupMenu.open().
                 if (menuBox?.has_style_class_name('axb35-power-menu'))
@@ -1068,6 +1070,7 @@ export class StatusIconsFeature {
                 container.connectObject('notify::opacity', queue, this);
                 companion.connectObject('notify::visible', queue, 'notify::style-class', queue, 'destroy', () => {
                     this._removeCompanionShadow();
+                    this._releaseCompanionCircle = null;
                     delete container._chromeosPanelRole;
                     this._companion = this._companionNext = null;
                     queue();
@@ -1094,6 +1097,8 @@ export class StatusIconsFeature {
         this._companion = this._companionNext = null;
         this._removeCompanionShadow();
         if (companion) {
+            this._releaseCompanionCircle?.();
+            this._releaseCompanionCircle = null;
             const {container} = companion;
             const box = this._companionBox;
             companion.disconnectObject(this);

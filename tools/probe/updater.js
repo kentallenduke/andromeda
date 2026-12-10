@@ -7,6 +7,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {io} from '../../lib/appColors.js';
 import {RUNNING_BUILD_INTERFACE, RUNNING_BUILD_PATH} from '../../lib/updateSession.js';
+import {checkPillFillsBar} from './quickShare.js';
 
 const target = 'b'.repeat(40);
 const installed = 'a'.repeat(40);
@@ -93,6 +94,8 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
         global.stage.disconnect(arrivalId);
         arrivalId = 0;
         check('updater: available chip arrives', arrived);
+        if (arrived)
+            checkPillFillsBar(check, 'updater: pill fills the bar', chip());
         if (!arrived)
             return;
         const finalWidth = chip().container.allocation.get_width();

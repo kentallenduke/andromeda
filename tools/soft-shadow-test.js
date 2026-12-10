@@ -1,4 +1,4 @@
-// Paint volumes, CPU atlas preparation and cache lifetime, without a Shell or GPU.
+// Paint geometry, paint volumes, CPU atlas preparation and cache lifetime, without a Shell or GPU.
 // Run: gjs -m tools/soft-shadow-test.js
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -13,6 +13,8 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.resolve_relative_path('lib/softShadow.js').load_contents(null)[1]);
 const idles = new Map();
 let nextId = 0, now = 0, clockReads = 0, uploads = 0, themeScale = 1;
+let boxesBuilt = 0, uniformLookups = 0, uniformWrites = 0, colorWrites = 0;
+const settings = {high_contrast: false};
 const idleGLib = {PRIORITY_LOW: 300, SOURCE_REMOVE: false,
     idle_add(priority, callback) {
         assert(priority === 300, 'preparation yields to redraw and popup completion idles');
@@ -29,13 +31,15 @@ const Cogl = {PixelFormat: {RGBA_8888: 0}, Texture2D: {
 }};
 Object.assign(Cogl, {
     Pipeline: {new: () => ({set_layer_texture() {}, set_layer_filters() {}, set_layer_wrap_mode() {},
-        add_layer_snippet() {}, get_uniform_location: () => 0, set_uniform_float() {}, set_uniform_1f() {}, set_color() {}})},
+        add_layer_snippet() {}, get_uniform_location() { uniformLookups++; },
+        set_uniform_float() { uniformWrites++; }, set_uniform_1f() { uniformWrites++; }, set_color() { colorWrites++; }})},
     PipelineFilter: {LINEAR: 0}, PipelineWrapMode: {CLAMP_TO_EDGE: 0}, SnippetHook: {TEXTURE_LOOKUP: 0},
     Snippet: {new: () => ({set_replace() {}})}, Color: class { init_from_4f() {} },
 });
 class Effect {
     get_actor() { return this.actor; }
     vfunc_set_actor(actor) { this.actor = actor; }
+    queue_repaint() {}
 }
 class OffscreenEffect extends Effect {
     enabledWrites = 0;
@@ -101,12 +105,17 @@ class BoxLayout extends Actor {
         return true;
     }
 }
+class Widget extends Actor {
+    has_style_class_name(name) { return this.blurred && name === 'chromeos-blur'; }
+}
+class Bin extends Widget {}
 const bindings = {Clutter: {
     Effect, OffscreenEffect,
-    PipelineNode: {new: () => ({add_texture_rectangle() {}})}, ActorNode: class {},
-    ActorBox: class { constructor(props) { Object.assign(this, props); } },
+    PipelineNode: {new: pipeline => ({pipeline, rects: [],
+        add_texture_rectangle(box, ...uvs) { this.rects.push({box, uvs}); }})}, ActorNode: class {},
+    ActorBox: class { constructor(props) { boxesBuilt++; Object.assign(this, props); } },
 }, Cogl, GObject: {registerClass: klass => klass}, GLib: idleGLib,
-St: {Widget: class {}, Bin: class {}, BoxLayout, Settings: {get: () => ({high_contrast: false})},
+St: {Widget, Bin, BoxLayout, Corner: {TOPLEFT: 0}, Settings: {get: () => settings},
     ThemeContext: {get_for_stage: () => ({scale_factor: themeScale})}},
     global: {stage: {context: {get_backend: () => ({get_cogl_context: () => ({})})}}}};
 const shadow = new Function(...Object.keys(bindings),
@@ -195,6 +204,122 @@ assert(flatten.enabled, 'the new parent can enable flatten');
 shadow.removeSoftShadow(banner);
 assert(!banner.effects.size && attached.every(effect => !effect.get_actor()), 'removal detaches all three effects');
 assert(!banner.signals.size && !newParent.signals.size, 'removal disconnects the banner and current parent');
+
+// Replay identical geometry in fresh paint nodes, including both layers and their UVs.
+let resourceScale = 1, borderRadius = 4, backgroundAlpha = 180;
+const cacheSurface = Object.assign(new Bin(), {width: 80, height: 60, child: new Widget(),
+    get_resource_scale: () => resourceScale, get_paint_opacity() { return this.opacity; },
+    get_theme_node: () => ({get_border_radius: () => borderRadius,
+        get_background_color: () => ({alpha: backgroundAlpha})})});
+const color = {red: 100, green: 120, blue: 140, alpha: 200};
+const cachedEffect = new shadow.SoftShadowEffect({layers: [{blur: 2, color}, {blur: 4, y: 1}], radius: 4});
+cachedEffect.vfunc_set_actor(cacheSurface);
+let geometryCalls = 0;
+const geometry = cachedEffect._geometry.bind(cachedEffect);
+cachedEffect._geometry = (...args) => {
+    geometryCalls++;
+    return geometry(...args);
+};
+function paintCachedEffect() {
+    const before = [geometryCalls, boxesBuilt, uniformWrites, uniformLookups, colorWrites, shadow.shadowStats.draws];
+    const nodes = [];
+    cachedEffect.vfunc_paint_node({add_child: child => nodes.push(child)});
+    const [geometries, boxes, uniforms, lookups, colors, draws] =
+        [geometryCalls, boxesBuilt, uniformWrites, uniformLookups, colorWrites, shadow.shadowStats.draws]
+            .map((count, i) => count - before[i]);
+    assert(nodes.pop() instanceof bindings.Clutter.ActorNode, 'the actor still paints after the shadow');
+    return {nodes, geometries, boxes, uniforms, lookups, colors, draws};
+}
+function assertRebuild(reason) {
+    const paint = paintCachedEffect();
+    assert(paint.geometries === 1 && paint.boxes === paint.draws && paint.draws > 0 &&
+        paint.uniforms > 0 && paint.colors === paint.nodes.length, `${reason} rebuilds the paint cache`);
+    return paint;
+}
+const firstPaint = assertRebuild('first paint');
+const replay = paintCachedEffect();
+assert(!replay.geometries && !replay.boxes && !replay.uniforms && !replay.lookups && !replay.colors,
+    'equal inputs skip geometry, ActorBox creation, uniform lookups and uniform and color writes');
+assert(replay.nodes.length === 2 && replay.draws === firstPaint.draws && replay.draws === 18 &&
+    replay.nodes.every((node, i) => {
+        const previous = firstPaint.nodes[i];
+        return node !== previous && node.pipeline === previous.pipeline && node.rects.length === previous.rects.length &&
+            node.rects.every(({box, uvs}, j) => box === previous.rects[j].box &&
+                uvs.every((value, k) => value === previous.rects[j].uvs[k]));
+    }), 'replay uses fresh nodes and submits the same boxes and UVs in layer and rectangle order');
+
+cacheSurface.width++;
+assert(!assertRebuild('actor width').lookups, 'changing geometry on a live pipeline reuses uniform locations');
+cacheSurface.height++;
+assertRebuild('actor height');
+cacheSurface.opacity = 230;
+assertRebuild('paint opacity');
+cacheSurface.opacity = 255;
+assertRebuild('restored paint opacity');
+backgroundAlpha = 255;
+assert(assertRebuild('covered center').draws === 16, 'opaque surfaces omit both center rectangles');
+resourceScale = 1.667;
+assertRebuild('fractional resource scale');
+resourceScale = 2;
+assertRebuild('integer resource scale');
+themeScale = 2;
+assertRebuild('theme scale');
+cachedEffect._radius++;
+assertRebuild('configured radius');
+
+for (const channel of ['red', 'green', 'blue', 'alpha']) {
+    color[channel]++;
+    assertRebuild(`live color ${channel}`);
+}
+for (const field of ['x', 'y', 'spread', 'blur', 'alpha']) {
+    const layer = cachedEffect._layers[0];
+    layer[field] = (layer[field] ?? 1) + 0.25;
+    assertRebuild(`layer ${field}`);
+}
+
+const reveal = {x: 8, y: 4, width: 50, height: 40, opacity: 0.5};
+cachedEffect.setReveal(reveal);
+assertRebuild('reveal rectangle');
+cachedEffect.setReveal({...reveal});
+const equalReveal = paintCachedEffect();
+assert(!equalReveal.geometries && !equalReveal.boxes && !equalReveal.uniforms && !equalReveal.colors &&
+    equalReveal.draws > 0, 'setReveal with an equal fresh rectangle keeps the paint cache');
+cachedEffect.setReveal(reveal);
+for (const field of ['x', 'y', 'width', 'height', 'opacity']) {
+    reveal[field] += field === 'opacity' ? 0.1 : 1;
+    assertRebuild(`reveal ${field}`);
+}
+cacheSurface.child.blurred = true;
+const uncutPipeline = cachedEffect._pipelines[0].pipeline;
+assertRebuild('blur on the bin child');
+assert(cachedEffect._pipelines[0].pipeline !== uncutPipeline, 'enabling cutout replaces the pipeline');
+reveal.cut = {x: 8, y: 4, width: 49, height: 38, radius: 4};
+assertRebuild('reveal cutout rectangle');
+for (const field of ['x', 'y', 'width', 'height', 'radius']) {
+    reveal.cut[field]++;
+    assert(!assertRebuild(`reveal cutout ${field}`).lookups, 'cutout uniform locations stay cached');
+}
+cachedEffect.setReveal();
+assertRebuild('end of reveal');
+borderRadius++;
+assertRebuild('blurred surface theme radius');
+
+cachedEffect.setRadius(6);
+assert(cachedEffect._paintCache === null, 'setRadius drops the cache immediately');
+assertRebuild('setRadius');
+cachedEffect._clearPipelines();
+assert(cachedEffect._paintCache === null, '_clearPipelines drops references to cached pipelines');
+assertRebuild('_clearPipelines with equal inputs');
+
+settings.high_contrast = true;
+const suppressed = paintCachedEffect();
+assert(!suppressed.nodes.length && !suppressed.draws && !suppressed.uniforms,
+    'high contrast suppresses a warm shadow');
+settings.high_contrast = false;
+assertRebuild('return from high contrast');
+cachedEffect.vfunc_set_actor(null);
+assert(cachedEffect._paintCache === null && !shadow.shadowCacheSize(), 'detach drops the cache and releases its atlases');
+themeScale = 1;
 
 // Keys from popup surfaces (QS, power, tones, menu cards, layout picker),
 // Quick Switch, banners, snackbar, taskbar icons and capture surfaces. Keep the

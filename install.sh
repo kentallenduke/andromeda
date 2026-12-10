@@ -158,8 +158,8 @@ remove_old_user_sounds() {
 
 finish_wallpaper_install() {
     local marker=$1 first_install=$2
-    local uri="'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'"
-    local slideshow=/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml
+    local uri="'file:///usr/share/backgrounds/andromeda/andromeda-outline.xml'"
+    local slideshow=/usr/share/backgrounds/andromeda/andromeda-outline.xml
     if [[ -e $marker ]]; then
         return 0
     fi

@@ -22,7 +22,7 @@ import {WorkspaceBackground} from 'resource:///org/gnome/shell/ui/workspaceAnima
 import {appIcon} from '../lib/appIconOverrides.js';
 import {canShowAppDetails, hasDesktopEntry, showAppDetails} from '../lib/appMenuActions.js';
 import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
-import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {IconPlate, IconPlateBackground, setIconCircles, setIconShape, setThemedIcons} from '../lib/iconPlate.js';
 import {physicalPixelNudge} from '../lib/pixelGrid.js';
@@ -1907,7 +1907,7 @@ export class DesktopFeature {
             layout_manager: new Clutter.FixedLayout()}));
         this._pinnedActors = new Set();
         this._pinnedLayer.set_position(this._area?.x ?? 0, this._area?.y ?? 0);
-        if (isLightShell())
+        if (wantsLightClass())
             this._pinnedLayer.add_style_class_name('andromeda-desktop-light');
         this._pinnedLayer._delegate = this;
         this._watchPixelSnapLayer(this._pinnedLayer);
@@ -1992,7 +1992,7 @@ export class DesktopFeature {
     }
 
     _syncStyle() {
-        const method = isLightShell() ? 'add_style_class_name' : 'remove_style_class_name';
+        const method = wantsLightClass() ? 'add_style_class_name' : 'remove_style_class_name';
         this._folder?.panel[method]('andromeda-desktop-light');
         this._layer[method]('andromeda-desktop-light');
         this._pinnedLayer?.[method]('andromeda-desktop-light');
@@ -3469,7 +3469,7 @@ export class DesktopFeature {
         const surfaces = new Map();
         const syncStyle = () => {
             const light = isLightShell();
-            rows[light ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-widget-light');
+            rows[wantsLightClass() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-widget-light');
             for (const [surface, color] of surfaces) {
                 const fill = color.body ?? color[light ? 'light' : 'dark'];
                 surface.set_style('width: 24px; height: 24px; border-radius: 12px; padding: 0;' +
@@ -3584,7 +3584,7 @@ export class DesktopFeature {
             width: global.stage.width, height: global.stage.height, layout_manager: new Clutter.FixedLayout()});
         const panel = new QuietFocusWidget({style_class: 'andromeda-desktop-app-folder', reactive: true,
             can_focus: true, width, height, layout_manager: new Clutter.FixedLayout()});
-        if (isLightShell())
+        if (wantsLightClass())
             panel.add_style_class_name('andromeda-desktop-light');
         panel.set_position(x, y);
         panel.set_pivot_point(0, 0);
@@ -4561,9 +4561,9 @@ export class DesktopFeature {
         const [w, h] = definition.spans;
         const root = accessible(new St.Widget({reactive: true, can_focus: true,
             width: global.stage.width, height: global.stage.height, layout_manager: new Clutter.FixedLayout()}));
-        root[isLightShell() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
+        root[wantsLightClass() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
         connectShellStyle(() => {
-            root[isLightShell() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
+            root[wantsLightClass() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
         }, root);
         root.connect('destroy', () => disconnectShellStyle(root));
         const visual = definition.create({settings: this._settings, scale: g.scale, monitor: g.monitor,

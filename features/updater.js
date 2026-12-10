@@ -18,7 +18,8 @@ import {closeAnchoredPopup, openAnchoredPopup} from '../lib/popupMotion.js';
 import {addSoftShadow, ShadowedBoxLayout} from '../lib/softShadow.js';
 import {launchTips} from '../lib/tipsLauncher.js';
 import {topBarRect} from '../lib/topBars.js';
-import {readBuildCommit, runUpdateWorker, UpdateState, updateReceiveGate, updateWorkerAvailable} from '../lib/updateState.js';
+import {readBuildCommit, runUpdateWorker, UpdateState, updateReceiveGate,
+    updateReleasesFile, updateWorkerAvailable} from '../lib/updateState.js';
 import {updateChipView} from '../lib/updateView.js';
 import {RUNNING_BUILD_PATH, RUNNING_BUILD_XML} from '../lib/updateSession.js';
 import {animateChipLeave, box, canAnimateChip, easeChipWidth, label, prepareChipArrival, QuickShareChip,
@@ -164,7 +165,8 @@ export class UpdaterFeature {
         chip.add_accessible_state(Atk.StateType.EXPANDABLE);
         chip.add_style_class_name('andromeda-share-chip');
 
-        const pill = box({style_class: 'andromeda-share-chip-pill', y_align: center});
+        const pill = box({style_class: 'andromeda-share-chip-pill',
+            y_expand: true, y_align: Clutter.ActorAlign.FILL});
         this._chipIcon = new St.Icon({icon_size: 14, y_align: center});
         this._spinner = new Animation.Spinner(14, {hideOnStop: true});
         this._spinner.y_align = center;
@@ -542,7 +544,9 @@ export class UpdaterFeature {
     }
 
     _openWhatsNew() {
-        return this._whatsNew.open();
+        const releasesPath = this._snapshot.phase === 'available' ?
+            updateReleasesFile(this._snapshot.target, this._state.directory) : null;
+        return this._whatsNew.open(releasesPath);
     }
 
     disable() {

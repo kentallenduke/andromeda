@@ -336,6 +336,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
         packBounds: () => ({x: 24 * unit(), y: 24 * unit(), width: 1872 * unit(), height: 1152 * unit()}),
         _isHalfWorkspace: () => false,
         cardGeometry: () => ({outerWidth: 960 * unit(), outerHeight: 600 * unit(), box: {y1: 150 * unit()}})};
+    const quietReactiveChanges = [];
     const dependencies = {
         GLib: {PRIORITY_DEFAULT_IDLE: 200, PRIORITY_LOW: 300, SOURCE_REMOVE: false,
             idle_add: (priority, callback) => {
@@ -359,6 +360,12 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
         InjectionManager: class { overrideMethod(target, name, create) { target[name] = create(target[name]); } clear() {} },
         Main: {overview: main, layoutManager: {primaryIndex: 0, monitors: [{y: 0}]}}, global: shell, ControlsState: {WINDOW_PICKER: 1},
         WorkspaceLayout, WindowPreview, fitWindowRectsInBounds, orderTiledWindows,
+        setReactiveQuiet(actor, reactive) {
+            if (actor.reactive === reactive)
+                return;
+            quietReactiveChanges.push({actor, reactive});
+            actor.reactive = reactive;
+        },
         RoundedClip: class {
             constructor(radius) { this.radius = radius; }
             set_uniform_float(_name, _length, [radius]) { this.radius = radius; }
@@ -426,7 +433,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
     };
     return {theme, adjustment, PreviewHeader, feature, layout, preview, DeskLayoutStrategy, WorkspaceLayout,
         chrome, shell, idles, laters, main, dispatch, workspace, input, crossTo, overview, idlePriorities,
-        addLayout, addPreview, paintOpacity};
+        addLayout, addPreview, paintOpacity, quietReactiveChanges};
 }
 
 {
@@ -623,7 +630,7 @@ for (const scale of [1, 2]) {
 }
 // The raised header shares the preview's stock click/drag actions and input gates.
 {
-    const {feature, preview, chrome, adjustment, shell, main, input, crossTo, laters, dispatch} = fixture(1);
+    const {feature, preview, chrome, adjustment, shell, main, input, crossTo, laters, dispatch, quietReactiveChanges} = fixture(1);
     const data = feature._previews.get(preview);
     const {header, ring} = data;
     const actions = preview.actions.slice();
@@ -676,12 +683,16 @@ for (const scale of [1, 2]) {
     feature._sync();
     feature._syncOpacity();
     assert(header.reactive && header.close.reactive && header.opacity === 255, 'drag end restores header input and opacity');
+    quietReactiveChanges.length = 0;
     for (const value of [0, 0.01, 0.5, 0.99, 1, 0.5, 0]) {
         chrome.value = value;
         feature._syncOpacity();
         assert(header.reactive === (value === 1) && header.close.reactive === (value === 1),
             'header and close input wait for fully shown chrome on entry and exit');
     }
+    assert(quietReactiveChanges.every(({actor}) => actor === header) &&
+        quietReactiveChanges.map(({reactive}) => reactive).join(',') === 'false,true,false',
+        'only the preview header uses setReactiveQuiet as the overview opens and closes');
     chrome.value = 1;
     data.hidden = true;
     for (const value of [0, 0.5, 1]) {

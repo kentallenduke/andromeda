@@ -430,3 +430,36 @@ Set both side borders to zero and increase side padding from 10 px to 13 px on b
 Both highlights fill the same box 24 px from the screen edge, with the same clock size and text position.
 
 The existing top-bar probes check zero side borders and 13 px side padding in normal, hover, and checked states.
+
+## *Rev 2026-12-08 c* The clock's highlights are fills (user report: no hover)
+
+St draws no inset box-shadow on a label with no borders.
+Every clock highlight uses `background-color` with `box-shadow: none` for hover, focus, pressed, and open states,
+including the stock lock screen, login screen, and overview states.
+The top-bar probes check that the clock has a fill and no inset shadow in hover and checked states.
+The light shell's plain bar uses stock GNOME's dark tint for the clock highlights.
+
+## *Rev 2026-12-09* Status area order follows ChromeOS (user request)
+"Use Fable to determine the correct ordering. Quick settings, notification bell, and magic pointer should remain in their position."
+
+The right box now reads, left to right (Fable decision 2026-12-09, user picked Focus left of Stash):
+recording chip, stock screen recording/sharing, media, Focus, Stash, stock dwell click and
+accessibility, stock keyboard (`en`), system tray chevron, AXB35 Power, clipboard, Magic Pointer, bell,
+Quick Settings. Transient chips (Quick Share nearby/send/receive, updater) sit just left of Quick
+Settings, between the bell and Quick Settings, while they show.
+
+- This follows Chromium's `StatusAreaWidget` order (stop recording, Focus, holding space, a11y trays,
+  IME, ...). Media stays leftmost of the ranked items (Rev 2026-11-06). The tray, AXB35 and clipboard
+  have no ChromeOS equivalent and keep their order.
+- `ORDER` in `lib/panelOrder.js`, right to left: `['notifications', 'magic-pointer', 'clipboard',
+  'axb35-power', 'system-tray', 'keyboard', 'a11y', 'dwellClick', 'tote', 'focus', 'media',
+  'screenSharing', 'screenRecording']`.
+- The five stock roles are looked up through `Main.panel.statusArea[role]` inside
+  `placeInStatusArea`; no tag, patch or signal on stock actors. Stock `Panel._updateBox` re-appends
+  them on every session mode change, so each placement walks `ORDER` outward from Quick Settings and
+  moves back whatever is out of order. Unranked children (transient chips, other extensions' buttons,
+  the overflow dots) are never moved. With our buttons gone the box is the stock layout again, so
+  `disable()` needs no restore code.
+- Transient chips keep their dynamic placement next to Quick Settings (user decision), so they
+  collapse last on overflow.
+- The order is also the overflow collapse priority (leftmost hides first).

@@ -296,9 +296,11 @@ export async function axb35PowerLook(ext, check, {
         await colors.whenIdle();
         await until('wallpaper palette installed', () => !!colors._installedSet, 10000);
         const css = new TextDecoder().decode(colors._installedSet.extension.load_contents(null)[1]);
-        const primary = css.match(/\.andromeda-qs-apps-badge\s*\{[^{}]*?background-color:\s*(#[\da-f]{6})/i)?.[1];
-        const tile = css.match(/\.andromeda-qs-toolbar-button\.andromeda-qs-battery\s*\{[^{}]*?background-color:\s*(#[\da-f]{6})/i)?.[1];
-        const textVariant = css.match(/\.andromeda-phone-notification-battery\s*\{\s*color:\s*(#[\da-f]{6})/i)?.[1];
+        // The sheet starts with the static stylesheet; the generated colors follow it, so the last rule wins.
+        const last = pattern => [...css.matchAll(pattern)].at(-1)?.[1];
+        const primary = last(/\.andromeda-qs-apps-badge\s*\{[^{}]*?background-color:\s*(#[\da-f]{6})/gi);
+        const tile = last(/\.andromeda-qs-toolbar-button\.andromeda-qs-battery\s*\{[^{}]*?background-color:\s*(#[\da-f]{6})/gi);
+        const textVariant = last(/\.andromeda-phone-notification-battery\s*\{\s*color:\s*(#[\da-f]{6})/gi);
         if (!primary || !tile || !textVariant)
             throw new Error('AXB35 Power: generated palette references are missing');
 

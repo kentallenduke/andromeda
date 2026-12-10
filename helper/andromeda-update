@@ -34,6 +34,13 @@ FETCH_TIMEOUT = 300
 SHA = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 BUILD_PROGRESS = re.compile(r'^\s*\[(\d+)/(\d+)\]')
 CHANGE_PREFIX = re.compile(r'^(?:\d+(?: Rev \d+)?|spec \d+ Rev \d+):\s*', re.IGNORECASE)
+RELEASES_MAX_BYTES = 256 * 1024
+RELEASE_SPACE = re.compile(r'(?:[\s\ufeff]+|//[^\r\n\u2028\u2029]*|/\*.*?\*/)*', re.DOTALL)
+RELEASE_IDENTIFIER = re.compile(r'[a-zA-Z_$][a-zA-Z0-9_$]*')
+RELEASE_NUMBER = re.compile(r'-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+RELEASE_STRING = re.compile(r'''"(?:[^"\\\r\n]|\\[\\'"nt]|\\u[0-9a-fA-F]{4})*"|'
+    (?:[^'\\\r\n]|\\[\\'"nt]|\\u[0-9a-fA-F]{4})*' ''', re.VERBOSE)
+RELEASE_ESCAPE = re.compile(r'''\\([\\'"nt]|u[0-9a-fA-F]{4})''')
 INITIAL_STATE = {
     'schema': 1, 'phase': 'idle', 'percent': 0, 'channel': 'stable', 'installed': None,
     'target': None, 'targetDate': None, 'changes': [], 'moreChanges': 0, 'ancestor': True,
@@ -78,6 +85,107 @@ def folded_changes(subjects):
             continue
         changes.append(subject[0].upper() + subject[1:])
     return changes[:8], max(0, len(changes) - 8)
+
+
+def parse_releases(source):
+    """Read the literal RELEASES export without interpreting JavaScript code."""
+    position = 0
+
+    def take(pattern):
+        nonlocal position
+        position = RELEASE_SPACE.match(source, position).end()
+        match = pattern.match(source, position)
+        if match is None:
+            return None
+        position = match.end()
+        return match[0]
+
+    def consume(token):
+        nonlocal position
+        position = RELEASE_SPACE.match(source, position).end()
+        if not source.startswith(token, position):
+            return False
+        position += len(token)
+        return True
+
+    def expect(token):
+        if not consume(token):
+            raise ValueError(f'Expected {token!r} at character {position}')
+
+    def unescape(match):
+        escape = match[1]
+        if escape.startswith('u'):
+            return chr(int(escape[1:], 16))
+        return {'n': '\n', 't': '\t'}.get(escape, escape)
+
+    def string():
+        literal = take(RELEASE_STRING)
+        if literal is None:
+            return None
+        return RELEASE_ESCAPE.sub(unescape, literal[1:-1])
+
+    def entries(end, entry):
+        while not consume(end):
+            yield entry()
+            if not consume(','):
+                expect(end)
+                return
+
+    def property_value():
+        key = string()
+        if key is None:
+            key = take(RELEASE_IDENTIFIER)
+        if key is None:
+            raise ValueError(f'Expected an object key at character {position}')
+        expect(':')
+        return key, value()
+
+    def value():
+        if consume('['):
+            return list(entries(']', value))
+        if consume('{'):
+            return dict(entries('}', property_value))
+        literal = string()
+        if literal is not None:
+            return literal
+        number = take(RELEASE_NUMBER)
+        if number is not None:
+            return float(number)
+        keyword = take(RELEASE_IDENTIFIER)
+        keywords = {'true': True, 'false': False, 'null': None}
+        if keyword in keywords:
+            return keywords[keyword]
+        raise ValueError(f'Expected a literal value at character {position}')
+
+    for keyword in ('export', 'const', 'RELEASES'):
+        if take(RELEASE_IDENTIFIER) != keyword:
+            raise ValueError(f'Expected {keyword!r} at character {position}')
+    expect('=')
+    expect('[')
+    releases = list(entries(']', value))
+    expect(';')
+    if RELEASE_SPACE.match(source, position).end() != len(source):
+        raise ValueError(f'Unexpected content at character {position}')
+    return releases
+
+
+def release_notes(releases):
+    def strings(record, keys):
+        return {key: record[key] for key in keys if isinstance(record.get(key), str)}
+
+    notes = []
+    for release in releases[:20]:
+        if not isinstance(release, dict) or not isinstance(release.get('items'), list):
+            continue
+        fields = strings(release, ('version', 'date'))
+        if 'version' not in fields:
+            continue
+        items = [strings(item, ('title', 'subtitle', 'icon', 'tip'))
+                 for item in release['items'][:30] if isinstance(item, dict)]
+        fields['items'] = [item for item in items if 'title' in item]
+        if fields['items']:
+            notes.append(fields)
+    return notes
 
 
 class Worker:
@@ -158,10 +266,11 @@ class Worker:
         if not self.check_spawning:
             raise SystemExit(128 + signum)
 
-    def check_command(self, argv, *, check=False, timeout=LOCAL_TIMEOUT, **kwargs):
+    def check_command(self, argv, *, check=False, timeout=LOCAL_TIMEOUT, text=True, **kwargs):
         self.check_spawning = True
         try:
-            with subprocess.Popen(argv, text=True, errors='replace', start_new_session=True, **kwargs) as process:
+            with subprocess.Popen(argv, text=text, errors='replace' if text else None,
+                                  start_new_session=True, **kwargs) as process:
                 try:
                     self.check_spawning = False
                     if self.check_terminated:
@@ -183,9 +292,9 @@ class Worker:
             result.check_returncode()
         return result
 
-    def git(self, *args, options=(), check=True, timeout=LOCAL_TIMEOUT):
+    def git(self, *args, options=(), check=True, timeout=LOCAL_TIMEOUT, text=True):
         return self.check_command(['git', '-C', self.source, *options, *args], env=self.git_env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=check)
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=check, text=text)
 
     def remote_git(self, *args, private, timeout):
         options = ['-c', 'credential.helper=']
@@ -210,6 +319,63 @@ class Worker:
             changes, more = [line.strip() for line in message.splitlines() if line.strip()], 0
         return dict(target=target, targetDate=self.git('show', '-s', '--format=%cI', target).stdout.strip(),
                     changes=changes, moreChanges=more, ancestor=ancestor)
+
+    def read_target_releases(self, target):
+        blob = f'{target}:lib/whatsNew.js'
+        try:
+            size = self.git('cat-file', '-s', blob, check=False)
+            if size.returncode:
+                raise ValueError('lib/whatsNew.js is unavailable')
+            if int(size.stdout) > RELEASES_MAX_BYTES:
+                raise ValueError('lib/whatsNew.js exceeds 256 KiB')
+            result = self.git('show', blob, check=False, text=False)
+            if result.returncode:
+                raise ValueError('lib/whatsNew.js is unavailable')
+            if len(result.stdout) > RELEASES_MAX_BYTES:
+                raise ValueError('lib/whatsNew.js exceeds 256 KiB')
+            releases = release_notes(parse_releases(result.stdout.decode('utf-8')))
+            if not releases:
+                raise ValueError('lib/whatsNew.js has no release notes')
+            return releases
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
+            print(f'Could not read update release notes: {error}', file=sys.stderr)
+            return None
+
+    def write_target_releases(self, target, releases):
+        releases = releases[:]
+        while releases:
+            payload = json.dumps({'schema': 1, 'target': target, 'releases': releases},
+                                 ensure_ascii=False, separators=(',', ':'))
+            data = f'{payload}\n'.encode('utf-8', errors='backslashreplace')
+            if len(data) <= RELEASES_MAX_BYTES:
+                break
+            releases.pop()
+        else:
+            print('Could not store update release notes: JSON exceeds 256 KiB', file=sys.stderr)
+            return
+
+        path = self.directory / f'whats-new-{target}.json'
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as output:
+                temporary = Path(output.name)
+                try:
+                    os.fchmod(output.fileno(), 0o600)
+                    output.write(data)
+                    output.close()
+                    os.replace(temporary, path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        except OSError as error:
+            print(f'Could not store update release notes: {error}', file=sys.stderr)
+
+    def prune_target_releases(self, target):
+        keep = f'whats-new-{target}.json' if target is not None else None
+        try:
+            for stale in self.directory.glob('whats-new-*.json'):
+                if stale.name != keep:
+                    stale.unlink(missing_ok=True)
+        except OSError as error:
+            print(f'Could not store update release notes: {error}', file=sys.stderr)
 
     def find_target(self, channel, branch, installed, installed_tree):
         if channel not in CHANNELS:
@@ -293,15 +459,21 @@ class Worker:
         else:
             changes.update(target, phase='available', percent=0, channel=channel, step=None,
                            publisher=None, steps={}, failedAt=None, logTail=[], error=None)
-        self.write_check(state, checked, **changes)
+        releases = self.read_target_releases(target['target']) if target is not None else None
+        self.write_check(state, checked, releases=releases, **changes)
 
-    def write_check(self, state, checked_at, **changes):
+    def write_check(self, state, checked_at, *, releases=None, **changes):
         changes['checked'] = checked_at.isoformat(timespec='seconds')
         with self.locked():
             # A job may have started or finished while Git was running.
             if self.read_state() != state:
                 raise RuntimeError('Update state changed during the check')
+            target = changes.get('target')
+            if target is not None and releases is not None:
+                self.write_target_releases(target, releases)
             self.write_state(state, **changes)
+            if 'target' in changes:
+                self.prune_target_releases(target)
         if not self.testing:
             self.check_command([*self.settings_command('set', 'update-last-check'), str(int(checked_at.timestamp()))])
 

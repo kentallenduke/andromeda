@@ -1,6 +1,6 @@
 """Exercise the updater with local Git repositories and command stubs."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -8,7 +8,9 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -118,6 +120,42 @@ else:
 '''
 
 
+class ReleaseParserTest(unittest.TestCase):
+    def test_installed_release_catalog(self):
+        source = (REPO / 'lib/whatsNew.js').read_text(encoding='utf-8')
+        versions = re.findall(r"^\s*version: '([^']+)',", source, re.MULTILINE)
+        self.assertTrue(versions)
+        self.assertEqual([release['version'] for release in update.parse_releases(source)], versions)
+
+    def test_literals_and_comments(self):
+        source = r'''// Leading comment
+            export /* declaration */ const RELEASES = [
+                {"key": ["quote\"", 'slash\\', 'line\n\t\u263A', -1.25e2, true, false, null,],},
+            ]; /* trailing comment */'''
+        self.assertEqual(update.parse_releases(source), [{'key': ['quote"', 'slash\\', 'line\n\t☺',
+                                                                -125, True, False, None]}])
+
+    def test_rejects_nonliteral_syntax(self):
+        for source in (
+            'import x from "./x.js"; export const RELEASES = [];',
+            'export const RELEASES = [...[]];',
+            'export const RELEASES = [,];',
+            'export const RELEASES = [{["key"]: "value"}];',
+            r'export const RELEASES = ["\x41"];',
+            'export const RELEASES = []',
+            'export const RELEASES = []; /*',
+            'export const RELEASES = []; run();',
+        ):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                update.parse_releases(source)
+
+    def test_release_notes_caps(self):
+        items = [{'title': str(index)} for index in range(31)]
+        releases = [{'version': str(index), 'items': items} for index in range(21)]
+        self.assertEqual(update.release_notes(releases),
+                         [{'version': str(index), 'items': items[:30]} for index in range(20)])
+
+
 class UpdateWorkerTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='andromeda-updater-')))
@@ -201,6 +239,122 @@ class UpdateWorkerTest(unittest.TestCase):
 
     def set_phase(self, phase, percent):
         self.state_file.write_text(json.dumps({**self.state(), 'phase': phase, 'percent': percent}))
+
+    def test_target_release_notes_and_idle_cleanup(self):
+        catalog = self.seed / 'lib/whatsNew.js'
+        catalog.parent.mkdir()
+        catalog.write_text(r'''// The release offered to this receiver.
+export const RELEASES = [{
+    'version': '1.0 Beta 11', date: "December 9, 2026",
+    items: [{title: 'What\'s new', subtitle: 'It\'s ready', icon: 'bell-symbolic', tip: 'focus', unknown: true},
+            {title: 'Another change', subtitle: 12}, {tip: 'no title'},],
+    extra: {ignored: [false, null,]},
+}, {version: 'Empty', items: []},];
+''', encoding='utf-8')
+        self.git('add', 'lib/whatsNew.js')
+        target = self.commit('Offer new release notes')
+        self.publish()
+        self.state_dir.mkdir()
+        stale = self.state_dir / f'whats-new-{self.base}.json'
+        stale.write_text('{}')
+
+        self.assertEqual(self.worker('check').stderr, '')
+        self.assertEqual((self.state()['phase'], self.state()['target']), ('available', target))
+        notes = self.state_dir / f'whats-new-{target}.json'
+        self.assertEqual(stat.S_IMODE(notes.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(notes.read_text()), {
+            'schema': 1, 'target': target, 'releases': [{
+                'version': '1.0 Beta 11', 'date': 'December 9, 2026', 'items': [
+                    {'title': "What's new", 'subtitle': "It's ready", 'icon': 'bell-symbolic', 'tip': 'focus'},
+                    {'title': 'Another change'},
+                ],
+            }],
+        })
+        self.assertEqual(list(self.state_dir.glob('whats-new-*.json')), [notes])
+        self.assertFalse((self.source / 'lib/whatsNew.js').exists())
+
+        stale.write_text('{}')
+        self.build_info.write_text(json.dumps({'commit': target}))
+        self.assertEqual(self.worker('check').stderr, '')
+        self.assertEqual(self.state()['phase'], 'idle')
+        self.assertEqual(list(self.state_dir.glob('whats-new-*.json')), [])
+
+    def test_failed_state_write_keeps_previous_target_notes(self):
+        with patch.dict(os.environ, self.env, clear=True):
+            worker = update.Worker()
+        checked = datetime.now(timezone.utc)
+        releases = [{'version': '1.0 Beta 11', 'items': [{'title': 'A change'}]}]
+        worker.write_check(worker.read_state(), checked, phase='available', target=self.base, releases=releases)
+        previous = self.state_dir / f'whats-new-{self.base}.json'
+        saved_notes = previous.read_bytes()
+
+        new_target = 'a' * 40
+        for target in (new_target, None):
+            with self.subTest(target=target):
+                with patch.object(worker, 'write_state', side_effect=OSError('State write failed')):
+                    with self.assertRaisesRegex(OSError, 'State write failed'):
+                        worker.write_check(worker.read_state(), checked, target=target,
+                                           releases=releases if target is not None else None)
+                self.assertEqual(self.state()['target'], self.base)
+                self.assertEqual(previous.read_bytes(), saved_notes)
+        self.assertTrue((self.state_dir / f'whats-new-{new_target}.json').is_file())
+
+    def test_target_release_notes_fit_after_json_encoding(self):
+        catalog = self.seed / 'lib/whatsNew.js'
+        catalog.parent.mkdir()
+        title = '"' * (60 * 1024)
+        versions = [f'1.0 Beta {index}' for index in range(14, 10, -1)]
+        entries = [f"{{version: '{version}', items: [{{title: '{title}'}}]}}" for version in versions]
+        catalog.write_text('export const RELEASES = [' + ','.join(entries) + '];', encoding='utf-8')
+        self.git('add', 'lib/whatsNew.js')
+        target = self.commit('Offer notes that grow when JSON-encoded')
+        self.publish()
+
+        self.assertEqual(self.worker('check').stderr, '')
+        notes = (self.state_dir / f'whats-new-{target}.json').read_bytes()
+        self.assertLessEqual(len(notes), 256 * 1024)
+        self.assertEqual([release['version'] for release in json.loads(notes)['releases']], versions[:2])
+
+        title = '"' * (132 * 1024)
+        catalog.write_text(f"export const RELEASES = [{{version: '1.0 Beta 15', items: [{{title: '{title}'}}]}},"
+                           "{version: '1.0 Beta 14', items: [{title: 'Small older release'}]}];", encoding='utf-8')
+        self.git('add', 'lib/whatsNew.js')
+        target = self.commit('Offer a release too large to encode')
+        self.publish()
+
+        result = self.worker('check')
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+        self.assertIn('JSON exceeds 256 KiB', result.stderr)
+        self.assertEqual((self.state()['phase'], self.state()['target']), ('available', target))
+        self.assertEqual(list(self.state_dir.glob('whats-new-*.json')), [])
+
+    def test_bad_or_missing_target_release_notes_do_not_fail_checks(self):
+        catalog = self.seed / 'lib/whatsNew.js'
+        catalog.parent.mkdir()
+        for name, source in (
+            ('template literal', 'export const RELEASES = [{version: `Beta 11`, items: [{title: "New"}]}];'),
+            ('function call', 'export const RELEASES = [{version: version(), items: [{title: "New"}]}];'),
+            ('identifier value', 'export const RELEASES = [{version: VERSION, items: [{title: "New"}]}];'),
+            ('oversize', '/*' + 'é' * (128 * 1024) + '*/ export const RELEASES = [];'),
+            ('empty', 'export const RELEASES = [];'),
+            ('missing', None),
+        ):
+            with self.subTest(name=name):
+                if source is None:
+                    self.git('rm', 'lib/whatsNew.js')
+                else:
+                    catalog.write_text(source, encoding='utf-8')
+                    self.git('add', 'lib/whatsNew.js')
+                target = self.commit(name)
+                self.publish()
+                result = self.worker('check')
+                state = self.state()
+                self.assertEqual((state['phase'], state['target']), ('available', target))
+                self.assertIsNone(state['error'])
+                self.assertIsNone(state['checkError'])
+                self.assertEqual(len(result.stderr.splitlines()), 1)
+                self.assertIn('Could not read update release notes', result.stderr)
+                self.assertEqual(list(self.state_dir.glob('whats-new-*.json')), [])
 
     def test_idle_and_ref_only_fetch_with_folded_changes(self):
         self.worker('check')

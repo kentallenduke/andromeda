@@ -23,7 +23,7 @@ const STATE_FULLY_CHARGED = 4;
 const STATE_PENDING_CHARGE = 5;
 
 const CRITICAL_LEVEL = 20;
-// The status bar battery is 13sp tall; GNOME's 16px status icons sit at the same visual weight.
+// The Googlebook battery is 13sp, so its top bar drawing scales with the text.
 const BATTERY_HEIGHT = 13;
 
 export const APPEAR_ANIMATION_DURATION = 500;
@@ -281,7 +281,7 @@ export class BatteryFeature {
 
         // One icon for the top bar, one for the Quick Settings power toggle.
         this._indicatorMirrors = new Set();
-        this._icon = this._createIcon();
+        this._icon = this._createIcon('andromeda-battery-icon');
         this._icon._andromedaCreateStatusMirror = () => this._createStatusMirror();
         this._toggleIcon = this._createIcon();
 
@@ -349,8 +349,9 @@ export class BatteryFeature {
         system._sync();
     }
 
-    _createIcon() {
+    _createIcon(styleClass = '') {
         const icon = new St.DrawingArea({
+            style_class: styleClass,
             y_align: Clutter.ActorAlign.CENTER,
         });
         icon.connectObject('repaint', () => this._repaint(icon),
@@ -362,18 +363,25 @@ export class BatteryFeature {
     }
 
     _createStatusMirror() {
-        const icon = new St.DrawingArea({y_align: Clutter.ActorAlign.CENTER});
+        const icon = this._createIcon('andromeda-battery-icon');
         this._indicatorMirrors.add(icon);
-        icon.connectObject('repaint', () => this._repaint(icon),
-            'style-changed', () => icon.queue_repaint(),
-            'destroy', () => this._indicatorMirrors.delete(icon), this);
+        icon.connectObject('destroy', () => this._indicatorMirrors.delete(icon), this);
         if (this._state)
             this._sizeIcon(icon, this._state);
         return icon;
     }
 
+    _iconHeight(icon, defaultHeight) {
+        if (!icon.get_stage())
+            return defaultHeight;
+        const [found, height] = icon.get_theme_node().lookup_length('-andromeda-battery-height', false);
+        return found ? Math.round(height) : defaultHeight;
+    }
+
     _sizeIcon(icon, state) {
-        icon.set_size(...batteryIconSize(state).map(size => size * this._themeContext.scale_factor));
+        const [width, height] = batteryIconSize(state);
+        const scaledHeight = this._iconHeight(icon, height * this._themeContext.scale_factor);
+        icon.set_size(Math.round(width * scaledHeight / height), scaledHeight);
         icon.queue_repaint();
     }
 
@@ -509,9 +517,7 @@ export class BatteryFeature {
             profile: 'charging',
             glyphs: [...String(level)].map(c => GLYPHS[c]),
         };
-        const scale = BATTERY_HEIGHT / BODY_HEIGHT;
-        this._batteryWidth = Math.ceil(BODY_WIDTH * scale +
-            GLYPHS.bolt[0] * scale * (1 - ATTRIBUTION_OVERLAP));
+        [this._batteryWidth] = batteryIconSize(this._chipState);
         this._chipWidth = Math.max(CHIP_MIN_WIDTH,
             Math.min(CHIP_MAX_WIDTH, this._batteryWidth + 2 * CHIP_CONTENT_MARGIN));
         this._pillWidth = CHIP_MIN_ANIMATION_WIDTH;
@@ -533,18 +539,23 @@ export class BatteryFeature {
     _syncChipGeometry() {
         if (!this._chip)
             return;
-        // Drawing dimensions stay logical; actor geometry and motion use stage pixels.
         const scale = this._themeContext.scale_factor;
-        const width = this._chipWidth * scale;
-        const height = CHIP_HEIGHT * scale;
+        const defaultHeight = BATTERY_HEIGHT * scale;
+        const panel = Main.panel.get_transformed_extents();
+        const panelHeight = panel.get_height();
+        const ratio = Math.min(Math.max(1, this._iconHeight(this._icon, defaultHeight) / defaultHeight),
+            Math.floor(panelHeight) / (CHIP_HEIGHT * scale));
+        const paintScale = scale * ratio;
+        const width = Math.round(this._chipWidth * paintScale);
+        const height = Math.round(CHIP_HEIGHT * paintScale);
+        this._chipPaintScale = paintScale;
+        // Ignore the indicators' animation offset when anchoring the chip.
         const translation = this._indicators.translation_x;
         const extents = this._indicators.get_transformed_extents();
-        const panel = Main.panel.get_transformed_extents();
-        // Ignore the indicators' animation offset when anchoring the chip.
         const x = extents.get_x() - translation;
         this._chip.set_size(width, height);
         this._chip.set_position(this._rtl ? x : x + extents.get_width() - width,
-            panel.get_y() + (panel.get_height() - height) / 2);
+            panel.get_y() + Math.round((panelHeight - height) / 2));
         this._indicators.translation_x = translation * scale / (this._chipScale ?? scale);
         this._chipScale = scale;
         this._chip.queue_repaint();
@@ -555,7 +566,7 @@ export class BatteryFeature {
             return;
         const cr = this._chip.get_context();
         try {
-            cr.scale(this._chipScale, this._chipScale);
+            cr.scale(this._chipPaintScale, this._chipPaintScale);
             const left = this._rtl ? 0 : this._chipWidth - this._pillWidth;
             cr.translate(left, 0);
             roundRect(cr, this._pillWidth, CHIP_HEIGHT,

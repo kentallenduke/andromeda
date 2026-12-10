@@ -11,7 +11,8 @@ import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUti
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {liveAppIcon} from '../lib/appIdentity.js';
-import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {settleChildStyles} from '../lib/childStyles.js';
+import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier} from '../lib/easing.js';
 import {RoundedClip} from '../lib/roundedClip.js';
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
@@ -41,6 +42,10 @@ const emphasized = value => value < 1 / 6
 function container(actor) {
     actor.add_accessible_state(Atk.StateType.HORIZONTAL);
     return actor;
+}
+
+function styleStop() {
+    return new Clutter.Actor({width: 0, height: 0, reactive: false});
 }
 
 function primaryModifier(mask) {
@@ -151,7 +156,10 @@ export class QuickSwitchFeature {
         this._root.add_constraint(new Clutter.BindConstraint({source: global.stage,
             coordinate: Clutter.BindCoordinate.ALL}));
         this._panel = new SwitchSurface();
+        // Plain actors keep the root's first and last visible children stable.
+        this._root.add_child(styleStop());
         this._root.add_child(this._panel);
+        this._root.add_child(styleStop());
         this._content = this._panel.inner;
         Main.uiGroup.add_child(this._root);
         this._place();
@@ -212,6 +220,7 @@ export class QuickSwitchFeature {
                 this._scale = this._themeContext.scale_factor;
                 this._buildCards();
                 this._place();
+                settleChildStyles(this._panel);
                 this._syncStyle();
                 this._select(this._selectedIndex);
                 Main.osdWindowManager.hideAll();
@@ -229,14 +238,20 @@ export class QuickSwitchFeature {
     _buildCards() {
         const scale = this._scale;
         this._viewport = container(new St.Widget({clip_to_allocation: true}));
+        // The scroll buttons show and hide with overflow; stops keep the ends still.
+        this._content.add_child(styleStop());
         this._content.add_child(this._viewport);
         this._row = container(new St.Widget());
         this._viewport.add_child(this._row);
+        // Keep the same child pseudo-classes on every card slot.
+        const rowEnd = styleStop();
+        this._row.add_child(styleStop());
+        this._row.add_child(rowEnd);
         const tracker = Shell.WindowTracker.get_default();
         for (const [index, window] of this._windows.entries()) {
             const slot = container(new St.Widget({x: (RING + index * (CARD_WIDTH + SPACING)) * scale,
                 y: RING * scale, width: CARD_WIDTH * scale, height: CARD_HEIGHT * scale}));
-            this._row.add_child(slot);
+            this._row.insert_child_below(slot, rowEnd);
             const ring = container(new St.Widget({style_class: `${PREFIX}-ring`,
                 x: -RING * scale, y: -RING * scale,
                 width: (CARD_WIDTH + 2 * RING) * scale, height: (CARD_HEIGHT + 2 * RING) * scale}));
@@ -286,10 +301,11 @@ export class QuickSwitchFeature {
                 x_align: Clutter.ActorAlign.CENTER, y_expand: true, y_align: Clutter.ActorAlign.END}));
             empty.add_child(new St.Label({text: 'No recent items', x_align: Clutter.ActorAlign.CENTER,
                 y_expand: true, y_align: Clutter.ActorAlign.START}));
-            this._row.add_child(empty);
+            this._row.insert_child_below(empty, rowEnd);
         }
         this._back = this._scrollButton(-1, 'go-previous-symbolic', 'Scroll left');
         this._forward = this._scrollButton(1, 'go-next-symbolic', 'Scroll right');
+        this._content.add_child(styleStop());
     }
 
     _scrollButton(direction, icon, name) {
@@ -340,13 +356,12 @@ export class QuickSwitchFeature {
     _syncStyle() {
         if (!this._row)
             return;
-        const light = isLightShell();
-        if (light)
+        if (wantsLightClass())
             this._panel.add_style_class_name(`${PREFIX}-light`);
         else
             this._panel.remove_style_class_name(`${PREFIX}-light`);
         removeSoftShadow(this._panel);
-        addSoftShadow(this._panel, {radius: 28, layers: [{x: 0, y: 10, blur: 40, alpha: light ? 0.1 : 0.2}]});
+        addSoftShadow(this._panel, {radius: 28, layers: [{x: 0, y: 10, blur: 40, alpha: isLightShell() ? 0.1 : 0.2}]});
     }
 
     _select(index, hover = false) {

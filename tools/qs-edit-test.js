@@ -631,8 +631,11 @@ const QSEdit = new Function(...Object.keys(bindings), constants + source.slice(s
     .replace('export class', 'return class'))(...Object.values(bindings));
 const [, quickBytes] = root.resolve_relative_path('features/quickSettings.js').load_contents(null);
 const quickSource = new TextDecoder().decode(quickBytes);
+const styleWarmHolds = new Set();
 const pairingBindings = {...bindings, QSEdit, QuickSlider,
     QSQuickNote: class { enable() {} destroy() {} },
+    holdStyleWarmup: owner => styleWarmHolds.add(owner),
+    releaseStyleWarmup: owner => assert(styleWarmHolds.delete(owner), 'release a live style warm-up hold'),
     cancelQuickSettingsOpen() {},
     resetPopupAnchor() {},
     removeSoftShadow() {},
@@ -1359,7 +1362,8 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
     } catch (error) {
         thrown = error;
     }
-    assert(thrown === failure && !owner._styleWarmId, 'an idle slice exception must clear its source id');
+    assert(thrown === failure && !owner._styleWarmId && !styleWarmHolds.has(owner._styleOwner),
+        'an idle slice exception clears its source id and releases the hold');
     edit._prebuildSlice = () => {
         edit._pageMounted = true;
         edit._pageDirty = false;

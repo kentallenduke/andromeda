@@ -11,9 +11,11 @@ import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/q
 import {
     quickShareTile, quickSharePage, quickShareDeviceIcon, quickShareNotification,
     canOpenQuickShareLink, canOpenQuickShareFile,
-    quickShareSelection, quickShareHasThumbnail, quickShareFileGlyph, quickShareReceiveProgress,
+    quickShareSelection, quickShareTextSelection, quickShareHasThumbnail, quickShareFileGlyph, quickShareTextGlyph,
+    quickShareReceiveProgress,
 } from '../lib/quickShare.js';
 import {PhoneDevices} from '../lib/phoneDevices.js';
+import {isDisposed} from '../lib/a11y.js';
 import {QuickShareService} from '../lib/quickShareService.js';
 import {cancelQuickShareRequest, setQuickShareEntry, shareQuickShareUris} from '../lib/quickShareEntry.js';
 import {quickShareTileIcon} from '../lib/quickShareFileTile.js';
@@ -52,15 +54,26 @@ export class QuickShareFeature {
 
     enable() {
         this._enabled = true;
+        this._wasInUserSession = this._inUserSession();
         this._settings = this._extension.getSettings();
         this._transfers = new Map();
         this._unregisterToteDownloadPublisher = registerToteDownloadPublisher(() => this._publishDownloads());
         this._restoreReceive = false;
+        this._receiveAnchorBox = null;
+        // Shell 51 destroys the right box only at teardown, and this runs before the box's children (the chips) go.
+        this._rightBoxGone = false;
+        this._rightBoxDestroyId = Main.panel._rightBox.connect('destroy', () => {
+            this._rightBoxGone = true;
+            this._rightBoxDestroyId = 0;
+            this._cancelPendingSend();
+            this._cancelReceiveRestore(true);
+            this._clearReceiveResults();
+        });
         this._receiveResultOrder = 0;
-        this._outgoing = new Map();
         this._targets = new Map();
         this._lastFoundSound = -Infinity;
         this._cancellable = new Gio.Cancellable();
+        this._clipboardRequest = null;
         this._soundSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.sound'});
         this._notificationSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
         const queueReceive = () => this._queueReceive();
@@ -71,7 +84,7 @@ export class QuickShareFeature {
             'incoming', (_service, id, info) => this._incoming(id, info),
             'transfer', (_service, id, state, info) => this._transfer(id, state, info),
             'transfer-medium', (_service, id, medium) => this._transferMedium(id, medium),
-            'outgoing', (_service, id) => this._transfer(id, 'connecting', {}),
+            'send-outcome', (_service, state, error) => this._playTransferSound(state, true, error),
             'nearby', () => this._nearbySharing(), this);
         this._service.enable(this._settings);
         this._gicon = new Gio.FileIcon({file: Gio.File.new_for_path(
@@ -110,6 +123,7 @@ export class QuickShareFeature {
             },
             trustPhone: (id, trusted) => this._phones.setQuickShareTrusted(id, trusted),
             send: () => this._chooseFiles(),
+            sendText: () => this._sendCopiedText(),
             received: () => {
                 menu.close();
                 this._service.receivedFiles().then(uri => {
@@ -147,6 +161,8 @@ export class QuickShareFeature {
                     }
                 }
                 this._receivePanel?.hide(false);
+            } else if (!this._receivePanel && this._restoreReceive && Main.layoutManager.primaryMonitor?.inFullscreen) {
+                this._endReceive(false);
             }
             if (this._sendPanel?.monitor?.inFullscreen)
                 this._sendPanel?.hide(false);
@@ -156,11 +172,12 @@ export class QuickShareFeature {
         // Let Shell finish pushModal()/popModal() before checking the grab and focus.
         global.stage.connectObject('notify::is-grabbed', queueReceive, this);
         Main.sessionMode.connectObject('updated', () => {
-            const visible = this._inUserSession();
-            const wasVisible = this._tile?.visible ?? visible;
+            const inUserSession = this._inUserSession();
+            const wasInUserSession = this._wasInUserSession;
+            this._wasInUserSession = inUserSession;
             if (this._tile)
-                this._tile.visible = visible;
-            if (!visible) {
+                this._tile.visible = inUserSession;
+            if (!inUserSession) {
                 this._nearbyChip?.destroy(false);
                 cancelQuickShareRequest();
                 this._endPanels();
@@ -168,7 +185,13 @@ export class QuickShareFeature {
                 this._chooser?.force_exit();
                 this._chooser = null;
             } else {
-                this._queueReceive(!wasVisible);
+                if (!wasInUserSession) {
+                    for (const record of this._transfers.values()) {
+                        if (record.result && !record.resultPosted)
+                            this._postResult(record);
+                    }
+                }
+                this._queueReceive(!wasInUserSession);
             }
         }, this);
         setQuickShareEntry({busy: () => this._sendBusy(), share: selection => this._showSendPanel(selection)});
@@ -330,9 +353,7 @@ export class QuickShareFeature {
         return this._chooseFiles();
     }
 
-    _chooseFiles() {
-        if (!this._enabled || !this._tile)
-            return false;
+    _sendOrigin() {
         const event = Clutter.get_current_event();
         const keyboard = [Clutter.EventType.KEY_PRESS, Clutter.EventType.KEY_RELEASE].includes(event?.type());
         const menu = Main.panel.statusArea.quickSettings.menu;
@@ -342,6 +363,34 @@ export class QuickShareFeature {
         const connectors = global.backend.get_monitor_manager().get_logical_monitors()
             ?.find(output => output.get_number() === monitor?.index)
             ?.get_monitors().map(output => output.get_connector());
+        return {menu, keyboard, connectors};
+    }
+
+    _sendCopiedText() {
+        if (!this._enabled)
+            return;
+        const {menu, keyboard, connectors} = this._sendOrigin();
+        menu.close();
+        const request = this._clipboardRequest = {};
+        St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_clipboard, text) => {
+            if (this._clipboardRequest !== request)
+                return;
+            this._clipboardRequest = null;
+            if (!this._inUserSession())
+                return;
+            const selection = quickShareTextSelection(text);
+            if (selection) {
+                this._showSendPanel(selection, keyboard, connectors);
+            } else {
+                this._notify({}, {title: 'Nothing to send', body: 'Copy some text first, then try again.', actions: []});
+            }
+        });
+    }
+
+    _chooseFiles() {
+        if (!this._enabled || !this._tile)
+            return false;
+        const {menu, keyboard, connectors} = this._sendOrigin();
         if (this._sendBusy(keyboard, connectors))
             return this._chooserOpened ?? false;
         menu.close();
@@ -428,15 +477,22 @@ export class QuickShareFeature {
     }
 
     _showSendPanel(selection, keyboard = false, connectors) {
-        if (!this._enabled || this._sendBusy(keyboard, connectors))
+        if (!this._enabled || this._rightBoxGone || this._sendBusy(keyboard, connectors))
+            return false;
+        const quickSettings = Main.panel.statusArea.quickSettings;
+        const anchor = quickSettings?.container;
+        const hasAnchor = () => Main.panel.statusArea.quickSettings === quickSettings &&
+            !isDisposed(anchor) && anchor.get_parent() === Main.panel._rightBox;
+        if (!hasAnchor())
             return false;
         Main.panel.menuManager?.activeMenu?.close({animate: false});
-        const menu = Main.panel.statusArea.quickSettings.menu;
+        const menu = quickSettings.menu;
         menu.close();
         // Wait for Quick Settings to release focus before opening the panel.
         this._sendSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
             const output = this._sendMonitor(connectors);
-            if (!this._tile || !output || output.inFullscreen || Main.overview.visible || Main.overview.visibleTarget) {
+            if (!this._tile || this._rightBoxGone || !hasAnchor() || !output || output.inFullscreen ||
+                Main.overview.visible || Main.overview.visibleTarget) {
                 this._sendSource = 0;
                 return GLib.SOURCE_REMOVE;
             }
@@ -445,17 +501,21 @@ export class QuickShareFeature {
             this._sendSource = 0;
             this._nearbyChip?.destroy();
             const files = selection.files ?? selection.paths;
-            const count = files.length;
+            const count = files ? files.length : 0;
             const contentType = count === 1 ? this._contentType(files[0]) : '';
-            const tile = {gicon: quickShareTileIcon(quickShareFileGlyph(count, contentType)), count};
-            const panel = this._sendPanel = new QuickSharePanel(this._service, selection, this._gicon, tile, result => {
+            const glyph = 'text' in selection ? quickShareTextGlyph(selection.isUrl) : quickShareFileGlyph(count, contentType);
+            const tile = {gicon: quickShareTileIcon(glyph), count};
+            const panel = new QuickSharePanel(this._service, selection, this._gicon, tile, result => {
                 this._sendPanel = null;
                 this._stopSendThumbnail?.();
                 this._stopSendThumbnail = null;
                 this._queueReceive();
                 if (result)
                     this._notify({}, {title: result, body: '', actions: []});
-            }, this._phones, () => this._receivePanel?.hide(false), keys => this._syncTargets(keys), output);
+            }, this._phones, () => this._receivePanel?.hide(false), keys => this._syncTargets(keys), output,
+            () => this._playSound('quick-share-failed', 'dialog-warning', {feedback: true}));
+            panel.attach();
+            this._sendPanel = panel;
             panel.actor.connectObject('notify::visible', () => this._queueReceive(), panel.actor);
             panel.start(keyboard);
             if (quickShareHasThumbnail(contentType)) {
@@ -470,11 +530,16 @@ export class QuickShareFeature {
         return true;
     }
 
-    _endPanels({hideSend = false, keepPendingSend = false} = {}) {
-        if (this._sendSource && !keepPendingSend) {
+    _cancelPendingSend() {
+        if (this._sendSource) {
             GLib.source_remove(this._sendSource);
             this._sendSource = 0;
         }
+    }
+
+    _endPanels({hideSend = false, keepPendingSend = false} = {}) {
+        if (!keepPendingSend)
+            this._cancelPendingSend();
         if (hideSend)
             this._sendPanel?.hide(false);
         else
@@ -521,7 +586,6 @@ export class QuickShareFeature {
 
     _playTransferSound(state, outgoing, error, userCanceled = false) {
         if (state === 'done') {
-            markUsed(this._settings, 'swoop-share');
             if (outgoing)
                 this._playSound('quick-share-sent', 'complete', {feedback: true});
             else
@@ -532,32 +596,21 @@ export class QuickShareFeature {
     }
 
     _queueReceive(restoreTransfers = false) {
-        if (!this._enabled)
+        if (!this._enabled || this._rightBoxGone)
             return;
         this._restoreReceive ||= restoreTransfers;
-        if (this._receiveSyncSource || !this._restoreReceive &&
-            ![...this._transfers.values()].some(record => record.state === 'offer' && !record.userCanceled ||
-                record.result && !record.resultPosted))
+        if (this._receiveSyncSource || !this._restoreReceive && !this._receiveAnchorBox &&
+            ![...this._transfers.values()].some(record => record.state === 'offer' && !record.userCanceled))
             return;
         this._receiveSyncSource = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._receiveSyncSource = 0;
-            const restore = this._restoreReceive;
-            this._restoreReceive = false;
-            if (this._inUserSession()) {
-                for (const record of this._transfers.values()) {
-                    if (record.result && !record.resultPosted)
-                        this._postResult(record);
-                }
-                this._syncReceive(restore);
-            }
+            this._syncReceive();
             return GLib.SOURCE_REMOVE;
         });
     }
 
     _syncReceive(allowCreate = false) {
-        const {statusArea, _rightBox} = Main.panel;
-        const anchor = statusArea.quickSettings?.container;
-        if (!this._inUserSession() || !anchor || !_rightBox.get_children().includes(anchor))
+        if (!this._inUserSession() || this._rightBoxGone)
             return;
         const records = new Map();
         const asks = [];
@@ -576,10 +629,26 @@ export class QuickShareFeature {
             this._endReceive();
             return;
         }
+        const overview = Main.overview.visible || Main.overview.visibleTarget;
+        // An owed restore (unlock, a lost chip or panel) builds like a new transfer, but never into the overview.
+        allowCreate ||= this._restoreReceive && !overview;
         // After an overview or monitor change, only an ask or a new transfer/result restores the chip.
-        if (!this._receivePanel && !allowCreate &&
-            (!asks.length || Main.overview.visible || Main.overview.visibleTarget))
+        if (!this._receivePanel && !allowCreate && (!asks.length || overview)) {
+            this._endReceive(false);
             return;
+        }
+        const {statusArea, _rightBox} = Main.panel;
+        const anchor = statusArea.quickSettings?.container;
+        if (!anchor || !_rightBox.get_children().includes(anchor)) {
+            this._restoreReceive ||= allowCreate;
+            if (!this._receiveAnchorBox) {
+                this._receiveAnchorBox = _rightBox;
+                // Check on idle, after Shell has updated the status area entry.
+                _rightBox.connectObject('child-added', () => this._queueReceive(), this);
+            }
+            return;
+        }
+        this._cancelReceiveRestore();
         const markAsksShown = () => {
             for (const record of this._transfers.values()) {
                 if (record.state === 'offer')
@@ -587,20 +656,22 @@ export class QuickShareFeature {
             }
         };
         if (!this._receivePanel) {
-            const panel = this._receivePanel = new QuickShareReceivePanel(this._gicon, () => {
-                this._sendPanel?.hide(false);
-                this._clearReceiveTimeout();
-                markAsksShown();
-            }, () => this._syncReceive(), (record, action) => this._action(record, action));
-            // Shell may queue a receive sync when it releases the panel's grab.
-            panel.actor.connect_after('destroy', () => {
+            const recoverPanel = panel => {
                 if (this._receivePanel !== panel)
                     return;
                 this._receivePanel = null;
-                this._clearReceiveSync();
                 this._clearReceiveTimeout();
-                this._clearReceiveResults();
-            });
+                this._queueReceive(true);
+            };
+            const panel = new QuickShareReceivePanel(this._gicon, () => {
+                this._sendPanel?.hide(false);
+                this._clearReceiveTimeout();
+                markAsksShown();
+            }, () => this._syncReceive(), (record, action) => this._action(record, action), recoverPanel);
+            panel.attach();
+            this._receivePanel = panel;
+            // Shell can destroy the actor without destroy(); its handlers run before this one.
+            panel.actor.connect_after('destroy', () => recoverPanel(panel));
         }
         const panel = this._receivePanel;
         panel.sync(records);
@@ -637,11 +708,14 @@ export class QuickShareFeature {
         this._receiveTimeout = 0;
     }
 
-    _clearReceiveSync() {
-        if (this._receiveSyncSource)
-            GLib.source_remove(this._receiveSyncSource);
-        this._receiveSyncSource = 0;
+    _cancelReceiveRestore(cancelSync = false) {
         this._restoreReceive = false;
+        this._receiveAnchorBox?.disconnectObject(this);
+        this._receiveAnchorBox = null;
+        if (cancelSync && this._receiveSyncSource) {
+            GLib.source_remove(this._receiveSyncSource);
+            this._receiveSyncSource = 0;
+        }
     }
 
     _clearReceiveResults() {
@@ -664,6 +738,7 @@ export class QuickShareFeature {
     }
 
     _endReceive(animate = true) {
+        this._cancelReceiveRestore();
         this._clearReceiveTimeout();
         this._clearReceiveResults();
         const panel = this._receivePanel;
@@ -718,19 +793,9 @@ export class QuickShareFeature {
     }
 
     _transfer(id, state, info) {
-        if (state === 'connecting' || state === 'waiting') {
-            if (!this._outgoing.has(id))
-                this._outgoing.set(id, false);
-            return;
-        }
-        if (this._outgoing.has(id)) {
-            if (state !== 'transferring' && !this._outgoing.get(id)) {
-                this._outgoing.set(id, true);
-                this._playTransferSound(state, true, info.error);
-            }
-            return;
-        }
         const record = this._transfers.get(id);
+        if (state === 'done' && !record?.finished)
+            markUsed(this._settings, 'swoop-share');
         if (!record || record.finished)
             return;
         const started = state === 'transferring' && record.state !== state && !record.userCanceled;
@@ -761,9 +826,10 @@ export class QuickShareFeature {
             if (tile)
                 tile.gicon = quickShareTileIcon(tile.gicon);
             record.result = description;
-            record.inPanel = this._inUserSession();
+            const inUserSession = this._inUserSession();
+            record.inPanel = inUserSession && !this._rightBoxGone;
             record.resultOrder = ++this._receiveResultOrder;
-            if (record.inPanel)
+            if (inUserSession)
                 this._postResult(record);
         } else {
             this._transfers.delete(id);
@@ -918,14 +984,15 @@ export class QuickShareFeature {
         } else if (action === 'accept' || action === 'decline') {
             if (record.state !== 'offer' || record.userCanceled)
                 return;
-            if (action === 'accept')
+            const accept = action === 'accept';
+            if (accept)
                 this._transfer(record.id, 'transferring', {});
             else {
                 record.userCanceled = true;
                 this._syncReceive();
             }
-            this._service.answer(record.id, action === 'accept').then(ok => {
-                if (this._transfers.get(record.id) === record && !ok && !record.finished)
+            this._service.answer(record.id, accept).then(ok => {
+                if (this._transfers.get(record.id) === record && !ok && !record.finished && (!accept || !record.userCanceled))
                     this._transfer(record.id, 'failed', {});
             });
         } else if (action === 'cancel') {
@@ -986,6 +1053,7 @@ export class QuickShareFeature {
         if (!this._enabled)
             return;
         this._enabled = false;
+        this._clipboardRequest = null;
         try {
             cancelQuickSettingsOpen(this);
             this._unregisterToteDownloadPublisher();
@@ -1002,7 +1070,10 @@ export class QuickShareFeature {
             Main.sessionMode.disconnectObject(this);
             global.display.disconnectObject(this);
             global.stage.disconnectObject(this);
-            this._clearReceiveSync();
+            if (this._rightBoxDestroyId)
+                Main.panel._rightBox.disconnect(this._rightBoxDestroyId);
+            this._rightBoxDestroyId = 0;
+            this._cancelReceiveRestore(true);
             this._endPanels();
             this._disconnectChooserWindow();
             this._chooser?.force_exit();
@@ -1022,7 +1093,6 @@ export class QuickShareFeature {
         this._notificationSource?.destroy();
         this._notificationSource = null;
         this._transfers.clear();
-        this._outgoing.clear();
         this._targets.clear();
         this._tileMenu?.destroy();
         this._tile?.destroy();

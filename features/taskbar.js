@@ -23,7 +23,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {appIcon, appIsCustomized} from '../lib/appIconOverrides.js';
 import {currentApp, watchAppIdentity} from '../lib/appIdentity.js';
-import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {IconPlate, setIconCircles, setIconShape, setThemedIcons} from '../lib/iconPlate.js';
 import {DeskIcon} from '../lib/deskIcon.js';
@@ -44,6 +44,7 @@ import {deskPillAccessibleName, deskPillArrowOpacity, deskPillCanSwitch, deskPil
     DESK_PILL_EXPAND_DURATION, DESK_PILL_FADE_IN_DELAY, DESK_PILL_FADE_IN_DURATION, DESK_PILL_FADE_OUT_DURATION,
     DESK_PILL_HOVER_DWELL, DESK_PILL_INERT_OPACITY, DESK_PILL_NAME_MAX_WIDTH, DESK_PILL_SIZING_NUMBERS, DESK_PILL_SLIDE_CURVE,
     DESK_PILL_TOOLTIP_DELAY, DESK_PILL_TOUCH_HOLD} from '../lib/deskPill.js';
+import {DeskSwipeFollower} from '../lib/deskSwipe.js';
 import {deskName, effectiveDeskSwitcherPlacement} from '../lib/desksSettings.js';
 import {desktopHost, io, watchDesktop} from '../lib/desktopStore.js';
 import {confirmEmptyTrash, queryTrashCount} from '../lib/trash.js';
@@ -1420,7 +1421,7 @@ class TaskbarAppButton extends St.Button {
                     this.syncNotificationDot(!open);
             }, this);
         }
-        this._menu.actor[isLightShell()
+        this._menu.actor[wantsLightClass()
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
         this._menu.open();
     }
@@ -1867,6 +1868,7 @@ class PillIconMotion extends St.DrawingArea {
         this._glyphSize = glyphSize;
         this._anchor = anchor;
         this._timeline = null;
+        this._ownsTimeline = false;
         this._unmapId = 0;
         this.connect('repaint', () => {
             const cr = this.get_context();
@@ -1907,16 +1909,29 @@ class PillIconMotion extends St.DrawingArea {
         if (!adjusted || St.Settings.get().reducedMotion === St.ReducedMotion.REDUCE)
             return false;
 
-        this._motion = {id, key, from, to, duration};
-        const timeline = this._timeline = new Clutter.Timeline({actor: this, duration: Math.max(1, Math.round(adjusted))});
+        const timeline = new Clutter.Timeline({actor: this, duration: Math.max(1, Math.round(adjusted))});
+        this._showMotion({id, key, from, to, duration}, timeline, true);
+        timeline.start();
+        return true;
+    }
+
+    joinFrom(other) {
+        if (this._timeline || !other._timeline || !this._glyph.mapped)
+            return;
+        // Share the clock so the newly visible face draws the same frame.
+        this._showMotion(other._motion, other._timeline, false);
+    }
+
+    _showMotion(motion, timeline, ownsTimeline) {
+        this._motion = motion;
+        this._timeline = timeline;
+        this._ownsTimeline = ownsTimeline;
         timeline.connectObject('new-frame', () => this.queue_repaint(),
-            'completed', () => this.stop(), this);
+            'stopped', () => this.stop(), this);
         this._glyph.opacity = 0;
         // Hidden at rest so an idle pill never allocates or repaints the overlay.
         this.show();
         this.queue_repaint();
-        timeline.start();
-        return true;
     }
 
     stop() {
@@ -1931,10 +1946,14 @@ class PillIconMotion extends St.DrawingArea {
         if (this._unmapId)
             GLib.source_remove(this._unmapId);
         this._unmapId = 0;
-        this._timeline?.disconnectObject(this);
-        this._timeline?.stop();
+        if (this._timeline) {
+            this._timeline.disconnectObject(this);
+            if (this._ownsTimeline)
+                this._timeline.stop();
+        }
         this._timeline = null;
         this._motion = null;
+        this._ownsTimeline = false;
     }
 });
 
@@ -1991,6 +2010,7 @@ class TaskbarDeskPill extends St.Widget {
         this._timeline = null;
         this._appearTimeline = null;
         this._presenceTimeline = null;
+        this._overviewAppear = null;
         this._dwellId = 0;
         this._collapseId = 0;
         this._touchId = 0;
@@ -2002,6 +2022,8 @@ class TaskbarDeskPill extends St.Widget {
         this._menuWatch = null;
         this._faces = [];
         this._deskState = null;
+        this._switchMapId = 0;
+        this._switchIdleId = 0;
         this._roll = null;
         this._rollStopId = 0;
         const stable = actor => {
@@ -2046,7 +2068,7 @@ class TaskbarDeskPill extends St.Widget {
                     box.y1 + (iconBox.y1 + iconBox.y2 - glyphPx) / 2 - own.y1];
             }});
             actor.add_child(motion);
-            this._faces.push({content, number, oldNumber, motion});
+            this._faces.push({actor, content, glyph: icon, number, oldNumber, motion});
             return actor;
         };
         // Never shown: it measures the widest label in the faces' own text style.
@@ -2099,6 +2121,7 @@ class TaskbarDeskPill extends St.Widget {
             'key-focus-out', () => this._focusChanged(false),
             'notify::mapped', () => {
                 if (!this.mapped) {
+                    this.cancelPendingDeskSwitch();
                     this.queueSnap();
                     // Leave the unmap before resetting the labels.
                     if (this._roll && !this._rollStopId) {
@@ -2255,6 +2278,10 @@ class TaskbarDeskPill extends St.Widget {
             this.queue_relayout();
         }
         const active = Math.round(255 * this._progress);
+        if (active && !this._activeFace.opacity) {
+            const [restFace, activeFace] = this._faces;
+            activeFace.motion.joinFrom(restFace.motion);
+        }
         this._activeFace.opacity = active;
         this._hoverLayer.opacity = 255 - active;
         this._previous.opacity = this._next.opacity = Math.round(255 * deskPillArrowOpacity(this._progress));
@@ -2279,10 +2306,12 @@ class TaskbarDeskPill extends St.Widget {
         const oldText = this._numbers[0].text;
         if (!shown)
             this.stopGlyphMotion();
-        else if (oldText !== text || motion)
+        else if (oldText !== text || motion) {
+            this.cancelPendingDeskSwitch();
             this._stopRoll();
-        // Where the old text sits now and its width, from the stored boxes: it stays there as it rolls out.
-        let rollFrom = motion?.[0] === 'S1' && oldText !== text && this.mapped
+        }
+        // A stashed bar keeps its last allocation. Save the old text's position and width before changing it.
+        let rollFrom = motion?.[0] === 'S1' && oldText !== text
             ? this._faces.map(({content, number}) => [content.allocation.x1 + number.allocation.x1,
                 content.allocation.y1 + number.allocation.y1, number.allocation.get_width()]) : null;
         if (rollFrom?.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y)))
@@ -2316,12 +2345,48 @@ class TaskbarDeskPill extends St.Widget {
             }
         }
         this._syncPointer(true);
-        if (motion) {
-            for (const face of this._faces)
-                face.motion.play(...motion);
-            if (rollFrom)
-                this._startRoll(motion[1] === 'next' ? 1 : -1, oldText, rollFrom);
+        if (!motion)
+            return;
+        if (motion[0] === 'S1' && !this._faces[0].glyph.mapped)
+            this._playDeskMotionOnMap(motion, oldText, rollFrom);
+        else
+            this._playDeskMotion(motion, oldText, rollFrom);
+    }
+
+    _playDeskMotionOnMap(motion, oldText, rollFrom) {
+        const {glyph} = this._faces[0];
+        this._switchMapId = glyph.connect('notify::mapped', () => {
+            if (!glyph.mapped)
+                return;
+            glyph.disconnect(this._switchMapId);
+            this._switchMapId = 0;
+            // Leave the map dispatch and let any newer desk sync run first.
+            this._switchIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE + 1, () => {
+                this._switchIdleId = 0;
+                if (glyph.mapped)
+                    this._playDeskMotion(motion, oldText, rollFrom);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+    }
+
+    cancelPendingDeskSwitch() {
+        if (this._switchMapId) {
+            this._faces[0].glyph.disconnect(this._switchMapId);
+            this._switchMapId = 0;
         }
+        this._cancel('_switchIdleId');
+    }
+
+    _playDeskMotion(motion, oldText, rollFrom) {
+        for (const face of this._faces) {
+            if (face.actor.opacity)
+                face.motion.play(...motion);
+            else
+                face.motion.stop();
+        }
+        if (rollFrom)
+            this._startRoll(motion[1] === 'next' ? 1 : -1, oldText, rollFrom);
     }
 
     // Spec 91 Rev 2: the old text rolls out and the new one rolls in, with translations and opacity only.
@@ -2363,6 +2428,7 @@ class TaskbarDeskPill extends St.Widget {
 
     // Animations turned off or reduced: end the glyph motions and the roll at rest.
     stopGlyphMotion() {
+        this.cancelPendingDeskSwitch();
         this._stopRoll();
         for (const face of this._faces)
             face.motion.stop();
@@ -2522,11 +2588,34 @@ class TaskbarDeskPill extends St.Widget {
         run('_presenceTimeline', '_presence', shown
             ? {duration: DESK_PILL_FADE_IN_DURATION, delay: DESK_PILL_FADE_IN_DELAY, curve: DESK_PILL_SLIDE_CURVE}
             : {duration: DESK_PILL_FADE_OUT_DURATION, curve: STANDARD_ACCELERATE});
-        this._appearTimeline.start();
-        this._presenceTimeline.start();
+        const start = () => {
+            this._disconnectOverviewAppear();
+            this._appearTimeline.start();
+            this._presenceTimeline.start();
+        };
+        const adjustment = bar.feature._controls._stateAdjustment;
+        if (!shown && Main.overview.visibleTarget && adjustment.value === ControlsState.HIDDEN) {
+            // The overview holds its opening clock through setup and the first paint.
+            // Start the pill's clocks when the overview moves off its initial value.
+            this._overviewAppear = [adjustment, adjustment.connect('notify::value', () => {
+                if (adjustment.value > ControlsState.HIDDEN)
+                    start();
+            })];
+        } else {
+            start();
+        }
+    }
+
+    _disconnectOverviewAppear() {
+        if (this._overviewAppear) {
+            const [adjustment, id] = this._overviewAppear;
+            adjustment.disconnect(id);
+            this._overviewAppear = null;
+        }
     }
 
     _stopAppear() {
+        this._disconnectOverviewAppear();
         for (const name of ['_appearTimeline', '_presenceTimeline']) {
             stopMotionTimeline(this[name], this);
             this[name] = null;
@@ -3857,7 +3946,7 @@ class Taskbar extends St.Widget {
                 this.feature.menuOpenChanged(open);
             }, this);
         }
-        this._phoneMenu.actor[isLightShell()
+        this._phoneMenu.actor[wantsLightClass()
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
         this._phoneMenu.open();
     }
@@ -4546,7 +4635,7 @@ class Taskbar extends St.Widget {
                 this.feature.menuOpenChanged(open);
             }, this);
         }
-        this._overflowMenu.actor[isLightShell()
+        this._overflowMenu.actor[wantsLightClass()
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
         this._syncOverflowGrid();
         this._overflowMenu.open();
@@ -4809,6 +4898,7 @@ class Taskbar extends St.Widget {
             return;
         this._hidden = hidden;
         if (hidden) {
+            this.deskPill.cancelPendingDeskSwitch();
             if (this._alignmentFrom || this._alignmentTimeline)
                 this._finishAlignmentSlide();
             this._stopNotificationGlows();
@@ -5850,6 +5940,8 @@ export class TaskbarFeature {
         }
         this._bars = [];
         this._deskPillIdle = 0;
+        this._deskSwipe = new DeskSwipeFollower(() => this._queueDeskPills());
+        this._deskSwipe.enable();
         this._deskNames = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._deskNames.connectObject('changed::workspace-names', () => this._queueDeskPills(), this);
         this._interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
@@ -6887,7 +6979,7 @@ export class TaskbarFeature {
     }
 
     _syncStyle() {
-        const light = isLightShell();
+        const light = wantsLightClass();
         const actors = [...this._bars, this._tooltip, this._previews];
         for (const bar of this._bars) {
             actors.push(bar._menu?.actor, bar._phoneMenu?.actor, bar._overflowMenu?.actor);
@@ -6914,7 +7006,7 @@ export class TaskbarFeature {
     deskPillState(monitorIndex, side) {
         const manager = global.workspace_manager;
         const count = manager.n_workspaces;
-        const index = manager.get_active_workspace_index();
+        const index = this._deskSwipe.index;
         const eligible = this.canShowDeskPill(monitorIndex);
         const shown = eligible && !Main.overview.visibleTarget &&
             (count >= 2 || this._settings.get_boolean('taskbar-desk-pill-always-show'));
@@ -7649,6 +7741,9 @@ export class TaskbarFeature {
         this._bars = [];
         for (const bar of bars)
             bar.destroy(); // LayoutManager untracks destroyed chrome, including its strut.
+        // After the bars: a bar can still read deskPillState() until it is destroyed.
+        this._deskSwipe.disable();
+        this._deskSwipe = null;
         this._restoreBarStacking();
         const desktop = desktopHost();
         setIconCircles(desktop ? this._settings.get_boolean('app-icon-circles') : true);

@@ -154,10 +154,10 @@ assert(earlyWidgetDefinition('sleepy-cat').maxCopies === 1,
 print('Quick note: greeter static imports and early widget lookup PASS');
 
 const source = new TextDecoder().decode(root.resolve_relative_path('features/qsQuickNote.js').load_contents(null)[1]);
-const Feature = new Function('env', `const {Atk, Clutter, Gio, GLib, GObject, Pango, St, Main,
+const {Feature, setShellVariant} = new Function('env', `const {Atk, Clutter, Gio, GLib, GObject, Pango, St, Main,
     QuickToggle, NotesWidget, followInk, desktopStore, widgetDefinition, noteSurface, noteAttributes, quickNotePlacement, addSoftShadow,
     easeActor, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, global} = env;
-    ${shellStyleBindings}\n${source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn QSQuickNote;`)({
+    ${shellStyleBindings}\n${source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn {Feature: QSQuickNote, setShellVariant};`)({
     Atk: {StateType: {HORIZONTAL: 0}}, Gio, GObject: {registerClass: klass => klass},
     Pango, St: {Bin: Actor, Settings: {get: () => settings},
         ThemeContext: {get_for_stage: () => theme}, ReducedMotion: {REDUCE: 1}},
@@ -172,7 +172,8 @@ const Feature = new Function('env', `const {Atk, Clutter, Gio, GLib, GObject, Pa
         get_monotonic_time: () => now, source_remove(id) { sources.delete(id); },
         SOURCE_REMOVE: false, SOURCE_CONTINUE: true},
     Main: main, QuickToggle, NotesWidget, followInk: () => {}, desktopStore: () => store, widgetDefinition: () => null,
-    noteSurface: () => 'note color', noteAttributes, quickNotePlacement, addSoftShadow: (card, params) => { card.shadow = params; },
+    noteSurface: (_color, light) => light ? 'light note color' : 'dark note color',
+    noteAttributes, quickNotePlacement, addSoftShadow: (card, params) => { card.shadow = params; },
     EMPHASIZED_DECELERATE: 'enter', STANDARD_ACCELERATE: 'exit',
     easeActor(card, params, curve) {
         eases.push({params, curve});
@@ -196,6 +197,17 @@ const press = (x, y, type = 2, actor = null) => {
 const feature = new Feature(menu, {path: root.get_path()});
 feature.enable();
 const card = feature._card, editor = feature.editor;
+for (const [variant, staticScheme, lightClass, ink] of [
+    [true, 'light', true, 'light'], [false, 'dark', true, 'dark'],
+    [null, 'dark', false, 'dark'], [null, 'light', true, 'light'],
+]) {
+    main.getStyleVariant = () => staticScheme;
+    settings.emit('notify::color-scheme');
+    setShellVariant(variant);
+    tick();
+    assert(card.classes.has('andromeda-widget-light') === lightClass && feature.tile._subtitle.style === `${ink} note color`,
+        `Quick Note applies the class and scheme-specific subtitle for the ${variant ?? staticScheme} palette`);
+}
 assert(feature.tile instanceof QuickToggle && !feature.tile.menu && !feature.tile.toggle_mode && menu.span === 2,
     'Quick note is a wide plain action tile with no details menu');
 assert(feature.tile._subtitle.clutter_text.ellipsize === Pango.EllipsizeMode.END,

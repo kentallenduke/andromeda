@@ -519,6 +519,20 @@ Mutter 51 removes one entry when the panel leaves the stage, so later entries ca
 destruction. After feature teardown, session cleanup hides the panel and drains layout while the
 panel still belongs to the stage. An ordinary extension disable restores the live panel.
 
+## Rev — Bluetooth indicator after shutdown (2026-12-09)
+
+Stock LayoutManager destroys uiGroup on `global::shutdown` before `main.js` runs its time-limits shutdown loop.
+Feature teardown stops Quick Share's Bluetooth scan, so BlueZ drops the devices that scan found while that loop
+runs. The stock Bluetooth indicator's `devices-changed` handler (never disconnected in stock) then writes to its
+destroyed icon: `St.Icon … already disposed` Gjs-CRITICALs from `status/bluetooth.js:463`. That happened in 2 of 15
+nested shutdowns with Andromeda and 0 of 5 without it. Like the date menu's CalendarServer source, session cleanup
+silences `devices-changed` on `quickSettings._bluetooth._client` in the shutdown path only. It blocks the handlers
+instead of disconnecting them, because the stock toggle disconnects its own handler by id when it is destroyed. An
+ordinary disable keeps them.
+Evidence: a nested shutdown hook that emits `devices-changed` after uiGroup's destruction logged the CRITICAL in
+2 of 2 runs on master and 0 of 2 with this change. `tools/lifecycle-test.js` guards it. The headless probe can't: by
+its shutdown the stock client has no handler left.
+
 ## *Rev 15* Sign-in parts and desktop leave first, then the wallpaper (user pick 2026-12-08)
 User: "When restarting or powering down, the top bar animates out, but the login screen stays until it jumps to
 black. Create some mockups", then, on option B of `14-login-exit-mockups.html`: "Lets do B", "So B for both logging

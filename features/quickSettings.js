@@ -39,6 +39,7 @@ import {motionTime, STANDARD} from '../lib/motion.js';
 import {connectShellStyle, disconnectShellStyle, usesStaticColors} from '../lib/shellStyle.js';
 import {trackSliderDrag} from '../lib/sliderDrag.js';
 import {smoothWheelScroll} from '../lib/smoothScroll.js';
+import {holdStyleWarmup, releaseStyleWarmup} from '../lib/styleWarmup.js';
 import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
 
 let mediaModule = null;
@@ -84,6 +85,7 @@ class AllocationBindConstraint extends Clutter.Constraint {
 
 export class QuickSettingsFeature {
     static #styleWarmIdleMs = 1000;
+    static #styleWarmSliceUs = 2000;
     static #brightnessSliders = ['BrightnessItem', 'DdcBrightnessItem'];
 
     constructor(extension, settings) {
@@ -401,10 +403,13 @@ export class QuickSettingsFeature {
                 }
                 return keepSource ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
             } finally {
-                if (!keepSource && this._styleOwner === owner)
+                if (!keepSource && this._styleOwner === owner) {
                     this._styleWarmId = 0;
+                    releaseStyleWarmup(owner);
+                }
             }
         });
+        holdStyleWarmup(owner);
     }
 
     _canRunStyleWarmup() {
@@ -464,7 +469,7 @@ export class QuickSettingsFeature {
             if (stack.length)
                 parents.push(child);
             stack.push(0);
-        } while (stack.length && GLib.get_monotonic_time() - start < 1000);
+        } while (stack.length && GLib.get_monotonic_time() - start < QuickSettingsFeature.#styleWarmSliceUs);
         if (stack.length)
             return;
         this._styleWarmFocusPending = false;
@@ -479,6 +484,11 @@ export class QuickSettingsFeature {
         if (!owner)
             return;
         this._styleOwner = null;
+        if (this._styleWarmId) {
+            GLib.source_remove(this._styleWarmId);
+            this._styleWarmId = 0;
+            releaseStyleWarmup(owner);
+        }
         disconnectShellStyle(owner);
         this._restoreStyleModalEnded();
         this._restoreStyleModalEnded = null;
@@ -490,15 +500,12 @@ export class QuickSettingsFeature {
             if (this._alive(watched))
                 watched.disconnectObject(owner);
         }
-        if (this._styleWarmId)
-            GLib.source_remove(this._styleWarmId);
         if (this._staticIconsIdle)
             GLib.source_remove(this._staticIconsIdle);
         this._staticIconsIdle = 0;
         this._styleIdleMonitor.remove_watch(this._styleIdleWatch);
         this._styleIdleWatch = 0;
         this._styleIdleMonitor = null;
-        this._styleWarmId = 0;
         this._styleWarmStack = null;
         this._clearStyleWarmFocus(actor);
         if (this._alive(actor) && this._styleMaxHeight) {

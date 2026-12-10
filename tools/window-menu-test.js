@@ -85,7 +85,7 @@ assert.equal(windowMenuFitY(200, 480, workArea), 200, 'stock position above the 
 assert.equal(windowMenuFitY(500, 480, workArea), 456, 'neither side fits, so raise the bottom to the work area edge');
 assert.equal(windowMenuFitY(16, 480, workArea), 36, 'move a position above the work area to the top edge');
 assert.equal(windowMenuFitY(500, 960, workArea), 36, 'a menu taller than the work area starts at the top edge');
-for (const count of [2, 6, 16]) {
+for (const count of [2, 6, 14, 16]) {
     const allNames = Array.from({length: count}, (_unused, i) => i % 2 ? '' : `Named desk ${i + 1}`);
     const rows = windowMenuDesks(allNames, 1);
     assert.equal(rows.length, count - 1);
@@ -98,27 +98,27 @@ for (const count of [2, 6, 16]) {
 }
 assert.deepEqual(windowMenuDeskLayout([], {menuY: 60, baseHeight: 400, workArea}),
     {visibleRows: 0, rowsHeight: 0, height: 0, y: 60});
-assert.deepEqual(windowMenuDeskLayout(deskHeights(15), {menuY: 380, baseHeight: 400, workArea}),
+assert.deepEqual(windowMenuDeskLayout(deskHeights(13), {menuY: 380, baseHeight: 400, workArea}),
     {visibleRows: 3, rowsHeight: 138, height: 152, y: 380}, 'fit whole rows and tray insets before moving');
-assert.deepEqual(windowMenuDeskLayout(deskHeights(15), {menuY: 600, baseHeight: 400, workArea}),
+assert.deepEqual(windowMenuDeskLayout(deskHeights(13), {menuY: 600, baseHeight: 400, workArea}),
     {visibleRows: 2, rowsHeight: 92, height: 106, y: 430}, 'keep two rows and move the whole menu up near the bottom');
 assert.deepEqual(windowMenuDeskLayout(deskHeights(1), {menuY: 600, baseHeight: 400, workArea}),
     {visibleRows: 1, rowsHeight: 46, height: 60, y: 476}, 'two desks only need one destination row');
-assert.deepEqual(windowMenuDeskLayout(deskHeights(15), {menuY: -100, baseHeight: 400, workArea}),
+assert.deepEqual(windowMenuDeskLayout(deskHeights(13), {menuY: -100, baseHeight: 400, workArea}),
     {visibleRows: 5, rowsHeight: 230, height: 244, y: 36}, 'clamp to the work area top');
-const scaled = windowMenuDeskLayout(deskHeights(15, 2), {menuY: 1200, baseHeight: 800,
+const scaled = windowMenuDeskLayout(deskHeights(13, 2), {menuY: 1200, baseHeight: 800,
     workArea: {y: 72, height: 1800}, trayInset: 28});
 assert.deepEqual(scaled, {visibleRows: 2, rowsHeight: 184, height: 212, y: 860}, 'stage lengths account for UI scaling');
 for (const scale of [1, 2]) {
     const smallArea = {y: 36 * scale, height: 628 * scale};
     const baseHeight = 548 * scale;
-    const layout = windowMenuDeskLayout(deskHeights(15, scale), {menuY: 100 * scale, baseHeight,
+    const layout = windowMenuDeskLayout(deskHeights(13, scale), {menuY: 100 * scale, baseHeight,
         workArea: smallArea, trayInset: 14 * scale});
     assert.equal(layout.visibleRows, 1, 'a tall menu can leave room for only one desk row');
     assert(layout.y >= smallArea.y && layout.y + baseHeight + layout.height <= smallArea.y + smallArea.height,
         'expanded desk rows keep the entire menu inside a short work area');
 }
-assert.equal(windowMenuDeskLayout(deskHeights(15), {menuY: 36, baseHeight: 620,
+assert.equal(windowMenuDeskLayout(deskHeights(13), {menuY: 36, baseHeight: 620,
     workArea: {y: 36, height: 628}}).visibleRows, 0, 'never force a row that cannot fit');
 
 const window = {canMaximize: true, maximized: false, aboveForbidden: false,
@@ -760,7 +760,7 @@ for (const key of [clutter.KEY_Up, clutter.KEY_Down, clutter.KEY_Left, clutter.K
 assert.equal(feature._key(data, {type: () => clutter.EventType.SCROLL}), clutter.EVENT_PROPAGATE,
     'wheel and touchpad scrolling reach the ScrollView');
 
-for (const [count, pageRows] of [[2, 1], [6, 5], [16, 5], [16, 2]]) {
+for (const [count, pageRows] of [[2, 1], [6, 5], [14, 5], [14, 2]]) {
     const rows = Array.from({length: count - 1}, actor);
     const rowHeights = rows.map((_row, index) => 46 + 7 * (index % 2));
     const offsets = rowHeights.reduce((all, height) => [...all, all.at(-1) + height], [0]);
@@ -823,7 +823,7 @@ feature._row = (rowData, _section, name) => {
 };
 feature.enable();
 const restored = [];
-for (const [count, menuY, visibleRows, y] of [[2, 600, 1, 478], [6, 60, 5, 60], [16, 600, 2, 432]]) {
+for (const [count, menuY, visibleRows, y] of [[2, 600, 1, 478], [6, 60, 5, 60], [14, 600, 2, 432]]) {
     const stockReposition = box => box.set_origin(100, menuY);
     const pointer = Object.create({_reposition: stockReposition});
     if (count === 6)
@@ -1069,4 +1069,4 @@ for (const scale of [1, 1.667, 2]) {
     surface.releaseShadows(); // Idempotent cleanup after disable/restoration.
 }
 
-console.log('window-menu: quarter rows/selection/deferred clicks, visibility/order, 2/6/16 desks, work-area fitting, row/column keyboard navigation, shared motion, full card shadows and lifecycle PASS');
+console.log('window-menu: quarter rows/selection/deferred clicks, visibility/order, 2/6/14 desks and saved 16 desks, work-area fitting, row/column keyboard navigation, shared motion, full card shadows and lifecycle PASS');

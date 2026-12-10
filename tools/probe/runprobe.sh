@@ -19,6 +19,8 @@
 # PROBE_STEPS=largeTextSurfaces checks mapped labels and text scaling across user surfaces when factor != 1.
 # PROBE_STEPS=widgetLargeText PROBE_TEXT_SCALE=1.5 MONITOR=2560x1600 checks widgets at default/minimum spans.
 # PROBE_STEPS=deskLabel saves rest/hover-arrow/last/open shots in both schemes; repeat with PROBE_TEXT_SCALE=1.25.
+# Use MONITOR=640x480 PROBE_SCALE=1 for the deskLabel card-aligned scroll fallback.
+# Use PROBE_STEPS=desksDrag,desksDragShots MONITOR=1024x768 PROBE_SCALE=1 for overview edge scrolling.
 # PROBE_STEPS=untrustedLauncher PROBE_MODE=shots checks launcher trust and saves launcher-*.png.
 # PROBE_STEPS=overviewSnap checks the half overview at PROBE_SCALE=1|1.6666667|2 and PROBE_TEXT_SCALE=1|1.5 on MONITOR=2560x1600.
 # PROBE_STEPS=snapAssist checks desktop snaps opening the half overview, keyboard pairing and suppression.
@@ -98,10 +100,12 @@
 # PROBE_MODE=overview-perf uses PERF_DESKS (default 3), PERF_WINDOWS per desk (default 6)
 # and PERF_MAXIMIZE=1 for maximized fixtures (e.g. PERF_DESKS=1 PERF_WINDOWS=14).
 # PROBE_MODE=interaction-perf times input at 2560x1600@120 and scale 1.667 (PERF_DESKS=3, PERF_WINDOWS=4, PERF_REPS=5); PROBE_GJS_PROFILE=1 and PROBE_MUTTER_PROFILE=1 save Sysprof captures.
+# PROBE_MODE=scheme-switch times PERF_REPS (5) dark and light switches: prefer-dark/prefer-light write to the new theme, to all apply work and to 500 ms of quiet main loop; PERF_LOCKED=1 switches on the lock screen.
 # PROBE_NO_ANDROMEDA=1 measures stock GNOME. PROBE_NATIVE_PROFILE=1 records Shell stacks to native.perf.data and logs to native-perf.log.
 # perf report -i <outdir>/native.perf.data --sort symbol --stdio | head -60
 # PERF_SETTLE_MS sets the pause between interaction-perf repetitions (default 600 ms).
 # PERF_GC_PACING=0|1 switches GC pacing off or on in the isolated probe settings.
+# PERF_PSEUDO_COUNT=1 counts :first-child and :last-child moves per scenario and saves pseudo-count.json.
 #
 # Never run gsettings for the sandbox: the dconf service is spawned with the real
 # environment and writes the user's real settings. Settings come from the keyfile below.
@@ -580,7 +584,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
   ANDROMEDA_UPDATE_STATE_DIR="$H/.local/state/andromeda/update" \
   PROBE_BLUR_REDUCTION="${PROBE_BLUR_REDUCTION:-4}" PROBE_SETUP_SWEEP="${PROBE_SETUP_SWEEP:-}" PROBE_EXIT_SHIFT="${PROBE_EXIT_SHIFT:-}" PROBE_ENTRY_REPEAT="${PROBE_ENTRY_REPEAT:-}" \
   PERF_DESKS="${PERF_DESKS:-3}" PERF_WINDOWS="${PERF_WINDOWS:-6}" PERF_MAXIMIZE="${PERF_MAXIMIZE:-0}" PERF_REPS="${PERF_REPS:-5}" \
-  PERF_SETTLE_MS="${PERF_SETTLE_MS:-600}" \
+  PERF_SETTLE_MS="${PERF_SETTLE_MS:-600}" PERF_PSEUDO_COUNT="${PERF_PSEUDO_COUNT:-}" PERF_LOCKED="${PERF_LOCKED:-}" \
   PROBE_NO_ANDROMEDA="${PROBE_NO_ANDROMEDA:-}" PROBE_EXTENSION_DIR="$EXT" PROBE_NATIVE_PROFILE="${PROBE_NATIVE_PROFILE:-}" \
   PROBE_GJS_PROFILE="${PROBE_GJS_PROFILE:-}" PROBE_MUTTER_PROFILE="${PROBE_MUTTER_PROFILE:-}" PROBE_CAPTURE="$HERE/../perf/capture.py" \
   GDM_GREETER_TEST="$GREETER_TEST" ANDROMEDA_PROBE_GREETER_DIR="$GREETER_DIR" \
@@ -708,7 +712,7 @@ gjs -m "$HERE/check-shell-log.js" "$OUT/shell.log"
 # A recorded error fails the probe even when all steps reach DONE. Match the ERROR status the way
 # probe_logs.py does (": ERROR" or a line starting with it), so a passing check whose name says
 # "no JS ERROR" doesn't fail the run.
-if [ "${PROBE_MODE:-}" = interaction-perf ] && [ "${PROBE_NO_ANDROMEDA:-}" = 1 ]; then
+if { [ "${PROBE_MODE:-}" = interaction-perf ] || [ "${PROBE_MODE:-}" = scheme-switch ]; } && [ "${PROBE_NO_ANDROMEDA:-}" = 1 ]; then
   grep -q '^extension: stock GNOME (Andromeda disabled)$' "$OUT/log.txt"
 else
   grep -q 'extension: state=1' "$OUT/log.txt"

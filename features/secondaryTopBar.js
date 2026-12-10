@@ -13,6 +13,7 @@ import {isDisposed, stable} from '../lib/a11y.js';
 import {createClockView, fullDateText} from '../lib/clockFormat.js';
 import {PopupAnchor, resetPopupAnchor} from '../lib/popupAnchor.js';
 import {StatusMirror} from '../lib/statusMirror.js';
+import {roundTopBarHeight} from '../lib/topBarHeight.js';
 import {addTopBarTooltip, quickSettingsTooltipText, removeTopBarTooltip} from '../lib/topBarTooltips.js';
 import {clearSecondaryBars, secondaryMonitors, setSecondaryBar} from '../lib/topBars.js';
 
@@ -98,6 +99,12 @@ class SecondaryBar extends St.Widget {
         this.statusPill = new StatusPill(new StatusMirror(indicators).actor);
         this.surface.add_child(this.statusPill);
         this.add_child(this.surface);
+    }
+
+    vfunc_get_preferred_height(forWidth) {
+        const [minimum, natural] = super.vfunc_get_preferred_height(forWidth);
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        return [roundTopBarHeight(minimum, scale), roundTopBarHeight(natural, scale)];
     }
 });
 

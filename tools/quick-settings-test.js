@@ -257,6 +257,7 @@ const main = {layoutManager: Object.assign(new Signals(), {
 const pending = new Map();
 const timeouts = new Map();
 const warmups = new Map();
+const styleWarmHolds = new Set();
 let warmTime = 0;
 let nextId = 0;
 let editConstructions = 0, noteConstructions = 0;
@@ -393,6 +394,8 @@ const AllocationBindConstraint = new Function('GObject', 'Clutter',
     {registerClass: (_metadata, klass) => klass}, {Constraint: class {}, Orientation: {HORIZONTAL: 0}});
 const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSliderDrag, activateTile, Pango,
     Gio, stable: actor => actor, holdStable: () => () => {}, smoothWheelScroll, AllocationBindConstraint, ...qsOpener,
+    holdStyleWarmup: owner => styleWarmHolds.add(owner),
+    releaseStyleWarmup: owner => assert(styleWarmHolds.delete(owner), 'release a live style warm-up hold'),
     batteryModel: {ref: () => () => peripheralBatteryReleases++},
     connectShellStyle: (callback, owner) => shellStyleListeners.set(owner, callback),
     disconnectShellStyle: owner => shellStyleListeners.delete(owner),
@@ -670,15 +673,15 @@ function finishWarmup() {
 {
     main.layoutManager._startingUp = true;
     setIdleTime(999);
-    const {feature, actor, menu, pointer, grid, overlay, button, toolbar} = fixture();
+    const {feature, actor, menu, pointer, box, grid, overlay, button, toolbar} = fixture();
     const [first, top] = feature._styleSentinels;
     const detail = new Actor();
-    const earlierTile = new Actor(), slowTile = new Actor({themeCost: 1200}), removedTile = new Actor();
+    const earlierTile = new Actor(), slowTile = new Actor({themeCost: 2000}), removedTile = new Actor();
     for (const tile of [earlierTile, slowTile, removedTile])
         grid.add_child(tile);
     overlay.add_child(detail);
     const warmed = [];
-    actor.themeCost = 1200;
+    actor.themeCost = 1600;
     for (const child of [actor, pointer, grid, detail, toolbar]) {
         child.onWarm = () => {
             assert(!actor.mapped && !pointer.mapped && !menu.isOpen, 'warm only the closed popup');
@@ -701,13 +704,14 @@ function finishWarmup() {
         'startup completion leaves warming pending at 999 ms of input idle');
     setIdleTime(1000);
     warmSlice();
-    assert(warmed.length === 1 && warmed[0][0] === actor && warmed[0][1] &&
+    assert(warmed.length === 2 && warmed[0][0] === actor && warmed[1][0] === pointer &&
+        warmed.every(([, focused]) => focused) && !box.styleEnsured &&
         actor.style === 'max-height: 868px;' && warmups.size === 1,
-        'warm the focused root with its stock max-height and yield after one slow node');
+        'warm the focused root with its stock max-height and yield at the 2 ms budget');
     const focusedPath = feature._styleWarmStack;
     setIdleTime(0);
     warmSlice();
-    assert(!warmups.size && warmed.length === 1 && actor.pseudos.has('focus'),
+    assert(!warmups.size && warmed.length === 2 && actor.pseudos.has('focus'),
         'input interrupts a pass without changing the root pseudo-class');
     main.overview.visible = true;
     setIdleTime(1000);
@@ -898,15 +902,17 @@ for (const [name, block, clear] of warmupBlockers) {
     finishWarmup();
     f.actor.invalidateStyle();
     block(f);
+    const owner = f.feature._styleOwner;
     f.feature._queueStyleWarmup();
+    assert(styleWarmHolds.has(owner), 'scheduling Quick Settings warm-up holds the shared queue');
     finishWarmup();
     const path = f.feature._styleWarmStack;
-    assert(path && !f.actor.styleEnsured && !f.feature._styleWarmId && !timeouts.size,
-        `${name}: keep work pending without a retry source`);
+    assert(path && !f.actor.styleEnsured && !f.feature._styleWarmId && !timeouts.size && !styleWarmHolds.has(owner),
+        `${name}: keep work pending and release the hold when the source stops`);
     clear(f);
     finishWarmup();
-    assert(f.feature._styleWarmStack === null && f.actor.styleEnsured,
-        `${name}: clearing the blocker alone must finish pending work`);
+    assert(f.feature._styleWarmStack === null && f.actor.styleEnsured && !styleWarmHolds.has(owner),
+        `${name}: clearing the blocker alone finishes pending work and releases the hold`);
     f.feature.disable();
 }
 
@@ -969,6 +975,7 @@ for (const resetDuringSlice of [false, true]) {
 {
     const {feature, overlay} = fixture();
     finishWarmup();
+    const owner = feature._styleOwner;
     const edit = feature._edit = {
         _needsPrebuild: false, _canPrebuild: true,
         _prebuildSlice() { this._needsPrebuild = false; },
@@ -980,10 +987,10 @@ for (const resetDuringSlice of [false, true]) {
     }}));
     feature._queueStyleWarmup();
     warmSlice();
-    assert(feature._styleWarmStack === null && edit._needsPrebuild && warmups.size === 1,
-        'a completed style walk hands its idle to a prebuild requested during the slice');
+    assert(feature._styleWarmStack === null && edit._needsPrebuild && warmups.size === 1 && styleWarmHolds.has(owner),
+        'a completed style walk hands its idle and hold to a prebuild requested during the slice');
     finishWarmup();
-    assert(!edit._needsPrebuild, 'the new prebuild finishes without an external wakeup');
+    assert(!edit._needsPrebuild && !styleWarmHolds.has(owner), 'the new prebuild finishes and releases the hold');
     feature._edit = null;
     feature.disable();
 }
@@ -1663,12 +1670,14 @@ print('quick settings teardown: PASS (menu close, tile restore, slider reparent,
 for (const target of ['menu', 'grid', 'brightness', 'night-light']) {
     const dying = fixture(true);
     redraw();
+    const styleOwner = dying.feature._styleOwner;
     const button = dying.feature._nightLight.button;
     dying.feature._queueEdit();
     const actor = {menu: dying.actor, grid: dying.grid, brightness: dying.slider, 'night-light': dying.night}[target];
     actor.destroy();
     dying.feature.disable();
-    assert(button.dead && !pending.size, `${target}: teardown must release the side button and cancel deferred work`);
+    assert(button.dead && !pending.size && !styleWarmHolds.has(styleOwner),
+        `${target}: teardown releases the side button and the warm-up hold and cancels deferred work`);
     assert(!!dying.night.dead === ['menu', 'grid', 'night-light'].includes(target),
         `${target}: teardown must release an orphaned Night Light tile without readding it during destruction`);
 }

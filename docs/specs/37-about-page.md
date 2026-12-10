@@ -787,3 +787,19 @@ addresses, the EDID serial. The module reads none of the files that hold them (`
 - Tag `v1.0-beta10` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
   "Andromeda 1.0 Beta 10".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 10`; `tools/tips-model-test.js` expects `Beta 10`.
+
+## *Rev 39* 1.0 Beta 11 (user request 2026-12-09: release Beta 11 after the overnight run and the final performance check)
+
+- **metadata.json:** `"version": 35`, `"version-name": "1.0 Beta 11"`. It covers the 12-09/12-10 work: At a Glance
+  (spec 121), the one-theme-change light/dark switch (spec 23), the Googlebook Keyboard and Accessibility menus (specs
+  118, 119), Swoop Share copied text and panel lifetime (spec 59), the desk button following a swipe, desk menu arrows and
+  the 14-desk limit (spec 12 Rev 71-72), the desk pill's overview and auto-hide motion (spec 108), Large Text across the
+  top bar (spec 120 and the per-feature revisions), the style warm-up and restyle performance work (spec 23), the Install
+  widget card (spec 51), ChromeOS status order (spec 06), Andromeda Outline as the beta's stock wallpaper (spec 93 Rev
+  13), charger sounds (spec 58 Rev 21-22) and Glint in Flatpak Chromium (spec 13).
+- **lib/whatsNew.js:** a `1.0 Beta 11` release dated `December 10, 2026`.
+- The README and FAQ testing-hours lines stay out of the public release, as in Rev 33.
+- Tag `v1.0-beta11` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
+  "Andromeda 1.0 Beta 11".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 11`; `tools/tips-model-test.js` expects `Beta 11` and moves
+  its newer-release fixtures to Beta 12 and later.

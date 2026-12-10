@@ -13,12 +13,12 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
 import {loadWallpaper, resolveWallpaper, wallpaperSize, wallpaperSlideTimeout} from '../lib/wallpaper.js';
-import {watchStockSlideshow, unwatchStockSlideshow, STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
+import {watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '../lib/wallpaperSlides.js';
 import {subtractBar} from '../lib/taskbarGeometry.js';
 import {topBarRect, topBarSurface} from '../lib/topBars.js';
 
 import {wallpaperHints, wallpaperRegion} from './statusBar.js';
-import {BarFill} from '../lib/barFill.js';
+import {BAR_FILL_EFFECT_NAME, BarFill} from '../lib/barFill.js';
 import {easeActor, motionTime, STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {stopMotionTimeline} from '../lib/motionTimeline.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
@@ -85,7 +85,7 @@ export class StatusBarFeature {
         this._interface.connectObject('changed::color-scheme', () => this._loadWallpaper(), this);
         watchStockSlideshow(this, () => {
             const dark = this._interface.get_string('color-scheme') === 'prefer-dark';
-            if (this._background.get_string(dark ? 'picture-uri-dark' : 'picture-uri') === STOCK_WALLPAPER_URI)
+            if (isStockWallpaperUri(this._background.get_string(dark ? 'picture-uri-dark' : 'picture-uri')))
                 this._loadWallpaper();
         });
         this._loginManager = LoginManager.getLoginManager();
@@ -97,6 +97,7 @@ export class StatusBarFeature {
         // The taskbar changes the panel's inline inset after rebuilding its bars.
         // Sampling in an idle sees the new resting rect, including on disable.
         Main.panel.connectObject('notify::style', () => this.refreshBars(false), this);
+        Main.layoutManager.panelBox.connectObject('notify::height', () => this.refreshBars(), this);
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._themeContext.connectObject('notify::scale-factor', () => this.refreshBars(false), this);
         this._motionSettings = St.Settings.get();
@@ -154,7 +155,7 @@ export class StatusBarFeature {
                 state.scrim = this._createScrim(state);
                 this._states.set(surface, state);
                 surface.add_style_class_name('chromeos-status-bar');
-                surface.add_effect(state.fill);
+                surface.add_effect_with_name(BAR_FILL_EFFECT_NAME, state.fill);
                 surface.connectObject('destroy', () => this._removeState(state, true),
                     'notify::mapped', () => {
                         if (!surface.mapped && state.fillTimeline)
@@ -503,6 +504,7 @@ export class StatusBarFeature {
         Main.layoutManager.overviewGroup.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         Main.panel.disconnectObject(this);
+        Main.layoutManager.panelBox.disconnectObject(this);
         this._themeContext.disconnectObject(this);
         this._motionSettings.disconnectObject(this);
         this._background.disconnectObject(this);

@@ -64,8 +64,16 @@ class Actor extends Signals {
     get_parent() { return this.parent; }
     get_constraints() { return []; }
     has_style_class_name(name) { return this.classes.has(name); }
-    add_style_class_name(name) { this.classes.add(name); }
-    remove_style_class_name(name) { this.classes.delete(name); }
+    add_style_class_name(name) {
+        if (this.classes.has(name))
+            return;
+        this.classes.add(name);
+        this.emit('notify::style-class');
+    }
+    remove_style_class_name(name) {
+        if (this.classes.delete(name))
+            this.emit('notify::style-class');
+    }
     remove_all_transitions() {}
     hide() { this.visible = this.mapped = false; }
     show() { this.visible = this.mapped = true; }
@@ -439,6 +447,7 @@ menu.close();
     assert(box.children[0].children[1].text === 'Swoop Share' &&
         box.classes.has('chromeos-details-quick-share') && !box.classes.has('chromeos-details-swoop-share'),
     'the Swoop Share details page keeps its stable CSS class');
+    assert(box.children[1].opacity === 191, 'The Swoop Share subtitle is dimmed');
     share.details.destroy();
     flush();
 }
@@ -598,8 +607,8 @@ for (const destroyPage of [false, true]) {
     const st = power._stSettings;
     const contrastClass = 'axb35-power-high-contrast';
     const hasContrastSignal = () => [...st.signals.values()].some(signal => signal.name === 'notify::high-contrast');
-    assert(mirror.style_class === 'chromeos-details-subtitle' && !mirror.visible && hasMirrorSignals(),
-        'Power Mode starts with a hidden live-draw subtitle');
+    assert(mirror.style_class === 'chromeos-details-subtitle' && mirror.opacity === 191 &&
+        !mirror.visible && hasMirrorSignals(), 'Power Mode starts with a dimmed, hidden live-draw subtitle');
     menu.setHeaderSubtitle('APU drawing 33 W now');
     assert(mirror.visible && mirror.text === source.text && !menu._header.visible,
         'showing the stock subtitle mirrors live draw while the stock header stays hidden');
@@ -628,6 +637,7 @@ for (const destroyPage of [false, true]) {
     setContrast(true);
 
     menu.box.add_style_class_name('axb35-power-qs-menu');
+    assert(mirror.opacity === 255, 'AXB35 Power keeps the live-draw subtitle at full opacity');
     const hint = new Actor();
     hint.add_style_class_name('popup-menu-item');
     hint.add_style_class_name('axb35-power-qs-hint');

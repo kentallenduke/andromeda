@@ -15,8 +15,10 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {choiceSettings, normalizeChoices, SetupDialog} from './setupDialog.js';
 import {setupSoundTheme} from './soundTheme.js';
 import {adminArgv} from '../lib/adminHelper.js';
+import {io} from '../lib/appColors.js';
+import {CHROMIUM_FLATPAK_ID, findFlatpakChromium} from '../lib/compatibility.js';
 import {installStash, syncDesktop, syncFilesComputer} from '../lib/toteScripts.js';
-import {recordInstalledPackages} from '../lib/setupPackages.js';
+import {recordInstalledFlatpaks, recordInstalledPackages} from '../lib/setupPackages.js';
 
 import {motionTime, STANDARD} from '../lib/motion.js';
 import {cubicBezier} from '../lib/easing.js';
@@ -27,6 +29,7 @@ const STEP_FAILURES = {
     login: "The login screen wasn't set up",
     'wifi-direct': "Swoop Share fast transfers weren't set up",
     plymouth: "The boot animation wasn't set up",
+    'flatpak-chromium': "Chromium wasn't installed",
 };
 const PACKAGE_NAMES = {chromium: 'Chromium', tesseract: 'Tesseract', 'nautilus-python': 'Nautilus Python', sshfs: 'SSHFS'};
 
@@ -35,8 +38,9 @@ class SetupButton extends PanelMenu.Button {
     _init(text, openDialog) {
         super._init(0.0, 'Andromeda setup', true);
         this._openDialog = openDialog;
+        // The pill fills the bar between its 6px CSS margins, like the other highlights (spec 120).
         const box = new St.BoxLayout({style_class: 'andromeda-setup-panel-pill',
-            y_align: Clutter.ActorAlign.CENTER});
+            y_align: Clutter.ActorAlign.FILL});
         box.add_accessible_state(Atk.StateType.HORIZONTAL);
         box.add_child(new St.Icon({icon_name: 'computer-symbolic', icon_size: 16,
             y_align: Clutter.ActorAlign.CENTER}));
@@ -245,7 +249,8 @@ export class SetupGate {
         const choices = retry ? null : dialog._effectiveChoices();
         const dryRun = this.dryRun;
         const packages = retry ? retry.flatMap(item => item.packages) : dialog._pendingPackages();
-        const requested = retry ? retry.flatMap(item => item.steps) : [
+        const retrySteps = retry?.flatMap(item => item.steps);
+        const requested = retrySteps ? retrySteps.filter(name => name !== 'flatpak-chromium') : [
             dialog._wifiDirectStep() && 'wifi-direct',
             dialog._loginScreen() && 'login',
             packages.length && 'packages',
@@ -257,6 +262,8 @@ export class SetupGate {
             packages: {name, text: `Installing ${packages.map(id => PACKAGE_NAMES[id] ?? id).join(', ')}`, weight: 6000},
             plymouth: {name, text: 'Setting up the boot animation', weight: 4000},
         })[name]);
+        if (retrySteps ? retrySteps.includes('flatpak-chromium') : dialog._flatpakChromiumPending())
+            steps.push({name: 'flatpak-chromium', text: 'Installing Chromium for Glint…', weight: 6000, pace: 60000});
         if (!retry && !dialog._rerun)
             steps.push({name: 'themes', text: 'Installing sounds and cursors', weight: 500},
                 {name: 'andromeda', text: 'Turning on Andromeda', weight: 1500});
@@ -356,6 +363,10 @@ export class SetupGate {
         if (!this._active(operation))
             return;
         dialog._auth = 'new';
+        const flatpakReady = operation.steps.some(step => step.name === 'flatpak-chromium') &&
+            await this._runFlatpakChromium(operation);
+        if (!this._active(operation))
+            return;
         const pairPhone = !dryRun && choices?.phone;
         if (!retry) {
             if (!dialog._rerun) {
@@ -393,7 +404,7 @@ export class SetupGate {
         }
         if (!this._active(operation))
             return;
-        if ((retry || dialog._rerun) && !operation.dryRun && operation.packages.includes('chromium'))
+        if (flatpakReady || ((retry || dialog._rerun) && !dryRun && operation.packages.includes('chromium')))
             this._extension.refreshSetupGlint();
         if (!retry || operation.requested.includes('packages'))
             result.filesNote = this._refreshFiles(operation);
@@ -455,6 +466,61 @@ export class SetupGate {
         if (status && !missing.length && !operation.result.items.some(item => item.steps))
             operation.result.items.push({title: 'The setup helper exited with an error',
                 detail: message || `Exit status ${status}`});
+    }
+
+    async _runFlatpakChromium(operation) {
+        const name = 'flatpak-chromium';
+        const remoteAdd = ['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', 'https://dl.flathub.org/repo/flathub.flatpakrepo'];
+        const install = ['flatpak', 'install', '--user', '-y', '--noninteractive', 'flathub', CHROMIUM_FLATPAK_ID];
+        this._startStep(operation, name);
+        let ready = false;
+        try {
+            if (operation.dryRun) {
+                for (const argv of [remoteAdd, install])
+                    console.log(`Andromeda setup: would run ${argv.join(' ')}`);
+                await this._delay(operation, operation.step.weight);
+            } else {
+                if (!findFlatpakChromium({appId: CHROMIUM_FLATPAK_ID})) {
+                    if (!this._active(operation))
+                        return false;
+                    await this._flatpakCommand(operation, remoteAdd);
+                    if (!this._active(operation))
+                        return false;
+                    if (!findFlatpakChromium({appId: CHROMIUM_FLATPAK_ID})) {
+                        await this._flatpakCommand(operation, install);
+                        try {
+                            await recordInstalledFlatpaks([CHROMIUM_FLATPAK_ID]);
+                        } catch (error) {
+                            console.error(`Could not record Flatpaks installed by Andromeda: ${error.message}`);
+                        }
+                    }
+                }
+                ready = true;
+            }
+        } catch (error) {
+            if (this._active(operation)) {
+                const message = error.message.trim();
+                const networkError = /could(?: not|n't) (?:resolve|connect)|failed to resolve|name resolution|name or service not known|error resolving|network is unreachable|no route to host|connection (?:timed out|refused|reset)|timeout was reached/i;
+                this._reportStep(operation, 'FAIL', name,
+                    networkError.test(message) ? 'No internet connection' : message.split('\n').at(-1).trim());
+            }
+        }
+        if (this._active(operation))
+            await this._completeStep(operation, name);
+        return ready;
+    }
+
+    async _flatpakCommand(operation, argv) {
+        const process = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
+        operation.process = process;
+        try {
+            const [, , stderr] = await io(process, 'communicate_utf8_async', 'communicate_utf8_finish',
+                null, operation.cancellable);
+            if (!process.get_successful())
+                throw new Error(stderr?.trim() || 'Flatpak could not finish');
+        } finally {
+            operation.process = null;
+        }
     }
 
     _reportStep(operation, kind, name, detail) {

@@ -11,6 +11,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {HoverTooltip} from '../lib/hoverTooltip.js';
+import {addCompactButton} from '../lib/compactCircle.js';
 import {PanelLeaveCopy} from '../lib/leaveCopy.js';
 import {STANDARD} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
@@ -70,8 +71,15 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
         const children = this._items(container);
         const items = children.filter(child => this._isVisible(child));
         const widths = items.map(child => child.get_preferred_width(-1)[1]);
-        const dotsWidth = feature._dots.get_preferred_width(-1)[1];
-        const quickSettings = panel.statusArea.quickSettings?.container;
+        const dotsWidth = dots.get_preferred_width(-1)[1];
+        const {statusArea} = panel;
+        const neverHide = new Set();
+        for (const item of [statusArea.quickSettings?.container, statusArea['andromeda-capture-recording']?.container,
+            statusArea.screenRecording?.container, statusArea.screenSharing?.container]) {
+            const index = items.indexOf(item);
+            if (index >= 0)
+                neverHide.add(index);
+        }
         const closing = new Map(feature._leaves);
         for (const [item, record] of feature._arrivalItems) {
             if (!record.visible && record.departure && !closing.has(item))
@@ -82,7 +90,7 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
         let reserved = 0;
         for (const leave of closing.values())
             reserved += slotWidth(leave.progress, leave.span, 0);
-        const hidden = panelOverflow(widths, this.spacing, dotsWidth, available - reserved, items.indexOf(quickSettings));
+        const hidden = panelOverflow(widths, this.spacing, dotsWidth, available - reserved, neverHide);
         return {rtl, outer, dots, dotsWidth, children, items, widths, hidden, closing};
     }
 
@@ -225,7 +233,7 @@ export class PanelOverflowFeature {
         this._menus = new Set();
         this._dots = new PanelMenu.Button(0.5, 'Hidden top bar items');
         this._dots.accessible_role = Atk.Role.PUSH_BUTTON;
-        this._dots.add_style_class_name('chromeos-compact-button');
+        addCompactButton(this._dots, Main.panel, St.ThemeContext.get_for_stage(global.stage));
         const center = new St.Widget({layout_manager: new Clutter.BinLayout()});
         center.add_accessible_state(Atk.StateType.HORIZONTAL);
         center.add_child(new St.Icon({gicon: new Gio.FileIcon({file: Gio.File.new_for_path(

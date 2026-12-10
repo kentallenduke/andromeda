@@ -15,9 +15,8 @@ import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {markUsed} from '../lib/tipsUsage.js';
 
 const CLOSE_TIMEOUT_MS = 5000;
-// ChromeOS's desk limit (Chromium's kDesksUpperLimit); also well inside GNOME's
-// saved num-workspaces range of 36, so every desk comes back after a login.
-const MAX_DESKS = 16;
+// Cap new desks so the desk menu can show all 14 on the 1536 px work area.
+const MAX_DESKS = 14;
 const SHORTCUTS = [
     ['desks-switch-previous', 'switchDesk', -1],
     ['desks-switch-next', 'switchDesk', 1],

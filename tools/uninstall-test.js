@@ -4,11 +4,13 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {ASSISTANTS} from '../lib/assistants.js';
+import {CHROMIUM_FLATPAK_ID, FLATPAK_BROWSERS} from '../lib/compatibility.js';
 
 import {AdminHelperError} from '../lib/adminHelper.js';
 import {run, restoreUser, removeExtension, removeBundledOcean, removeBundledSoundTheme, requestRestart,
     startUninstallSession, uninstallFinishBody, USER_STEPS} from '../lib/uninstall.js';
-import {recordInstalledPackages} from '../lib/setupPackages.js';
+import {readInstalledFlatpaks, recordInstalledFlatpaks, recordInstalledPackages} from '../lib/setupPackages.js';
+import {main as uninstallCli} from '../uninstall-cli.js';
 import {RELOAD_ICON_THEME, syncAppReach, writeReloadIconTheme} from '../lib/appColors.js';
 import {syncBrowserHosts} from '../lib/browserHost.js';
 import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
@@ -72,8 +74,10 @@ const shell = new Gio.Settings({schema_id: 'org.gnome.shell'});
 const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
 const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
 const screensaver = new Gio.Settings({schema_id: 'org.gnome.desktop.screensaver'});
-const stockWallpaper = 'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml';
+const outlineWallpaper = 'file:///usr/share/backgrounds/andromeda/andromeda-outline.xml';
+const prismEmberWallpaper = 'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml';
 const otherWallpaper = 'file:///usr/share/backgrounds/user-wallpaper.jpg';
+const otherAndromedaWallpaper = 'file:///usr/share/backgrounds/andromeda/user-wallpaper.jpg';
 
 function assert(condition, message) {
     if (!condition)
@@ -575,9 +579,9 @@ for (const [directory, file] of dictationPaths)
 write(`${stateDir}/andromeda/session.json`, 'previous session');
 write(`${stateDir}/andromeda/quick-share-received.json`, 'received files');
 write(`${stateDir}/andromeda/stock-wallpaper-set`, '');
-background.set_string('picture-uri', stockWallpaper);
+background.set_string('picture-uri', outlineWallpaper);
 background.set_string('picture-uri-dark', otherWallpaper);
-screensaver.set_string('picture-uri', stockWallpaper);
+screensaver.set_string('picture-uri', prismEmberWallpaper);
 write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
 write(`${data}/andromeda/web-chromium/brave-origin-stable/Default/Cookies`, 'private Chromium profile');
 link(`${data}/andromeda/directory-link`, `${root}/user-files`);
@@ -594,8 +598,15 @@ const servicesDir = `${data}/dbus-1/services`;
 write(`${servicesDir}/org.gnome.Andromeda.Phone.service`, 'owned phone service');
 write(`${servicesDir}/org.gnome.Andromeda.Connect.service`, 'owned Connect service');
 write(`${servicesDir}/org.example.User.service`, 'user service');
+const providerEntries = ASSISTANTS.flatMap(({name}) => [
+    `${data}/applications/org.gnome.Andromeda.MagicPointer.${name}.desktop`,
+    ...FLATPAK_BROWSERS.map(([id]) => `${data}/applications/${id}.AndromedaGlint.${name}.desktop`),
+]);
+for (const entry of providerEntries)
+    write(entry, 'owned provider entry');
+const browserEntry = `${data}/applications/org.chromium.Chromium.desktop`;
+write(browserEntry, 'browser desktop entry');
 for (const provider of ASSISTANTS) {
-    write(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`, 'owned provider entry');
     write(`${data}/andromeda/assistant-icons/${provider.id}.png`, 'owned site icon');
 }
 settings.set_int('magic-pointer-sensitivity', 3);
@@ -649,7 +660,7 @@ assert(sound.get_string('theme-name') === 'original-theme', 'Saved legacy sound 
 assert(iface.get_string('cursor-theme') === 'OriginalCursor', 'Saved cursor theme was not restored');
 assert(background.get_user_value('picture-uri') === null && screensaver.get_user_value('picture-uri') === null &&
     background.get_string('picture-uri-dark') === otherWallpaper,
-'Uninstall resets the stock desktop and lock-screen wallpaper and preserves a different dark wallpaper');
+'Uninstall resets Outline on the desktop and Prism & Ember on the lock screen and preserves a different dark wallpaper');
 assert(iface.get_string('accent-color') === 'red', 'Saved accent was not restored');
 assert(read(`${data}/flatpak/overrides/global`) === '# user override\n[Context]\nfilesystems=/user-added:ro;home:ro;\n[Environment]\nUSER_SETTING=keep\n', 'Flatpak undo did not preserve later user edits');
 assert(!exists(braveHost) && !exists(`${firefoxSandboxHost}/${nativeManifest}`) &&
@@ -679,10 +690,11 @@ for (const path of [`${data}/andromeda`, `${data}/tote`, `${cache}/andromeda`, `
     `${data}/applications/org.gnome.Andromeda.AboutComputer.desktop`,
     tipsEntry,
     `${servicesDir}/org.gnome.Andromeda.Phone.service`, `${servicesDir}/org.gnome.Andromeda.Connect.service`,
-    ...ASSISTANTS.map(provider => `${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`),
+    ...providerEntries,
     ...['gtk-3.0', 'gtk-4.0'].flatMap(gtk => ['andromeda', 'tonal', 'chromeos-gnome'].map(name => `${config}/${gtk}/${name}-colors.css`))])
     assert(!exists(path), `Owned path survived: ${path}`);
 assert(read(`${servicesDir}/org.example.User.service`) === 'user service', 'Uninstall changed an unrelated D-Bus service');
+assert(read(browserEntry) === 'browser desktop entry', 'Uninstall changed the browser’s own desktop entry');
 for (const gtk of ['gtk-3.0', 'gtk-4.0']) {
     for (const name of [WINDOW_FILE, RESTORE_FILE])
         assert(!exists(`${config}/${gtk}/${name}`), `${gtk} window shape file survived: ${name}`);
@@ -857,17 +869,17 @@ sound.set_string('theme-name', 'andromeda');
 settings.set_string('cursor-theme-original', 'OriginalCursor');
 iface.set_string('cursor-theme', 'LaterCursor');
 background.set_string('picture-uri', otherWallpaper);
-background.set_string('picture-uri-dark', stockWallpaper);
-screensaver.set_string('picture-uri', otherWallpaper);
+background.set_string('picture-uri-dark', prismEmberWallpaper);
+screensaver.set_string('picture-uri', otherAndromedaWallpaper);
 const defaultSound = await restoreFixture();
 assert(!defaultSound.length && sound.get_user_value('theme-name') === null &&
     sound.get_string('theme-name') === sound.get_default_value('theme-name').deep_unpack(),
 'An empty saved sound theme must reset the key to follow the default');
 assert(iface.get_string('cursor-theme') === 'LaterCursor', 'Uninstall overwrote a later cursor theme choice');
 assert(background.get_user_value('picture-uri-dark') === null &&
-    background.get_string('picture-uri') === otherWallpaper && screensaver.get_string('picture-uri') === otherWallpaper,
+    background.get_string('picture-uri') === otherWallpaper && screensaver.get_string('picture-uri') === otherAndromedaWallpaper,
 'Uninstall resets the stock dark wallpaper and preserves different desktop and lock-screen wallpapers');
-print('PASS: wallpapers outside the Andromeda folder are preserved');
+print('PASS: only the two stock wallpaper URIs are reset');
 print('PASS: empty saved sound theme restores the default without a user override');
 link(extension, worktree);
 const linkedPath = await run({settings, path: extension}, stubs());
@@ -1240,11 +1252,35 @@ const desktop = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP);
 const share = `${GLib.get_home_dir()}/Downloads/Swoop Share`;
 const launcher = '[Desktop Entry]\nName=Fixture\nX-Andromeda-App-Id=fixture.desktop\n';
 const packageRecord = `${stateDir}/andromeda/installed-packages`;
+const flatpakRecord = `${stateDir}/andromeda/installed-flatpaks`;
+const chromiumProfile = `${GLib.get_home_dir()}/.var/app/${CHROMIUM_FLATPAK_ID}/config/chromium/Default`;
+const chromiumHint = 'Setup installed Chromium for Glint: flatpak uninstall --user org.chromium.Chromium';
 const columnsSchema = Gio.SettingsSchemaSource.get_default().lookup('org.gnome.nautilus.list-view', true);
 const columns = columnsSchema ? new Gio.Settings({settings_schema: columnsSchema}) : null;
 const column = 'AndromedaFilesComputer::folder_size';
 const visibility = ['name', column, `${column}Custom`, 'size'];
 const order = ['type', column, 'name', `${column}Custom`, 'size'];
+
+let flatpakMarkerWarnings = 0;
+GLib.log_set_writer_func((level, fields) => {
+    if ((level & GLib.LogLevelFlags.LEVEL_WARNING) &&
+        new TextDecoder().decode(fields.MESSAGE).startsWith('Could not read installed-flatpaks:'))
+        flatpakMarkerWarnings++;
+    return GLib.LogWriterOutput.UNHANDLED;
+});
+
+async function withBadFlatpakRecord(unreadable, check) {
+    write(flatpakRecord, unreadable ? `${CHROMIUM_FLATPAK_ID}\n` : Uint8Array.of(0xff));
+    if (unreadable)
+        assert(GLib.chmod(flatpakRecord, 0o000) === 0, 'The Flatpak marker must be unreadable');
+    const before = flatpakMarkerWarnings;
+    try {
+        await check();
+    } finally {
+        GLib.unlink(flatpakRecord);
+    }
+    assert(flatpakMarkerWarnings === before + 1, 'A failed Flatpak marker read must log exactly one warning');
+}
 
 write(systemMetadata, '{}');
 link(extension, worktree);
@@ -1263,6 +1299,95 @@ await recordInstalledPackages(['tesseract', 'chromium']);
 await recordInstalledPackages(['tesseract', 'fuse-sshfs']);
 assert(read(packageRecord) === 'chromium\nfuse-sshfs\ntesseract\n',
     'Package records must accumulate new names without duplicates');
+
+{
+    const prefsFile = source.get_child('prefsPages.js');
+    const prefs = new TextDecoder().decode(prefsFile.load_contents(null)[1]);
+    const method = prefs.slice(prefs.indexOf('    _createUninstallGroup(settings)'), prefs.indexOf('    _createDarkThemeGroup(settings)'));
+    const subprocess = prefs.slice(prefs.indexOf('function command(argv, captureOutput'));
+    const signals = new Map();
+    const parent = {
+        connect(signal, callback) { signals.set(signal, callback); return signal; },
+        disconnect(id) { signals.delete(id); },
+    };
+    const flatpakInfo = [];
+    const dialogs = [];
+    let infoSucceeded = false;
+    let onInfo;
+    class Widget {
+        constructor(properties) { Object.assign(this, properties); }
+        add_suffix(child) { this.child = child; }
+        connect(signal, callback) { this[signal] = callback; }
+        get_root() { return parent; }
+        add_response() {}
+        set_response_appearance() {}
+        set_extra_child(child) { this.extra = child; }
+        present(window) { assert(window === parent, 'the confirmation belongs to the preferences window'); dialogs.push(this); }
+    }
+    const stubGio = {Cancellable: Gio.Cancellable, SubprocessFlags: Gio.SubprocessFlags, Subprocess: {new(argv) {
+        flatpakInfo.push(argv);
+        return {
+            communicate_utf8_async(_input, cancellable, callback) {
+                assert(cancellable instanceof Gio.Cancellable, 'Flatpak info uses a cancellable');
+                const complete = () => callback(this, null);
+                if (onInfo)
+                    onInfo({cancellable, complete});
+                else
+                    complete();
+            },
+            communicate_utf8_finish: () => [true, '', infoSucceeded ? '' : 'Chromium is not installed'],
+            get_successful: () => infoSucceeded,
+        };
+    }}};
+    const Prefs = new Function('Adw', 'Gtk', 'Gio', 'GLib', 'CHROMIUM_FLATPAK_ID', 'readInstalledFlatpaks',
+        `${subprocess}\nreturn class {${method} _group(_title, rows) { return rows; } };`)(
+        {ActionRow: Widget, AlertDialog: Widget, ResponseAppearance: {DESTRUCTIVE: true}},
+        {Button: Widget, CheckButton: Widget, Align: {CENTER: 0}}, stubGio, GLib, CHROMIUM_FLATPAK_ID, readInstalledFlatpaks);
+    const makeButton = () => new Prefs()._createUninstallGroup(settings).at(-1).activatable_widget;
+    const prefsButton = makeButton();
+    await prefsButton.clicked();
+    assert(!dialogs.at(-1).extra && !flatpakInfo.length, 'The confirmation skips Flatpak info without a Chromium marker');
+    for (const unreadable of [true, false]) {
+        await withBadFlatpakRecord(unreadable, async () => {
+            const before = dialogs.length;
+            await prefsButton.clicked();
+            assert(dialogs.length === before + 1 && !dialogs.at(-1).extra && !flatpakInfo.length,
+                'The confirmation opens without a checkbox when the Flatpak marker cannot be read');
+        });
+    }
+    await recordInstalledFlatpaks(['com.google.Chrome', 'not an app id']);
+    await prefsButton.clicked();
+    assert(!dialogs.at(-1).extra && !flatpakInfo.length, 'Other Flatpak markers do not offer to remove Chromium');
+    await recordInstalledFlatpaks([CHROMIUM_FLATPAK_ID, CHROMIUM_FLATPAK_ID, ';invalid']);
+    assert(read(flatpakRecord) === `com.google.Chrome\n${CHROMIUM_FLATPAK_ID}\n`, 'Flatpak markers accumulate valid unique app IDs');
+    await prefsButton.clicked();
+    assert(!dialogs.at(-1).extra, 'The confirmation hides the checkbox if user Flatpak info fails');
+    infoSucceeded = true;
+    await prefsButton.clicked();
+    assert(dialogs.at(-1).extra.active && dialogs.at(-1).extra.label === 'Also remove Chromium, which setup installed for Glint',
+        'The confirmation offers checked removal for marked Chromium with no Default profile');
+    GLib.mkdir_with_parents(chromiumProfile, 0o700);
+    await prefsButton.clicked();
+    assert(dialogs.at(-1).extra.active === false && flatpakInfo.length === 3 &&
+        flatpakInfo.every(argv => argv.join(' ') === `flatpak info --user ${CHROMIUM_FLATPAK_ID}`),
+    'An existing Default profile leaves the checkbox unchecked, with only a user Flatpak info check');
+    for (const teardown of ['close-request', 'unrealize']) {
+        const button = makeButton();
+        const before = dialogs.length;
+        const info = new Promise(resolve => { onInfo = resolve; });
+        const click = button.clicked();
+        const {cancellable, complete} = await info;
+        if (teardown === 'close-request')
+            assert(signals.get(teardown)() === false, 'Closing must remain possible during Flatpak info');
+        else
+            button.unrealize();
+        assert(cancellable.is_cancelled(), `${teardown} cancels Flatpak info`);
+        complete();
+        await click;
+        assert(button.sensitive === false && dialogs.length === before && !signals.size,
+            `${teardown} ignores a late Flatpak result and disconnects the close handler`);
+    }
+}
 iface.set_string('cursor-theme', 'Andromeda');
 settings.reset('cursor-theme-original');
 iface.set_string('color-scheme', 'prefer-dark');
@@ -1322,15 +1447,19 @@ try {
 }
 assert(!(await restoreFixture()).length && !exists(blockedLauncher), 'A retry removes the previously blocked launcher');
 assert(iface.get_user_value('cursor-theme') === null && iface.get_user_value('color-scheme') === null &&
-    notifications.get_boolean('show-banners') && background.get_user_value('picture-uri') === null &&
+    notifications.get_boolean('show-banners') &&
+    background.get_string('picture-uri') === 'file:///usr/share/backgrounds/andromeda/ember-light.jxl' &&
     (!columns || columns.get_strv('default-visible-columns').join() === visibility.filter(name => name !== column).join()),
-'Restore the cursor default, Power Saver color scheme, owned Do Not Disturb, wallpaper and visible columns');
+'Restore the cursor default, Power Saver color scheme, owned Do Not Disturb and visible columns while preserving a manually selected still');
 assert(!columns || columns.get_strv('default-column-order').join() === order.filter(name => name !== column).join(),
     'Remove the Files size column and preserve the order of the remaining columns');
 assert(kept.packages.join() === 'chromium,fuse-sshfs,tesseract' && !exists(`${stateDir}/andromeda`) &&
     uninstallFinishBody(kept).includes('sudo dnf remove chromium fuse-sshfs tesseract') &&
     uninstallFinishBody(kept).includes('Andromeda is still installed for alice, bob.') &&
     uninstallFinishBody(kept).includes(installerSource), 'Finish dialog must include retained accounts, source, and packages');
+assert(kept.flatpaks.includes(CHROMIUM_FLATPAK_ID) && uninstallFinishBody(kept).includes(chromiumHint) &&
+    !accountOnly.calls.some(call => call[0] === 'flatpak') && !exists(flatpakRecord),
+'Unchecked Chromium is reported from its saved marker without running Flatpak, and the record is cleaned up');
 
 write(`${share}/received.txt`, 'user file');
 link(extension, worktree);
@@ -1377,6 +1506,53 @@ assert(uninstallFinishBody(erased).startsWith('Restart your computer to finish r
     'A successful direct erase must open with the restart sentence');
 assert(uninstallFinishBody({restart: false}) === 'Log out to finish returning to stock GNOME.',
     'Account cleanup must keep the log out sentence');
+
+for (const scenario of ['removed', 'failed', 'no marker', 'CLI']) {
+    if (scenario !== 'no marker')
+        await recordInstalledFlatpaks([CHROMIUM_FLATPAK_ID]);
+    const userState = `${stateDir}/andromeda/session.json`;
+    write(userState, '{}');
+    const fixture = stubs();
+    const command = fixture.command;
+    const removed = [];
+    fixture.command = (argv, env) => {
+        if (argv[0] !== 'flatpak')
+            return command(argv, env);
+        removed.push(argv);
+        assert(!exists(userState) && read(flatpakRecord) === `${CHROMIUM_FLATPAK_ID}\n`,
+            'Flatpak removal runs after user-state cleanup while the marker is still present');
+        if (scenario === 'failed')
+            throw new Error('Fixture Flatpak removal failure');
+        return '';
+    };
+    let body;
+    if (scenario === 'CLI') {
+        body = '';
+        const status = await uninstallCli({settings, path: worktree, write: chunk => { body += chunk; },
+            readLine: () => { throw new Error('CLI must not prompt about Chromium'); }, run: options => run(options, fixture)});
+        assert(status === 0, 'CLI uninstalls Andromeda successfully');
+    } else {
+        const result = await run({settings, path: worktree, removeChromium: true}, fixture);
+        assert(!result.failures.length, 'Flatpak removal is best effort');
+        body = uninstallFinishBody(result);
+    }
+    const expected = ['removed', 'failed'].includes(scenario)
+        ? [['flatpak', 'uninstall', '--user', '-y', '--noninteractive', 'org.chromium.Chromium']] : [];
+    assert(JSON.stringify(removed) === JSON.stringify(expected) &&
+        body.includes(chromiumHint) === ['failed', 'CLI'].includes(scenario) && !exists(flatpakRecord) && exists(chromiumProfile),
+    `${scenario}: only marked and selected Chromium is removed once, and retained Chromium gets the manual command`);
+}
+for (const unreadable of [true, false]) {
+    await withBadFlatpakRecord(unreadable, async () => {
+        const fixture = stubs();
+        const result = await run({settings, path: worktree, removeChromium: true}, fixture);
+        assert(!result.failures.length && !result.flatpaks.length && !uninstallFinishBody(result).includes(chromiumHint) &&
+            !fixture.calls.some(call => call[0] === 'flatpak') && !exists(flatpakRecord),
+        'Uninstall completes with no Chromium removal or finish hint when the marker cannot be read');
+    });
+}
+print('PASS: Chromium uninstall checkbox, ownership marker, best-effort removal and CLI instructions');
+
 for (const [logindFails, sessionFails, expected] of [
     [false, false, 'rebooting'], [true, false, 'dialog'], [true, true, false],
 ]) {

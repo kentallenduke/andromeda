@@ -1445,3 +1445,27 @@ and the probe's CRITICAL gate failed the run. Both now call `warnFailure(error)`
 `console.warn('Andromeda Quick Share: <message>\n<stack>')`: the cause and the failing call still reach the journal,
 at warning level. The conditions are unchanged (nothing for `CANCELLED`, after `disable()` or for a stale context).
 `tools/quick-share-test.js` stubs `console` instead of `logError`.
+
+## Rev 17: setup installs Flatpak Chromium where packages can't (user request 2026-12-09)
+Spec 13 Rev AV lets Glint use a Flatpak Chromium browser. On atomic systems, on Ubuntu (whose `chromium` is a Snap shim) and with no supported package manager, setup can install one with no password. User decisions: from Flathub; setup leaves a marker; uninstall offers to remove only a Chromium setup installed (spec 28 Rev 9).
+
+- **Availability** (`lib/compatibility.js` `runChecks`): new `flatpakChromiumAvailable`: `flatpak` is in PATH, `findInstalledChromium()` finds nothing (native or Flatpak, Rev AV), and `chromiumAvailable` is false. `chromiumAvailable` is unchanged. `magicReason`'s `Setup can install Chromium for it`, the Glint row's `ok` state and `_choiceAvailable('glint')` (`magicAvailable || chromiumAvailable` today) accept either one. `magicAvailable` itself is unchanged.
+- **Choice:** none. As on the Glint page today, `installChromium` follows Glint (no separate choice, no switch, no Ready-page row). `_chromiumInstallable()` in `setup/setupDialog.js` is true for either path. The Restart row stays `Chromium browser for Glint`, and the Glint page keeps ` Setup installs Chromium if you need it.` *(Corrected 2026-12-09: an earlier wording said a switch shows; there has been none since the Glint page rule.)*
+- **No password:** the Flatpak path isn't in `_pendingPackages()`, so on its own it doesn't make `_needsPassword()` true.
+- **Step** (`setup/setupGate.js`, after the helper step, in the user session, `Gio.Subprocess`): `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`, then `flatpak install --user -y --noninteractive flathub org.chromium.Chromium`. Applying label `Installing Chromium for Glint…`, with a `pace` as in Rev 16, of 60000 ms (it downloads well over 100 MB). Dry run lists the two commands and runs neither.
+- **Failure:** the Done page's existing `Chromium wasn't installed` row (`No internet connection` when `flatpak` reports a network error, otherwise its last stderr line) with `Try again`, which reruns only this step. Success, first try or retry, calls `refreshSetupGlint()` as the package path does.
+- **Marker:** on success, append `org.chromium.Chromium` to `~/.local/state/andromeda/installed-flatpaks`, via new `readInstalledFlatpaks()` / `recordInstalledFlatpaks(ids)` in `lib/setupPackages.js`, which mirror the package pair (same file checks, same name filter). Nothing is written when the app was already installed before the step started.
+- **Test only:** a new `ANDROMEDA_PRETEND` flag, `no-chromium`, makes `findInstalledChromium()` and `findChromiumBrowser()` return `null`, for probes and nested runs. Nothing else sets it.
+
+### Testing
+- `tools/setup-test.js`: `flatpakChromiumAvailable` on atomic, Ubuntu and no-manager systems, and false with `flatpak` missing, with any browser found, or where `chromiumAvailable` is true; no password with only the Flatpak path; the step's two argv lists; dry run runs nothing; marker written after a fresh install and not when already installed; Try again reruns only this step.
+- Nested, `ANDROMEDA_PRETEND=atomic,no-chromium`, dry run: Glint shows its Chromium note, Ready has no Chromium row,
+  and Applying includes Chromium without a password prompt.
+
+## Rev 18: the setup pill follows Large Text (2026-12-09)
+
+The top bar setup pill was a fixed 24px tall. Like every other top bar highlight (spec 120), it is now at least
+24sp (`1.636em` of the panel font) and grows with Large Text, staying a full pill; its label keeps 9.75pt.
+It fills the bar between 6px top and bottom margins, so below text scale 1 it stays as tall as the other
+highlights (24px in the 36px bar). At text scale 1 it is unchanged. The setup probe checks that the pill matches the
+panel's highlight height, and at scale 2 it requests the physical layout mode so St really runs at scale 2.

@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const names = ['deskPillMetrics', 'deskPillSlotLength', 'deskPillSlotStep', 'deskPillLayout', 'deskPillTarget', 'deskPillCanSwitch',
-    'deskPillArrowOpacity', 'deskPillAccessibleName', 'deskPillScroll', 'deskPinOffset',
+    'deskPillTrackLength', 'deskPillArrowOpacity', 'deskPillAccessibleName', 'deskPillScroll', 'deskPinOffset',
     'DESK_PILL_EXPAND_DURATION', 'DESK_PILL_COLLAPSE_DURATION', 'DESK_PILL_SLIDE_CURVE', 'DESK_PILL_HOVER_DWELL',
     'DESK_PILL_COLLAPSE_DELAY', 'DESK_PILL_APPEAR_DURATION', 'DESK_PILL_FADE_IN_DELAY', 'DESK_PILL_FADE_IN_DURATION',
     'DESK_PILL_FADE_OUT_DURATION', 'DESK_PILL_CLOSE_DELAY', 'DESK_PILL_TOUCH_HOLD',
@@ -89,7 +89,7 @@ assert.deepEqual(pill.DESK_PILL_SLIDE_CURVE, [0, 0, 0.58, 1]);
     assert.equal(pill.deskPillSlotStep(96, 90, 84), 90);
     assert.equal(pill.deskPillSlotStep(42, 0, 0), 0);
 }
-// Sized for every two-digit number up to the 16 desk limit.
+// The sizing samples include desks 15 and 16 for previously saved sessions.
 assert.deepEqual(pill.DESK_PILL_SIZING_NUMBERS, ['10', '11', '12', '13', '14', '15', '16']);
 
 // Bottom bar: slot 84 -> 180, pill 68 x 40, segments 48 | 68 | 48.
@@ -231,6 +231,18 @@ assert.equal(arrowOpacity(1.2), 1);
 assert.equal(pill.deskPillAccessibleName('Desktop 2', 1, 4), 'Desktop 2, desktop 2 of 4');
 assert.equal(pill.deskPillAccessibleName('Work', 0, 2), 'Work, desktop 1 of 2');
 
+{
+    const source = read('features/taskbar.js').match(/^    deskPillState\([\s\S]*?^    }/m)[0];
+    const manager = {n_workspaces: 3, get_active_workspace_index: () => 0};
+    const {deskPillState} = new Function('global', 'Main', 'deskName', `return {${source}};`)(
+        {workspace_manager: manager}, {overview: {visibleTarget: false}}, (names, index) => names[index]);
+    const names = ['Personal', 'Work', 'Research'];
+    const feature = {_deskSwipe: {index: 1}, _deskNames: names, canShowDeskPill: () => true,
+        _settings: {get_boolean: key => key === 'taskbar-desk-pill-show-name'}};
+    assert.deepEqual(deskPillState.call(feature, 0, false), {shown: true, index: 1, count: 3,
+        name: 'Work', previous: 'Personal', next: 'Research', names}, 'the pill state follows the shown workspace');
+}
+
 // Pin on switch: the offset holds until an end of the row would leave the work area.
 {
     const pin = pill.deskPinOffset;
@@ -294,6 +306,335 @@ assert.equal(pill.deskPillAccessibleName('Work', 0, 2), 'Work, desktop 1 of 2');
     assert.deepEqual(motion(was(0, 3), true, 0, 4), ['N1', 'add']);
     assert.deepEqual(motion(was(2, 4), true, 1, 3), ['R1', 'remove'], 'a count change wins');
     assert.equal(motion(was(1, 3), true, 1, 3), null, 'a rename or reorder that keeps the index');
+}
+
+{
+    // Exercise the Shell classes with a frame clock that only ticks when told to.
+    let starts = 0;
+    class Timeline {
+        constructor({duration}) {
+            this.duration = duration;
+            this.elapsed = 0;
+            this.handlers = new Map();
+        }
+
+        connectObject(frameSignal, frame, stopSignal, stop, owner) {
+            this.handlers.set(owner, {[frameSignal]: frame, [stopSignal]: stop});
+        }
+
+        disconnectObject(owner) { this.handlers.delete(owner); }
+        get_elapsed_time() { return this.elapsed; }
+        start() { this.playing = true; starts++; }
+
+        stop() {
+            if (!this.playing)
+                return;
+            this.playing = false;
+            for (const signals of this.handlers.values())
+                signals.stopped?.();
+        }
+
+        tick(elapsed) {
+            this.elapsed = elapsed;
+            for (const signals of this.handlers.values())
+                signals['new-frame']();
+            if (elapsed === this.duration) {
+                for (const signals of this.handlers.values())
+                    signals.completed?.();
+                this.stop();
+            }
+        }
+    }
+
+    class DrawingArea {
+        _init({visible}) { this.visible = visible; this.repaints = 0; }
+        add_accessible_state() {}
+        connect() {}
+        show() { this.visible = true; }
+        hide() { this.visible = false; }
+        queue_repaint() { this.repaints++; }
+    }
+
+    class Glyph {
+        constructor(mapped) {
+            this.mapped = mapped;
+            this.opacity = 255;
+            this.listeners = new Map();
+            this.nextId = 0;
+        }
+
+        connect(signal, callback) {
+            assert.equal(signal, 'notify::mapped');
+            const id = ++this.nextId;
+            this.listeners.set(id, callback);
+            return id;
+        }
+
+        disconnect(id) { assert.ok(this.listeners.delete(id)); }
+
+        map() {
+            this.mapped = true;
+            for (const callback of this.listeners.values())
+                callback();
+        }
+    }
+
+    const idles = new Map();
+    let nextIdle = 0;
+    const GLib = {PRIORITY_DEFAULT_IDLE: 200, SOURCE_REMOVE: false,
+        idle_add(priority, callback) {
+            const id = ++nextIdle;
+            idles.set(id, {priority, callback});
+            return id;
+        },
+        source_remove(id) { assert.ok(idles.delete(id)); }};
+    const flushIdles = () => {
+        const pending = [...idles].sort((a, b) => a[1].priority - b[1].priority);
+        for (const [id, {callback}] of pending) {
+            if (idles.delete(id))
+                assert.equal(callback(), GLib.SOURCE_REMOVE);
+        }
+    };
+
+    let animationScale = 2;
+    const settings = {reducedMotion: 0};
+    const overview = {visibleTarget: false};
+    const easing = read('lib/easing.js').replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+    const cubicBezier = new Function(`${easing}\nreturn cubicBezier;`)();
+    const motionSource = read('lib/taskbarIconMotion.js').split('\nconst BODY')[0]
+        .replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+    const motions = new Function('cubicBezier', `${motionSource}
+        return {PILL_ICON_MOTIONS: MOTIONS, DESK_NUMBER_ROLL, DESK_NUMBER_ROLL_DISTANCE, deskNumberRoll};`)(cubicBezier);
+    const TextDirection = {LTR: 0, RTL: 1};
+    const bindings = {...pill, ...motions, GLib, GObject: {registerClass: cls => cls}, Clutter: {Timeline, TextDirection},
+        St: {DrawingArea, Widget: class {}, Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}},
+        Main: {overview, sessionMode: {currentMode: 'user'}}, ControlsState: {HIDDEN: 0},
+        adjustAnimationTime: duration => animationScale * duration,
+        motionTimeline: (_actor, params) => ({...params, starts: 0, start() { this.starts++; }}),
+        stopMotionTimeline() {}, STANDARD: [], STANDARD_ACCELERATE: []};
+    const source = read('features/taskbar.js');
+    const classes = ['PillIconMotion', 'TaskbarDeskPill'].map(name =>
+        source.match(new RegExp(`^const ${name} = GObject\\.registerClass\\([\\s\\S]*?^\\}\\);`, 'm'))[0]);
+    const {PillIconMotion, TaskbarDeskPill} = new Function(...Object.keys(bindings),
+        `${classes.join('\n')}\nreturn {PillIconMotion, TaskbarDeskPill};`)(...Object.values(bindings));
+
+    const box = {x1: 0, y1: 0, get_width: () => 20};
+    const segment = () => ({get_first_child: () => ({child: {}})});
+    const label = text => ({text, allocation: box, clutter_text: {}, get_text_direction: () => TextDirection.LTR});
+    const makeDesk = (progress, mapped = true) => {
+        const faces = [255, Math.round(255 * progress)].map(opacity => {
+            const glyph = new Glyph(mapped);
+            const motion = new PillIconMotion();
+            motion._init(glyph, 0);
+            return {actor: {opacity}, glyph, motion, number: label('1'), oldNumber: {...label(''), opacity: 0},
+                content: {allocation: box}};
+        });
+        return Object.assign(new TaskbarDeskPill(), {
+            mapped, _progress: progress, _appear: 1, _presence: 1, _metrics: bottom, _canExpand: true,
+            _stopped: false, _roll: null, _rollStopId: 0, _switchMapId: 0, _switchIdleId: 0,
+            _deskState: {shown: true, index: 0, count: 2}, _faces: faces, _numbers: faces.map(face => face.number),
+            _activeFace: faces[1].actor, _hoverLayer: {},
+            _bar: {deskSlot: {}, _length: 'width', feature: {_extension: {_features: new Map()}}},
+            _previous: segment(), _next: segment(), _scale: () => 1,
+            set_scale() {}, queue_relayout() {}, _setShown() {}, _syncInput() {}, _syncPointer() {},
+            disconnectObject() {},
+        });
+    };
+    const switchTo = (desk, index) => desk.sync({shown: true, index, count: 2, name: `Desktop ${index + 1}`,
+        previous: index ? 'Desktop 1' : null, next: index ? null : 'Desktop 2'});
+    const showActive = (desk, progress) => {
+        desk._progress = progress;
+        desk._apply();
+    };
+
+    const collapsed = makeDesk(0);
+    const [rest, active] = collapsed._faces.map(face => face.motion);
+    switchTo(collapsed, 1);
+    assert.equal(collapsed._roll.direction, 1, 'the number rolls on a collapsed switch');
+    assert.equal(rest.visible, true, 'the rest face plays');
+    assert.equal(active.visible, false, 'the zero-opacity active face skips the motion');
+    assert.equal(active._glyph.opacity, 255, 'the active static glyph stays intact');
+    const timeline = rest._timeline;
+    timeline.tick(175);
+    assert.equal(active.repaints, 0, 'the hidden active face queues no repaints');
+    showActive(collapsed, 0.001);
+    assert.equal(active.visible, false, 'progress that rounds to zero opacity stays hidden');
+    showActive(collapsed, 0.25);
+    assert.equal(active.visible, true, 'the active face joins on the first visible frame');
+    assert.equal(active._timeline.get_elapsed_time(), 175, 'the join uses the current elapsed time');
+    assert.equal(active._timeline, timeline, 'both faces stay on the same clock');
+    assert.equal(active._motion, rest._motion, 'both faces draw the same glyph motion');
+    showActive(collapsed, 0);
+    assert.equal(active._timeline, timeline, 'hiding the face again lets the motion run');
+    const repaints = active.repaints;
+    showActive(collapsed, 0.25);
+    timeline.tick(240);
+    assert.equal(active.repaints, repaints + 1, 'the next clock frame queues one repaint after showing again');
+    timeline.tick(timeline.duration);
+    assert.equal(rest.visible, false, 'completion hides the rest overlay');
+    assert.equal(active.visible, false, 'completion hides the joined overlay');
+    assert.equal(active._glyph.opacity, 255, 'completion restores the active static glyph');
+
+    const expanded = makeDesk(0.5);
+    switchTo(expanded, 1);
+    assert.ok(expanded._faces.every(face => face.motion.visible), 'a switch with both faces visible plays both');
+    showActive(expanded, 0);
+    switchTo(expanded, 0);
+    assert.equal(expanded._faces[1].motion.visible, false, 'a new collapsed switch clears the previous active motion');
+
+    const mapDesk = desk => {
+        desk.mapped = true;
+        for (const {glyph} of desk._faces)
+            glyph.map();
+    };
+    for (const pillMapped of [false, true]) {
+        const desk = makeDesk(0, false);
+        desk.mapped = pillMapped;
+        const [restFace, activeFace] = desk._faces;
+        switchTo(desk, 1);
+        assert.equal(restFace.glyph.listeners.size, 1, 'the switch waits for the glyph, even if its parent is mapped');
+        assert.ok(!restFace.motion.visible && !desk._roll, 'no motion starts while the glyph is unmapped');
+        assert.equal(idles.size, 0, 'waiting for a map schedules no idle');
+        mapDesk(desk);
+        assert.equal(restFace.glyph.listeners.size, 0, 'the map signal is one-shot');
+        assert.ok(!restFace.motion.visible && !desk._roll, 'playback leaves the map dispatch first');
+        flushIdles();
+        assert.equal(restFace.motion._motion.key, 'next', 'the rest face plays S1 next on reveal');
+        assert.equal(restFace.motion._motion.id, 'S1');
+        assert.ok(!activeFace.motion.visible, 'the zero-opacity face stays static on reveal');
+        assert.equal(desk._roll.direction, 1);
+        assert.equal(restFace.number.text, '2');
+        assert.ok(restFace.number.translation_y > 0);
+        assert.equal(restFace.oldNumber.text, '1');
+        assert.equal(restFace.oldNumber.opacity, 255, 'the old number is visible at the start of the roll');
+        desk._roll.timeline.tick(desk._roll.timeline.duration);
+        assert.ok(!desk._roll);
+        assert.equal(restFace.number.translation_y, 0);
+        assert.equal(restFace.oldNumber.opacity, 0);
+    }
+
+    const latest = makeDesk(0, false);
+    const latestFace = latest._faces[0];
+    switchTo(latest, 1);
+    const [firstMapId] = latestFace.glyph.listeners.keys();
+    switchTo(latest, 1);
+    assert.ok(latestFace.glyph.listeners.has(firstMapId), 'a repeated sync keeps the pending switch');
+    switchTo(latest, 0);
+    assert.ok(!latestFace.glyph.listeners.has(firstMapId), 'the newer switch disconnects the earlier wait');
+    assert.equal(latestFace.glyph.listeners.size, 1);
+    const beforeReveal = starts;
+    mapDesk(latest);
+    flushIdles();
+    assert.equal(starts - beforeReveal, 2, 'the reveal starts just one glyph motion and one roll');
+    assert.equal(latestFace.motion._motion.key, 'previous');
+    assert.equal(latest._roll.direction, -1);
+    assert.equal(latestFace.oldNumber.text, '2');
+    assert.equal(latestFace.number.text, '1');
+
+    const queued = makeDesk(0, false);
+    switchTo(queued, 1);
+    const queueMethod = source.match(/^    _queueDeskPills\([\s\S]*?^    }/m)[0];
+    const feature = Object.assign(new Function('GLib', `return {${queueMethod}};`)(GLib), {
+        _enabled: true, _deskPillIdle: 0, _syncDeskPills() { switchTo(queued, 0); },
+    });
+    feature._queueDeskPills();
+    mapDesk(queued);
+    const beforeQueued = starts;
+    flushIdles();
+    assert.equal(starts - beforeQueued, 2, 'a newer switch queued for sync wins even if the bar maps first');
+    assert.equal(queued._faces[0].motion._motion.key, 'previous');
+    assert.equal(queued._roll.direction, -1);
+
+    const stopped = makeDesk(0, false);
+    switchTo(stopped, 1);
+    stopped.stop();
+    assert.equal(stopped._faces[0].glyph.listeners.size, 0, 'teardown disconnects the pending map');
+    mapDesk(stopped);
+    assert.equal(idles.size, 0, 'mapping after teardown queues nothing');
+    assert.ok(!stopped._faces[0].motion.visible && !stopped._roll);
+
+    for (const cancel of [desk => desk.stop(), desk => desk.cancelPendingDeskSwitch()]) {
+        const desk = makeDesk(0, false);
+        switchTo(desk, 1);
+        mapDesk(desk);
+        assert.equal(idles.size, 1);
+        cancel(desk);
+        assert.equal(idles.size, 0, 'teardown or restashing also cancels playback already queued after map');
+        assert.ok(!desk._faces[0].motion.visible && !desk._roll);
+    }
+
+    for (const [scale, reducedMotion] of [[0, 0], [2, 1]]) {
+        animationScale = scale;
+        settings.reducedMotion = reducedMotion;
+        const desk = makeDesk(0);
+        switchTo(desk, 1);
+        showActive(desk, 0.5);
+        assert.ok(desk._faces.every(face => !face.motion.visible), 'disabled or reduced animations skip playback and joining');
+        assert.ok(!desk._roll, 'disabled or reduced animations skip the roll');
+    }
+
+    const listeners = new Set();
+    const adjustment = {
+        value: 0,
+        connect(signal, callback) {
+            assert.equal(signal, 'notify::value');
+            listeners.add(callback);
+            return callback;
+        },
+        disconnect(callback) { assert.ok(listeners.delete(callback)); },
+        update(value) {
+            this.value = value;
+            for (const callback of listeners)
+                callback();
+        },
+    };
+    const makeOverviewPill = () => {
+        const desk = makeDesk(0);
+        delete desk._setShown;
+        Object.assign(desk, {_shown: true, _overviewAppear: null, _animates: () => true,
+            _beginSlide() {}, _cancel() {}, _setExpanded() {}, _releasePress() {}, _setPointed() {}, _appearDone() {}});
+        desk._bar.feature = {_controls: {_stateAdjustment: adjustment}};
+        desk._bar._releaseDeskPin = desk._bar._deskPillChanged = desk._bar.deskSlot.show = () => {};
+        return desk;
+    };
+    overview.visibleTarget = true;
+    const desk = makeOverviewPill();
+    desk._setShown(false, true);
+    const gap = desk._appearTimeline;
+    const fade = desk._presenceTimeline;
+    assert.equal(desk.shown, false, 'showing sets the target immediately');
+    assert.equal(desk.sliding, true, 'a queued fade is still motion for stashed bars and reversals');
+    adjustment.update(0);
+    assert.deepEqual([gap.starts, fade.starts], [0, 0], 'setup can take arbitrarily long at the hidden overview value');
+    assert.equal(desk._presence, 1, 'the first held paint still has the collapsed pill');
+    adjustment.update(0.04);
+    adjustment.update(0.12);
+    assert.deepEqual([gap.starts, fade.starts], [1, 1], 'both clocks start once as the overview begins moving');
+    assert.equal(fade.duration, 100, 'the fade retains its original duration');
+    fade.update(0.8);
+    assert.equal(desk._presence, 0.8, 'the fade can paint an intermediate value after setup');
+
+    adjustment.update(0);
+    const reversed = makeOverviewPill();
+    reversed._setShown(false, true);
+    const canceled = reversed._presenceTimeline;
+    overview.visibleTarget = false;
+    reversed._setShown(true, true);
+    adjustment.update(0.2);
+    assert.equal(canceled.starts, 0, 'reversing before overview motion cancels the queued fade');
+    assert.equal(reversed._presence, 1);
+    assert.equal(listeners.size, 0);
+
+    overview.visibleTarget = true;
+    adjustment.update(0);
+    const stashed = makeOverviewPill();
+    stashed._setShown(false, true);
+    const snapped = stashed._presenceTimeline;
+    stashed.finishMotion(true);
+    adjustment.update(0.2);
+    assert.equal(snapped.starts, 0, 'a forced snap cancels the queued fade');
+    assert.equal(stashed._presence, 0, 'the revealed bar starts without the pill');
+    assert.equal(listeners.size, 0);
 }
 
 console.log('desk-pill-test: PASS');

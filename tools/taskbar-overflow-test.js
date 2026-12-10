@@ -638,7 +638,7 @@ class OverflowMenu extends PopupSignals {
     }
     destroy() { this.destroyed = true; }
 }
-const entries = new Function('Main', 'St', 'global', 'Clutter', 'PopupMenu', 'addGroupedMenuShadow', 'isLightShell',
+const entries = new Function('Main', 'St', 'global', 'Clutter', 'PopupMenu', 'addGroupedMenuShadow', 'wantsLightClass',
     'TaskbarAppButton', 'overflowLayout', 'appDragActive', `return {${popupMethods}};`)(
     {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => ({width: 512, height: 512})}, uiGroup: {add_child() {}}},
     {Widget: PopupGrid, Bin: Cell, ThemeContext: {get_for_stage: () => ({scale_factor: 2})}}, {stage: {}},

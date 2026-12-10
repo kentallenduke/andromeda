@@ -148,7 +148,7 @@ return {folderPreview, FOLDER_ICON_SIZE};`)();
         {AppSystem: {get_default: () => system}}, info => info.get_icon());
     const drawer = new RefreshDrawer();
     let storedLayout = '', storedCustom = '';
-    Object.assign(drawer, {_apps: [], _appButtons: new Map(), _folderButtons: new Map(),
+    Object.assign(drawer, {_apps: [], _appButtons: new Map(), _folderButtons: new Map(), _styleWarmup: {queue() {}},
         _providers: [], _previous: new Map(), _terms: [],
         _settings: {
             get_string: key => key === 'drawer-layout' ? storedLayout : storedCustom,
@@ -667,6 +667,8 @@ function drawer(progress = 1) {
         _panel: {opacity: 255}, _sheetMotion: {translation_y: (1 - progress) * 800},
         _scrim: {opacity: Math.round(progress * 255)},
         _actor: {visible: true, hide() { this.visible = false; }}, _previous: new Set(),
+        _styleWarmup: {queue() { assert(!d._actor.visible, 'queue styles after hiding the drawer'); },
+            remove() { assert(d._actor, 'remove style warm-up before destroying the drawer'); }},
         _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _browse: {remove_transition() {}},
         _cancelHandleDrag() {}, _closeMenu() {}, _closeFolder() {}, _destroyClosingFolder() {}, _cancelSearch() {},
         _cancelResultsRender() {}, _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
@@ -769,6 +771,7 @@ settings.slow_down_factor = 1;
         }
         d._scrim.destroy ??= () => {};
         d.disable();
+        assert.equal(d._styleWarmup, null, 'disabling the drawer clears the style warm-up handle');
         assert.equal(watchedEntry, null, 'disabling the drawer releases the search entry icon watch');
     };
 

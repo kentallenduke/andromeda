@@ -54,13 +54,33 @@
       "secs": {"fullscreenGuard": 14}
     },
     "status": {
-      "globs": ["features/statusBar.js", "features/statusBarFeature.js", "lib/barFill.js", "features/statusIcons.js", "features/battery.js", "features/clockPosition.js", "features/panelOverflow.js"],
+      "globs": ["features/statusBar.js", "features/statusBarFeature.js", "lib/barFill.js", "features/statusIcons.js", "features/clockPosition.js", "features/panelOverflow.js"],
       "css": ["andromeda-status-", "andromeda-panel-overflow", "#panelRight", "chromeos-compact-button"],
-      "steps": ["panelOverflow", "batteryColor", "topBarGaps"],
+      "steps": ["panelOverflow", "topBarGaps"],
       "modes": [],
       "needs": [],
       "scaled": false,
-      "secs": {"panelOverflow": 2, "batteryColor": 5, "topBarGaps": 1}
+      "secs": {"panelOverflow": 2, "topBarGaps": 1}
+    },
+    "status-battery": {
+      "globs": ["features/battery.js", "tools/battery-colors-test.js"],
+      "css": ["andromeda-battery-icon", "chromeos-battery-chip"],
+      "steps": ["batteryColor"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"batteryColor": 5}
+    },
+    "top-bar-large-text": {
+      "globs": ["lib/panelEdges.js", "lib/topBarHeight.js", "lib/compactCircle.js", "tools/compact-circle-test.js",
+        "features/secondaryTopBar.js", "lib/startupChrome.js", "docs/specs/120-top-bar-large-text.md"],
+      "css": ["andromeda-share-chip-pill"],
+      "steps": ["topBarLargeText"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "text_scale": 1.25,
+      "secs": {"topBarLargeText": 6}
     },
     "status-icon-gaps": {
       "globs": ["features/statusIcons.js", "lib/audioIcons.js", "lib/statusIconGaps.js", "lib/statusIconInk.js",
@@ -256,15 +276,15 @@
       "globs": ["features/taskbar.js", "features/deskLabel.js", "features/desks.js", "features/dynamicColor.js",
         "features/deskSwitcher.js", "features/panelMenuReveal.js",
         "lib/deskNameContents.js", "lib/deskNameGeometry.js", "lib/quietHover.js",
-        "lib/deskPill.js", "lib/desksSettings.js", "lib/popupAnchor.js", "lib/popupMotion.js", "icons/desk-switcher-symbolic.svg",
+        "lib/deskPill.js", "lib/deskSwipe.js", "lib/desksSettings.js", "lib/popupAnchor.js", "lib/popupMotion.js", "icons/desk-switcher-symbolic.svg",
         "tools/desk-pill-test.js", "tools/desk-label-test.js", "tools/desk-switcher-test.js", "tools/probe/taskbarDeskPill.js",
         "docs/specs/108-taskbar-desk-pill.md"],
       "css": ["andromeda-taskbar-desk-"],
-      "steps": ["taskbarDeskPill"],
+      "steps": ["taskbarDeskPill", "deskSwipeFollow"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbarDeskPill": 125}
+      "secs": {"taskbarDeskPill": 125, "deskSwipeFollow": 6}
     },
     "taskbar-icon-motion": {
       "globs": ["features/taskbar.js", "features/appDrawer.js", "features/phone.js", "features/phone/notifications.js",
@@ -280,7 +300,7 @@
       "secs": {"taskbarIconMotion": 26}
     },
     "switcher": {
-      "globs": ["features/quickSwitch.js", "lib/quietFocus.js", "lib/quietReactive.js"],
+      "globs": ["features/quickSwitch.js", "lib/quietFocus.js", "lib/quietReactive.js", "lib/uiGroupStop.js"],
       "css": ["andromeda-quick-switch"],
       "steps": ["quickSwitch"],
       "modes": [],
@@ -302,14 +322,14 @@
         "lib/appDrag.js", "lib/folderPreview.js", "lib/itemSwitch.js", "lib/quietFocus.js", "lib/smoothScroll.js", "tools/app-drawer-reorder-test.js",
         "icons/andromeda-drag-handle-symbolic.svg", "icons/andromeda-sort-alpha-symbolic.svg", "tools/app-drawer-test.js",
         "features/drawerDictionary.js", "lib/dictionary.js", "lib/iconPlate.js", "data/dictionary/oewn-2025.bin", "tools/gen-dictionary-data.py",
-        "tools/dictionary-test.js", "tools/data/dictionary-normalization.json"],
+        "tools/dictionary-test.js", "tools/data/dictionary-normalization.json", "lib/styleWarmup.js", "tools/style-warmup-test.js"],
       "css": ["andromeda-drawer", "andromeda-app-drawer"],
-      "steps": ["appDrawer", "drawerDictionary", "drawerSortByName", "drawerRecentRow", "drawerDragReorder", "drawerFolder",
+      "steps": ["appDrawer", "styleWarmup", "drawerDictionary", "drawerSortByName", "drawerRecentRow", "drawerDragReorder", "drawerFolder",
         "drawerOpenTrace", "drawerWheelScroll", "drawerFilletsUndimmed"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"appDrawer": 65, "drawerDictionary": 18, "drawerSortByName": 14, "drawerRecentRow": 15, "drawerDragReorder": 28,
+      "secs": {"appDrawer": 65, "styleWarmup": 12, "drawerDictionary": 18, "drawerSortByName": 14, "drawerRecentRow": 15, "drawerDragReorder": 28,
         "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 42, "drawerFilletsUndimmed": 22}
     },
     "settings-drawer": {
@@ -558,6 +578,24 @@
       "scaled": true,
       "secs": {"qsQuickNote": 8, "qsContrast": 2, "panelMenuClicks": 8, "qsSliderDrags": 8}
     },
+    "keyboard-menu": {
+      "globs": ["features/keyboardMenu.js", "lib/keyboardMenuModel.js", "lib/menuPanel.js", "tools/keyboard-menu-test.js"],
+      "css": ["andromeda-keyboard-", "andromeda-menu-panel"],
+      "steps": ["keyboardMenu"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"keyboardMenu": 7}
+    },
+    "accessibility-menu": {
+      "globs": ["features/accessibilityMenu.js", "lib/a11yMenuModel.js", "lib/a11yMenuRows.js", "lib/menuPanel.js", "tools/a11y-menu-test.js"],
+      "css": ["andromeda-a11y-", "andromeda-menu-panel"],
+      "steps": ["a11yMenu", "a11yMenuLogin"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"a11yMenu": 8, "a11yMenuLogin": 8}
+    },
     "display-awake": {
       "globs": ["features/keepDisplayOn.js", "icons/andromeda-keep-awake-on-symbolic.svg"],
       "css": ["andromeda-keep-display-on"],
@@ -632,6 +670,7 @@
     },
     "wallpaper-schedule": {
       "globs": ["data/backgrounds/andromeda/andromeda-prism-ember.xml",
+        "data/backgrounds/andromeda/andromeda-outline.xml",
         "data/systemd/andromeda-wallpaper.service.in", "packaging/wallpaper-calendar.py",
         "lib/wallpaperSlides.js", "lib/stockSlideshow.js", "tools/wallpaper-slides-test.js"],
       "css": ["andromeda-wallpaper-time"],
@@ -828,7 +867,7 @@
       "steps": ["focus"],
       "modes": [],
       "needs": [],
-      "scaled": false,
+      "scaled": true,
       "secs": {"focus": 3}
     },
     "calendar": {
@@ -1030,7 +1069,7 @@
       "secs": {"tips": 4}
     },
     "tiling": {
-      "globs": ["features/windowTiling.js", "lib/windowResize.js", "tools/probe/slow-resize-window.js"],
+      "globs": ["features/windowTiling.js", "lib/windowResize.js", "lib/layoutPicker.js", "tools/probe/slow-resize-window.js"],
       "css": ["andromeda-tiling", "andromeda-tile-preview"],
       "steps": ["windowTiling"],
       "modes": [],
@@ -1052,7 +1091,8 @@
     "split": {
       "globs": ["features/windowTiling.js", "features/desksOverview.js", "features/desksWindows.js", "lib/overviewSnap*.js",
         "features/statusBarFeature.js", "lib/barFill.js", "features/taskbar.js", "lib/taskbarGeometry.js", "lib/splitDivider.js",
-        "lib/windowResize.js", "tools/probe/slow-resize-window.js", "lib/desktopStartup.js", "features/gcPacing.js", "lib/gcPacer.js"],
+        "lib/windowResize.js", "lib/windowFillets.js", "tools/probe/slow-resize-window.js", "lib/desktopStartup.js",
+        "features/gcPacing.js", "lib/gcPacer.js"],
       "css": ["andromeda-split", "andromeda-snap", "andromeda-desktop-snackbar",
         "andromeda-taskbar-surface"],
       "steps": ["splitDivider", "overviewSnap", "snapAssist"],
@@ -1135,6 +1175,15 @@
       "scaled": true,
       "secs": {"overviewPerf": 220}
     },
+    "scheme-switch-performance": {
+      "globs": ["features/dynamicColor.js", "lib/unifiedMenus.js", "lib/appColors.js"],
+      "css": [],
+      "steps": ["schemeSwitchTiming"],
+      "modes": ["scheme-switch"],
+      "needs": [],
+      "scaled": false,
+      "secs": {"schemeSwitchTiming": 60}
+    },
     "interaction-performance": {
       "globs": ["tools/probe/probe-ext/interactionPerf.js", "tools/probe/runprobe.sh", "tools/perf/capture.py", "tools/perf/probe_report.py", "tools/perf/syscap.py",
         "features/gcPacing.js", "lib/gcPacer.js", "lib/desktopStartup.js"],
@@ -1155,7 +1204,7 @@
       "secs": {"desk-switcher": 4}
     },
     "desk-label": {
-      "globs": ["features/deskLabel.js", "features/deskSwitcher.js"],
+      "globs": ["features/deskLabel.js", "features/deskSwitcher.js", "lib/deskSwipe.js"],
       "css": ["andromeda-desk-label"],
       "steps": ["deskLabel"],
       "modes": [],
@@ -1209,7 +1258,9 @@
       "secs": {"cursorShake": 12}
     },
     "glint": {
-      "globs": ["features/magicPointer.js", "features/magicPointerOverlay.js", "features/magicPointerSetup.js", "lib/magicPointerDesktopEntry.js", "lib/setupIllustration.js", "lib/wiggleDetector.js", "magic-pointer-web.js", "tools/probe/magic-pointer-window.js"],
+      "globs": ["features/magicPointer.js", "features/magicPointerOverlay.js", "features/magicPointerSetup.js", "lib/chromiumBrowser.js",
+        "lib/magicPointerDesktopEntry.js", "lib/setupIllustration.js", "lib/wiggleDetector.js", "magic-pointer-web.js",
+        "magic-pointer-chromium.js", "tools/probe/magic-pointer-window.js", "tools/probe/magic-pointer-chromium-shell-test.sh"],
       "css": ["andromeda-mp", "andromeda-magic-pointer", "andromeda-glint"],
       "steps": ["magicPointerActivation", "magicPointerSelection", "magicPointerEnergy"],
       "modes": [],
@@ -1252,6 +1303,18 @@
       "needs": [],
       "scaled": true,
       "secs": {"magicPointerDiag": 25}
+    },
+    "glance": {
+      "globs": ["lib/glance.js", "lib/glanceSource.js", "lib/clockFormat.js", "lib/weather.js",
+        "lib/widgets/dashboard.js", "features/calendar.js", "features/dynamicColor.js", "features/lockScreen.js",
+        "lib/lockCurtain.js", "prefsPages.js", "schemas/org.gnome.shell.extensions.andromeda.gschema.xml",
+        "tools/glance-test.js", "tools/calendar-test.js", "tools/widgets-test.js"],
+      "css": ["chromeos-glance-", "chromeos-calendar-glance", "andromeda-widget-glance-"],
+      "steps": ["spec121Glance", "spec121Greeter"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"spec121Glance": 25, "spec121Greeter": 2}
     },
     "screenshots": {
       "globs": [],

@@ -3,19 +3,22 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import {quickShareNotification, quickSharePercent, quickShareReceiveProgress, quickShareReceiveLink} from '../lib/quickShare.js';
-import {stable} from '../lib/a11y.js';
+import {isDisposed, stable} from '../lib/a11y.js';
 import {NotificationCardContent, NotificationIconLayout, notificationDismissButton, notificationIconCircle,
     styleNotificationCardAction, watchNotificationDismissButton} from '../lib/notificationCardContent.js';
 import {QuickSharePanelBase, box, label} from './quickSharePanelBase.js';
 
 export class QuickShareReceivePanel extends QuickSharePanelBase {
-    constructor(gicon, onShow, onHide, onAction) {
+    constructor(gicon, onShow, onHide, onAction, onChipLost) {
         super(gicon, 'Receiving', onShow);
-        this.actor.add_style_class_name('andromeda-share-receive-panel');
-        this._gicon = gicon;
-        this._onHide = onHide;
-        this._onAction = onAction;
-        this._blocks = new Map();
+        this._buildOrDestroy(() => {
+            this.actor.add_style_class_name('andromeda-share-receive-panel');
+            this._gicon = gicon;
+            this._onHide = onHide;
+            this._onAction = onAction;
+            this._onChipLost = onChipLost;
+            this._blocks = new Map();
+        });
     }
 
     _focusOnShow() {
@@ -36,6 +39,9 @@ export class QuickShareReceivePanel extends QuickSharePanelBase {
     }
 
     sync(records) {
+        if (!this._chip)
+            return;
+
         let refocus = false;
         for (const [id, block] of this._blocks) {
             if (records.has(id))
@@ -165,6 +171,8 @@ export class QuickShareReceivePanel extends QuickSharePanelBase {
     }
 
     _queueScrollToFocus(button) {
+        if (!this.isOpen || isDisposed(this.actor))
+            return;
         this._cancelScrollToFocus();
         // Focus can move to a replacement button before the new block is allocated.
         this._focusPaintId = global.stage.connect('after-paint', () => {
@@ -202,6 +210,15 @@ export class QuickShareReceivePanel extends QuickSharePanelBase {
         if (this._focusScrollSource)
             GLib.source_remove(this._focusScrollSource);
         this._focusPaintId = this._focusScrollSource = 0;
+    }
+
+    _actorDestroyed() {
+        this._cancelScrollToFocus();
+    }
+
+    _chipLost() {
+        super._chipLost();
+        this._onChipLost(this);
     }
 
     _hide(ending = false) {

@@ -2768,3 +2768,75 @@ Host tests for the pill width math (rest = text + 20, hover = rest + 28, caps, R
 overview/menu name checks: current pill width = text + 20 ±1 dp, non-current names have no painted fill, hover pill
 grows 14 dp ±1 per side and stays within the cap, at s1, s1667, s2 and Large Text. Nested headless shots for the
 coordinator: overview and taskbar desk menu, rest and mid-hover, both schemes, black and white wallpapers, at 1.667.
+
+## Rev 71 — The desk button follows a touchpad swipe before the fingers lift (user, 2026-12-09)
+User: "While holding your finger onto the trackpad and swiping to change the virtual desk, the taskbar virtual desk
+button doesn't update until the user lets go of their finger. Change this so if the second desk shows more than the
+original desk, the button updates."
+
+### Behavior
+- During a desktop swipe (`Main.wm._workspaceAnimation._swipeTracker`), the desk button (top bar or taskbar
+  placement, and the secondary-monitor copies) shows the desk that fills most of the base monitor:
+  `switchData.baseMonitorGroup.findClosestWorkspace(progress)`. Stock picks the same desk on release, and it
+  handles RTL, the vertical layout and the long swipes `features/workspaceWall.js` turns on (`allowLongSwipes`).
+- Name, accessible name (each placement keeps its own wording: top bar `${name}, desk ${n} of ${count}`, taskbar
+  pill `deskPillAccessibleName`) and both arrows' visibility/opacity follow the shown
+  desk. Name tooltips show the full shown name. Top-bar arrow tooltips use the active desk's neighbors, and
+  taskbar arrow tooltips use the shown desk's neighbors. The desk sheet and arrow actions use the active desk.
+- On release (tracker `end`), the button shows the desk the swipe will land on (`findClosestWorkspace(endProgress)`),
+  so a flick that cancels back shows the original desk at once and a committed switch never flips back during the
+  ease. With animations off, stock finishes the switch inside its own `end` handler, before ours; an end with no
+  `_switchData` then drops the override and refreshes, so an instant cancel still shows the original desk.
+- The override only holds for the switch it came from: it's stored with the `_switchData` that produced it and
+  ignored once `controller._switchData` is a different object or null, and it's cleared on
+  `active-workspace-changed`. Keyboard, shortcut and click switches are unchanged (they activate first, so the
+  button already shows the target).
+- Each `update` frame recomputes the closest index. The shared follower queues a refresh on the first frame of
+  a switch and when the index changes within that switch.
+- Missing stock privates (`_workspaceAnimation`, `_swipeTracker`): checked once in `enable()`; the feature then
+  works as before without the swipe follow. Signals connect with `connectObject` and disconnect in `disable()`.
+
+## Rev 72 — The desk menu shrinks its cards to fit, like the Ctrl+Alt+arrow switcher; 14 desks at most (user, 2026-12-09, Beta 11)
+
+The user found the top-bar desk menu's scroll arrow low over the preview and unreadable on a light
+wallpaper, then asked for the menu to follow the Ctrl+Alt+arrow switcher instead: cards shrink so every desk
+fits, and the desk limit drops from 16 to 15, then (same day) to 14.
+
+- **Shrink to fit.** The desk menu (top-bar desk button and taskbar desk menu, the editable sheet) sizes its
+  cards as the switcher's `sheetGeometry()` does: the widest card up to 136 px that lets every desk plus the
+  New desk pill fit the menu's available width, never below a 70 px floor (USER: 70, so 14 desks fit a 1280 px wide work area, e.g. 2560x1600 at scale 2). The Ctrl+Alt+arrow switcher shares the 70 px floor (was 72). Card height keeps the
+  136:85 ratio, rounded to whole px. Controls (close, combine), the name field, the ring and the pencil
+  follow the card width as they already do.
+- **14 desks at most.** `MAX_DESKS = 14`; the dimmed New desk pill reads "14 desks is the limit". At the
+  user's 2560x1600 at 1.667 (1536 logical) 14 desks fit at about 90 px, so the menu never scrolls there.
+  Only the user's system runs Andromeda (no migrations before Public Beta 1), so there is no path for
+  existing 15- or 16-desk sessions beyond what the code already does: extra desks stay and only adding is
+  blocked. The `MAX_DESKS` comment stops calling 16 ChromeOS's limit: 14 is the user's pick.
+- **Scroll arrows only as a fallback.** They show only when the 70 px floor still overflows (narrow work
+  areas, below about 1250 px for 14 desks). When they do, the circle is centered on the previews (the St.Button centered its child holder
+  at its preferred height, pushing the circle down by half the name row; the holder now fills the button)
+  and has a resting fill under a soft shadow: the current desk's name-pill color (static #474747 dark,
+  #e2e2e2 light), with opaque 8% / 12% ink mixes on hover and press.
+- **Reflow without clipping** (USER 12-09 "finish everything"). Closing or adding a desk resizes every
+  card: each surviving card eases position and size together from where it was drawn, New desk eases its
+  height with them, and the menu's width eases from its old width to the new one on the same 200 ms curve,
+  so no card or New desk is ever cut off by the menu edge while it slides (before this rev the viewport
+  snapped to the new width at once). The scroll arrows and their circles follow the easing width.
+
+**Settle rules.** I1. One scroll-reveal rule uses the current page and gives priority to the rename field,
+then the desk just added, then a keyboard-focused card that was already in view. Renaming the last desk
+also reveals New desk when both fit. Full item visibility takes priority over clearance from the arrows
+and fades. If the page is narrower than the item, its leading edge wins (left in LTR, right in RTL).
+I2. Each moving child FLIPs from its drawn state or is allocated from the sheet's
+drawn size on each frame. I3. Given the same desks, work area, text size and scroll position, a settled
+sheet has the same layout as a freshly opened one. Name-height and work-area changes snap by design.
+A refresh with unchanged geometry and desk order preserves the user's scroll position, including during
+a settling drag. An active-desk change that leaves the layout unchanged follows the same rule unless it
+cancels a drag (spec 69 Rev 1).
+I4. Arrows appear immediately wherever the scroll fade is visible. The arrows, fade and reveal inset
+share St's overflow threshold, so a 1 px scroll range still shows the arrow and fade.
+I5. A geometry change invalidates the drag as soon as it is signaled, including while the drop is
+settling. The sheet relayout runs outside the signal handler.
+A geometry change that is undone before the drop commits (the viewport is back at its pressed
+stage position, to within 1 px) does not cancel the drop; the target is computed from the geometry
+at commit.

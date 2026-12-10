@@ -9,6 +9,7 @@ import {appVolumeStream} from '../lib/audioDevice.js';
 import {appIcon} from '../lib/appIconOverrides.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {syncTextAlignment} from '../lib/textDirection.js';
+import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 import {environment, read, Signals, settle} from './widget-test-utils.js';
 
 Math.clamp ??= (value, lower, upper) => Math.max(lower, Math.min(upper, value));
@@ -203,7 +204,7 @@ function mediaEnvironment() {
     const state = e.load('lib/widgets/mediaState.js', 'ProgressTicker, watchPlayers', media);
     Object.assign(bindings, media, {acquireArt, releaseArt});
     const gate = e.load('lib/widgets/onScreen.js', 'watchOnScreen');
-    const playing = e.load('lib/widgets/nowPlaying.js', 'NowPlayingWidget', {...bindings, ...state, ...gate, syncTextAlignment});
+    const playing = e.load('lib/widgets/nowPlaying.js', 'NowPlayingWidget', {...bindings, ...state, ...gate, syncTextAlignment, dimWhenInsensitive});
     const mixer = e.load('lib/widgets/volumeMixer.js', 'VolumeMixerWidget, WidgetMixer, watchMixer', {...bindings, appIcon});
     function player(name, status = 'Paused') {
         const p = new Signals({status, canPlay: true, canGoNext: true, canGoPrevious: true, _busName: name,
@@ -409,6 +410,9 @@ function scroll(e, widget, dx, dy, {finish = 0, wheel = false, discrete = false}
     assert(a.accessible_name === 'Now Playing, Sample song by Sample artist, paused', 'preview has sample metadata and accessible name');
     assert(a._elapsed.text === '1:12' && a._length.text === '3:40', 'preview progress is the specified paused sample with separate endpoint labels');
     assert(b._data.map(row => row.name).join() === 'Speakers,Music,Web', 'mixer preview uses three sample rows');
+    const previewControls = a._content.children.find(child => child._row)._row.children;
+    assert(previewControls.length && previewControls.every(control => !control.reactive && control.opacity === 255),
+        'picker preview controls are inert but shown at full strength');
     assert(!e.requests.length && !e.subscriptions.size && !e.source.signals.length && !e.mixerCalls() && !e.timers.size,
         'previews touch no live state and leave no recurring timer');
     a.destroy(); b.destroy();
@@ -505,8 +509,12 @@ function scroll(e, widget, dx, dy, {finish = 0, wheel = false, discrete = false}
     e.requests.forEach(request => request.reply([72e6]));
     const controls = () => widget._content.children.find(child => child._row)?._row.children;
     const dots = () => widget._content.children.find(child => child.style_class?.includes('andromeda-widget-media-dots'));
-    assert(controls().length === 3 && !controls()[0].reactive && controls()[0].opacity === 96,
+    assert(controls().length === 3 && !controls()[0].reactive && controls()[0].opacity === 97 &&
+        controls()[1].opacity === 255,
         'expanded cards have three controls with unavailable previous visibly insensitive');
+    controls()[0].reactive = true;
+    controls()[0].emit('notify::reactive');
+    assert(controls()[0].opacity === 255, 'A re-enabled control returns to full opacity');
     assert(controls()[1].accessible_name === 'Pause', 'playing action is accessible as Pause');
     controls()[1].emit('clicked'); assert(a.toggled, 'play/pause uses the stock player method');
     assert(dots().children.length === 2, 'expanded cards expose one dot per player');

@@ -86,7 +86,10 @@ def read_status(destination):
     return json.loads(output.getvalue())
 
 
-with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
+# /tmp is RAM; a tree a killed run leaves behind there holds memory. Use disk.
+test_root = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'andromeda-tests'
+test_root.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='helper-test-', dir=test_root) as temporary:
     temporary = Path(temporary)
     # Mock only the privilege re-exec and Python invocation; never elevate or
     # change GDM. The wrapper must use the checkout helper or the configured path.

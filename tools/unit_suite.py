@@ -32,6 +32,8 @@ PYTHON_TESTS = (
 # The helper and packaging tests stage installs without root. They ran only by hand and rotted twice
 # (11-23, 12-08) before they joined the suite.
 SHELL_TESTS = ('helper-test.sh', 'package-test.sh')
+# Tests that take minutes even on an idle host get a longer budget, so a loaded host doesn't fail them.
+SLOW_TEST_TIMEOUT_FACTOR = {'package-test.sh': 3, 'helper-test.sh': 2, 'performance-test.js': 2}
 NODE_TEST = re.compile(rb'^const .*require\(|^import .*node:', re.MULTILINE)
 
 
@@ -123,7 +125,8 @@ def run_tests(batches, output, test_timeout):
                         except OSError as error:
                             stream.write(f'{error}\n'.encode())
                             process = None
-                    running[test] = process, command, log, time.monotonic() + test_timeout
+                    running[test] = process, command, log, \
+                        time.monotonic() + test_timeout * SLOW_TEST_TIMEOUT_FACTOR.get(test.name, 1)
                 if not running:
                     break
                 running_count = len(running)
@@ -148,7 +151,8 @@ def run_tests(batches, output, test_timeout):
                     del running[test]
                     if status or timed_out:
                         failed += 1
-                        suffix = f' (timed out after {test_timeout:g}s)' if timed_out else ''
+                        budget = test_timeout * SLOW_TEST_TIMEOUT_FACTOR.get(test.name, 1)
+                        suffix = f' (timed out after {budget:g}s)' if timed_out else ''
                         print(f'FAIL: {test}{suffix}', file=sys.stderr, flush=True)
                     else:
                         passed += 1

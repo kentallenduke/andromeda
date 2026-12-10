@@ -80,7 +80,7 @@ class ProbeRunnerTest(unittest.TestCase):
             if path.name == 's1667':
                 steps = ['notifications', 'phoneLink', 'widgets', 'shadeReveals']
             elif path.name == 'lt':
-                steps = ['largeText', 'largeTextSurfaces', 'widgetLargeText', 'notifications', 'phoneLink', 'widgets']
+                steps = ['largeText', 'largeTextSurfaces', 'widgetLargeText', 'topBarLargeText', 'notifications', 'phoneLink', 'widgets']
         log = ['extension: state=1 error= mode=']
         status = 0
         for name in steps:
@@ -842,13 +842,15 @@ while True:
                                            stderr=subprocess.PIPE, text=True, start_new_session=True)
                 try:
                     ready = root / {'missing': 'native-profile-started', 'refuses': 'perf-pid'}.get(case, 'native.perf.data')
-                    deadline = time.monotonic() + 5
+                    # Generous limits: the unit suite runs beside probe jobs, and a loaded host can take
+                    # seconds to start the runner or reap its mock perf (passes alone in well under 1 s).
+                    deadline = time.monotonic() + 30
                     while not ready.exists() and time.monotonic() < deadline:
                         time.sleep(0.01)
                     self.assertTrue(ready.exists())
                     if sig:
                         process.send_signal(sig)
-                    _, stderr = process.communicate(timeout=5)
+                    _, stderr = process.communicate(timeout=30)
                     self.assertEqual(process.returncode, 128 + sig if sig else 0, stderr)
                     if case != 'missing':
                         self.assertFalse(Path('/proc', (root / 'perf-pid').read_text()).exists())

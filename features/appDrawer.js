@@ -30,7 +30,7 @@ import {hasNautilusPythonAsync} from '../lib/toteScripts.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
 import {activateTile, watchTiles} from '../lib/qsTileWatch.js';
 import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
-import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {IconPlate, IconPlateBackground} from '../lib/iconPlate.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
@@ -38,6 +38,7 @@ import {addSoftShadow} from '../lib/softShadow.js';
 import {QuietFocusBoxLayout} from '../lib/quietFocus.js';
 import {DrawerSurface} from '../lib/drawerSurface.js';
 import {DrawerMotionTrace} from '../lib/drawerMotionTrace.js';
+import {addStyleWarmup} from '../lib/styleWarmup.js';
 import {guardAppDrag} from '../lib/appDrag.js';
 import {appMenuIcon} from '../lib/appIconMenu.js';
 import {addGroupedMenuShadow, setMenuItemIcon} from '../lib/groupedMenu.js';
@@ -109,6 +110,13 @@ function label(text, styleClass = '') {
     actor.clutter_text.set_single_line_mode(true);
     actor.clutter_text.ellipsize = Pango.EllipsizeMode.END;
     return actor;
+}
+
+// St restyles a child's subtree when :first-child or :last-child moves.
+// Plain actors at the ends keep those pseudo-classes off the other children.
+function childStop() {
+    return new Clutter.Actor({width: 0, height: 0, reactive: false,
+        x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START});
 }
 
 function resultSubtitle(subtitle, container) {
@@ -569,7 +577,7 @@ class DrawerAppButton extends St.Button {
             }
         }
         const menu = this._menu;
-        menu.actor[isLightShell()
+        menu.actor[wantsLightClass()
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
         Main.uiGroup.set_child_above_sibling(menu.actor, drawer._actor);
         drawer._menuButton = this;
@@ -596,8 +604,13 @@ class DrawerAppButton extends St.Button {
     getDragActor() {
         const sprite = this.folderId ? this._drawer._createFolderIcon(this._folderEntry) :
             new IconPlate(this.app, APP_ICON_SIZE);
-        if (this.folderId && isLightShell())
-            sprite.add_style_class_name('andromeda-drawer-light');
+        if (this.folderId) {
+            const syncStyle = () => sprite[wantsLightClass()
+                ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-drawer-light');
+            syncStyle();
+            connectShellStyle(syncStyle, sprite);
+            sprite.connect('destroy', () => disconnectShellStyle(sprite));
+        }
         if (this._drawer._gridDrag?.source === this) {
             sprite.set_pivot_point(0.5, 0.5);
             const mappedId = sprite.connect('notify::mapped', () => {
@@ -661,6 +674,7 @@ export class AppDrawerFeature {
         this._openProgress = 0;
         this._scrollSequence = null;
         this._refreshId = 0;
+        this._gridBuildId = 0;
         this._refreshPending = false;
         this._overviewHiddenId = 0;
         this._queryFocusId = 0;
@@ -835,8 +849,10 @@ export class AppDrawerFeature {
         this._recentDivider = new St.Widget({style_class: 'andromeda-drawer-recent-divider'});
         this._recentSection.add_child(this._recentRow);
         this._recentSection.add_child(this._recentDivider);
+        this._browse.add_child(childStop());
         this._browse.add_child(this._recentSection);
         this._browse.add_child(this._grid);
+        this._browse.add_child(childStop());
         this._results = new St.BoxLayout({style_class: 'andromeda-drawer-results',
             orientation: Clutter.Orientation.VERTICAL, visible: false, x_expand: true,
             y_expand: true, y_align: Clutter.ActorAlign.START});
@@ -850,6 +866,7 @@ export class AppDrawerFeature {
         });
         this._content.add_child(this._browse);
         this._content.add_child(this._results);
+        this._content.add_child(childStop());
         this._scroll = new St.ScrollView({style_class: 'andromeda-drawer-scroll',
             overlay_scrollbars: true, x_expand: true, child: this._content,
             hscrollbar_policy: St.PolicyType.NEVER,
@@ -860,9 +877,12 @@ export class AppDrawerFeature {
         this._scroll.add_effect_with_name('andromeda-drawer-scroll-fade', new St.ScrollViewFade({fade_edges: false}));
         this._body = new St.Widget({clip_to_allocation: true});
         this._body.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._body.add_child(childStop());
         this._body.add_child(this._scroll);
         this._fastScroller = new DrawerFastScroller(this);
         this._body.add_child(this._fastScroller);
+        this._bodyEndStop = childStop();
+        this._body.add_child(this._bodyEndStop);
         this._panelContent.add_child(this._body);
         this._panel.connectObject('button-press-event', (_panel, event) => {
             if (event.get_button() === Clutter.BUTTON_SECONDARY && this._isGridMenuSpace(event) &&
@@ -909,6 +929,8 @@ export class AppDrawerFeature {
             }
         }, this);
         Main.layoutManager.addTopChrome(this._actor);
+        this._styleWarmup = addStyleWarmup(this._actor, () => !this.isOpen && !this._gridBuildId &&
+            !this._dragSource && !this._gesture && !this._handleDrag && !this._gridDrag);
         this.syncStacking();
         this._appSystem.connectObject('installed-changed', () => {
             if (this._sortUndo) {
@@ -1028,7 +1050,7 @@ export class AppDrawerFeature {
     }
 
     _syncStyle() {
-        const light = isLightShell();
+        const light = wantsLightClass();
         for (const actor of [this._panel, this._scrim]) {
             if (light)
                 actor.add_style_class_name('andromeda-drawer-light');
@@ -1039,6 +1061,7 @@ export class AppDrawerFeature {
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
         this._menuButton?._menu?.actor[light
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
+        this._styleWarmup.queue();
     }
 
     _syncMotionTrace() {
@@ -1221,6 +1244,7 @@ export class AppDrawerFeature {
             const scale = this._themeContext.scale_factor;
             const rtl = this._recentRow.get_text_direction() === Clutter.TextDirection.RTL;
             const buttons = new Map(this._recentButtons.map(button => [button.app.get_id(), button]));
+            let added = false;
             this._recentButtons = rowIds.map((id, index) => {
                 const column = gridColumn(index, rowIds.length, rtl);
                 const app = this._appsById.get(id);
@@ -1228,6 +1252,7 @@ export class AppDrawerFeature {
                 if (!button) {
                     const created = this._createAppButton(app, scale, true);
                     layout.attach(created, column, 0, 1, 1);
+                    added = true;
                     return created;
                 }
                 buttons.delete(id);
@@ -1240,6 +1265,9 @@ export class AppDrawerFeature {
             });
             for (const button of buttons.values())
                 button.destroy();
+            // A launch while closed adds a button after the warm-up has drained.
+            if (added)
+                this._styleWarmup.queue();
         }
         if (visibilityChanged)
             section.visible = visible;
@@ -1341,6 +1369,8 @@ export class AppDrawerFeature {
         this._fastScroller?.queueSync();
         if (missing.length)
             this._buildMissingGridButtons(missing, scale);
+        else
+            this._styleWarmup.queue();
     }
 
     _gridButton(entry) {
@@ -1391,6 +1421,7 @@ export class AppDrawerFeature {
             if (next < missing.length)
                 return GLib.SOURCE_CONTINUE;
             this._gridBuildId = 0;
+            this._styleWarmup.queue();
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -1588,7 +1619,7 @@ export class AppDrawerFeature {
         const panel = new QuietFocusBoxLayout({style_class: 'andromeda-desktop-app-folder andromeda-drawer-folder',
             orientation: Clutter.Orientation.VERTICAL, reactive: true, can_focus: true,
             opacity: 0, offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
-        panel[isLightShell() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
+        panel[wantsLightClass() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
         addSoftShadow(panel, {radius: 28});
         const entry = new St.Entry({style_class: 'andromeda-desktop-folder-name', hint_text: UNNAMED_FOLDER,
             x_align: Clutter.ActorAlign.CENTER, can_focus: true, accessible_name: 'Folder name'});
@@ -1627,7 +1658,7 @@ export class AppDrawerFeature {
             event.get_button() === Clutter.BUTTON_PRIMARY ? focusEntry() : Clutter.EVENT_PROPAGATE,
         'touch-event', (_actor, event) =>
             event.type() === Clutter.EventType.TOUCH_BEGIN ? focusEntry() : Clutter.EVENT_PROPAGATE, panel);
-        this._body.add_child(panel);
+        this._body.insert_child_below(panel, this._bodyEndStop);
         global.focus_manager.add_group(panel);
         this._syncOpenFolder();
         this._browse.opacity = this._fastScroller.opacity = 102;
@@ -2799,6 +2830,7 @@ export class AppDrawerFeature {
 
     _hide() {
         this._actor.hide();
+        this._styleWarmup.queue();
         this._restorePickAfterDragClose();
         this._setLauncherMonitor(-1);
         this._taskbar?.syncVisibility();
@@ -2918,7 +2950,7 @@ export class AppDrawerFeature {
         }
         const menu = this._grid._menu;
         this._syncGridMenuOrder();
-        menu.actor[isLightShell()
+        menu.actor[wantsLightClass()
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
         this._gridMenuAnchor.set_position(x, y);
         menu.anchorMonitorIndex = monitor.index;
@@ -3804,7 +3836,7 @@ export class AppDrawerFeature {
             }
             sync();
             const menu = row._menu;
-            menu.actor[isLightShell()
+            menu.actor[wantsLightClass()
                 ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
             Main.uiGroup.set_child_above_sibling(menu.actor, this._actor);
             this._menuButton = row;
@@ -4887,6 +4919,8 @@ export class AppDrawerFeature {
         this._wheelScroll.destroy();
         this._wheelScroll = null;
         this._fastScroller.destroy();
+        this._styleWarmup.remove();
+        this._styleWarmup = null;
         this._actor.destroy();
         this._releaseSearchIconScales();
         this._releaseSearchIconScales = null;
@@ -4899,6 +4933,7 @@ export class AppDrawerFeature {
         this._gridMenuAnchor = null;
         this._handle = this._handleBand = this._panelContent = null;
         this._sheetClip = this._sheetMotion = this._body = this._searchBox = this._searchGap = null;
+        this._bodyEndStop = null;
         this._clearIcon = this._fastScroller = null;
         this._gridFocus = null;
         this._actor = this._panel = this._entry = this._grid = this._results = this._scroll = null;
