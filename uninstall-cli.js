@@ -141,7 +141,8 @@ export async function main({settings, path, readLine, write, writePrompt = write
         write(`Uninstall could not finish. These steps failed:\n${result.failures.join('\n')}\nYou can run the uninstall again.\n`);
         return 1;
     }
-    const heading = result.eraseError ? 'Uninstall could not finish' : 'Andromeda is uninstalled';
+    const heading = result.eraseError ? 'Uninstall could not finish'
+        : result.removeCommand === 'rpm-ostree' ? 'Finish uninstalling Andromeda' : 'Andromeda is uninstalled';
     write(`${heading}\n\n${uninstallFinishBody(result)}\n`);
     if (result.restart && promptRestart) {
         const question = 'Restart now? Unsaved work in open apps will be lost. [y/N] ';

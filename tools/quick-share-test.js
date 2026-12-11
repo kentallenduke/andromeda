@@ -19,6 +19,7 @@ import {cancelQuickShareRequest, MAX_QUICK_SHARE_FILES, prepareQuickShareSelecti
     QuickShareSelectionError, setQuickShareEntry, shareQuickShareUris, shareWithQuickShare} from '../lib/quickShareEntry.js';
 import {publishToteDownloads, registerToteDownloadPublisher, setToteDownloadSink} from '../lib/toteDownloads.js';
 import {markUsed} from '../lib/tipsUsage.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 const assert = (value, message) => { if (!value) throw new Error(message); checks++; };
@@ -1753,13 +1754,13 @@ const QuickSharePage = new Function('Atk', 'Clutter', 'Pango', 'St', 'Switch', '
     {BoxLayout: Box, Label, Bin: Actor, Icon: Actor, Button: PageButton},
     class extends Actor { constructor(state) { super({state}); } }, stable, SHARE_VISIBILITIES);
 let filesInstalled = false;
-const playQuickShareSound = new Function('Gio', 'Main', 'global', 'notificationSoundsAllowed', 'DISABLED',
+const playQuickShareSound = new Function('isUserSession', 'Gio', 'Main', 'global', 'notificationSoundsAllowed', 'DISABLED',
     'themeSound', 'themeSoundPath', `${strip(read('lib/quickShareSounds.js'))}\nreturn playQuickShareSound;`)(
-    featureGio, main, shellGlobal, notificationSoundsAllowed, DISABLED, resolveSound, soundPath);
-const {openQuickSettings, cancelQuickSettingsOpen} = new Function('Main', 'GLib', 'Meta', 'global',
+    isUserSession, featureGio, main, shellGlobal, notificationSoundsAllowed, DISABLED, resolveSound, soundPath);
+const {openQuickSettings, cancelQuickSettingsOpen} = new Function('isUserSession', 'Main', 'GLib', 'Meta', 'global',
     `${strip(read('lib/quickSettingsOpen.js'))}\nreturn {openQuickSettings, cancelQuickSettingsOpen};`)(
-    main, fakeGLib, {LaterType: {BEFORE_REDRAW: 0}}, shellGlobal);
-const loadFeature = (Service, trackUsage = markUsed) => new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'MessageTray', 'PopupMenu',
+    isUserSession, main, fakeGLib, {LaterType: {BEFORE_REDRAW: 0}}, shellGlobal);
+const loadFeature = (Service, trackUsage = markUsed) => new Function('isUserSession', 'Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'MessageTray', 'PopupMenu',
     'QuickMenuToggle', 'SystemIndicator', 'quickShareTile', 'quickSharePage', 'quickShareDeviceIcon', 'quickShareNotification',
     'QuickShareNearbyChip', 'canAnimateChip', 'canOpenQuickShareLink', 'canOpenQuickShareFile', 'QuickShareService', 'global',
     'quickShareSelection', 'quickShareTextSelection', 'quickShareHasThumbnail', 'quickShareFileGlyph', 'quickShareTextGlyph',
@@ -1769,7 +1770,7 @@ const loadFeature = (Service, trackUsage = markUsed) => new Function('Atk', 'Clu
     'playQuickShareSound', 'publishToteDownloads', 'registerToteDownloadPublisher', 'quickShareReceiveProgress',
     'openQuickSettings', 'cancelQuickSettingsOpen', 'markUsed', 'isDisposed',
     `${strip(read('features/quickShare.js'))}\nreturn QuickShareFeature;`)(
-    {Role: {RADIO_MENU_ITEM: 1}}, clutter,
+    isUserSession, {Role: {RADIO_MENU_ITEM: 1}}, clutter,
     featureGio, fakeGLib, {registerClass: klass => klass},
     {BoxLayout: Actor, Label, Clipboard: {get_default: () => ({set_text: (_type, value) => copied.push(value),
         get_text(type, callback) {

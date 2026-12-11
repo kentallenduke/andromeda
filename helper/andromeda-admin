@@ -170,6 +170,8 @@ SVG_START = re.compile(br'(?:\xef\xbb\xbf)?\s*' + SVG_PROLOG +
                        br'<svg(?=[\s/>])', re.DOTALL)
 SYSTEM_DATA = Path('/usr/share')
 LOCAL_DATA = Path('/usr/local/share')
+OSTREE_BOOTED = Path('/run/ostree-booted')
+RPM_MARKER = Path('/usr/share/andromeda/packaged-rpm')
 # Caller input is an id, never a package name or package-manager option.
 PACKAGES = {
     'tesseract': {'dnf': ['tesseract', 'tesseract-langpack-eng'],
@@ -182,6 +184,35 @@ CHROMIUM_COMMANDS = ['google-chrome-stable', 'google-chrome', 'chromium-browser'
                      'brave-origin-stable', 'brave-browser', 'brave', 'microsoft-edge-stable', 'vivaldi-stable']
 LEGACY_DESTS = [DEST.parent / name for name in ('tonal@kent', 'chromeos-gnome@kent')]
 LEGACY_DCONFS = [DCONF.parent / name for name in ('90-tonal', '90-chromeos-gnome')]
+
+
+def layered_system():
+    return OSTREE_BOOTED.exists() and RPM_MARKER.is_file()
+
+
+def greeter_paths(destination, test_mode):
+    if not test_mode:
+        layered = layered_system()
+        assets = GREETER_LIVE if layered else GREETER_ASSETS
+        live = GREETER_LIVE.with_name('greeter-live') if layered else GREETER_LIVE
+        # On OSTree /usr/local is a link to /var/usrlocal. Open the resulting
+        # directories without following more links when installing a cursor.
+        system_icons = SYSTEM_DATA / 'icons'
+        icons = LOCAL_DATA.parent.resolve() / LOCAL_DATA.name / 'icons' if layered else system_icons
+        return SimpleNamespace(dconf=DCONF, locks=DCONF_LOCKS, assets=assets, live=live,
+                               users=GREETER_USERS, state=GDM_STATE, monitors=GREETER_MONITORS,
+                               operation_lock=GREETER_OPERATION_LOCK, icons=icons, system_icons=system_icons,
+                               layered=layered)
+
+    def sibling(suffix):
+        return destination.with_name(f'{destination.name}-{suffix}')
+
+    dconf = sibling('greeter-dconf') / DCONF.name
+    return SimpleNamespace(dconf=dconf, locks=dconf.parent / 'locks' / DCONF_LOCKS.name,
+                           assets=sibling('greeter-assets'), live=sibling('greeter-live'),
+                           users=sibling('greeter-users'), state=sibling('gdm'),
+                           monitors=sibling('greeter-monitors'), operation_lock=sibling('greeter.lock'),
+                           icons=sibling('icons'), system_icons=sibling('icons'), layered=False)
 
 
 def remove(path):
@@ -1943,14 +1974,14 @@ def fallback_cursor_theme(system, test_mode):
         return None
 
 
-def prepare_greeter_cursor(transaction, locks, system, user, test_mode):
+def prepare_greeter_cursor(transaction, locks, paths, user, test_mode):
     if user is None:
-        return fallback_cursor_theme(system, test_mode), None
+        return fallback_cursor_theme(paths.system_icons, test_mode), None
     try:
         theme, size = read_cursor_settings(user, test_mode)
     except (OSError, ValueError, RuntimeError) as error:
         greeter_warning('Greeter cursor settings', error)
-        return fallback_cursor_theme(system, test_mode), None
+        return fallback_cursor_theme(paths.system_icons, test_mode), None
     theme = theme or "'Adwaita'"
     size = size or '24'
     name, pixels = None, None
@@ -1958,9 +1989,20 @@ def prepare_greeter_cursor(transaction, locks, system, user, test_mode):
         if theme[0] not in ('"', "'") or theme[-1] != theme[0] or not CURSOR_NAME.fullmatch(theme[1:-1]):
             raise ValueError('invalid cursor theme name')
         if theme[1:-1] != 'Adwaita':
-            use_cursor_theme(transaction, locks, system, user, theme[1:-1], test_mode)
             name = theme[1:-1]
+            available = False
+            if paths.layered:
+                with suppress(FileNotFoundError):
+                    with open_system_cursor_link(paths.system_icons / name, test_mode) as installed:
+                        available = has_system_cursors(installed, test_mode)
+                if not available:
+                    with open_directory_path(paths.icons.parent.parent, trusted=True, test_mode=test_mode) as parent:
+                        with suppress(FileExistsError):
+                            os.mkdir(paths.icons.parent.name, 0o755, dir_fd=parent)
+            if not available:
+                use_cursor_theme(transaction, locks, paths.icons, user, name, test_mode)
     except (OSError, ValueError, RuntimeError, tarfile.TarError) as error:
+        name = None
         greeter_warning('Greeter cursor theme', error)
     if re.fullmatch(r'[0-9]{1,3}', size) and 8 <= int(size) <= 256:
         pixels = int(size) if int(size) != 24 else None
@@ -2966,7 +3008,7 @@ def plymouth_purge(themes, previous, update_paths, test_mode, *, package_erase=F
 
 def wifi_direct_bundle_installable():
     try:
-        return not Path('/run/ostree-booted').exists() and not os.statvfs('/usr').f_flag & os.ST_RDONLY
+        return not OSTREE_BOOTED.exists() and not os.statvfs('/usr').f_flag & os.ST_RDONLY
     except OSError:
         return False
 
@@ -3018,24 +3060,6 @@ def wifi_direct_status(destination, test_mode):
             'bundleInstallable': test_mode or wifi_direct_bundle_installable(),
             'optionalSetupGrant': True,
             'shippedVersion': shipped_version, 'reason': reason}
-
-
-def greeter_paths(destination, test_mode):
-    if not test_mode:
-        return SimpleNamespace(dconf=DCONF, locks=DCONF_LOCKS, assets=GREETER_ASSETS, live=GREETER_LIVE,
-                               users=GREETER_USERS,
-                               state=GDM_STATE, monitors=GREETER_MONITORS, operation_lock=GREETER_OPERATION_LOCK,
-                               icons=SYSTEM_DATA / 'icons')
-
-    def sibling(suffix):
-        return destination.with_name(f'{destination.name}-{suffix}')
-
-    dconf = sibling('greeter-dconf') / DCONF.name
-    return SimpleNamespace(dconf=dconf, locks=dconf.parent / 'locks' / DCONF_LOCKS.name,
-                           assets=sibling('greeter-assets'), live=sibling('greeter-live'),
-                           users=sibling('greeter-users'), state=sibling('gdm'),
-                           monitors=sibling('greeter-monitors'), operation_lock=sibling('greeter.lock'),
-                           icons=sibling('icons'))
 
 
 def login_configured(paths):
@@ -3281,7 +3305,8 @@ def uninstall_session(destination, test_mode, install_lock):
 def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False):
     installed = destination.is_dir()
     helper_owned = installed and (destination / COPY_MARKER).is_file()
-    gdm_configured = login_configured(greeter_paths(destination, test_mode))
+    paths = greeter_paths(destination, test_mode)
+    gdm_configured = login_configured(paths)
     version = None
     if installed:
         try:
@@ -3291,10 +3316,12 @@ def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False):
     result = {'installed': installed, 'gdmConfigured': gdm_configured, 'helperOwned': helper_owned,
               'version': version,
               'treeHash': tree_hash(destination) if installed else None, 'path': str(destination),
-              'plymouth': plymouth_status(themes)}
+              'plymouth': {'available': False, 'active': False} if paths.layered else plymouth_status(themes)}
     if as_json:
         result['wifiDirect'] = wifi_direct_status(destination, test_mode)
-        result['directInstall'] = direct_install_manifest(destination, test_mode) is not None
+        result['directInstall'] = not paths.layered and direct_install_manifest(destination, test_mode) is not None
+        if paths.layered:
+            result['layered'] = True
         print(json.dumps(result))
     else:
         print(f'{destination}: ' + (f'installed (version {version})' if installed else 'not installed') +
@@ -3341,6 +3368,8 @@ def package_installed(manager, name):
 
 def packages_install(ids, test_mode, destination):
     remaining = [package_id for package_id in ids if not package_present(package_id)]
+    if not test_mode and layered_system():
+        return remaining, 'Not available on atomic systems'
     commands = [('dnf', ['install', '-y']), ('pacman', ['-S', '--noconfirm', '--needed']),
                 ('apt-get', ['install', '-y'])]
     manager, options = next(((program, options) for program, options in commands if shutil.which(program)),
@@ -3459,6 +3488,8 @@ def validate_update_build(uid, home, build):
 
 
 def install_update():
+    if layered_system():
+        raise ValueError('To update Andromeda, run the installer again and restart your computer.')
     handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         caller = os.environ.get('PKEXEC_UID', '')
@@ -3503,7 +3534,7 @@ def prepare_login_settings(transaction, cursor_locks, paths, prepared, user, tes
             displays = read_session_monitors(user)
         except (OSError, KeyError, ValueError, OverflowError) as error:
             greeter_warning('Greeter displays', error)
-    cursor = prepare_greeter_cursor(transaction, cursor_locks, paths.icons, user, test_mode)
+    cursor = prepare_greeter_cursor(transaction, cursor_locks, paths, user, test_mode)
     if refreshing:
         hide_volume = read_hide_volume(user, test_mode)
     elif hide_volume is None:
@@ -3517,9 +3548,13 @@ def prepare_login_settings(transaction, cursor_locks, paths, prepared, user, tes
     return displays
 
 
-def apply_login_settings(transaction, test_mode):
+def apply_login_settings(transaction, paths, test_mode):
     transaction.apply()
     if not test_mode:
+        if paths.layered and shutil.which('restorecon'):
+            for target, stage in transaction.replacements:
+                if stage is not None and (target in (paths.assets, paths.live) or target.parent == paths.icons):
+                    run_command(['restorecon', '-R', str(target)])
         run_command(['dconf', 'update'])
 
 
@@ -3548,10 +3583,11 @@ def refresh_login(destination, test_mode):
                 with ExitStack() as cursor_locks, Transaction(update_dconf=not test_mode) as transaction:
                     displays = prepare_login_settings(transaction, cursor_locks, paths, source, user, test_mode,
                                                       refreshing=True)
-                    apply_login_settings(transaction, test_mode)
+                    apply_login_settings(transaction, paths, test_mode)
                 if displays is not None:
                     update_greeter_monitors(paths.state, paths.monitors, test_mode, displays)
-                install_greeter_sound_theme(source, sound_data_roots(destination, test_mode), test_mode)
+                if not paths.layered:
+                    install_greeter_sound_theme(source, sound_data_roots(destination, test_mode), test_mode)
         except Exception as error:
             print(str(error) or type(error).__name__, file=diagnostics)
     if warning := diagnostics.getvalue().strip():
@@ -3659,6 +3695,8 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
                 if test_mode else PLYMOUTH_PREVIOUS)
     update_paths = plymouth_update_paths(destination, test_mode)
     if args.action == 'refresh-boot-animation':
+        if not test_mode and OSTREE_BOOTED.exists():
+            return 0
         return refresh_boot_animation(args.source, themes, previous, test_mode, plymouth_sysfs, update_paths)
     if args.action == 'status' or browser_action == 'status':
         if (args.no_dconf or args.no_greeter) and not test_mode:
@@ -3729,16 +3767,20 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
     paths = greeter_paths(destination, test_mode)
     purging = args.action == 'purge'
     if purging:
-        if args.package_erase:
+        if args.package_erase or paths.layered:
             # RPM falls back to remove if any later purge step fails, so clear the zone overrides first.
             remove_quickshare_zone(destination, test_mode)
-        purge_paths = [destination, paths.live, paths.users, previous.parent, themes / 'andromeda',
-                       update_paths.shutdown, update_paths.run, *plymouth_update_files(update_paths)]
+        purge_paths = [destination, paths.live, paths.users, previous.parent]
+        if not paths.layered:
+            purge_paths += [themes / 'andromeda', update_paths.shutdown, update_paths.run,
+                            *plymouth_update_files(update_paths)]
         if remove_wifi_direct:
             purge_paths.append(wifi_direct_rule)
         if not test_mode:
-            purge_paths += [GREETER_ASSETS, DCONF, DCONF_LOCKS, DCONF_PROFILE_PATH, *LEGACY_DESTS, *LEGACY_DCONFS,
+            purge_paths += [paths.assets, paths.dconf, paths.locks, DCONF_PROFILE_PATH, *LEGACY_DCONFS,
                             *(DCONF_LOCKS.parent / path.name for path in LEGACY_DCONFS)]
+            if not paths.layered:
+                purge_paths.extend(LEGACY_DESTS)
         if not PATHS:
             purge_paths.extend(helper_paths)
         for path in purge_paths:
@@ -3747,10 +3789,13 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
             raise ValueError('The Plymouth state directory must not be a symlink')
         # Rebuilding the initramfs is the slow, fallible part. Leave all GDM and
         # user-owned live state in place if it fails or authentication is canceled.
-        with plymouth_operation_lock(update_paths, test_mode):
-            plymouth_purge(themes, previous, update_paths, test_mode, package_erase=args.package_erase)
+        if not paths.layered:
+            with plymouth_operation_lock(update_paths, test_mode):
+                plymouth_purge(themes, previous, update_paths, test_mode, package_erase=args.package_erase)
         args.action = 'uninstall'
     if args.action in ('plymouth-enable', 'plymouth-disable'):
+        if not test_mode and OSTREE_BOOTED.exists():
+            raise ValueError('The boot animation is not available on atomic systems.')
         with plymouth_operation_lock(update_paths, test_mode):
             if args.action == 'plymouth-enable':
                 plymouth_enable(args.source.resolve(strict=True), themes, previous, test_mode, plymouth_sysfs, update_paths)
@@ -3789,7 +3834,8 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         if uninstalling:
             if remove_browser:
                 browser = browser_paths(destination, test_mode)
-                browser_removed = stage_browser(transaction, browser, test_mode)
+                if not paths.layered:
+                    browser_removed = stage_browser(transaction, browser, test_mode)
             if purging and remove_wifi_direct and (PATHS or bundle_owned(bundle, test_mode)):
                 transaction.delete(wifi_direct_rule)
             if purging and not PATHS and bundle_owned(bundle, test_mode):
@@ -3801,15 +3847,16 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
                     transaction.delete(paths.users)
             except FileNotFoundError:
                 pass
-            remove_greeter_sound_theme(transaction, sound_roots)
+            if not paths.layered:
+                remove_greeter_sound_theme(transaction, sound_roots)
             remove_greeter_cursor_themes(transaction, cursor_locks, paths.icons, test_mode)
-            if (destination / COPY_MARKER).is_file():
+            if not paths.layered and (destination / COPY_MARKER).is_file():
                 transaction.delete(destination)
             if not args.no_greeter:
                 with suppress(ValueError):
-                    reject_linked_parents(GREETER_ASSETS)
-                    transaction.delete(GREETER_ASSETS)
-                    assets_parent = GREETER_ASSETS.parent
+                    reject_linked_parents(paths.assets)
+                    transaction.delete(paths.assets)
+                    assets_parent = paths.assets.parent
             if test_mode or not args.no_dconf:
                 transaction.delete(dconf)
                 remove_branding_drop_ins(transaction, dconf, test_mode)
@@ -3856,7 +3903,13 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
                                               hide_volume=settings.get('hide-volume'))
             reset_live = False
             if not args.no_greeter:
-                assets = transaction.stage_directory(GREETER_ASSETS)
+                if paths.layered:
+                    with open_directory_path(paths.assets.parent.parent, trusted=True) as parent:
+                        with suppress(FileExistsError):
+                            os.mkdir(paths.assets.parent.name, 0o755, dir_fd=parent)
+                    with open_directory_path(paths.assets.parent, trusted=True):
+                        pass
+                assets = transaction.stage_directory(paths.assets)
                 copy_greeter_assets(assets)
                 # A complete live export takes precedence over the installed assets.
                 reset_live = not (assets / 'wallpaper').is_file()
@@ -3866,13 +3919,14 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
             if bootstrap:
                 stage_bundle(transaction, helper_paths, test_mode)
         if not test_mode:
-            for path in LEGACY_DESTS:
-                if args.action != 'uninstall' or (path / COPY_MARKER).is_file():
-                    transaction.delete(path)
+            if not paths.layered:
+                for path in LEGACY_DESTS:
+                    if args.action != 'uninstall' or (path / COPY_MARKER).is_file():
+                        transaction.delete(path)
             for path in LEGACY_DCONFS:
                 transaction.delete(path)
                 transaction.delete(DCONF_LOCKS.parent / path.name)
-        apply_login_settings(transaction, test_mode)
+        apply_login_settings(transaction, paths, test_mode)
         # Commit the system transaction before touching the greeter-owned
         # directory, but keep the operation lock across both updates.
         system.close()
@@ -3895,7 +3949,7 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
                         browser_transaction.apply()
             except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
                 print(f'Warning: Andromeda Stash: {error}', file=sys.stderr)
-        if args.action in ('install', 'configure'):
+        if not paths.layered and args.action in ('install', 'configure'):
             try:
                 install_greeter_sound_theme(source, sound_roots, test_mode)
             except (OSError, ValueError, RuntimeError) as error:
@@ -3920,7 +3974,7 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
                             remove(child)
                 else:
                     remove(previous.parent)
-            if args.package_erase and not test_mode:
+            if (args.package_erase or paths.layered) and not test_mode:
                 uninstall_reload(['firewall-cmd', '--reload'])
     print('Done. The login screen picks this up the next time GDM starts (log out to apply).')
     return 0

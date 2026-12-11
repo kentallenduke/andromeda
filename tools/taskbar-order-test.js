@@ -29,6 +29,8 @@ function flushAppSync() {
 }
 
 class Taskbar {
+    _edgeName = 'bottom';
+
     sync(apps, pinnedCount) {
         this.apps = apps;
         this.pinnedCount = pinnedCount;
@@ -72,7 +74,8 @@ Object.assign(feature, {
     _extension: {_features: new Map()},
     _bars: [new Taskbar()],
     _drawer() {}, _clearIconGeometry() {}, hideTooltip() {}, _cancelDrags() {}, _restoreBarStacking() {},
-    _syncPanelInset() {}, _syncStyle() {}, queueIconGeometry() {}, syncVisibility() {}, _stopWindowTitleUpdates() {},
+    _syncWorkspaceSwitcherMargins() {}, _syncPanelInset() {}, _syncStyle() {}, queueIconGeometry() {},
+    syncVisibility() {}, _stopWindowTitleUpdates() {},
 });
 
 const ids = apps => apps.map(app => app.get_id());
@@ -140,13 +143,19 @@ console.log('Taskbar order: rebuild, window re-tracking and stopped app removal 
             animating.push(button);
         },
     });
-    const feature = {interactive: true, _favorites: {isFavorite: () => true,
-        moveFavoriteToPos(id, position) { assert.deepEqual([id, position], [app.get_id(), 1]); }},
+    let moves = 0;
+    const feature = {interactive: true, _bars: [bar], _favorites: {isFavorite: () => true,
+        moveFavoriteToPos(id, position) { assert.deepEqual([id, position], [app.get_id(), 1]); moves++; }},
     clearDropTargets() {}, _syncApps() {}};
     assert.deepEqual([...bar._allButtons()], [combined, firstWindow, secondWindow, overflow]);
     drop.call(feature, app.get_id(), 1, bar);
     assert.deepEqual(animating, [], 'dropping queues the grow animation');
     later();
     assert.deepEqual(animating, [firstWindow, secondWindow]);
+    drop.call(feature, app.get_id(), 1, bar);
+    feature._bars = [];
+    later();
+    assert.equal(moves, 2, 'a rebuild still saves an accepted drop');
+    assert.deepEqual(animating, [firstWindow, secondWindow], 'a retired slot never animates');
 }
 console.log('Taskbar drop order: each visible group member grows to its own rest length PASS');

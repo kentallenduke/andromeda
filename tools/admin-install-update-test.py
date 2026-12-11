@@ -1,6 +1,6 @@
 """Check the admin update contract without privileges or a user session."""
 
-from contextlib import nullcontext, redirect_stderr
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -147,6 +147,17 @@ class InstallUpdateTest(unittest.TestCase):
     def test_update_refuses_missing_install(self):
         self.assert_update_refused('Andromeda was uninstalled, so the update was not installed.')
 
+    def test_layered_update_refuses_before_running_commands(self):
+        ostree = self.home / 'ostree-booted'
+        marker = self.home / 'packaged-rpm'
+        ostree.touch()
+        marker.touch()
+        with patch.multiple(admin, OSTREE_BOOTED=ostree, RPM_MARKER=marker), \
+                patch.object(admin.subprocess, 'run') as command, redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(admin.run_cli(['install-update']), 1)
+        self.assertIn('run the installer again and restart', stderr.getvalue())
+        command.assert_not_called()
+
     def test_requires_pkexec_and_rejects_arguments(self):
         with patch.object(admin.os, 'geteuid', return_value=0), patch.dict(os.environ, {'SUDO_UID': '1000'}, clear=True), \
                 patch.object(admin.subprocess, 'run') as command:
@@ -159,6 +170,118 @@ class InstallUpdateTest(unittest.TestCase):
                     admin.main(['install-update', *extra])
                 self.assertEqual(error.exception.code, 2)
             install.assert_not_called()
+
+
+class LayeredGreeterTest(unittest.TestCase):
+    def test_configure_status_refresh_and_purge_share_the_layered_paths(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='andromeda-layered-greeter-')))
+        extension = root / 'usr/share/extensions/andromeda@kent'
+        extension.mkdir(parents=True)
+        metadata = extension / 'metadata.json'
+        metadata.write_text('{"version": 36}')
+        ostree = root / 'ostree-booted'
+        marker = root / 'usr/share/packaged-rpm'
+        marker.touch()
+        old_assets = root / 'usr/share/andromeda/greeter'
+        old_assets.mkdir(parents=True)
+        var = root / 'var/lib/andromeda'
+        var.parent.mkdir(parents=True)
+        usrlocal = root / 'var/usrlocal'
+        usrlocal.mkdir()
+        local = root / 'usr/local'
+        local.symlink_to(usrlocal)
+        dconf = root / 'etc/dconf/db/gdm.d/90-andromeda'
+        changes = {'OSTREE_BOOTED': ostree, 'RPM_MARKER': marker,
+                   'DEST': extension, 'PATHS': {'extension': str(extension)},
+                   'GREETER_ASSETS': old_assets, 'GREETER_LIVE': var / 'greeter', 'GREETER_USERS': var / 'users',
+                   'GDM_STATE': root / 'gdm', 'GREETER_MONITORS': var / 'monitors', 'GREETER_OPERATION_LOCK': root / 'greeter.lock',
+                   'DCONF': dconf, 'DCONF_LOCKS': dconf.parent / 'locks' / dconf.name,
+                   'DCONF_PROFILE_PATH': root / 'etc/dconf/profile/gdm', 'DCONF_PROFILE_PATHS': (),
+                   'SYSTEM_DATA': root / 'usr/share', 'LOCAL_DATA': local / 'share',
+                   'INSTALL_OPERATION_LOCK': root / 'install.lock', 'PLYMOUTH_PREVIOUS': var / 'plymouth-previous-theme',
+                   'LEGACY_DESTS': [], 'LEGACY_DCONFS': []}
+        with patch.multiple(admin, **changes):
+            self.assertEqual(admin.greeter_paths(extension, False).assets, old_assets)
+            ostree.touch()
+            layered = admin.greeter_paths(extension, False)
+            self.assertEqual(layered.assets, var / 'greeter')
+            self.assertEqual(layered.live, var / 'greeter-live')
+            self.assertEqual(layered.icons, usrlocal / 'share/icons')
+            marker.unlink()
+            self.assertEqual(admin.greeter_paths(extension, False).assets, old_assets)
+            marker.touch()
+
+            def copy_assets(stage):
+                (stage / 'palette.json').write_text('test palette')
+
+            def cursor_archive(_user, sender, receiver):
+                with io.BytesIO() as data:
+                    sender(data)
+                    data.seek(0)
+                    return receiver(io.BufferedReader(data))
+
+            home = root / 'home'
+            cursors = home / '.local/share/icons/Test Cursor/cursors'
+            cursors.mkdir(parents=True)
+            (cursors / 'left_ptr').write_bytes(b'Xcur test cursor')
+            user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_name='test', pw_dir=str(home))
+            open_directory = admin.open_directory_path
+            system_cursor = admin.open_system_cursor_link
+            install_cursor = admin.use_cursor_theme
+            cleanup = admin.remove_greeter_cursor_themes
+
+            def as_fixture_owner(function, *args):
+                with patch.object(admin.os, 'geteuid', return_value=user.pw_uid):
+                    return function(*args, True)
+
+            mocks = {'verify': True, 'display_cursor_user': user, 'read_cursor_settings': ("'Test Cursor'", '24'),
+                     'read_hide_volume': 'false', 'read_session_monitors': None, 'installing_uid': 1,
+                     'migrate_wifi_direct_rule': None, 'bundle_update': nullcontext(),
+                     'uninstall_wifi_direct': nullcontext(), 'prepare_user_directories': None,
+                     'remove_greeter_config': None, 'update_greeter_monitors': None,
+                     'wifi_direct_status': {}, 'remove_quickshare_zone': None, 'uninstall_reload': None,
+                     'plymouth_purge': None, 'install_greeter_sound_theme': None, 'remove_greeter_sound_theme': None,
+                     'run_command': None, 'operation_lock': nullcontext()}
+            with ExitStack() as stack:
+                fake = {name: stack.enter_context(patch.object(admin, name, return_value=value))
+                        for name, value in mocks.items()}
+                stack.enter_context(patch.object(admin.os, 'geteuid', return_value=0))
+                stack.enter_context(patch.object(admin.os, 'chown'))
+                stack.enter_context(patch.object(admin.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='')))
+                # Match root-owned paths using the fixture's uid on the host.
+                stack.enter_context(patch.object(admin, 'open_directory_path',
+                                                 side_effect=lambda path, **_: open_directory(path, test_mode=True)))
+                stack.enter_context(patch.object(admin, 'open_system_cursor_link',
+                                                 side_effect=lambda path, _: system_cursor(path, True)))
+                for name, function in [('use_cursor_theme', install_cursor), ('remove_greeter_cursor_themes', cleanup)]:
+                    stack.enter_context(patch.object(admin, name, side_effect=lambda *args, func=function:
+                                                     as_fixture_owner(func, *args[:-1])))
+                stack.enter_context(patch.object(admin, 'read_as_installing_user', side_effect=cursor_archive))
+                stack.enter_context(patch.object(admin, 'copy_greeter_assets', side_effect=copy_assets))
+                stack.enter_context(patch.object(admin.shutil, 'which', return_value='/mock/restorecon'))
+                output = stack.enter_context(redirect_stdout(io.StringIO()))
+
+                self.assertEqual(admin.main(['configure', 'hide-volume=false']), 0)
+                cursor = layered.icons / 'Test Cursor'
+                self.assertEqual((layered.assets / 'palette.json').read_text(), 'test palette')
+                self.assertTrue(layered.live.is_dir())
+                self.assertEqual((cursor / 'cursors/left_ptr').read_bytes(), b'Xcur test cursor')
+                self.assertIn("cursor-theme='Test Cursor'", layered.dconf.read_text())
+                for target in (layered.assets, layered.live, cursor):
+                    fake['run_command'].assert_any_call(['restorecon', '-R', str(target)])
+                self.assertEqual(admin.main(['status', '--json']), 0)
+                status = json.loads(output.getvalue().splitlines()[-1])
+                self.assertTrue(status['layered'] and status['gdmConfigured'])
+                self.assertFalse(status['directInstall'] or status['plymouth']['available'])
+                self.assertEqual(admin.main(['refresh-login']), 0)
+                fake['read_hide_volume'].assert_called_once()
+                self.assertEqual(admin.main(['purge']), 0)
+                for path in (layered.dconf, layered.locks, layered.assets, layered.live, cursor):
+                    self.assertFalse(path.exists(), str(path))
+                self.assertTrue(old_assets.is_dir() and metadata.is_file() and marker.is_file())
+                fake['plymouth_purge'].assert_not_called()
+                fake['install_greeter_sound_theme'].assert_not_called()
+                fake['remove_greeter_sound_theme'].assert_not_called()
 
 
 if __name__ == '__main__':

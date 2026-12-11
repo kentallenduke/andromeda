@@ -19,6 +19,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as ShellMountOperation from 'resource:///org/gnome/shell/ui/shellMountOperation.js';
 import {WorkspaceBackground} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {appIcon} from '../lib/appIconOverrides.js';
 import {canShowAppDetails, hasDesktopEntry, showAppDetails} from '../lib/appMenuActions.js';
 import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
@@ -505,14 +506,18 @@ class DesktopItem extends St.Widget {
         this._draggable = DND.makeDraggable(this, {dragActorOpacity: 230});
         guardAppDrag(this._draggable);
         const startGesture = this._draggable.startGesture;
+        const blocksDrag = target => target &&
+            (this._handles?.some(handle => handle.contains(target)) || this._content.blocksWidgetDrag?.(target));
         startGesture.connectObject('should-handle-sequence', (_gesture, event) => {
             if (item.type === 'drive')
                 return false;
             const target = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...event.get_coords());
+            if (blocksDrag(target))
+                return false;
             // Track content presses without competing with clicks, selection or pan.
             // Only the long press may start DnD for these sequences.
             startGesture.manual_mode = !!inputTarget(target);
-            return !target || !this._handles?.some(handle => handle.contains(target));
+            return true;
         }, 'notify::state', () => {
             if ([Clutter.GestureState.WAITING, Clutter.GestureState.CANCELLED,
                 Clutter.GestureState.COMPLETED].includes(startGesture.state))
@@ -521,7 +526,7 @@ class DesktopItem extends St.Widget {
         if (item.type === 'widget') {
             widgetLongPress(this, (_gesture, event) => {
                 const target = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...event.get_coords());
-                return feature._interactive !== false && (!target || !this._handles?.some(handle => handle.contains(target)));
+                return feature._interactive !== false && !blocksDrag(target);
             }, hold => {
                 if (!feature._enabled || feature._interactive === false || this._dragging)
                     return;
@@ -557,9 +562,17 @@ class DesktopItem extends St.Widget {
         });
         this.connectObject('key-press-event', (_actor, event) => {
             const focus = global.stage.get_key_focus();
+            const key = event.get_key_symbol();
+            if (item.type === 'widget' && (key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab) &&
+                this._content.hasTabStops?.()) {
+                const backward = key === Clutter.KEY_ISO_Left_Tab || event.get_state() & Clutter.ModifierType.SHIFT_MASK;
+                const direction = backward ? St.DirectionType.TAB_BACKWARD : St.DirectionType.TAB_FORWARD;
+                if (!this._content.navigate_focus(focus, direction, false))
+                    this.grab_key_focus();
+                return Clutter.EVENT_STOP;
+            }
             if (item.type === 'widget' && focus && (this._content.entry?.contains(focus) || this._content.containsInput?.(focus)))
                 return Clutter.EVENT_PROPAGATE;
-            const key = event.get_key_symbol();
             if (item.kind === 'sleepy-cat' && [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(key)) {
                 this._content.activateCat();
             } else if (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter) {
@@ -748,7 +761,7 @@ export class DesktopFeature {
 
     enable() {
         this._enabled = true;
-        this._interactive = Main.sessionMode.currentMode === 'user';
+        this._interactive = isUserSession(Main.sessionMode);
         this._generation = (this._generation ?? 0) + 1;
         this._cancellable = new Gio.Cancellable();
         this._computerIcon = null;
@@ -836,7 +849,7 @@ export class DesktopFeature {
                 for (const item of [...this._store.items])
                     if (item.type === 'widget' && item.kind === kind) this.remove(item);
             }, this);
-        thirdPartyWidgets.enable(this._appSystem, () => this._enabled && Main.sessionMode.currentMode === 'user', providerWidgets);
+        thirdPartyWidgets.enable(this._appSystem, () => this._enabled && isUserSession(Main.sessionMode), providerWidgets);
         this._widgetLoginManager = LoginManager.getLoginManager();
         this._widgetLoginManager.connectObject('prepare-for-sleep', (_manager, sleeping) => {
             if (!sleeping) thirdPartyWidgets.refresh('resume');
@@ -951,14 +964,14 @@ export class DesktopFeature {
         this._syncDragSurface();
         Main.sessionMode.connectObject('updated', async () => {
             this._syncInput();
-            if (Main.sessionMode.currentMode !== 'user') this._shortcutChooser?.close();
-            if (Main.sessionMode.currentMode === 'user') {
+            if (!isUserSession(Main.sessionMode)) this._shortcutChooser?.close();
+            if (isUserSession(Main.sessionMode)) {
                 if (this._ready)
                     this._queueScan();
                 const generation = this._generation;
                 try {
                     await thirdPartyWidgets.rescan();
-                    if (this._enabled && this._generation === generation && Main.sessionMode.currentMode === 'user')
+                    if (this._enabled && this._generation === generation && isUserSession(Main.sessionMode))
                         thirdPartyWidgets.refresh('unlock');
                 } catch (error) { console.warn(`Andromeda widget scan: ${error.message}`); }
             } else thirdPartyWidgets.cancelCommands();
@@ -1017,12 +1030,12 @@ export class DesktopFeature {
 
     addShortcut(directory = false) {
         if (!this._enabled || !this._ready || !this._settings.get_boolean('desktop-icons-enabled') ||
-            Main.sessionMode.currentMode !== 'user')
+            !isUserSession(Main.sessionMode))
             return;
         this._shortcutChooser?.close();
         const generation = this._generation;
         this._shortcutChooser = new ShortcutChooser({accepted: uris => {
-            if (this._enabled && this._generation === generation && Main.sessionMode.currentMode === 'user')
+            if (this._enabled && this._generation === generation && isUserSession(Main.sessionMode))
                 this.run(() => this.addPlaces(uris));
         }, failed: error => this._error(error)});
         this._shortcutChooser.open(directory);
@@ -1317,7 +1330,7 @@ export class DesktopFeature {
     }
 
     async _syncAppFiles(scanRecords = this._lastScanRecords) {
-        if (!this._enabled || !this._ready || !scanRecords || Main.sessionMode.currentMode !== 'user' ||
+        if (!this._enabled || !this._ready || !scanRecords || !isUserSession(Main.sessionMode) ||
             !this._settings.get_boolean('desktop-icons-enabled'))
             return;
         if (this._syncingAppFiles) {
@@ -1333,7 +1346,7 @@ export class DesktopFeature {
                 await this._syncAppFilesOnce(generation, recordsForPass);
                 recordsForPass = this._lastScanRecords;
             } while (this._syncAppFilesAgain && recordsForPass && this._enabled &&
-                this._generation === generation && Main.sessionMode.currentMode === 'user' &&
+                this._generation === generation && isUserSession(Main.sessionMode) &&
                 this._settings.get_boolean('desktop-icons-enabled'));
         } finally {
             if (this._generation === generation) {
@@ -1345,7 +1358,7 @@ export class DesktopFeature {
 
     async _syncAppFilesOnce(generation, scanRecords) {
         if (!this._enabled || this._generation !== generation ||
-            Main.sessionMode.currentMode !== 'user' || !this._settings.get_boolean('desktop-icons-enabled'))
+            !isUserSession(Main.sessionMode) || !this._settings.get_boolean('desktop-icons-enabled'))
             return;
         const records = this._store.appFiles ?? {};
         const setRecord = (id, name) => {
@@ -1436,7 +1449,7 @@ export class DesktopFeature {
         const taken = new Set([...(this._directoryNames ?? this._files.keys()), ...(this._restoringFiles ?? [])]);
         for (const id of plan.write) {
             if (!this._enabled || this._generation !== generation ||
-                Main.sessionMode.currentMode !== 'user' || !this._settings.get_boolean('desktop-icons-enabled'))
+                !isUserSession(Main.sessionMode) || !this._settings.get_boolean('desktop-icons-enabled'))
                 break;
             if (!this.hasApp(id) || Object.hasOwn(records, id) || this._failedAppWrites?.has(id))
                 continue;
@@ -1449,7 +1462,7 @@ export class DesktopFeature {
                 setRecord(id, name);
                 changed = true;
             }
-            if (Main.sessionMode.currentMode !== 'user' || !this._settings.get_boolean('desktop-icons-enabled'))
+            if (!isUserSession(Main.sessionMode) || !this._settings.get_boolean('desktop-icons-enabled'))
                 break;
         }
         if (changed && this._enabled && this._generation === generation)
@@ -1482,7 +1495,7 @@ export class DesktopFeature {
 
     async _writeAppFile(id, taken, generation) {
         const alive = () => this._enabled && this._generation === generation &&
-            Main.sessionMode.currentMode === 'user' && this._settings.get_boolean('desktop-icons-enabled');
+            isUserSession(Main.sessionMode) && this._settings.get_boolean('desktop-icons-enabled');
         if (!alive())
             return null;
         const app = this._appSystem.lookup_app(id);
@@ -1567,7 +1580,7 @@ export class DesktopFeature {
                 if (!this._enabled || this._generation !== generation)
                     return null;
                 if (!this.hasApp(id)) {
-                    if (Main.sessionMode.currentMode === 'user' && this._settings.get_boolean('desktop-icons-enabled'))
+                    if (isUserSession(Main.sessionMode) && this._settings.get_boolean('desktop-icons-enabled'))
                         await io(target, 'delete_async', 'delete_finish', GLib.PRIORITY_DEFAULT, null).catch(() => {});
                     return null;
                 }
@@ -1871,7 +1884,7 @@ export class DesktopFeature {
     }
 
     _syncInput() {
-        const interactive = Main.sessionMode.currentMode === 'user';
+        const interactive = isUserSession(Main.sessionMode);
         this._interactive = interactive;
         this._syncDragSurface();
         this._layer.can_focus = interactive;
@@ -1919,7 +1932,7 @@ export class DesktopFeature {
     _syncPinnedVisible() {
         if (this._pinnedLayer) {
             this._pinnedLayer.visible = !!this._pinnedActors?.size && this._visibleWithoutOverview() &&
-                Main.sessionMode.currentMode === 'user' && !Main.overview.visible && !this._overviewShowing;
+                isUserSession(Main.sessionMode) && !Main.overview.visible && !this._overviewShowing;
             // Chrome tracks the item's visibility, not its parent's.
             for (const actor of this._actors.values()) {
                 if (actor._pinnedChrome)
@@ -2877,7 +2890,7 @@ export class DesktopFeature {
     }
 
     _launchOrigin(actor, returnItem = null) {
-        if (!this._enabled || !this._windowEffects?.hasMap || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || !this._windowEffects?.hasMap || !isUserSession(Main.sessionMode))
             return null;
         const rect = this._launchIconRect(actor);
         return rect ? {rect, returnItem, generation: this._generation} : null;
@@ -2885,7 +2898,7 @@ export class DesktopFeature {
 
     _recordLaunch(key, origin) {
         if (!key || !origin || !this._enabled || origin.generation !== this._generation ||
-            Main.sessionMode.currentMode !== 'user')
+            !isUserSession(Main.sessionMode))
             return null;
         this._forgetLaunch(this._pendingLaunches.get(key));
         const record = {key, rect: origin.rect, returnItem: origin.returnItem,
@@ -2921,7 +2934,7 @@ export class DesktopFeature {
 
     _mapLaunch(wm, actor, stock) {
         const window = actor.meta_window;
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user' || !this._pendingLaunches.size ||
+        if (!this._enabled || !isUserSession(Main.sessionMode) || !this._pendingLaunches.size ||
             !isIconMotionWindow(window))
             return false;
         const id = Shell.WindowTracker.get_default().get_window_app(window)?.get_id();
@@ -2969,7 +2982,7 @@ export class DesktopFeature {
         if (!item)
             return false;
         this._forgetIconReturn(window);
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user' || !isIconMotionWindow(window))
+        if (!this._enabled || !isUserSession(Main.sessionMode) || !isIconMotionWindow(window))
             return false;
         const target = this._launchIconRect(this._actors.get(item));
         return !!target && this._windowIconMotion.start(wm, actor, 'destroy', target, stock);
@@ -3082,7 +3095,7 @@ export class DesktopFeature {
     }
 
     _openLauncher(name, launcher, context, origin) {
-        if (Main.sessionMode.currentMode !== 'user')
+        if (!isUserSession(Main.sessionMode))
             return;
         const launch = appInfo => this._launchAppInfo(appInfo, context, origin, origin
             ? this._launcherApp(name, appInfo)?.get_id() ?? appInfo.get_id() ?? name : null);
@@ -3090,7 +3103,7 @@ export class DesktopFeature {
             return launch(launcher.appInfo);
         const allow = launcher.canTrust ? () => this.run(async () => {
             const updated = await this._setLauncherTrusted(name, true, launcher);
-            if (updated?.trusted && Main.sessionMode.currentMode === 'user')
+            if (updated?.trusted && isUserSession(Main.sessionMode))
                 return launch(updated.appInfo);
         }) : null;
         return this._showDialog(new UntrustedLauncherDialog(name, launcher.appInfo.get_commandline() ?? '', allow));
@@ -3108,7 +3121,7 @@ export class DesktopFeature {
         const file = this.directory.get_child(name), cancellable = this._cancellable;
         try {
             const {info: before, launcher} = await this._readLauncher(file, previous, cancellable);
-            if (Main.sessionMode.currentMode !== 'user')
+            if (!isUserSession(Main.sessionMode))
                 return;
             if (!launcher?.canTrust || launcher.appInfo !== previous.appInfo)
                 throw new Error('The launcher changed. Open it again to review it.');
@@ -3618,7 +3631,7 @@ export class DesktopFeature {
         };
         entry.connectObject('button-press-event', focusEntry, 'touch-event', (actor, event) =>
             event.type() === Clutter.EventType.TOUCH_BEGIN ? focusEntry(actor, event) : Clutter.EVENT_PROPAGATE, root);
-        const view = {root, panel, entry, item, source: actor, layout, isOpen: true, editing: false,
+        const view = {root, panel, entry, item, source: actor, layout, centreEntry, isOpen: true, editing: false,
             geometry: JSON.stringify([g.area, g.scale]),
             origin: {translation_x: iconX - x, translation_y: iconY - y,
                 scale_x: iconWidth / width, scale_y: iconHeight / height, opacity: 0}};
@@ -3666,11 +3679,7 @@ export class DesktopFeature {
             entry.clutter_text.editable = true;
             entry.clutter_text.set_selection(0, -1);
             centreEntry();
-        }, 'key-focus-out', () => {
-            this._finishFolderRename(view);
-            if (view.isOpen)
-                centreEntry();
-        },
+        }, 'key-focus-out', () => this._finishFolderRename(view), GObject.ConnectFlags.AFTER,
         'activate', () => {
             this._finishFolderRename(view);
             panel.grab_key_focus();
@@ -3764,15 +3773,18 @@ export class DesktopFeature {
         if (!view.editing)
             return;
         view.editing = false;
+        const text = view.entry.clutter_text;
+        if (text.has_key_focus())
+            global.stage.set_key_focus(null);
+        text.editable = false;
         if (view.item.type !== 'folder') {
             // A scan settled the folder into its last shortcut: never rename that item.
-            view.entry.clutter_text.editable = false;
             return;
         }
         const name = revert ? view.item.name : view.entry.text.trim() || 'Folder';
-        // Disable IM editing before normalizing text after focus-out.
-        view.entry.clutter_text.editable = false;
         view.entry.text = name === 'Folder' ? '' : name;
+        if (view.isOpen)
+            view.centreEntry();
         if (name === view.item.name)
             return;
         view.item.name = name;
@@ -3862,7 +3874,7 @@ export class DesktopFeature {
         if (!this._enabled || this._generation !== generation)
             return;
         await this._scan();
-        if (!this._enabled || this._generation !== generation || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || this._generation !== generation || !isUserSession(Main.sessionMode))
             return;
         const item = this._store.items.find(value => value.type === 'file' && value.name === target.get_basename());
         if (item)
@@ -3880,7 +3892,7 @@ export class DesktopFeature {
         if (!this._enabled || this._generation !== generation)
             return;
         await this._scan();
-        if (!this._enabled || this._generation !== generation || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || this._generation !== generation || !isUserSession(Main.sessionMode))
             return;
         const item = this._store.items.find(value => value.type === 'file' && value.name === target.get_basename());
         if (item)
@@ -3942,7 +3954,7 @@ export class DesktopFeature {
         const file = this.directory.get_child(item.name), generation = this._generation;
         const info = await io(file, 'query_info_async', 'query_info_finish', 'standard::content-type',
             Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, this._cancellable);
-        if (!this._enabled || this._generation !== generation || Main.sessionMode.currentMode !== 'user' ||
+        if (!this._enabled || this._generation !== generation || !isUserSession(Main.sessionMode) ||
             this._actors.get(item) !== actor)
             return;
         const menu = this._popup(actor);
@@ -3976,7 +3988,7 @@ export class DesktopFeature {
     }
 
     _openAboutComputer(item) {
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || !isUserSession(Main.sessionMode))
             return;
 
         try {
@@ -4786,7 +4798,7 @@ export class DesktopFeature {
     }
 
     _syncDragSurface() {
-        if (!this._dragSurface && this._enabled && Main.sessionMode.currentMode === 'user') {
+        if (!this._dragSurface && this._enabled && isUserSession(Main.sessionMode)) {
             this._dragSurface = new DesktopDragSurface(this);
             this._dragSurface.enable();
         }

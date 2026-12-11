@@ -3,7 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
+const {isUserSession} = require('../lib/sessionMode.js');
 const source = fs.readFileSync(path.join(__dirname, '../features/taskbar.js'), 'utf8');
+const {NORMAL, COMPACT, taskbarPlateOffset} = new Function(fs.readFileSync(path.join(__dirname, '../lib/taskbarGeometry.js'), 'utf8')
+    .replace(/^import .*;\n|^export /gm, '') + '\nreturn {NORMAL, COMPACT, taskbarPlateOffset};')();
 const methods = source.slice(source.indexOf('    _appSlots('), source.indexOf('    handleDragOver('));
 const syncOverflow = source.slice(source.indexOf('    _syncOverflow('), source.indexOf('    _openOverflow('));
 const destroyButton = source.match(/^    _destroyButton\([\s\S]*?^    }/m)[0];
@@ -49,15 +52,15 @@ class Timeline {
     }
 }
 
-const Bar = new Function('Main', 'St', 'global', 'Clutter', 'getAppFromSource', 'adjustAnimationTime', 'motionTime',
+const Bar = new Function('isUserSession', 'Main', 'St', 'global', 'Clutter', 'getAppFromSource', 'adjustAnimationTime', 'motionTime',
     'setTimelineBezier', 'easeActor', 'EMPHASIZED_DECELERATE', 'Meta', 'GLib', `
-    const APP_PITCH = 64, APP_ADD_DURATION = 250, ROW_START = 76;
+    const APP_ADD_DURATION = 250;
     const appDragActive = button => button._dragging;
     ${titleHelpers}
     return class {
         ${syncOverflow} ${methods} ${destroyButton} ${allButtons} ${queueOverflow} ${rowBudget} ${syncPhone}
     };`)(
-    {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => workArea},
+    isUserSession, {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => workArea},
         sessionMode: {currentMode: 'user'}},
     {ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, DrawingArea: Actor, Bin: Actor},
     {compositor: {get_laters: () => ({add: (_type, callback) => laters.push(callback)})}},
@@ -105,6 +108,8 @@ function fixture(side, pinCount = 4, capacity = 4) {
     };
     row.children.splice(pinCount, 0, divider);
     const bar = Object.assign(new Bar(), {
+        _sizes: NORMAL,
+        _plateOffset: {x: 0, y: 0},
         _centered: true, _side: side, _length: side ? 'height' : 'width', row, _dividerB: divider,
         _dropPositionIndex: null, _closingDropSlots: new Set(), _dropSource: null, _dropSlots: [], _dropBudget: null,
         monitorIndex: 0, _monitor: {x: 0, width: 800}, _orderedApps: apps,
@@ -137,6 +142,16 @@ function fixture(side, pinCount = 4, capacity = 4) {
         return {length, positions};
     };
     return {bar, buttons, layout};
+}
+
+for (scale of [1, 2]) {
+    for (const [edge, x, y] of [['bottom', 0, -2], ['left', 2, 0], ['right', -2, 0]]) {
+        const bar = Object.assign(new Bar(), {_sizes: COMPACT, _plateOffset: taskbarPlateOffset(COMPACT, edge, scale),
+            _length: edge === 'bottom' ? 'width' : 'height'});
+        const ghost = bar._createDropSlot(0).child;
+        assert.deepEqual([ghost.width, ghost.height, ghost.translation_x, ghost.translation_y],
+            [28 * scale, 28 * scale, x * scale, y * scale], 'compact drop ghost follows the plate');
+    }
 }
 
 for (const side of [false, true]) {

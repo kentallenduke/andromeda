@@ -542,10 +542,11 @@ export class WindowTilingFeature {
         return this.dividerEnabled ? 10 * this._scale() : 0;
     }
 
-    _half(window, monitor, workspace) {
+    _half(window, monitor, workspace, includeMinimized = false) {
         const state = this._windows.get(window);
+        const minimized = includeMinimized && window.minimized && window.located_on_workspace(workspace);
         return HALVES.includes(state?.tile?.side) && state.tile.monitor === monitor &&
-            window.get_monitor() === monitor && this._showing(window, workspace) &&
+            window.get_monitor() === monitor && (minimized || this._showing(window, workspace)) &&
             this._drag?.window !== window && !this._large(window)
             ? state.tile : null;
     }
@@ -842,18 +843,19 @@ export class WindowTilingFeature {
         }
     }
 
-    _selectDividerPair(stack, monitor, workspace, divider = null, allowPending = true) {
+    _selectDividerPair(stack, monitor, workspace, divider = null, allowPending = true, includeMinimized = false) {
         const pair = {};
         const pending = {};
         let above = null;
         for (const window of stack) {
-            const tile = this._half(window, monitor, workspace);
+            const tile = this._half(window, monitor, workspace, includeMinimized);
             if (!tile)
                 continue;
             const matched = matchesTile(window.get_frame_rect(), tile, 1);
             const target = this.getPendingTileRect(window);
             const waiting = allowPending && !matched && !!target && matches(target, tile.rect, 0);
-            if (matched || waiting || (divider?.committing || divider?.liveResizing) && divider.includes(window)) {
+            if (matched || waiting || includeMinimized && window.minimized ||
+                (divider?.committing || divider?.liveResizing) && divider.includes(window)) {
                 pair[tile.side] = window;
                 pending[tile.side] = waiting;
                 above = window;
@@ -866,11 +868,28 @@ export class WindowTilingFeature {
         if (left.split !== right.split)
             return null;
         const lower = above === pair.left ? pair.right : pair.left;
-        const blocked = stack.slice(stack.indexOf(lower) + 1, stack.indexOf(above)).some(window => {
-            const rect = window.get_frame_rect();
-            return overlaps(rect, left.rect) && overlaps(rect, right.rect);
-        });
+        const blocked = !pair.left.minimized && !pair.right.minimized &&
+            stack.slice(stack.indexOf(lower) + 1, stack.indexOf(above)).some(window => {
+                const rect = window.get_frame_rect();
+                return !window.minimized && overlaps(rect, left.rect) && overlaps(rect, right.rect);
+            });
         return blocked ? null : {pair, above, split: left.split, pending: pending.left || pending.right};
+    }
+
+    splitPairs(windows, workspaces) {
+        const stack = global.display.sort_windows_by_stacking(windows);
+        const pairs = [];
+        for (const workspace of workspaces) {
+            const candidates = stack.filter(window => this._showing(window, workspace) ||
+                window.minimized && window.located_on_workspace(workspace));
+            for (const {index} of Main.layoutManager.monitors) {
+                const divider = this._dividers.get(index);
+                const selection = this._selectDividerPair(candidates, index, workspace, divider, true, true);
+                if (selection)
+                    pairs.push([selection.pair.left, selection.pair.right]);
+            }
+        }
+        return pairs;
     }
 
     _watchFilletActor(state, actor) {

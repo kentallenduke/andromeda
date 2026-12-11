@@ -17,6 +17,11 @@ Mutter or GJS code. Linked from AGENTS.md.
 - St reapplies CSS margins on every restyle (map, style class change, theme rebuild), so a
   `margin_top` etc. set from JS on an St widget silently drops back to the CSS value (often 0).
   Use an inline `set_style('margin-top: 8px;')` or a CSS rule that actually matches.
+- Those margins arrive with the style pass, so `get_preferred_height()` on rows added in the same turn misses them.
+  Call `ensure_style()` on the new widgets before you measure.
+- Setting a new child's fixed `height` twice around a parent's `get_preferred_height()` leaves the parent's old height
+  cached: a fixed size never clears the child's own request flags, so its relayout stops there. Call
+  `queue_relayout()` on the parent before you measure again. (The Rewrite card's buttons hung out of the card.)
 - `St.BoxLayout` has no `vertical` property in St 51 (construction throws "No property vertical");
   use `orientation: Clutter.Orientation.VERTICAL`.
 - Negative CSS margins break layout: St stores margins unsigned, so `margin-top: -8px` becomes ~2^32 in the
@@ -31,6 +36,10 @@ Mutter or GJS code. Linked from AGENTS.md.
   description as `transfer-ownership="full"`, causing a double free when the text is destroyed.
 - An editable `ClutterText`/`St.Entry` that changes text or cursor without input-method focus logs
   `clutter_input_focus_*` CRITICALs; keep inline-rename entries `editable = false` until they get focus.
+- In Mutter 51.1, clearing `ClutterText.editable` while it holds input-method focus skips IM teardown.
+  A later surrounding-text request (such as on a layout switch) can crash Shell with a SIGSEGV.
+  Drop key focus first, or clear editability in an AFTER blur handler so the class handler releases IM focus.
+  Use `editWhileFocused()` from `lib/entryFocus.js` for fields that only toggle editability on focus.
 - Never size or restyle actors from `notify::width`/allocation; it relayouts in allocation
   (journal: "Can't update stage views"). Defer to a Meta later or idle.
 - Never touch stock actors inside a map/unmap or while a popup is still unmapping; defer it.

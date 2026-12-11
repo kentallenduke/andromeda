@@ -19,13 +19,15 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {loadRemoteSearchProviders} from 'resource:///org/gnome/shell/ui/remoteSearch.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {stableTree} from '../lib/a11y.js';
 import {deferIconScales} from '../lib/deskIcon.js';
 import {ensureAboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {parseRequirements, requirementsMet, settingsSearchItems} from '../lib/settingsIndex.js';
-import {indexText, indexItem, matchIndex} from '../lib/textMatch.js';
+import {fold, indexText, indexItem, matchIndex} from '../lib/textMatch.js';
+import {isSearchWindow, matchWindows, windowDeskLabel} from '../lib/windowSearch.js';
 import {hasNautilusPythonAsync} from '../lib/toteScripts.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
 import {activateTile, watchTiles} from '../lib/qsTileWatch.js';
@@ -57,7 +59,7 @@ import {parseDictionaryQuery} from '../lib/dictionary.js';
 import {TaskbarAppMenu, destroyMenuAfterPaint, flushPendingMenus} from './taskbar.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 import {confirmEmptyTrash} from '../lib/trash.js';
-import {taskbarEdge, bottomDrawerX, sideDrawerGeometry} from '../lib/taskbarGeometry.js';
+import {taskbarEdge, taskbarTable, bottomDrawerX, sideDrawerGeometry} from '../lib/taskbarGeometry.js';
 import {topBarActor} from '../lib/topBars.js';
 import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
 import {motionTime, easeActor, STANDARD, EMPHASIZED_DECELERATE, EMPHASIZED_ACCELERATE,
@@ -72,7 +74,7 @@ const MAX_RECENT_APPS = 12;
 const REORDER_DELAY = 120;
 const REORDER_CURVE = [0.4, 0, 0, 1];
 const REORDER_SCROLL_SPEED = 400;
-const APP_ICON_SIZE = 44;
+const DRAWER_ICON_SIZE = 44;
 const FOLDER_TARGET_RADIUS = 38;
 const FOLDER_ACCEPT_SCALE = 1.27;
 const FOLDER_ACCEPT_DURATION = 125;
@@ -603,7 +605,7 @@ class DrawerAppButton extends St.Button {
 
     getDragActor() {
         const sprite = this.folderId ? this._drawer._createFolderIcon(this._folderEntry) :
-            new IconPlate(this.app, APP_ICON_SIZE);
+            new IconPlate(this.app, DRAWER_ICON_SIZE);
         if (this.folderId) {
             const syncStyle = () => sprite[wantsLightClass()
                 ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-drawer-light');
@@ -690,6 +692,8 @@ export class AppDrawerFeature {
         this._providers = [];
         this._resultRows = new Map();
         this._resultSections = new Map();
+        this._windowSearch = {windows: new Set(), watched: new Set(), matches: []};
+        this._windowSearchNames = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._foreignSettings = new Map();
         this._tileWatch = null;
         this._tileIndex = [];
@@ -988,7 +992,7 @@ export class AppDrawerFeature {
                     this.close(false);
             }, this);
         Main.sessionMode.connectObject('updated', () => {
-            if (Main.sessionMode.currentMode !== 'user')
+            if (!isUserSession(Main.sessionMode))
                 this.close(false);
         }, this);
         this._syncRecentSetting();
@@ -1026,7 +1030,7 @@ export class AppDrawerFeature {
                 return true;
             },
             canContinue: () => this._enabled && this.isOpen && this._gesture?.tracking &&
-                !this._menuButton && Main.sessionMode.currentMode === 'user',
+                !this._menuButton && isUserSession(Main.sessionMode),
             update: (context, distance) => this.updateGesture(1 - distance * context.direction / this._gesture.travel),
             end: (context, velocity, cancelled) => this._settleGesture(velocity * context.direction, cancelled),
         });
@@ -1439,7 +1443,7 @@ export class AppDrawerFeature {
     }
 
     _createAppButton(app, scale, recent = false) {
-        const button = this._createCell(app, app.get_name(), new IconPlate(app, APP_ICON_SIZE), scale);
+        const button = this._createCell(app, app.get_name(), new IconPlate(app, DRAWER_ICON_SIZE), scale);
         button.recent = recent;
         button._icon = button._iconPlate._icon;
         this._wireButton(button, () => button.app.activate());
@@ -1537,7 +1541,7 @@ export class AppDrawerFeature {
         const background = this._folderBackground();
         button._iconWell.insert_child_below(background, plate);
         plate.set_pivot_point(0.5, 0.5);
-        plate.set({scale_x: size / APP_ICON_SIZE, scale_y: size / APP_ICON_SIZE,
+        plate.set({scale_x: size / DRAWER_ICON_SIZE, scale_y: size / DRAWER_ICON_SIZE,
             translation_x: Math.round((x + size / 2 - FOLDER_ICON_SIZE / 2) * scale)});
         easeActor(background, {scale_x: 0, scale_y: 0, duration: FOLDER_DISSOLVE_DURATION}, STANDARD_ACCELERATE);
         easeActor(plate, {scale_x: 1, scale_y: 1, translation_x: 0, duration: FOLDER_DISSOLVE_DURATION,
@@ -1646,7 +1650,7 @@ export class AppDrawerFeature {
             view.editing = true;
             entry.clutter_text.editable = true;
             entry.clutter_text.set_selection(0, -1);
-        }, 'key-focus-out', () => this._finishFolderRename(view), 'activate', () => {
+        }, 'key-focus-out', () => this._finishFolderRename(view), GObject.ConnectFlags.AFTER, 'activate', () => {
             this._finishFolderRename(view);
             panel.grab_key_focus();
         }, panel);
@@ -1739,7 +1743,10 @@ export class AppDrawerFeature {
         if (!view.editing)
             return;
         view.editing = false;
-        view.entry.clutter_text.editable = false;
+        const text = view.entry.clutter_text;
+        if (text.has_key_focus())
+            view.panel.grab_key_focus();
+        text.editable = false;
         const next = cancel ? null : this._changeFolderLayout(entries => renameFolder(entries, view.id, view.entry.text));
         if (next) {
             this._updateGridLayout(next);
@@ -2078,7 +2085,7 @@ export class AppDrawerFeature {
         drag.folderTarget = null;
         if (!button)
             return;
-        const iconScale = button.folderId ? 1 : APP_ICON_SIZE / FOLDER_ICON_SIZE;
+        const iconScale = button.folderId ? 1 : DRAWER_ICON_SIZE / FOLDER_ICON_SIZE;
         const background = this._folderBackground({scale_x: iconScale, scale_y: iconScale});
         button._iconWell.insert_child_below(background, button._iconPlate);
         drag.folderTarget = {button, background};
@@ -2273,7 +2280,7 @@ export class AppDrawerFeature {
         this._cancelHandleDrag(false);
         if (this._gesture)
             this.close(false);
-        if (!this._enabled || this.isOpen || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || this.isOpen || !isUserSession(Main.sessionMode))
             return;
         this._source = source;
         this._monitorIndex = source
@@ -2487,7 +2494,7 @@ export class AppDrawerFeature {
     beginGesture(monitorIndex) {
         if (!this._enabled || this.isOpen || this._actor.visible || this.isAnimating || this._gesture ||
             Main.layoutManager._startingUp || this._taskbar?._endingSession ||
-            Main.sessionMode.currentMode !== 'user' || Main.actionMode !== Shell.ActionMode.NORMAL ||
+            !isUserSession(Main.sessionMode) || Main.actionMode !== Shell.ActionMode.NORMAL ||
             Main.modalCount > 0 || Main.overview.visible || Main.overview.visibleTarget ||
             !Main.layoutManager.monitors[monitorIndex])
             return false;
@@ -2499,7 +2506,7 @@ export class AppDrawerFeature {
 
     _canCloseGesture() {
         return this._enabled && this.isOpen && !this.isAnimating && !this._gesture &&
-            !this._menuButton && !this._dragSource && !this._folderView && Main.sessionMode.currentMode === 'user';
+            !this._menuButton && !this._dragSource && !this._folderView && isUserSession(Main.sessionMode);
     }
 
     _handlePress(event) {
@@ -2615,7 +2622,7 @@ export class AppDrawerFeature {
                 (bar?.y ?? monitor.y + monitor.height) - monitor.y);
         }
         this._gesture = {tracking: true, closing: this.isOpen, progress,
-            travel: this._side ? Math.abs(this._shiftRange) : this._panel.height + 64 * this._themeContext.scale_factor};
+            travel: this._side ? Math.abs(this._shiftRange) : this._panel.height + this._gestureOffset()};
         this._sheetClip.remove_clip();
         this._panel.opacity = 255;
         this.updateGesture(progress);
@@ -2799,6 +2806,7 @@ export class AppDrawerFeature {
             Main.overview.disconnect(this._overviewHiddenId);
         this._overviewHiddenId = 0;
         this._cancelSearch();
+        this._clearWindowSearch();
         this._dictionary?.trim();
         this._cancelResultsRender();
         this._cancelResultReveal();
@@ -3133,6 +3141,14 @@ export class AppDrawerFeature {
         });
     }
 
+    // The sheet rests one popup gap above the shelf, so a bottom swipe travels the shelf too.
+    _gestureOffset() {
+        const scale = this._themeContext.scale_factor;
+        const monitor = Main.layoutManager.monitors[this._monitorIndex];
+        const sizes = taskbarTable(this._settings, monitor);
+        return (sizes.thickness + sizes.popupGap) * scale;
+    }
+
     _position() {
         if (this._layoutId)
             GLib.source_remove(this._layoutId);
@@ -3145,7 +3161,9 @@ export class AppDrawerFeature {
         this._edge = taskbarEdge(this._settings);
         const bar = this._taskbar?.getBarRect(this._monitorIndex);
         this._side = !!bar && this._edge !== 'bottom';
-        const bottom = monitor.y + monitor.height - 64 * scale;
+        const sizes = taskbarTable(this._settings, monitor);
+        const barTop = bar && !this._side ? bar.y : monitor.y + monitor.height - sizes.thickness * scale;
+        const bottom = barTop - sizes.popupGap * scale;
         const columns = 6;
         if (this._columns !== columns) {
             this._columns = columns;
@@ -3257,6 +3275,15 @@ export class AppDrawerFeature {
         if (textChanged)
             this._dictionaryQueryEnabled = this._settings.get_boolean('drawer-dictionary');
         this._terms = query.trim().split(/\s+/).filter(Boolean);
+        if (!this.isOpen || !this._terms.length || !isUserSession(Main.sessionMode)) {
+            this._clearWindowSearch();
+        } else if (textChanged) {
+            // Provider replies and live title changes reuse this query's MRU order.
+            const search = this._windowSearch;
+            search.windows = new Set(global.display.get_tab_list(Meta.TabList.NORMAL_ALL_MRU, null)
+                .filter(window => isSearchWindow(window, Meta.WindowType.NORMAL)));
+            search.matches = null;
+        }
         if (recentVisibilityChanged && !this._searching && !this._terms.length)
             this._syncRecentRow();
         if (Array.from(query.trim()).length < 2 ||
@@ -3530,6 +3557,74 @@ export class AppDrawerFeature {
     _matchApps() {
         // _apps is already sorted in the order used to break search ties.
         return matchIndex(this._appIndex, this._terms.join(' '), 5);
+    }
+
+    _matchWindows() {
+        const search = this._windowSearch;
+        if (search.matches !== null)
+            return search.matches;
+        const showDesk = global.workspace_manager.n_workspaces > 1;
+        const tracker = Shell.WindowTracker.get_default();
+        const names = this._windowSearchNames.get_strv('workspace-names');
+        const candidates = [];
+        for (const window of search.windows) {
+            const workspace = window.get_workspace();
+            if (!workspace) {
+                search.windows.delete(window);
+                continue;
+            }
+            if (!isSearchWindow(window, Meta.WindowType.NORMAL))
+                continue;
+            const app = tracker.get_window_app(window);
+            candidates.push({window, app, sequence: window.get_stable_sequence(),
+                title: window.get_title() || '', appName: app ? app.get_name() : '',
+                desk: windowDeskLabel(names, workspace.index(), window.is_on_all_workspaces()), showDesk});
+        }
+        search.matches = matchWindows(candidates, this._terms.join(' '));
+        this._watchSearchWindows(search.matches.length ? search.windows : new Set());
+        return search.matches;
+    }
+
+    _watchSearchWindows(windows) {
+        const search = this._windowSearch;
+        const wasWatching = search.watched.size > 0;
+        const changed = () => {
+            search.matches = null;
+            this._queueResultsRender();
+        };
+        for (const window of search.watched) {
+            if (!windows.has(window)) {
+                window.disconnectObject(search);
+                search.watched.delete(window);
+            }
+        }
+        for (const window of windows) {
+            if (search.watched.has(window))
+                continue;
+            window.connectObject('notify::title', changed, 'workspace-changed', changed,
+                'notify::on-all-workspaces', changed, 'notify::skip-taskbar', changed, 'notify::window-type', changed,
+                'unmanaged', () => {
+                    search.windows.delete(window);
+                    changed();
+                }, search);
+            search.watched.add(window);
+        }
+        const watching = windows.size > 0;
+        if (watching && !wasWatching) {
+            global.workspace_manager.connectObject('notify::n-workspaces', changed,
+                'workspaces-reordered', changed, search);
+            this._windowSearchNames.connectObject('changed::workspace-names', changed, search);
+        } else if (!watching && wasWatching) {
+            global.workspace_manager.disconnectObject(search);
+            this._windowSearchNames.disconnectObject(search);
+        }
+    }
+
+    _clearWindowSearch() {
+        const search = this._windowSearch;
+        this._watchSearchWindows(new Set());
+        search.windows.clear();
+        search.matches = [];
     }
 
     _keywordsForPanel(id) {
@@ -3951,6 +4046,28 @@ export class AppDrawerFeature {
                     this._renderedGeneration === this._generation && this._renderedQuery === query));
         if (dictionaryCard)
             this._resultButtons.push(...dictionaryCard._drawerButtons);
+        const windows = this._matchWindows().map(({window, app, sequence, title, appName, desk, showDesk}) => {
+            const name = title || appName || 'Untitled window';
+            const subtitle = appName || 'Unknown app';
+            const row = reuse(`windows:${sequence}`, '',
+                () => this._windowResultRow(window, app, name, subtitle));
+            if (row._drawerWindowApp !== app) {
+                const icon = row.child.first_child;
+                const replacement = this._resultIcon(null, app);
+                replacement.y_align = Clutter.ActorAlign.CENTER;
+                row.child.replace_child(icon, replacement);
+                icon.destroy();
+                row._drawerWindowApp = app;
+            }
+            if (row._drawerDeskPill.text !== desk)
+                row._drawerDeskPill.text = desk;
+            if (row._drawerDeskPill.visible !== showDesk)
+                row._drawerDeskPill.visible = showDesk;
+            this._updateResultText(row, name, subtitle, desk);
+            return row;
+        });
+        if (windows.length)
+            section('windows', 'Windows', windows);
         const apps = this._appResults.map(app => {
             const row = reuse(`applications:${app.get_id()}`, app.get_id(),
                 () => this._createAppButton(app, this._themeContext.scale_factor));
@@ -4047,7 +4164,7 @@ export class AppDrawerFeature {
                 webRows.push(reuse(`web-suggestion:${suggestion}`, suggestion, () =>
                     this._resultRow(suggestion,
                         this._resultIcon(new St.Icon({icon_name: 'system-search-symbolic'})), '',
-                        () => this._searchWeb(suggestion), true)));
+                        () => this._searchWeb(suggestion), {fillIn: true})));
             }
             if (webRows.length > 1)
                 markUsed(this._settings, 'web-suggestions');
@@ -4279,7 +4396,23 @@ export class AppDrawerFeature {
             actor[enabled ? 'add_style_class_name' : 'remove_style_class_name'](name);
     }
 
-    _resultRow(name, icon, subtitle, activate, fillIn = false) {
+    _windowResultRow(window, app, title, subtitle) {
+        const pill = new St.Label({style_class: 'andromeda-drawer-window-desk', y_align: Clutter.ActorAlign.CENTER});
+        pill.clutter_text.set_single_line_mode(true);
+        pill.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        pill.clutter_text.set({x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+        const row = this._resultRow(title, this._resultIcon(null, app), subtitle, () => {
+            if (!this._windowSearch.windows.has(window) || !window.get_workspace())
+                return;
+            this.close();
+            Main.activateWindow(window);
+        }, {trailing: pill, close: false});
+        row._drawerWindowApp = app;
+        row._drawerDeskPill = pill;
+        return row;
+    }
+
+    _resultRow(name, icon, subtitle, activate, {fillIn = false, trailing = null, close = true} = {}) {
         const row = new St.Button({style_class: 'andromeda-drawer-result',
             reactive: true, can_focus: true, track_hover: true, x_expand: true,
             accessible_name: [name, subtitle].filter(Boolean).join(', ')});
@@ -4309,20 +4442,24 @@ export class AppDrawerFeature {
             }, false);
             box.add_child(button);
         }
+        if (trailing)
+            box.add_child(trailing);
         row.set_child(box);
-        this._wireButton(row, activate);
+        this._wireButton(row, activate, close);
         return row;
     }
 
-    _updateResultText(row, title, subtitle = '') {
-        const subtitleText = resultSubtitle(subtitle, this._results);
-        if (row._drawerTitleLabel.text === title &&
-            (!row._drawerSubtitleLabel || row._drawerSubtitleLabel.text === subtitleText))
-            return;
-        row._drawerTitleLabel.text = title;
-        if (row._drawerSubtitleLabel)
-            row._drawerSubtitleLabel.text = subtitleText;
-        row.accessible_name = subtitle ? `${title}, ${subtitle}` : title;
+    _updateResultText(row, title, subtitle = '', desk = '') {
+        if (row._drawerTitleLabel.text !== title)
+            row._drawerTitleLabel.text = title;
+        if (row._drawerSubtitleLabel) {
+            const subtitleText = resultSubtitle(subtitle, this._results);
+            if (row._drawerSubtitleLabel.text !== subtitleText)
+                row._drawerSubtitleLabel.text = subtitleText;
+        }
+        const name = desk ? `${title}, ${subtitle}, ${desk}` : subtitle ? `${title}, ${subtitle}` : title;
+        if (row.accessible_name !== name)
+            row.accessible_name = name;
     }
 
     _wireButton(button, activate, close = true) {
@@ -4508,6 +4645,10 @@ export class AppDrawerFeature {
     }
 
     _firstSearchResult() {
+        const query = fold(this._terms.join(' '));
+        const app = this._appResults.find(result => fold(result.get_name()).startsWith(query));
+        if (app)
+            return this._resultRows.get(`applications:${app.get_id()}`);
         const {header, group} = this._resultSections.get('web') ?? {};
         const launchers = this._resultSections.get('launchers')?.group;
         return this._resultButtons.find(button =>
@@ -4825,7 +4966,7 @@ export class AppDrawerFeature {
     }
 
     confirmEmptyTrash() {
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || !isUserSession(Main.sessionMode))
             return null;
         const request = this._trashRequest;
         if (request?.dialog) {
@@ -4852,6 +4993,7 @@ export class AppDrawerFeature {
         this._touchClose = null;
         this._dragSource?.cancelDrag();
         this.close(false);
+        this._windowSearchNames = null;
         this._destroyClosingFolder();
         this._sortSnackbar?.destroy();
         this._destroyGridMenu();

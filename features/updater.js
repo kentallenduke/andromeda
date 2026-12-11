@@ -39,6 +39,7 @@ export class UpdaterFeature {
         this._extension = extension;
         this._settings = settings;
         this._whatsNew = launchTips.whatsNew(extension, settings, {GLib, io, logError});
+        this._initializeSource = 0;
     }
 
     enable() {
@@ -54,9 +55,14 @@ export class UpdaterFeature {
         });
         this._runningBuild.export(Gio.DBus.session, RUNNING_BUILD_PATH);
         const cancellable = this._cancellable = new Gio.Cancellable();
-        this._initialize(cancellable).catch(error => {
-            if (!cancellable.is_cancelled())
-                logError(error, 'Andromeda updater could not start');
+        // Forking the worker is expensive in Shell. Keep it off the unlock path.
+        this._initializeSource = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 3, () => {
+            this._initializeSource = 0;
+            this._initialize(cancellable).catch(error => {
+                if (!cancellable.is_cancelled())
+                    logError(error, 'Andromeda updater could not start');
+            });
+            return GLib.SOURCE_REMOVE;
         });
     }
 
@@ -106,7 +112,7 @@ export class UpdaterFeature {
     _scheduleCheck() {
         this._clearCheck();
         const session = this._session;
-        if (session.checking || !this._settings.get_boolean('update-auto-check'))
+        if (!this._state || session.checking || !this._settings.get_boolean('update-auto-check'))
             return;
         // If the worker couldn't write the timestamp, wait an hour before retrying.
         const last = Math.max(this._settings.get_int64('update-last-check'), session.attemptedAt ?? 0);
@@ -134,7 +140,10 @@ export class UpdaterFeature {
             });
     }
 
-    _refresh(snapshot = this._state.read()) {
+    _refresh(snapshot) {
+        if (!this._state)
+            return;
+        snapshot ??= this._state.read();
         this._snapshot = snapshot;
         const {dismissedFailure, runningCommit} = this._session;
         this._view = updateChipView(snapshot, runningCommit, readBuildCommit(this._extension.path),
@@ -544,12 +553,16 @@ export class UpdaterFeature {
     }
 
     _openWhatsNew() {
-        const releasesPath = this._snapshot.phase === 'available' ?
+        const releasesPath = this._snapshot?.phase === 'available' ?
             updateReleasesFile(this._snapshot.target, this._state.directory) : null;
         return this._whatsNew.open(releasesPath);
     }
 
     disable() {
+        if (this._initializeSource) {
+            GLib.source_remove(this._initializeSource);
+            this._initializeSource = 0;
+        }
         this._runningBuild?.unexport();
         this._runningBuild = null;
         this._cancellable?.cancel();
@@ -557,6 +570,7 @@ export class UpdaterFeature {
         this._whatsNew.cancel();
         this._settings.disconnectObject(this);
         this._theme?.disconnectObject(this);
+        this._theme = null;
         global.display.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         Main.layoutManager.panelBox.disconnectObject(this);
@@ -566,6 +580,7 @@ export class UpdaterFeature {
         this._buildMonitor = null;
         this._state?.destroy();
         this._state = null;
+        this._snapshot = null;
         this._closeCard(false);
         this._card?.chrome.destroy();
         this._card = null;

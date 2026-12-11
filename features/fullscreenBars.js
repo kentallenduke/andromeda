@@ -7,6 +7,7 @@ import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUti
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {WINDOW_ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/windowManager.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {sessionExit} from '../lib/sessionExit.js';
 import {topBarActor, topBarSurface} from '../lib/topBars.js';
 
@@ -72,7 +73,7 @@ export class FullscreenBarsFeature {
 
     _canSlide() {
         const settings = St.Settings.get();
-        return Main.sessionMode.currentMode === 'user' && global.window_group.visible && !sessionExit.ending &&
+        return isUserSession(Main.sessionMode) && global.window_group.visible && !sessionExit.ending &&
             settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE &&
             settings.slow_down_factor > 0;
     }

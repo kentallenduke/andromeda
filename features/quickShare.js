@@ -8,6 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {
     quickShareTile, quickSharePage, quickShareDeviceIcon, quickShareNotification,
     canOpenQuickShareLink, canOpenQuickShareFile,
@@ -556,7 +557,7 @@ export class QuickShareFeature {
     }
 
     _inUserSession() {
-        return Main.sessionMode.currentMode === 'user' && !Main.sessionMode.isLocked;
+        return isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked;
     }
 
     _playSound(event, fallback, options) {

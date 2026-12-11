@@ -365,7 +365,11 @@ class FocusPanel extends St.BoxLayout {
         }
         // The panel can map before the label the scheduler checks.
         this._countdown.connectObject('notify::mapped', () => focus.viewVisibilityChanged(), this);
-        this.connect('destroy', () => focus.removeView(this));
+        this.connect('destroy', () => {
+            focus.removeView(this);
+            if (this._entry && this._entry.clutter_text.has_key_focus())
+                global.stage.set_key_focus(null);
+        });
         focus.addView(this);
     }
 
@@ -386,7 +390,7 @@ class FocusPanel extends St.BoxLayout {
         this._entry.clutter_text.connect('key-focus-in', () => {
             this._entry.clutter_text.editable = true;
         });
-        this._entry.clutter_text.connect('key-focus-out', () => {
+        this._entry.clutter_text.connect_after('key-focus-out', () => {
             this._entry.clutter_text.editable = false;
             this.commit();
         });

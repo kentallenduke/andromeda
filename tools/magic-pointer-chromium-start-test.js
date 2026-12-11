@@ -2,7 +2,8 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {ASSISTANTS} from '../lib/assistants.js';
+import {ASSISTANTS, WEB_ASSISTANTS} from '../lib/assistants.js';
+import {LOCAL_IMAGE_LIMIT} from '../lib/localModelHandoff.js';
 import {chromiumProcessEntries, clearChromiumOrphan, hasChromiumProfile, hostPidFor} from '../lib/chromiumOrphan.js';
 import {FLATPAK_BROWSERS} from '../lib/compatibility.js';
 
@@ -47,9 +48,9 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
     const extensionPath = root.get_path();
     const desktop = read('lib/magicPointerDesktopEntry.js');
     let browser = null;
-    const ensureDesktopEntry = new Function('Gio', 'GLib', 'ASSISTANTS', 'findChromiumBrowser', 'magicPointerEngine', 'FLATPAK_BROWSERS',
+    const ensureDesktopEntry = new Function('Gio', 'GLib', 'WEB_ASSISTANTS', 'findChromiumBrowser', 'magicPointerEngine', 'FLATPAK_BROWSERS',
         desktop.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn ensureDesktopEntry;')(
-        Gio, Object.create(GLib, {get_user_data_dir: {value: () => dataDir}}), ASSISTANTS, () => browser,
+        Gio, Object.create(GLib, {get_user_data_dir: {value: () => dataDir}}), WEB_ASSISTANTS, () => browser,
         choice => choice === 'webkit' ? {engine: 'webkit'} : browser && {engine: 'chromium'}, FLATPAK_BROWSERS);
     const ensure = choice => ensureDesktopEntry(extensionPath, {get_string: () => choice}, null);
     const exec = 'xdg-open https://gemini.google.com/app';
@@ -61,7 +62,7 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
     };
     const assertActive = activeId => {
         for (const appId of appIds)
-            for (const {name} of ASSISTANTS)
+            for (const {name} of WEB_ASSISTANTS)
                 assert(GLib.file_test(shortcut(name, appId), GLib.FileTest.EXISTS) === (appId === activeId),
                     `Only the selected browser's shortcut set should exist: ${shortcut(name, appId)}`);
     };
@@ -115,7 +116,7 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
     } finally {
         GLib.unlink(shortcut('Web'));
         for (const appId of appIds)
-            for (const {name} of ASSISTANTS)
+            for (const {name} of WEB_ASSISTANTS)
                 GLib.unlink(shortcut(name, appId));
         GLib.rmdir(applications);
         GLib.unlink(`${cache}/gemini.png`);
@@ -457,6 +458,8 @@ try {
 const overlaySource = read('features/magicPointerOverlay.js');
 const source = overlaySource.slice(overlaySource.indexOf('export class ')).replace('export class ', 'return class ');
 const warnings = [];
+const notices = [];
+const removedSelections = [];
 const url = 'http://127.0.0.1';
 const launchContext = {};
 const browserLaunches = [];
@@ -465,14 +468,23 @@ const gio = {AppInfo: {
 }};
 const st = {Clipboard: {get_default: () => ({set_text() {}})}, ClipboardType: {CLIPBOARD: 0}};
 const shell = {
+    display: {disconnect() {}},
+    window_manager: {disconnect() {}},
     get_current_time: () => 42,
     create_app_launch_context(time, workspace) {
         assert(time === 42 && workspace === -1, 'browser fallback uses the Shell time and default workspace');
         return launchContext;
     },
 };
-const MagicPointerOverlay = new Function('GLib', 'ASSISTANTS', 'console', 'Gio', 'St', 'Main', 'global', source)(
-    GLib, [{id: 'gemini'}], {warn: message => warnings.push(message)}, gio, st, {notify() {}}, shell);
+const MagicPointerOverlay = new Function('GLib', 'ASSISTANTS', 'WEB_ASSISTANTS', 'LOCAL_IMAGE_LIMIT', 'isUserSession', 'removeSelections',
+    'selectionFile', 'handoffFailureReason', 'console', 'Gio', 'St', 'Main', 'global', source)(
+    GLib, ASSISTANTS, WEB_ASSISTANTS, LOCAL_IMAGE_LIMIT, () => true,
+    images => removedSelections.push(...images), path => {
+        if (path === 'invalid.png')
+            throw new Error('Invalid selection path');
+    }, reason => reason,
+    {warn: message => warnings.push(message)}, gio, st,
+    {notify() {}, notifyError(_title, message) { notices.push(message); }}, shell);
 
 for (const flatpak of [false, true]) {
     const overlay = new MagicPointerOverlay({}, {});
@@ -495,40 +507,64 @@ for (const flatpak of [false, true]) {
 }
 print('Chromium teardown: stdin EOF for Flatpak drop cleanup and native immediate shutdown PASS');
 
+for (const engine of ['local', 'chromium']) {
+    const overlay = new MagicPointerOverlay({}, {});
+    const helper = engine => ({engine, requests: new Map(), cancellable: new Gio.Cancellable(), exited: true});
+    const local = overlay._localHelper = helper('local');
+    const web = overlay._webHelper = helper('chromium');
+    const watch = helper => ({helper, selected: {}, candidates: new Map(), laters: new Set()});
+    const localWatch = watch(local);
+    const webWatch = watch(web);
+    let disconnected = false;
+    const window = {disconnect() { disconnected = true; }};
+    overlay._webPlacements = new Map([['local', localWatch], ['chatgpt', webWatch]]);
+    overlay._chromiumWindows = new Map([['gemini', {window, signal: 1, helper: web}]]);
+    overlay._webReservations = new Set([localWatch.selected, webWatch.selected, window]);
+    overlay._closeHelperStreams = () => {};
+    overlay._stopWebHelper(engine === 'local' ? local : web);
+    const localRemains = engine !== 'local';
+    assert(overlay._webReservations.has(localWatch.selected) === localRemains &&
+        overlay._webPlacements.has('local') === localRemains, 'The local watch keeps its reservation until its own helper stops');
+    assert(overlay._webReservations.has(webWatch.selected) === !localRemains &&
+        overlay._webPlacements.has('chatgpt') === !localRemains &&
+        overlay._webReservations.has(window) === !localRemains &&
+        overlay._chromiumWindows.has('gemini') === !localRemains && disconnected === localRemains,
+    'Both the in-flight web watch and the placed Chromium window keep their reservations until their helper stops');
+}
+print('Glint placement reservations: stopping either helper preserves the other helper’s windows PASS');
+
 function fixture(webkitReady = true) {
     const overlay = new MagicPointerOverlay({}, {get_string: () => 'auto'});
     const spawns = [];
+    const writes = [];
     let response;
     overlay._monitor = {index: 0};
     overlay._webWindowRect = () => ({x: 100, y: 100, width: 640, height: 845});
     overlay._readClipboardText = () => Promise.resolve(null);
     overlay._watchWebWindow = () => {};
     overlay._closeHelperStreams = () => {};
-    overlay._stopWebHelper = () => {
-        if (overlay._webHelper) {
-            overlay._webHelper.stopped = true;
-            overlay._webHelper.requests.clear();
-        }
-        overlay._webHelper = null;
-    };
     overlay._startWebHelper = engine => {
         spawns.push(engine);
-        const helper = {engine, requests: new Map(),
-            output: {write_all_async(_bytes, _priority, _cancel, callback) { callback(this, {}); },
+        let receive, line;
+        const helper = {engine, requests: new Map(), cancellable: new Gio.Cancellable(), process: {force_exit() {}},
+            output: {write_all_async(bytes, _priority, _cancel, callback) {
+                    writes.push({engine, message: JSON.parse(new TextDecoder().decode(bytes))});
+                    callback(this, {});
+                },
                 write_all_finish() {}}};
-        overlay._webHelper = helper;
+        overlay[engine === 'local' ? '_localHelper' : '_webHelper'] = helper;
         if (engine === 'chromium' && response === 'timeout') {
             helper.ready = Promise.resolve(false);
         } else {
-            let read = false;
             helper.input = {
                 read_line_async(_priority, _cancel, callback) {
-                    if (!read) {
-                        read = true;
-                        callback(this, {});
-                    }
+                    receive = () => callback(this, {});
                 },
-                read_line_finish_utf8: () => [JSON.stringify(engine === 'chromium' ? response : {webkit: webkitReady})],
+                read_line_finish_utf8: () => [line],
+            };
+            helper.report = message => {
+                line = message === null ? null : JSON.stringify(message);
+                receive();
             };
             helper.ready = new Promise(resolve => {
                 helper.resolveReady = ready => {
@@ -537,14 +573,16 @@ function fixture(webkitReady = true) {
                 };
             });
             overlay._readWebHelper(helper);
+            helper.report(engine === 'webkit' ? {webkit: webkitReady} : response);
         }
         return helper;
     };
-    return {overlay, async send(message) {
+    return {overlay, writes, run(message) { response = message; }, async send(message, request = {provider: 'gemini', text: 'fixture', url, images: []}) {
         overlay._stopWebHelper();
+        overlay._stopWebHelper(overlay._localHelper);
         response = message;
         const before = spawns.length;
-        await overlay._launchWeb({provider: 'gemini', text: 'fixture', url, images: []});
+        await overlay._launchWeb(request);
         return spawns.slice(before).join();
     }};
 }
@@ -570,3 +608,116 @@ assert(await fixture(false).send(failed) === 'chromium,webkit', 'try both helper
 assert(browserLaunches.length === 1 && browserLaunches[0].uri === url && browserLaunches[0].context === launchContext,
     'default browser fallback receives the Shell launch context');
 print('Glint default browser fallback: Shell launch context PASS');
+
+const local = fixture();
+local.overlay._readClipboardText = () => { throw new Error('A local request does not need the clipboard'); };
+const localRequest = {provider: 'local', text: 'Local question', images: []};
+assert(await local.send({engine: 'local'}, localRequest) === 'local' && local.overlay._localHelper.available,
+    'Local engine has its own readiness and bypasses clipboard access');
+assert(await local.send({engine: null}, localRequest) === 'local' &&
+    browserLaunches.length === 1 && notices.at(-1) === "Couldn't open the local model window",
+'Failure in the local engine never starts a web engine or default browser');
+const alternative = {stage: 'ask-instead', id: 7, provider: 'chatgpt', text: 'Try ChatGPT', images: ['fixture.png']};
+for (const outcome of ['fallback', 'accepted', 'failed', 'cancelled', 'disposed', 'eof', 'stopped',
+    'invalid path', 'invalid message', 'placement error']) {
+    const {overlay, writes, send, run} = fixture(outcome !== 'fallback');
+    await send({engine: 'local'}, localRequest);
+    const protocol = overlay._localHelper;
+    run(failed);
+    removedSelections.length = 0;
+    const message = outcome === 'invalid path' ? {...alternative, images: ['invalid.png']}
+        : outcome === 'invalid message' ? {...alternative, provider: 'unknown'} : alternative;
+    if (outcome === 'placement error')
+        overlay._webWindowRect = () => { throw new Error('Placement failed'); };
+    protocol.report(message);
+    if (outcome === 'disposed')
+        overlay._disposed = true;
+    await overlay._webLaunch;
+    const routed = writes.find(({engine}) => engine === 'webkit')?.message;
+    if (['fallback', 'accepted', 'failed', 'cancelled', 'eof', 'stopped'].includes(outcome)) {
+        assert(routed?.provider === 'chatgpt' && routed.url === WEB_ASSISTANTS[1].webUrl &&
+            routed.images.join() === alternative.images.join() && routed.text === alternative.text,
+        'Ask instead sends the question and images to the web helper');
+    } else {
+        assert(!routed, `The Shell does not start a browser after ${outcome}`);
+    }
+    const replies = () => writes.filter(({message}) => ['web-started', 'web-failed'].includes(message.stage)).map(({message}) => message);
+    assert(overlay._localHelper === protocol && !protocol.stopped && replies().every(message => message.stage !== 'web-started'),
+        'The local answer stays open until browser acceptance');
+    const web = overlay._webHelper;
+    if (outcome === 'accepted') {
+        assert(!removedSelections.length, 'The browser can still read the PNG');
+        web.report({stage: 'accepted', handoff: routed.handoff});
+        web.report({stage: 'sent', handoff: routed.handoff});
+    } else if (outcome === 'failed' || outcome === 'cancelled') {
+        web.report({stage: outcome, handoff: routed.handoff, reason: 'attachment'});
+    } else if (outcome === 'eof') {
+        web.report(null);
+    } else if (outcome === 'stopped') {
+        overlay._stopWebHelper(web);
+    }
+    await overlay._webLaunch;
+    const reply = replies();
+    assert(reply.length === 1 && reply[0].id === alternative.id &&
+        reply[0].stage === (outcome === 'accepted' ? 'web-started' : 'web-failed'),
+    `The Shell acknowledges ${outcome} exactly once with the matching id`);
+    assert(removedSelections.includes(message.images[0]), `The Shell releases the PNG after ${outcome}`);
+}
+{
+    const {overlay, writes, send, run} = fixture();
+    await send({engine: 'local'}, localRequest);
+    run({engine: 'chromium', pid: 123});
+    overlay._localHelper.report(alternative);
+    await overlay._webLaunch;
+    const browser = overlay._webHelper;
+    const {handoff} = writes.find(({engine}) => engine === 'chromium').message;
+    browser.report({stage: 'failed', handoff, reason: 'browser-closed'});
+    run(failed);
+    browser.report(null);
+    await overlay._webLaunch;
+    assert(overlay._webHelper.engine === 'webkit' && !writes.some(({message}) => message.stage === 'web-failed'),
+        'An automatic retry keeps the local hand-off pending');
+    overlay._webHelper.report({stage: 'accepted', handoff});
+    await overlay._webLaunch;
+    assert(writes.some(({message}) => message.stage === 'web-started' && message.id === alternative.id),
+        'A retry acknowledges the original local request on acceptance');
+    overlay._webHelper.report({stage: 'sent', handoff});
+}
+{
+    const {overlay, send} = fixture();
+    await send({engine: 'local'}, localRequest);
+    const protocol = overlay._localHelper;
+    overlay._stopWebHelper(protocol);
+    removedSelections.length = 0;
+    protocol.report(alternative);
+    assert(removedSelections.includes(alternative.images[0]) && !overlay._webHelper,
+        'Paths buffered at local shutdown are removed without starting a browser');
+}
+print('Glint local helper: readiness, Ask instead acknowledgment, fallback and PNG cleanup PASS');
+
+const localSource = read('magic-pointer-local.js');
+const extract = name => localSource.slice(localSource.indexOf(`function ${name}(`),
+    localSource.indexOf('\n}', localSource.indexOf(`function ${name}(`)) + 2);
+let closed = false;
+const asked = [];
+const turn = {question: 'The local answer', askInstead: {sensitive: true}};
+const otherTurn = {question: 'Another question', askInstead: {sensitive: true}};
+const {askInstead, handOff} = new Function('record', 'send', 'selectionDirectory',
+    `let webHandoff = 0;\n${extract('setWebHandoff')}\n${extract('askInstead')}\n${extract('handOff')}\nreturn {askInstead, handOff};`)(
+    {images: [], turns: [turn, otherTurn], webHandoff: null, window: {close() { closed = true; }}},
+    message => asked.push(message), () => ({}));
+askInstead('chatgpt', turn);
+askInstead('gemini', otherTurn);
+assert(asked.length === 1 && asked[0].stage === 'ask-instead' && !closed &&
+    !turn.askInstead.sensitive && !otherTurn.askInstead.sensitive, 'Only one Ask instead hand-off is sent while the menus are insensitive');
+handOff({stage: 'web-failed', id: asked[0].id + 1});
+assert(!closed && !turn.askInstead.sensitive, 'The local process ignores a failure for a different hand-off');
+handOff({stage: 'web-failed', id: asked[0].id});
+assert(!closed && turn.askInstead.sensitive && otherTurn.askInstead.sensitive, 'A matching failure re-enables each menu');
+askInstead('gemini', otherTurn);
+assert(asked.length === 2 && asked[1].id !== asked[0].id, 'A new choice gets its own id');
+handOff({stage: 'web-started', id: asked[0].id});
+assert(!closed && !otherTurn.askInstead.sensitive, 'The local process ignores acceptance of an earlier hand-off');
+handOff({stage: 'web-started', id: asked[1].id});
+assert(closed, 'The local process closes on acknowledgment of its request');
+print('Glint local window: single hand-off, failure recovery and matching web-started acknowledgment PASS');

@@ -1,7 +1,6 @@
 """Exercise stable releases against local, temporary bare repositories."""
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +34,12 @@ class ReleaseStableTest(unittest.TestCase):
             "RELEASE_STABLE_TEST_ORIGIN": str(self.private),
             "RELEASE_STABLE_TEST_PUBLIC": str(self.public),
         }
+        self.env["ANDROMEDA_TEST_REAL_GIT"] = shutil.which("git")
+        self.env["ANDROMEDA_TEST_GIT_ROOT"] = str(self.root)
+        wrapper = self.root / "git"
+        shutil.copy2(TOOLS / "release-git-fixture.py", wrapper)
+        wrapper.chmod(0o700)
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
         self.git("init", "-q", "--bare", str(self.private), cwd=self.root)
         self.git("init", "-q", "--bare", str(self.public), cwd=self.root)
         self.git("init", "-q", "-b", "master", str(self.checkout), cwd=self.root)
@@ -47,7 +52,7 @@ class ReleaseStableTest(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "Initial private commit")
         self.old = self.git("commit-tree", "HEAD^{tree}", "-m", "Initial public release")
-        self.git("push", "-q", str(self.public), f"{self.old}:refs/heads/stable")
+        self.git("--git-dir", self.public, "fetch", "-q", self.checkout, f"{self.old}:refs/heads/stable")
         (self.checkout / "tracked.txt").write_text("Next version\n")
         self.git("commit", "-qam", "Update the existing file")
         vendor = self.checkout / "vendor"
@@ -55,7 +60,7 @@ class ReleaseStableTest(unittest.TestCase):
         (vendor / "asset.txt").write_text("Vendored content\n")
         self.git("add", "-f", "vendor/asset.txt")
         self.git("commit", "-qm", "Add the vendored file")
-        self.git("push", "-q", str(self.private), "master")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "HEAD:refs/heads/master")
 
     def git(self, *args, cwd=None):
         return subprocess.run(
@@ -104,7 +109,7 @@ class ReleaseStableTest(unittest.TestCase):
         marker = "~" + "/ct/fixture"
         (self.checkout / "tracked.txt").write_text(f"{marker}\n")
         self.git("commit", "-qam", "Add a private path")
-        self.git("push", "-q", str(self.private), "master")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "HEAD:refs/heads/master")
         self.assert_refused(f"tracked.txt:1:{marker}")
 
     def test_refuses_public_check_hit_missing_from_checkout(self):
@@ -113,7 +118,7 @@ class ReleaseStableTest(unittest.TestCase):
         blocked.write_text(f"{marker}\n")
         self.git("add", blocked.name)
         self.git("commit", "-qm", "Track a private path")
-        self.git("push", "-q", str(self.private), "master")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "HEAD:refs/heads/master")
         self.git("update-index", "--skip-worktree", blocked.name)
         blocked.unlink()
         self.assertEqual(self.git("status", "--porcelain"), "")
@@ -123,7 +128,7 @@ class ReleaseStableTest(unittest.TestCase):
         tree = self.git("rev-parse", f"{self.old}^{{tree}}")
         snapshot = self.git("commit-tree", tree, "-p", "HEAD", "-m", "Restore the public tree")
         self.git("reset", "-q", "--hard", snapshot)
-        self.git("push", "-q", str(self.private), "master")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "HEAD:refs/heads/master")
         self.assert_refused("Public stable already has this tree.")
 
     def test_test_remotes_must_be_absolute_paths(self):
@@ -147,27 +152,14 @@ class ReleaseStableTest(unittest.TestCase):
         self.assertNotIn("Public stable:", result.stdout)
         self.assertEqual(self.tip(), self.old)
 
-    def test_fetches_stable_branch_when_a_stable_tag_exists(self):
+    def test_fetches_the_latest_stable_branch(self):
         parent = self.advance_public()
-        self.git("tag", "stable", self.old, cwd=self.public)
         self.release("--yes")
         self.assertEqual(self.git("show", "-s", "--format=%P", self.tip(), cwd=self.public), parent)
 
     def test_push_refuses_a_rewound_public_branch(self):
-        parent = self.advance_public()
-        real_git = shlex.quote(shutil.which("git", path=self.env["PATH"]))
-        public = shlex.quote(str(self.public))
-        wrapper = self.root / "git"
-        # Rewind to an ancestor so a push without the lease could still fast-forward.
-        wrapper.write_text(f"""#!/bin/bash
-set -e
-if [[ $* == *' push --no-recurse-submodules '* ]]; then
-    {real_git} --git-dir={public} update-ref refs/heads/stable {self.old} {parent}
-fi
-exec {real_git} "$@"
-""")
-        wrapper.chmod(0o700)
-        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+        self.advance_public()
+        self.env["ANDROMEDA_TEST_REWIND"] = self.old
 
         result = self.release("--yes", check=False)
         self.assertEqual(self.tip(), self.old)

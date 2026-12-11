@@ -9,6 +9,7 @@ import PangoCairo from 'gi://PangoCairo';
 import * as model from '../lib/widgets/skyModel.js';
 import {environment, read} from './widget-test-utils.js';
 import {pngPixels} from './probe/probe-ext/lottiePixels.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -277,7 +278,7 @@ try {
 
 const source = read('features/desktop.js');
 const methods = source.slice(source.indexOf('    widgetApp(item)'), source.indexOf('    _popup(source)'));
-const Desktop = new Function('widgetDefinition', `return class {${methods}};`)(() => ({}));
+const Desktop = new Function('isUserSession', 'widgetDefinition', `return class {${methods}};`)(isUserSession, () => ({}));
 const desktop = new Desktop(), launched = [];
 desktop._actors = new Map(); desktop._closeFolder = () => {};
 desktop.select = item => launched.push(`select ${item.kind}`);

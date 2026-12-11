@@ -9,14 +9,16 @@ import {
     EMPTY_PASTE_PLACEMENT, emptyPasteAnchor, emptyPasteMonitor, hasOnlyTextMimetypes,
     isBlankClipboard, shouldArmEmptyPaste,
 } from '../lib/emptyPaste.js';
+import {observeInputMethodFocus} from '../lib/inputMethodFocus.js';
 import {isTerminal} from '../lib/insertText.js';
 import {NudgeCard} from '../lib/nudgeCard.js';
+import {normalizeSessionMode} from '../lib/sessionMode.js';
 
 const TITLE = 'Nothing to paste';
 const BODY = 'Copy text or an image first, then press Ctrl+V here.';
 const SHOW_MS = 4000;
 const CLIPBOARD = Meta.SelectionType.SELECTION_CLIPBOARD;
-const INPUT_FIELDS = ['_currentFocus', '_purpose', '_cursorRect'];
+const INPUT_FIELDS = ['_purpose', '_cursorRect'];
 
 function sameRect(a, b) {
     return a === b || (a && b && a.x === b.x && a.y === b.y &&
@@ -75,6 +77,13 @@ export class ClipboardEmptyPaste {
                 if (current && (!current.configurable || 'get' in current || 'set' in current))
                     throw new Error(`${field} already has an accessor or is non-configurable`);
             }
+            this._stopInputFocus = observeInputMethodFocus(this._inputMethod, () => {
+                if (this._inputFields === fields) {
+                    this._freshCaret = false;
+                    this._nudge?.hide();
+                    this._syncGrab();
+                }
+            });
             // GJS binds the input method vfuncs at class registration. Observe
             // the instance fields they write, keeping the most recent stock value.
             for (const field of INPUT_FIELDS) {
@@ -90,10 +99,7 @@ export class ClipboardEmptyPaste {
                         }
                         const previous = value;
                         value = next;
-                        if (field === '_currentFocus') {
-                            this._freshCaret = false;
-                            this._nudge?.hide();
-                        } else if (field === '_cursorRect') {
+                        if (field === '_cursorRect') {
                             if (!this._freshCaret || !sameRect(previous, next))
                                 this._nudge?.hide();
                             this._freshCaret = !!this._inputMethod._currentFocus && !!next;
@@ -106,6 +112,7 @@ export class ClipboardEmptyPaste {
             }
         } catch (error) {
             const message = `could not observe input method fields: ${error.message}`;
+            this._stopInputFocus?.();
             const errors = this._restoreInputFields(fields);
             console.warn(`Andromeda clipboard: ${[message, ...errors].join('. ')}`);
             return null;
@@ -163,7 +170,7 @@ export class ClipboardEmptyPaste {
         const window = global.display.focus_window;
         const armed = shouldArmEmptyPaste({
             enabled: !!this._inputFields,
-            sessionMode: Main.sessionMode.currentMode,
+            sessionMode: normalizeSessionMode(Main.sessionMode),
             clipboardEmpty: this._clipboardBlank,
             windowFocused: !!window,
             fullscreen: window?.is_fullscreen(),
@@ -233,6 +240,7 @@ export class ClipboardEmptyPaste {
         global.stage.disconnectObject(this);
         global.display.disconnectObject(this);
         Main.sessionMode.disconnectObject(this);
+        this._stopInputFocus();
         const errors = this._restoreInputFields(fields);
         if (errors.length)
             console.warn(`Andromeda clipboard: ${errors.join('. ')}`);

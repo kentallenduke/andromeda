@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {driveHealthState, driveName, kelvinToCelsius, newDriveHealthAlerts} from '../lib/driveHealth.js';
+import {normalizeSessionMode} from '../lib/sessionMode.js';
 
 const assert = (value, message) => {
     if (!value)
@@ -215,8 +216,8 @@ const features = new Function(`return [${entry}];`)();
 const gates = source.slice(source.indexOf('    _featureKey('), source.indexOf('    _unlockFeatureNames('));
 const sync = source.slice(source.indexOf('    _syncFeatures('), source.indexOf('    _restoreDesksSettings()'));
 const modules = new Map([['driveHealth.js', {DriveHealthFeature}]]);
-const Extension = new Function('Main', 'FEATURES', 'featureModules', 'soundThemeWrapper', 'GLib',
-    `return class {${gates}${sync}};`)(main, features, modules, {sync() {}}, GLib);
+const Extension = new Function('normalizeSessionMode', 'Main', 'FEATURES', 'featureModules', 'soundThemeWrapper', 'GLib',
+    `return class {${gates}${sync}};`)(normalizeSessionMode, main, features, modules, {sync() {}}, GLib);
 const extension = new Extension();
 let on = false;
 let changed;

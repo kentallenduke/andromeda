@@ -4,6 +4,7 @@ import GObject from 'gi://GObject';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {PhoneDevices} from '../lib/phoneDevices.js';
 import {PhoneDrives} from '../lib/phoneDrives.js';
 import {PhonePairing, phoneView, pairingNotification} from '../lib/phoneState.js';
@@ -83,20 +84,20 @@ export const PhoneFeature = GObject.registerClass({
         if (!this._enabled)
             return;
         this.devices?.setFilesEnabled?.(this.status.state === 'running' && this._settings.get_boolean('phone-files-enabled'),
-            Main.sessionMode.currentMode === 'user');
+            isUserSession(Main.sessionMode));
         // Only protocol work needs every intermediate snapshot. Discovery-only
         // bursts read their full UI state once when the idle drains.
         const devices = this._pairing.pending ? this.devices?.list ?? [] : [];
         const completed = this._pairing.sync(devices);
         if (completed)
             this._pairingFinished(completed);
-        if (Main.sessionMode.currentMode !== 'user' || this._uiIdle)
+        if (!isUserSession(Main.sessionMode) || this._uiIdle)
             return;
         const source = this._uiIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             if (this._uiIdle !== source)
                 return GLib.SOURCE_REMOVE;
             this._uiIdle = 0;
-            if (this._enabled && Main.sessionMode.currentMode === 'user') {
+            if (this._enabled && isUserSession(Main.sessionMode)) {
                 this._panel?.render();
                 this._syncPills();
                 this.emit('changed');
@@ -114,7 +115,7 @@ export const PhoneFeature = GObject.registerClass({
     _sessionChanged() {
         if (!this._enabled)
             return;
-        if (Main.sessionMode.currentMode !== 'user') {
+        if (!isUserSession(Main.sessionMode)) {
             this._drives?.disable();
             this._cancelUi();
             this.close(false);
@@ -122,7 +123,7 @@ export const PhoneFeature = GObject.registerClass({
             this.emit('changed');
         }
         this._changed();
-        if (Main.sessionMode.currentMode === 'user')
+        if (isUserSession(Main.sessionMode))
             this._drives?.enable();
     }
 
@@ -149,7 +150,7 @@ export const PhoneFeature = GObject.registerClass({
     }
 
     open(button = null) {
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || !isUserSession(Main.sessionMode))
             return;
         button ??= this._extension._features.get('taskbar')?._bars.find(bar => bar.visible)?.phone;
         if (!button?.mapped)
@@ -248,7 +249,7 @@ export const PhoneFeature = GObject.registerClass({
         const uri = await devices?.mount(id);
         const device = devices?.list.find(item => item.id === id);
         if (uri && device?.connected && device.paired && device.mountUri === uri &&
-            this._enabled && this.devices === devices && Main.sessionMode.currentMode === 'user')
+            this._enabled && this.devices === devices && isUserSession(Main.sessionMode))
             this._openUri(uri);
     }
 

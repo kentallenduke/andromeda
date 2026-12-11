@@ -11,6 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import {Switch} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {CLOCK_FACES, clockFace, allWidgets} from '../lib/desktopWidgets.js';
 import {focusAvailability} from '../lib/focusAvailability.js';
@@ -556,7 +557,7 @@ class WidgetPicker extends WidgetSurface {
             // Leave the paint stack before source initialization or actor reconciliation.
             this._contactsIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
                 this._contactsIdle = 0;
-                if (this._alive && !this._closing && this.feature._enabled && Main.sessionMode.currentMode === 'user')
+                if (this._alive && !this._closing && this.feature._enabled && isUserSession(Main.sessionMode))
                     this._releaseContacts = contactsSource.ref(() => this._queueRefresh());
                 return GLib.SOURCE_REMOVE;
             });

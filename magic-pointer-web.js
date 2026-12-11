@@ -7,7 +7,7 @@ import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 
-import {ASSISTANTS} from './lib/assistants.js';
+import {WEB_ASSISTANTS} from './lib/assistants.js';
 import {handoffFailureReason, handoffScript} from './lib/handoffScript.js';
 import {WebMemoryGuard} from './lib/webMemoryGuard.js';
 import {canOpenPopupExternally, isBlankPopup} from './lib/webPopupRules.js';
@@ -24,7 +24,7 @@ try {
     WebKit = null;
 }
 
-const PROVIDERS = Object.fromEntries(ASSISTANTS.map(provider =>
+const PROVIDERS = Object.fromEntries(WEB_ASSISTANTS.map(provider =>
     [provider.id, {name: provider.name, url: provider.webUrl}]));
 const sessions = new Map();
 let webContext = null;
@@ -127,10 +127,12 @@ if (!WebKit) {
         }
     }
 
-    function clearPending(record) {
+    function clearPending(record, reportCancel = false) {
         const request = record.pending;
         record.pending = null;
         if (request) {
+            if (reportCancel)
+                print(JSON.stringify({stage: 'cancelled', handoff: request.handoff, provider: record.provider}));
             request.cancelled = true;
             restoreClipboard(request);
         }
@@ -206,7 +208,7 @@ if (!WebKit) {
             return;
         record.released = true;
         destroyPopups(record);
-        clearPending(record);
+        clearPending(record, true);
         record.manager.unregister_script_message_handler('andromedaHandoff', null);
         record.manager.disconnect(record.handoffSignal);
         windows.delete(record.provider);
@@ -392,9 +394,9 @@ if (!WebKit) {
         // Cancel native work and the in-page controller before another request can paste.
         if (active) {
             evaluate(active.record, 'if (window.__andromedaHandoff) window.__andromedaHandoff.cancelled = true;', null);
-            clearPending(active.record);
+            clearPending(active.record, true);
         }
-        clearPending(record);
+        clearPending(record, true);
         record.view.stop_loading();
         const bytes = request.images.map(path => {
             const [ok, data] = GLib.file_get_contents(path);
@@ -419,6 +421,7 @@ if (!WebKit) {
         });
         pending.navigationStarted = true;
         record.view.load_uri(url);
+        print(JSON.stringify({stage: 'accepted', handoff: request.handoff, provider: record.provider}));
         if (TEST)
             print(JSON.stringify({id: pending.id, stage: 'request', banner: record.banner.revealed}));
     }
@@ -442,9 +445,10 @@ if (!WebKit) {
                 handOff(request);
             } catch (error) {
                 console.warn(`Glint website: ${error.message}`);
-                if (request?.signIn === true)
+                if (request?.handoff)
                     print(JSON.stringify({stage: 'failed', handoff: request.handoff,
-                        provider: request.provider, reason: handoffFailureReason(error.message)}));
+                        provider: request.provider, reason: handoffFailureReason(error.message),
+                        image: request.images?.[0]}));
             }
             read();
         });

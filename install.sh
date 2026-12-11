@@ -94,17 +94,35 @@ install_dependencies() {
         python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow
         gstreamer1-plugins-good pipewire-gstreamer git curl)
     local optional=(python3-openvino ddcutil)
-    if ! command -v dnf >/dev/null; then
+    local install
+    if command -v dnf >/dev/null; then
+        install=(sudo dnf install -y)
+    elif command -v pacman >/dev/null; then
+        install=(sudo pacman -S --needed --noconfirm)
+        # CachyOS package names (check), including ddcutil. OpenVINO availability (check).
+        packages=(meson glib2 python gjs rust gcc python-cairo python-gobject librsvg python-numpy
+            python-pillow gst-plugins-good gst-plugin-pipewire git curl iw nftables)
+        optional=(ddcutil)
+    elif command -v apt-get >/dev/null; then
+        install=(sudo apt-get install -y)
+        # Ubuntu package names (check).
+        packages=(meson libglib2.0-bin python3 gjs cargo rustc gcc python3-cairo python3-gi gir1.2-rsvg-2.0
+            python3-numpy python3-pil gstreamer1.0-plugins-good gstreamer1.0-pipewire git curl iw nftables)
+        optional=()
+    else
         printf 'Install these packages, then rerun with --skip-deps.\n%s\nOptional packages: %s\n' \
             "${packages[*]}" "${optional[*]}" >&2
         return 1
     fi
 
     echo 'Installing build packages'
-    run sudo dnf install -y "${packages[@]}"
+    if [[ ${install[1]} == apt-get ]]; then
+        run sudo apt-get update
+    fi
+    run "${install[@]}" "${packages[@]}"
     local package
     for package in "${optional[@]}"; do
-        if ! run sudo dnf install -y "$package"; then
+        if ! run "${install[@]}" "$package"; then
             printf 'Could not install optional package %s.\n' "$package" >&2
         fi
     done
@@ -316,6 +334,84 @@ uninstall() {
     fi
 }
 
+install_layered() (
+    local version_id arch
+    # shellcheck source=/dev/null
+    version_id=$(. /etc/os-release && printf '%s' "${VERSION_ID:-}") || version_id=
+    arch=$(uname -m)
+    local no_asset="The latest Andromeda release has no single RPM for Fedora ${version_id:-unknown} on $arch."
+    if [[ $arch != x86_64 || ! $version_id =~ ^[0-9]+$ ]]; then
+        echo "$no_asset" >&2
+        return 1
+    fi
+
+    local -a request=(curl -q -fsL --proto '=https' --proto-redir '=https')
+    local api=https://api.github.com/repos/kentallenduke/andromeda/releases/latest
+    local rpm='<downloaded-rpm>' temp release asset name url digest
+    if [[ $dry_run == true ]]; then
+        run "${request[@]}" "$api"
+    else
+        temp=$(mktemp -d) || return 1
+        trap 'rm -rf -- "${temp:?}"' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        if ! "${request[@]}" "$api" -o "$temp/release.json"; then
+            echo 'Could not load the latest Andromeda release from GitHub.' >&2
+            return 1
+        fi
+        release=$temp/release.json
+        if ! asset=$(python3 -I - "$release" "$version_id" 2>/dev/null <<'PY'
+import json
+import re
+import sys
+from urllib.parse import urlsplit
+
+with open(sys.argv[1]) as response:
+    assets = json.load(response)['assets']
+pattern = rf'andromeda-[0-9][A-Za-z0-9._+~^]*-[A-Za-z0-9._+~^]+\.fc{sys.argv[2]}\.x86_64\.rpm'
+matches = [asset for asset in assets if re.fullmatch(pattern, asset['name'])]
+if len(matches) != 1:
+    sys.exit(1)
+asset = matches[0]
+url = asset['browser_download_url']
+digest = asset.get('digest') or '-'
+if urlsplit(url).scheme != 'https' or not re.fullmatch(r'https://[^\s]+', url):
+    sys.exit(1)
+if digest != '-' and not re.fullmatch(r'sha256:[a-fA-F0-9]{64}', digest):
+    sys.exit(1)
+print(asset['name'], url, digest.lower())
+PY
+        ); then
+            echo "$no_asset" >&2
+            return 1
+        fi
+        read -r name url digest <<< "$asset"
+        rpm=$temp/$name
+        if ! "${request[@]}" "$url" -o "$rpm"; then
+            echo 'Could not download the Andromeda RPM from GitHub.' >&2
+            return 1
+        fi
+        if [[ $digest != - ]] && ! python3 -I -c '
+import hashlib
+import sys
+
+with open(sys.argv[1], "rb") as rpm:
+    sys.exit(hashlib.file_digest(rpm, "sha256").hexdigest() != sys.argv[2])
+' "$rpm" "${digest#sha256:}"; then
+            echo 'The downloaded Andromeda RPM does not match the SHA-256 digest from GitHub.' >&2
+            return 1
+        fi
+    fi
+
+    if [[ -f /usr/share/andromeda/packaged-rpm ]]; then
+        run sudo rpm-ostree uninstall andromeda "--install=$rpm" || return
+    else
+        run sudo rpm-ostree install "$rpm" || return
+        enable_andromeda
+    fi
+    echo 'Restart your computer to apply the Andromeda RPM.'
+)
+
 main() {
     set -euo pipefail
     local dry_run=false skip_deps=false build_only=false uninstall_requested=false
@@ -359,6 +455,10 @@ main() {
         fi
     else
         local mount_options
+        if command -v rpm-ostree >/dev/null && [[ -e /run/ostree-booted ]]; then
+            install_layered
+            return
+        fi
         if command -v rpm-ostree >/dev/null ||
             { mount_options=$(findmnt -n -o OPTIONS -T /usr 2>/dev/null) && [[ ,$mount_options, == *,ro,* ]]; }; then
             echo 'This installer writes to /usr, which is read-only on atomic systems such as Silverblue and Bazzite.' >&2

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Andromeda
+NoDisplay=true
+DBusActivatable=true
+Exec=gjs -m /usr/libexec/andromeda/promotion-notify.js --gapplication-service
+Icon=/usr/share/gnome-shell/extensions/andromeda@kent/icons/andromeda-app-about.svg

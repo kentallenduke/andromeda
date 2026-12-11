@@ -12,6 +12,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {choiceSettings, normalizeChoices, SetupDialog} from './setupDialog.js';
 import {setupSoundTheme} from './soundTheme.js';
 import {adminArgv} from '../lib/adminHelper.js';
@@ -105,7 +106,7 @@ export class SetupGate {
     }
 
     syncSessionMode() {
-        if (Main.sessionMode.currentMode === 'user') {
+        if (isUserSession(Main.sessionMode)) {
             this._panel?.show();
             if (this._panel && !Main.layoutManager._startingUp)
                 this._queueNotification();
@@ -143,11 +144,11 @@ export class SetupGate {
     }
 
     _queueNotification() {
-        if (!this._enabled || notifiedThisRun || this._notificationIdle || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || notifiedThisRun || this._notificationIdle || !isUserSession(Main.sessionMode))
             return;
         this._notificationIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._notificationIdle = 0;
-            if (this._enabled && Main.sessionMode.currentMode === 'user' && !notifiedThisRun &&
+            if (this._enabled && isUserSession(Main.sessionMode) && !notifiedThisRun &&
                 this.settings.get_string('setup-stage') !== 'finished') {
                 const ready = this.settings.get_string('setup-stage') === 'ready';
                 const notification = this._notify(ready ? 'Your Andromeda setup is ready'
@@ -183,12 +184,12 @@ export class SetupGate {
 
     _queueDialog(rerun = false) {
         const canOpen = () => (this.settings.get_string('setup-stage') === 'finished') === rerun;
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user' || this._dialog || this._openTimeout ||
+        if (!this._enabled || !isUserSession(Main.sessionMode) || this._dialog || this._openTimeout ||
             !canOpen())
             return;
         this._openTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 25, () => {
             this._openTimeout = 0;
-            if (!this._enabled || Main.sessionMode.currentMode !== 'user' || !canOpen())
+            if (!this._enabled || !isUserSession(Main.sessionMode) || !canOpen())
                 return GLib.SOURCE_REMOVE;
             this._removeNotification();
             const dialog = new SetupDialog({stage: this.settings.get_string('setup-stage'),

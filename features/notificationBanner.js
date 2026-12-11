@@ -2,12 +2,15 @@ import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {isDisposed} from '../lib/a11y.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {BANNER_DECAY, NotificationBannerTimer, notificationBannerBudget} from '../lib/notificationBannerTimer.js';
+import {ScreenSharing} from '../lib/screenSharing.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const APPEAR = [0.4, 0, 0.2, 1];
 const DISAPPEAR = [0.8, 0, 0.6, 1];
@@ -22,11 +25,17 @@ const {State, Urgency} = MessageTray;
 export class NotificationBanner {
     constructor(tray) {
         this._tray = tray;
+        this._heldBanners = new Set();
+        this._pendingSharingSummary = null;
+        this._sharingSummary = null;
+        this._screenSharing = new ScreenSharing(() => this._sharingStarted(),
+            recordingOnly => this._releaseBanners(recordingOnly));
     }
 
     enable() {
         const tray = this._tray;
         const bin = this._bin = tray._bannerBin;
+        const tracker = this._cursorTracker = global.backend.get_cursor_tracker();
         this._injections = new InjectionManager();
         this._timer = new NotificationBannerTimer(() => {
             if (isDisposed(tray) || isDisposed(bin))
@@ -49,7 +58,7 @@ export class NotificationBanner {
         tray._pointerInNotification = false;
         tray._updateNotificationTimeout(0);
         bin.connectObject('notify::hover', () => {
-            const [point] = global.backend.get_cursor_tracker().get_pointer();
+            const [point] = tracker.get_pointer();
             const atRest = this._pointerAtRest(point.x, point.y);
             if (bin.hover) {
                 this._popUnderHover = atRest;
@@ -61,6 +70,16 @@ export class NotificationBanner {
                     this._restX = this._restY = null;
             }
             this._syncTimer();
+        }, this);
+        tracker.connectObject('position-invalidated', () => {
+            // A grab on a banner child can keep LEAVE from reaching the bin.
+            if (!bin.hover || !bin.mapped || !Number.isFinite(bin.allocation.x1))
+                return;
+            const [point] = tracker.get_pointer();
+            const {origin, size} = bin.get_transformed_extents();
+            if (point.x < origin.x || point.y < origin.y ||
+                point.x >= origin.x + size.width || point.y >= origin.y + size.height)
+                bin.set_hover(false);
         }, this);
         bin.connectObject('captured-event', (_actor, event) => {
             if (this._popUnderHover && event.type() === Clutter.EventType.MOTION) {
@@ -94,6 +113,8 @@ export class NotificationBanner {
             this._move(original, true, true, first);
         });
         override('_hideNotification', (original, [animate]) => {
+            if (this._screenSharing.active && !this._showsWhileSharing(tray._notification))
+                animate = false;
             this._stopTimer();
             this._move(() => original.call(tray, animate), false, animate);
         });
@@ -130,6 +151,7 @@ export class NotificationBanner {
             this._restartTimer(false);
             bin.queue_relayout();
         }
+        this._screenSharing.enable(global.backend.get_remote_access_controller(), Main.panel.statusArea);
     }
 
     _pointerAtRest(x, y) {
@@ -142,7 +164,7 @@ export class NotificationBanner {
         if (banner === this._banner)
             return;
         this._banner = banner;
-        const [point] = global.backend.get_cursor_tracker().get_pointer();
+        const [point] = this._cursorTracker.get_pointer();
         this._restX = point.x;
         this._restY = point.y;
         this._popUnderHover = false;
@@ -204,14 +226,119 @@ export class NotificationBanner {
             this._timer.sync(this._paused(), this._budget());
     }
 
+    _showsWhileSharing(notification) {
+        return notification.urgency === Urgency.CRITICAL || notification.forFeedback;
+    }
+
+    _sharingStarted() {
+        const tray = this._tray;
+        this._pendingSharingSummary = null;
+        if (this._sharingSummary && tray._notification !== this._sharingSummary)
+            this._sharingSummary.destroy();
+        if (tray._notificationState === State.HIDING && !this._showsWhileSharing(tray._notification))
+            this.settleMotion();
+        tray._updateState();
+    }
+
+    _dropHeldBanner(notification) {
+        this._heldBanners.delete(notification);
+        notification.disconnectObject(this);
+    }
+
+    _holdQueuedBanners() {
+        const tray = this._tray;
+        const queue = tray._notificationQueue;
+        tray._notificationQueue = queue.filter(notification => {
+            if (this._showsWhileSharing(notification)) {
+                if (this._heldBanners.has(notification))
+                    this._dropHeldBanner(notification);
+                return true;
+            }
+            if (!notification.acknowledged && notification.source.policy.showBanners &&
+                !this._heldBanners.has(notification)) {
+                this._heldBanners.add(notification);
+                notification.connectObject('destroy', () => this._dropHeldBanner(notification),
+                    'notify::acknowledged', () => {
+                        if (notification.acknowledged)
+                            this._dropHeldBanner(notification);
+                    }, this);
+            }
+            return false;
+        });
+        if (tray.queueCount !== queue.length)
+            tray.emit('queue-changed');
+    }
+
+    _clearHeldBanners() {
+        for (const notification of this._heldBanners)
+            notification.disconnectObject(this);
+        this._heldBanners.clear();
+    }
+
+    _releaseBanners(recordingOnly) {
+        const count = this._heldBanners.size;
+        this._clearHeldBanners();
+        if (!count || !isUserSession(Main.sessionMode))
+            return;
+
+        if (!MessageTray.getSystemSource().policy.showBanners)
+            return;
+
+        let title;
+        if (recordingOnly)
+            title = count === 1 ? '1 notification arrived while you were recording'
+                : `${count} notifications arrived while you were recording`;
+        else
+            title = count === 1 ? '1 notification arrived while you were sharing'
+                : `${count} notifications arrived while you were sharing`;
+        this._pendingSharingSummary = title;
+        this._postSharingSummary();
+    }
+
+    _postSharingSummary() {
+        const tray = this._tray;
+        // Leave queued critical and feedback banners ahead of the summary.
+        if (!this._pendingSharingSummary || tray._updatingState || tray.queueCount)
+            return;
+
+        const title = this._pendingSharingSummary;
+        this._pendingSharingSummary = null;
+        const source = MessageTray.getSystemSource();
+        if (!isUserSession(Main.sessionMode) || !source.policy.showBanners)
+            return;
+
+        const summary = this._sharingSummary = new MessageTray.Notification({source, title,
+            isTransient: true, urgency: Urgency.NORMAL});
+        summary.connectObject('destroy', () => { this._sharingSummary = null; }, this);
+        source.addNotification(summary);
+        // Stock expires transient banners after display. A full queue can reject one.
+        if (this._sharingSummary === summary && tray._notification !== summary &&
+            !tray._notificationQueue.includes(summary))
+            summary.destroy();
+    }
+
     _updateState(original) {
         const tray = this._tray;
+        // Bound source handlers can queue a banner even during a stock update.
+        if (this._screenSharing.active)
+            this._holdQueuedBanners();
         const wasVisible = tray._notificationState !== State.HIDDEN;
         original.call(tray);
+        if (tray._updatingState)
+            return;
+        // Expiry sets a flag and calls _updateState again. If stock is blocked,
+        // it will pick up the flag when it can update again.
+        if (this._screenSharing.active && !tray._notificationExpired &&
+            (tray._notificationState === State.SHOWING || tray._notificationState === State.SHOWN) &&
+            !this._showsWhileSharing(tray._notification)) {
+            tray._expireNotification();
+            return;
+        }
         // With no animation, hide can finish inside the stock update's
         // reentrancy guard. Advance the queue once that update has returned.
-        if (wasVisible && tray._notificationState === State.HIDDEN && tray.queueCount && !tray._updatingState)
-            original.call(tray);
+        if (wasVisible && tray._notificationState === State.HIDDEN && tray.queueCount)
+            this._updateState(original);
+        this._postSharingSummary();
     }
 
     _move(stock, showing, animate, first = false) {
@@ -290,11 +417,18 @@ export class NotificationBanner {
         if (!injections)
             return;
         this._injections = null;
+        this._screenSharing.disable();
+        this._clearHeldBanners();
+        this._pendingSharingSummary = null;
         this._stopTimer();
         injections.clear();
+        this._cursorTracker.disconnectObject(this);
         global.stage.disconnectObject(this);
-        if (isDisposed(tray) || isDisposed(bin))
+        if (isDisposed(tray) || isDisposed(bin)) {
+            this._sharingSummary?.disconnectObject(this);
+            this._sharingSummary = null;
             return;
+        }
         tray.disconnectObject(this);
         bin.disconnectObject(this);
         this._notification?.disconnectObject(this);
@@ -316,5 +450,6 @@ export class NotificationBanner {
         } else if (tray._notificationState === State.SHOWN && tray._notification.urgency !== Urgency.CRITICAL) {
             tray._updateNotificationTimeout(STOCK_DECAY);
         }
+        this._sharingSummary?.destroy();
     }
 }

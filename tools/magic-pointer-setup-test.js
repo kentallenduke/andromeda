@@ -5,7 +5,7 @@ import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 
-import {ASSISTANTS, paletteRGB} from '../lib/assistants.js';
+import {ASSISTANTS, WEB_ASSISTANTS, assistantIcon, paletteRGB} from '../lib/assistants.js';
 import {cubicBezier} from '../lib/easing.js';
 import {visionRowSubtitle} from '../lib/magicPointerVision.js';
 
@@ -76,6 +76,41 @@ const moduleBody = path => read(path).replace(/^import .*;\n/gm, '').replace(/^e
     assert(key('ISO_Left_Tab') === Clutter.EVENT_STOP && navigation[1] === TAB_BACKWARD && second.keyboard &&
         card.restyles === 0, 'reverse navigation still works after returning focus to the card');
     print('Glint setup keyboard focus PASS');
+}
+
+{
+    class Widget {
+        constructor(props) { Object.assign(this, props); this.children = []; }
+        add_child(child) { this.children.push(child); }
+        add_accessible_state() {}
+        remove_accessible_state() {}
+        add_style_class_name() {}
+        remove_style_class_name() {}
+        add_style_pseudo_class() {}
+        remove_style_pseudo_class() {}
+        connect(_signal, callback) { this.click = callback; }
+    }
+    let discovered;
+    const Setup = new Function('Gio', 'St', 'Atk', 'Clutter', 'Main', 'GObject', 'moduleUrl',
+        'ASSISTANTS', 'WEB_ASSISTANTS', 'assistantIcon', 'isUserSession', 'checkLocalModels',
+        moduleBody('features/magicPointerSetup.js').replaceAll('import.meta.url', 'moduleUrl') +
+        '\nreturn MagicPointerSetup;')(Gio, {Widget, BoxLayout: Widget, Icon: Widget, Label: Widget, Button: Widget},
+        {StateType: {}, Role: {}}, {Orientation: {}, ActorAlign: {}, BinLayout: Widget},
+        {sessionMode: {}}, {registerClass: cls => cls}, import.meta.url, ASSISTANTS, WEB_ASSISTANTS,
+        assistantIcon, () => true, () => new Promise(resolve => { discovered = resolve; }));
+    for (const provider of [ASSISTANTS.at(-1), WEB_ASSISTANTS[0]]) {
+        const setup = new Setup({});
+        setup._provider = provider;
+        setup._content = new Widget();
+        setup._providers(() => {});
+        const [rows] = setup._content.children;
+        rows.children[0].click();
+        discovered({models: [{id: 'test'}]});
+        await Promise.resolve();
+        assert(rows.children.filter(button => button.accessible_name === 'Local model').length === 1,
+            'discovery adds exactly one Local model row after the user selects a web assistant');
+    }
+    print('Glint setup Local model discovery and selection race PASS');
 }
 
 let now = 1000;

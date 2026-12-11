@@ -259,7 +259,12 @@ class SettingsWindow extends Adw.ApplicationWindow {
                 if (!active)
                     return;
                 this._cancelRowWait = null;
-                const target = entry.aboutSection === 'updates'
+                if (entry.id === 'promotion-review') {
+                    this._pages.reviewPromotion();
+                    return;
+                }
+                const target = entry.aboutSection === 'promotion' ? findRow(entry.id, page, [], true)
+                    : entry.aboutSection === 'updates'
                     ? findRow(entry.title, page) ?? findRow('update-status', page, [], true)
                     : findRow('publish-update', page, [], true) ?? findRow('Developer mode', page);
                 this._focusTarget(target);

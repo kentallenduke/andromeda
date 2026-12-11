@@ -29,6 +29,14 @@ for (const [monitorScale, uiScale] of [[1, 1], [5 / 3, 1], [2, 2]]) {
             }
         }
     }
+    for (const [textScale, height, width, glint] of [[1, 28, 36, 36], [1.25, 33, 40, 36], [1.5, 38, 44, 40]]) {
+        const size = 16 * textScale * uiScale;
+        const minimumWidth = (textScale === 1.5 ? 38 : 36) * uiScale;
+        const tray = [100, 0, width * uiScale, height * uiScale];
+        const neighbour = [200, 0, glint * uiScale, height * uiScale];
+        assert(trayGeometry(size, size, tray, neighbour, 'magic-pointer', uiScale, minimumWidth, 4 * uiScale).fits,
+            `${monitorScale}/${textScale}: tray and Glint fit the compact panel`);
+    }
 }
 
 const panelArrival = read('tools/probe/panelArrival.js');

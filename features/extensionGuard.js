@@ -8,6 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {checkPolkitAction} from '../lib/adminHelper.js';
 import {ALLOWED_EXTENSIONS, BLOCKED_EXTENSIONS, DEVELOPER_MODE, FEATURE_KEYS,
     guardPreferences, isBlocked, UNSUPPORTED_EXTENSION_ACTION, UNTESTED_EXTENSIONS, WARNINGS_SHOWN}
@@ -36,7 +37,7 @@ function isRunning(extension) {
 }
 
 function canAuthenticate() {
-    return Main.sessionMode.currentMode === 'user' && !Main.sessionMode.isLocked;
+    return isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked;
 }
 
 export class ExtensionGuardFeature {

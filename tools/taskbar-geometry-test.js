@@ -4,10 +4,31 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
 const {appWindowRadius} = require('../lib/appWindowShape.js');
+const {isUserSession} = require('../lib/sessionMode.js');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
-const geometry = new Function(`${read('lib/taskbarGeometry.js').replace(/^export /gm, '')}
-return {taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRects, bottomDrawerX, TASKBAR_START_INSET};`)();
-const {taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRects, bottomDrawerX, TASKBAR_START_INSET} = geometry;
+const geometry = new Function(`${read('lib/barSize.js').replace(/^export /gm, '')}
+${read('lib/taskbarGeometry.js').replace(/^import .*;\n|^export /gm, '')}
+return {COMPACT, NORMAL, taskbarPlateOffset, taskbarTable, taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRects,
+    bottomDrawerX, TASKBAR_START_INSET};`)();
+const {COMPACT, NORMAL, taskbarPlateOffset, taskbarTable, taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRects,
+    bottomDrawerX, TASKBAR_START_INSET} = geometry;
+{
+    const osdPosition = read('features/osd.js').match(/^export function bottomOsdPosition\([\s\S]*?^}/m)[0];
+    const Main = {sessionMode: {currentMode: 'user'}};
+    const position = new Function('isUserSession', 'Main', 'taskbarEdge', 'taskbarTable',
+        `${osdPosition.replace('export ', '')}\nreturn bottomOsdPosition;`)(isUserSession, Main, taskbarEdge, taskbarTable);
+    const monitor = {x: -1280, y: 40, width: 1280, height: 800};
+    for (const scale of [1, 2]) {
+        assert.deepEqual(position(monitor, 80, 38, scale, {get_boolean: () => true,
+            get_string: key => key === 'bar-size' ? 'normal' : 'bottom'}),
+            [-680, 802 - 68 * scale]);
+        assert.deepEqual(position(monitor, 80, 38, scale, {get_boolean: () => true, get_string: () => 'right'}),
+            [-680, 802 - 48 * scale]);
+    }
+    assert.deepEqual(position(monitor, 80, 38, 1, {get_boolean: () => true,
+        get_string: key => key === 'bar-size' ? 'auto' : 'bottom'}),
+        [-680, 754], 'The OSD uses its monitor’s bar thickness');
+}
 {
     const first = {start: 0, end: 48, slotStart: -8, slotEnd: 56};
     const second = {start: 64, end: 112, slotStart: 56, slotEnd: 120};
@@ -60,9 +81,9 @@ for (const value of ['bottom', 'left', 'right', '', 'unknown'])
 for (const origin of [{x: 0, y: 0}, {x: -1920, y: 240}]) {
     const monitor = {...origin, width: 1920, height: 1080};
     for (const top of [0, 32]) {
-        const bottom = barRestingRect(monitor, 'bottom', 56, top);
-        const left = barRestingRect(monitor, 'left', 56, top);
-        const right = barRestingRect(monitor, 'right', 56, top);
+        const bottom = barRestingRect(monitor, 'bottom', NORMAL.thickness, top);
+        const left = barRestingRect(monitor, 'left', NORMAL.thickness, top);
+        const right = barRestingRect(monitor, 'right', NORMAL.thickness, top);
         assert.deepEqual(bottom, {x: origin.x, y: origin.y + 1024, width: 1920, height: 56});
         assert.deepEqual(left, {x: origin.x, y: origin.y + top, width: 56, height: 1080 - top});
         assert.deepEqual(right, {x: origin.x + 1864, y: origin.y + top, width: 56, height: 1080 - top});
@@ -135,6 +156,18 @@ Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
 const source = read('features/taskbar.js');
 const taskbar = source.slice(source.indexOf('class Taskbar extends'), source.indexOf('export class TaskbarFeature'));
 const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
+const appPlateSetup = source.match(/^        this\._iconPlate = new IconPlate[\s\S]*?(?=^        this\._plate =)/m)[0];
+const createAppPlate = new Function('IconPlate', `return function (bar, inOverflow) {
+    const sizes = bar._sizes, app = {};
+    ${appPlateSetup}
+    return this._iconPlate;
+};`)(class {
+    translation_x = 0;
+    translation_y = 0;
+
+    constructor(_app, diameter) { this._diameter = diameter; }
+    set_translation(x, y) { this.translation_x = x; this.translation_y = y; }
+});
 {
     class ActorBox {
         constructor(bounds) { Object.assign(this, bounds); }
@@ -146,7 +179,6 @@ const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
     const methods = ['_pickEdgeTargets', '_pickTargetZones'].map(name =>
         taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
     const bar = new Function('Clutter', 'Graphene', 'St', 'global', 'edgeHitZones', `
-        const BAR_HEIGHT = 56;
         return {${methods}};`)({ActorBox}, {Point3D}, {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
         {stage: {}}, edgeHitZones);
     const actor = (name, start, end) => ({mapped: true, should_pick: () => true, has_allocation: () => true,
@@ -157,7 +189,7 @@ const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
     const deskPill = {...actor('desk', 411, 443), present: false};
     const deskSlot = {...actor('desk slot', 400, 448), child: deskPill};
     const phoneSlot = {child: {mapped: false}};
-    Object.assign(bar, {_side: true, _centered: true, has_allocation: () => true,
+    Object.assign(bar, {_sizes: NORMAL, _side: true, _centered: true, has_allocation: () => true,
         launcher: actor('launcher', 8, 76), deskPill, deskSlot, phoneSlot,
         row: {mapped: true, get_children: () => [phoneSlot, deskSlot]}});
     const boxes = [];
@@ -207,25 +239,26 @@ const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
         previous = actor;
     }
 }
-const methods = ['_sideLauncherLead', '_rowLead', '_rowBudget', '_rowCapacity', '_rowOffsets', '_iconBounds', '_appSlots', 'syncIconPhase',
+const methods = ['_sideLauncherLead', '_rowLead', '_rowBudget', '_rowCapacity', '_rowOffsets', '_iconBounds', 'iconGeometry',
+    '_appSlots', 'syncIconPhase',
     '_dropPosition', '_syncContentStyle', '_rowStart', '_alignmentOrigin', '_setAlignmentOffset',
     '_startAlignmentSlide', '_slideAlignmentOffset', '_slideOffset', '_finishAlignmentSlide', '_releaseRowFit'].map(name =>
     taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
 let area, rowScale = 1;
 const fractionalScale = 1.6666667;
-const Bar = new Function('St', 'global', 'Main', 'getAppFromSource', 'visibleApp', 'TASKBAR_START_INSET', `
-    const ROW_START = 76, SIDE_LAUNCHER_MARGIN = 5;
-    const APP_PITCH = 64, APP_ICON_SIZE = 40, APP_BUTTON_SIZE = 48;
+const Bar = new Function('St', 'global', 'Main', 'getAppFromSource', 'visibleApp', 'TASKBAR_START_INSET', 'NORMAL', 'COMPACT', `
     const ALIGNMENT_DURATION = 500, EMPHASIZED_DECELERATE = [0.05, 0.7, 0.1, 1];
     const motionTimeline = (_actor, options) => ({...options, start() {}});
     const stopMotionTimeline = timeline => { timeline.stopped = true; };
     const Clutter = {TextDirection: {RTL: 1}};
+    const Mtk = {Rectangle: function (rect) { return rect; }};
     ${snapIconPlate}
-    return class {${methods}};`)(
+    return class { _sizes = NORMAL; _plateOffset = {x: 0, y: 0}; ${methods}};`)(
     {ThemeContext: {get_for_stage: () => ({scale_factor: rowScale})}},
     {stage: {}, settings: {is_writable: () => true},
         display: {get_n_monitors: () => 2, get_monitor_scale: () => fractionalScale}},
-    {layoutManager: {monitors: [{}, {}], getWorkAreaForMonitor: () => area}}, value => value, () => true, TASKBAR_START_INSET);
+    {layoutManager: {monitors: [{}, {}], getWorkAreaForMonitor: () => area}},
+    value => value, () => true, TASKBAR_START_INSET, NORMAL, COMPACT);
 const slot = (width, height, app) => ({visible: true, child: {app, translation_x: 0, translation_y: 0},
     get_preferred_width: () => [width, width], get_preferred_height: () => [height, height]});
 const app = {is_window_backed: () => false, get_id: () => 'fixture'};
@@ -307,6 +340,47 @@ for (const [side, rtl] of [[false, false], [false, true], [true, false]]) {
     titleButton.translation_x = 0;
     assert.deepEqual(bar._iconBounds(titleButton, true), rest, 'minimize uses the resting bounds after the slide');
 }
+for (const scale of [1, 2]) {
+    rowScale = scale;
+    const monitor = {x: -1280, y: 40, width: 1280, height: 800};
+    const {thickness, appButton, iconPlate, pitch, indicator} = COMPACT;
+    const buttonSize = appButton * scale;
+    for (const edge of ['bottom', 'left', 'right']) {
+        const rect = barRestingRect(monitor, edge, thickness * scale);
+        const side = edge !== 'bottom';
+        for (const titled of side ? [false] : [false, true]) {
+            const buttonWidth = titled ? 108 * scale : buttonSize;
+            const slotWidth = titled ? buttonWidth + 4 * scale : (side ? rect.width : pitch * scale);
+            const familySlot = slot(slotWidth, (side ? pitch : appButton) * scale, app);
+            const target = Object.assign(familySlot.child, {_slot: familySlot,
+                get_preferred_width: () => [buttonWidth, buttonWidth],
+                get_preferred_height: () => [buttonSize, buttonSize]});
+            const bar = Object.assign(new Bar(), {_sizes: COMPACT, _plateOffset: taskbarPlateOffset(COMPACT, edge, scale),
+                _side: side, _centered: true, _launcherSlotLength: COMPACT.sideLauncherHeight * scale,
+                _restingRect: rect, width: rect.width, height: rect.height,
+                _content: {translation_x: 0, translation_y: 0},
+                row: {get_children: () => [familySlot], translation_x: 0, get_text_direction: () => 0,
+                    get_preferred_width: () => [slotWidth, slotWidth],
+                    get_preferred_height: () => [pitch * scale, pitch * scale]}});
+            for (const rtl of [false, true]) {
+                bar.row.get_text_direction = () => Number(rtl);
+                const bounds = bar._iconBounds(target);
+                const plate = bar.iconGeometry(target, titled);
+                assert.deepEqual([plate.width, plate.height], [iconPlate * scale, iconPlate * scale]);
+                const innerInset = side ? (edge === 'left' ? rect.x + rect.width - plate.x - plate.width : plate.x - rect.x)
+                    : plate.y - rect.y;
+                assert.equal(innerInset, 2 * scale, `${edge}: plate starts 2 dp from the inner edge`);
+                const lineOuterInset = (thickness - appButton) / 2 - indicator.offset;
+                assert.equal(lineOuterInset, 2);
+                const lineInnerInset = (thickness - lineOuterInset - indicator.thickness) * scale;
+                assert.equal(lineInnerInset - innerInset - plate.width, 2 * scale, `${edge}: running line clearance`);
+                if (!side)
+                    assert.equal(plate.x, bounds.x + (rtl ? buttonWidth - 30 * scale : 2 * scale));
+            }
+        }
+    }
+}
+rowScale = 1;
 for (const edge of ['bottom', 'left', 'right']) {
     const bar = new Bar();
     const side = edge !== 'bottom';
@@ -425,13 +499,13 @@ for (const edge of ['bottom', 'left', 'right']) {
         const monitor = {index: 1, x: -1600, y: 240};
         const popup = {mapped: true, has_allocation: () => true, get_transition: () => null};
         let idle, scaleIndex;
-        const bar = new Function('St', 'global', 'Main', 'GLib', `
+        const bar = new Function('St', 'global', 'Main', 'GLib', 'COMPACT', `
             ${snapIconPlate}
             return {${syncPhase}, ${queueOverflowPhase}};`)(
             {ThemeContext: {get_for_stage: () => ({scale_factor: stScale})}},
             {display: {get_n_monitors: () => 2, get_monitor_scale(index) { scaleIndex = index; return scale; }}},
             {layoutManager: {findMonitorForActor(actor) { assert.equal(actor, popup); return monitor; }}},
-            {idle_add(_priority, callback) { idle = callback; return 1; }});
+            {idle_add(_priority, callback) { idle = callback; return 1; }}, COMPACT);
         const bounds = {x: monitor.x + 137, y: monitor.y + 91, width: 48 * stScale, height: 48 * stScale};
         const phaseScale = scale / stScale;
         const aligned = origin => Math.abs(origin - Math.round(origin)) < 1e-6;
@@ -440,7 +514,8 @@ for (const edge of ['bottom', 'left', 'right']) {
         const plateSize = Math.round(diameter * scale);
         const plate = {_diameter: diameter, _plateEdge: {}, setDeviceScale(deviceScale) { this.scale = deviceScale; },
             setPlateAlignmentOffset(x, y) { this.offset = [x, y]; }};
-        Object.assign(bar, {monitorIndex: 0, _monitor: monitor, _iconBounds: () => bounds,
+        Object.assign(bar, {monitorIndex: 0, _monitor: monitor, _sizes: NORMAL, _plateOffset: {x: 0, y: 0},
+            _iconBounds: () => bounds,
             buttons: new Map([['fixture', {_iconPlate: plate}]]), *_allButtons() { yield* this.buttons.values(); }});
         const centers = [bounds.x - monitor.x + bounds.width / 2, bounds.y - monitor.y + bounds.height / 2];
         for (const shape of ['circle', 'square', 'arch', 'cookie4', 'cookie7']) {
@@ -462,20 +537,47 @@ for (const edge of ['bottom', 'left', 'right']) {
         bar.syncIconPhase();
         assert.deepEqual([plate.translation_x, plate.translation_y, ...plate.offset], [0, 0, 0, 0]);
 
-        Object.assign(plate, {mapped: true, offset: null, has_allocation: () => true,
-            get_transformed_position: () => [bounds.x, bounds.y], get_transformed_size: () => [bounds.width, bounds.height],
-            setPlateDeviceScale(deviceScale) { this.maskScale = deviceScale; },
-            setDeviceScale() { assert.fail('overflow must preserve the artwork device scale'); }});
         bar._overflowMenu = {actor: popup, isOpen: true};
-        bar._overflowButtons = bar.buttons;
-        bar._queueOverflowIconPhase();
-        assert.equal(plate.offset, null, 'overflow alignment waits for the idle');
-        idle();
-        assert.equal(scaleIndex, monitor.index, 'overflow uses the popup monitor');
-        assert.equal(plate.maskScale, scale);
-        assert.deepEqual([plate.translation_x, plate.translation_y], [0, 0], 'overflow keeps the artwork in place');
-        assert(centers.every((center, axis) => aligned((center + plate.offset[axis]) * phaseScale - plateSize / 2)),
-            `overflow plate origin is aligned at ${scale}`);
+        for (const sizes of [NORMAL, COMPACT]) {
+            for (const edge of ['bottom', 'left', 'right']) {
+                bar._sizes = sizes;
+                bar._plateOffset = taskbarPlateOffset(sizes, edge, stScale);
+                const barPlate = createAppPlate.call({}, bar, false);
+                assert.deepEqual([barPlate.translation_x, barPlate.translation_y], [bar._plateOffset.x, bar._plateOffset.y]);
+                const popupButton = {};
+                const popupPlate = createAppPlate.call(popupButton, bar, true);
+                const size = popupPlate._diameter * stScale;
+                Object.assign(popupPlate, {mapped: true, offset: null, has_allocation: () => true,
+                    get_transformed_position() {
+                        return [monitor.x + centers[0] - size / 2 + this.translation_x,
+                            monitor.y + centers[1] - size / 2 + this.translation_y];
+                    },
+                    get_transformed_size: () => [size, size], setPlateAlignmentOffset: plate.setPlateAlignmentOffset,
+                    setPlateDeviceScale(deviceScale) { this.maskScale = deviceScale; }});
+                bar._overflowButtons = new Map([['fixture', popupButton]]);
+                bar._queueOverflowIconPhase();
+                assert.equal(popupPlate.offset, null, 'overflow alignment waits for the idle');
+                idle();
+                assert.equal(scaleIndex, monitor.index, 'overflow uses the popup monitor');
+                assert.equal(popupPlate.maskScale, scale);
+                assert.deepEqual([popupPlate.translation_x, popupPlate.translation_y], [0, 0], 'overflow artwork stays centered');
+                const halfSize = Math.round(popupPlate._diameter * scale) / 2;
+                assert(centers.every((center, axis) => aligned((center + popupPlate.offset[axis]) * phaseScale - halfSize)),
+                    `overflow plate origin is aligned at ${scale}`);
+            }
+        }
+
+        bar._sizes = COMPACT;
+        bar._plateOffset = taskbarPlateOffset(COMPACT, 'bottom', stScale);
+        plate.setDeviceScale = () => {};
+        plate._diameter = COMPACT.iconPlate;
+        bar._iconBounds = (_button, usePlate, followSlide) => {
+            assert(usePlate && !followSlide, 'compact icon phase uses the resting plate bounds');
+            return {...bounds, width: COMPACT.iconPlate * stScale, height: COMPACT.iconPlate * stScale};
+        };
+        bar.syncIconPhase();
+        assert(Math.abs(plate.translation_y + 2 * stScale) <= 0.5 / scale + 1e-6,
+            `compact plate keeps its inward offset at ${scale}`);
     }
 }
 console.log('taskbar icon phase: bar artwork and bar and overflow plate masks align at five monitor scales PASS');
@@ -520,10 +622,17 @@ rowScale = 1;
 // Use the actual bounce frame, including its indicator sizing and edge direction.
 const bounce = ['_startBounce', '_stopBounce', '_finishBounce', '_restingIndicatorScale', 'syncFocus'].map(name =>
     source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
-const bounceOffsets = source.match(/^const APP_(?:INDICATOR|BOUNCE)_OFFSET = \d+;$/gm).join('\n');
 const bounceSettings = {enable_animations: true, reducedMotion: 0};
+const makeFocusRing = new Function('St', 'Atk', 'Shell', 'GObject',
+    `${source.match(/^function addAppFocusRing\([\s\S]*?^}/m)[0]}
+    return function (sizes, COMPACT) {
+        ${source.match(/^        const focusRing = .*addAppFocusRing.*;$/m)[0]}
+        return focusRing;
+    };`)(
+    {Widget: class { add_accessible_state() {} }}, {Role: {}, StateType: {}}, {util_set_hidden_from_pick() {}},
+    {BindingFlags: {SYNC_CREATE: 1}});
 const bounceMethods = new Function('St', 'global', 'adjustAnimationTime', 'motionTime', 'springDuration',
-    'spring', 'scaleStiffness', 'Clutter', 'easeActor', 'STANDARD', `${bounceOffsets}\nreturn {${bounce}};`)(
+    'spring', 'scaleStiffness', 'Clutter', 'easeActor', 'STANDARD', `return {${bounce}};`)(
     {Settings: {get: () => bounceSettings}, ReducedMotion: {REDUCE: 1},
         ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
     {stage: {}}, x => x, x => x, () => 100, (_stiffness, _damping, elapsed) => [elapsed > 0 ? 1 : 0], x => x,
@@ -536,7 +645,7 @@ const bounceMethods = new Function('St', 'global', 'adjustAnimationTime', 'motio
     }}, (actor, {scale_x: target}) => { actor.targetScale = target; }, []);
 for (const edge of ['left', 'right', 'bottom']) {
     for (const minimized of [false, true]) {
-        const b = {...bounceMethods, mapped: true, _side: edge !== 'bottom', _bar: {_edgeName: edge},
+        const b = {...bounceMethods, _sizes: NORMAL, mapped: true, _side: edge !== 'bottom', _bar: {_edgeName: edge},
             _runningState: minimized ? 'minimized' : 'running', _icon: {}, _plateLayer: {}, _iconShadow: {},
             _notificationDot: {}, _notificationGlow: {}, _indicator: {}};
         b._startBounce(12);
@@ -551,10 +660,31 @@ for (const edge of ['left', 'right', 'bottom']) {
         b._bounceTimeline.frame(null, 116);
         assert(b._icon[axis] === 0);
         assert.equal(b._indicator[edge === 'bottom' ? 'width' : 'height'], minimized ? 6 : 12);
+
+        const plateLayer = {bind_property(sourceProperty, target, targetProperty, flags) {
+            assert.equal(flags, 1);
+            Object.defineProperty(target, targetProperty.replace('-', '_'), {
+                get: () => this[sourceProperty.replace('-', '_')] ?? 0,
+            });
+        }};
+        const stack = {add_child(child) { this.child = child; }};
+        const ring = makeFocusRing.call({_iconPlate: stack, _plateLayer: plateLayer}, COMPACT, COMPACT);
+        assert.equal(stack.child, ring, 'the focus ring stays above the plate artwork');
+        const compact = {...b, _sizes: COMPACT, _plateLayer: plateLayer, _bounceTimeline: null};
+        compact._startBounce(12);
+        const timeline = compact._bounceTimeline;
+        timeline.frame(null, 16);
+        assert.notEqual(plateLayer[axis], 0);
+        assert.equal(ring[axis], plateLayer[axis], 'compact focus ring follows the plate through the bounce');
+        if (minimized)
+            timeline.complete();
+        else
+            compact._finishBounce();
+        assert.equal(ring[axis], 0, 'completion and interruption reset the ring');
     }
 }
 {
-    const b = {...bounceMethods, mapped: true, _side: false, _bar: {}, _window: {}, _runningState: 'minimized',
+    const b = {...bounceMethods, _sizes: NORMAL, mapped: true, _side: false, _bar: {}, _window: {}, _runningState: 'minimized',
         _icon: {}, _plateLayer: {}, _iconShadow: {}, _notificationDot: {}, _notificationGlow: {},
         _indicator: {get_theme_node: () => ({get_width: () => 24})}};
     b._startBounce(17);
@@ -566,7 +696,7 @@ for (const edge of ['left', 'right', 'bottom']) {
     assert.equal(b._indicator.width, undefined);
 }
 for (const focused of [true, false]) {
-    const b = {...bounceMethods, mapped: true, _side: false, _bar: {_canAnimateApps: () => true},
+    const b = {...bounceMethods, _sizes: NORMAL, mapped: true, _side: false, _bar: {_canAnimateApps: () => true},
         _window: {}, _runningState: 'running', focused: !focused, _icon: {}, _plateLayer: {}, _iconShadow: {},
         _notificationDot: {}, _notificationGlow: {},
         _indicator: {get_theme_node: () => ({get_width: () => 24}), remove_transition() {}},
@@ -587,7 +717,7 @@ for (const focused of [true, false]) {
     assert.equal(b._indicator.scale_x, focused ? 0.5 : 1, 'the ease starts at the last painted width');
     assert.equal(b._indicator.targetScale, focused ? 1 : 0.5, 'the indicator settles at the latest focus width');
 }
-const restingButton = {...bounceMethods, mapped: true, _bar: {}};
+const restingButton = {...bounceMethods, _sizes: NORMAL, mapped: true, _bar: {}};
 for (const phase of ['_alignmentFrom', '_alignmentTimeline']) {
     restingButton._bar = {[phase]: {}};
     restingButton._startBounce(12);
@@ -622,9 +752,9 @@ const card = new Function('Main', 'unit', 'subtractBar', 'taskbarEdge', 'boxAt',
     const CARD_RING_OUTSET = 5, CARD_CLEARANCE = 8, THUMBNAIL_EXTRA_RAISE = 3, THUMBNAIL_LIFT = 4, NAME_GAP = 8;
     return {${cardMethod}};`)(
     main, () => themeScale, subtractBar, taskbarEdge, (x, y, width, height) => ({x, y, width, height}));
-const switcher = new Function('Main', 'subtractBar', 'taskbarEdge', `
+const switcher = new Function('Main', 'subtractBar', 'taskbarEdge', 'taskbarTable', `
     const CARD_WIDTH = 168, SPACING = 16, INSET = 17, CARD_HEIGHT = 276, BUTTON_WIDTH = 36, RING = 8;
-    return {${switchMethods.join(',\n')}};`)(main, subtractBar, taskbarEdge);
+    return {${switchMethods.join(',\n')}};`)(main, subtractBar, taskbarEdge, taskbarTable);
 const aoi = new Function('Main', 'subtractBar', 'taskbarEdge', 'topBarRect', `return {${aoiMethod}};`)(
     main, subtractBar, taskbarEdge, index => index === 0 ? {y: 100, height: 32} : null);
 const actor = () => ({set_size(width, height) { Object.assign(this, {width, height}); },
@@ -806,12 +936,12 @@ console.log('taskbar autohide: stash axis/sign, reveal lifecycle, 300ms timing, 
 
 const pullMethods = ['pullTo', '_setPullTranslation', '_stopPull', '_finishPull'].map(name =>
     taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
-const pulls = new Function('St', 'global', `const BAR_HEIGHT = 56; return {${pullMethods}};`)(
+const pulls = new Function('St', 'global', `return {${pullMethods}};`)(
     {Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1},
         ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, {stage: {}});
 for (const edge of ['bottom', 'left', 'right']) {
     const axis = edge === 'bottom' ? 'translation_y' : 'translation_x';
-    const b = {...pulls, _edgeName: edge, _side: edge !== 'bottom', _stashTranslation: axis, _pullOffset: 0,
+    const b = {...pulls, _sizes: NORMAL, _edgeName: edge, _side: edge !== 'bottom', _stashTranslation: axis, _pullOffset: 0,
         _background: {translation_x: 0, translation_y: 0}, row: {translation_x: 0, translation_y: 0},
         launcher: {translation_x: 0, translation_y: 0}};
     b.pullTo(56);
@@ -851,7 +981,9 @@ class MenuItem {
 }
 const popup = {Ornament: {HIDDEN: 0}, PopupMenuItem: MenuItem, PopupSwitchMenuItem: MenuItem,
     PopupMenu: class {
-        constructor(anchor, align, side) { Object.assign(this, {anchor, side, items: [], actor: {add_style_class_name() {}, hide() {}}}); }
+        constructor(anchor, align, side) {
+            Object.assign(this, {anchor, side, items: [], actor: {add_style_class_name() {}, set_style() {}, hide() {}}});
+        }
         addMenuItem(item) { this.items.push(item); }
         connect() {}
         connectObject() {}
@@ -865,7 +997,8 @@ const menus = new Function('PopupMenu', 'Main', 'GroupedMenu', 'setMenuItemIcon'
     {ActorAlign: {END: 1, CENTER: 2}, AlignAxis: {Y_AXIS: 1}, AlignConstraint: class {}}, {StateType: {CHECKED: 1}});
 for (const edge of ['bottom', 'left', 'right']) {
     let selected;
-    const b = {...menus, x: 1920, y: 132, width: edge === 'bottom' ? 1920 : 56, height: edge === 'bottom' ? 56 : 1048,
+    const b = {...menus, _sizes: NORMAL, x: 1920, y: 132, width: edge === 'bottom' ? 1920 : 56,
+        height: edge === 'bottom' ? 56 : 1048,
         _side: edge !== 'bottom', _edgeName: edge, _menuSide: edge, _menuAnchor: {}, _alwaysShow: true, _centered: true,
         _background: {get_transformed_position: () => [1920, 132]},
         menuManager: {addMenu() {}}, syncVisibility() {},
@@ -904,7 +1037,6 @@ const layout = {primaryIndex: 0, monitors: [{}, {}], getWorkAreaForMonitor: () =
     get_stage: () => railGlobal.stage}};
 const testSt = {ThemeContext: {get_for_stage: () => ({scale_factor: scale})}};
 const railGeometry = new Function('Main', 'St', 'global', 'TASKBAR_START_INSET', `
-    const ROW_START = 76, APP_PITCH = 64, SIDE_LAUNCHER_MARGIN = 5;
     return {${['_sideLauncherLead', '_rowBudget', '_rowCapacity'].map(name =>
         taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n')}
 };`)({layoutManager: layout}, testSt, railGlobal, TASKBAR_START_INSET);
@@ -914,7 +1046,7 @@ const getSideRowStart = new Function(`return {${source.match(/^    getSideRowSta
 for (const edge of ['left', 'right']) {
     for (const index of [0, 1]) {
         const monitor = {index, x: -1920 + index * 1920, y: 120, width: 1920, height: 1080};
-        const bar = {...railGeometry, _side: true, _edgeName: edge, _monitor: monitor, monitorIndex: index};
+        const bar = {...railGeometry, _sizes: NORMAL, _side: true, _edgeName: edge, _monitor: monitor, monitorIndex: index};
         place.call(bar, barRestingRect, monitor, 56);
         assert.deepEqual(bar._restingRect, barRestingRect(monitor, edge, 56, 0));
         assert.equal(bar._restingRect.height, monitor.height);
@@ -932,11 +1064,11 @@ console.log('taskbar Rev 9: full-height rails, fixed launcher top and full-heigh
 const featureSource = source.slice(source.indexOf('export class TaskbarFeature'));
 const featureMethods = names => names.map(name =>
     featureSource.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
-const stack = new Function('Main', 'topBarActor', `return {
+const stack = new Function('Main', 'topBarActor', 'isUserSession', `return {
     ${['syncShieldStacking', '_syncStacking'].map(name =>
         taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n')}
 };`);
-const session = new Function('Main', `return {${featureMethods(['_syncSession', '_restoreBarStacking'])}};`);
+const session = new Function('Main', 'isUserSession', `return {${featureMethods(['_syncSession', '_restoreBarStacking'])}};`);
 // Stock order (logged at enable): overviewGroup | screenShieldGroup | panelBox, other chrome above.
 // The drawer starts just below the shield, where AppDrawer.syncStacking() puts it.
 const actors = ['overview', 'drawer', 'shield', 'panel', 'chrome', 'secondary panel', 'popup'].map(name => ({name}));
@@ -964,10 +1096,10 @@ for (const shieldRaised of [false, true]) {
         group.set_child_above_sibling(shield, null);
     const baseline = [...children];
     for (const edge of ['left', 'right']) {
-        const feature = {...session(stackingMain), interactive: true, _bars: [],
+        const feature = {...session(stackingMain, isUserSession), interactive: true, _bars: [],
             _syncStyle() {}, _syncPanelInset() {}, _cancelDrags() {}, hideTooltip() {}, closeMenus() {}, queueApps() {}, _drawer: () => null};
         feature._bars = [0, 1, 2].map(monitorIndex => {
-            const bar = {...stack(stackingMain, stackingTopBar), feature, _side: true, name: 'rail', monitorIndex,
+            const bar = {...stack(stackingMain, stackingTopBar, isUserSession), feature, _side: true, name: 'rail', monitorIndex,
                 _edge: {name: 'edge', monitorIndex}, setInteractive(value) { this.interactive = value; }};
             children.push(bar, bar._edge);
             bar.syncShieldStacking();
@@ -1022,13 +1154,14 @@ const styled = style => ({style,
 const panelActor = Object.assign(styled('color: red; padding-left: 3px;'), {
     _leftBox: styled('spacing: 4px;'), _rightBox: styled(null),
     get_text_direction: () => 0,
+    has_style_class_name: () => false,
 });
 const insetMain = {panel: panelActor, sessionMode: {currentMode: 'user'}, layoutManager: layout};
 const idleGLib = {PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 1, SOURCE_REMOVE: false,
     idle_add(_priority, callback) { idles.set(++idleId, callback); return idleId; }};
-const inset = new Function('Main', 'St', 'Clutter', 'GLib', 'global', `return {${featureMethods([
+const inset = new Function('isUserSession', 'Main', 'St', 'Clutter', 'GLib', 'global', `return {${featureMethods([
     '_syncPanelInset', 'queuePanelInset', '_syncSession', 'queueApps',
-])}};`)(insetMain, testSt, {TextDirection: {RTL: 1}}, idleGLib, railGlobal);
+])}};`)(isUserSession, insetMain, testSt, {TextDirection: {RTL: 1}}, idleGLib, railGlobal);
 const flush = () => {
     const pending = [...idles.values()];
     idles.clear();
@@ -1095,7 +1228,7 @@ for (scale of [1, 2]) {
     Object.defineProperty(panel, 'height', {
         get() { throw new Error('panel inset sync must not measure the panel height'); },
     });
-    const bar = {...railGeometry, _side: true, _edgeName: 'left', _monitor: monitor, monitorIndex: 0,
+    const bar = {...railGeometry, _sizes: NORMAL, _side: true, _edgeName: 'left', _monitor: monitor, monitorIndex: 0,
         _centered: true, _launcherSlotLength: 68 * scale, phoneSlot: {visible: false}, deskSlot: {visible: false}};
     place.call(bar, barRestingRect, monitor, 56 * scale);
     const feature = {...inset, _enabled: true, _bars: [bar], _panelInsetStyles: new Map(),

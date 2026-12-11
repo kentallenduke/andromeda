@@ -477,6 +477,13 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
             await until('Escape closes the menu during recording', () => !tray.isOpen);
             check('screen-capture: native timer stays hidden while owned chip is present',
                 !!feature._chip && !nativeRecording.visible);
+            const {expectedTopBarHeights} = await import(`${ext.dir.get_uri()}/tools/probe/topBarHeights.js`);
+            const {compact, textScale, scale} = expectedTopBarHeights(ext.stateObj._settings);
+            const glyph = feature._chip.get_first_child().get_first_child();
+            const size = glyph.get_theme_node().get_length('icon-size');
+            const expectedSize = (compact ? 16 * textScale : 20) * scale;
+            check('screen-capture: recording glyph follows the specified icon size',
+                Math.abs(size - expectedSize) <= scale, {size, expectedSize});
             const shade = feature._recordingArea._shades[0].get_theme_node().get_background_color();
             check('screen-capture: recording indicator keeps the RegionBox scrim',
                 Math.abs(shade.alpha - Math.round(255 * 0.54)) <= 1);

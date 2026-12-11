@@ -9,11 +9,22 @@
     <key name="update-channel" enum="org.gnome.shell.extensions.andromeda.UpdateChannel">
       <default>'stable'</default>
       <summary>Andromeda update channel</summary>
-      <description>The dev channel is obsolete and is read as stable.</description>
+      <description>The obsolete dev value is read as stable. The branch value selects Dev.</description>
     </key>
     <key name="update-branch" type="s">
       <default>''</default>
-      <summary>Branch to check on the Branch update channel</summary>
+      <summary>Branch to check on the Dev update channel</summary>
+      <description>An empty value checks master.</description>
+    </key>
+    <key name="promote-interval-days" type="i">
+      <range min="7" max="14"/>
+      <default>7</default>
+      <summary>Days between scheduled nightly drafts</summary>
+    </key>
+    <key name="promote-soak-days" type="i">
+      <range min="1" max="30"/>
+      <default>3</default>
+      <summary>Days a Dev build must be installed before promotion</summary>
     </key>
     <key name="update-auto-check" type="b">
       <default>true</default>
@@ -350,9 +361,26 @@
         <choice value="gemini"/>
         <choice value="chatgpt"/>
         <choice value="claude"/>
+        <choice value="local"/>
       </choices>
       <default>'gemini'</default>
       <summary>Glint assistant</summary>
+    </key>
+    <key name="local-model-server" type="s">
+      <default>''</default>
+      <summary>Local model server address</summary>
+    </key>
+    <key name="local-model-name" type="s">
+      <default>''</default>
+      <summary>Local model for Glint</summary>
+    </key>
+    <key name="local-model-ready" type="b">
+      <default>false</default>
+      <summary>Whether a usable local model was found</summary>
+    </key>
+    <key name="rewrite-shortcut" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;w']</default>
+      <summary>Rewrite selected text</summary>
     </key>
     <key name="burn-in-shift-enabled" type="b">
       <default>true</default>
@@ -481,6 +509,16 @@
       <default>'bottom'</default>
       <summary>Taskbar position</summary>
       <description>Physical screen edge for the taskbar on every monitor.</description>
+    </key>
+    <key name="bar-size" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="normal"/>
+        <choice value="compact"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Bar size</summary>
+      <description>Compact makes the top bar and taskbar shorter. Automatic uses compact on screens 800 pixels tall or less.</description>
     </key>
     <key name="taskbar-always-show" type="b">
       <default>true</default>

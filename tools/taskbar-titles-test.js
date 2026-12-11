@@ -4,6 +4,8 @@ const assert = require('assert/strict');
 const fs = require('fs');
 const path = require('path');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+const {COMPACT} = new Function(`${read('lib/taskbarGeometry.js').replace(/^import .*;\n|^export /gm, '')}
+    return {COMPACT};`)();
 const {taskbarWindowLayout: layout, taskbarDragSqueeze: squeeze} =
     new Function(`${read('lib/taskbarTitles.js').replace(/^export /gm, '')}
     return {taskbarWindowLayout, taskbarDragSqueeze};`)();
@@ -58,7 +60,7 @@ const titleLayout = {
     set_attributes() {},
     get_size() { return [(this.singleParagraph ? 96 : 52) * 1024]; },
 };
-const newlineLabel = {text: newlineTitle,
+const newlineLabel = {text: newlineTitle, ensure_style() {},
     get_theme_node: () => ({get_font: () => ({copy: () => titleFont}),
         adjust_preferred_width: (minimum, natural) => [minimum, natural]}),
     clutter_text: {get_resource_scale: () => 1, create_pango_layout(text) {
@@ -69,6 +71,38 @@ const measureTitle = new Function('Pango', `return {${method(windowSource, '_mea
     {Weight: {SEMIBOLD: 600}, SCALE: 1024, AttrList: class { insert() {} }, attr_scale_new: scale => scale});
 measureTitle.call({_titleLabel: newlineLabel});
 assert.equal(newlineLabel.natural_width, 96, 'reserve the full single-paragraph width of a title with a newline');
+
+const {fontSize, maxWidthEm, paddingStart, paddingEnd, gap} = COMPACT.windowTitle;
+const css = read('stylesheet.css');
+const compactRule = selector => css.match(new RegExp(`\\.andromeda-taskbar\\.andromeda-taskbar-compact ${selector} \\{([^}]+)\\}`))[1];
+assert.match(compactRule('\\.andromeda-taskbar-window-label'), new RegExp(`font-size: ${fontSize}px`));
+assert.match(compactRule('\\.andromeda-taskbar-window'), new RegExp(`padding: 0 ${paddingEnd}px 0 ${paddingStart}px`));
+assert.match(compactRule('\\.andromeda-taskbar-window:rtl'), new RegExp(`padding: 0 ${paddingStart}px 0 ${paddingEnd}px`));
+assert.match(css, /\.andromeda-taskbar-window-label \{[^}]*max-width: 11\.43em/);
+for (const textScale of [1, 1.5]) {
+    let styled = false;
+    const compactLabel = {...newlineLabel, ensure_style() { styled = true; },
+        get_theme_node() {
+            assert(styled, 'apply compact style before measuring the title');
+            return {get_font: () => ({copy: () => titleFont}),
+                adjust_preferred_width: (minimum, natural) => [minimum, Math.min(natural, fontSize * textScale * maxWidthEm)]};
+        },
+        clutter_text: {...newlineLabel.clutter_text, create_pango_layout: () => ({
+            ...titleLayout, get_size: () => [300 * 1024],
+        })}};
+    measureTitle.call({_titleLabel: compactLabel});
+    assert.equal(compactLabel.natural_width, Math.ceil(fontSize * textScale * maxWidthEm));
+    const minimum = COMPACT.iconPlate + paddingStart + paddingEnd + gap + 4;
+    const length = minimum + compactLabel.natural_width;
+    const pitch = COMPACT.pitch;
+    const compactDesks = new Map([[1, new Map([['pinned', [{...sticky, length, minimum}]]])]]);
+    const budget = length + pitch;
+    const fit = (available, mode) => layout(['pinned', 'idle'], compactDesks, 1, available, {pitch, mode, previousDesk: 1}).mode;
+    assert.equal(fit(budget - 1, 'labeled'), 'combined');
+    assert.equal(fit(budget, 'labeled'), 'labeled');
+    assert.equal(fit(budget + pitch - 1, 'combined'), 'combined');
+    assert.equal(fit(budget + pitch, 'combined'), 'labeled', 'the compact row still needs one pitch of headroom');
+}
 
 const global = {display: {focus_window: null}, workspace_manager: {get_active_workspace: () => 1}};
 const calls = [];

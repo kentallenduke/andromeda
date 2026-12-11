@@ -11,10 +11,12 @@ import {setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIc
 import {compareNames} from '../lib/drawerLayout.js';
 import {Dictionary, parseDictionaryQuery} from '../lib/dictionary.js';
 import {parseRequirements, requirementsMet, SETTINGS_INDEX, settingsSearchItems} from '../lib/settingsIndex.js';
-import {indexText, indexItem, matchIndex} from '../lib/textMatch.js';
+import {fold, indexText, indexItem, matchIndex} from '../lib/textMatch.js';
+import {isSearchWindow, matchWindows, windowDeskLabel} from '../lib/windowSearch.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {plain, read} from './widget-test-utils.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const activateTile = new Function(`${plain('lib/qsTileWatch.js')}\nreturn activateTile;`)();
 setAppColorIconSessionCheck(() => true);
@@ -176,6 +178,11 @@ class Actor {
         this.children.splice(this.children.indexOf(child), 1);
         this.children.splice(index, 0, child);
     }
+    replace_child(previous, child) {
+        const index = this.children.indexOf(previous);
+        this.remove_child(previous);
+        this.insert_child_at_index(child, index);
+    }
     queue_redraw() {}
     set_child(child) { this.child = child; this.add_child(child); }
     get_children() { return this.children; }
@@ -248,7 +255,7 @@ class MenuItem extends Actor {
 class Label extends Actor {
     constructor(params) {
         super(params);
-        this.clutter_text = {set(properties) { Object.assign(this, properties); }};
+        this.clutter_text = {set(properties) { Object.assign(this, properties); }, set_single_line_mode() {}};
     }
 }
 class Settings {
@@ -297,6 +304,11 @@ const windowGroup = {queue_relayout() {}};
 const topWindowGroup = {queue_relayout() {}};
 const overview = {visible: false, visibleTarget: false, hide() { this.visible = this.visibleTarget = false; }};
 const actionModes = {NORMAL: 1, OVERVIEW: 2};
+const sessionMode = {currentMode: 'user'};
+const workspaceManager = new Actor({n_workspaces: 1});
+const workspaceNames = new Actor({get_strv: () => []});
+const activatedWindows = [];
+let searchWindows = [], windowListReads = 0;
 let lightShell = false;
 let loadedProviders = [];
 const pendingMenuDestruction = [];
@@ -327,18 +339,19 @@ const [DrawerDictionary, DrawerDictionaryCard] = new Function('Clutter', 'Gio', 
     drawerClutter, Gio, GLib, {registerClass: klass => klass}, pango, {...drawerSt, Button: DictionaryButton,
         ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({set_text: (_type, text) => copies.push(text)})}},
     actor => actor, Dictionary, parseDictionaryQuery);
-const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
+const AppDrawerFeature = new Function('isUserSession', 'Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
     'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'settingsSearchItems', 'parseRequirements',
     'requirementsMet', 'hasNautilusPythonAsync',
     'appIcon', 'settingsIcon', 'PopupMenu', 'stableTree',
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
     'wantsLightClass', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
-    'DrawerDictionaryCard', 'parseDictionaryQuery', 'indexText', 'indexItem', 'matchIndex', 'markUsed',
+    'DrawerDictionaryCard', 'parseDictionaryQuery', 'fold', 'indexText', 'indexItem', 'matchIndex', 'markUsed',
+    'isSearchWindow', 'matchWindows', 'windowDeskLabel',
     `${plain('lib/quickSettingsOpen.js')}\n${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
     source.match(/^export (function compareApps[\s\S]*?^})/m)[1] + '\n' +
     source.match(/^function resultSubtitle[\s\S]*?^}/m)[0] + '\n' +
     source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'return class'))(
-    {Cancellable: Gio.Cancellable, Settings: ForeignSettings, File: Gio.File, FileIcon: Gio.FileIcon,
+    isUserSession, {Cancellable: Gio.Cancellable, Settings: ForeignSettings, File: Gio.File, FileIcon: Gio.FileIcon,
         AppInfo: {async get_default_for_uri_scheme_async(scheme, cancellable) {
             assert(scheme === 'https' && cancellable instanceof Gio.Cancellable, 'browser prewarm uses cancellable I/O');
             return null;
@@ -346,8 +359,12 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
         launch_default_for_uri: uri => webSearches.push(uri)}, icon_new_for_string: path => path},
     GLib, drawerSt, drawerClutter,
     {Role: {TOGGLE_BUTTON: 2, COMBO_BOX: 3}, StateType: {HORIZONTAL: 1, CHECKED: 2}}, text => new Actor({text}), class {},
-    {stage, window_group: windowGroup, top_window_group: topWindowGroup,
-        display: {get_current_monitor: () => 0}, compositor: {get_laters: () => laters},
+    {stage, window_group: windowGroup, top_window_group: topWindowGroup, workspace_manager: workspaceManager,
+        display: {get_current_monitor: () => 0, get_tab_list(type, workspace) {
+            assert(type === 1 && workspace === null, 'read MRU windows on every desk');
+            windowListReads++;
+            return searchWindows;
+        }}, compositor: {get_laters: () => laters},
         create_app_launch_context() {}, get_current_time: () => 0},
     150, SEARCH_ENGINES, 'org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', GioUnix, settingsSearchItems,
     parseRequirements, requirementsMet,
@@ -359,13 +376,15 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
         tileSubscriptions++;
         tileChanged = callback;
         return {source: {rows: tileRows}, destroy() {}};
-    }, activateTile, SYSTEM_TOGGLES, {uiGroup, overview, sessionMode: {currentMode: 'user'},
+    }, activateTile, SYSTEM_TOGGLES, {uiGroup, overview, sessionMode, activateWindow: window => activatedWindows.push(window),
         layoutManager: {primaryIndex: 0}, pushModal: (_actor, {actionMode}) => new Actor({actionMode, is_revoked: () => false}),
         popModal() {}, panel: {translation_y: 0,
             statusArea: {quickSettings: {mapped: true, reactive: true, menu: {open: () => quickSettingsOpens++}}}}},
     () => lightShell, menu => { menu.shadow = true; }, (menu, owner) => pendingMenuDestruction.push({menu, owner}),
-    pango, {LaterType: {BEFORE_REDRAW: 0}}, {ActionMode: actionModes, util_set_hidden_from_pick() {}}, compareNames,
-    DrawerDictionaryCard, parseDictionaryQuery, indexText, indexItem, matchIndex, markUsed);
+    pango, {LaterType: {BEFORE_REDRAW: 0}, TabList: {NORMAL_ALL_MRU: 1}, WindowType: {NORMAL: 0}},
+    {ActionMode: actionModes, util_set_hidden_from_pick() {}, WindowTracker: {get_default: () => ({get_window_app: window => window.app})}},
+    compareNames, DrawerDictionaryCard, parseDictionaryQuery, fold, indexText, indexItem, matchIndex, markUsed,
+    isSearchWindow, matchWindows, windowDeskLabel);
 const settings = new Settings([['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
     ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset'],
     ['tips-used', []]]);
@@ -387,6 +406,7 @@ Object.assign(drawer, {
     _enabled: true, isOpen: true, _generation: 0, _searchTimeoutId: 0,
     _queryText: 'ca', _terms: ['ca'], _providers: [], _providerResults: new Map(), _apps: [],
     _resultRows: new Map(), _resultSections: new Map(), _foreignSettings: new Map(), _resultButtons: [],
+    _windowSearch: {windows: new Set(), watched: new Set(), matches: []}, _windowSearchNames: workspaceNames,
     _pressedResultButtons: new Set(),
     _results: new Actor(), _content: new Actor(), _webSuggestions: [], _searching: false,
     _dictionary: {cancel() {}, trim() {}, resultFor: () => null},
@@ -675,7 +695,7 @@ print('Drawer search: synchronous edits, deferred Enter, web fallback and focus 
         }
     }
 
-    drawer._matchApps = () => ['first', 'second'].map(id => ({get_id: () => id}));
+    drawer._matchApps = () => ['first', 'second'].map(id => ({get_id: () => id, get_name: () => id}));
     drawer._createAppButton = () => new Actor({can_focus: true});
     drawer._syncAppButton = () => {};
     drawer._renderResults();
@@ -1649,5 +1669,101 @@ assert(query === 'display' && cursor === -1 && stage.key_focus === drawer._entry
 assert(drawer._results.get_child_at_index(0)._drawerSectionTitle === 'Apps' &&
     drawer._resultButtons[0].app === displayApp, 'a seeded open with no app data shows Apps in its first render');
 drawer.close(false);
-cleanSettingsIconFixture();
 print('Drawer search: overview seed shows local results on the opening frame PASS');
+
+{
+    const makeWindow = (sequence, title, index) => new Actor({app: displayApp, title,
+        get_title() { return this.title; }, get_stable_sequence: () => sequence,
+        get_window_type: () => 0, is_attached_dialog: () => false, is_on_all_workspaces: () => false,
+        get_workspace: () => ({index: () => index})});
+    const mapWindow = makeWindow(9, 'Archive: Map Draft', 1);
+    const notesWindow = makeWindow(10, 'Notes', 0);
+    searchWindows = [mapWindow, notesWindow];
+    workspaceManager.n_workspaces = 2;
+    workspaceNames.get_strv = () => ['', 'Research'];
+    const reads = windowListReads;
+    drawer.openWithQuery('map');
+    const row = drawer._resultRows.get('windows:9');
+    assert(windowListReads === reads + 1 && drawer._firstSearchResult() === row &&
+        row._drawerDeskPill.text === 'Research' && row._drawerDeskPill.visible &&
+        row.accessible_name === 'Archive: Map Draft, Display Fixture, Research', 'window result shows its name, app and desk');
+    const section = drawer._resultSections.get('windows');
+    assert(drawer._results.first_child === section.header &&
+        drawer._searchLayout.some(item => item.actor === section.group && item.rows[0].actor === row),
+    'the Windows section leads search and participates in reveal layout');
+    drawer._renderResults();
+    assert(windowListReads === reads + 1 && drawer._resultRows.get('windows:9') === row,
+        'provider rerenders reuse the window snapshot and row');
+    drawer._entry.set_text('map d');
+    assert(windowListReads === reads + 2 && drawer._resultRows.get('windows:9') === row,
+        'query changes read windows once and keep the row by stable sequence');
+    row.grab_key_focus();
+    row.pressed = true;
+    row.emit('notify::pressed');
+    mapWindow.title = 'Archive: Map Details';
+    mapWindow.emit('notify::title');
+    workspaceNames.get_strv = () => ['', 'Projects'];
+    workspaceNames.emit('changed::workspace-names');
+    drawer._flushResults();
+    assert(drawer._resultsPending && row._drawerTitleLabel.text === 'Archive: Map Draft' && !row.destroyed,
+        'live window changes wait until the pressed row is released');
+    row.pressed = false;
+    row.emit('notify::pressed');
+    drawer._flushResults();
+    assert(windowListReads === reads + 2 && drawer._resultRows.get('windows:9') === row && stage.key_focus === row &&
+        row._drawerTitleLabel.text === 'Archive: Map Details' && row._drawerDeskPill.text === 'Projects' &&
+        row.accessible_name === 'Archive: Map Details, Display Fixture, Projects', 'live updates keep focus and update the row in place');
+
+    mapWindow.app = {get_name: () => 'Map Viewer'};
+    drawer._entry.set_text('map det');
+    assert(drawer._resultRows.get('windows:9') === row && row._drawerSubtitleLabel.text === ' • Map Viewer' &&
+        row.child.first_child.app === mapWindow.app && row.accessible_name === 'Archive: Map Details, Map Viewer, Projects',
+    'a changed app updates the icon, subtitle and accessible name on the same row');
+    row.grab_key_focus();
+
+    mapWindow.is_on_all_workspaces = () => true;
+    mapWindow.emit('notify::on-all-workspaces');
+    drawer._flushResults();
+    assert(row._drawerDeskPill.text === 'All desks' && row.accessible_name.endsWith(', All desks'),
+        'pinning a window to all desks updates both labels');
+    workspaceManager.n_workspaces = 1;
+    workspaceManager.emit('notify::n-workspaces');
+    drawer._flushResults();
+    assert(!row._drawerDeskPill.visible && row.accessible_name.endsWith(', All desks'),
+        'a single desk hides the pill and keeps the accessible desk name');
+
+    row.pressed = true;
+    row.emit('notify::pressed');
+    mapWindow.emit('unmanaged');
+    drawer._flushResults();
+    row._drawerActivate();
+    assert(drawer.isOpen && !activatedWindows.length && !row.destroyed, 'a closed window held under a press cannot activate');
+    row.pressed = false;
+    row.emit('notify::pressed');
+    drawer._flushResults();
+    assert(row.destroyed && stage.key_focus === drawer._entry && !drawer._resultSections.has('windows') &&
+        !mapWindow.signals.size && !notesWindow.signals.size && !workspaceManager.signals.size && !workspaceNames.signals.size,
+    'the last window row disappears, focus returns to the entry and all search signals disconnect');
+
+    searchWindows = [notesWindow];
+    drawer._entry.set_text('display');
+    const notes = drawer._resultRows.get('windows:10');
+    const app = drawer._resultRows.get(`applications:${displayApp.get_id()}`);
+    assert(drawer._resultButtons[0] === notes && drawer._firstSearchResult() === app,
+        'app name prefixes win Enter even with Windows visually first');
+    drawer._entry.set_text('');
+    assert(!notesWindow.signals.size && !workspaceManager.signals.size && !workspaceNames.signals.size,
+        'clearing the query disconnects window, workspace and desk-name signals');
+    drawer._entry.set_text('notes');
+    await drawer._activateFirst();
+    assert(!drawer.isOpen && activatedWindows[0] === notesWindow && !notesWindow.signals.size &&
+        !workspaceManager.signals.size && !workspaceNames.signals.size, 'Enter activates the window and closes the drawer');
+    const closedReads = windowListReads;
+    drawer._entry.set_text('notes again');
+    sessionMode.currentMode = 'unlock-dialog';
+    drawer.open();
+    assert(!drawer.isOpen && windowListReads === closedReads, 'closed and non-user drawers do not enumerate windows');
+    sessionMode.currentMode = 'user';
+    print('Drawer search: window rows, live updates, pressed-row protection, Enter and signal cleanup PASS');
+}
+cleanSettingsIconFixture();

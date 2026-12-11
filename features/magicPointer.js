@@ -8,14 +8,15 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {holdStable, stable, stableTree} from '../lib/a11y.js';
 import {ASSISTANTS} from '../lib/assistants.js';
-import {addCompactButton} from '../lib/compactCircle.js';
+import {addCompactButton, compactButtonMinWidth} from '../lib/compactCircle.js';
 import {EnergyEffect, prepareEnergy} from '../lib/energyEffect.js';
 import {ensureDesktopEntry} from '../lib/magicPointerDesktopEntry.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {markUsed} from '../lib/tipsUsage.js';
-import {roundTopBarHeight} from '../lib/topBarHeight.js';
+import {topBarHighlightHeight} from '../lib/topBarHeight.js';
 import {WiggleDetector} from '../lib/wiggleDetector.js';
 import {MagicPointerOverlay} from './magicPointerOverlay.js';
 
@@ -50,7 +51,7 @@ export class MagicPointerFeature {
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
         });
         const scale = themeContext.scale_factor;
-        this._circle = stable(new St.Bin({width: 24 * scale, height: 24 * scale,
+        this._circle = stable(new St.Bin({
             y_expand: false, x_expand: false, x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER, child: this._icon}));
         // PanelMenu.ButtonBox allocates its first child to the entire bar height.
@@ -58,21 +59,22 @@ export class MagicPointerFeature {
         centre.add_child(this._circle);
         this._panel.add_child(centre);
         stableTree(this._panel.container);
-        this._buttonEnergy = new EnergyEffect(ASSISTANTS[0], {kind: 'button', radius: 12, fill: true, scale});
+        this._buttonEnergy = new EnergyEffect(ASSISTANTS[0], {kind: 'button', fill: true, scale});
         this._buttonEnergy.intensity = 0;
         this._circle.add_effect_with_name('andromeda-energy', this._buttonEnergy);
         this._syncAssistant();
         // Follow the panel font for the fill height and leave room for the glyph.
         const syncCircle = () => {
             const nextScale = themeContext.scale_factor;
-            const [hasHighlight, highlight] = Main.panel.get_theme_node().lookup_length('-andromeda-highlight-height', false);
-            const minHeight = 24 * nextScale;
-            const height = hasHighlight ? Math.max(minHeight, roundTopBarHeight(highlight, nextScale)) : minHeight;
+            const node = Main.panel.get_theme_node();
+            const height = topBarHighlightHeight(node, nextScale);
+            const compact = Main.panel.has_style_class_name('andromeda-compact');
+            const width = compactButtonMinWidth(node, nextScale, compact) - 2 * node.get_length('-andromeda-highlight-inset');
             const glyph = this._icon.get_stage() ? this._icon.get_theme_node().get_length('icon-size') : 16 * nextScale;
             const {geometry} = this._buttonEnergy;
             geometry.scale = nextScale;
             geometry.radius = height / (2 * nextScale);
-            this._circle.set_size(Math.max(height, Math.round(glyph + 8 * nextScale)), height);
+            this._circle.set_size(Math.max(width, height, Math.round(glyph + 8 * nextScale)), height);
         };
         themeContext.connectObject('notify::scale-factor', syncCircle, this);
         Main.panel.connectObject('style-changed', syncCircle, this);
@@ -132,11 +134,11 @@ export class MagicPointerFeature {
     }
 
     _queueDesktopEntry() {
-        if (!this._enabled || this._desktopEntryId || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || this._desktopEntryId || !isUserSession(Main.sessionMode))
             return;
         this._desktopEntryId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
             this._desktopEntryId = 0;
-            if (this._enabled && Main.sessionMode.currentMode === 'user') {
+            if (this._enabled && isUserSession(Main.sessionMode)) {
                 const cancellable = this._desktopEntryCancellable;
                 // An icon can arrive during the initial write. Let its refresh
                 // finish last so an older fallback cannot overwrite the site icon.
@@ -154,11 +156,11 @@ export class MagicPointerFeature {
     }
 
     _queueEnergyWarmup() {
-        if (!this._enabled || this._energyWarmupId || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || this._energyWarmupId || !isUserSession(Main.sessionMode))
             return;
         this._energyWarmupId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
             this._energyWarmupId = 0;
-            if (this._enabled && Main.sessionMode.currentMode === 'user')
+            if (this._enabled && isUserSession(Main.sessionMode))
                 prepareEnergy(this._energyWarmup);
             return GLib.SOURCE_REMOVE;
         });

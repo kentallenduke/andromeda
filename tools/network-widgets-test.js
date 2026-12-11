@@ -2,6 +2,7 @@
 import NM from 'gi://NM';
 
 import {environment, read, settle, Signals} from './widget-test-utils.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -335,7 +336,7 @@ function fixture({borrow = true, deferred = false, failure = false} = {}) {
     const methods = source.slice(source.indexOf('    widgetApp(item)'), source.indexOf('    _popup(source)'));
     const opened = [], item = {type: 'widget', kind: 'network-monitor'};
     let panel = 'gnome-wifi-panel.desktop';
-    const Desktop = new Function('widgetDefinition', `return class {${methods}};`)(() =>
+    const Desktop = new Function('isUserSession', 'widgetDefinition', `return class {${methods}};`)(isUserSession, () =>
         ({opens: ['gnome-wifi-panel.desktop', 'gnome-network-panel.desktop']}));
     const desktop = new Desktop();
     desktop._actors = new Map([[item, {_content: {settingsPanel: () => panel}}]]);

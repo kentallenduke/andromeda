@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
+const {isUserSession} = require('../lib/sessionMode.js');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const method = (source, name) => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
 const drawerSource = read('features/appDrawer.js');
@@ -11,8 +12,10 @@ const rebuildSignals = method(taskbarSource, 'enable').match(/^        let align
 const probe = read('tools/probe/probe-ext/extension.js').split('async function settingsDrawer(ext, check) {')[1];
 const openSource = probe.match(/^    const openDrawer = async \(\) => \{[\s\S]*?^    };/m)[0];
 const main = {sessionMode: {currentMode: 'user'},
-    layoutManager: {primaryIndex: 0, monitors: [{index: 0}], findIndexForActor: () => 0, panelBox: {connectObject() {}}}};
-const Drawer = new Function('Main', `return class {
+    wm: {_workspaceSwitcherPopup: null},
+    layoutManager: {primaryIndex: 0, monitors: [{index: 0, height: 800}, {index: 1, height: 960}],
+        findIndexForActor: () => 0, panelBox: {connectObject() {}}}};
+const Drawer = new Function('isUserSession', 'Main', `return class {
     ${method(drawerSource, 'open')}
     ${method(drawerSource, 'close')}
     ${method(drawerSource, '_endGridDrag')}
@@ -21,12 +24,16 @@ const Drawer = new Function('Main', `return class {
     ${method(drawerSource, '_setLauncherMonitor')}
     ${method(drawerSource, '_hide')}
     ${method(drawerSource, '_restorePickAfterDragClose')}
-};`)(main);
-const {taskbarEdge} = new Function(`${read('lib/taskbarGeometry.js').replace(/^export /gm, '')}\nreturn {taskbarEdge};`)();
+};`)(isUserSession, main);
+const {COMPACT, NORMAL, taskbarEdge, taskbarTable} = new Function(`${read('lib/barSize.js').replace(/^export /gm, '')}
+    ${read('lib/taskbarGeometry.js').replace(/^import .*;\n|^export /gm, '')}
+    return {COMPACT, NORMAL, taskbarEdge, taskbarTable};`)();
 class Bar {
-    constructor(owner, _monitor, origin) {
+    constructor(owner, monitor, origin) {
         this._edgeName = taskbarEdge(owner._settings);
+        this._sizes = taskbarTable(owner._settings, monitor);
         this._centered = owner._settings.get_boolean('taskbar-centered');
+        this.monitorIndex = monitor.index;
         this.origin = origin;
         this.launcher = {bar: this};
     }
@@ -43,7 +50,17 @@ const laters = {
         assert.fail('the scheduled callback clears its later before rebuilding');
     },
 };
-const Taskbar = new Function('Main', 'Taskbar', 'taskbarEdge', 'Shell', 'global', 'Meta', 'GLib', `
+class WorkspaceSwitcherPopup extends Array {
+    _redisplayAllPopups() { return 'redisplayed'; }
+}
+class InjectionManager {
+    overrideMethod(proto, name, wrap) {
+        const original = proto[name];
+        this.clear = () => { proto[name] = original; };
+        proto[name] = wrap(original);
+    }
+}
+const Taskbar = new Function('Main', 'Taskbar', 'taskbarEdge', 'WorkspaceSwitcherPopup', 'InjectionManager', 'Shell', 'global', 'Meta', 'GLib', `
     const St = {Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1}};
     const ALIGNMENT_DURATION = 500, motionTime = ms => ms, adjustAnimationTime = ms => ms;
     return class {
@@ -51,15 +68,51 @@ const Taskbar = new Function('Main', 'Taskbar', 'taskbarEdge', 'Shell', 'global'
             ${rebuildSignals}
         }
         ${method(taskbarSource, '_rebuild')}
+        ${method(taskbarSource, '_overrideWorkspaceSwitcher')}
+        ${method(taskbarSource, '_syncWorkspaceSwitcherMargins')}
     };
-`)(main, Bar, taskbarEdge, {AppState: {RUNNING: 1}}, {compositor: {get_laters: () => laters}},
+`)(main, Bar, taskbarEdge, WorkspaceSwitcherPopup, InjectionManager, {AppState: {RUNNING: 1}}, {compositor: {get_laters: () => laters}},
     {LaterType: {BEFORE_REDRAW: 0}}, {SOURCE_REMOVE: false});
 
+{
+    const monitorPopup = (constraint, style = null) => ({get_constraints: () => [constraint],
+        _list: {style, get_style() { return this.style; }, set_style(value) { this.style = value; }}});
+    const compact = monitorPopup({index: 0});
+    const normal = monitorPopup({index: 1}, 'padding: 12px');
+    const primary = monitorPopup({primary: true, index: -1});
+    const custom = Object.assign(monitorPopup({index: 1}, 'margin-bottom: 84px;'), {_andromedaDeskSwitcher: {}});
+    const popup = main.wm._workspaceSwitcherPopup = new WorkspaceSwitcherPopup(compact, normal, primary, custom);
+    const taskbar = Object.assign(new Taskbar(), {_enabled: true, _bars: [
+        {monitorIndex: 0, _edgeName: 'bottom', _sizes: COMPACT}, {monitorIndex: 1, _edgeName: 'bottom', _sizes: NORMAL},
+    ]});
+    const styles = () => Array.from(popup, child => child._list.style);
+    const original = popup._redisplayAllPopups;
+    taskbar._overrideWorkspaceSwitcher();
+    const redisplay = popup._redisplayAllPopups.bind(popup);
+    assert.equal(redisplay(), 'redisplayed', 'stock redisplay still runs');
+    assert.deepEqual(styles(), ['margin-bottom: 48px;', 'padding: 12px; margin-bottom: 68px;',
+        'margin-bottom: 48px;', 'margin-bottom: 84px;']);
+    main.layoutManager.primaryIndex = 1;
+    taskbar._bars[0]._edgeName = 'left';
+    taskbar._syncWorkspaceSwitcherMargins();
+    assert.deepEqual(styles(), [null, 'padding: 12px; margin-bottom: 68px;', 'margin-bottom: 68px;', 'margin-bottom: 84px;']);
+    taskbar._enabled = false;
+    taskbar._workspaceSwitcherInjection.clear();
+    taskbar._syncWorkspaceSwitcherMargins();
+    assert.equal(popup._redisplayAllPopups, original);
+    assert.equal(redisplay(), 'redisplayed', 'a callback bound before disable falls back to stock');
+    assert.deepEqual(styles(), [null, 'padding: 12px', null, 'margin-bottom: 84px;']);
+    main.layoutManager.primaryIndex = 0;
+    main.wm._workspaceSwitcherPopup = null;
+}
+console.log('stock workspace switcher: mixed bar sizes, primary constraint, side bar and style restoration PASS');
+
 async function test() {
-    for (const [before, after, wasCentered = true, alignments = []] of [
+    for (const [before, after, wasCentered = true, alignments = [], newSize = 'normal'] of [
         ['left', 'bottom'], ['bottom', 'left'], ['right', 'bottom'], ['bottom', 'right'],
         ['bottom', 'bottom', true, [false]], ['right', 'right', false, [true]],
         ['bottom', 'bottom', true, [false, true]], ['bottom', 'left', true, [false]],
+        ['bottom', 'bottom', true, [], 'auto'], ['right', 'right', true, [false], 'compact'],
     ]) {
         const drawer = new Drawer();
         const actor = {visible: true, hide() { this.visible = false; }, get mapped() { return this.visible; }};
@@ -68,7 +121,7 @@ async function test() {
             _styleWarmup: {queue() {}},
             _panel: {opacity: 255}, _sheetMotion: {}, _shiftRange: 800, _previous: new Map(),
             _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _browse: {remove_transition() {}},
-            _cancelHandleDrag() {}, _closeMenu() {}, _closeFolder() {}, _cancelSearch() {}, _cancelResultsRender() {},
+            _cancelHandleDrag() {}, _closeMenu() {}, _closeFolder() {}, _cancelSearch() {}, _clearWindowSearch() {}, _cancelResultsRender() {},
             _cancelResultReveal() {}, _stopSearchAnimation() {},
             _stopAnimation() {}, _clipSheet() {}, _setOpenProgress() {}, _animate() {}, syncStacking() {},
             _prepareOpen() { this.isOpen = actor.visible = true; return true; },
@@ -78,12 +131,13 @@ async function test() {
         drawer._resultRows = new Map([['quick-settings:bluetooth', row]]);
         const taskbar = new Taskbar();
         const handlers = new Map();
-        let edge = before, centered = wasCentered;
+        let edge = before, centered = wasCentered, size = 'normal';
+        let menusOpen = true, previewOpen = true;
         const origin = {start: 132, length: 200, rtl: false};
         Object.assign(taskbar, {
-            _rebuildLater: 0, _alignmentChangePending: false,
+            _enabled: true, _rebuildLater: 0, _alignmentChangePending: false, _sizeChangePending: false,
             _settings: {
-                get_string: () => edge,
+                get_string: key => key === 'bar-size' ? size : edge,
                 get_boolean: () => centered,
                 connectObject(...args) {
                     for (let i = 0; i < args.length - 1; i += 2)
@@ -92,14 +146,18 @@ async function test() {
             },
             _bars: [{_edgeName: before, _centered: wasCentered, monitorIndex: 0, _alignmentOrigin: () => origin, destroy() {
                 assert(!drawer.isOpen, 'drawer closes before the old launcher is destroyed');
+                assert(!previewOpen, 'preview closes before the old launcher is destroyed');
+                if (edge !== before || newSize !== 'normal')
+                    assert(!menusOpen, 'menus close before the old launcher is destroyed');
                 this.destroyed = true;
             }}],
             _drawer: () => drawer, _appSystem: {get_running: () => []}, _runningApps: new Map(),
             _extension: {_features: new Map()},
+            hideTooltip() { previewOpen = false; }, closeMenus() { menusOpen = false; },
         });
-        for (const name of ['_clearIconGeometry', 'hideTooltip', '_cancelDrags', '_restoreBarStacking',
+        for (const name of ['_clearIconGeometry', '_cancelDrags', '_restoreBarStacking',
             '_syncPanelInset', '_syncStyle', '_syncApps', 'queueApps', 'syncVisibility', 'setLauncherExpanded',
-            '_syncEdgeClass', '_stopWindowTitleUpdates'])
+            '_stopWindowTitleUpdates'])
             taskbar[name] = () => {};
         drawer._taskbar = taskbar;
         const oldBar = taskbar._bars[0];
@@ -107,6 +165,8 @@ async function test() {
         const queueChange = () => {
             edge = before;
             centered = wasCentered;
+            size = 'normal';
+            menusOpen = previewOpen = true;
             if (before !== after) {
                 edge = after;
                 handlers.get('changed::taskbar-position')();
@@ -114,6 +174,10 @@ async function test() {
             for (const value of alignments) {
                 centered = value;
                 handlers.get('changed::taskbar-centered')();
+            }
+            if (newSize !== size) {
+                size = newSize;
+                handlers.get('changed::bar-size')();
             }
             assert(drawer.isOpen && !oldBar.destroyed, 'the rebuild waits for the scheduled callback');
         };
@@ -128,10 +192,15 @@ async function test() {
         rebuild();
         assert(!drawer.isOpen && !row._drawerSwitchButton.mapped);
         assert.equal(taskbar._alignmentChangePending, false);
+        assert.equal(taskbar._sizeChangePending, false);
         assert.equal(drawer._resultRows.get('quick-settings:bluetooth'), row);
         assert(oldBar.destroyed);
         assert.equal(taskbar._bars[0]._centered, centered);
-        assert.equal(taskbar._bars[0].origin, before === after && wasCentered !== centered ? origin : undefined);
+        assert.equal(taskbar._bars[0].origin,
+            before === after && wasCentered !== centered && newSize === 'normal' ? origin : undefined);
+        assert.equal(taskbar._bars[0]._edgeName, after);
+        assert.equal(taskbar._bars[0]._sizes, size === 'normal' ? NORMAL : COMPACT);
+        assert.equal(taskbar._bars[1]._sizes, size === 'compact' ? COMPACT : NORMAL);
 
         // Repeat the same pending change with the real probe helper.
         actor.visible = drawer.isOpen = true;
@@ -153,7 +222,7 @@ async function test() {
         assert.notEqual(drawer._source?.bar, oldBar);
         assert.equal(drawer._resultRows.get('quick-settings:bluetooth'), row);
     }
-    console.log('settings drawer: deferred taskbar position and alignment rebuilds, retained rows and replacement launcher PASS');
+    console.log('settings drawer: position, alignment and size rebuilds, transient cleanup and replacement launcher PASS');
 }
 test().catch(error => {
     console.error(error);

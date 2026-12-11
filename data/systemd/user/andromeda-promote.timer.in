@@ -1,0 +1,9 @@
+[Unit]
+Description=Prepare an Andromeda nightly every week
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

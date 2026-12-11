@@ -137,10 +137,13 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
                 const [, titleHeight] = pill.titleLabel.get_preferred_height(-1);
                 const [, subtitleHeight] = pill.subtitleLabel.get_preferred_height(-1);
                 check('dictation hold: centered, unclipped and named',
-                    Math.abs(monitor.x + monitor.width / 2 - (x1 + x2) / 2) <= 1 &&
+                    // The first show can settle a few px narrower than it measured.
+                    Math.abs(monitor.x + monitor.width / 2 - (x1 + x2) / 2) <= 2 &&
                     y2 <= monitor.y + monitor.height - 48 * uiScale + 1 &&
                     y2 - y1 >= Math.max(48 * uiScale, titleHeight + subtitleHeight) &&
-                    pill.bars.length === 12 && pill.accessible_name === 'Listening. Let go to type · Esc cancels');
+                    pill.bars.length === 12 && pill.accessible_name === 'Listening. Let go to type · Esc cancels',
+                    {monitor: [monitor.x, monitor.y, monitor.width, monitor.height], pill: [x1, y1, x2, y2],
+                        titleHeight, subtitleHeight, bars: pill.bars.length, name: pill.accessible_name});
                 // Finish screenshot work before the timed release.
                 if (mode === 'shots')
                     await shot(`dictation-listening-${scheme}-s${scale}-text${textScale}`, pill, 12 * uiScale);

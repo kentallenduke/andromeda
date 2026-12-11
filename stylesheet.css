@@ -7,6 +7,7 @@
 
 #panel {
     -andromeda-highlight-height: 1.636em;
+    -andromeda-highlight-inset: 6px;
 }
 
 .andromeda-secondary-bar {
@@ -101,6 +102,134 @@
 #panel .panel-button .andromeda-status-indicators .system-status-icon,
 .andromeda-secondary-bar .andromeda-status-indicators .system-status-icon {
     margin: 0;
+}
+
+#panel.andromeda-compact,
+.andromeda-secondary-bar.andromeda-compact {
+    min-height: 28px;
+    /* 13px at the default 11pt font, scaled with Large Text. */
+    font-size: 0.88636em;
+}
+
+#panel.andromeda-compact {
+    -andromeda-highlight-height: 1.538em;
+    -andromeda-highlight-inset: 4px;
+}
+
+#panel.andromeda-compact .panel-button,
+#panel.andromeda-compact .panel-button.clock-display .clock,
+.andromeda-secondary-bar.andromeda-compact .panel-button.andromeda-desk-label,
+.andromeda-secondary-bar.andromeda-compact .andromeda-secondary-status,
+.andromeda-secondary-bar.andromeda-compact .panel-button.clock-display .clock {
+    min-height: 1.538em;
+    border-top-width: 4px !important;
+    border-bottom-width: 4px !important;
+}
+
+#panel.andromeda-compact .panel-button.clock-display {
+    min-height: 0;
+    border-top-width: 0 !important;
+    border-bottom-width: 0 !important;
+}
+
+.andromeda-runtime #panel.andromeda-compact .panel-button.clock-display .clock,
+.andromeda-runtime .andromeda-secondary-bar.andromeda-compact .panel-button.clock-display .clock {
+    border-top-width: 0 !important;
+    border-bottom-width: 0 !important;
+    margin-top: 4px;
+    margin-bottom: 4px;
+}
+
+#panel.andromeda-compact .andromeda-share-chip-pill,
+#panel.andromeda-compact .andromeda-setup-panel-pill {
+    min-height: 1.538em;
+    margin: 4px 0;
+}
+
+#panel.andromeda-compact #panelRight .panel-button,
+.andromeda-secondary-bar.andromeda-compact .andromeda-secondary-status {
+    border-left-width: 4px;
+    border-right-width: 4px;
+}
+
+#panel.andromeda-compact #panelRight .panel-button.andromeda-login-a11y {
+    padding: 0 6px;
+}
+
+#panel.andromeda-compact #panelRight .panel-button.chromeos-compact-button.andromeda-magic-pointer-button,
+#panel.andromeda-compact #panelRight .panel-button.chromeos-compact-button.andromeda-focus-chip,
+#panel.andromeda-compact #panelRight .panel-button.chromeos-media-pill-button {
+    -minimum-hpadding: 4px;
+    -natural-hpadding: 4px;
+}
+
+#panel.andromeda-compact .andromeda-focus-chip-content {
+    min-width: 28px;
+}
+
+.andromeda-runtime #panel.andromeda-compact:ltr #panelRight {
+    padding-right: 20px;
+}
+
+.andromeda-runtime #panel.andromeda-compact:rtl #panelRight {
+    padding-left: 20px;
+}
+
+/* The status pill's 4px side border completes the 24px visual inset. */
+.andromeda-secondary-bar.andromeda-compact .andromeda-secondary-bar-surface {
+    padding-right: 20px;
+}
+
+.andromeda-secondary-bar.andromeda-compact .andromeda-secondary-bar-surface:rtl {
+    padding-left: 20px;
+    padding-right: 24px;
+}
+
+#panel.andromeda-compact .andromeda-desk-label-content,
+.andromeda-secondary-bar.andromeda-compact .andromeda-desk-label-content {
+    padding: 0 2px;
+}
+
+#panel.andromeda-compact .andromeda-capture-chip StLabel {
+    font-size: inherit;
+}
+
+#panel.andromeda-compact .panel-button .system-status-icon,
+#panel.andromeda-compact .panel-button .system-status-icon.andromeda-magic-pointer-icon,
+#panel.andromeda-compact .panel-button .system-status-icon.andromeda-focus-chip-icon,
+#panel.andromeda-compact .panel-button.clock-display .messages-indicator,
+#panel.andromeda-compact .panel-button.screen-recording-indicator StIcon,
+#panel.andromeda-compact .panel-button.screen-sharing-indicator StIcon,
+#panel.andromeda-compact .andromeda-capture-chip StIcon,
+.andromeda-secondary-bar.andromeda-compact .system-status-icon {
+    icon-size: 1.231em;
+}
+
+#panel.andromeda-compact .andromeda-battery-icon,
+.andromeda-secondary-bar.andromeda-compact .andromeda-battery-icon {
+    -andromeda-battery-height: 1em;
+}
+
+/* The box fills the panel between its margins. Padding and the outline add 12px to its width. */
+#panel.andromeda-compact .chromeos-media-pill {
+    height: 16px;
+    min-width: 28px;
+    margin-top: 4px;
+    margin-bottom: 4px;
+}
+
+#panel.andromeda-compact .chromeos-media-pill StLabel {
+    font-size: inherit;
+}
+
+#panel.andromeda-compact .chromeos-media-pill-icon,
+#panel.andromeda-compact .chromeos-media-pill-play {
+    width: 16px;
+    height: 16px;
+}
+
+#panel.andromeda-compact .chromeos-media-pill-icon > StIcon {
+    icon-size: 16px;
 }
 
 /* Spec 26 Rev 7 + 9: a light, accent-tinted bloom and ring. */
@@ -1764,47 +1893,87 @@
     min-height: 52px;
 }
 
-.chromeos-calendar-row.chromeos-calendar-glance {
+.chromeos-calendar-glance {
     min-height: 52px;
     border-radius: 16px;
-    margin: 0 0 8px 0;
-    padding: 0 8px 0 12px;
+    margin-bottom: 8px;
     background-color: #4a4458;
     color: #e8def8;
 }
 
-.chromeos-calendar-glance.chromeos-calendar-row:rtl {
+.chromeos-calendar-row.chromeos-calendar-glance-open {
+    border-radius: 16px;
+    padding: 0 8px 0 12px;
+}
+
+.chromeos-calendar-row.chromeos-calendar-glance-open:rtl {
     padding: 0 12px 0 8px;
 }
 
-.chromeos-calendar-row.chromeos-calendar-glance:hover,
-.chromeos-calendar-row.chromeos-calendar-glance:focus,
-.chromeos-calendar-row.chromeos-calendar-glance:focus:hover {
-    background-color: st-mix(#4a4458, #e8def8, 92%);
+.chromeos-calendar-row.chromeos-calendar-glance-open:hover,
+.chromeos-calendar-row.chromeos-calendar-glance-open:focus,
+.chromeos-calendar-row.chromeos-calendar-glance-open:focus:hover {
+    background-color: rgba(232, 222, 248, 0.08);
 }
 
-.chromeos-calendar-row.chromeos-calendar-glance:active,
-.chromeos-calendar-row.chromeos-calendar-glance:active:hover,
-.chromeos-calendar-row.chromeos-calendar-glance:active:focus {
-    background-color: st-mix(#4a4458, #e8def8, 88%);
+.chromeos-calendar-row.chromeos-calendar-glance-open:active,
+.chromeos-calendar-row.chromeos-calendar-glance-open:active:hover,
+.chromeos-calendar-row.chromeos-calendar-glance-open:active:focus {
+    background-color: rgba(232, 222, 248, 0.12);
 }
 
-.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance {
+.chromeos-calendar-light .chromeos-calendar-glance {
     background-color: #e8def8;
     color: #1d192b;
 }
 
-.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:hover,
-.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:focus,
-.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:focus:hover {
-    background-color: st-mix(#e8def8, #1d192b, 92%);
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance-open:hover,
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance-open:focus,
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance-open:focus:hover {
+    background-color: rgba(29, 25, 43, 0.08);
 }
 
-.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:active,
-.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:active:hover,
-.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance:active:focus {
-    background-color: st-mix(#e8def8, #1d192b, 88%);
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance-open:active,
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance-open:active:hover,
+.chromeos-calendar-light .chromeos-calendar-row.chromeos-calendar-glance-open:active:focus {
+    background-color: rgba(29, 25, 43, 0.12);
 }
+
+.chromeos-glance-join {
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 10.5pt;
+    font-weight: 500;
+    background-color: #d0bcff;
+    color: #381e72;
+}
+
+.chromeos-glance-join:hover, .chromeos-glance-join:focus {
+    background-color: st-mix(#d0bcff, #381e72, 92%);
+}
+
+.chromeos-glance-join:active { background-color: st-mix(#d0bcff, #381e72, 88%); }
+
+.chromeos-calendar-light .chromeos-glance-join,
+.andromeda-desktop-light .chromeos-glance-join, .andromeda-widget-light .chromeos-glance-join {
+    background-color: #6750a4;
+    color: #ffffff;
+}
+
+.chromeos-calendar-light .chromeos-glance-join:hover, .chromeos-calendar-light .chromeos-glance-join:focus,
+.andromeda-desktop-light .chromeos-glance-join:hover, .andromeda-desktop-light .chromeos-glance-join:focus,
+.andromeda-widget-light .chromeos-glance-join:hover, .andromeda-widget-light .chromeos-glance-join:focus {
+    background-color: st-mix(#6750a4, #ffffff, 92%);
+}
+
+.chromeos-calendar-light .chromeos-glance-join:active,
+.andromeda-desktop-light .chromeos-glance-join:active, .andromeda-widget-light .chromeos-glance-join:active {
+    background-color: st-mix(#6750a4, #ffffff, 88%);
+}
+
+.chromeos-calendar-glance-join, .andromeda-widget-glance-pill .andromeda-widget-glance-join { margin-right: 8px; }
+.chromeos-calendar-glance-join:rtl, .andromeda-widget-glance-pill .andromeda-widget-glance-join:rtl { margin: 0 0 0 8px; }
 
 .chromeos-calendar-glance-lead { width: 28px; }
 .chromeos-calendar-glance-ring { width: 22px; height: 22px; color: -st-accent-color; }
@@ -2725,6 +2894,10 @@
 .chromeos-media-pill-icon {
     width: 18px;
     height: 18px;
+}
+
+.chromeos-media-pill-icon > StIcon {
+    icon-size: 18px;
 }
 
 .chromeos-media-pill-play {
@@ -3677,6 +3850,11 @@
 /* Spec 01: compact toolbar and anchored power dropdown. */
 .andromeda-runtime .quick-settings-system-item { padding: 0; }
 .quick-settings-system-item .andromeda-qs-toolbar { spacing: 4px; min-height: 36px; }
+/* The 8px makes the row's gap to the tiles match the panel's 16px bottom padding. */
+.andromeda-qs-build { font-size: 9pt; spacing: 6px; padding-top: 8px; }
+.andromeda-qs-build StIcon { icon-size: 14px; color: inherit; }
+.andromeda-static-dark .quick-settings .andromeda-qs-build { color: #C4C4C4; }
+.andromeda-static-light .quick-settings .andromeda-qs-build { color: #474747; }
 .andromeda-qs-toolbar-container,
 .andromeda-qs-peripheral-batteries { spacing: 8px; }
 .andromeda-qs-peripheral-scroll { margin-left: 4px; -st-hfade-offset: 12px; }
@@ -4196,6 +4374,37 @@
 .andromeda-taskbar-launcher:focus, .andromeda-taskbar-launcher:drop {
     box-shadow: inset 0 0 0 1.5px -st-accent-color;
 }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-app,
+.andromeda-taskbar-overflow-menu.andromeda-taskbar-compact .andromeda-taskbar-app { border-radius: 6px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-window-slot { padding: 0 2px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-window {
+    border-radius: 16px; padding: 0 12px 0 2px;
+}
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-window:rtl { padding: 0 2px 0 12px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-window-label { font-size: 13px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-number {
+    min-width: 7px; padding: 0 2px; border-width: 1.5px; border-radius: 6px; font-size: 7pt;
+}
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-app:focus,
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-app:drop,
+.andromeda-taskbar-overflow-menu.andromeda-taskbar-compact .andromeda-taskbar-app:focus,
+.andromeda-taskbar-overflow-menu.andromeda-taskbar-compact .andromeda-taskbar-app:drop,
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-launcher:focus,
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-launcher:drop { box-shadow: none; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-app-focus,
+.andromeda-taskbar-overflow-menu.andromeda-taskbar-compact .andromeda-taskbar-app-focus {
+    border: 1.5px solid transparent; border-radius: 6px;
+}
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-app:focus .andromeda-taskbar-app-focus,
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-app:drop .andromeda-taskbar-app-focus,
+.andromeda-taskbar-overflow-menu.andromeda-taskbar-compact .andromeda-taskbar-app:focus .andromeda-taskbar-app-focus,
+.andromeda-taskbar-overflow-menu.andromeda-taskbar-compact .andromeda-taskbar-app:drop .andromeda-taskbar-app-focus {
+    border-color: -st-accent-color;
+}
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-launcher:focus .andromeda-taskbar-launcher-pill,
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-launcher:drop .andromeda-taskbar-launcher-pill {
+    box-shadow: inset 0 0 0 1.5px -st-accent-color;
+}
 .andromeda-taskbar-tooltip .andromeda-taskbar-tooltip-body {
     max-width: 360px;
     border-radius: 28px; padding: 8px 16px; font-size: 10.5pt;
@@ -4527,6 +4736,10 @@
 .andromeda-drawer-thumbnail { width: 40px; height: 40px; border-radius: 8px; }
 .andromeda-drawer-subtitle { font-size: 10.5pt; color: #cac5ce; }
 .andromeda-drawer-subtitle:rtl { padding-right: 4px; }
+.andromeda-drawer-window-desk {
+    min-height: 24px; min-width: 1.8em; border-radius: 999px; padding: 0 8px;
+    font-size: 10.5pt; font-weight: 500; background-color: #454b2b; color: #e2e5c2;
+}
 .andromeda-drawer-result:hover, .andromeda-drawer-result:focus { background-color: #303034; }
 .andromeda-drawer-result:active { background-color: #38383c; }
 .andromeda-drawer-result:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
@@ -4600,6 +4813,9 @@
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-prompt-button,
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-setting-choice,
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-subtitle { color: #49494f; }
+.andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-window-desk {
+    background-color: #e2e5c2; color: #1a1e05;
+}
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-prompt-button,
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-setting-choice { background-color: rgba(34, 34, 38, 0.08); }
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-fill-in:hover,
@@ -5116,10 +5332,6 @@
 .modal-dialog.prompt-dialog.andromeda-auth-dialog .prompt-dialog-null-label,
 .modal-dialog.andromeda-dialog .prompt-dialog-null-label { height: 0; min-height: 0; max-height: 0; padding: 0; margin: 0; }
 
-/* The stock workspace switcher's 4em margin leaves its pill touching a bottom taskbar;
-   clear it by the same 12px gap as the OSDs (BAR_HEIGHT + 12). */
-.andromeda-taskbar-bottom .workspace-switcher { margin-bottom: 68px; }
-
 /* Every OSD keeps the opaque Googlebook fill, including the stock fallback. */
 .chromeos-osd, .osd-window,
 .andromeda-shell .axb35-power-osd {
@@ -5150,7 +5362,6 @@
 .andromeda-shell .axb35-power-osd .axb35-power-osd-button { color: #C4C4C4; }
 .andromeda-shell.andromeda-menus-light .axb35-power-osd .axb35-power-osd-subtitle,
 .andromeda-shell.andromeda-menus-light .axb35-power-osd .axb35-power-osd-button { color: #474747; }
-/* Keep workspace-switcher for the taskbar's bottom clearance. */
 .workspace-switcher.andromeda-desk-switcher {
     border: 0;
     border-radius: 28px;
@@ -5478,6 +5689,26 @@
    inside the rename field; inline rename fields stay flat while hovered. */
 .andromeda-desks-name-entry:hover,
 .andromeda-desks-rename:hover { color: inherit; background-color: transparent; }
+.andromeda-desks-suggest {
+    padding: 3px 10px; border-radius: 16px; font-size: 9.75pt; font-weight: 500;
+    background-color: #eeefd9; color: #1b1c15;
+}
+.andromeda-desks-suggest:hover { background-color: #fafbe5; }
+.andromeda-desks-suggest:active { background-color: #e8e9d4; }
+.modal-dialog.andromeda-dialog.andromeda-tidy-desks { width: 420px; }
+.modal-dialog.andromeda-dialog.andromeda-tidy-desks .modal-dialog-content-box { max-width: 420px; }
+.modal-dialog.andromeda-dialog.andromeda-tidy-desks .modal-dialog-button-box .modal-dialog-button { padding: 0 14px; }
+.andromeda-tidy-scroll { border: 2px solid transparent; border-radius: 8px; }
+.andromeda-tidy-scroll:focus { border-color: #536524; }
+.andromeda-tidy-list { spacing: 12px; padding: 0 14px 0 0; }
+.andromeda-tidy-list:rtl { padding: 0 0 0 14px; }
+.andromeda-tidy-group { spacing: 4px; }
+.andromeda-tidy-status, .andromeda-tidy-window { spacing: 8px; }
+.andromeda-tidy-icon { icon-size: 20px; }
+.andromeda-tidy-name { font-size: 11.25pt; font-weight: 600; }
+.andromeda-tidy-title { font-size: 10.5pt; }
+.andromeda-tidy-origin { font-size: 9.75pt; color: #45483e; }
+.andromeda-tidy-name:rtl, .andromeda-tidy-title:rtl, .andromeda-tidy-origin:rtl { text-align: right; }
 .andromeda-desks-card-close { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 10px; background-color: #596400; color: white; }
 .andromeda-desks-add { width: 48px; height: 48px; padding: 0; border: 0; border-radius: 24px; background-color: #e8e9d6; color: #1b1c15; }
 .andromeda-desks-thumbnails.andromeda-desks-thumbnails .workspace-thumbnail {
@@ -5673,6 +5904,88 @@
     background-color: transparent;
     color: inherit;
 }
+.quick-insert-snippet-edit {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-width: 0;
+    border-radius: 16px;
+    background-color: transparent;
+    color: transparent;
+}
+.quick-insert-row:hover .quick-insert-snippet-edit,
+.quick-insert-row.selected .quick-insert-snippet-edit,
+.quick-insert-snippet-edit:focus { color: inherit; }
+.quick-insert-snippet-edit:hover,
+.quick-insert-snippet-action:hover { background-color: rgba(31, 31, 31, 0.08); }
+.quick-insert-snippet-edit:active,
+.quick-insert-snippet-action:active { background-color: rgba(31, 31, 31, 0.12); }
+.quick-insert-row.selected .quick-insert-snippet-edit:hover { background-color: rgba(255, 255, 255, 0.18); }
+.quick-insert-row.selected .quick-insert-snippet-edit:active { background-color: rgba(255, 255, 255, 0.26); }
+.quick-insert-snippet-edit:focus,
+.quick-insert-snippet-field:focus,
+.quick-insert-snippet-action:focus { box-shadow: inset 0 0 0 2px rgba(83, 101, 36, 0.65); }
+.quick-insert-row.selected .quick-insert-snippet-edit:focus,
+.quick-insert-snippet-action.quick-insert-snippet-save:focus { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85); }
+.quick-insert-snippet-editor { padding: 6px; spacing: 8px; }
+.quick-insert-snippet-header { spacing: 8px; }
+.quick-insert-snippet-heading { font-size: 12pt; font-weight: 600; }
+.quick-insert-snippet-entry,
+.quick-insert-snippet-entry:hover,
+.quick-insert-snippet-entry:focus {
+    padding: 10px 14px;
+    border-width: 0;
+    box-shadow: none;
+    background-color: transparent;
+    color: #1F1F1F;
+    caret-color: #1F1F1F;
+    selection-background-color: #536524;
+    selected-color: #ffffff;
+    font-size: 11pt;
+}
+.quick-insert-snippet-field,
+.quick-insert-snippet-entry.quick-insert-snippet-field:hover,
+.quick-insert-snippet-entry.quick-insert-snippet-field:focus {
+    background-color: rgba(235, 237, 223, 0.72);
+    border-radius: 16px;
+}
+.quick-insert-snippet-entry.quick-insert-snippet-field:focus {
+    box-shadow: inset 0 0 0 2px rgba(83, 101, 36, 0.65);
+}
+.quick-insert-snippet-entry StLabel,
+.quick-insert-snippet-error { color: #474747; }
+.quick-insert-snippet-error { padding: 0 8px; }
+.quick-insert-snippet-buttons { spacing: 6px; }
+.quick-insert-snippet-action {
+    padding: 8px 12px;
+    border-width: 0;
+    border-radius: 16px;
+    background-color: transparent;
+    color: inherit;
+}
+.quick-insert-snippet-action.quick-insert-snippet-save { background-color: #536524; color: #ffffff; }
+.quick-insert-snippet-action.quick-insert-snippet-save:hover { background-color: #617136; }
+.quick-insert-snippet-action.quick-insert-snippet-save:active { background-color: #68773e; }
+.quick-insert-snippet-action.quick-insert-snippet-save:insensitive { background-color: rgba(235, 237, 223, 0.72); color: #474747; }
+.quick-insert-snippet-editor.high-contrast .quick-insert-snippet-field { box-shadow: inset 0 0 0 1px #474747; }
+.quick-insert-snippet-editor.high-contrast .quick-insert-snippet-field:focus,
+.quick-insert-snippet-editor.high-contrast .quick-insert-snippet-action:focus,
+.quick-insert-snippet-editor.high-contrast .quick-insert-end:focus { box-shadow: inset 0 0 0 2px #1F1F1F; }
+.quick-insert-snippet-editor.high-contrast .quick-insert-snippet-save:focus { box-shadow: inset 0 0 0 2px #ffffff; }
+
+.rewrite-content { padding: 6px; spacing: 4px; }
+.rewrite-sheet .rewrite-choice,
+.rewrite-sheet .rewrite-action { margin-right: 0; }
+.rewrite-sheet .rewrite-choice:focus {
+    background-color: rgba(31, 31, 31, 0.08);
+}
+.rewrite-choice:focus,
+.rewrite-action:focus { box-shadow: inset 0 0 0 2px rgba(83, 101, 36, 0.65); }
+.rewrite-action.selected:focus { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85); }
+.rewrite-sheet .rewrite-action .quick-insert-title { text-align: center; }
+.rewrite-status { spacing: 8px; }
+.rewrite-actions { spacing: 4px; }
+.rewrite-sheet .rewrite-preview, .rewrite-sheet .rewrite-viewport, .rewrite-status { margin: 6px 0; }
 /* Spec 13 part 1: the active pointer fills the top bar's 24 x 24 px circle (Googlebook's one-icon chip). */
 /* The glyph matches the other top bar icons: stock's 1.091em is 16 px at the default text size and
    grows with Large Text like them; no stock padding keeps it centered. */
@@ -6750,12 +7063,14 @@
 .andromeda-desktop-wallpaper:hover .andromeda-desktop-wallpaper-ring,
 .andromeda-desktop-keyfocus .andromeda-desktop-wallpaper:focus .andromeda-desktop-wallpaper-ring { border-color: #e6e0e9; }
 .andromeda-desktop-wallpaper-check {
-    width: 32px;
-    height: 32px;
-    border-radius: 16px;
+    width: 24px;
+    height: 24px;
+    margin: 8px 8px 0 0;
+    border-radius: 12px;
     background-color: #4f378b;
     color: #eaddff;
 }
+.andromeda-desktop-wallpaper-check:rtl { margin: 8px 0 0 8px; }
 /* One transparent gap for desktop cards, grouped popups and window-menu pills. */
 .andromeda-desktop-rev2 .popup-menu-section.andromeda-desktop-home,
 .andromeda-runtime .andromeda-taskbar-app-menu .andromeda-menu-group-separator,
@@ -7156,7 +7471,9 @@
 .andromeda-capture-light .andromeda-capture-recording-shade { background-color: rgba(250,250,250,0.54); }
 .andromeda-capture-recording-boundary { border: 2px solid #b6c9df; border-radius: 0; }
 .andromeda-capture-light .andromeda-capture-recording-boundary { border-color: #4e6075; }
-.andromeda-capture-chip { height: 40px; border-radius: 20px; padding: 0 12px; font-size: 10.5pt; font-weight: 500; }
+.andromeda-capture-chip { height: 40px; border-radius: 20px; padding: 0 12px; font-weight: 500; }
+.andromeda-capture-chip StLabel { font-size: 10.5pt; }
+.andromeda-capture-chip StIcon { icon-size: 20px; }
 .andromeda-capture-stop-popup { min-width: 0; -boxpointer-gap: 8px; }
 /* Stop Recording popup with a 64 dp capsule, an even 12 dp ring and no shadow. */
 .andromeda-capture-stop-popup .popup-menu-content { min-width: 0; border-radius: 32px; padding: 12px; box-shadow: none; }
@@ -7406,16 +7723,16 @@
 .andromeda-widget-photo-open { padding: 0; background-color: transparent; }
 .andromeda-widget-glance-weather { spacing: 4px; }
 .andromeda-widget-glance-date { font-size: 9.75pt; /* 13px at 96 dpi, following the text scale. */ }
-.andromeda-widget-glance-pill.andromeda-widget-local-button {
-    border-radius: 18px;
+.andromeda-widget-glance-pill, .andromeda-widget-glance-open.andromeda-widget-local-button { border-radius: 18px; }
+.andromeda-widget-glance-open.andromeda-widget-local-button {
     padding: 0 8px;
 }
 .andromeda-widget-glance-pill, .andromeda-widget-glance-circle { background-color: #4a4458; color: #e8def8; }
-.andromeda-widget-glance-pill.andromeda-widget-local-button:hover,
-.andromeda-widget-glance-pill.andromeda-widget-local-button:focus {
-    background-color: st-mix(#4a4458, #e8def8, 92%);
+.andromeda-widget-glance-open.andromeda-widget-local-button:hover,
+.andromeda-widget-glance-open.andromeda-widget-local-button:focus {
+    background-color: rgba(232, 222, 248, 0.08);
 }
-.andromeda-widget-glance-pill.andromeda-widget-local-button:active { background-color: st-mix(#4a4458, #e8def8, 88%); }
+.andromeda-widget-glance-open.andromeda-widget-local-button:active { background-color: rgba(232, 222, 248, 0.12); }
 .andromeda-widget-glance-pill-content, .andromeda-widget-glance-footer { spacing: 8px; }
 .andromeda-widget-glance-lead, .andromeda-widget-glance-ring { width: 20px; height: 20px; }
 .andromeda-widget-glance-circle { width: 48px; height: 48px; border-radius: 24px; }
@@ -7427,6 +7744,8 @@
 .andromeda-widget-glance-status { font-size: 9pt; }
 .andromeda-widget-glance-layout { spacing: 8px; }
 .andromeda-widget-glance-heading { spacing: 12px; }
+.andromeda-widget-glance-headline-row .andromeda-widget-glance-join { margin-left: 8px; }
+.andromeda-widget-glance-headline-row .andromeda-widget-glance-join:rtl { margin: 0 8px 0 0; }
 .andromeda-widget-glance-headline { font-size: 19.5pt; font-weight: 400; }
 .andromeda-widget-glance-detail { font-size: 10.5pt; }
 .andromeda-widget-glance-footer { padding-left: 60px; }
@@ -7439,12 +7758,12 @@
     background-color: #e8def8;
     color: #1d192b;
 }
-.andromeda-desktop-light .andromeda-widget-glance-pill:hover, .andromeda-widget-light .andromeda-widget-glance-pill:hover,
-.andromeda-desktop-light .andromeda-widget-glance-pill:focus, .andromeda-widget-light .andromeda-widget-glance-pill:focus {
-    background-color: st-mix(#e8def8, #1d192b, 92%);
+.andromeda-desktop-light .andromeda-widget-glance-open:hover, .andromeda-widget-light .andromeda-widget-glance-open:hover,
+.andromeda-desktop-light .andromeda-widget-glance-open:focus, .andromeda-widget-light .andromeda-widget-glance-open:focus {
+    background-color: rgba(29, 25, 43, 0.08);
 }
-.andromeda-desktop-light .andromeda-widget-glance-pill:active, .andromeda-widget-light .andromeda-widget-glance-pill:active {
-    background-color: st-mix(#e8def8, #1d192b, 88%);
+.andromeda-desktop-light .andromeda-widget-glance-open:active, .andromeda-widget-light .andromeda-widget-glance-open:active {
+    background-color: rgba(29, 25, 43, 0.12);
 }
 .andromeda-desktop-light .andromeda-widget-glance-ring, .andromeda-widget-light .andromeda-widget-glance-ring,
 .andromeda-desktop-light .andromeda-widget-glance-ring-large, .andromeda-widget-light .andromeda-widget-glance-ring-large {
@@ -7687,6 +8006,24 @@
 .andromeda-taskbar-side .andromeda-taskbar-desk-content { spacing: 2px; }
 .andromeda-taskbar-side .andromeda-taskbar-desk-hover,
 .andromeda-taskbar-side .andromeda-taskbar-desk-focus { border-radius: 18px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-phone-alert-fill { border-radius: 14px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-desk-active,
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-desk-pill .andromeda-taskbar-launcher-pill {
+    width: auto; height: auto;
+}
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-desk-number { font-size: 12px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-desk-arrow {
+    width: 24px; height: 24px; border-radius: 12px;
+}
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-desk-focus { border-width: 1.5px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-desk-hover,
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-desk-focus,
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-desk-pill .andromeda-taskbar-launcher-pill { border-radius: 14px; }
+.andromeda-taskbar.andromeda-taskbar-compact.andromeda-taskbar-side .andromeda-taskbar-desk-hover,
+.andromeda-taskbar.andromeda-taskbar-compact.andromeda-taskbar-side .andromeda-taskbar-desk-focus,
+.andromeda-taskbar.andromeda-taskbar-compact.andromeda-taskbar-side .andromeda-taskbar-desk-pill .andromeda-taskbar-launcher-pill {
+    border-radius: 13px;
+}
 .andromeda-taskbar-launcher:checked .andromeda-taskbar-phone-alert-fill { background-color: transparent; }
 .andromeda-phone-panel { width: 344px; }
 .andromeda-phone-panel, .andromeda-quick-share-panel {

@@ -1,6 +1,7 @@
 // Display/session-bus free: gjs -m tools/end-session-dialog-test.js
 import Gio from 'gi://Gio';
 import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -293,10 +294,10 @@ const read = name => new TextDecoder().decode(Gio.File.new_for_uri(import.meta.u
     .resolve_relative_path(name).load_contents(null)[1]);
 const executable = name => read(name).replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const errors = [];
-const {sessionExit, sessionExitWindowAllowed} = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'Meta',
+const {sessionExit, sessionExitWindowAllowed} = new Function('isUserSession', 'Atk', 'Clutter', 'Gio', 'GLib', 'Meta',
     'Shell', 'St', '_', 'Main', 'ModalDialog', 'Signals', 'global', 'logError', 'isHiddenPlayerWindow',
     executable('lib/sessionExit.js') + '\nreturn {sessionExit, sessionExitWindowAllowed};')(
-    {StateType: {HORIZONTAL: 0}}, Clutter, {Credentials: class { get_unix_pid() { return 9000; } }}, glib,
+    isUserSession, {StateType: {HORIZONTAL: 0}}, Clutter, {Credentials: class { get_unix_pid() { return 9000; } }}, glib,
     {WindowType: types},
     Shell, St, text => text, main, {State}, {EventEmitter: Emitter}, shell, error => errors.push(error), isHiddenPlayerWindow);
 const {EndSessionDialogFeature} = new Function('Atk', 'Clutter', 'GLib', 'GObject', 'Shell', 'St', 'Pango',

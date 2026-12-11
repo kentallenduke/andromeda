@@ -21,7 +21,7 @@ import {DESK_NAME_PENCIL_SIZE} from '../lib/deskNameGeometry.js';
 import {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime} from '../lib/motion.js';
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
 import {addSoftShadow} from '../lib/softShadow.js';
-import {BAR_HEIGHT, subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
+import {subtractBar, taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
 import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 
 const PREFIX = 'andromeda-desk-switcher';
@@ -761,7 +761,7 @@ export class DeskSheet {
         this.row.set_size(rowWidth, rowHeight);
         const bottomBar = this.feature._settings.get_boolean('taskbar-enabled') && edge === 'bottom';
         const bottom = Math.max(monitor.y + monitor.height - (workArea.y + workArea.height) + 12 * scale,
-            bottomBar ? (BAR_HEIGHT + 12) * scale : 0);
+            bottomBar ? (taskbarTable(this.feature._settings, monitor).thickness + 12) * scale : 0);
         this.popup._list.set_style(`margin-bottom: ${bottom / scale}px;`);
         this.popup._list.translation_x = Math.round(workArea.x + workArea.width / 2 - (monitor.x + monitor.width / 2));
         this.items.forEach((item, i) => {
@@ -1294,6 +1294,7 @@ export class DeskSheet {
                     text.set_cursor_position(-1);
                 }
             }, 'key-focus-out', () => {
+                text.editable = false;
                 // A popup unmap drops key focus while Clutter is still walking
                 // its children. Finish the rename after that traversal.
                 if (this._editing === item && !this._renameIdle) {
@@ -1304,10 +1305,14 @@ export class DeskSheet {
                         return GLib.SOURCE_REMOVE;
                     });
                 }
-            }, 'activate', () => {
+            }, GObject.ConnectFlags.AFTER, 'activate', () => {
                 this._finishRename();
                 item.column.grab_key_focus();
             }, item.column);
+            item.entry.connect('destroy', () => {
+                if (text.has_key_focus())
+                    global.stage.set_key_focus(null);
+            });
             item.nameRow.add_child(item.entry);
         }
         this._editing = item;
@@ -1329,7 +1334,10 @@ export class DeskSheet {
         if (!item)
             return;
         this._editing = null;
-        item.entry.clutter_text.editable = false;
+        const text = item.entry.clutter_text;
+        if (text.has_key_focus())
+            global.stage.set_key_focus(null);
+        text.editable = false;
         const index = this._workspaceIndex(item.workspace);
         if (commit && !this._destroyed && index >= 0 && item.entry.text !== item.initialName)
             this.feature._desks.renameDesk(index, item.entry.text);

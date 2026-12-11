@@ -7,6 +7,7 @@ import {deleteTree} from '../lib/desktopActions.js';
 import {LocalFilesSource} from '../lib/widgets/localFiles.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {environment, plain, read, Signals, settle} from './widget-test-utils.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -69,7 +70,7 @@ const clipboard = e.load('features/clipboard.js', 'ClipboardFeature,getClipboard
 const loadCard = (path, names, extra) => {
     const args = {...bindings, ...extras, ...extra};
     const source = plain(path).replaceAll('import.meta.url', JSON.stringify(`file:///extension/${path}`));
-    return new Function(...Object.keys(args), `${source}; return {${names}};`)(...Object.values(args));
+    return new Function('isUserSession', ...Object.keys(args), `${source}; return {${names}};`)(isUserSession, ...Object.values(args));
 };
 const cards = loadCard('lib/widgets/clipboard.js', 'ClipboardWidget,clipboardRows,clipboardText', {...clipboard, Gio});
 const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,ScreenshotsSource,newestCaptures,captureGrid,captureFolders', {

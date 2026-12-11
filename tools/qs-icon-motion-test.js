@@ -11,6 +11,7 @@ import {TILE_IDS} from '../lib/qsTiles.js';
 import {appendSvgPath} from '../lib/svgPath.js';
 import {pngPixels} from './probe/probe-ext/lottiePixels.js';
 import {plain, Signals} from './widget-test-utils.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 function assert(condition, message) {
     if (!condition)
@@ -573,12 +574,12 @@ const clock = {
     Source: {remove: id => handoffTimers.delete(id) || GLib.Source.remove(id)},
 };
 let animationScale = 1;
-const {IconOverlay, QSIconMotionFeature} = new Function('Clutter', 'Gio', 'GLib', 'GObject', 'St',
+const {IconOverlay, QSIconMotionFeature} = new Function('isUserSession', 'Clutter', 'Gio', 'GLib', 'GObject', 'St',
     'adjustAnimationTime', 'Main', 'QuickMenuToggle', 'holdStable', 'stable', 'ICON_MOTIONS', 'paintIconFrame',
     'AXB35_POWER_UUID', 'TILE_IDS', 'global', 'isDisposed', 'canAnimateChip', 'bluetoothTileState', 'topBarIconBindings',
     'arrivalIconOpacity',
     `${plain('features/qsIconMotion.js')}\nreturn {IconOverlay, QSIconMotionFeature};`
-)(Clutter, Gio, clock, {registerClass: (_options, klass) => klass}, St, ms => ms * animationScale,
+)(isUserSession, Clutter, Gio, clock, {registerClass: (_options, klass) => klass}, St, ms => ms * animationScale,
     Main, QuickMenuToggle, () => () => {}, actor => actor, ICON_MOTIONS, paintIconFrame,
     AXB35_POWER_UUID, TILE_IDS, {stage: {}}, actor => !actor || actor.dead, () => true,
     bluetoothTileState, topBarIconBindings, arrivalIconOpacity);
@@ -590,8 +591,8 @@ function sync() {
 }
 
 const quickSettingsSource = plain('features/quickSettings.js');
-const settleShade = new Function(quickSettingsSource.slice(quickSettingsSource.indexOf('class QuickSettingsFeature')) +
-    '\nreturn QuickSettingsFeature.prototype._settleShade;')();
+const settleShade = new Function('isUserSession', quickSettingsSource.slice(quickSettingsSource.indexOf('class QuickSettingsFeature')) +
+    '\nreturn QuickSettingsFeature.prototype._settleShade;')(isUserSession);
 
 for (const Parent of [Actor, Bin]) {
     for (const visible of [false, true]) {
@@ -878,8 +879,8 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     assert(night.gicon === external, 'releasing the record leaves the foreign icon in place');
 
     const statusSource = plain('features/statusIcons.js');
-    const StatusIconsFeature = new Function('Gio', `${statusSource.slice(statusSource.indexOf('class StatusIconsFeature'),
-        statusSource.indexOf('const StatusArrivalLayout'))}\nreturn StatusIconsFeature;`)(Gio);
+    const StatusIconsFeature = new Function('isUserSession', 'Gio', `${statusSource.slice(statusSource.indexOf('class StatusIconsFeature'),
+        statusSource.indexOf('const StatusArrivalLayout'))}\nreturn StatusIconsFeature;`)(isUserSession, Gio);
     const bluetooth = new Icon({icon_name: 'bluetooth-active-symbolic'});
     box.add_child(bluetooth);
     const bluetoothRecord = watch({id: 'bluetooth', kind: 'status', icon: bluetooth,
@@ -911,9 +912,9 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     const overflowSource = plain('features/panelOverflow.js');
     const stage = new Signals();
     stage.connect_after = stage.connect.bind(stage);
-    const PanelOverflowFeature = new Function('motionTimeline', 'stopMotionTimeline', 'SLOT_DURATION', 'STANDARD',
+    const PanelOverflowFeature = new Function('isUserSession', 'motionTimeline', 'stopMotionTimeline', 'SLOT_DURATION', 'STANDARD',
         'panelSlotProgress', 'Main', 'global', `${overflowSource.slice(overflowSource.indexOf('class PanelOverflowFeature'))}
-        return PanelOverflowFeature;`)((_actor, options) => Object.assign(new Clutter.Timeline(options), {
+        return PanelOverflowFeature;`)(isUserSession, (_actor, options) => Object.assign(new Clutter.Timeline(options), {
         start() {
             this.running = true;
             if (!this.delay)
@@ -1075,10 +1076,10 @@ print('PASS: top-bar glyph ownership, Bluetooth handoff and Focus arrival contin
         PopupMenuItem: class extends Signals { setOrnament() {} },
         Ornament: {DOT: 1, NO_DOT: 0},
     };
-    const KeepDisplayOnFeature = new Function('Gio', 'GObject', 'Main', 'PopupMenu', 'Atk', 'QuickMenuToggle',
+    const KeepDisplayOnFeature = new Function('isUserSession', 'Gio', 'GObject', 'Main', 'PopupMenu', 'Atk', 'QuickMenuToggle',
         'SystemIndicator', 'DISPLAY_DURATIONS', 'displayDuration', 'displaySubtitle',
         `${plain('features/keepDisplayOn.js')}\nreturn KeepDisplayOnFeature;`
-    )(Gio, {registerClass: klass => klass}, Main, PopupMenu, {Role: {RADIO_MENU_ITEM: 1}}, QuickMenuToggle,
+    )(isUserSession, Gio, {registerClass: klass => klass}, Main, PopupMenu, {Role: {RADIO_MENU_ITEM: 1}}, QuickMenuToggle,
         SystemIndicator, DISPLAY_DURATIONS, displayDuration, displaySubtitle);
     const extension = {path: '/icons-for-test', _features: new Map()};
     const keepAwake = new KeepDisplayOnFeature(extension);

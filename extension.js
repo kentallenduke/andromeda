@@ -7,12 +7,14 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 
+import {isUserSession, normalizeSessionMode} from './lib/sessionMode.js';
 import {hardRequirementsMet, parsePretend, runChecks} from './lib/compatibility.js';
 import {AnimationScale} from './lib/animationScale.js';
 import {UiGroupStop} from './lib/uiGroupStop.js';
 import {shouldDisableCursorShake} from './lib/cursorShake.js';
 import {enableReducedMotionHold, disableReducedMotionHold} from './lib/reducedMotionHold.js';
 import {releaseGreeterSoundTheme, soundThemeWrapper} from './lib/soundThemeWrapper.js';
+import {moveRetiredWallpapers} from './lib/retiredWallpapers.js';
 
 async function loadRuntime() {
     const modules = await Promise.all([
@@ -20,6 +22,7 @@ async function loadRuntime() {
         import('./lib/greeterTheme.js'),
         import('./lib/desksSettings.js'),
         import('./lib/batteryModel.js'),
+        import('./lib/buildLabel.js'),
         import('./lib/wallpaperBlur.js'),
         import('./lib/wallpaper.js'),
         import('./lib/stockSlideshow.js'),
@@ -101,6 +104,7 @@ const FEATURES = [
     ['system-tray', ['systemTray.js', 'SystemTrayFeature'], ['user']],
     ['panel-overflow', ['panelOverflow.js', 'PanelOverflowFeature'], ['user']],
     ['quick-insert', ['quickInsert.js', 'QuickInsertFeature'], ['user']],
+    ['rewrite-text', ['rewriteText.js', 'RewriteTextFeature'], ['user']],
     ['rambler', ['rambler.js', 'RamblerFeature'], ['user']],
     ['magic-pointer', ['magicPointer.js', 'MagicPointerFeature'], ['user']],
     ['cursor-shake', ['cursorShake.js', 'CursorShakeFeature'], ['user', 'unlock-dialog']],
@@ -213,7 +217,9 @@ export default class Andromeda extends Extension {
             return;
         }
         const generation = this._loadGeneration;
-        if (mode === 'user') {
+        if (isUserSession(Main.sessionMode)) {
+            moveRetiredWallpapers(new Gio.Settings({schema_id: 'org.gnome.desktop.background'}),
+                new Gio.Settings({schema_id: 'org.gnome.desktop.screensaver'}));
             this._syncSoundThemeAfterStartup();
             if (shouldDisableCursorShake(this._settings))
                 this._settings.set_boolean('cursor-shake-enabled', false);
@@ -276,7 +282,7 @@ export default class Andromeda extends Extension {
             this._setupGate.syncSessionMode();
             return;
         }
-        if (Main.sessionMode.currentMode !== 'user')
+        if (!isUserSession(Main.sessionMode))
             return;
         if (this._firstSync)
             return this._firstSync;
@@ -287,7 +293,7 @@ export default class Andromeda extends Extension {
                 if (this._loadGeneration !== generation)
                     return;
                 this._firstSync = null;
-                if (Main.sessionMode.currentMode === 'user')
+                if (isUserSession(Main.sessionMode))
                     this._enableSetupRuntime(loaded);
             }).catch(error => {
                 if (this._loadGeneration === generation)
@@ -299,7 +305,7 @@ export default class Andromeda extends Extension {
             if (this._loadGeneration !== generation)
                 return;
             this._firstSync = null;
-            if (Main.sessionMode.currentMode !== 'user' || this._settings.get_string('setup-stage') === 'finished')
+            if (!isUserSession(Main.sessionMode) || this._settings.get_string('setup-stage') === 'finished')
                 return;
             this._setupGate = new SetupGate(this, this._settings,
                 parsePretend(GLib.getenv('ANDROMEDA_PRETEND') ?? ''));
@@ -346,7 +352,7 @@ export default class Andromeda extends Extension {
             return;
         gate.destroy();
         if (this._runtimeEnabled) {
-            if (Main.sessionMode.currentMode === 'user') {
+            if (isUserSession(Main.sessionMode)) {
                 this._setupVisibilityCancellable?.cancel();
                 this._setupVisibilityCancellable = null;
             }
@@ -378,7 +384,7 @@ export default class Andromeda extends Extension {
     }
 
     async _resumeSetupQuickShareVisibility() {
-        if (Main.sessionMode.currentMode !== 'user' || this._setupGate || this._setupRerunGate ||
+        if (!isUserSession(Main.sessionMode) || this._setupGate || this._setupRerunGate ||
             this._setupVisibilityCancellable || !this._settings.get_boolean('quick-share-enabled'))
             return;
         const choices = pendingSetupChoices(this._settings.get_string('setup-choices'));
@@ -405,14 +411,14 @@ export default class Andromeda extends Extension {
 
     _syncSetupRerun() {
         this._setupRerunGate?.syncSessionMode();
-        if (Main.sessionMode.currentMode !== 'user' || this._setupGate || this._setupRerunPending ||
+        if (!isUserSession(Main.sessionMode) || this._setupGate || this._setupRerunPending ||
             !this._settings.get_boolean('setup-rerun-requested'))
             return;
         const generation = this._loadGeneration;
         this._setupRerunPending = import('./setup/setupGate.js').then(({SetupGate}) => {
             if (this._loadGeneration !== generation)
                 return;
-            if (Main.sessionMode.currentMode !== 'user' || !this._settings.get_boolean('setup-rerun-requested'))
+            if (!isUserSession(Main.sessionMode) || !this._settings.get_boolean('setup-rerun-requested'))
                 return;
             if (!this._settings.set_boolean('setup-rerun-requested', false))
                 return;
@@ -437,12 +443,12 @@ export default class Andromeda extends Extension {
         const generation = this._loadGeneration;
         const reportError = error => logError(error, 'Syncing the Andromeda OS sound theme');
         const whenUser = callback => {
-            if (Main.sessionMode.currentMode === 'user') {
+            if (isUserSession(Main.sessionMode)) {
                 callback();
                 return;
             }
             this._soundThemeModeId = Main.sessionMode.connect('updated', () => {
-                if (Main.sessionMode.currentMode !== 'user')
+                if (!isUserSession(Main.sessionMode))
                     return;
                 Main.sessionMode.disconnect(this._soundThemeModeId);
                 this._soundThemeModeId = 0;
@@ -487,14 +493,14 @@ export default class Andromeda extends Extension {
     }
 
     _queueTurnedOff() {
-        if (!this._loadGeneration || Main.sessionMode.currentMode !== 'user' ||
+        if (!this._loadGeneration || !isUserSession(Main.sessionMode) ||
             Main.layoutManager._startingUp || notifiedThisRun || this._compatibilityIdle)
             return;
         const generation = this._loadGeneration;
         this._compatibilityIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._compatibilityIdle = 0;
             import('resource:///org/gnome/shell/ui/messageTray.js').then(MessageTray => {
-                if (this._loadGeneration !== generation || notifiedThisRun || Main.sessionMode.currentMode !== 'user')
+                if (this._loadGeneration !== generation || notifiedThisRun || !isUserSession(Main.sessionMode))
                     return;
                 const source = new MessageTray.Source({title: 'Andromeda', iconName: 'computer-symbolic'});
                 this._compatibilitySource = source;
@@ -514,7 +520,7 @@ export default class Andromeda extends Extension {
     _enableFeatures() {
         Main.layoutManager.uiGroup.add_style_class_name('andromeda-runtime');
         this._runtimeStyle = true;
-        if (Main.layoutManager._startingUp && Main.sessionMode.currentMode === 'user') {
+        if (Main.layoutManager._startingUp && isUserSession(Main.sessionMode)) {
             this._startupChrome = new runtime.StartupChrome(this);
             this._startupChrome.enable();
         }
@@ -531,13 +537,13 @@ export default class Andromeda extends Extension {
             PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor} = runtime;
         this._runtimeEnabled = true;
         this._startFeatureTimings('startup');
-        runtime.setAppColorIconSessionCheck(() => Main.sessionMode.currentMode === 'user');
+        runtime.setAppColorIconSessionCheck(() => isUserSession(Main.sessionMode));
         const settings = this._settings;
         // Dynamic color can be off at login or turned off while the session is locked.
         const restoreStockAppColorIcons = () => {
             const generation = this._loadGeneration;
             const shouldRestore = () => this._runtimeEnabled && this._loadGeneration === generation &&
-                Main.sessionMode.currentMode === 'user' && !settings.get_boolean('dynamic-color-enabled');
+                isUserSession(Main.sessionMode) && !settings.get_boolean('dynamic-color-enabled');
             if (shouldRestore()) {
                 runtime.queueStockAppColorIcons(shouldRestore, async changed => {
                     if (changed)
@@ -548,20 +554,31 @@ export default class Andromeda extends Extension {
                         await runtime.removeReloadIconTheme(iface);
                     }
                 }).catch(logError);
-            } else if (Main.sessionMode.currentMode === 'user') {
+            } else if (isUserSession(Main.sessionMode)) {
                 this._restoredAppIconsPending = false;
             }
         };
         // St has evicted its icon textures by now; themed icons reload on their own.
         St.TextureCache.get_default().connectObject('icon-theme-changed',
             () => runtime.reloadAppColorIcons(global.stage, St.Icon), this);
-        let sessionMode = Main.sessionMode.currentMode;
+        let previousMode = Main.sessionMode.currentMode;
+        let wasUserSession = isUserSession(Main.sessionMode);
         restoreStockAppColorIcons();
         // Features that only query window visibility share the runtime's ownership.
         runtime.trackHiddenPlayerWindows(this);
         soundThemeWrapper.enable(this._settings, this._soundSettings,
             {followDefault: Main.sessionMode.currentMode === 'gdm'});
-        this._panelEdges = new runtime.PanelEdges();
+        // Connect before the top bars so their geometry changes after releasing grabs.
+        this._settingsSignals.push(settings.connect('changed::bar-size', () => {
+            const drawer = this._features.get('app-drawer');
+            if (drawer && (drawer.isOpen || drawer._actor.visible))
+                drawer.close(false);
+            const taskbar = this._features.get('taskbar');
+            taskbar?.closeMenus();
+            taskbar?.hideTooltip();
+            taskbar?.queuePanelInset();
+        }));
+        this._panelEdges = new runtime.PanelEdges(settings);
         this._panelEdges.enable();
         this._topBarTooltips = new runtime.TopBarTooltips(this);
         this._topBarTooltips.enable();
@@ -581,6 +598,10 @@ export default class Andromeda extends Extension {
                 this._settingsSignals.push(this._settings.connect(`changed::${key}`, () => this._syncFeatures(true)));
         }
         this._settingsSignals.push(this._settings.connect('changed::window-tiling-snap-assist', () => this._syncFeatures(true)));
+        this._settingsSignals.push(this._settings.connect('changed::magic-pointer-assistant', () => {
+            if (!this._compatibility.magicAvailable)
+                this._syncFeatures(true);
+        }));
         if (Main.sessionMode.currentMode !== 'gdm') {
             this._settingsSignals.push(this._settings.connect('changed::popup-blur-enabled',
                 () => this._exportGreeterBlur()));
@@ -597,15 +618,17 @@ export default class Andromeda extends Extension {
         this._syncFeatures();
         Main.sessionMode.connectObject('updated', () => {
             const mode = Main.sessionMode.currentMode;
-            if (sessionMode !== mode) {
+            if (previousMode !== mode) {
                 // Lock can defer registry work past the next mode change.
                 const pending = this._featureTimingBatch;
                 if (pending && !pending.depth)
                     this._finishFeatureTimings(pending);
-                const reason = sessionMode === 'user' && mode === 'unlock-dialog' ? 'lock'
-                    : sessionMode === 'unlock-dialog' && mode === 'user' ? 'unlock'
-                    : `mode ${sessionMode} to ${mode}`;
-                sessionMode = mode;
+                const userSession = isUserSession(Main.sessionMode);
+                const reason = wasUserSession && mode === 'unlock-dialog' ? 'lock'
+                    : previousMode === 'unlock-dialog' && userSession ? 'unlock'
+                    : `mode ${previousMode} to ${mode}`;
+                previousMode = mode;
+                wasUserSession = userSession;
                 this._startFeatureTimings(reason);
                 restoreStockAppColorIcons();
             }
@@ -629,7 +652,7 @@ export default class Andromeda extends Extension {
         const canFlip = () => {
             if (!generation || this._loadGeneration !== generation || !this._runtimeEnabled || this._shuttingDown)
                 return false;
-            if (Main.sessionMode.currentMode === 'user')
+            if (isUserSession(Main.sessionMode))
                 return true;
             this._restoredAppIconsPending = true;
             return false;
@@ -658,7 +681,7 @@ export default class Andromeda extends Extension {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
             'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater', 'update-notice',
             'screen-keyboard', 'hot-corners', 'desk-label', 'settings-app', 'tips', 'nudges', 'keyboard-menu',
-            'accessibility-menu'].includes(name) ? null
+            'accessibility-menu', 'rewrite-text'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'
@@ -669,12 +692,13 @@ export default class Andromeda extends Extension {
             : name === 'quick-switch' ? 'taskbar-enabled' : `${name}-enabled`;
     }
 
-    _wantsFeature(name, modes, mode = Main.sessionMode.currentMode) {
+    _wantsFeature(name, modes, mode = normalizeSessionMode(Main.sessionMode)) {
         if (!this._runtimeEnabled)
             return false;
         const key = this._featureKey(name);
         const snapAssist = name === 'window-tiling' && this._settings.get_boolean('window-tiling-snap-assist');
-        return (name !== 'magic-pointer' || this._compatibility.magicAvailable) &&
+        return (name !== 'magic-pointer' || this._compatibility.magicAvailable ||
+            this._settings.get_string('magic-pointer-assistant') === 'local') &&
             (!key || this._settings.get_boolean(key) || snapAssist) && (modes.includes(mode) ||
                 // Keep user-session watchers across a lock; they suppress their UI.
                 // Stock's unlock-dialog has no parentMode, so keep the instance the user session made.
@@ -690,7 +714,7 @@ export default class Andromeda extends Extension {
     }
 
     _exportGreeterBlur() {
-        if (Main.sessionMode.currentMode !== 'user')
+        if (!isUserSession(Main.sessionMode))
             return;
         const generation = this._loadGeneration;
         const blur = this._settings.get_boolean('popup-blur-enabled');

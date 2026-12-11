@@ -10,6 +10,7 @@ import {SortGroup} from 'resource:///org/gnome/shell/ui/ctrlAltTab.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {isDisposed, stable} from '../lib/a11y.js';
+import {barSizeFor, effectiveBarSetting} from '../lib/barSize.js';
 import {createClockView, fullDateText} from '../lib/clockFormat.js';
 import {PopupAnchor, resetPopupAnchor} from '../lib/popupAnchor.js';
 import {StatusMirror} from '../lib/statusMirror.js';
@@ -61,9 +62,9 @@ class SecondaryBarSurface extends St.BoxLayout {
 
 const SecondaryBar = GObject.registerClass(
 class SecondaryBar extends St.Widget {
-    _init(monitor, clockView, indicators) {
+    _init(monitor, clockView, indicators, size) {
         super._init({
-            style_class: 'andromeda-secondary-bar',
+            style_class: size === 'compact' ? 'andromeda-secondary-bar andromeda-compact' : 'andromeda-secondary-bar',
             layout_manager: new Clutter.BinLayout(),
             x: Math.round(monitor.x),
             y: Math.round(monitor.y),
@@ -93,7 +94,7 @@ class SecondaryBar extends St.Widget {
             child: stable(clockView.box),
         });
         // St.Button centers its child at natural height. The pill paints inside the clock's
-        // 6px borders (margins while checked), so it fills the bar as in the panel's clock.
+        // margins, so it fills the bar as in the panel's clock.
         clockView.box.y_expand = true;
         this.leftBox.add_child(this.clockButton);
         this.statusPill = new StatusPill(new StatusMirror(indicators).actor);
@@ -131,9 +132,22 @@ export class SecondaryTopBarFeature {
             return original.call(this, button);
         });
         Main.layoutManager.connectObject('monitors-changed', () => this._queueRebuild(), this);
-        this._settings.connectObject('changed::pressed-pill-enabled', () => this._syncPressedPill(), this);
+        const syncBarSizes = () => this._syncBarSizes();
+        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', syncBarSizes, this);
+        this._settings.connectObject('changed::bar-size', syncBarSizes,
+            'changed::pressed-pill-enabled', () => this._syncPressedPill(), this);
         this._eventFilter = Clutter.Event.add_filter(null, event => this._switchPopupAnchor(event));
         this._rebuild();
+    }
+
+    _syncBarSizes() {
+        const setting = effectiveBarSetting(this._settings, Main.sessionMode.currentMode);
+        for (const [monitor, bar] of this._bars) {
+            if ((barSizeFor(setting, monitor) === 'compact') !== bar.has_style_class_name('andromeda-compact')) {
+                this._queueRebuild();
+                break;
+            }
+        }
     }
 
     _queueRebuild() {
@@ -151,9 +165,10 @@ export class SecondaryTopBarFeature {
     _rebuild() {
         const hadBars = this._bars.size > 0;
         this._destroyBars();
+        const setting = effectiveBarSetting(this._settings, Main.sessionMode.currentMode);
         for (const monitor of secondaryMonitors()) {
             const bar = new SecondaryBar(monitor, createClockView(this._settings, this._dateMenu),
-                this._quickSettings._indicators);
+                this._quickSettings._indicators, barSizeFor(setting, monitor));
             this._bars.set(monitor, bar);
             this._connectButton(bar.clockButton, this._dateMenu, this._calendarAnchor, monitor);
             this._connectButton(bar.statusPill, this._quickSettings, this._quickSettingsAnchor, monitor);
@@ -173,6 +188,7 @@ export class SecondaryTopBarFeature {
         }
         if (!hadBars && !this._bars.size)
             return;
+        this._extension._features.get('app-drawer')?.syncStacking();
         this._syncPressedPill();
         this._extension._features.get('desk-label')?.syncSecondaryLabels();
         const taskbar = this._extension._features.get('taskbar');
@@ -206,9 +222,12 @@ export class SecondaryTopBarFeature {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         for (const [monitor, bar] of this._bars) {
             const sideBar = sideBars.find(item => item.monitorIndex === monitor.index);
-            // 24px to the clock; the status pill's 6px side border makes up the rest of its 24px.
+            // Match the surface CSS: the status pill's side border completes the visual inset.
             const statusEdge = bar.surface.get_text_direction() === Clutter.TextDirection.RTL ? 'left' : 'right';
-            const inset = sideBar?._edgeName === statusEdge ? 18 : 24;
+            const compact = bar.has_style_class_name('andromeda-compact');
+            const visualInset = 24;
+            const border = sideBar?._edgeName === statusEdge ? (compact ? 4 : 6) : 0;
+            const inset = visualInset - border;
             const style = sideBar ? `padding-${sideBar._edgeName}: ${sideBar._restingRect.width / scale + inset}px;` : null;
             if (bar.surface.get_style() === style)
                 continue;
@@ -306,6 +325,7 @@ export class SecondaryTopBarFeature {
         this._injections = null;
         Main.layoutManager.disconnectObject(this);
         this._settings.disconnectObject(this);
+        St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
         if (this._eventFilter)
             Clutter.Event.remove_filter(this._eventFilter);
         this._eventFilter = null;

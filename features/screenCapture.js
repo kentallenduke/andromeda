@@ -45,11 +45,10 @@ function icon(name, size = 20) {
         return new St.Icon({gicon: new Gio.FileIcon({file: ICON_DIR.get_child(`${name}.svg`)}), icon_size: size});
     return new St.Icon({icon_name: name, icon_size: size});
 }
-function content(name, text = '') {
+function content(glyph, text) {
     const box = inert(new St.BoxLayout({style_class: 'andromeda-capture-content'}));
-    box.add_child(icon(name));
-    if (text)
-        box.add_child(new St.Label({text, y_align: Clutter.ActorAlign.CENTER}));
+    box.add_child(glyph);
+    box.add_child(new St.Label({text, y_align: Clutter.ActorAlign.CENTER}));
     return box;
 }
 function button(name, text, action, style = 'andromeda-capture-icon-button') {
@@ -196,7 +195,7 @@ class RecordingChip extends PanelMenu.Button {
     _init(stop) {
         super._init(0.5, 'Recording screen');
         this.add_style_class_name('andromeda-capture-chip');
-        const box = content('camera-web-symbolic', '0:00');
+        const box = content(new St.Icon({icon_name: 'camera-web-symbolic'}), '0:00');
         this._time = box.get_last_child();
         this.add_child(box);
         this.menu.actor.add_style_class_name('andromeda-capture-stop-popup');
@@ -210,7 +209,7 @@ class RecordingChip extends PanelMenu.Button {
             this.menu.close();
             stop();
         }, 'andromeda-capture-stop');
-        stopButton.child = content('media-playback-stop-symbolic', 'Stop');
+        stopButton.child = content(icon('media-playback-stop-symbolic'), 'Stop');
         row.add_child(stopButton);
         this.menu.addMenuItem(row);
         stableTree(this);
@@ -459,10 +458,10 @@ export class ScreenCaptureFeature {
             ['record', 'camera-web-symbolic'], ['screenshot', 'camera-photo-symbolic'], ['close', 'window-close-symbolic']]);
         for (const [id, name] of glyphs)
             this._replaceChild(this._buttons.get(id), ['record', 'screenshot'].includes(id)
-                ? content(name, id === 'record' ? 'Record' : 'Screenshot') : icon(name, id === 'close' ? 24 : 20));
+                ? content(icon(name), id === 'record' ? 'Record' : 'Screenshot') : icon(name, id === 'close' ? 24 : 20));
         if (this._tesseract) {
             this._textButton = new St.Button({style_class: 'andromeda-capture-toggle',
-                child: content('andromeda-capture-text-symbolic', 'Text'), accessible_name: 'Copy text',
+                child: content(icon('andromeda-capture-text-symbolic'), 'Text'), accessible_name: 'Copy text',
                 toggle_mode: true, can_focus: true, reactive: true, track_hover: true,
                 // Same packing as the stock toggles _move() places in the group;
                 // the default FILL stretched it to the toolbar's full height.
@@ -483,7 +482,7 @@ export class ScreenCaptureFeature {
         this._move(ui._captureButton, this._layer);
         ui._captureButton.style_class = 'andromeda-capture-shutter';
         ui._captureButton.set_style(null);
-        this._replaceChild(ui._captureButton, content('camera-photo-symbolic', 'Take screenshot of selected area'));
+        this._replaceChild(ui._captureButton, content(icon('camera-photo-symbolic'), 'Take screenshot of selected area'));
         this._shutterIcon = ui._captureButton.child.get_first_child();
         this._shutterLabel = ui._captureButton.child.get_last_child();
         this._remember(ui._panel);

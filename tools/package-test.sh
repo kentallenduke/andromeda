@@ -70,6 +70,13 @@ datadir = extension.parents[2]
 wallpaper = datadir / 'backgrounds/andromeda'
 wallpaper.mkdir(parents=True)
 (wallpaper / 'stale-wallpaper.jxl').write_text('stale file')
+retired_name = 'andromeda-prism-ember.xml'
+for name in (retired_name, 'prism-light.jxl', 'prism-dark.jxl', 'ember-light.jxl', 'ember-dark.jxl'):
+    (wallpaper / name).write_text('retired wallpaper')
+templates = datadir / 'andromeda'
+templates.mkdir()
+(templates / retired_name).write_text('retired template')
+(templates / 'unrelated.txt').write_text('unrelated data')
 (wallpaper.parent / 'unrelated.jpg').write_text('unrelated wallpaper')
 picker = datadir / 'gnome-background-properties'
 picker.mkdir()
@@ -130,7 +137,8 @@ for name in ('AGENTS.md', 'meson.build', 'meson.options', 'cursors', 'build', 't
 hidden = list(extension.rglob('.*'))
 assert not hidden, hidden
 for name in ('README.md', 'LICENSE', 'NOTICE.md', 'gdm-install.sh', 'andromeda-rambler.py', 'rambler_cleanup.py',
-             'data/rambler-requirements.txt'):
+             'data/rambler-requirements.txt', 'features/rewriteText.js', 'lib/rewrite.js', 'lib/quickInsertSheet.js',
+             'lib/clipboardPaste.js'):
     assert (extension / name).is_file(), name
 assert (extension / 'data/rambler-requirements.txt').read_bytes() == (source / 'data/rambler-requirements.txt').read_bytes()
 theme = staged(datadir / 'icons/Andromeda')
@@ -176,27 +184,25 @@ assert not (extension / '.andromeda-admin-copy').exists(), 'Package installs mus
 
 wallpaper_dir = Path('backgrounds/andromeda')
 picker = Path('gnome-background-properties/andromeda.xml')
-slideshows = [
-    (name, wallpaper_dir / filename, {wallpaper_dir / f'{art}{suffix}-{variant}.jxl'
-                                     for art in ('prism', 'ember') for variant in ('light', 'dark')})
-    for name, filename, suffix in (
-        ('Andromeda Outline', 'andromeda-outline.xml', '-beta-outline'),
-        ('Andromeda Prism & Ember', 'andromeda-prism-ember.xml', ''))
-]
-wallpaper_destinations = [datadir / slideshow for _, slideshow, _ in slideshows]
-wallpaper_templates = [staged(datadir / 'andromeda' / destination.name) for destination in wallpaper_destinations]
-slides = {image for _, _, images in slideshows for image in images}
+slideshow = wallpaper_dir / 'andromeda-outline.xml'
+wallpaper_destination = datadir / slideshow
+slides = {wallpaper_dir / f'{art}-beta-outline-{variant}.jxl'
+          for art in ('prism', 'ember') for variant in ('light', 'dark')}
+slides.add(wallpaper_dir / 'andromeda-outline-day.jxl')
 wallpaper_files = slides | {picker}
 for relative in wallpaper_files:
     wallpaper = staged(datadir / relative)
     assert wallpaper.read_bytes() == (source / 'data' / relative).read_bytes(), relative
     assert stat.S_IMODE(wallpaper.stat().st_mode) == 0o644, relative
 assert set(staged(datadir / wallpaper_dir).iterdir()) == {
-    staged(destination) for destination in [*wallpaper_destinations, *(datadir / image for image in slides)]}
+    staged(datadir / relative) for relative in slides | {slideshow}}
+assert {path.name for path in staged(datadir / 'andromeda').glob('*.xml')} == {slideshow.name}
+assert staged(datadir / 'andromeda/unrelated.txt').read_text() == 'unrelated data'
 assert staged(datadir / 'backgrounds/unrelated.jpg').read_text() == 'unrelated wallpaper'
 assert staged(datadir / picker.parent / 'unrelated.xml').read_text() == 'unrelated picker entry'
 picker_xml = ET.parse(staged(datadir / picker)).getroot()
-assert picker_xml.tag == 'wallpapers' and len(picker_xml.findall('wallpaper')) == len(slideshows)
+assert picker_xml.tag == 'wallpapers'
+(entry,) = picker_xml.findall('wallpaper')
 wallpaper_calendar = staged(libexecdir / 'andromeda/wallpaper-calendar.py')
 system_units = Path('/usr/lib/systemd/system')
 wallpaper_unit = staged(system_units / 'andromeda-wallpaper.service')
@@ -204,72 +210,77 @@ wallpaper_wants = staged(system_units / 'graphical.target.wants/andromeda-wallpa
 assert wallpaper_wants.is_symlink() and wallpaper_wants.resolve() == wallpaper_unit
 unit_lines = wallpaper_unit.read_text().splitlines()
 assert 'Before=display-manager.service' in unit_lines and 'Type=oneshot' in unit_lines
-assert sum(line.startswith('ExecStart=') for line in unit_lines) == len(slideshows)
 publish = runpy.run_path(str(wallpaper_calendar))['publish']
-for (name, slideshow, images), entry in zip(slideshows, picker_xml.findall('wallpaper'), strict=True):
-    assert entry.get('deleted') == 'false' and entry.findtext('name') == name
-    assert Path(entry.findtext('filename')) == datadir / slideshow
-    assert [entry.findtext(tag) for tag in ('options', 'shade_type', 'pcolor', 'scolor')] == [
-        'zoom', 'solid', '#000000', '#000000']
-    template_destination = datadir / 'andromeda' / slideshow.name
-    wallpaper_template = staged(template_destination)
-    template_bytes = (source / 'data' / slideshow).read_bytes()
-    assert wallpaper_template.read_bytes() == template_bytes
-    assert stat.S_IMODE(wallpaper_template.stat().st_mode) == 0o644
-    exec_start = (f'ExecStart=/usr/bin/python3 -I {libexecdir}/andromeda/wallpaper-calendar.py '
-                  f'{template_destination} {datadir / slideshow}')
-    assert exec_start in unit_lines
-    rendered = staged(datadir / slideshow)
-    assert stat.S_IMODE(rendered.stat().st_mode) == 0o644
-    # 13 months of the template's daily slides (2 comments/elements aside).
-    daily = sum(element.tag in ('transition', 'static') for element in ET.parse(wallpaper_template).getroot())
-    staged_xml = ET.parse(rendered).getroot()
-    assert staged_xml.tag == 'background' and len(staged_xml) > daily * 385, 'Meson installs a generated calendar'
-    image_paths = {str(datadir / relative) for relative in images}
-    assert {element.text for element in staged_xml.iter() if element.tag in ('file', 'from', 'to')} == image_paths
-    assert all(staged(path).is_file() for path in image_paths)
-    render = ('python3', '-I', wallpaper_calendar, wallpaper_template, rendered,
-              '--zone', 'America/New_York', '--date', '2026-12-01')
-    command(*render)
-    assert stat.S_IMODE(rendered.stat().st_mode) == 0o644
-    slideshow_xml = ET.parse(rendered).getroot()
-    assert slideshow_xml.tag == 'background'
-    assert slideshow_xml.findtext('starttime/year') == '2026' and slideshow_xml.findtext('starttime/day') == '30'
-    assert daily * 385 < len(slideshow_xml) < daily * 412
-    assert {element.text for element in slideshow_xml.iter() if element.tag in ('file', 'from', 'to')} == image_paths
-    generated = rendered.read_bytes()
-    # 2026-11-30 06:00 in New York: the instant the Shell side matches against GNOME's loaded start time.
-    assert generated.startswith(b'<background><!-- andromeda-calendar start=1796036400 -->'), generated[:80]
-    identity = rendered.stat()
-    command(*render)
-    assert rendered.stat().st_ino == identity.st_ino and rendered.stat().st_mtime_ns == identity.st_mtime_ns
-    wallpaper_template.write_text(
-        '<background><starttime><hour>6</hour><minute>0</minute><second>0</second></starttime></background>')
-    try:
-        command(*render, stderr=subprocess.PIPE)
-    except subprocess.CalledProcessError:
-        assert rendered.read_bytes() == generated and rendered.stat().st_ino == identity.st_ino
-    else:
-        raise AssertionError('The installer accepted an invalid wallpaper template')
-    wallpaper_template.write_bytes(template_bytes)
-    before = set(rendered.parent.iterdir())
-    with patch.dict(publish.__globals__, fsync=Mock(side_effect=OSError('disk full'))):
-        try:
-            publish(rendered, generated + b'\n')
-        except OSError as error:
-            assert str(error) == 'disk full'
-        else:
-            raise AssertionError('Calendar publication ignored a failed write')
+assert entry.get('deleted') == 'false' and entry.findtext('name') == '01 Andromeda Outline'
+assert Path(entry.findtext('filename')) == wallpaper_destination
+assert [entry.findtext(tag) for tag in ('options', 'shade_type', 'pcolor', 'scolor')] == [
+    'zoom', 'solid', '#000000', '#000000']
+template_destination = datadir / 'andromeda' / slideshow.name
+wallpaper_template = staged(template_destination)
+template_bytes = (source / 'data' / slideshow).read_bytes()
+assert wallpaper_template.read_bytes() == template_bytes
+assert stat.S_IMODE(wallpaper_template.stat().st_mode) == 0o644
+exec_start = (f'ExecStart=/usr/bin/python3 -I {libexecdir}/andromeda/wallpaper-calendar.py '
+              f'{template_destination} {wallpaper_destination}')
+assert [line for line in unit_lines if line.startswith('ExecStart=')] == [exec_start]
+rendered = staged(wallpaper_destination)
+assert stat.S_IMODE(rendered.stat().st_mode) == 0o644
+# 13 months of the template's daily slides (2 comments/elements aside).
+daily = sum(element.tag in ('transition', 'static') for element in ET.parse(wallpaper_template).getroot())
+staged_xml = ET.parse(rendered).getroot()
+assert staged_xml.tag == 'background' and len(staged_xml) > daily * 385, 'Meson installs a generated calendar'
+image_paths = {str(datadir / relative) for relative in slides}
+
+
+def wallpaper_image_paths(xml):
+    return {path.text for image in xml.iter() if image.tag in ('file', 'from', 'to')
+            for path in image.findall('size') or [image]}
+
+
+assert wallpaper_image_paths(staged_xml) == image_paths
+assert all(staged(path).is_file() for path in image_paths)
+render = ('python3', '-I', wallpaper_calendar, wallpaper_template, rendered,
+          '--zone', 'America/New_York', '--date', '2026-12-01')
+command(*render)
+assert stat.S_IMODE(rendered.stat().st_mode) == 0o644
+slideshow_xml = ET.parse(rendered).getroot()
+assert slideshow_xml.tag == 'background'
+assert slideshow_xml.findtext('starttime/year') == '2026' and slideshow_xml.findtext('starttime/day') == '30'
+assert daily * 385 < len(slideshow_xml) < daily * 412
+assert wallpaper_image_paths(slideshow_xml) == image_paths
+generated = rendered.read_bytes()
+# 2026-11-30 06:00 in New York: the instant the Shell side matches against GNOME's loaded start time.
+assert generated.startswith(b'<background><!-- andromeda-calendar start=1796036400 -->'), generated[:80]
+identity = rendered.stat()
+command(*render)
+assert rendered.stat().st_ino == identity.st_ino and rendered.stat().st_mtime_ns == identity.st_mtime_ns
+wallpaper_template.write_text(
+    '<background><starttime><hour>6</hour><minute>0</minute><second>0</second></starttime></background>')
+try:
+    command(*render, stderr=subprocess.PIPE)
+except subprocess.CalledProcessError:
     assert rendered.read_bytes() == generated and rendered.stat().st_ino == identity.st_ino
-    assert set(rendered.parent.iterdir()) == before, 'Calendar publication cleans up the temporary file'
+else:
+    raise AssertionError('The installer accepted an invalid wallpaper template')
+wallpaper_template.write_bytes(template_bytes)
+before = set(rendered.parent.iterdir())
+with patch.dict(publish.__globals__, fsync=Mock(side_effect=OSError('disk full'))):
+    try:
+        publish(rendered, generated + b'\n')
+    except OSError as error:
+        assert str(error) == 'disk full'
+    else:
+        raise AssertionError('Calendar publication ignored a failed write')
+assert rendered.read_bytes() == generated and rendered.stat().st_ino == identity.st_ino
+assert set(rendered.parent.iterdir()) == before, 'Calendar publication cleans up the temporary file'
 manifest = command('python3', '-I', source / 'packaging/extension-files.py', source)
 for relative in (Path('backgrounds'), picker.parent):
     directory = Path('data') / relative
     assert not (extension / directory).exists(), directory
     assert all(not Path(line.split('\t')[1]).is_relative_to(directory) for line in manifest.splitlines()), directory
 assert {Path(line.split('\t')[1]).name for line in manifest.splitlines()}.isdisjoint(
-    path.name for path in slides | set(wallpaper_destinations))
-print('PASS: Outline, Prism & Ember, their boot calendars and picker are staged outside the extension')
+    path.name for path in slides | {slideshow})
+print('PASS: the staged upgrade removes the retired wallpapers and template and keeps Outline, its boot calendar and picker')
 
 override_destination = datadir / 'glib-2.0/schemas/20_andromeda.gschema.override'
 override = staged(override_destination)
@@ -323,7 +334,7 @@ try:
                                         if dest != build_info_destination}))
     result = subprocess.run(
         [sys.executable, '-I', source / 'packaging/compile-schemas.py', 'glib-compile-schemas',
-         paths['extension'], datadir / sound_theme, *wallpaper_destinations],
+         paths['extension'], datadir / sound_theme, wallpaper_destination],
         env={**os.environ, 'DESTDIR': str(stage), 'MESON_BUILD_ROOT': str(build),
              'MESON_SOURCE_ROOT': str(source)}, capture_output=True, text=True)
 finally:
@@ -350,7 +361,7 @@ live_list.write_text(json.dumps({src.replace(str(build), str(live_build), 1): st
 finalize_env = {**os.environ, 'MESON_BUILD_ROOT': str(live_build), 'MESON_SOURCE_ROOT': str(source)}
 finalize_env.pop('DESTDIR', None)
 finalize = [sys.executable, '-I', finalizer, 'glib-compile-schemas']
-finalize_live = [*finalize, extension, packaged_sound, *(staged(path) for path in wallpaper_destinations)]
+finalize_live = [*finalize, extension, packaged_sound, staged(wallpaper_destination)]
 local_stereo = local_sound / 'stereo'
 local_stereo.mkdir(parents=True)
 (local_sound / 'index.theme').write_text('stale helper theme')
@@ -363,7 +374,7 @@ sound_link = local_stereo / 'linked.oga'
 sound_link.symlink_to(outside_sound)
 assert removed not in command(*finalize_live, env=finalize_env) and sound_link.is_symlink()
 sound_link.unlink()
-assert removed not in command(*finalize, paths['extension'], datadir / sound_theme, *wallpaper_destinations,
+assert removed not in command(*finalize, paths['extension'], datadir / sound_theme, wallpaper_destination,
                               env={**finalize_env, 'DESTDIR': str(stage), 'MESON_BUILD_ROOT': str(build)})
 assert local_marker.is_file()
 local_sound.chmod(0o555)
@@ -375,7 +386,7 @@ finally:
     local_sound.chmod(0o755)
 assert removed in command(*finalize_live, env=finalize_env) and not local_sound.exists()
 assert (packaged_sound / 'index.theme').is_file() and outside_sound.is_file()
-assert all(staged(path).is_file() for path in wallpaper_destinations)
+assert staged(wallpaper_destination).is_file()
 print('PASS: live Meson finalization removes only a marked, link-free local sound theme and warns on removal failure')
 
 for relative in ('stash-browser-host.js', 'lib/browserHost.js', 'browser/stash-sandbox-host.py',
@@ -498,7 +509,8 @@ print('PASS: live Firefox policy install writes missing policies, preserves exis
 assert paths['greeter-assets'] == '/usr/share/andromeda/greeter', paths
 greeter_parent = staged(paths['greeter-assets']).parent
 greeter_neighbors = {'browser'} if crx.exists() or xpi.exists() else set()
-greeter_neighbors.update(template.name for template in wallpaper_templates if template.parent == greeter_parent)
+if wallpaper_template.parent == greeter_parent:
+    greeter_neighbors.update({wallpaper_template.name, 'unrelated.txt'})
 assert greeter_parent.is_dir() and {child.name for child in greeter_parent.iterdir()} == greeter_neighbors
 assert stat.S_IMODE(greeter_parent.stat().st_mode) == 0o755
 assert stat.S_IMODE(staged('/var/lib/andromeda').stat().st_mode) == 0o755
@@ -523,9 +535,8 @@ assert '%dir %{_datadir}/andromeda' in rpm_files
 assert f'%{{_datadir}}/{override_destination.relative_to(datadir)}' in rpm_files
 assert f'%dir %{{_datadir}}/{wallpaper_dir}' in rpm_files
 assert all(f'%{{_datadir}}/{image}' in rpm_files for image in slides)
-for _, slideshow, _ in slideshows:
-    assert f'%ghost %attr(0644,root,root) %{{_datadir}}/{slideshow}' in rpm_files
-    assert f'%{{_datadir}}/andromeda/{slideshow.name}' in rpm_files
+assert f'%ghost %attr(0644,root,root) %{{_datadir}}/{slideshow}' in rpm_files
+assert f'%{{_datadir}}/andromeda/{slideshow.name}' in rpm_files
 assert f'%{{_datadir}}/{picker}' in rpm_files
 
 
@@ -578,11 +589,15 @@ assert f'\n{admin_command}\n{refresh_command} || :\n' in post, post
 post = post.replace(admin_command, f'{admin_command} --dest "{extension}" --no-dconf --no-greeter')
 post_log = temporary / 'post-calls'
 post = post.replace(refresh_command, f'{{ printf "%s\\n" "refresh-boot-animation" >> "{post_log}"; false; }}')
-for destination in wallpaper_destinations:
-    staged(destination).unlink()
+retired_name = 'andromeda-prism-ember.xml'
+retired_wallpapers = [wallpaper_template.with_name(retired_name)] + [
+    rendered.with_name(name) for name in (retired_name, 'prism-light.jxl', 'prism-dark.jxl', 'ember-light.jxl', 'ember-dark.jxl')]
+for path in retired_wallpapers:
+    path.touch()
+rendered.unlink()
 run_scriptlet(record_reloads(post, post_log))
-for destination in wallpaper_destinations:
-    assert len(ET.parse(staged(destination)).getroot()) > 9, f'RPM post renders {destination.name}'
+assert len(ET.parse(rendered).getroot()) > 9, 'RPM post renders Outline'
+assert not any(path.exists() for path in retired_wallpapers), 'RPM post removes the retired wallpapers and template'
 assert not rule.exists()
 assert post_log.read_text().splitlines() == ['refresh-boot-animation', 'general reload conf', 'firewalld reload']
 runtime = rule.parents[3] / 'run'
@@ -644,6 +659,9 @@ assert entrypoint.resolve() == helper / 'andromeda-admin', entrypoint
 expected_files = {entrypoint: 0o755, policy: 0o644, helper / 'paths.json': 0o644,
                   extension / 'gdm-helper-path': 0o644, extension / 'paths.json': 0o644,
                   extension / 'build-info.json': 0o644,
+                  extension / 'features/deskAi.js': 0o644,
+                  extension / 'lib/deskModel.js': 0o644,
+                  extension / 'lib/tidyDesks.js': 0o644,
                   staged('/usr/libexec/andromeda/andromeda-update'): 0o755,
                   helper / 'treehash.py': 0o644, helper / 'verify.py': 0o644,
                   helper / 'browser_packages.py': 0o644,
@@ -1058,11 +1076,11 @@ recorded = {Path(line.strip()) for line in install_log if line.strip() and not l
 outside_stage = sorted(str(path) for path in recorded if not path.is_relative_to(stage) or '..' in path.parts)
 assert not outside_stage, outside_stage
 wallpaper_and_override = {staged(datadir / file) for file in wallpaper_files} | {
-    override, *wallpaper_templates, wallpaper_calendar, wallpaper_unit, wallpaper_wants}
+    override, wallpaper_template, wallpaper_calendar, wallpaper_unit, wallpaper_wants}
 assert wallpaper_and_override <= recorded, wallpaper_and_override - recorded
 command('ninja', '-C', build, 'uninstall')
 assert all(not file.exists() and not file.is_symlink() for file in wallpaper_and_override), wallpaper_and_override
-assert all(staged(path).is_file() for path in wallpaper_destinations), 'Ninja leaves both generated calendars'
+assert rendered.is_file(), 'Ninja leaves the generated calendar'
 assert staged(datadir / picker.parent / 'unrelated.xml').is_file()
 print('PASS: Ninja uninstall removes the staged wallpaper files and override')
 PY

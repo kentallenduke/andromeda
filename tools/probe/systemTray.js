@@ -7,16 +7,15 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {dbusCall, unpack, WATCHER_NAME} from '../../lib/statusNotifier.js';
-import {roundTopBarHeight} from '../../lib/topBarHeight.js';
+import {expectedTopBarHeights} from './topBarHeights.js';
 
-function trayStatusGeometry(size, neighbourSize, buttonBox, neighbourBox, role, scale, compactWidth = 0) {
+function trayStatusGeometry(size, neighbourSize, buttonBox, neighbourBox, role, scale, compactWidth = 0, inset = 6 * scale) {
     // Spec 06 Rev 2026-12-08: compact icons have 10dp of padding per side.
-    // Glint has a 24dp circle (wider with Large Text) plus 6dp per side.
-    // Spec 120: with Large Text a one-icon button is at least its highlight circle plus 6dp per side.
+    // Glint's fill leaves at least 4dp on each side of its glyph.
     const iconSize = Math.round(size), neighbourIconSize = Math.round(neighbourSize);
     const expectedButtonWidth = Math.max(iconSize + 20 * scale, compactWidth);
     const expectedNeighbourWidth = role === 'magic-pointer'
-        ? Math.max(Math.max(24 * scale, neighbourIconSize + 8 * scale) + 12 * scale, compactWidth)
+        ? Math.max(neighbourIconSize + 8 * scale + 2 * inset, compactWidth)
         : expectedButtonWidth;
     return {iconSize, neighbourIconSize, expectedButtonWidth, expectedNeighbourWidth,
         fits: iconSize === neighbourIconSize && Math.abs(expectedNeighbourWidth - neighbourBox[2]) <= 1 &&
@@ -191,18 +190,17 @@ export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featur
         const glyph = bounds(icon), buttonBox = bounds(feature._panel);
         const size = icon.get_theme_node().get_length('icon-size');
         const ink = color(icon.get_theme_node().get_foreground_color());
+        const {bar, compact, highlight, inset, scale, textScale} = expectedTopBarHeights(ext.stateObj._settings);
+        const compactWidth = !compact && Math.round(24 * textScale) === 24 ? 0 :
+            Math.max((compact ? 28 : 24) * scale, highlight) + 2 * inset;
         check(`system-tray: ${name} chevron centered vertically`,
             Math.abs(glyph[1] + glyph[3] / 2 - buttonBox[1] - buttonBox[3] / 2) <= 1);
         for (const neighbour of neighbours) {
             const node = neighbour.icon.get_theme_node(), rect = bounds(neighbour.button);
-            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            const highlight = roundTopBarHeight(Main.panel.get_theme_node().get_length('-andromeda-highlight-height'),
-                scale) / scale;
-            const compactWidth = highlight > 0 && highlight !== 24 ? (Math.max(24, highlight) + 12) * scale : 0;
             const geometry = trayStatusGeometry(size, node.get_length('icon-size'), buttonBox, rect,
-                neighbour.role, scale, compactWidth);
+                neighbour.role, scale, compactWidth, inset);
             check(`system-tray: ${name} matches ${neighbour.role} icon size, ink, opacity and specified button geometry`,
-                geometry.fits && same(ink, color(node.get_foreground_color())) &&
+                geometry.fits && Math.abs(buttonBox[3] - bar) <= scale && same(ink, color(node.get_foreground_color())) &&
                 icon.get_paint_opacity() === neighbour.icon.get_paint_opacity() &&
                 Math.abs(glyph[2] - geometry.iconSize) <= 1 &&
                 // A widened compact button gives its St.Icon the spare width; the icon still draws centered at its size.

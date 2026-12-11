@@ -12,6 +12,7 @@ import {cpuUsage, globFiles, gpuUsage, parseCpu, parseMemory, parseNumber, pickC
     ringError, temperatureFraction, temperatureText} from '../lib/widgets/systemData.js';
 import {environment, read, settle} from './widget-test-utils.js';
 import {pngPixels} from './probe/probe-ext/lottiePixels.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -32,7 +33,7 @@ const near = (actual, expected, message, tolerance = 1e-9) => assert(Math.abs(ac
     const methods = source.slice(source.indexOf('    widgetApp(item)'), source.indexOf('    _popup(source)'));
     const requests = [], installed = new Map(), lookups = [], launchContext = {}, cancellable = {};
     let selects = 0, failed = false;
-    const Desktop = new Function('WIDGETS', 'widgetDefinition', 'Gio', 'global', 'io', `return class {${methods}};`)(definitions,
+    const Desktop = new Function('isUserSession', 'WIDGETS', 'widgetDefinition', 'Gio', 'global', 'io', `return class {${methods}};`)(isUserSession, definitions,
         kind => definitions.find(definition => definition.kind === kind) ?? null, Gio,
         {create_app_launch_context: () => launchContext}, (target, ...args) => {
             requests.push({target, args});

@@ -3,7 +3,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {ASSISTANTS} from '../lib/assistants.js';
+import {WEB_ASSISTANTS} from '../lib/assistants.js';
 import {CHROMIUM_FLATPAK_ID, FLATPAK_BROWSERS} from '../lib/compatibility.js';
 
 import {AdminHelperError} from '../lib/adminHelper.js';
@@ -75,7 +75,7 @@ const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notificati
 const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
 const screensaver = new Gio.Settings({schema_id: 'org.gnome.desktop.screensaver'});
 const outlineWallpaper = 'file:///usr/share/backgrounds/andromeda/andromeda-outline.xml';
-const prismEmberWallpaper = 'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml';
+const retiredSlideshow = 'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml';
 const otherWallpaper = 'file:///usr/share/backgrounds/user-wallpaper.jpg';
 const otherAndromedaWallpaper = 'file:///usr/share/backgrounds/andromeda/user-wallpaper.jpg';
 
@@ -114,7 +114,7 @@ function makeSource(path) {
 function stubs({system = false, active = false, cancel = false, invalid = false,
     helperOwned = false, states = [2], onState = null, onStop = null, resetApps = null, rpmError = null,
     dconfError = null, disableError = null, directInstall = false, others = [], eraseError = null,
-    initialReply = null, gitOutput = '', gitError = null} = {}) {
+    initialReply = null, gitOutput = '', gitError = null, layered = false} = {}) {
     const calls = [];
     const sessionCalls = [];
     let elapsed = 0;
@@ -169,7 +169,8 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
                 return '';
             }
             if (argv[0] === 'systemctl') {
-                if (argv[2] === 'daemon-reload')
+                if (argv[2] === 'daemon-reload' || argv.includes('andromeda-promote.timer') ||
+                    argv.includes('andromeda-promote.service'))
                     return '';
                 assert(argv.join(' ') === 'systemctl --user stop andromeda-connectd.service', 'Unexpected systemctl command');
                 onStop?.();
@@ -201,7 +202,7 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
             }
             assert(argv.length === 3 && argv[0].endsWith('/gdm-install.sh') &&
                 argv[1] === 'status' && argv[2] === '--json', 'Unexpected subprocess');
-            return JSON.stringify(invalid ? {} : {installed: helperOwned, directInstall,
+            return JSON.stringify(invalid ? {} : {installed: helperOwned || layered, directInstall, layered,
                 gdmConfigured: false, plymouth: {active: false}});
         },
         disableSelf(uuid) {
@@ -577,11 +578,15 @@ const dictationPaths = [
 for (const [directory, file] of dictationPaths)
     write(`${directory}/${file}`, 'dictation data');
 write(`${stateDir}/andromeda/session.json`, 'previous session');
+const promotionFiles = [`${config}/andromeda/promote-hold`, `${stateDir}/andromeda/installs.jsonl`,
+    `${stateDir}/andromeda/sweeps/commit.json`, `${stateDir}/andromeda/promotion.json`];
+for (const file of promotionFiles)
+    write(file, 'promotion fixture');
 write(`${stateDir}/andromeda/quick-share-received.json`, 'received files');
 write(`${stateDir}/andromeda/stock-wallpaper-set`, '');
 background.set_string('picture-uri', outlineWallpaper);
 background.set_string('picture-uri-dark', otherWallpaper);
-screensaver.set_string('picture-uri', prismEmberWallpaper);
+screensaver.set_string('picture-uri', retiredSlideshow);
 write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
 write(`${data}/andromeda/web-chromium/brave-origin-stable/Default/Cookies`, 'private Chromium profile');
 link(`${data}/andromeda/directory-link`, `${root}/user-files`);
@@ -598,7 +603,7 @@ const servicesDir = `${data}/dbus-1/services`;
 write(`${servicesDir}/org.gnome.Andromeda.Phone.service`, 'owned phone service');
 write(`${servicesDir}/org.gnome.Andromeda.Connect.service`, 'owned Connect service');
 write(`${servicesDir}/org.example.User.service`, 'user service');
-const providerEntries = ASSISTANTS.flatMap(({name}) => [
+const providerEntries = WEB_ASSISTANTS.flatMap(({name}) => [
     `${data}/applications/org.gnome.Andromeda.MagicPointer.${name}.desktop`,
     ...FLATPAK_BROWSERS.map(([id]) => `${data}/applications/${id}.AndromedaGlint.${name}.desktop`),
 ]);
@@ -606,7 +611,7 @@ for (const entry of providerEntries)
     write(entry, 'owned provider entry');
 const browserEntry = `${data}/applications/org.chromium.Chromium.desktop`;
 write(browserEntry, 'browser desktop entry');
-for (const provider of ASSISTANTS) {
+for (const provider of WEB_ASSISTANTS) {
     write(`${data}/andromeda/assistant-icons/${provider.id}.png`, 'owned site icon');
 }
 settings.set_int('magic-pointer-sensitivity', 3);
@@ -646,6 +651,10 @@ const stop = ops.calls.findIndex(call => call[0] === 'systemctl');
 assert(absentAtStop?.length === 0 && iconAtStop === RELOAD_ICON_THEME && stop > ops.calls.indexOf(1000) &&
     ops.calls[stop].join(' ') === 'systemctl --user stop andromeda-connectd.service',
 `Best-effort daemon stop must run before file cleanup (missing paths ${absentAtStop}, icon theme ${iconAtStop})`);
+assert(promotionFiles.every(file => !exists(file)) && ops.calls.slice(stop + 1, stop + 4)
+    .map(argv => argv.slice(2).join(' ')).join('|') === 'disable --now andromeda-promote.timer|' +
+    'stop andromeda-promote.service andromeda-promote-publish.service|clean --what=state andromeda-promote.timer',
+'Uninstall stops nightly preparation and clears the timer stamp, hold and state');
 assert(JSON.stringify(ops.calls.filter(call => call[0] === 'dconf')) === JSON.stringify([legacyPhoneReset, oldSettingsReset]),
     'Dconf resets must target only Andromeda settings');
 assert(!ops.calls.some(call => ['python3', 'rpm'].includes(call[0])),
@@ -660,7 +669,7 @@ assert(sound.get_string('theme-name') === 'original-theme', 'Saved legacy sound 
 assert(iface.get_string('cursor-theme') === 'OriginalCursor', 'Saved cursor theme was not restored');
 assert(background.get_user_value('picture-uri') === null && screensaver.get_user_value('picture-uri') === null &&
     background.get_string('picture-uri-dark') === otherWallpaper,
-'Uninstall resets Outline on the desktop and Prism & Ember on the lock screen and preserves a different dark wallpaper');
+'Uninstall resets Outline on the desktop and the retired slideshow on the lock screen and preserves a different dark wallpaper');
 assert(iface.get_string('accent-color') === 'red', 'Saved accent was not restored');
 assert(read(`${data}/flatpak/overrides/global`) === '# user override\n[Context]\nfilesystems=/user-added:ro;home:ro;\n[Environment]\nUSER_SETTING=keep\n', 'Flatpak undo did not preserve later user edits');
 assert(!exists(braveHost) && !exists(`${firefoxSandboxHost}/${nativeManifest}`) &&
@@ -869,7 +878,7 @@ sound.set_string('theme-name', 'andromeda');
 settings.set_string('cursor-theme-original', 'OriginalCursor');
 iface.set_string('cursor-theme', 'LaterCursor');
 background.set_string('picture-uri', otherWallpaper);
-background.set_string('picture-uri-dark', prismEmberWallpaper);
+background.set_string('picture-uri-dark', retiredSlideshow);
 screensaver.set_string('picture-uri', otherAndromedaWallpaper);
 const defaultSound = await restoreFixture();
 assert(!defaultSound.length && sound.get_user_value('theme-name') === null &&
@@ -878,8 +887,8 @@ assert(!defaultSound.length && sound.get_user_value('theme-name') === null &&
 assert(iface.get_string('cursor-theme') === 'LaterCursor', 'Uninstall overwrote a later cursor theme choice');
 assert(background.get_user_value('picture-uri-dark') === null &&
     background.get_string('picture-uri') === otherWallpaper && screensaver.get_string('picture-uri') === otherAndromedaWallpaper,
-'Uninstall resets the stock dark wallpaper and preserves different desktop and lock-screen wallpapers');
-print('PASS: only the two stock wallpaper URIs are reset');
+'Uninstall resets the retired dark wallpaper and preserves manually selected desktop and lock-screen stills');
+print('PASS: uninstall resets stock and retired wallpaper selections and preserves personal stills');
 print('PASS: empty saved sound theme restores the default without a user override');
 link(extension, worktree);
 const linkedPath = await run({settings, path: extension}, stubs());
@@ -1085,7 +1094,7 @@ write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
 write(`${data}/andromeda/web-chromium/brave-origin-stable/Default/Cookies`, 'private Chromium profile');
 for (const [directory, file] of dictationPaths)
     write(`${directory}/${file}`, 'dictation data');
-for (const provider of ASSISTANTS) {
+for (const provider of WEB_ASSISTANTS) {
     write(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`, 'owned provider entry');
     write(`${data}/andromeda/assistant-icons/${provider.id}.svg`, 'owned site icon');
 }
@@ -1100,7 +1109,7 @@ assert(settings.get_int('magic-pointer-sensitivity') === 3, 'Failure erased retr
 assert(!exists(`${data}/andromeda/web`) && !exists(`${data}/andromeda/web-chromium`),
     'Both private browser profiles must be removed even when the restore journal is retained');
 assert(dictationPaths.every(([directory]) => !exists(directory)), 'Dictation data is removed even on a partial uninstall');
-assert(!exists(`${data}/andromeda/assistant-icons`) && ASSISTANTS.every(provider =>
+assert(!exists(`${data}/andromeda/assistant-icons`) && WEB_ASSISTANTS.every(provider =>
     !exists(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`)),
 'Provider entries and site icons must be removed even when the restore journal is retained');
 write(`${data}/andromeda/flatpak-override.json`, JSON.stringify({added: [], accent: 'red'}));
@@ -1146,6 +1155,13 @@ for (const [rpmError, expected] of [[null, 'dnf'], ['File is not owned by any pa
     `System copy with RPM result ${rpmError} must report ${expected} without asking for a restart`);
 }
 print('PASS: system copy reports dnf for RPM ownership and Meson for rejected or missing RPM');
+
+const layered = stubs({layered: true});
+const layeredResult = await run({settings, path: worktree}, layered);
+assert(!layeredResult.failures.length && layeredResult.packageOwned && !layeredResult.restart &&
+    layered.sessionCalls.join() === 'machine,close' && !layered.calls.some(call => call[0] === 'rpm') &&
+    uninstallFinishBody(layeredResult).endsWith('Run sudo rpm-ostree uninstall andromeda, then restart your computer.'),
+'Layered uninstall purges settings and leaves RPM removal to the user');
 
 for (const path of [worktree, '/usr/share/gnome-shell/extensions/andromeda@kent']) {
     write(systemMetadata, '{}');
@@ -1448,9 +1464,9 @@ try {
 assert(!(await restoreFixture()).length && !exists(blockedLauncher), 'A retry removes the previously blocked launcher');
 assert(iface.get_user_value('cursor-theme') === null && iface.get_user_value('color-scheme') === null &&
     notifications.get_boolean('show-banners') &&
-    background.get_string('picture-uri') === 'file:///usr/share/backgrounds/andromeda/ember-light.jxl' &&
+    background.get_user_value('picture-uri') === null &&
     (!columns || columns.get_strv('default-visible-columns').join() === visibility.filter(name => name !== column).join()),
-'Restore the cursor default, Power Saver color scheme, owned Do Not Disturb and visible columns while preserving a manually selected still');
+'Restore the cursor default, Power Saver color scheme, owned Do Not Disturb and visible columns and reset a retired still');
 assert(!columns || columns.get_strv('default-column-order').join() === order.filter(name => name !== column).join(),
     'Remove the Files size column and preserve the order of the remaining columns');
 assert(kept.packages.join() === 'chromium,fuse-sshfs,tesseract' && !exists(`${stateDir}/andromeda`) &&

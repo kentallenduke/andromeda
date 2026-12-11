@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const source = read('features/taskbar.js');
+const {NORMAL} = new Function(`${read('lib/taskbarGeometry.js').replace(/^import .*;\n|^export /gm, '')}\nreturn {NORMAL};`)();
 const between = (start, end) => {
     const a = source.indexOf(start);
     const b = source.indexOf(end, a);
@@ -18,7 +19,6 @@ const helpers = new Function(`
 const curve = [0, 0, 0, 1];
 const makeSquish = new Function('St', 'Graphene', 'GLib', 'Clutter', 'easeActor', 'STANDARD_DECELERATE',
     'spring', 'springDuration', 'motionTime', 'adjustAnimationTime', 'scaleStiffness', 'IconPlate', 'global', `
-    const APP_ICON_SIZE = 40;
     ${between('function springPressScale(', 'const PillIconMotion')}
     class DragDelegate {
         connectDrag(bar, resetPressSquish) {
@@ -73,7 +73,7 @@ function fixture(animations = true) {
     const opacityWrites = [];
     const draggable = new Signals('drag-begin', 'drag-cancelled', 'drag-end');
     const button = Object.assign(new Signals('notify::pseudo-class', 'notify::mapped', 'destroy'), {
-        mapped: true, active: false, _opacity: 255, _draggable: draggable, transitions: new Map(),
+        _sizes: NORMAL, mapped: true, active: false, _opacity: 255, _draggable: draggable, transitions: new Map(),
         has_style_pseudo_class(name) {
             assert.equal(name, 'active');
             return this.active;

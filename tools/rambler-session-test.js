@@ -507,6 +507,29 @@ const regressions = {
         check(await delivery && f.state.text === 'original text' && f.state.reads === 2,
             'default paste restores its previous text');
     },
+    async guardedInsertion() {
+        const clock = new Clock();
+        const f = insertionFixture(clock);
+        let safe = true;
+        const canDeliver = () => safe;
+        const paste = f.insert('text', {window: f.window, canDeliver});
+        await advanceInsertion(clock, 0);
+        check(f.state.text === 'text' && !f.pasted.length, 'clipboard is staged before the key');
+        safe = false;
+        await advanceInsertion(clock, 16);
+        check(!await paste && !f.pasted.length && f.state.text === 'original text',
+            'a late refusal suppresses the paste key and restores the clipboard');
+        safe = true;
+        f.main.inputMethod.currentFocus = {};
+        f.state.mods = f.masks.CONTROL_MASK;
+        const commit = f.insert('text', {window: f.window, waitForImFocus: true, waitForSafeInput: true, canDeliver});
+        await advanceInsertion(clock, 16);
+        safe = false;
+        f.state.mods = 0;
+        await advanceInsertion(clock, 16);
+        check(!await commit && !f.state.committed && !f.pasted.length,
+            'a late refusal suppresses the input-method commit');
+    },
     async sharedInsertionDeadline() {
         const session = fixture();
         const f = insertionFixture(session.clock);

@@ -3,6 +3,7 @@ import './motion-test-utils.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, placeTile, resetTiles} from '../lib/qsTiles.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const assert = (condition, message) => {
     if (!condition)
@@ -627,12 +628,13 @@ const bindings = {Gio: gio, GLib: {PRIORITY_DEFAULT: 0, PRIORITY_LOW: 300, SOURC
     holdStable, isDisposed: actor => !actor || actor.dead, tileLabelsBox: contents => contents._title.get_parent(),
     setTimelineBezier: (timeline, ...points) => (timeline.bezier = points),
     global: {stage, compositor: {get_laters: () => laterAPI}}};
-const QSEdit = new Function(...Object.keys(bindings), constants + source.slice(source.indexOf('export class QSEdit'))
-    .replace('export class', 'return class'))(...Object.values(bindings));
+const QSEdit = new Function('isUserSession', ...Object.keys(bindings), constants + source.slice(source.indexOf('export class QSEdit'))
+    .replace('export class', 'return class'))(isUserSession, ...Object.values(bindings));
 const [, quickBytes] = root.resolve_relative_path('features/quickSettings.js').load_contents(null);
 const quickSource = new TextDecoder().decode(quickBytes);
 const styleWarmHolds = new Set();
 const pairingBindings = {...bindings, QSEdit, QuickSlider,
+    runningBuildLabel: () => null,
     QSQuickNote: class { enable() {} destroy() {} },
     holdStyleWarmup: owner => styleWarmHolds.add(owner),
     releaseStyleWarmup: owner => assert(styleWarmHolds.delete(owner), 'release a live style warm-up hold'),
@@ -640,9 +642,9 @@ const pairingBindings = {...bindings, QSEdit, QuickSlider,
     resetPopupAnchor() {},
     removeSoftShadow() {},
     GObject: {BindingFlags: {SYNC_CREATE: 1, BIDIRECTIONAL: 2}}};
-const PairingFeature = new Function(...Object.keys(pairingBindings),
+const PairingFeature = new Function('isUserSession', ...Object.keys(pairingBindings),
     quickSource.slice(quickSource.indexOf('export class QuickSettingsFeature')).replace('export class', 'return class'))(
-    ...Object.values(pairingBindings));
+    isUserSession, ...Object.values(pairingBindings));
 
 const detailsSource = new TextDecoder().decode(root.resolve_relative_path('features/qsDetails.js').load_contents(null)[1]);
 const appsClasses = detailsSource.slice(detailsSource.indexOf('const ActiveAppsToggle'),
@@ -698,7 +700,8 @@ function activeApps(test) {
         }};
 }
 
-function fixture(raw = '', backlight = null, {seen = [], prepare = () => {}, settleSeen = true, staged = true} = {}) {
+function fixture(raw = '', backlight = null, {seen = [], prepare = () => {}, settleSeen = true, staged = true,
+    buildRow = null} = {}) {
     const grid = new Actor();
     const layout = {nColumns: 2, column_spacing: 8,
         get_child_meta: (_container, actor) => actor.meta,
@@ -730,6 +733,11 @@ function fixture(raw = '', backlight = null, {seen = [], prepare = () => {}, set
     Object.assign(owner, {_enabled: true, _grid: grid, _menu: menu,
         _actors: new Set(), _deadActors: new WeakSet(), _actorOwner: {},
         _sliders: new Map(backlight === null ? [] : [[slider, {box: sliderBox}]])});
+    if (buildRow) {
+        owner._buildRow = buildRow;
+        grid.add_child(buildRow);
+        layout.child_set_property(grid, buildRow, 'column-span', 4);
+    }
     owner._watchActors(grid, menu.actor, menu.box, slider);
     grid.connectObject('destroy', () => (owner._gridDestroying = true), owner);
     const edit = owner._edit = new QSEdit(owner, settings);
@@ -891,6 +899,19 @@ for (const customized of [false, true]) {
     assert(contrast.gicon instanceof Gio.FileIcon && contrast.gicon.get_file().query_exists(null),
         'High contrast must use an existing bundled FileIcon');
     notes.edit.destroy();
+}
+
+{
+    const buildRow = new st.BoxLayout({style_class: 'andromeda-qs-build'});
+    const {edit, grid, wifi, originalOrder} = fixture('', null, {buildRow});
+    grid.remove_child(buildRow);
+    grid.add_child(buildRow);
+    const untracked = !edit._stockOrder.includes(buildRow) && !edit._records.has(buildRow);
+    grid.set_child_at_index(wifi, 0);
+    edit.destroy();
+    assert(untracked && grid.get_last_child() === buildRow &&
+        grid.get_children().slice(0, -1).every((actor, index) => actor === originalOrder[index]),
+        'the build row stays untracked and last when the editor restores stock order');
 }
 
 const first = fixture(JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'night-light', size: 'wide'}],
@@ -1121,8 +1142,8 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
     redraw();
     let allowBuild = false;
     owner._canWarmStyle = () => allowBuild && !menu.isOpen;
-    owner._queueStyleWarmup = warmFocus => {
-        assert(warmFocus, 'inserting a new page must also warm the focus variant');
+    owner._queueStyleWarmup = (...args) => {
+        assert(!args.length, 'the editor queues only the ordinary menu styles');
         owner._styleWarmStack = [];
     };
     const monotonicTime = bindings.GLib.get_monotonic_time;
@@ -3347,9 +3368,9 @@ let destroyed = 0;
 let paired = 0;
 let notesEnabled = 0;
 let notesDestroyed = 0;
-const QuickSettingsFeature = new Function('Main', 'QSEdit', 'QSQuickNote', 'resetPopupAnchor',
+const QuickSettingsFeature = new Function('isUserSession', 'Main', 'QSEdit', 'QSQuickNote', 'resetPopupAnchor',
     quickSource.slice(quickSource.indexOf('export class QuickSettingsFeature')).replace('export class', 'return class'))(
-    modes, class { enable() { enabled++; } destroy() { destroyed++; } },
+    isUserSession, modes, class { enable() { enabled++; } destroy() { destroyed++; } },
     class { enable() { notesEnabled++; } destroy() { notesDestroyed++; } }, () => false);
 const feature = new QuickSettingsFeature({}, {});
 feature._enabled = true;

@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import {checkPolkitAction, wifiDirectAllowed} from '../lib/adminHelper.js';
 import * as guard from '../lib/extensionGuard.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const {ALLOWED_EXTENSIONS, COMPATIBLE_EXTENSIONS, DEVELOPER_MODE, DEVELOPER_MODE_ACTION, FEATURE_KEYS,
     UNSUPPORTED_EXTENSION_ACTION, WARNINGS_SHOWN, isBlocked} = guard;
@@ -12,6 +13,8 @@ const ANDROMEDA = 'andromeda@kent';
 const CAFFEINE = 'caffeine@patapon.info';
 const DOCK = 'dash-to-dock@micxgx.gmail.com';
 const APP_INDICATOR = 'appindicatorsupport@rgcjonas.gmail.com';
+const UBUNTU_APP_INDICATORS = 'ubuntu-appindicators@ubuntu.com';
+const UBUNTU_TILING_ASSISTANT = 'tiling-assistant@ubuntu.com';
 const WIGGLE = 'wiggle@mechtifs';
 const BLUR = 'blur-my-shell@aunetx';
 const UNKNOWN = 'unknown@example.com';
@@ -24,7 +27,7 @@ const equal = (actual, expected, message) => assert(JSON.stringify(actual) === J
     `${message}: got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
 const loadFeature = new Function('Gio', 'GLib', 'Clutter', 'Dialog', 'ModalDialog', 'ExtensionState', 'serializeExtension',
     'Main', 'MessageTray', 'global', 'checkPolkitAction', 'SETTINGS_INDEX', 'console',
-    'logError', ...Object.keys(guard), `${source('features/extensionGuard.js')}\nreturn ExtensionGuardFeature;`);
+    'logError', 'isUserSession', ...Object.keys(guard), `${source('features/extensionGuard.js')}\nreturn ExtensionGuardFeature;`);
 
 class Signals {
     constructor(names) {
@@ -323,7 +326,7 @@ function fixture(values, shellValues) {
         messageTray: {add: source => sources.push(source)}};
     const Feature = loadFeature(Gio, glib, {KEY_Escape: 0xff1b}, Dialog, ModalDialog, ExtensionState, serializeExtension,
         Main, MessageTray, {settings: shell}, authorize, SETTINGS_INDEX, {warn: message => warnings.push(message)},
-        error => loggedErrors.push(error), ...Object.values(guard));
+        error => loggedErrors.push(error), isUserSession, ...Object.values(guard));
     const makeFeature = () => new Feature({uuid: ANDROMEDA, path: root.get_path(), openPreferences: () => prefsOpened++}, settings);
     const flush = () => {
         for (const [id, callback] of [...idles]) {
@@ -666,6 +669,12 @@ async function settle() {
 
 {
     const {feature, manager, service, settings, notifications, flush} = fixture({'system-tray-enabled': false});
+    const ubuntuIndicators = guard.BLOCKED_EXTENSIONS[UBUNTU_APP_INDICATORS];
+    assert(!isBlocked(UBUNTU_APP_INDICATORS, settings) && ubuntuIndicators.has === 'a system tray',
+        'Ubuntu AppIndicators can run when System tray is off');
+    assert(isBlocked(UBUNTU_TILING_ASSISTANT, settings) &&
+        guard.BLOCKED_EXTENSIONS[UBUNTU_TILING_ASSISTANT].has === 'window layouts',
+    'Ubuntu Tiling Assistant has the same window layout conflict as upstream');
     manager.add(APP_INDICATOR, ExtensionState.INACTIVE, false, 'AppIndicator');
     feature.enable();
     assert(manager.enableExtension(APP_INDICATOR), 'AppIndicator can be enabled when System tray is off');
@@ -677,6 +686,9 @@ async function settle() {
     equal(manager.disables, [], 'A pending sweep respects the final switch value');
     settings.set_boolean('system-tray-enabled', true);
     flush();
+    assert(isBlocked(UBUNTU_APP_INDICATORS, settings) &&
+        guard.guardPreferences(ubuntuIndicators, settings)[0]?.key === 'system-tray-enabled',
+    'Ubuntu AppIndicators is blocked when System tray is on and points to its switch');
     equal(manager.disables, [APP_INDICATOR], 'Turning System tray back on disables AppIndicator once');
     equal(notifications.map(({title, body, actions}) => [title, body, actions]), [
         ['AppIndicator was turned off', "Andromeda's System tray is on again, and it does the same thing.", []],
@@ -1192,11 +1204,12 @@ async function settle() {
     };
     const authorize = (action, request, options) => checkPolkitAction(action, request, {...options, bus: authority});
     const Pages = new Function('Adw', 'Gtk', 'Gio', 'Config', 'GalaxyView', 'checkPolkitAction', 'DEVELOPER_MODE_ACTION',
-        'ALLOWED_EXTENSIONS', 'DEVELOPER_MODE_KEY', 'UpdatesPreferences', 'PublishPreferences', 'createClockPicker',
+        'ALLOWED_EXTENSIONS', 'DEVELOPER_MODE_KEY', 'UpdatesPreferences', 'PublishPreferences', 'PromotionPreferences', 'createClockPicker',
         'resetAndromedaSettings', `${source('prefsPages.js')}\nreturn PreferencesPages;`)(Adw, Gtk, Gio,
         {PACKAGE_VERSION: '51'}, Widget, authorize, DEVELOPER_MODE_ACTION, ALLOWED_EXTENSIONS, DEVELOPER_MODE,
         class { group = new Widget({title: 'Updates'}); },
         class { group = new Widget({title: 'Publish update', visible: false}); },
+        class { group = new Widget({title: 'Dev', visible: false}); },
         () => ({faces: new Widget(), chips: new Widget(), tone: new Widget(), destroy() {}}),
         target => resets.push(target));
     const resets = [];
@@ -1209,7 +1222,7 @@ async function settle() {
     const about = pages._createAboutPage();
     const lock = pages._createLockPage(settings);
     equal(about.children.map(({title}) => title),
-        ['', 'Updates', 'Details', 'Developer', 'Publish update', 'Reset and uninstall'],
+        ['', 'Updates', 'Dev', 'Details', 'Credits', 'Developer', 'Publish update', 'Reset and uninstall'],
         'About puts Updates above Details, Publish update below Developer and Reset and uninstall last');
     equal(about.children.at(-1).children.map(({title}) => title),
         ['Run setup again', 'Reset all settings', 'Uninstall Andromeda'], 'Uninstall is the last About row');

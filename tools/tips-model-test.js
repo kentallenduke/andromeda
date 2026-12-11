@@ -30,33 +30,33 @@ assert(matchesSearch('top QUARTER', 'Maximize', 'From a half: its top quarter'),
 assert(!matchesSearch('top quarter', 'Maximize', ''), 'Search excludes subtitles that are hidden');
 
 const newest = NEWEST_RELEASE.version;
-assert(releaseShortName(newest) === 'Beta 11' && releaseShortName('1.2') === '1.2', 'Short release names');
+assert(releaseShortName('nightly-12112026') === 'nightly-12112026' && releaseShortName('1.0 Beta 11') === 'Beta 11' && releaseShortName('1.2') === '1.2', 'Short release names');
 assert(isNewTip({newIn: newest}, ''), 'A tip introduced in the latest release starts with a New badge');
 assert(isNewTip({newIn: newest}, '1.0 Beta 5.0.3'), 'An older seen release leaves the New badge visible');
-assert(!isNewTip(tip('dictation'), newest) && !isNewTip(tip('dictation'), '1.0 Beta 11'), 'Seen and newer release badges hide');
+assert(!isNewTip(tip('dictation'), newest) && !isNewTip(tip('dictation'), 'nightly-01052099'), 'Seen and newer release badges hide');
 assert(!isNewTip({newIn: '1.0 Beta 5.0.3'}, '') && !isNewTip(tip('glint'), ''), 'Only current release items can be New');
-assert(!shouldMarkReleaseSeen(newest) && !shouldMarkReleaseSeen('1.0 Beta 11'), 'Opening the page needs no redundant write');
+assert(!shouldMarkReleaseSeen(newest) && !shouldMarkReleaseSeen('nightly-01052099'), 'Opening the page needs no redundant write');
 
 const release = (version, items = [{title: 'A change'}]) => ({version, items});
 const notes = (...releases) => ({schema: 1, target: 'a'.repeat(40), releases});
-const offered = updateReleases(notes(release('1.0 Beta 12'), release('1.0 Beta 10'), release(newest),
-    release('1.0 Beta 13')));
-assert(offered.map(({version}) => version).join() === '1.0 Beta 13,1.0 Beta 12',
-    'Update notes include newer releases in numeric version order');
-assert(updateReleases(notes(release('1.0 Beta 12')), '1.0 Beta 12') === null,
+const offered = updateReleases(notes(release('nightly-12242026'), release('1.0 Beta 11'), release('nightly-12112026'),
+    release('nightly-01052027')), 'nightly-12112026');
+assert(offered.map(({version}) => version).join() === 'nightly-01052027,nightly-12242026',
+    'Update notes include newer releases in date order across a new year');
+assert(updateReleases(notes(release('nightly-12242026')), 'nightly-12242026') === null,
     'Update notes are absent when nothing is newer than the installed release');
-for (const json of [null, {...notes(release('1.0 Beta 12')), schema: 2}, {...notes(), target: 'invalid'},
-    {...notes(), releases: {}}, notes(release(11)), notes({...release('1.0 Beta 12'), date: false}),
-    notes(release('1.0 Beta 12', [])), notes(release('1.0 Beta 12', [{subtitle: 'Missing title'}])),
-    notes(release('1.0 Beta 12', [{title: 1}])), notes(release('1.0 Beta 12', [{title: 'Change', subtitle: 1}])),
-    notes(release('1.0 Beta 12', [{title: 'Change', icon: null}])),
-    notes(release('1.0 Beta 12', [{title: 'Change', tip: {id: 'focus'}}]))]) {
+for (const json of [null, {...notes(release('nightly-12242026')), schema: 2}, {...notes(), target: 'invalid'},
+    {...notes(), releases: {}}, notes(release(11)), notes({...release('nightly-12242026'), date: false}),
+    notes(release('nightly-12242026', [])), notes(release('nightly-12242026', [{subtitle: 'Missing title'}])),
+    notes(release('nightly-12242026', [{title: 1}])), notes(release('nightly-12242026', [{title: 'Change', subtitle: 1}])),
+    notes(release('nightly-12242026', [{title: 'Change', icon: null}])),
+    notes(release('nightly-12242026', [{title: 'Change', tip: {id: 'focus'}}]))]) {
     assert(updateReleases(json) === null, `Rejects malformed update notes ${JSON.stringify(json)}`);
 }
 const manyItems = Array.from({length: 31}, (_, index) => ({title: `Change ${index + 1}`}));
-const manyReleases = Array.from({length: 21}, (_, index) => release(`1.0 Beta ${index + 12}`, manyItems));
+const manyReleases = Array.from({length: 21}, (_, index) => release(`nightly-${index + 1001}2027`, manyItems));
 const capped = updateReleases(notes(...manyReleases));
-assert(capped.length === 20 && capped[0].version === '1.0 Beta 31' &&
+assert(capped.length === 20 && capped[0].version === 'nightly-10202027' &&
     capped.every(({items}) => items.length === 30 && items.at(-1).title === 'Change 30'),
     'Update notes use at most the first 20 releases and the first 30 items per release');
 print('PASS: Tips update release notes validation, sorting, filtering and caps');
@@ -101,7 +101,7 @@ const mainSource = new TextDecoder().decode(mainBytes);
 const readerSource = mainSource.slice(mainSource.indexOf('const MAX_RELEASES_BYTES'), mainSource.indexOf('\nlet tips;'));
 const makeReader = new Function('Gio', 'GLib', 'updateReleases', 'console', `${readerSource}\nreturn readReleases;`);
 const releaseLimit = 256 * 1024;
-const releaseJson = JSON.stringify(notes(release('1.0 Beta 12')));
+const releaseJson = JSON.stringify(notes(release('nightly-12242026')));
 for (const [name, content, expected] of [
     ['at the byte limit', releaseJson.padEnd(releaseLimit), true],
     ['over the byte limit', releaseJson.padEnd(releaseLimit + 100), 'exceed 256 KiB'],
@@ -133,7 +133,7 @@ for (const [name, content, expected] of [
     const result = readReleases({get_cwd: () => '/tmp'}, 'whats-new.json');
     assert(offset === Math.min(bytes.length, releaseLimit + 1) && closed === (content !== null), `Bound and close the read ${name}`);
     if (expected === true) {
-        assert(result?.[0].version === '1.0 Beta 12' && !warnings.length, 'Read valid notes at the byte limit');
+        assert(result?.[0].version === 'nightly-12242026' && !warnings.length, 'Read valid notes at the byte limit');
     } else {
         assert(result === null && warnings.length === 1 && !warnings[0].includes('\n') &&
             warnings[0].startsWith('Andromeda Explore could not read update release notes: ') &&

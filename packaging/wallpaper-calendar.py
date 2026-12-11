@@ -27,6 +27,13 @@ def local_timestamp(wall, zone):
     return first
 
 
+def absolute_image_paths(image):
+    if image is None:
+        return False
+    return all(Path((entry.text or '').strip()).is_absolute()
+               for entry in image.findall('size') or [image])
+
+
 def render(template, zone, today):
     daily = ET.parse(template).getroot()
     if daily.tag != 'background':
@@ -40,7 +47,7 @@ def render(template, zone, today):
             duration = float(slide.findtext('duration'))
             images = ('from', 'to') if slide.tag == 'transition' else ('file',)
             if not duration.is_integer() or duration <= 0 or any(
-                    not Path(slide.findtext(image, '').strip()).is_absolute() for image in images):
+                    not absolute_image_paths(slide.find(image)) for image in images):
                 raise ValueError(f'{template.name} slides need positive whole seconds and absolute image paths')
             elapsed += int(duration)
             phases.append((slide, timedelta(seconds=elapsed)))

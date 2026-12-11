@@ -15,6 +15,7 @@ import {linearized} from '../lib/material-color-utilities/utils/color_utils.js';
 import {resolveWallpaper, wallpaperIdentity} from '../lib/wallpaper.js';
 import {decodeImage} from '../lib/widgets/imageData.js';
 import {loginBackTarget, loginGridColumns, loginGridSlideOffset, loginRepack} from '../lib/loginGrid.js';
+import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -1727,12 +1728,12 @@ print('Live greeter export: oversize wallpaper publishes its palette without wri
     });
     const main = {sessionMode: {currentMode: 'user'},
         layoutManager: {primaryMonitor: {width: 1366, height: 768}, primaryIndex: 0}};
-    const Feature = new Function('Gio', 'GLib', 'Main', 'global', 'greeterPaletteData', 'writeText', 'exportGreeterBlur',
+    const Feature = new Function('isUserSession', 'Gio', 'GLib', 'Main', 'global', 'greeterPaletteData', 'writeText', 'exportGreeterBlur',
         'const colorWrites = {pending: Promise.resolve()};\n' +
         source.slice(source.indexOf('let appReachWrites'), source.indexOf('const seedCache')) +
         `return class {${source.slice(source.indexOf('    _trackWork('), source.indexOf('    async _apply()'))}
         ${source.slice(source.indexOf('    async _exportGreeterPalette('), source.indexOf('    // Custom gives'))}};`)(
-        Gio, {get_user_cache_dir: () => '/fixture', build_filenamev: parts => parts.join('/')}, main,
+        isUserSession, Gio, {get_user_cache_dir: () => '/fixture', build_filenamev: parts => parts.join('/')}, main,
         {display: {get_monitor_scale: () => 1}}, greeterPaletteData,
         async (_file, json) => {
             if (cacheWrite)
@@ -1833,10 +1834,10 @@ print('Greeter full export: current blur, unchanged dedupe, subsequent full expo
     let blur = false;
     const exports = [], warnings = [];
     let failImport = false, failExport = false;
-    const Extension = new Function('Main', 'loadExport', 'console',
+    const Extension = new Function('isUserSession', 'normalizeSessionMode', 'Main', 'loadExport', 'console',
         `return class {${source.slice(source.indexOf('    _featureKey('),
             source.indexOf('    // enable() is synchronous once a module is loaded.'))}
-        };`.replace("import('./lib/greeterExport.js')", 'loadExport()'))(main,
+        };`.replace("import('./lib/greeterExport.js')", 'loadExport()'))(isUserSession, normalizeSessionMode, main,
         async () => {
             if (failImport)
                 throw new Error('import failed');

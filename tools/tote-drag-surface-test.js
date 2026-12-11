@@ -1,15 +1,16 @@
 // Native pointer sprites must be repicked after a transparent helper is unparked.
 // No display or client process: gjs -m tools/tote-drag-surface-test.js
 import Gio from 'gi://Gio';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.resolve_relative_path('lib/toteDragSurface.js').load_contents(null)[1]);
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const workspace = {}, lift = {}, rect = {x: 80, y: 100, width: 294, height: 56};
 let pointerPosition = [120, 128, 0];
-const DragSurface = new Function('Main', 'global', 'Clutter',
+const DragSurface = new Function('isUserSession', 'Main', 'global', 'Clutter',
     source.replace(/^import .*;\n/gm, '').replace('export class ', 'return class '))(
-    {uiGroup: {set_child_above_sibling() {}}},
+    isUserSession, {uiGroup: {set_child_above_sibling() {}}},
     {workspace_manager: {get_active_workspace: () => workspace}, get_pointer: () => pointerPosition},
     {ModifierType: {BUTTON1_MASK: 256, BUTTON3_MASK: 1024}});
 

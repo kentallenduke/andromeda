@@ -30,6 +30,7 @@ import {cancelImage} from '../lib/widgets/imageData.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {shouldDisableCursorShake} from '../lib/cursorShake.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
+import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
 
 // Shell's signalTracker installs these helpers on GObject.Object. Supply the
 // same ownership surface here while exercising actual Gio monitor signals.
@@ -160,7 +161,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
             return signal;
         },
         disconnect: id => settingsSignals.delete(id)};
-    const main = {sessionMode: {currentMode: mode,
+    const main = {sessionMode: {currentMode: mode, parentMode: mode === 'ubuntu' ? 'user' : null,
         connectObject(_signal, callback) { this.updated = callback; },
         disconnectObject() { this.updated = null; }},
         layoutManager: {_startingUp: false, disconnectObject() {},
@@ -183,18 +184,19 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     };
     const loadFeature = path => new Promise(resolve => requests.push({path, resolve}));
     const glib = {idle_add: () => 1, source_remove() {}, get_monotonic_time: () => monotonicTime};
-    const ExtensionClass = new Function('Gio', 'GLib', 'St', 'Extension', 'Main', 'ExtensionState',
+    const ExtensionClass = new Function('isUserSession', 'normalizeSessionMode', 'Gio', 'GLib', 'St', 'Extension', 'Main', 'ExtensionState',
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale', 'UiGroupStop',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
-        'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold', 'console',
-        loaderSource)(Gio, glib, St, Base, main, {DEACTIVATING: 7},
+        'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold',
+        'moveRetiredWallpapers', 'console',
+        loaderSource)(isUserSession, normalizeSessionMode, Gio, glib, St, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
         class { enable() {} disable() {} }, class { enable() {} disable() {} }, () => {},
         {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
         shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
-        (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {}, {log: line => logs.push(line)});
+        (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {}, () => {}, {log: line => logs.push(line)});
     const extension = new ExtensionClass();
     const resolve = request => {
         const entry = registry.find(item => item.path === request.path);
@@ -230,6 +232,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
             }
         }, setMode(mode) {
             main.sessionMode.currentMode = mode;
+            main.sessionMode.parentMode = mode === 'ubuntu' ? 'user' : null;
             main.sessionMode.updated();
         }};
 }
@@ -431,6 +434,23 @@ assert(toggled.filesComputerSyncs.length === 2 && toggled.filesComputerSyncs[1] 
     'real extension turn-off must sync the Files Computer provider with false');
 print('lazy feature loading: PASS (mode, ordering, keys, cancellation, readiness, warm lookup, session pop)');
 print('feature timings: PASS (cold startup, lock imports, settings isolation, unlock, deferred lock sync, teardown, trace gating, sorted slow calls)');
+
+const ubuntu = loaderFixture('ubuntu');
+ubuntu.extension.enable();
+for (const request of [...ubuntu.requests].reverse())
+    ubuntu.resolve(request);
+await ubuntu.extension.featureReady();
+assert(ubuntu.extension._features.has('app-drawer'), 'the user feature loads in Ubuntu');
+ubuntu.setMode('unlock-dialog');
+await ubuntu.extension.featureReady();
+assert(!ubuntu.extension._features.has('app-drawer') && ubuntu.extension._lastFeatureTimings.reason === 'lock',
+    'Ubuntu lock removes the user feature and records a lock transition');
+ubuntu.setMode('ubuntu');
+await ubuntu.extension.featureReady();
+assert(ubuntu.extension._features.has('app-drawer') && ubuntu.extension._lastFeatureTimings.reason === 'unlock',
+    'Ubuntu unlock restores the user feature and records an unlock transition');
+ubuntu.extension.disable();
+print('Ubuntu feature loading and lock transitions: PASS');
 
 let present;
 const cover = {ready: new Promise(resolve => { present = resolve; }), disable() { present(); }};
@@ -658,7 +678,7 @@ function colorFixture(holdWrites = false) {
                 Gio.File.new_for_uri(uri);
         return target[name];
     }});
-    const deps = {Gio: new Proxy(Gio, {get(target, name) {
+    const deps = {isUserSession, Gio: new Proxy(Gio, {get(target, name) {
         if (name === 'Settings')
             return class { constructor({settings_schema: schema}) { return schema === motionSchema ? motionSettings : settings; } };
         if (name === 'SettingsSchemaSource')
@@ -2583,7 +2603,7 @@ const TestIconSettings = GObject.registerClass({Properties: {
     'gtk-icon-theme': GObject.ParamSpec.string('gtk-icon-theme', null, null, GObject.ParamFlags.READABLE, ''),
 }}, class TestIconSettings extends GObject.Object {});
 const reachStSettings = new TestIconSettings();
-const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
+const {ReachFeature, ReachIconThemeReload} = new Function('isUserSession', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
     'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
     'holdReducedMotion', 'releaseReducedMotion', 'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME',
@@ -2592,7 +2612,7 @@ const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObjec
     shellIconThemeSource + '\n' +
     colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
         .replace('export class', 'class') +
-    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(Gio, reachGLib, GObject,
+    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(isUserSession, Gio, reachGLib, GObject,
     {Theme: ReachTheme, Settings: {get: () => reachStSettings}, ThemeContext: {get_for_stage: () => reachThemeContext},
         TextureCache: {get_default: () => reachCache}},
     {sessionMode: reachSessionMode, getStyleVariant: () => 'dark', layoutManager: {disconnectObject() {}},
@@ -3258,10 +3278,10 @@ const drawerSource = read('features/appDrawer.js');
 const compareApps = drawerSource.match(/^export (function compareApps[\s\S]*?^})/m)[1];
 // The grid geometry constants are plain numbers at the top of the module.
 const drawerSizes = drawerSource.match(/^const (?:CELL_SIZE|GUTTER|ROW_HEIGHT) = [^;]+;$/gmu).join('\n');
-const AppDrawerFeature = new Function('GLib', 'global', 'SETTINGS_ID', 'canPersistReconciledLayout', 'compareNames', 'entryId', 'isSorted', 'parseLayout',
+const AppDrawerFeature = new Function('isUserSession', 'GLib', 'global', 'SETTINGS_ID', 'canPersistReconciledLayout', 'compareNames', 'entryId', 'isSorted', 'parseLayout',
     'reconcile', 'renamedApps', 'resortAfterRename', 'serializeLayout', 'indexItem', 'matchIndex', 'Clutter', 'gridColumn', `${drawerSizes}\n${compareApps}\n${
     drawerSource.slice(drawerSource.indexOf('export class AppDrawerFeature')).replace('export class', 'return class')}`)(
-    idleGLib, {stage: {key_focus: null}}, 'org.gnome.Settings.desktop', canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout,
+    isUserSession, idleGLib, {stage: {key_focus: null}}, 'org.gnome.Settings.desktop', canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout,
     reconcile, renamedApps, resortAfterRename, serializeLayout, indexItem, matchIndex, {TextDirection: {RTL: 1}}, gridColumn);
 let storedDrawerLayout = '';
 const drawer = new AppDrawerFeature({}, {get_string: () => storedDrawerLayout,
@@ -3483,11 +3503,11 @@ class ToteMenu {
     destroy() { this.destroyed = true; }
 }
 const copiedToteImages = [];
-const makeToteFeature = new Function('GLib', 'Gio', 'PopupMenu', 'St', 'Main', 'quickShareAvailable', 'shareWithQuickShare',
+const makeToteFeature = new Function('isUserSession', 'GLib', 'Gio', 'PopupMenu', 'St', 'Main', 'quickShareAvailable', 'shareWithQuickShare',
     'downloadStatus', 'isDownloadPlaceholder', 'PARTIAL_DOWNLOAD_SOURCE', 'partialDownloadSuffix',
     'GdkPixbuf', 'cancelImage', 'withImageFallback', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback',
     toteSource.slice(toteSource.indexOf('const MAX_METADATA_REQUESTS')).replace('export class', 'return class'))
-    .bind(null, GLib, Gio, {PopupMenu: ToteMenu, PopupSeparatorMenuItem: class { constructor() { this.label = 'separator'; } }},
+    .bind(null, isUserSession, GLib, Gio, {PopupMenu: ToteMenu, PopupSeparatorMenuItem: class { constructor() { this.label = 'separator'; } }},
         {Side: {TOP: 0}, ClipboardType: {CLIPBOARD: 1},
             Clipboard: {get_default: () => ({set_content: (...args) => copiedToteImages.push(args)})}},
         {uiGroup: {add_child() {}}}, quickShareAvailable, shareWithQuickShare,

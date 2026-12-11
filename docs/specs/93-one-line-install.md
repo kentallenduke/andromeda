@@ -640,3 +640,31 @@ text; a "prerelease" label overlay is a separate, unbuilt feature.
   Ember. The probe coverage entry for the slideshow lists the new template.
 - **README:** the line naming the installed slideshow names Outline as the beta's default and Prism & Ember as the other
   choice.
+
+## Rev 14 (2026-12-10): The Outline betta is centered and smaller
+User: "The betta fish isn't centered" and "should be a little smaller". The four `*-beta-outline-*.jxl` are rendered again
+with the whole fish, fins included, centered on the image and about 14% smaller (scale 0.72 to 0.62). File names,
+size, slideshow and defaults are unchanged.
+
+## Rev 15 (2026-12-10): Outline is the only wallpaper, on every install
+User: "make this the default for all installs for now", then "the non-beta version variants should be cut out entirely".
+Replaces Rev 13's "Prism & Ember stays installed as a choice" and "existing installs keep Prism & Ember".
+
+- **Removed:** the Prism & Ember slideshow: `data/backgrounds/andromeda/{prism,ember}-{light,dark}.jxl` and
+  `andromeda-prism-ember.xml`, its picker entry, and every install, compile, service and packaging line for them. The masters
+  stay in the AndromedaOS repo; Outline's four `*-beta-outline-*` files keep their names.
+- **Existing installs, files:** an update already prunes unlisted files from the wallpaper folder
+  (`packaging/compile-schemas.py`), so the images and the compiled slideshow go. It also deletes the one leftover template,
+  `datadir/andromeda/andromeda-prism-ember.xml`.
+- **Existing installs, accounts:** each time Andromeda enables in the user session, any of the three wallpaper keys (desktop,
+  desktop dark, lock screen) whose own value is one of the five removed files becomes Outline. Nothing to record: the files are
+  gone, so there is no choice to preserve. A locked key and every other wallpaper, including the user's own pictures, stay. An unset
+  key already follows the system default. Until the account logs out after updating, its desktop may be blank.
+- **Stock check:** `isStockWallpaperUri()` is true for Outline only. Uninstall also resets a key that still holds a removed file.
+- **At 1.0:** whether Prism & Ember returns is decided then. A build name without "Beta", such as a nightly, changes nothing.
+
+## Rev 16 (2026-12-10): Outline comes first in the wallpaper picker
+User: "Make the beta wallpaper at the very top, must follow day/night cycle and be default". The last two already hold (spec 81's
+slideshow, Rev 15's defaults). GNOME Settings sorts the list by name in byte order and shows no names, so the picker entry is named
+"01 Andromeda Outline". GNOME pins its own "Default Background" above everything; Andromeda leaves that file alone, so Outline is
+second where GNOME's entry is installed and first where it isn't.

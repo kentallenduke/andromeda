@@ -33,6 +33,7 @@ class ProbeRunnerTest(unittest.TestCase):
         self.untracked = []
         self.patches = {}
         self.failure = self.flake = self.incomplete = self.skipped = False
+        self.flake_passes_alone = True
         self.missing_gdm_startup = False
         self.missing_overview_desk_exit = False
         self.hw_failure = False
@@ -43,6 +44,10 @@ class ProbeRunnerTest(unittest.TestCase):
             return 'base\n'
         if args[0] == 'rev-parse':
             return 'sha\n'
+        if args[0] == 'reflog':
+            return 'sha HEAD@{0}: commit\n'
+        if args[0] == 'status':
+            return ''
         if args[0] == 'ls-files':
             return '\0'.join(self.untracked if '--others' in args else self.tracked)
         if args[0] == 'show':
@@ -90,7 +95,8 @@ class ProbeRunnerTest(unittest.TestCase):
             if self.missing_overview_desk_exit and name == 'overviewDeskExit':
                 continue
             log.append(f'{name}: START')
-            if (self.failure and name in {'phoneLink', 'phonePanelMotion'}) or (self.flake and name == 'shadeReveals'):
+            flaky = self.flake and name == 'shadeReveals' and ('-retry-' not in path.name or not self.flake_passes_alone)
+            if (self.failure and name in {'phoneLink', 'phonePanelMotion'}) or flaky:
                 log.append(f'{name}: synthetic regression: ERROR')
                 status = 1
             elif self.skipped and name == 'largeTextSurfaces':
@@ -104,7 +110,9 @@ class ProbeRunnerTest(unittest.TestCase):
             log.append('motion analysis: PASS (motion-analysis.txt)')
         path.mkdir()
         (path / 'log.txt').write_text('\n'.join(log) + '\n')
-        (path / 'shell.log').touch()
+        (path / 'shell.log').write_text(''.join(
+            f'gnome-shell: 12:00:{index:02d}.000: probe: {line}\n'
+            for index, line in enumerate(log) if line.endswith((': START', ': END'))))
         return status
 
     def test_docs_tools_and_preferences_need_no_probe(self):
@@ -605,6 +613,12 @@ sys.exit(probe_lanes.run_selected([('s2', runs, []), ('s1', runs, [])], root))
         self.assertEqual(status, 1)
         self.assertIn('FAIL s1667 — phoneLink, phonePanelMotion (known flakes: shadeReveals)', output)
         self.assertFalse(stamp.exists())
+
+        self.failure = False
+        self.flake_passes_alone = False
+        self.assertIn('FAIL s1667 — shadeReveals', self.cli('sweep')[1])
+        self.assertFalse(stamp.exists())
+        self.flake_passes_alone = True
         full_env = {path: env for path, env in self.launches if path in probe_plan.LANES}
         self.assertNotIn('notifications', full_env['s1667']['PROBE_SKIP'].split(','))
         self.assertNotIn('notifications', full_env['lt']['PROBE_SKIP'].split(','))
@@ -638,6 +652,18 @@ sys.exit(probe_lanes.run_selected([('s2', runs, []), ('s1', runs, [])], root))
         launches = len(self.launches)
         self.assertEqual(self.cli('sweep'), (0, 'Sweep already completed for sha\n'))
         self.assertEqual(len(self.launches), launches)
+
+    def test_full_sweep_outputs_a_completion_record_for_the_wrapper(self):
+        record = self.out / '.record'
+        self.flake = True
+        with patch.dict(os.environ, ANDROMEDA_SWEEP_RECORD=str(record)):
+            self.assertEqual(self.cli('sweep')[0], 0)
+        sha, payload = record.read_text().splitlines()
+        verdict = json.loads(payload)
+        self.assertEqual(sha, verdict['sha'])
+        self.assertEqual(verdict['verdict'], 'pass')
+        self.assertEqual(verdict['lanes'].keys(), probe_plan.LANES.keys())
+        self.assertEqual(verdict['lanes']['s1667']['reruns'][0]['result'], 'passes alone')
 
     def test_sweep_no_hw_skips_hardware_and_leaves_stamp_unchanged(self):
         status, output = self.cli('sweep', '--no-hw')
@@ -730,7 +756,7 @@ except probe_lanes.ProbeInterrupted as error:
                         process.terminate()
                         process.wait(timeout=25)
 
-    def test_stop_shell_waits_before_signaling_wrapper_on_interrupt(self):
+    def test_stop_shell_waits_before_signaling_wrapper(self):
         source = (probe_lanes.HERE / 'runprobe.sh').read_text()
         cleanup = source[source.index('H= RT= PID='):source.index('# Keep Shell caches')]
         runner = 'set -e\n' + cleanup + '''
@@ -786,7 +812,7 @@ while True:
                         process.send_signal(sig)
                     self.assertEqual(process.wait(timeout=5), 128 + sig if sig else 0)
                     expected = ['shell disabled', 'wrapper signaled']
-                    self.assertEqual((root / 'events').read_text().splitlines(), expected if sig else expected[::-1])
+                    self.assertEqual((root / 'events').read_text().splitlines(), expected)
                 finally:
                     if process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)

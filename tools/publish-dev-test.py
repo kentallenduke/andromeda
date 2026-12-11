@@ -39,8 +39,12 @@ class PublishDevTest(unittest.TestCase):
         self.git("init", "-q", "--bare", str(self.remote), cwd=self.root)
         self.git("init", "-q", "-b", "master", str(self.checkout), cwd=self.root)
         self.git("remote", "add", "origin", str(self.remote))
+        self.env["ANDROMEDA_TEST_REAL_GIT"] = shutil.which("git")
+        self.env["ANDROMEDA_TEST_GIT_ROOT"] = str(self.root)
+        self.git_fixture = SCRIPT.with_name("release-git-fixture.py")
+        self.wrap_push("")
         self.old = self.commit('First "commit"')
-        self.git("push", "-q", "origin", "HEAD:refs/heads/master")
+        self.git("--git-dir", self.remote, "fetch", "-q", self.checkout, "HEAD:refs/heads/master")
 
     def stub(self, name, body):
         path = self.root / name
@@ -62,13 +66,14 @@ class PublishDevTest(unittest.TestCase):
         return self.git("rev-parse", "refs/heads/master", cwd=self.remote)
 
     def wrap_push(self, body):
-        git = shlex.quote(shutil.which("git", path=self.env["PATH"]))
+        git = shlex.quote(self.env["ANDROMEDA_TEST_REAL_GIT"])
         self.stub("git", f"""
 real_git={git}
 if [[ $* == *' push --no-recurse-submodules --porcelain '* ]]; then
+    :
     {body}
 fi
-exec "$real_git" "$@"
+exec /usr/bin/python3 -I {shlex.quote(str(self.git_fixture))} "$@"
 """)
         self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
 
@@ -176,7 +181,7 @@ exec "$real_git" "$@"
         new = self.commit("Second commit")
         self.command("publish")
         third = self.commit("Someone else publishes")
-        self.git("push", "-q", "origin", "HEAD:refs/heads/master")
+        self.git("--git-dir", self.remote, "fetch", "-q", self.checkout, "HEAD:refs/heads/master")
         self.assertIn("stale info", self.command("undo", self.old, new, check=False).stderr)
         self.assertEqual(self.tip(), third)
 
@@ -235,7 +240,7 @@ exec "$real_git" "$@"
 
     def test_diverged_remote_is_never_force_pushed(self):
         remote = self.commit("Third-party change")
-        self.git("push", "-q", "origin", "HEAD:refs/heads/master")
+        self.git("--git-dir", self.remote, "fetch", "-q", self.checkout, "HEAD:refs/heads/master")
         self.git("reset", "--hard", self.old)
         self.commit("Local change")
         self.assertIn("step\tpush\tfailed", self.command("publish", check=False).stdout)

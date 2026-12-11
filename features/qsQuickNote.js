@@ -10,6 +10,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {followInk} from '../lib/widgets/note.js';
 import {NotesWidget} from '../lib/widgets/noteViews.js';
@@ -65,7 +66,7 @@ export class QSQuickNote {
         St.Settings.get().connectObject('notify::enable-animations', () => this._settleMotion(),
             'notify::reduced-motion', () => this._settleMotion(), this);
         Main.sessionMode.connectObject('updated', () => {
-            if (Main.sessionMode.currentMode !== 'user')
+            if (!isUserSession(Main.sessionMode))
                 this.close(false);
         }, this);
         Main.layoutManager.connectObject('monitors-changed', () => this._place(), this);
@@ -126,7 +127,7 @@ export class QSQuickNote {
         // Release QS's grab and cross its unmap before focusing our non-modal editor.
         this._openId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._openId = 0;
-            if (this._alive && Main.sessionMode.currentMode === 'user')
+            if (this._alive && isUserSession(Main.sessionMode))
                 this._show(monitor);
             return GLib.SOURCE_REMOVE;
         });

@@ -9,6 +9,7 @@ import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUti
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickMenuToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {holdStable, isDisposed, stable} from '../lib/a11y.js';
 import {stopMotionTimeline} from '../lib/motionTimeline.js';
 import {AXB35_POWER_UUID} from '../lib/panelOrder.js';
@@ -620,7 +621,7 @@ export class QSIconMotionFeature {
 
     _canPlayTopBar() {
         return this._enabled && this._topBarReady && !this._settleTopBar && !Main.layoutManager._startingUp &&
-            Main.sessionMode.currentMode === 'user' && canAnimateChip() && this._motion.slow_down_factor > 0;
+            isUserSession(Main.sessionMode) && canAnimateChip() && this._motion.slow_down_factor > 0;
     }
 
     _syncTopBar() {

@@ -58,6 +58,15 @@ def prune(tree, destdir, expected, directories, ancestors):
                         raise
 
 
+def remove_retired_wallpaper_template(datadir, destdir):
+    template = Path(destdir + str(datadir / 'andromeda/andromeda-prism-ember.xml'))
+    if any(path.is_symlink() for path in reversed(template.parents)):
+        return
+    if template.is_symlink() or template.is_file():
+        template.unlink(missing_ok=True)
+        print(f'Removed stale {template}')
+
+
 def remove_stale_local_sound_theme(sound_theme):
     prefix = Path('/usr/local')
     if sound_theme.is_relative_to(prefix) or not (sound_theme / 'index.theme').is_file():
@@ -80,7 +89,7 @@ def remove_stale_local_sound_theme(sound_theme):
 
 
 compiler = sys.argv[1]
-extension, sound_theme, *wallpaper_xmls = map(Path, sys.argv[2:])
+extension, sound_theme, wallpaper_xml = map(Path, sys.argv[2:])
 destdir = os.environ.get('DESTDIR', '')
 installed = Path(destdir + str(extension))
 try:
@@ -93,10 +102,11 @@ except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError)
     print('Warning: could not list installed files; stale files kept', file=sys.stderr)
 else:
     expected.update({extension / 'schemas/gschemas.compiled',
-                     extension / '.andromeda-admin-copy', sound_theme / '.andromeda-managed', *wallpaper_xmls})
+                     extension / '.andromeda-admin-copy', sound_theme / '.andromeda-managed', wallpaper_xml})
     ancestors = {parent for path in expected | directories for parent in path.parents}
-    for tree in (extension, sound_theme, wallpaper_xmls[0].parent):
+    for tree in (extension, sound_theme, wallpaper_xml.parent):
         prune(tree, destdir, expected, directories, ancestors)
+    remove_retired_wallpaper_template(wallpaper_xml.parents[2], destdir)
 
 destination = installed / 'schemas'
 subprocess.run([compiler, '--strict', str(destination)], check=True)

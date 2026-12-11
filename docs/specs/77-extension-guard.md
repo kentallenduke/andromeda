@@ -32,6 +32,7 @@ The value is the text after "Andromeda already has" in the messages below.
 | `apps-menu@gnome-shell-extensions.gcampax.github.com` | Apps Menu | a launcher |
 | `arcmenu@arcmenu.com` | ArcMenu | a launcher |
 | `appindicatorsupport@rgcjonas.gmail.com` | AppIndicator and KStatusNotifierItem Support | a system tray |
+| `ubuntu-appindicators@ubuntu.com` | Ubuntu AppIndicators | a system tray |
 | `caffeine@patapon.info` | Caffeine | Keep display on in Quick Settings |
 | `gsconnect@andyholmes.github.io` | GSConnect | Phone Link |
 | `clipboard-indicator@tudmotu.com` | Clipboard Indicator | clipboard history |
@@ -43,6 +44,7 @@ The value is the text after "Andromeda already has" in the messages below.
 | `workspace-indicator@gnome-shell-extensions.gcampax.github.com` | Workspace Indicator | desks |
 | `space-bar@luchrioh` | Space Bar | desks |
 | `tiling-assistant@leleat-on-github` | Tiling Assistant | window layouts |
+| `tiling-assistant@ubuntu.com` | Ubuntu Tiling Assistant | window layouts |
 | `tilingshell@ferrarodomenico.com` | Tiling Shell | window layouts |
 | `gTile@vibou` | gTile | window layouts |
 | `wintile@nowsci.com` | WinTile | window layouts |
@@ -76,7 +78,7 @@ on blocks it again (F).
 
 | uuids | `keys` | Prefs row (from `lib/settingsIndex.js`) |
 |---|---|---|
-| AppIndicator | `system-tray-enabled` | Top Bar > System tray |
+| AppIndicator, Ubuntu AppIndicators | `system-tray-enabled` | Top Bar > System tray |
 | Clipboard Indicator, Clipboard History, Pano | `clipboard-enabled` | Clipboard history |
 | Desktop Icons NG, Gtk4 Desktop Icons NG, Add to Desktop | `desktop-icons-enabled` | Home screen > Desktop icons |
 | GSConnect | `phone-enabled` | Devices > Phone Link |

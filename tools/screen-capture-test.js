@@ -13,8 +13,9 @@ import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 import {Contrast, Hct, SchemeNeutral, SchemeTonalSpot, SchemeVibrant, argbFromRgb, hexFromArgb,
     lstarFromArgb} from '../lib/material-color-utilities/index.js';
-import {BAR_HEIGHT, barRestingRect, subtractBar} from '../lib/taskbarGeometry.js';
+import {NORMAL, barRestingRect, subtractBar} from '../lib/taskbarGeometry.js';
 import {shellStyleTestApi} from './shell-style-test-utils.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 const assert = (condition, message) => {
@@ -850,10 +851,10 @@ const chromeSize = new Function('return ' + shelfSource.slice(shelfSource.indexO
     shelfSource.indexOf('const animations')))();
 let defaultPng = browserHttp, pngHandlers = [browserHttp, loupe], launchFails = false, dismissedActions = 0;
 const launchedApps = [], snackbarMessages = [];
-const EditShelf = new Function('GObject', 'St', 'Gio', 'GioUnix', 'preferredEditor', 'showCaptureSnackbar', 'io', 'global',
+const EditShelf = new Function('isUserSession', 'GObject', 'St', 'Gio', 'GioUnix', 'preferredEditor', 'showCaptureSnackbar', 'io', 'global',
     shelfSource.slice(shelfSource.indexOf('export const CaptureShelf'), shelfSource.indexOf('async function restoreScreenshot'))
         .replace('export const CaptureShelf =', 'return'))(
-    {registerClass: cls => cls}, {BoxLayout: class {}},
+    isUserSession, {registerClass: cls => cls}, {BoxLayout: class {}},
     {AppInfo: {get_default_for_type: () => defaultPng, get_all_for_type: () => pngHandlers}}, {DesktopAppInfo: {new: () => null}},
     preferredEditor, (_feature, message) => snackbarMessages.push(message),
     async (app, _method, _finish, uris) => {
@@ -1069,9 +1070,9 @@ const captureEnv = {...captureStyle, GObject: {registerClass: cls => cls}, Previ
         demoEditorOpen = true;
         demoWindows.push({meta_window: demoEditor});
     }};
-const LifecycleShelf = new Function(...Object.keys(captureEnv),
+const LifecycleShelf = new Function('isUserSession', ...Object.keys(captureEnv),
     shelfSource.slice(shelfSource.indexOf('export const CaptureShelf'), shelfSource.indexOf('async function restoreScreenshot'))
-        .replace('export const CaptureShelf =', 'return'))(...Object.values(captureEnv));
+        .replace('export const CaptureShelf =', 'return'))(isUserSession, ...Object.values(captureEnv));
 LifecycleShelf.prototype._position = function () { this._destination = {x: 12, y: 600, width: 200}; };
 LifecycleShelf.prototype._load = function () { this.opacity = 255; this._finishEntrance(); };
 const captureNotices = [], captureFiles = [], captureComposites = [], captureClipboard = [];
@@ -1452,9 +1453,9 @@ const acquireWindowEffects = new Function('Main', 'global', 'GObject',
     signal_handler_unblock(_wm, id) { if (id === 1) unblockedMaps++; },
 });
 const surfaceSource = new TextDecoder().decode(root.resolve_relative_path('lib/toteDragSurface.js').load_contents(null)[1]);
-const DragSurface = new Function('Clutter', 'Main', 'St', 'global', 'GLib', 'acquireWindowEffects',
+const DragSurface = new Function('isUserSession', 'Clutter', 'Main', 'St', 'global', 'GLib', 'acquireWindowEffects',
     surfaceSource.replace(/^import .*;\n/gm, '').replace('export class ', 'return class '))(
-    captureClutter, mapMain, {...captureSt, ScrollView: class extends CaptureActor {}}, mapGlobal, GLib, acquireWindowEffects);
+    isUserSession, captureClutter, mapMain, {...captureSt, ScrollView: class extends CaptureActor {}}, mapGlobal, GLib, acquireWindowEffects);
 const mapSurfaces = [new DragSurface(null), new DragSurface(null)];
 const routedMaps = [];
 for (const [i, surface] of mapSurfaces.entries()) {
@@ -1486,9 +1487,9 @@ equal(stockMaps, 3, 'a retained map callback falls back to stock after disable')
 
 const captureDragSource = new TextDecoder().decode(root.resolve_relative_path('lib/screenCaptureDrag.js').load_contents(null)[1]);
 let dragExists = true, synchronousDragQueries = 0;
-const CaptureSurface = new Function('ToteDragSurface', 'Clutter', 'St', 'Main', 'global', 'Gio', 'GLib',
+const CaptureSurface = new Function('isUserSession', 'ToteDragSurface', 'Clutter', 'St', 'Main', 'global', 'Gio', 'GLib',
     captureDragSource.slice(captureDragSource.indexOf('export class ')).replace('export class ', 'return class '))(
-    DragSurface, {...captureClutter, ModifierType: {BUTTON1_MASK: 1}}, captureSt, mapMain, mapGlobal, Gio, GLib);
+    isUserSession, DragSurface, {...captureClutter, ModifierType: {BUTTON1_MASK: 1}}, captureSt, mapMain, mapGlobal, Gio, GLib);
 let swipeVelocity = null;
 const dragFileRequests = [], dragFileMonitor = new CaptureActor({cancel() { this.cancelled = true; }});
 const dragShelf = Object.assign(Object.create(LifecycleShelf.prototype), {
@@ -2538,10 +2539,10 @@ assert(!animated.adapter._textSpinner && animated.adapter._shutterIcon.rotation_
 await animated.disable();
 
 const removedTimeouts = [];
-const Shelf = new Function('GObject', 'St', 'GLib', 'global', 'SHELF_TIMEOUT',
+const Shelf = new Function('isUserSession', 'GObject', 'St', 'GLib', 'global', 'SHELF_TIMEOUT',
     shelfSource.slice(shelfSource.indexOf('export const CaptureShelf'), shelfSource.indexOf('async function restoreScreenshot'))
         .replace('export const CaptureShelf =', 'return'))(
-    {registerClass: cls => cls}, {BoxLayout: class {}}, {source_remove: id => removedTimeouts.push(id)},
+    isUserSession, {registerClass: cls => cls}, {BoxLayout: class {}}, {source_remove: id => removedTimeouts.push(id)},
     {stage: {key_focus: null}}, SHELF_TIMEOUT);
 const shelf = new Shelf();
 let armedTimeout = null;
@@ -2677,14 +2678,14 @@ class Timeline {
     start() { this.startMs = animationMs; timelines.add(this); }
     stop() { timelines.delete(this); }
 }
-const MotionShelf = new Function('GObject', 'St', 'scale', 'size', 'chromeSize', 'animations', 'inert', 'Clutter',
+const MotionShelf = new Function('isUserSession', 'GObject', 'St', 'scale', 'size', 'chromeSize', 'animations', 'inert', 'Clutter',
     'RoundedClip', 'Main', 'global', 'GLib', 'adjustAnimationTime', 'motionTime', 'SHELF_MOTION', 'fastOutSlowIn',
     'shelfPreviewFrame', 'shelfActionTranslation', 'shelfAdjustedVelocity', 'shelfDismissalDistance', 'shelfDismissalFrame',
     'AnimationClock', 'captureWorkArea', 'clampPosition',
     'shelfDismissDirection', 'shelfSwipeTranslation', 'shelfDismisses',
     shelfSource.slice(shelfSource.indexOf('export const CaptureShelf'), shelfSource.indexOf('async function restoreScreenshot'))
         .replace('export const CaptureShelf =', 'return'))(
-    {registerClass: cls => cls}, {BoxLayout: MotionShelfActor, Widget: EntryActor}, () => previewScale, actor => actor.measured, chromeSize,
+    isUserSession, {registerClass: cls => cls}, {BoxLayout: MotionShelfActor, Widget: EntryActor}, () => previewScale, actor => actor.measured, chromeSize,
     () => motionEnabled, actor => actor, {Timeline, TextDirection: {RTL: 1}, ContentGravity: {RESIZE_FILL: 0}},
     class { set_uniform_float(_name, _count, values) { this.radius = values[0]; } },
     {layoutManager: shelfLayout, sessionMode: {currentMode: 'user'}},
@@ -2710,8 +2711,8 @@ previewScale = 1;
 const placed = new MotionShelf();
 const placementSettings = new CaptureActor({get_boolean: () => true});
 const taskbarSource = new TextDecoder().decode(root.resolve_relative_path('features/taskbar.js').load_contents(null)[1]);
-const TaskbarFeature = new Function(taskbarSource.slice(taskbarSource.indexOf('export class TaskbarFeature'))
-    .replace('export class', 'return class'))();
+const TaskbarFeature = new Function('isUserSession', taskbarSource.slice(taskbarSource.indexOf('export class TaskbarFeature'))
+    .replace('export class', 'return class'))(isUserSession);
 const placementTaskbar = new TaskbarFeature(null, null);
 Object.assign(placementTaskbar, {_enabled: true, interactive: true, _bars: []});
 equal(placementTaskbar.getBarActor(1), null, 'taskbar accessor skips an absent monitor bar');
@@ -2837,8 +2838,8 @@ equal(captureBar.signals.size, 0, 'destroyed taskbar drops shelf observers befor
 
 // A left taskbar emerges and repositions the shelf between allocation and release.
 placementTaskbar._bars = [captureBar];
-Object.assign(captureBar, {_edgeName: 'left', allocation: {x1: -1000, y1: 28, x2: -1000 + BAR_HEIGHT, y2: 800},
-    translation_x: -BAR_HEIGHT});
+Object.assign(captureBar, {_edgeName: 'left', allocation: {x1: -1000, y1: 28, x2: -1000 + NORMAL.thickness, y2: 800},
+    translation_x: -NORMAL.thickness});
 Object.assign(placed, {get_text_direction: () => 0, _chooser: {visible: false, hide() {}}, _setInteractive() {},
     _resetTimeout() {}, dispose() { this._live = false; }});
 placed._position();
@@ -2850,7 +2851,7 @@ placed._updateSwipe(-6);
 captureBar.translation_x = 0;
 captureBar.emit('notify::translation-x');
 positionCallbacks.shift()();
-equal([placed.position[0], placed.allocation.x1, placed.allocationPending], [-988 + BAR_HEIGHT, -988, true],
+equal([placed.position[0], placed.allocation.x1, placed.allocationPending], [-988 + NORMAL.thickness, -988, true],
     'revealed taskbar changes the next position while the shelf keeps its last allocated box');
 captureBar.emit('notify::allocation');
 equal(positionCallbacks.length, 1, 'placement is pending before dismissal');
@@ -2958,10 +2959,10 @@ for (const [s, dir, edge, swipeOffset] of [[1, -1, 'bottom', 6], [2, 1, 'bottom'
     const monitorIndex = 1;
     const monitor = shelfLayout.monitors[monitorIndex];
     const monitorEdge = dir < 0 ? monitor.x : monitor.x + monitor.width;
-    const restGap = (12 + (edge === 'left' ? BAR_HEIGHT : 0)) * s;
+    const restGap = (12 + (edge === 'left' ? NORMAL.thickness : 0)) * s;
     const shelfWidth = 184 * s;
     const endOffset = restGap + shelfWidth;
-    const bar = barRestingRect(monitor, edge, BAR_HEIGHT * s);
+    const bar = barRestingRect(monitor, edge, NORMAL.thickness * s);
     shelfWorkArea = subtractBar({x: monitor.x, y: monitor.y + 28 * s,
         width: monitor.width, height: monitor.height - 28 * s}, bar, edge);
     placementTaskbar._bars = [new CaptureActor({monitorIndex, _edgeName: edge, translation_y: 0,

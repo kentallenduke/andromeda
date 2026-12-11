@@ -11,6 +11,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
 import {clearSoundThemeCache} from '../../lib/soundTheme.js';
 import {syncBundledSoundTheme} from '../../setup/soundTheme.js';
+import {expectedTopBarHeights} from './topBarHeights.js';
 
 function bounds(actor) {
     const rect = actor.get_transformed_extents();
@@ -18,17 +19,12 @@ function bounds(actor) {
     return {x, y, right: x + rect.get_width(), bottom: y + rect.get_height()};
 }
 
-// Spec 120: a share or update pill fills the bar between 6px margins, so it is as tall as the bar's other
-// highlights at every text scale (24px in the 36px bar below text scale 1).
-export function checkPillFillsBar(check, name, chip) {
+// Specs 120 and 123: share and update pills fill the bar's highlight at every text scale.
+export function checkPillFillsBar(check, name, chip, settings) {
     const find = actor => actor.has_style_class_name?.('andromeda-share-chip-pill')
         ? actor : actor.get_children().map(find).find(Boolean) ?? null;
     const pill = find(chip);
-    // The bar itself must not grow for the pill: 36px at text scale 1, highlight + 12px above it (spec 120).
-    const textScale = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).get_double('text-scaling-factor');
-    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-    const highlight = Math.max(24, Math.round(24 * textScale)) * scale;
-    const bar = highlight + 12 * scale;
+    const {highlight, bar, scale} = expectedTopBarHeights(settings);
     check(name, !!pill?.has_allocation() && Math.abs(pill.height - highlight) <= scale &&
         Math.abs(Main.panel.height - bar) <= scale,
     {height: pill?.height, highlight, bar: Main.panel.height, expectedBar: bar, scale}, true);
@@ -405,7 +401,7 @@ async function checkNearbyChip(ext, feature, check, {
         const label = feature._nearbyChip?._label;
         check('Quick Share: the nearby chip says Device nearby', label?.text === 'Device nearby');
         checkLabelFits(check, 'Quick Share: nearby label fits', label);
-        checkPillFillsBar(check, 'Quick Share: nearby pill fills the bar', chip);
+        checkPillFillsBar(check, 'Quick Share: nearby pill fills the bar', chip, ext.stateObj._settings);
         pointAt(pointer, chip);
         await paintFrame();
         click();
@@ -649,7 +645,7 @@ async function quickShareReceiveProbe(ext, feature, check, {
         const chipReady = await poll(() => chip.mapped && chip.has_allocation() && chip.opacity === 255);
         const chipWidth = chipReady ? chip.width : 0;
         checkLabelFits(check, 'Quick Share: receive chip label fits', panel._chipLabel);
-        checkPillFillsBar(check, 'Quick Share: receive pill fills the bar', chip);
+        checkPillFillsBar(check, 'Quick Share: receive pill fills the bar', chip, ext.stateObj._settings);
 
         window.make_fullscreen();
         if (!await poll(() => Main.layoutManager.primaryMonitor.inFullscreen)) {
@@ -998,7 +994,7 @@ export async function quickShareProbe(ext, check, {
             checkPanelMotion(check, 'send panel opens', surface, () => panel.start(), {opening: true, poll}),
             checkChipArrival(check, 'send', panel._chip, poll),
         ]);
-        checkPillFillsBar(check, 'Quick Share: send pill fills the bar', panel._chip);
+        checkPillFillsBar(check, 'Quick Share: send pill fills the bar', panel._chip, ext.stateObj._settings);
         check('Quick Share: send opens with panel focus and no control focus ring', global.stage.key_focus === surface &&
             !hasButtonFocus(surface));
         await poll(() => surface.opacity === 255);

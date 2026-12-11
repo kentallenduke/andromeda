@@ -20,7 +20,10 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import {ControlsState} from 'resource:///org/gnome/shell/ui/overviewControls.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {WorkspaceSwitcherPopup} from 'resource:///org/gnome/shell/ui/workspaceSwitcherPopup.js';
+import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {appIcon, appIsCustomized} from '../lib/appIconOverrides.js';
 import {currentApp, watchAppIdentity} from '../lib/appIdentity.js';
 import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
@@ -54,10 +57,11 @@ import {spring} from '../lib/spring.js';
 import {notificationSourceAppId, rememberTaskbarNotificationRemoval, taskbarDotGeometry, taskbarDotShown, taskbarNotificationArrived,
     taskbarNotificationCounts, taskbarNotificationGlowAllowed, taskbarNumberGeometry, taskbarPhoneGlowAllowed,
     taskbarShortcutNumbers} from '../lib/taskbarDots.js';
-import {BAR_HEIGHT, TASKBAR_START_INSET, barRestingRect, edgeHitZones, taskbarEdge} from '../lib/taskbarGeometry.js';
-import {DESK_NUMBER_ROLL, DESK_NUMBER_ROLL_DISTANCE, deskNumberRoll, draw as drawPillIcon,
+import {COMPACT, TASKBAR_START_INSET, barRestingRect, edgeHitZones, taskbarEdge, taskbarPlateOffset,
+    taskbarTable} from '../lib/taskbarGeometry.js';
+import {DESK_NUMBER_ROLL, deskNumberRoll, draw as drawPillIcon,
     MOTIONS as PILL_ICON_MOTIONS} from '../lib/taskbarIconMotion.js';
-import {OVERFLOW_MINI_SIZE, overflowFrame, overflowPositions, overflowLayout} from '../lib/taskbarOverflow.js';
+import {overflowFrame, overflowPositions, overflowLayout} from '../lib/taskbarOverflow.js';
 import {taskbarDragSqueeze, taskbarWindowLayout} from '../lib/taskbarTitles.js';
 import {TouchOverviewSwipe} from '../lib/touchSwipe.js';
 import {TaskbarPreviews} from './taskbarPreviews.js';
@@ -79,12 +83,6 @@ const LABEL_MORPH_DURATION = 200;
 const LABEL_TEXT_OUT_DURATION = 90;
 const LABEL_TEXT_IN_DURATION = 120;
 const LABEL_TEXT_IN_DELAY = 60;
-// Launcher ShadowGenerator at 40 px: blur radius 3.5% of the icon, ambient alpha 25/255, key alpha
-// 7/255 at y +1/48. Its blur radius of 1.4 is a sigma near 0.9, and softShadow's sigma is blur / 2.
-const ICON_SHADOW = [
-    {x: 0, y: 0, blur: 1.8, alpha: 25 / 255},
-    {x: 0, y: 40 / 48, blur: 1.8, alpha: 7 / 255},
-];
 const GRID_ICON = new Gio.FileIcon({
     file: Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
         .get_child('icons').get_child('apps-grid-symbolic.svg'),
@@ -92,27 +90,13 @@ const GRID_ICON = new Gio.FileIcon({
 const APP_ADD_DURATION = 250;
 const APP_REMOVE_DURATION = 200;
 const ALIGNMENT_DURATION = 500;
-const APP_ICON_SIZE = 40;
-const APP_BUTTON_SIZE = 48;
-const APP_INDICATOR_OFFSET = 2;
-const APP_BOUNCE_OFFSET = 4;
 const SHORTCUT_NUMBER_HOLD = 500;
 const SHORTCUT_NUMBER_FADE = 150;
 const NOTIFICATION_DOT_DURATION = 300;
 const NOTIFICATION_GLOW_IN = 250;
 const NOTIFICATION_GLOW_HOLD = 350;
 const NOTIFICATION_GLOW_OUT = 650;
-const NOTIFICATION_GLOW = [
-    {blur: 6, spread: 1, alpha: 0.55},
-    {blur: 2, alpha: 0.4},
-];
 const PHONE_ALERT_OUT = 450;
-const APP_PITCH = 64;
-const ROW_START = 76;
-const SIDE_LAUNCHER_HEIGHT = 68;
-const SIDE_LAUNCHER_MARGIN = 5;
-const DIVIDER_A_WIDTH = 32;
-const DIVIDER_B_WIDTH = 32;
 const HIDE_DELAY = 400;
 
 // x and y are the plate center in stage coordinates relative to the monitor.
@@ -150,10 +134,7 @@ const overflowDecelerate = cubicBezier(...EMPHASIZED_DECELERATE);
 const overflowEmphasized = t => t < 1 / 6 ? 0.4 * overflowAccelerate(t * 6)
     : 0.4 + 0.6 * overflowDecelerate((t - 1 / 6) * 6 / 5);
 
-// How far a side tooltip's arrow reaches into its pill (logical px).
-const SIDE_ARROW_OVERLAP = 3;
-
-function createNotificationGlow(params) {
+function createNotificationGlow(sizes, params) {
     const glow = new St.Widget({style_class: 'andromeda-taskbar-notification-glow',
         visible: false, opacity: 0, accessible_role: Atk.Role.REDUNDANT_OBJECT, ...params});
     glow.add_accessible_state(Atk.StateType.HORIZONTAL);
@@ -161,7 +142,7 @@ function createNotificationGlow(params) {
     // The shadow copies the layer descriptors and keeps their shared Cogl.Color.
     const glowColor = new Cogl.Color();
     glow._shadowEffect = addSoftShadow(glow,
-        {layers: NOTIFICATION_GLOW.map(layer => ({...layer, color: glowColor})), radius: 'capsule'});
+        {layers: sizes.notificationGlow.map(layer => ({...layer, color: glowColor})), radius: 'capsule'});
     glow.connectObject('style-changed', () => {
         const [found, color] = glow.get_theme_node().lookup_color('-glow-color', true);
         if (found) {
@@ -170,6 +151,24 @@ function createNotificationGlow(params) {
         }
     }, 'destroy', () => glow.remove_all_transitions(), glow);
     return glow;
+}
+
+function pillStyle(width, height) {
+    return `width: ${width}px; height: ${height}px; border-radius: ${Math.min(width, height) / 2}px;`;
+}
+
+function addAppFocusRing(stack, motionLayer = null) {
+    const ring = new St.Widget({style_class: 'andromeda-taskbar-app-focus',
+        x_expand: true, y_expand: true, accessible_role: Atk.Role.REDUNDANT_OBJECT});
+    ring.add_accessible_state(Atk.StateType.HORIZONTAL);
+    Shell.util_set_hidden_from_pick(ring, true);
+    stack.add_child(ring);
+    // Keep the ring above the artwork while sharing the plate's bounce.
+    if (motionLayer) {
+        for (const property of ['translation-x', 'translation-y'])
+            motionLayer.bind_property(property, ring, property, GObject.BindingFlags.SYNC_CREATE);
+    }
+    return ring;
 }
 
 function startNotificationGlow(glow) {
@@ -496,7 +495,7 @@ export class TaskbarAppMenu extends AppMenu {
             return;
         }
         const app = currentApp(this._app);
-        const visible = this._menuActive() && Main.sessionMode.currentMode === 'user' && hasDesktopEntry(app);
+        const visible = this._menuActive() && isUserSession(Main.sessionMode) && hasDesktopEntry(app);
         this._renameItem.visible = this._changeIconItem.visible =
             visible && (this._settings?.get_boolean('files-computer-enabled') ?? false);
         this._resetItem.visible = visible && appIsCustomized(app);
@@ -579,7 +578,7 @@ export class TaskbarAppMenu extends AppMenu {
 
     _isFilesApp() {
         return this._app?.get_id() === 'org.gnome.Nautilus.desktop' &&
-            Main.sessionMode.currentMode === 'user';
+            isUserSession(Main.sessionMode);
     }
 
     _createFilesMenu() {
@@ -790,11 +789,16 @@ export class TaskbarAppMenu extends AppMenu {
 const TaskbarAppButton = GObject.registerClass(
 class TaskbarAppButton extends St.Button {
     _init(bar, app, inOverflow = false, window = null) {
+        const sizes = bar._sizes;
+        const style = window ? `height: ${sizes.windowTitle.height}px;`
+            : `width: ${sizes.appButton}px; height: ${sizes.appButton}px;`;
         super._init({style_class: 'andromeda-taskbar-app', reactive: true,
+            style,
             can_focus: true, track_hover: true, accessible_name: currentApp(app).get_name(),
             button_mask: St.ButtonMask.PRIMARY | St.ButtonMask.MIDDLE,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         this._bar = bar;
+        this._sizes = sizes;
         this._window = window;
         this._inOverflow = inOverflow;
         this._side = bar._side;
@@ -802,20 +806,24 @@ class TaskbarAppButton extends St.Button {
         this._dragging = false;
         this._runningState = null;
         this._bounceTimeline = null;
-        this._iconPlate = new IconPlate(app, APP_ICON_SIZE, {themable: true,
+        this._iconPlate = new IconPlate(app, sizes.iconPlate, {themable: true,
             edgeStyleClass: 'andromeda-icon-plate-edge'});
+        if (!inOverflow) {
+            const {x, y} = bar._plateOffset;
+            this._iconPlate.set_translation(x, y, 0);
+        }
         this._plate = this._iconPlate._plate;
         this._plateLayer = this._iconPlate._plateLayer;
         // Below the plate and icon, so it shows for both and bounces with them.
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const iconSize = Math.round(APP_ICON_SIZE * scale);
+        const iconSize = Math.round(sizes.iconPlate * scale);
         this._iconShadow = new St.Widget({width: iconSize, height: iconSize,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
             visible: false});
         this._iconShadow.add_accessible_state(Atk.StateType.HORIZONTAL);
-        this._iconShadowEffect = addSoftShadow(this._iconShadow, {layers: ICON_SHADOW, radius: APP_ICON_SIZE / 2});
+        this._iconShadowEffect = addSoftShadow(this._iconShadow, {layers: sizes.iconShadow, radius: sizes.iconPlate / 2});
         this._iconPlate.insert_child_below(this._iconShadow, this._plateLayer);
-        const glow = this._notificationGlow = createNotificationGlow({width: iconSize, height: iconSize,
+        const glow = this._notificationGlow = createNotificationGlow(sizes, {width: iconSize, height: iconSize,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         this._iconPlate.insert_child_below(glow, this._plateLayer);
         this._icon = this._iconPlate._icon;
@@ -829,6 +837,7 @@ class TaskbarAppButton extends St.Button {
             offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
         const settings = bar.feature._settings;
         this._syncIconShape(settings.get_boolean('app-icon-circles'), settings.get_string('app-icon-shape'));
+        const focusRing = sizes === COMPACT ? addAppFocusRing(this._iconPlate, this._plateLayer) : null;
         Shell.util_set_hidden_from_pick(dot, true);
         this._iconPlate.add_child(dot);
         if (badge) {
@@ -863,6 +872,8 @@ class TaskbarAppButton extends St.Button {
         }
         // IconPlate adds themed glyphs and raster artwork asynchronously.
         this._iconPlate.connectObject('child-added', plate => {
+            if (focusRing)
+                plate.set_child_above_sibling(focusRing, null);
             plate.set_child_above_sibling(dot, null);
             if (badge)
                 plate.set_child_above_sibling(this._shortcutNumberLayer, null);
@@ -870,22 +881,25 @@ class TaskbarAppButton extends St.Button {
         dot.connectObject('destroy', () => dot.remove_all_transitions(), dot);
         const content = new St.Widget({layout_manager: new Clutter.BinLayout(),
             x_expand: !window, y_expand: true});
+        if (this._side && sizes === COMPACT)
+            content.set_text_direction(Clutter.TextDirection.LTR); // The screen edge is physical.
         content.add_accessible_state(bar._orientation);
         content.add_child(this._iconPlate);
         // BinLayout centers children that don't expand; y_expand lets END apply.
         this._indicator = new St.Widget({style_class: 'andromeda-taskbar-indicator',
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.END, y_expand: true,
-            translation_y: APP_INDICATOR_OFFSET * scale});
+            translation_y: sizes.indicator.offset * scale});
         if (this._side) {
             this._indicator.set({x_align: bar._edgeName === 'left' ? Clutter.ActorAlign.START : Clutter.ActorAlign.END,
                 y_align: Clutter.ActorAlign.CENTER, x_expand: true, y_expand: false,
-                translation_y: 0, translation_x: (bar._edgeName === 'left' ? -1 : 1) * APP_INDICATOR_OFFSET * scale});
+                translation_y: 0, translation_x: (bar._edgeName === 'left' ? -1 : 1) * sizes.indicator.offset * scale});
         }
         content.add_child(this._indicator);
         if (window) {
             // Give the icon stack the full button height so its END-aligned
             // indicator sits below the plate, as it does in an icon-only button.
-            const row = new St.BoxLayout({style_class: 'andromeda-taskbar-window-content', y_expand: true});
+            const row = new St.BoxLayout({style_class: 'andromeda-taskbar-window-content', y_expand: true,
+                style: `spacing: ${sizes.windowTitle.gap}px;`});
             row.add_accessible_state(Atk.StateType.HORIZONTAL);
             row.add_child(content);
             this.set_child(row);
@@ -970,7 +984,7 @@ class TaskbarAppButton extends St.Button {
     }
 
     get _restLength() {
-        return APP_PITCH * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        return this._sizes.pitch * St.ThemeContext.get_for_stage(global.stage).scale_factor;
     }
 
     _syncIconShape(enabled, shape) {
@@ -978,16 +992,17 @@ class TaskbarAppButton extends St.Button {
             shape = 'circle';
         this._shortcutNumberShape = shape;
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const {diameter, ring, x, y} = taskbarDotGeometry(APP_ICON_SIZE, APP_BUTTON_SIZE, APP_BUTTON_SIZE, scale, shape);
-        const plateInset = Math.floor((APP_BUTTON_SIZE - APP_ICON_SIZE) * scale / 2);
+        const {iconPlate, appButton} = this._sizes;
+        const {diameter, ring, x, y} = taskbarDotGeometry(iconPlate, appButton, appButton, scale, shape);
+        const plateInset = Math.floor((appButton - iconPlate) * scale / 2);
         const dot = this._notificationDot;
         dot.set_position(x - plateInset, y - plateInset);
         // St's CSS width and height describe the content inside the border.
         const fill = (diameter - 2 * ring) / scale;
         dot.set_style(`width: ${fill}px; height: ${fill}px; border-width: ${ring / scale}px; border-radius: ${diameter / (2 * scale)}px;`);
-        const squareRadius = shape === 'square' ? iconShapeRadii(shape, APP_ICON_SIZE)[0] : null;
+        const squareRadius = shape === 'square' ? iconShapeRadii(shape, iconPlate)[0] : null;
         this._iconShadow.visible = enabled && (shape === 'circle' || shape === 'square');
-        this._iconShadowEffect.setRadius(squareRadius ?? APP_ICON_SIZE / 2);
+        this._iconShadowEffect.setRadius(squareRadius ?? iconPlate / 2);
         this._notificationGlow._shadowEffect.setRadius(squareRadius ?? 'capsule');
         this._positionShortcutNumber();
     }
@@ -999,9 +1014,10 @@ class TaskbarAppButton extends St.Button {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const [, width] = badge.get_preferred_width(-1);
         const [, height] = badge.get_preferred_height(Math.ceil(width));
-        const {x, y} = taskbarNumberGeometry(APP_ICON_SIZE, APP_BUTTON_SIZE, APP_BUTTON_SIZE, scale,
+        const {iconPlate, appButton} = this._sizes;
+        const {x, y} = taskbarNumberGeometry(iconPlate, appButton, appButton, scale,
             this._shortcutNumberShape, Math.ceil(width), Math.ceil(height));
-        const plateInset = Math.floor((APP_BUTTON_SIZE - APP_ICON_SIZE) * scale / 2);
+        const plateInset = Math.floor((appButton - iconPlate) * scale / 2);
         badge.set_position(x - plateInset, y - plateInset);
     }
 
@@ -1221,7 +1237,7 @@ class TaskbarAppButton extends St.Button {
 
     _finishBounce(animateIndicator = false) {
         this._stopBounce();
-        const offset = APP_INDICATOR_OFFSET * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const offset = this._sizes.indicator.offset * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         if (this._side) {
             for (const actor of [this._icon, this._plateLayer, this._iconShadow, this._notificationDot, this._notificationGlow,
                 this._shortcutNumber]) {
@@ -1266,11 +1282,12 @@ class TaskbarAppButton extends St.Button {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const minimized = this._runningState === 'minimized';
         const edgeSign = this._side && this._bar._edgeName === 'left' ? -1 : 1;
-        const indicatorOffset = APP_INDICATOR_OFFSET * scale * edgeSign;
-        const offset = (minimized ? APP_BOUNCE_OFFSET : -APP_BOUNCE_OFFSET) * scale * edgeSign;
-        const peakWidth = minimized ? 20 * scale : fromWidth;
+        const sizes = this._sizes.indicator;
+        const indicatorOffset = sizes.offset * scale * edgeSign;
+        const offset = (minimized ? sizes.bounceOffset : -sizes.bounceOffset) * scale * edgeSign;
+        const peakWidth = minimized ? sizes.bouncePeak * scale : fromWidth;
         const allocatedWidth = this._window ? this._indicator.get_theme_node().get_width() : null;
-        const toWidth = this._window ? allocatedWidth * this._restingIndicatorScale() : (minimized ? 6 : 12) * scale;
+        const toWidth = this._window ? allocatedWidth * this._restingIndicatorScale() : (minimized ? sizes.minimizedLength : sizes.length) * scale;
         const first = adjustAnimationTime(motionTime(springDuration(3800, 1,
             Math.max(Math.abs(offset), Math.abs(peakWidth - fromWidth)))));
         const second = adjustAnimationTime(motionTime(springDuration(400, 0.5,
@@ -1377,12 +1394,12 @@ class TaskbarAppButton extends St.Button {
     }
 
     getDragActor() {
-        const sprite = new IconPlate(this.app, APP_ICON_SIZE, {themable: true});
+        const sprite = new IconPlate(this.app, this._sizes.iconPlate, {themable: true});
         sprite.pivot_point = new Graphene.Point({x: 0.5, y: 0.5});
         if (this._dragging) {
             // Shell adds the sprite to the stage after this returns.
             // The sprite isn't on the stage yet, so size it from the icon, not its preferred width.
-            const size = APP_ICON_SIZE * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const size = this._sizes.iconPlate * St.ThemeContext.get_for_stage(global.stage).scale_factor;
             this._stopDragSpring = springPressScale(sprite, this._dragStartScale, size, global.stage);
         }
         return sprite;
@@ -1407,6 +1424,7 @@ class TaskbarAppButton extends St.Button {
             this._menu.setApp(this.app);
             this._menu.actor.add_style_class_name('andromeda-desktop-menu');
             this._menu.actor.add_style_class_name('andromeda-taskbar-menu');
+            this._menu.actor.set_style(`-boxpointer-gap: ${this._sizes.popupGap}px;`);
             addGroupedMenuShadow(this._menu);
             Main.uiGroup.add_child(this._menu.actor);
             this._menu.actor.hide();
@@ -1475,6 +1493,7 @@ class TaskbarWindowButton extends TaskbarAppButton {
 
     _measureTitle() {
         const label = this._titleLabel;
+        label.ensure_style();
         const node = label.get_theme_node();
         const text = label.clutter_text;
         const scale = text.get_resource_scale();
@@ -1552,24 +1571,32 @@ class TaskbarWindowButton extends TaskbarAppButton {
 const TaskbarOverflowButton = GObject.registerClass(
 class TaskbarOverflowButton extends St.Button {
     _init(bar) {
+        const sizes = bar._sizes;
         super._init({style_class: 'andromeda-taskbar-app andromeda-taskbar-overflow',
+            style: `width: ${sizes.appButton}px; height: ${sizes.appButton}px;`,
             reactive: true, can_focus: true, track_hover: true, accessible_name: 'More apps',
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         this._bar = bar;
+        this._sizes = sizes;
         this._active = false;
         this._progress = 0;
         this._timeline = null;
         this._colorIdle = 0;
         this._minis = [];
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        this._stack = new St.Widget({width: 44 * scale, height: 44 * scale,
+        const iconBox = this._sizes.overflow.iconBox * scale;
+        const {x: shiftX, y: shiftY} = bar._plateOffset;
+        this._stack = new St.Widget({width: iconBox, height: iconBox,
+            translation_x: shiftX, translation_y: shiftY,
             layout_manager: new Clutter.BinLayout()});
         this._stack.add_accessible_state(bar._orientation);
         this.set_child(this._stack);
-        this._dot = new St.DrawingArea({width: 44 * scale, height: 44 * scale});
+        this._dot = new St.DrawingArea({width: iconBox, height: iconBox});
         this._dot.add_accessible_state(bar._orientation);
         this._dot.connect('repaint', () => this._paintCircle(this._dot, null));
         this._stack.add_child(this._dot);
+        if (sizes === COMPACT)
+            addAppFocusRing(this._stack);
         this.connect('notify::hover', () => {
             if (this.hover)
                 bar.feature.queueTooltip(this);
@@ -1592,7 +1619,7 @@ class TaskbarOverflowButton extends St.Button {
     }
 
     get _restLength() {
-        return APP_PITCH * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        return this._sizes.pitch * St.ThemeContext.get_for_stage(global.stage).scale_factor;
     }
 
     _queueColors() {
@@ -1621,15 +1648,17 @@ class TaskbarOverflowButton extends St.Button {
                 mini.layer.destroy();
             this._minis = miniApps.map(app => ({app}));
             const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const iconBox = this._sizes.overflow.iconBox * scale;
+            const {size: miniSize} = overflowFrame(0, this._sizes.overflow.iconBox);
             // Interleave each ring and plate so a foreground ring covers the icon behind it.
             for (const mini of [...this._minis].reverse()) {
-                mini.layer = new St.Widget({width: 44 * scale, height: 44 * scale,
+                mini.layer = new St.Widget({width: iconBox, height: iconBox,
                     layout_manager: new Clutter.BinLayout()});
                 mini.layer.add_accessible_state(this._bar._orientation);
-                mini.ring = new St.DrawingArea({width: 44 * scale, height: 44 * scale});
+                mini.ring = new St.DrawingArea({width: iconBox, height: iconBox});
                 mini.ring.add_accessible_state(this._bar._orientation);
                 mini.ring.connect('repaint', () => this._paintCircle(mini.ring, mini));
-                mini.icon = new IconPlate(mini.app, OVERFLOW_MINI_SIZE, {themable: true});
+                mini.icon = new IconPlate(mini.app, miniSize, {themable: true});
                 mini.icon.set_pivot_point(0.5, 0.5);
                 mini.tint = new OverflowTint();
                 mini.tint.set_uniform_float('overflowTint', 4, [0, 0, 0, 0]);
@@ -1648,7 +1677,7 @@ class TaskbarOverflowButton extends St.Button {
         const cr = area.get_context();
         const [width, height] = area.get_surface_size();
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const frame = overflowFrame(this._progress);
+        const frame = overflowFrame(this._progress, this._sizes.overflow.iconBox);
         const color = mini ? this._ringColor : this._dotColor;
         if (color) {
             cr.setSourceRGBA(color.red / 255, color.green / 255, color.blue / 255,
@@ -1662,14 +1691,15 @@ class TaskbarOverflowButton extends St.Button {
     }
 
     _applyFrame() {
-        const frame = overflowFrame(this._progress);
+        const frame = overflowFrame(this._progress, this._sizes.overflow.iconBox);
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const positions = overflowPositions(this._minis.length, frame.offset,
             this.get_text_direction() === Clutter.TextDirection.RTL);
         for (const [i, mini] of this._minis.entries()) {
             mini.position = positions[i];
             mini.icon.set_translation(mini.position.x * scale, mini.position.y * scale, 0);
-            mini.icon.set_scale(frame.size / OVERFLOW_MINI_SIZE, frame.size / OVERFLOW_MINI_SIZE);
+            const miniScale = frame.size / mini.icon._diameter;
+            mini.icon.set_scale(miniScale, miniScale);
             if (this._dotColor) {
                 const {red, green, blue} = this._dotColor;
                 mini.tint.set_uniform_float('overflowTint', 4, [red / 255, green / 255, blue / 255, frame.tint]);
@@ -1861,7 +1891,7 @@ function addPressSquish(button, target) {
 const PillIconMotion = GObject.registerClass(
 class PillIconMotion extends St.DrawingArea {
     // anchor(glyphPx) gives the glyph's top left in this area; by default the glyph is centered.
-    _init(glyph, orientation, {glyphSize = 24, anchor = null} = {}) {
+    _init(glyph, orientation, glyphSize, anchor = null) {
         super._init({x_expand: true, y_expand: true, visible: false});
         this.add_accessible_state(orientation);
         this._glyph = glyph;
@@ -1987,7 +2017,8 @@ class TaskbarDeskPill extends St.Widget {
             x_align: side ? Clutter.ActorAlign.CENTER : Clutter.ActorAlign.END,
             y_align: side ? Clutter.ActorAlign.END : Clutter.ActorAlign.CENTER});
         this._bar = bar;
-        this._metrics = deskPillMetrics(side);
+        const sizes = bar._sizes.deskPill;
+        this._metrics = deskPillMetrics(sizes, side);
         this._progress = 0;
         this._appear = 0;
         this._presence = 0;
@@ -2045,10 +2076,11 @@ class TaskbarDeskPill extends St.Widget {
                     x_expand: true, y_expand: true})));
             }
             const content = stable(new St.BoxLayout({style_class: 'andromeda-taskbar-desk-content',
+                style: `spacing: ${this._metrics.spacing}px;`,
                 orientation: side ? Clutter.Orientation.VERTICAL : Clutter.Orientation.HORIZONTAL,
                 x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
             const icon = stable(new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph', gicon: glyph,
-                icon_size: 20, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+                icon_size: this._metrics.glyph, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
             content.add_child(icon);
             const number = stable(new St.Label({
                 style_class: 'andromeda-taskbar-launcher-glyph andromeda-taskbar-desk-number',
@@ -2062,11 +2094,11 @@ class TaskbarDeskPill extends St.Widget {
                 style_class: 'andromeda-taskbar-launcher-glyph andromeda-taskbar-desk-number',
                 x_expand: true, y_expand: true, x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START}));
             actor.add_child(oldNumber);
-            const motion = new PillIconMotion(icon, bar._orientation, {glyphSize: 20, anchor: glyphPx => {
+            const motion = new PillIconMotion(icon, bar._orientation, this._metrics.glyph, glyphPx => {
                 const box = content.allocation, iconBox = icon.allocation, own = motion.allocation;
                 return [box.x1 + (iconBox.x1 + iconBox.x2 - glyphPx) / 2 - own.x1,
                     box.y1 + (iconBox.y1 + iconBox.y2 - glyphPx) / 2 - own.y1];
-            }});
+            });
             actor.add_child(motion);
             this._faces.push({actor, content, glyph: icon, number, oldNumber, motion});
             return actor;
@@ -2082,7 +2114,8 @@ class TaskbarDeskPill extends St.Widget {
         this._activeFace.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
         const arrow = (name, icon) => {
             const circle = stable(new St.Bin({style_class: 'andromeda-taskbar-desk-arrow',
-                child: stable(new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph', icon_name: icon, icon_size: 20}))}));
+                child: stable(new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph', icon_name: icon,
+                    icon_size: this._metrics.glyph}))}));
             const segment = stable(new TaskbarDeskArrow({style_class: `andromeda-taskbar-desk-${name}`,
                 clip_to_allocation: true}));
             segment.add_child(circle);
@@ -2300,7 +2333,7 @@ class TaskbarDeskPill extends St.Widget {
         this._canExpand = canExpand;
         const text = names ? name : `${index + 1}`;
         // The bar stays mapped behind the lock shield: change the label but play nothing there.
-        const motion = Main.sessionMode.currentMode === 'user'
+        const motion = isUserSession(Main.sessionMode)
             ? deskPillMotion(this._deskState, shown, index, count) : null;
         this._deskState = {shown, index, count};
         const oldText = this._numbers[0].text;
@@ -2394,7 +2427,7 @@ class TaskbarDeskPill extends St.Widget {
         const duration = adjustAnimationTime(DESK_NUMBER_ROLL);
         if (!duration || St.Settings.get().reducedMotion === St.ReducedMotion.REDUCE)
             return;
-        const distance = DESK_NUMBER_ROLL_DISTANCE * this._scale();
+        const distance = this._bar._sizes.deskPill.rollDistance * this._scale();
         this._faces.forEach((face, i) => {
             const {number, oldNumber} = face;
             [face.oldX, face.oldY, face.oldWidth] = from[i];
@@ -2471,7 +2504,7 @@ class TaskbarDeskPill extends St.Widget {
         }
         const nameMaxWidth = names ? DESK_PILL_NAME_MAX_WIDTH *
             this._bar.feature._interfaceSettings.get_double('text-scaling-factor') : null;
-        const metrics = deskPillMetrics(side, natural, nameMaxWidth);
+        const metrics = deskPillMetrics(this._bar._sizes.deskPill, side, natural, nameMaxWidth);
         const width = names ? Math.min(Math.ceil(current),
             metrics.pill - 2 * metrics.padding - metrics.glyph - metrics.spacing) * scale : -1;
         const nameModeChanged = (this._labelWidth < 0) !== (width < 0);
@@ -3074,7 +3107,7 @@ class TaskbarDeskPill extends St.Widget {
         if (this._stopped)
             return;
         // Not while the pill is leaving (the menu closes first when the placement moves to the top bar).
-        if (this._shown && !this._blocked() && Main.sessionMode.currentMode === 'user' &&
+        if (this._shown && !this._blocked() && isUserSession(Main.sessionMode) &&
             this._bar.feature.canShowDeskPill(this._bar.monitorIndex)) {
             for (const face of this._faces)
                 face.motion.play('M1', 'close');
@@ -3144,6 +3177,9 @@ class Taskbar extends St.Widget {
         // Clutter's union of two empty state sets is NULL; children-changed during
         // destruction then breaks AT-SPI. A toolbar's orientation persists hidden.
         this._edgeName = taskbarEdge(feature._settings);
+        const sizes = this._sizes = taskbarTable(feature._settings, monitor, Main.sessionMode.currentMode);
+        if (sizes === COMPACT)
+            this.add_style_class_name('andromeda-taskbar-compact');
         this._shortcutNumberCount = 0;
         this._side = this._edgeName !== 'bottom';
         this._length = this._side ? 'height' : 'width';
@@ -3194,8 +3230,11 @@ class Taskbar extends St.Widget {
         this._windowButtons = new Map();
         this._removingButtons = new Map();
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const height = BAR_HEIGHT * scale;
-        this._launcherSlotLength = SIDE_LAUNCHER_HEIGHT * scale;
+        this._plateOffset = taskbarPlateOffset(sizes, this._edgeName, scale);
+        const height = sizes.thickness * scale;
+        this._launcherSlotLength = sizes.sideLauncherHeight * scale;
+        this._appSlotStyle = this._side ? `width: ${sizes.thickness}px; height: ${sizes.pitch}px;`
+            : `width: ${sizes.pitch}px; height: ${sizes.appButton}px;`;
         this._stashDistance = this._edgeName === 'left' ? -height : height;
         this._restingRect = barRestingRect(monitor, this._edgeName, height, 0);
         const background = new Clutter.Actor({x_expand: true, y_expand: true});
@@ -3239,18 +3278,22 @@ class Taskbar extends St.Widget {
         this.add_child(this._content);
         this._launcherGlyph = new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph',
             gicon: GRID_ICON,
-            icon_size: 24,
+            icon_size: sizes.pillGlyph,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         const launcherFace = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
         launcherFace.add_accessible_state(this._orientation);
         launcherFace.add_child(this._launcherGlyph);
-        this._launcherMotion = new PillIconMotion(this._launcherGlyph, this._orientation);
+        this._launcherMotion = new PillIconMotion(this._launcherGlyph, this._orientation, sizes.pillGlyph);
         launcherFace.add_child(this._launcherMotion);
+        const launcherPill = this._side ? sizes.sideLauncherPill : sizes.launcherPill;
         this.launcher = new St.Button({style_class: 'andromeda-taskbar-launcher',
+            style: this._side ? `width: ${sizes.thickness}px; height: ${sizes.sideLauncherHeight}px;`
+                : `width: ${launcherPill.width}px; height: ${sizes.appButton}px;`,
             reactive: true, can_focus: true, track_hover: true, accessible_name: 'Apps',
             checked: feature._launcherExpanded,
             y_align: Clutter.ActorAlign.CENTER,
             child: new St.Bin({style_class: 'andromeda-taskbar-launcher-pill',
+                style: pillStyle(launcherPill.width, launcherPill.height),
                 x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
                 child: launcherFace})});
         this.launcher.add_accessible_state(this._orientation);
@@ -3274,19 +3317,15 @@ class Taskbar extends St.Widget {
             if (launcherChecked === checked)
                 return;
             launcherChecked = checked;
-            if (this.mapped && !this._destroying && Main.sessionMode.currentMode === 'user')
+            if (this.mapped && !this._destroying && isUserSession(Main.sessionMode))
                 this._launcherMotion.play('L1', checked ? 'open' : 'close');
         }, this);
-        if (this._side) {
-            this.launcher.height = this._launcherSlotLength;
+        if (this._side)
             this._content.add_child(this.launcher);
-        } else {
+        else
             this.row.add_child(this.launcher);
-        }
         this._content.add_child(this.row);
-        // Googlebook draws the app's monochrome icon at the 44 dp icon size, scaled up
-        // 4/3, so its glyph reads about 24 dp inside the 48 x 40 pill.
-        this._phoneGlyph = new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph', icon_size: 24,
+        this._phoneGlyph = new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph', icon_size: sizes.pillGlyph,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         const phoneFace = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
         phoneFace.add_accessible_state(this._orientation);
@@ -3297,10 +3336,12 @@ class Taskbar extends St.Widget {
         fill.hide();
         phoneFace.add_child(fill);
         phoneFace.add_child(this._phoneGlyph);
-        this._phoneMotion = new PillIconMotion(this._phoneGlyph, this._orientation);
+        this._phoneMotion = new PillIconMotion(this._phoneGlyph, this._orientation, sizes.pillGlyph);
         phoneFace.add_child(this._phoneMotion);
         this._phoneAlertTimeout = 0;
+        const {width: phoneWidth, height: phoneHeight} = sizes.phonePill;
         const phonePill = new St.Bin({style_class: 'andromeda-taskbar-launcher-pill andromeda-taskbar-phone-pill',
+            style: this._side ? pillStyle(phoneHeight, phoneWidth) : pillStyle(phoneWidth, phoneHeight),
             child: phoneFace});
         phonePill.add_accessible_state(this._orientation);
         const phonePillStack = new St.Widget({layout_manager: new Clutter.BinLayout(),
@@ -3308,10 +3349,11 @@ class Taskbar extends St.Widget {
         phonePillStack.add_accessible_state(this._orientation);
         // The CSS-sized pill supplies the preferred size. The glow fills that
         // box behind the pill, so its shadow reaches past the opaque fill.
-        this._phoneGlow = createNotificationGlow({x_expand: true, y_expand: true});
+        this._phoneGlow = createNotificationGlow(sizes, {x_expand: true, y_expand: true});
         phonePillStack.add_child(this._phoneGlow);
         phonePillStack.add_child(phonePill);
         this.phone = new St.Button({style_class: 'andromeda-taskbar-launcher andromeda-taskbar-phone',
+            style: `width: ${phoneWidth}px; height: ${sizes.appButton}px;`,
             can_focus: true, track_hover: true, accessible_name: 'Phone Link',
             accessible_role: Atk.Role.TOGGLE_BUTTON,
             // Googlebook keeps 8 dp around each taskbar item, so 16 between the launcher
@@ -3325,7 +3367,11 @@ class Taskbar extends St.Widget {
         this.phone._bar = this;
         this.phone.add_accessible_state(this._orientation);
         this._phoneGlyph.add_accessible_state(this._orientation);
-        this.phoneSlot = new St.Bin({style_class: 'andromeda-taskbar-phone-slot', x_expand: false, child: this.phone});
+        const {top: phoneTop, bottom: phoneBottom} = sizes.sidePhonePadding;
+        this.phoneSlot = new St.Bin({style_class: 'andromeda-taskbar-phone-slot', x_expand: false, child: this.phone,
+            style: this._side
+                ? `width: ${sizes.thickness}px; height: ${phoneWidth}px; padding: ${phoneTop}px 0 ${phoneBottom}px 0;`
+                : `width: ${sizes.phoneReserve}px; height: ${sizes.appButton}px;`});
         this.phoneSlot.add_accessible_state(this._orientation);
         this.row.add_child(this.phoneSlot);
         this.phone.connect('clicked', () => {
@@ -3355,20 +3401,27 @@ class Taskbar extends St.Widget {
         // the pill's progress. Hidden (and 0 long) by default until there are two desks.
         this.deskPill = new TaskbarDeskPill(this);
         this.deskSlot = new St.Bin({style_class: 'andromeda-taskbar-desk-slot', [this._length]: 0, opacity: 0,
+            style: this._side ? `width: ${sizes.thickness}px; padding-bottom: ${phoneBottom}px;`
+                : `height: ${sizes.appButton}px;`,
             min_width: 0, min_height: 0, x_expand: false, y_expand: false, clip_to_allocation: true,
             // The pill's layers overlap: fade them in and out as one image.
             offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY, child: this.deskPill});
         this.deskSlot.add_accessible_state(this._orientation);
         this.deskSlot.hide();
         this.row.add_child(this.deskSlot);
-        // The 62px side pill leaves 3px in its slot: 3 + 5 + 16 = 24 to the divider.
-        const launcherMargin = new St.Widget(this._side ? {height: SIDE_LAUNCHER_MARGIN * scale} : {width: 8 * scale});
+        const launcherMargin = new St.Widget(this._side
+            ? {height: sizes.sideLauncherMargin * scale} : {width: sizes.launcherMargin * scale});
         launcherMargin.add_accessible_state(this._orientation);
         this.row.add_child(launcherMargin);
+        const {width: dividerWidth, height: dividerHeight} = sizes.dividerBar;
+        const dividerX = this._side ? dividerHeight : dividerWidth;
+        const dividerY = this._side ? dividerWidth : dividerHeight;
         const divider = () => {
             const slot = new St.Bin({style_class: 'andromeda-taskbar-divider-slot',
+                style: this._side ? `width: ${sizes.thickness}px;` : `height: ${sizes.appButton}px;`,
                 [this._length]: 0, opacity: 0, min_width: 0, min_height: 0, clip_to_allocation: true,
                 child: new St.Widget({style_class: 'andromeda-taskbar-divider',
+                    style: `width: ${dividerX}px; height: ${dividerY}px; border-radius: ${dividerWidth / 2}px;`,
                     x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER})});
             slot.add_accessible_state(this._orientation);
             slot.child.add_accessible_state(this._orientation);
@@ -3381,7 +3434,8 @@ class Taskbar extends St.Widget {
         this._overflow = new TaskbarOverflowButton(this);
         this._overflow.add_accessible_state(this._orientation);
         this._overflowStack = this._overflow._stack;
-        this._overflowSlot = new St.Bin({style_class: 'andromeda-taskbar-app-slot', child: this._overflow});
+        this._overflowSlot = new St.Bin({style_class: 'andromeda-taskbar-app-slot',
+            style: this._appSlotStyle, child: this._overflow});
         this._overflowSlot.add_accessible_state(this._orientation);
         this._overflow.connectObject('clicked', () => this._openOverflow(), this);
         const longPress = new Clutter.LongPressGesture();
@@ -3630,7 +3684,7 @@ class Taskbar extends St.Widget {
             const [slotStart, slotEnd] = slot !== target ? span(slot) : [start, end];
             targets.push({target, start, end, slotStart, slotEnd});
         }
-        const thickness = BAR_HEIGHT * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const thickness = this._sizes.thickness * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         if (this._side && this._centered && targets[0]?.target === this.launcher) {
             // Leave the empty rail between the launcher and the group pickable as background.
             this._pickTargetZones(context, [targets.shift()], axis, thickness, 0);
@@ -3852,7 +3906,7 @@ class Taskbar extends St.Widget {
         const settings = St.Settings.get();
         if (!settings.enable_animations || settings.reducedMotion === St.ReducedMotion.REDUCE)
             return;
-        const max = BAR_HEIGHT * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const max = this._sizes.thickness * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         if (this._pullTimeline) {
             const current = this._background[this._stashTranslation] * (this._edgeName === 'left' ? -1 : 1);
             this._stopPull();
@@ -3928,6 +3982,7 @@ class Taskbar extends St.Widget {
             this._phoneMenu = new PopupMenu.PopupMenu(this.phone, 0.5, this._menuSide);
             for (const name of ['andromeda-desktop-menu', 'andromeda-taskbar-menu'])
                 this._phoneMenu.actor.add_style_class_name(name);
+            this._phoneMenu.actor.set_style(`-boxpointer-gap: ${this._sizes.popupGap}px;`);
             Main.uiGroup.add_child(this._phoneMenu.actor);
             this._phoneMenu.actor.hide();
             this.menuManager.addMenu(this._phoneMenu);
@@ -3979,6 +4034,7 @@ class Taskbar extends St.Widget {
             this._menu = new PopupMenu.PopupMenu(this._menuAnchor, 0.5, this._menuSide);
             for (const name of ['andromeda-desktop-menu', 'andromeda-taskbar-menu', 'andromeda-taskbar-bar-menu'])
                 this._menu.actor.add_style_class_name(name);
+            this._menu.actor.set_style(`-boxpointer-gap: ${this._sizes.popupGap}px;`);
             Main.uiGroup.add_child(this._menu.actor);
             this._menu.actor.hide();
             this.menuManager.addMenu(this._menu);
@@ -4054,7 +4110,7 @@ class Taskbar extends St.Widget {
         if (this._destroying)
             return;
         const feature = this.feature._extension._features.get('phone');
-        const visible = Boolean(feature?._enabled && Main.sessionMode.currentMode === 'user');
+        const visible = Boolean(feature?._enabled && isUserSession(Main.sessionMode));
         const changed = this.phoneSlot.visible !== visible;
         if (visible) {
             const view = feature.view;
@@ -4127,7 +4183,7 @@ class Taskbar extends St.Widget {
     playPhoneMotion(key, glyph) {
         const id = PHONE_MOTION_IDS[key];
         const motion = PILL_ICON_MOTIONS[id]?.[key];
-        if (!motion || this._destroying || !this._phoneIcon || Main.sessionMode.currentMode !== 'user' ||
+        if (!motion || this._destroying || !this._phoneIcon || !isUserSession(Main.sessionMode) ||
             (key === 'note' && this._phoneIcon !== 'phone'))
             return false;
         const from = this._phoneIcon;
@@ -4224,8 +4280,8 @@ class Taskbar extends St.Widget {
         const lead = this._side || !this._centered ? TASKBAR_START_INSET : 0;
         const length = this._side ? this._restingRect.height
             : Math.min(this._monitor.width, Main.layoutManager.getWorkAreaForMonitor(this.monitorIndex).width);
-        const fixedSlots = this._side ? this._launcherSlotLength + SIDE_LAUNCHER_MARGIN * scale : ROW_START * scale;
-        const reserved = lead + (this.phoneSlot.visible ? 64 : 0) +
+        const fixedSlots = this._side ? this._launcherSlotLength + this._sizes.sideLauncherMargin * scale : this._sizes.rowStart * scale;
+        const reserved = lead + (this.phoneSlot.visible ? this._sizes.phoneReserve : 0) +
             (this.deskSlot.visible ? this.deskPill.reservedLength : 0) + dividerWidth;
         return length - fixedSlots - reserved * scale;
     }
@@ -4234,7 +4290,7 @@ class Taskbar extends St.Widget {
         if (!Main.layoutManager.monitors[this.monitorIndex])
             return 0;
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        return Math.max(1, Math.floor(this._rowBudget(dividerWidth) / (APP_PITCH * scale)));
+        return Math.max(1, Math.floor(this._rowBudget(dividerWidth) / (this._sizes.pitch * scale)));
     }
 
     _titleBudget() {
@@ -4248,7 +4304,7 @@ class Taskbar extends St.Widget {
     }
 
     _syncStacking(actor) {
-        if (this._side && Main.sessionMode.currentMode === 'user') {
+        if (this._side && isUserSession(Main.sessionMode)) {
             const {panelBox, screenShieldGroup: shield} = Main.layoutManager;
             const topBar = topBarActor(this.monitorIndex) ?? panelBox;
             // Keep the full-height rail above its panel and below the shield.
@@ -4267,8 +4323,8 @@ class Taskbar extends St.Widget {
     _dividerWidth(reserve) {
         const apps = this._orderedApps.filter(app => app !== this._dropApp);
         if (apps.some(app => !this._pinnedIds.has(app.get_id())))
-            return DIVIDER_B_WIDTH;
-        return apps.length + reserve > 0 ? DIVIDER_A_WIDTH : 0;
+            return this._sizes.dividerBWidth;
+        return apps.length + reserve > 0 ? this._sizes.dividerAWidth : 0;
     }
 
     _syncDividers(apps, reserve, removing, animate = this._canAnimateApps()) {
@@ -4289,10 +4345,10 @@ class Taskbar extends St.Widget {
             this.row.get_children().indexOf(this._dividerB))
             this.row.set_child_below_sibling(this._dropSlot, this._dividerB);
         // Both slots share the app change's timing: their combined width moves
-        // directly between 32 and 32 instead of swelling during the crossfade.
+        // directly between equal-width slots instead of swelling during the crossfade.
         const duration = removing ? APP_REMOVE_DURATION : APP_ADD_DURATION;
         const curve = removing ? STANDARD_ACCELERATE : EMPHASIZED_DECELERATE;
-        for (const [slot, fullWidth] of [[this._dividerA, DIVIDER_A_WIDTH], [this._dividerB, DIVIDER_B_WIDTH]]) {
+        for (const [slot, fullWidth] of [[this._dividerA, this._sizes.dividerAWidth], [this._dividerB, this._sizes.dividerBWidth]]) {
             const target = width && slot === (hasRecent ? this._dividerB : this._dividerA) ? fullWidth * scale : 0;
             if (slot._targetWidth === target && animate)
                 continue;
@@ -4491,7 +4547,8 @@ class Taskbar extends St.Widget {
                 const box = slot.allocation;
                 const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
                 // The running indicator can bounce below the slot's bottom edge.
-                const height = box.get_height() + (APP_INDICATOR_OFFSET + APP_BOUNCE_OFFSET) * scale;
+                const {offset, bounceOffset} = this._sizes.indicator;
+                const height = box.get_height() + (offset + bounceOffset) * scale;
                 slot.set_clip(0, 0, Math.round(box.get_width()), Math.ceil(height));
             };
             slot.connectObject('notify::allocation', updateClip, button);
@@ -4580,13 +4637,17 @@ class Taskbar extends St.Widget {
         this.feature.hideTooltip();
         this.feature.closeMenus();
         if (!this._overflowMenu) {
+            const {edgeInset, gap: cellGap} = this._sizes.overflow;
             this._overflowMenu = new PopupMenu.PopupMenu(this._overflow, 0.5, this._menuSide);
             // Paint snapped plates directly once the popup reaches full opacity.
             this._overflowMenu.actor.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
             for (const name of ['andromeda-desktop-menu', 'andromeda-taskbar-menu', 'andromeda-taskbar-overflow-menu'])
                 this._overflowMenu.actor.add_style_class_name(name);
+            this._overflowMenu.actor.set_style(`-boxpointer-gap: ${this._sizes.popupGap}px;`);
             if (this._side)
                 this._overflowMenu.actor.add_style_class_name('andromeda-taskbar-side');
+            if (this._sizes === COMPACT)
+                this._overflowMenu.actor.add_style_class_name('andromeda-taskbar-compact');
             addGroupedMenuShadow(this._overflowMenu);
             // Stock clamps the popup flush to the work area's edge; keep 8 dp along the
             // bar's axis (OverflownAppsContainerView clamps inside the drag layer's insets).
@@ -4598,7 +4659,7 @@ class Taskbar extends St.Widget {
                 const area = this._workArea, parent = this.get_parent();
                 if (!area || !parent)
                     return result;
-                const gap = 8 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                const gap = edgeInset * St.ThemeContext.get_for_stage(global.stage).scale_factor;
                 const [startValid, left, top] = parent.transform_stage_point(area.x + gap, area.y + gap);
                 const [endValid, right, bottom] = parent.transform_stage_point(
                     area.x + area.width - gap, area.y + area.height - gap);
@@ -4617,8 +4678,8 @@ class Taskbar extends St.Widget {
             item.add_accessible_state(this._orientation);
             item._ornamentIcon.hide();
             this._overflowGrid = new St.Widget({layout_manager: new Clutter.GridLayout({
-                column_spacing: this._side ? 8 * scale : 0,
-                row_spacing: this._side ? 0 : 8 * scale,
+                column_spacing: this._side ? cellGap * scale : 0,
+                row_spacing: this._side ? 0 : cellGap * scale,
             })});
             this._overflowGrid.add_accessible_state(this._orientation);
             item.add_child(this._overflowGrid);
@@ -4658,18 +4719,19 @@ class Taskbar extends St.Widget {
         }
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const area = Main.layoutManager.getWorkAreaForMonitor(this.monitorIndex);
+        const sizes = this._sizes.overflow;
         const layout = overflowLayout(this._hiddenApps.length,
-            Math.min(this._monitor[this._length], area[this._length]) / scale, this._side);
-        // CSS width excludes the popup's 8dp padding on each side.
-        this._overflowMenu.box.set_style(`width: ${layout.width}px; min-width: ${layout.width}px; max-width: ${layout.width}px; padding: 8px;`);
+            Math.min(this._monitor[this._length], area[this._length]) / scale, this._side, sizes);
+        // CSS width excludes the popup's padding.
+        this._overflowMenu.box.set_style(`width: ${layout.width}px; min-width: ${layout.width}px; max-width: ${layout.width}px; padding: ${sizes.padding}px;`);
         this._hiddenApps.forEach((app, index) => {
             const {column, row} = layout.cells[index];
             let button = this._overflowButtons.get(app.get_id());
             let cell = button?.get_parent();
             if (!button) {
                 button = new TaskbarAppButton(this, app, true);
-                cell = new St.Bin({width: (this._side ? 48 : 56) * scale,
-                    height: (this._side ? 56 : 48) * scale, child: button});
+                cell = new St.Bin({width: (this._side ? sizes.across : sizes.along) * scale,
+                    height: (this._side ? sizes.along : sizes.across) * scale, child: button});
                 cell.add_accessible_state(this._orientation);
                 cell.connectObject('notify::allocation', () => this._queueOverflowIconPhase(), this);
                 this._overflowButtons.set(app.get_id(), button);
@@ -4782,7 +4844,7 @@ class Taskbar extends St.Widget {
     _overlapsWindow() {
         const monitor = this._monitor;
         const workspace = global.workspace_manager.get_active_workspace();
-        const top = monitor.y + monitor.height - BAR_HEIGHT * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const top = monitor.y + monitor.height - this._sizes.thickness * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         return [...this._windows].some(window => {
             if (isHiddenPlayerWindow(window) || window.get_monitor() !== this.monitorIndex || window.skip_taskbar || window.minimized ||
                 !window.located_on_workspace(workspace) || !window.showing_on_its_workspace() ||
@@ -5146,7 +5208,7 @@ class Taskbar extends St.Widget {
                     button = new TaskbarAppButton(this, app);
                     button.set_pivot_point(0.5, 0.5);
                     button._slot = new St.Bin({style_class: 'andromeda-taskbar-app-slot',
-                        child: button, min_width: 0, min_height: 0});
+                        style: this._appSlotStyle, child: button, min_width: 0, min_height: 0});
                     button._slot.add_accessible_state(this._orientation);
                     this.row.insert_child_above(button._slot, replaced._titleFadeAnchor ?? replaced._slot);
                     this._destroyButton(replaced);
@@ -5154,7 +5216,7 @@ class Taskbar extends St.Widget {
                     button = new TaskbarAppButton(this, app);
                     button.set_pivot_point(0.5, 0.5);
                     button._slot = new St.Bin({style_class: 'andromeda-taskbar-app-slot',
-                        child: button, min_width: 0, min_height: 0});
+                        style: this._appSlotStyle, child: button, min_width: 0, min_height: 0});
                     button._slot.add_accessible_state(this._orientation);
                     // Prepare before mapping: the first painted frame starts collapsed.
                     if (animate) {
@@ -5233,6 +5295,7 @@ class Taskbar extends St.Widget {
                     button = new TaskbarWindowButton(this, app, window);
                     button.set_pivot_point(0.5, 0.5);
                     button._slot = new St.Bin({style_class: 'andromeda-taskbar-app-slot andromeda-taskbar-window-slot',
+                        style: `height: ${this._sizes.windowTitle.height}px;`,
                         child: button, min_width: 0, min_height: 0});
                     button._slot.add_accessible_state(this._orientation);
                     button._slot.hide();
@@ -5353,7 +5416,7 @@ class Taskbar extends St.Widget {
             button = this._overflow;
             plate = false;
         }
-        const bounds = this._iconBounds(button, plate);
+        const bounds = this._iconBounds(button, plate || this._sizes === COMPACT);
         return bounds ? new Mtk.Rectangle({x: Math.round(bounds.x), y: Math.round(bounds.y),
             width: Math.round(bounds.width), height: Math.round(bounds.height)}) : null;
     }
@@ -5368,8 +5431,9 @@ class Taskbar extends St.Widget {
     }
 
     _iconBounds(button, plate = false, followSlide = true) {
+        const overflow = button === this._overflow;
         if (followSlide && this._showTitles && button[this._rowTranslation] && !button._titleHiding) {
-            const actor = plate ? button._iconPlate : button;
+            const actor = plate ? (overflow ? button._stack : button._iconPlate) : button;
             if (actor.mapped) {
                 const rect = actor.get_transformed_extents();
                 const width = rect.get_width(), height = rect.get_height();
@@ -5381,8 +5445,11 @@ class Taskbar extends St.Widget {
         // Measure resting slots, including a just-added button before allocation
         // and a hidden bar. Never force a relayout from the geometry later.
         const scale = plate ? St.ThemeContext.get_for_stage(global.stage).scale_factor : 1;
-        const size = Math.round(APP_ICON_SIZE * scale);
-        const inset = Math.floor((APP_BUTTON_SIZE - APP_ICON_SIZE) * scale / 2);
+        const {iconPlate, appButton} = this._sizes;
+        const diameter = overflow ? this._sizes.overflow.iconBox : iconPlate;
+        const size = Math.round(diameter * scale);
+        const inset = Math.floor((appButton - diameter) * scale / 2);
+        const {x: shiftX, y: shiftY} = this._plateOffset;
         if (this._side) {
             const [, rowHeight] = this.row.get_preferred_height(-1);
             const [, width] = button.get_preferred_width(-1);
@@ -5396,7 +5463,7 @@ class Taskbar extends St.Widget {
                     const x = this._restingRect.x + this._content.translation_x + Math.floor((this.width - width) / 2);
                     const y = this._restingRect.y + this._content.translation_y + this._rowLead(rowHeight) +
                         offset + Math.floor((slotHeight - height) / 2);
-                    return plate ? {x: x + Math.floor((width - size) / 2), y: y + inset, width: size, height: size}
+                    return plate ? {x: x + Math.floor((width - size) / 2) + shiftX, y: y + inset + shiftY, width: size, height: size}
                         : {x, y, width, height};
                 }
                 offset += slotHeight;
@@ -5422,7 +5489,8 @@ class Taskbar extends St.Widget {
                 const x = this._restingRect.x + this._content.translation_x + rowTranslation + rowLeft + left +
                     Math.floor((slotWidth - width) / 2);
                 const y = this._restingRect.y + this._content.translation_y + Math.floor((this.height - height) / 2);
-                return plate ? {x: x + (rtl ? width - inset - size : inset), y: y + Math.floor((height - size) / 2),
+                return plate ? {x: x + (rtl ? width - inset - size : inset) + shiftX,
+                    y: y + Math.floor((height - size) / 2) + shiftY,
                     width: size, height: size} : {x, y, width, height};
             }
             offset += slotWidth;
@@ -5436,6 +5504,7 @@ class Taskbar extends St.Widget {
         // A monitor can disappear before its bar rebuild. Skip stale geometry
         // and never divide device coordinates by an invalid scale.
         const validScale = Number.isFinite(scale) && scale > 0;
+        const {x: shiftX, y: shiftY} = this._plateOffset;
         for (const button of this._allButtons()) {
             if (button._removing || button._inOverflow)
                 continue;
@@ -5443,10 +5512,10 @@ class Taskbar extends St.Widget {
             if (validScale)
                 plate.setDeviceScale(scale);
             // Pixel alignment is relative to the resting slot even while it slides.
-            const bounds = validScale ? this._iconBounds(button, !!button._window, false) : null;
+            const bounds = validScale ? this._iconBounds(button, !!button._window || this._sizes === COMPACT, false) : null;
             if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) {
-                plate.translation_x = 0;
-                plate.translation_y = 0;
+                plate.translation_x = shiftX;
+                plate.translation_y = shiftY;
                 plate.setPlateAlignmentOffset(0, 0);
                 continue;
             }
@@ -5457,10 +5526,12 @@ class Taskbar extends St.Widget {
             const centerY = y * scale;
             const targetX = size % 2 ? Math.floor(centerX) + 0.5 : Math.round(centerX);
             const targetY = size % 2 ? Math.floor(centerY) + 0.5 : Math.round(centerY);
-            plate.translation_x = (targetX - centerX) / scale;
-            plate.translation_y = (targetY - centerY) / scale;
+            const phaseX = (targetX - centerX) / scale;
+            const phaseY = (targetY - centerY) / scale;
+            plate.translation_x = shiftX + phaseX;
+            plate.translation_y = shiftY + phaseY;
             // Snap the plate and any edge inside their motion layer, independently of the artwork.
-            snapIconPlate(plate, scale, x + plate.translation_x, y + plate.translation_y);
+            snapIconPlate(plate, scale, x + phaseX, y + phaseY);
         }
     }
 
@@ -5545,7 +5616,7 @@ class Taskbar extends St.Widget {
     }
 
     get _dropPitch() {
-        return Math.round(APP_PITCH * St.ThemeContext.get_for_stage(global.stage).scale_factor);
+        return Math.round(this._sizes.pitch * St.ThemeContext.get_for_stage(global.stage).scale_factor);
     }
 
     get _dropReserve() {
@@ -5570,23 +5641,29 @@ class Taskbar extends St.Widget {
 
     _createDropSlot(position) {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const size = Math.round(40 * scale);
+        const {iconPlate, dropGhostStroke} = this._sizes;
+        const center = iconPlate / 2 * scale;
+        const stroke = dropGhostStroke * scale;
+        const size = Math.round(iconPlate * scale);
+        const {x: shiftX, y: shiftY} = this._plateOffset;
         const ghost = new St.DrawingArea({style_class: 'andromeda-taskbar-drop-ghost', width: size, height: size,
+            translation_x: shiftX, translation_y: shiftY,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         ghost.connectObject('repaint', () => {
             const cr = ghost.get_context();
             const color = ghost.get_theme_node().get_foreground_color();
             cr.setSourceRGBA(color.red / 255, color.green / 255, color.blue / 255, color.alpha / 255);
-            cr.setLineWidth(2 * scale);
+            cr.setLineWidth(stroke);
             for (let i = 0; i < 16; i++) {
                 const angle = i * Math.PI / 8;
-                cr.arc(20 * scale, 20 * scale, 19 * scale, angle, angle + Math.PI / 12);
+                cr.arc(center, center, center - stroke / 2, angle, angle + Math.PI / 12);
                 cr.stroke();
             }
             cr.$dispose();
         }, this);
         ghost.connectObject('style-changed', () => ghost.queue_repaint(), this);
         const slot = new St.Bin({style_class: 'andromeda-taskbar-app-slot',
+            style: this._appSlotStyle,
             [this._length]: 0, min_width: 0, min_height: 0, clip_to_allocation: true, child: ghost});
         slot.add_accessible_state(this._orientation);
         slot._dropPositionIndex = position;
@@ -5961,6 +6038,7 @@ export class TaskbarFeature {
         this._dropLater = 0;
         this._rebuildLater = 0;
         this._alignmentChangePending = false;
+        this._sizeChangePending = false;
         this._rebuilding = false;
         this._iconGeometryLater = 0;
         this._iconWindows = new Set();
@@ -6110,7 +6188,7 @@ export class TaskbarFeature {
         Main.layoutManager.connectObject('monitors-changed', () => {
             // The rebuild syncs the new bars before later monitors-changed handlers run.
             this._extension._features.get('burn-in-shift')?.monitorLayoutChanged();
-            this._rebuild();
+            this._rebuild(null, true);
         },
             'startup-complete', () => {
                 this._restoreStartupOverview();
@@ -6128,7 +6206,7 @@ export class TaskbarFeature {
             }
             this.syncVisibility();
         }, this);
-        this._themeContext.connectObject('notify::scale-factor', () => this._rebuild(),
+        this._themeContext.connectObject('notify::scale-factor', () => this._rebuild(null, true),
             // Large Text changes the desk pill's label width.
             'changed', () => this._queueDeskPills(), this);
         let alignmentOrigins = null;
@@ -6147,7 +6225,6 @@ export class TaskbarFeature {
             }
         };
         const rebuild = () => queueRebuild(null);
-        this._syncEdgeClass();
         this._settings.connectObject('changed::taskbar-always-show', rebuild,
             'changed::taskbar-window-titles', () => {
                 if (taskbarEdge(this._settings) === 'bottom')
@@ -6167,8 +6244,9 @@ export class TaskbarFeature {
                 }
                 queueRebuild(origins);
             },
-            'changed::taskbar-position', () => {
-                this._syncEdgeClass();
+            'changed::taskbar-position', rebuild,
+            'changed::bar-size', () => {
+                this._sizeChangePending = true;
                 rebuild();
             },
             'changed::app-icon-circles', () => this._syncIconCircles(),
@@ -6234,6 +6312,7 @@ export class TaskbarFeature {
         };
         this._launcherHandler ??= this._stockLauncher;
         this._syncSession();
+        this._overrideWorkspaceSwitcher();
         this._rebuild();
         this._syncLauncher();
         this._touchSwipe = new TouchOverviewSwipe(this);
@@ -6497,7 +6576,7 @@ export class TaskbarFeature {
     }
 
     confirmEmptyTrash() {
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || !isUserSession(Main.sessionMode))
             return null;
         const request = this._trashRequest;
         if (request?.dialog) {
@@ -6656,7 +6735,7 @@ export class TaskbarFeature {
         this._startupShowingId = 0;
         if (!this._startupPending)
             return;
-        if (Main.sessionMode.currentMode === 'user')
+        if (isUserSession(Main.sessionMode))
             Main.sessionMode.hasOverview = this._startupHasOverview;
         this._startupHasOverview = undefined;
         this._startupPending = false;
@@ -6784,7 +6863,7 @@ export class TaskbarFeature {
 
     _syncSession() {
         this._syncStyle();
-        const interactive = Main.sessionMode.currentMode === 'user';
+        const interactive = isUserSession(Main.sessionMode);
         this._syncPanelInset();
         if (this.interactive === interactive)
             return;
@@ -6833,7 +6912,7 @@ export class TaskbarFeature {
         this.clearDropTargets(true);
     }
 
-    _rebuild(alignmentOrigins = null) {
+    _rebuild(alignmentOrigins = null, displayChanged = false) {
         if (this._rebuilding)
             return;
         this._touchSwipe?.cancel();
@@ -6844,8 +6923,14 @@ export class TaskbarFeature {
             if (this._rebuildLater)
                 global.compositor.get_laters().remove(this._rebuildLater);
             this._rebuildLater = 0;
-            const alignmentChanged = this._alignmentChangePending;
+            const sizeChanged = displayChanged || this._sizeChangePending;
+            const edge = taskbarEdge(this._settings);
+            const edgeChanged = this._bars.some(bar => bar._edgeName !== edge);
+            const alignmentChanged = this._alignmentChangePending && !sizeChanged && !edgeChanged;
             this._alignmentChangePending = false;
+            this._sizeChangePending = false;
+            if (sizeChanged || edgeChanged)
+                alignmentOrigins = null;
             if (alignmentOrigins?.size) {
                 const settings = St.Settings.get();
                 if (!settings.enable_animations || settings.reducedMotion === St.ReducedMotion.REDUCE ||
@@ -6853,8 +6938,7 @@ export class TaskbarFeature {
                     alignmentOrigins = null;
             }
             const drawer = this._drawer();
-            if (drawer && (alignmentChanged || drawer._gesture ||
-                this._bars.some(bar => bar._edgeName !== taskbarEdge(this._settings))))
+            if (drawer && (sizeChanged || edgeChanged || alignmentChanged || drawer._gesture))
                 drawer.close(false);
             const runningApps = new Map(this._appSystem.get_running()
                 .filter(app => app.state === Shell.AppState.RUNNING).map(app => [app.get_id(), app]));
@@ -6867,9 +6951,10 @@ export class TaskbarFeature {
                 this._runningApps.set(id, app);
             this._clearIconGeometry();
             this.hideTooltip();
+            if (sizeChanged || edgeChanged)
+                this.closeMenus();
             this._cancelDrags();
             const previous = this._bars;
-            const edge = taskbarEdge(this._settings);
             const rowFits = new Map();
             if (alignmentChanged) {
                 for (const bar of previous) {
@@ -6887,10 +6972,11 @@ export class TaskbarFeature {
                 fullscreenBars?.finishTaskbarSlideIn(bar);
                 bar.destroy();
             }
-            if (taskbarEdge(this._settings) === 'bottom')
+            if (edge === 'bottom')
                 this._restoreBarStacking();
             this._bars = Main.layoutManager.monitors.map(monitor =>
                 new Taskbar(this, monitor, monitor.inFullscreen ? null : alignmentOrigins?.get(monitor.index)));
+            this._syncWorkspaceSwitcherMargins();
             if (this._bars.some(bar => bar._showTitles))
                 this._watchWindowTitles();
             this._syncPanelInset();
@@ -6938,7 +7024,7 @@ export class TaskbarFeature {
 
     _syncPanelInset() {
         const {primaryIndex} = Main.layoutManager;
-        const sideBars = this._enabled && Main.sessionMode.currentMode === 'user'
+        const sideBars = this._enabled && isUserSession(Main.sessionMode)
             ? this._bars.filter(item => item._side) : [];
         this._extension._features.get('secondary-top-bar')?.syncTaskbarInsets(sideBars);
         const bar = sideBars.find(item => item.monitorIndex === primaryIndex);
@@ -6946,13 +7032,15 @@ export class TaskbarFeature {
         if (bar) {
             const side = bar._edgeName;
             const rtl = Main.panel.get_text_direction() === Clutter.TextDirection.RTL;
-            const box = (side === 'left') !== rtl ? Main.panel._leftBox : Main.panel._rightBox;
+            const start = (side === 'left') !== rtl;
+            const box = start ? Main.panel._leftBox : Main.panel._rightBox;
             const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            const padding = `padding-${side}: ${bar._restingRect.width / scale + 24}px;`;
-            targets.set(Main.panel, padding);
+            const width = bar._restingRect.width / scale;
+            const inset = !start && Main.panel.has_style_class_name('andromeda-compact') ? 20 : 24;
+            targets.set(Main.panel, `padding-${side}: ${width + 24}px;`);
             // Panel.vfunc_allocate in Shell 51 ignores its theme's content box.
             // The physical edge BoxLayout honors padding for its own children.
-            targets.set(box, padding);
+            targets.set(box, `padding-${side}: ${width + inset}px;`);
         }
         this._updatingPanelInset = true;
         try {
@@ -7252,7 +7340,8 @@ export class TaskbarFeature {
             }
             this.clearDropTargets(true);
             this._syncApps();
-            const appButton = bar?.buttons.get(id);
+            // A rebuild can retire the drop slot before the accepted pin is saved.
+            const appButton = this._bars.includes(bar) ? bar.buttons.get(id) : null;
             if (appButton && !appButton._overflowed) {
                 // Replace the full ghost slot with the real icon without closing
                 // and reopening the neighbors' gap.
@@ -7409,17 +7498,19 @@ export class TaskbarFeature {
             this._tooltipEdge = bar._edgeName;
             const previewTop = this._previews.button === button ? this._previews._geometry?.top : null;
             const anchorY = previewTop ?? (button._inOverflow ? y : bar.y);
-            const arrowSize = 10 * scale;
+            const {gap: tooltipGap, arrowSize: logicalArrowSize, sideArrowOverlap} = bar._sizes.tooltip;
+            const arrowSize = logicalArrowSize * scale;
+            const gap = tooltipGap * scale;
             let arrowWidth = arrowSize;
-            const tooltipGeometry = {x: left, y: Math.max(monitor.y, anchorY - height - 14 * scale),
+            const tooltipGeometry = {x: left, y: Math.max(monitor.y, anchorY - height - arrowSize - gap),
                 width, height: height + arrowSize};
             const labelGeometry = {x: 0, y: 0, width, height};
-            const arrowPosition = {x: center - left - 5 * scale, y: height};
+            const arrowPosition = {x: center - left - arrowSize / 2, y: height};
             let pivot = [0.5, 1];
             if (bar._side) {
                 const area = Main.layoutManager.getWorkAreaForMonitor(bar.monitorIndex);
                 const top = Math.clamp(y + button.height / 2 - height / 2, area.y, area.y + area.height - height);
-                const overlap = SIDE_ARROW_OVERLAP * scale;
+                const overlap = sideArrowOverlap * scale;
                 const onLeft = bar._edgeName === 'left';
                 labelGeometry.x = onLeft ? arrowSize : 0;
                 arrowWidth = arrowSize + overlap;
@@ -7427,7 +7518,7 @@ export class TaskbarFeature {
                 arrowPosition.y = Math.clamp(y + button.height / 2 - top - arrowSize / 2, 0, height - arrowSize);
                 const innerEdge = button._inOverflow ? (onLeft ? x + button.width : x)
                     : (onLeft ? bar.x + bar.width : bar.x);
-                tooltipGeometry.x = onLeft ? innerEdge + 4 * scale : innerEdge - 4 * scale - width - arrowSize;
+                tooltipGeometry.x = onLeft ? innerEdge + gap : innerEdge - gap - width - arrowSize;
                 tooltipGeometry.y = top;
                 tooltipGeometry.width = width + arrowSize;
                 tooltipGeometry.height = height;
@@ -7616,13 +7707,48 @@ export class TaskbarFeature {
         this.syncVisibility();
     }
 
-    // The stock workspace switcher pill keys its bottom margin off this class.
-    _syncEdgeClass() {
-        const bottom = this._enabled && taskbarEdge(this._settings) === 'bottom';
-        if (bottom)
-            Main.layoutManager.uiGroup.add_style_class_name('andromeda-taskbar-bottom');
-        else
-            Main.layoutManager.uiGroup.remove_style_class_name('andromeda-taskbar-bottom');
+    _overrideWorkspaceSwitcher() {
+        this._workspaceSwitcherStyles = new WeakMap();
+        this._workspaceSwitcherInjection = new InjectionManager();
+        const feature = this;
+        this._workspaceSwitcherInjection.overrideMethod(WorkspaceSwitcherPopup.prototype, '_redisplayAllPopups',
+            original => function (...args) {
+                const result = original.apply(this, args);
+                if (feature._enabled)
+                    feature._syncWorkspaceSwitcherMargins(this);
+                return result;
+            });
+    }
+
+    _syncWorkspaceSwitcherMargins(popup = Main.wm._workspaceSwitcherPopup) {
+        if (!popup)
+            return;
+        const {primaryIndex} = Main.layoutManager;
+        const styles = this._workspaceSwitcherStyles;
+        for (const monitorPopup of popup) {
+            // DeskSheet computes its own clearance from the work area.
+            if (monitorPopup._andromedaDeskSwitcher)
+                continue;
+            const [constraint] = monitorPopup.get_constraints();
+            const index = constraint.primary ? primaryIndex : constraint.index;
+            const bar = this._enabled && this._bars.find(candidate => candidate.monitorIndex === index);
+            const list = monitorPopup._list;
+            const current = list.get_style();
+            let saved = styles.get(list);
+            if (bar && bar._edgeName === 'bottom') {
+                if (!saved || current !== saved.applied)
+                    saved = {original: current};
+                const margin = `margin-bottom: ${bar._sizes.thickness + 12}px;`;
+                saved.applied = saved.original ? `${saved.original.replace(/;?\s*$/, ';')} ${margin}` : margin;
+                styles.set(list, saved);
+                if (current !== saved.applied)
+                    list.set_style(saved.applied);
+            } else if (saved) {
+                if (current === saved.applied)
+                    list.set_style(saved.original);
+                styles.delete(list);
+            }
+        }
     }
 
     // Turned off from the pill's menu: say where to turn it back on. The taskbar owns
@@ -7663,6 +7789,9 @@ export class TaskbarFeature {
         this._trashRequest = null;
         this._phoneOffSource?.destroy();
         this._phoneOffSource = null;
+        this._workspaceSwitcherInjection.clear();
+        this._syncWorkspaceSwitcherMargins();
+        this._workspaceSwitcherInjection = this._workspaceSwitcherStyles = null;
         this._stopWindowTitleUpdates();
         settingsWindowTitle = null;
         for (const [window, signals] of this._prefsWindows) {
@@ -7670,7 +7799,6 @@ export class TaskbarFeature {
                 window.disconnect(id);
         }
         this._prefsWindows.clear();
-        this._syncEdgeClass();
         for (const actor of [Main.panel, Main.panel._leftBox, Main.panel._rightBox])
             actor.disconnectObject(this);
         if (this._panelInsetId)
@@ -7733,6 +7861,7 @@ export class TaskbarFeature {
             global.compositor.get_laters().remove(this._rebuildLater);
         this._rebuildLater = 0;
         this._alignmentChangePending = false;
+        this._sizeChangePending = false;
         this._extension._features.get('fullscreen-front')?.setRevealMonitors('taskbar', []);
         this._endTooltipMorph();
         this.hideTooltip();

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {URL} from 'node:url';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const plain = path => read(path).replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -208,7 +209,7 @@ function fixture(missing = []) {
 
 {
     const {animation, acquireWindowEffects} = fixture();
-    const ToteDragSurface = new Function('Meta', plain('lib/toteDragSurface.js') + '\nreturn ToteDragSurface;')({WindowType});
+    const ToteDragSurface = new Function('isUserSession', 'Meta', plain('lib/toteDragSurface.js') + '\nreturn ToteDragSurface;')(isUserSession, {WindowType});
     const surface = Object.assign(new ToteDragSurface(null), {
         _enabled: true, _helpers: new Set([{pid: 123}]),
         _hideActor(actor) { actor.opacity = 0; },

@@ -43,7 +43,7 @@ const KEPT = [
     'magic-pointer-vision-python', 'prefs-initial-page', 'prefs-initial-search', 'qs-tiles-seen',
     'rambler-ready-notified', 'redundant-apps-notified', 'session-restore-handled', 'setup-choices',
     'setup-rerun-requested', 'setup-stage', 'tips-nudge-state', 'tips-seen-version', 'tips-used', 'tote-last-seen',
-    'last-run-version', 'update-branch', 'update-last-check', 'update-later',
+    'last-run-version', 'local-model-ready', 'promote-soak-days', 'update-branch', 'update-last-check', 'update-later',
 ];
 
 function assert(condition, message) {

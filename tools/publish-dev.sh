@@ -49,6 +49,13 @@ if [[ $branch == stable ]]; then
     blocked='Stable is released to the public repository with tools/release-stable.sh.'
     [[ $1 != publish ]] || die "$blocked"
 fi
+
+lock_push() {
+    if [[ ${PUBLISH_DEV_TESTING-} != 1 ]]; then
+        exec 9>"${XDG_RUNTIME_DIR:-/run/user/$UID}/andromeda-push.lock"
+        flock -n 9 || die 'Another Andromeda publish is already running.'
+    fi
+}
 head=$(git rev-parse --verify HEAD)
 commit_id() { [[ $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; }
 
@@ -147,6 +154,7 @@ print(json.dumps(dict(branch=branch, head=head, origin=origin, upstream=upstream
             $current_origin == "$origin" ]] ||
             die 'The checkout or remote changed. Review it and publish again.'
         step push active
+        lock_push
         if ! output=$(git -c http.followRedirects=false -c core.abbrev=no push --no-recurse-submodules --porcelain "$origin" "$head:$ref"); then
             printf '%s\n' "$output" >&2
             step push failed
@@ -183,6 +191,7 @@ print(json.dumps(dict(branch=branch, head=head, origin=origin, upstream=upstream
             [[ $origin == "$PUBLISH_DEV_UNDO_ORIGIN" ]] ||
                 die 'The checkout remote changed since publishing.'
         fi
+        lock_push
         git -c http.followRedirects=false push --no-recurse-submodules "--force-with-lease=$ref:$3" "$origin" "$2:$ref" >&2
         result undone
         ;;

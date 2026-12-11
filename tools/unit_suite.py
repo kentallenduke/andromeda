@@ -24,9 +24,9 @@ SERIAL = ()  # Checkout-relative paths for tests that need exclusive access.
 SKIP_JS = {'calendar-test.js', 'setup-test.js', 'phone-shell-test.js'}
 PYTHON_TESTS = (
     'check-browser-packages.py', 'fake-android-test.py', 'vision-device-test.py', 'vision-test.py',
-    'motion/analyze-test.py', 'probe/runner-test.py', 'stash-sandbox-host-test.py',
+    'motion/analyze-test.py', 'probe/runner-test.py', 'probe-sweep-test.py', 'stash-sandbox-host-test.py',
     'update-worker-test.py', 'admin-install-update-test.py', 'publish-dev-test.py',
-    'release-stable-test.py',
+    'release-stable-test.py', 'promote-test.py',
     'rambler-cleanup-test.py', 'rambler-helper-test.py', 'install-test.py',
 )
 # The helper and packaging tests stage installs without root. They ran only by hand and rotted twice

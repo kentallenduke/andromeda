@@ -359,6 +359,35 @@ for (const alpha of [255, 192]) {
 }
 
 {
+    const date = new Menu();
+    const style = date.box.style;
+    const configure = () => shade.configureShadeReveal(date, {fillBackground: true});
+    const calendar = configure();
+    date.open();
+    paint();
+    const first = shade.getShadeReveal(date);
+    assert(first.running && first._effect.fillBackground);
+    calendar.destroy();
+    assert(date.isOpen && !first.running && !shade.getShadeReveal(date) && !feature._reveals.has(date));
+    assert.equal(date.box.style, style);
+
+    date.close({animate: false});
+    const stock = shade.getShadeReveal(date);
+    assert(stock && stock !== first && !stock._options.fillBackground,
+        'the panel still creates a controller after calendar teardown');
+    const reenabled = configure();
+    date.open();
+    paint();
+    const next = shade.getShadeReveal(date);
+    calendar.destroy();
+    assert(next && next !== stock && next._effect.fillBackground && feature._reveals.get(date) === next,
+        're-enabling applies background fill again and the old handle cannot release it');
+    date.actor.destroy();
+    reenabled.destroy();
+    assert(!shade.getShadeReveal(date) && !feature._reveals.has(date));
+}
+
+{
     const panel = new Menu();
     const originalStyle = panel.box.style = 'margin: 13px; width: 350px';
     const configuration = shade.configureShadeReveal(panel, {fillBackground: true});

@@ -17,6 +17,7 @@ import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {destroyFromStockParent, stable, stableTree} from '../lib/a11y.js';
 import {EnergyEffect} from '../lib/energyEffect.js';
+import {editWhileFocused} from '../lib/entryFocus.js';
 import {ENERGY_EXIT_MS, ENERGY_FIRST_DELAY_MS} from '../lib/energyState.js';
 import {cubicBezier} from '../lib/easing.js';
 import {scopedCommand} from '../lib/helperScope.js';
@@ -24,13 +25,15 @@ import {WebWindowPlacement} from '../lib/webWindowPlacement.js';
 import {handoffFailureReason} from '../lib/handoffScript.js';
 import {captureClone, PointerDrawing, pointerEase, PromptScrollView, PromptTextBuffer} from '../lib/magicPointerWidgets.js';
 import {promptHeightCap} from '../lib/magicPointerPrompt.js';
-import {ASSISTANTS, paletteRGB} from '../lib/assistants.js';
+import {ASSISTANTS, WEB_ASSISTANTS, paletteRGB} from '../lib/assistants.js';
 import {chipLabels} from '../lib/magicPointerChips.js';
 import {prepareVisionDirectory, saveVisionStatus, visionCommand} from '../lib/magicPointerVision.js';
 import {MagicPointerSetup} from './magicPointerSetup.js';
 import {AnimationClock, easeActor, STANDARD_DECELERATE, motionTime, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {LOCAL_APPLICATION_ID, LOCAL_IMAGE_LIMIT, removeSelections, selectionFile} from '../lib/localModelHandoff.js';
+import {isUserSession} from '../lib/sessionMode.js';
 import {topBarRect} from '../lib/topBars.js';
 
 const fadeIn = cubicBezier(...STANDARD_DECELERATE);
@@ -57,6 +60,7 @@ export class MagicPointerOverlay {
         this._onIcon = onIcon;
         this._serial = this._queryId = 0;
         this._webHandoff = 0;
+        this._webHelper = this._localHelper = null;
         this._chipKey = 0;
         this._classifications = new Map();
     }
@@ -246,8 +250,7 @@ export class MagicPointerOverlay {
         const entry = new St.Entry({x_expand: true, y_expand: true, min_width: 0,
             can_focus: true, style_class: `${PREFIX}-entry`});
         const text = entry.clutter_text;
-        // Only edit while the input method has focus.
-        text.editable = false;
+        editWhileFocused(entry, this);
         text.set({single_line_mode: false, line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
             ellipsize: Pango.EllipsizeMode.NONE, activatable: true, buffer: new PromptTextBuffer()});
         const disableHyphens = () => {
@@ -256,9 +259,7 @@ export class MagicPointerOverlay {
             text.set_attributes(attrs);
         };
         disableHyphens();
-        text.connectObject('key-focus-in', () => text.editable = true,
-            'key-focus-out', () => text.editable = false,
-            'activate', () => this._send(),
+        text.connectObject('activate', () => this._send(),
             'key-press-event', (_text, event) => this._promptKeyPress(text, event),
             'text-changed', () => this._queuePromptLayout(),
             'cursor-changed', () => this._queuePromptCursor(), this);
@@ -829,9 +830,9 @@ export class MagicPointerOverlay {
             effect.setProvider(this._provider);
             actor.queue_redraw();
         }
-        this._hintText.text = `Point and select to ask ${this._provider.name}`;
+        this._hintText.text = `Point and select to ask ${this._provider.ask ?? this._provider.name}`;
         if (this._entry)
-            this._entry.hint_text = `Ask ${this._provider.name}`;
+            this._entry.hint_text = `Ask ${this._provider.ask ?? this._provider.name}`;
         if (this._chips && !this._chipWait)
             this._labelChips(this._chipCategory);
     }
@@ -1470,6 +1471,8 @@ export class MagicPointerOverlay {
     }
 
     _signInSetup(provider) {
+        if (!provider.webUrl)
+            return;
         this._setupResume = 3;
         this._setupSource?.destroy();
         const source = new MessageTray.Source({title: 'Glint', iconName: 'input-mouse-symbolic'});
@@ -1506,8 +1509,10 @@ export class MagicPointerOverlay {
         const pending = this._sending = new Gio.Cancellable();
         try {
             const request = await this._webRequest(this._provider, text, pending);
-            if (pending.is_cancelled())
+            if (pending.is_cancelled()) {
+                removeSelections(request.images);
                 return;
+            }
             this.close();
             await this._launchWeb(request);
         } catch (error) {
@@ -1522,6 +1527,8 @@ export class MagicPointerOverlay {
     }
 
     _textRequest(provider, text, images = []) {
+        if (provider.id === 'local')
+            return {provider: provider.id, text, images};
         return {provider: provider.id, url: provider.webUrl, text, images};
     }
 
@@ -1551,7 +1558,8 @@ export class MagicPointerOverlay {
         }
         const images = [];
         try {
-            for (const item of this._selections) {
+            const selections = provider.id === 'local' ? this._selections.slice(0, LOCAL_IMAGE_LIMIT) : this._selections;
+            for (const item of selections) {
                 const file = directory.get_child(`magic-pointer-${GLib.uuid_string_random()}.png`);
                 const output = file.create(Gio.FileCreateFlags.PRIVATE, cancellable);
                 images.push(file.get_path());
@@ -1577,12 +1585,13 @@ export class MagicPointerOverlay {
         }
     }
 
-    _webWindowRect(monitor = this._monitor) {
+    _webWindowRect(monitor = this._monitor, local = false) {
         const area = global.workspace_manager.get_active_workspace().get_work_area_for_monitor(monitor.index);
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const margin = 16 * scale;
-        const ratio = Math.min(scale, area.height * 0.9 / 845, (area.width - 2 * margin) / 640);
-        const width = Math.round(640 * ratio), height = Math.round(845 * ratio);
+        const [defaultWidth, defaultHeight] = local ? [420, 560] : [640, 845];
+        const ratio = Math.min(scale, area.height * 0.9 / defaultHeight, (area.width - 2 * margin) / defaultWidth);
+        const width = Math.round(defaultWidth * ratio), height = Math.round(defaultHeight * ratio);
         return {x: Math.round(area.x + area.width - width - margin),
             y: Math.round(area.y + area.height - height - margin), width, height};
     }
@@ -1590,7 +1599,8 @@ export class MagicPointerOverlay {
     _spawnWebHelper(engine, url, placement = null, scope = null) {
         const launcher = new Gio.SubprocessLauncher({flags:
             Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE});
-        const command = ['gjs', '-m', `${this._extension.path}/magic-pointer-${engine === 'chromium' ? 'chromium' : 'web'}.js`];
+        const script = engine === 'webkit' ? 'web' : engine;
+        const command = ['gjs', '-m', `${this._extension.path}/magic-pointer-${script}.js`];
         if (engine === 'chromium') {
             const {width, height} = placement ?? this._webWindowRect();
             command.push(url, `--window-size=${width},${height}`);
@@ -1604,17 +1614,19 @@ export class MagicPointerOverlay {
     }
 
     _startWebHelper(engine, url, placement) {
-        if (this._webHelper?.engine !== engine || this._webHelper?.stopped || this._webHelper?.exited)
-            this._stopWebHelper();
-        if (this._webHelper)
-            return this._webHelper;
+        const slot = engine === 'local' ? '_localHelper' : '_webHelper';
+        const current = this[slot];
+        if (current?.engine === engine && !current.stopped && !current.exited)
+            return current;
+        if (current)
+            this._stopWebHelper(current);
         const scope = `andromeda-glint-${GLib.uuid_string_random()}.scope`;
         const process = this._spawnWebHelper(engine, url, placement, scope);
         const helper = {process, scope, processPid: Number(process.get_identifier()), engine,
             requests: new Map(), cancellable: new Gio.Cancellable(),
             input: new Gio.DataInputStream({base_stream: process.get_stdout_pipe()}),
             output: process.get_stdin_pipe()};
-        this._webHelper = helper;
+        this[slot] = helper;
         helper.ready = new Promise(resolve => {
             helper.resolveReady = ready => {
                 if (helper.readyTimeout)
@@ -1644,14 +1656,21 @@ export class MagicPointerOverlay {
     }
 
     _readWebHelper(helper) {
+        const local = helper.engine === 'local';
         helper.reading = true;
-        helper.input.read_line_async(GLib.PRIORITY_DEFAULT, helper.cancellable, (stream, result) => {
+        // Drain any selection paths the local window sent just before shutdown.
+        helper.input.read_line_async(GLib.PRIORITY_DEFAULT, local ? null : helper.cancellable, (stream, result) => {
             helper.reading = false;
             let eof = false;
             try {
                 const [line] = stream.read_line_finish_utf8(result);
                 eof = line === null;
-                if (!eof && !helper.stopped && !this._disposed) {
+                const stopping = helper.stopped || this._disposed;
+                if (!eof && stopping && local) {
+                    const message = JSON.parse(line);
+                    if (message.stage === 'ask-instead')
+                        this._askInstead(helper, message);
+                } else if (!eof && !stopping) {
                     const message = JSON.parse(line);
                     if (helper.resolveReady) {
                         if (helper.engine === 'chromium' && message.engine === 'chromium' &&
@@ -1661,7 +1680,8 @@ export class MagicPointerOverlay {
                             helper.available = true;
                             this._chromiumStartFailures = 0;
                             helper.resolveReady(true);
-                        } else if (helper.engine === 'webkit' && message.webkit === true) {
+                        } else if (helper.engine === 'local' && message.engine === 'local' ||
+                            helper.engine === 'webkit' && message.webkit === true) {
                             helper.available = true;
                             helper.resolveReady(true);
                         } else if (message.engine === null || message.webkit === false) {
@@ -1679,8 +1699,15 @@ export class MagicPointerOverlay {
                             helper.resolveReady(false);
                         }
                     }
-                    if (message.stage === 'icon') {
-                        if (helper.engine === 'chromium' && ASSISTANTS.some(provider => provider.id === message.provider))
+                    if (helper.engine === 'local' && message.stage === 'ask-instead') {
+                        this._askInstead(helper, message);
+                    } else if (helper.engine === 'local' && message.stage === 'settings') {
+                        if (isUserSession(Main.sessionMode)) {
+                            this._settings.set_string('prefs-initial-page', 'glint');
+                            this._extension.openPreferences();
+                        }
+                    } else if (message.stage === 'icon') {
+                        if (helper.engine === 'chromium' && WEB_ASSISTANTS.some(provider => provider.id === message.provider))
                             this._onIcon?.();
                     } else {
                         const pending = helper.requests.get(message.handoff);
@@ -1698,9 +1725,13 @@ export class MagicPointerOverlay {
                                 }
                             }
                         }
-                        if ((message.stage === 'sent' || message.stage === 'opened') && pending) {
+                        if (message.stage === 'accepted' && pending) {
+                            pending.request._acknowledge?.('web-started');
+                        } else if (['sent', 'opened', 'cancelled'].includes(message.stage) && pending) {
                             helper.requests.delete(message.handoff);
                             pending.handled = true;
+                            pending.request._acknowledge?.(message.stage === 'cancelled' ? 'web-failed' : 'web-started');
+                            removeSelections(pending.request.images ?? []);
                         } else if (message.stage === 'failed' && pending) {
                             helper.requests.delete(message.handoff);
                             pending.handled = true;
@@ -1714,19 +1745,24 @@ export class MagicPointerOverlay {
                                 helper.retries.push(pending.request);
                             } else if (pending.request.signIn) {
                                 this._signInFailed(pending.request, reason);
+                            } else if (helper.engine === 'local') {
+                                removeSelections(pending.request.images);
+                                Main.notifyError('Glint', "Couldn't open the local model window");
                             } else {
+                                pending.request._acknowledge?.('web-failed');
                                 this._webAttachmentFailed(message.image);
+                                removeSelections(pending.request.images);
                             }
                         }
                     }
                 }
             } catch (error) {
                 if (!helper.stopped)
-                    console.warn(`Glint website: ${error.message}`);
+                    console.warn(`Glint ${local ? 'local window' : 'website'}: ${error.message}`);
                 eof = true;
             }
-            if (eof && this._webHelper === helper) {
-                const retries = helper.retries ?? [];
+            if (eof && (this._webHelper === helper || this._localHelper === helper)) {
+                const retries = helper.retries?.splice(0) ?? [];
                 // A running browser's silent exit is not an attachment failure.
                 // Cancellation of an in-flight write must not launch the URI fallback.
                 for (const pending of helper.requests.values()) {
@@ -1737,16 +1773,58 @@ export class MagicPointerOverlay {
                         pending.handled = true;
                     }
                 }
-                this._stopWebHelper();
-                if (!this._disposed)
-                    for (const request of retries)
+                // Startup can end before readiness. The sender still owns the
+                // current selection while choosing another engine.
+                const keep = !helper.available && !this._disposed ? helper.requests.values().next().value?.request : null;
+                this._stopWebHelper(helper, keep);
+                for (const request of retries) {
+                    if (this._disposed) {
+                        removeSelections(request.images ?? []);
+                        request._acknowledge?.('web-failed');
+                    } else {
                         this._launchWeb(request, true);
+                    }
+                }
             }
+            if (!eof && (local || !helper.stopped))
+                this._readWebHelper(helper);
             if (helper.stopped)
                 this._closeHelperStreams(helper);
-            else
-                this._readWebHelper(helper);
         });
+    }
+
+    _askInstead(helper, {provider: providerId, text, images, id}) {
+        let acknowledged = false;
+        const acknowledge = stage => {
+            if (acknowledged || helper.stopped)
+                return;
+            acknowledged = true;
+            // Serialize this reply with requests to the local window.
+            this._webLaunch = this._webLaunch.then(() => {
+                if (!helper.stopped)
+                    return this._writeWebHelper(helper, {stage, id});
+            }).catch(error => console.warn(`Glint local window: ${error.message}`));
+        };
+        const provider = WEB_ASSISTANTS.find(item => item.id === providerId);
+        if (helper.stopped || this._disposed || !Array.isArray(images) || !provider || typeof text !== 'string' ||
+            images.length > LOCAL_IMAGE_LIMIT || !isUserSession(Main.sessionMode)) {
+            if (Array.isArray(images))
+                removeSelections(images);
+            acknowledge('web-failed');
+            return;
+        }
+        try {
+            for (const path of images)
+                selectionFile(path);
+        } catch (error) {
+            removeSelections(images);
+            console.warn(`Glint selection: ${error.message}`);
+            acknowledge('web-failed');
+            return;
+        }
+        const request = this._textRequest(provider, text, images);
+        request._acknowledge = acknowledge;
+        this._launchWeb(request);
     }
 
     _webAttachmentFailed(image) {
@@ -1763,21 +1841,50 @@ export class MagicPointerOverlay {
     }
 
     _launchWeb(request, retried = false) {
-        if (!retried && !request.placement)
-            request.placement = {monitor: this._monitor.index, ...this._webWindowRect()};
+        const monitor = this._monitor;
         // A second activation can arrive while the first browser is still starting.
-        this._webLaunch = (this._webLaunch ?? Promise.resolve()).then(() => this._sendWeb(request, retried));
-        return this._webLaunch;
+        const launch = (this._webLaunch ?? Promise.resolve()).then(() => {
+            if (!retried && !request.placement && !this._disposed)
+                request.placement = {monitor: monitor.index, ...this._webWindowRect(monitor, request.provider === 'local')};
+            return this._sendWeb(request, retried);
+        });
+        this._webLaunch = launch.catch(() => {
+            removeSelections(request.images ?? []);
+            request._acknowledge?.('web-failed');
+        });
+        return launch;
+    }
+
+    _writeWebHelper(helper, message) {
+        return new Promise((resolve, reject) => {
+            const bytes = new TextEncoder().encode(`${JSON.stringify(message)}\n`);
+            helper.writing = true;
+            helper.output.write_all_async(bytes, GLib.PRIORITY_DEFAULT, helper.cancellable, (stream, result) => {
+                helper.writing = false;
+                try {
+                    stream.write_all_finish(result);
+                    resolve();
+                } catch (error) {
+                    reject(error);
+                } finally {
+                    this._closeHelperStreams(helper);
+                }
+            });
+        });
     }
 
     async _sendWeb(request, retried = false) {
         let attempt = null;
+        let helper = null;
+        const local = request.provider === 'local';
         try {
+            if (local && !isUserSession(Main.sessionMode))
+                return;
             if (this._disposed || request._cancelled?.())
                 return;
             if (!retried)
                 request.handoff = ++this._webHandoff;
-            if (!retried && !request.signIn)
+            if (!local && !retried && !request.signIn)
                 request.clipboardText = await this._readClipboardText();
             if (this._disposed || request._cancelled?.())
                 return;
@@ -1785,7 +1892,7 @@ export class MagicPointerOverlay {
             // In auto, retry Chromium only after the fallback helper has exited.
             const webkit = this._webHelper?.engine === 'webkit' &&
                 !this._webHelper.stopped && !this._webHelper.exited;
-            let engine = choice === 'webkit' || (choice === 'auto' && (this._chromiumUnavailable || webkit))
+            let engine = local ? 'local' : choice === 'webkit' || (choice === 'auto' && (this._chromiumUnavailable || webkit))
                 ? 'webkit' : 'chromium';
             const provider = ASSISTANTS.find(assistant => assistant.id === request.provider);
             let writing;
@@ -1793,27 +1900,13 @@ export class MagicPointerOverlay {
                 if (engine === 'webkit' && this._webUnavailable)
                     throw new Error('WebKit is unavailable');
                 try {
-                    const helper = this._startWebHelper(engine, request.url, request.placement);
+                    helper = this._startWebHelper(engine, request.url, request.placement);
                     attempt = {request, retried};
                     helper.requests.set(request.handoff, attempt);
                     // Send before yielding for readiness: the initial --app window must
                     // also be created after this hand-off's watch starts.
                     this._watchWebWindow(provider, helper, request.url, request.placement, request._mapped);
-                    writing = new Promise((resolve, reject) => {
-                        helper.writing = true;
-                        helper.output.write_all_async(new TextEncoder().encode(`${JSON.stringify(request)}\n`),
-                            GLib.PRIORITY_DEFAULT, helper.cancellable, (stream, result) => {
-                                helper.writing = false;
-                                try {
-                                    stream.write_all_finish(result);
-                                    resolve();
-                                } catch (error) {
-                                    reject(error);
-                                } finally {
-                                    this._closeHelperStreams(helper);
-                                }
-                            });
-                    });
+                    writing = this._writeWebHelper(helper, request);
                     // A helper that never reads stdin can fill the pipe. Its readiness
                     // timeout must still cancel that write and allow the fallback.
                     writing.catch(() => {});
@@ -1828,7 +1921,8 @@ export class MagicPointerOverlay {
                     if (engine !== 'chromium' || choice !== 'auto')
                         throw error;
                 }
-                this._stopWebHelper();
+                if (helper)
+                    this._stopWebHelper(helper, request);
                 if (this._disposed)
                     return;
                 if (engine === 'chromium' && choice === 'auto') {
@@ -1843,11 +1937,17 @@ export class MagicPointerOverlay {
         } catch (error) {
             if (attempt?.handled)
                 return;
-            this._stopWebHelper();
+            if (helper)
+                this._stopWebHelper(helper);
             if (this._disposed || request._cancelled?.())
                 return;
             if (request.signIn) {
                 this._signInFailed(request, error.message);
+                return;
+            }
+            if (local) {
+                console.warn(`Glint local window: ${error.message}`);
+                Main.notifyError('Glint', "Couldn't open the local model window");
                 return;
             }
             St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, request.text);
@@ -1861,6 +1961,11 @@ export class MagicPointerOverlay {
                     Main.notifyError('Glint', launchError.message);
                 }
             });
+        } finally {
+            if (!attempt?.handled && !helper?.requests.has(request.handoff)) {
+                removeSelections(request.images ?? []);
+                request._acknowledge?.('web-failed');
+            }
         }
     }
 
@@ -1899,7 +2004,7 @@ export class MagicPointerOverlay {
         this._stopWebPlacement(provider.id);
         this._webPlacements ??= new Map();
         const monitor = {index: placement?.monitor ?? this._monitor.index};
-        placement ??= this._webWindowRect(monitor);
+        placement ??= this._webWindowRect(monitor, helper.engine === 'local');
         const chromium = helper.engine === 'chromium';
         this._chromiumWindows ??= new Map();
         this._webReservations ??= new Set();
@@ -1908,8 +2013,10 @@ export class MagicPointerOverlay {
             !window.get_transient_for() && !this._webReservations.has(window) &&
             ![...this._chromiumWindows.values()].some(entry => entry.window === window) && (chromium
             ? helper.pid && window.get_pid() === helper.pid
-            : window.get_gtk_application_id() === 'org.gnome.Andromeda.MagicPointer.Web' &&
-                window.get_title() === `${provider.name} — Glint`);
+            : helper.engine === 'local'
+                ? window.get_gtk_application_id() === LOCAL_APPLICATION_ID && window.get_title() === 'Glint'
+                : window.get_gtk_application_id() === 'org.gnome.Andromeda.MagicPointer.Web' &&
+                    window.get_title() === `${provider.name} — Glint`);
         const existing = chromium ? this._chromiumWindows.get(provider.id)?.window
             : global.display.list_all_windows().find(identify);
         if (existing && !isHiddenPlayerWindow(existing)) {
@@ -1983,7 +2090,7 @@ export class MagicPointerOverlay {
                         this._chromiumWindows.delete(provider.id);
                         this._webReservations.delete(window);
                     });
-                    this._chromiumWindows.set(provider.id, {window, signal, placement: fallback ? 'fallback' : 'title'});
+                    this._chromiumWindows.set(provider.id, {window, signal, helper, placement: fallback ? 'fallback' : 'title'});
                 }
                 // Geometry was applied independently of page/title readiness.
                 Main.activateWindow(window);
@@ -2091,27 +2198,45 @@ export class MagicPointerOverlay {
         }
     }
 
-    _stopWebHelper() {
-        const helper = this._webHelper;
-        this._webHelper = null;
+    _stopWebHelper(helper = this._webHelper, keep = null) {
+        if (!helper || helper.stopped)
+            return;
+        if (helper === this._localHelper)
+            this._localHelper = null;
+        else if (helper === this._webHelper)
+            this._webHelper = null;
         try {
-            if (helper) {
-                helper.stopped = true;
-                helper.requests.clear();
-                helper.retries = [];
-                helper.resolveReady?.(false);
-                helper.cancellable.cancel();
-                // Closing stdin lets the Flatpak helper remove any staged drops.
-                if (!helper.exited && !helper.flatpak)
-                    helper.process.force_exit();
-                this._closeHelperStreams(helper);
+            helper.stopped = true;
+            for (const {request} of helper.requests.values()) {
+                if (request !== keep) {
+                    removeSelections(request.images ?? []);
+                    request._acknowledge?.('web-failed');
+                }
             }
+            helper.requests.clear();
+            for (const request of helper.retries ?? []) {
+                removeSelections(request.images ?? []);
+                request._acknowledge?.('web-failed');
+            }
+            helper.retries = [];
+            helper.resolveReady?.(false);
+            helper.cancellable.cancel();
+            // Closing stdin lets the Flatpak helper remove any staged drops.
+            if (!helper.exited && !helper.flatpak)
+                helper.process.force_exit();
+            this._closeHelperStreams(helper);
         } finally {
-            this._stopWebPlacement();
-            for (const {window, signal} of this._chromiumWindows?.values() ?? [])
-                window.disconnect(signal);
-            this._chromiumWindows?.clear();
-            this._webReservations?.clear();
+            for (const [provider, watch] of this._webPlacements ?? []) {
+                if (watch.helper === helper)
+                    this._stopWebPlacement(provider);
+            }
+            for (const [provider, entry] of this._chromiumWindows ?? []) {
+                if (entry.helper !== helper)
+                    continue;
+                entry.window.disconnect(entry.signal);
+                this._chromiumWindows.delete(provider);
+                this._webReservations.delete(entry.window);
+            }
         }
     }
 
@@ -2128,6 +2253,8 @@ export class MagicPointerOverlay {
         } finally {
             try {
                 this._stopWebHelper();
+                if (this._localHelper)
+                    this._stopWebHelper(this._localHelper);
             } finally {
                 this._stopVision();
             }

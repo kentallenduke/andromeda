@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import GWeather from 'gi://GWeather';
 import {singleLineText} from '../lib/widgets/text.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 export const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -183,7 +184,8 @@ export function environment() {
         BUTTON_PRIMARY: 1, BUTTON_SECONDARY: 3, EVENT_STOP: true, EVENT_PROPAGATE: false,
         KEY_Menu: 100, KEY_F10: 101, ModifierType: {SHIFT_MASK: 1},
         EventType: {BUTTON_PRESS: 1, BUTTON_RELEASE: 2, MOTION: 3, TOUCH_BEGIN: 4, TOUCH_UPDATE: 5, TOUCH_END: 6, TOUCH_CANCEL: 7}};
-    const bindings = {isHiddenPlayerWindow, Atk: {StateType: {HORIZONTAL: 1}}, Clutter: clutter, Gio: fakeGio, GLib: fakeGLib, GWeather, singleLineText,
+    const bindings = {isHiddenPlayerWindow, isUserSession, normalizeSessionMode,
+        Atk: {StateType: {HORIZONTAL: 1}}, Clutter: clutter, Gio: fakeGio, GLib: fakeGLib, GWeather, singleLineText,
         GObject: {registerClass: klass => klass}, Meta: {LaterType: {BEFORE_REDRAW: 0, IDLE: 1}, WindowType: {DESKTOP: 1}},
         St: {Widget: Actor, DrawingArea: Actor, Icon: Actor, Settings: {get: () => settings},
             ThemeContext: {get_for_stage: () => ({scale_factor: themeScale})}},

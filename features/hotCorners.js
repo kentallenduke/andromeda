@@ -5,6 +5,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 import {PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {CornerRipple} from '../lib/cornerRipple.js';
 
 const CORNERS = [
@@ -150,7 +151,7 @@ export class HotCornersFeature {
     }
 
     _fire(corner) {
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user' ||
+        if (!this._enabled || !isUserSession(Main.sessionMode) ||
             corner.monitor.inFullscreen && !Main.overview.visible)
             return;
         const menu = this._menu(corner.action);

@@ -2,6 +2,7 @@ import {
     emptyPasteAnchor, emptyPasteMonitor, emptyPastePosition, hasOnlyTextMimetypes,
     isBlankClipboard, shouldArmEmptyPaste,
 } from '../lib/emptyPaste.js';
+import {observeInputMethodFocus} from '../lib/inputMethodFocus.js';
 import {environment} from './widget-test-utils.js';
 
 function equal(actual, expected, name) {
@@ -40,6 +41,7 @@ const main = {};
 const warnings = [];
 const {ClipboardEmptyPaste} = environment().load('features/clipboardEmptyPaste.js', 'ClipboardEmptyPaste', {
     Main: main,
+    observeInputMethodFocus,
     Meta: {SelectionType: {SELECTION_CLIPBOARD: 1}, KeyBindingAction: {NONE: 0}},
     global: {},
     console: {warn: message => warnings.push(message)},
@@ -71,6 +73,20 @@ for (const field of ['_currentFocus', '_purpose', '_cursorRect']) {
         equal(warnings.length, 1, `${label} warns once`);
         equal(warnings[0].includes(field), true, `${label} identifies the conflict`);
     }
+}
+
+{
+    const input = {_currentFocus: null};
+    const calls = [];
+    const stopClipboard = observeInputMethodFocus(input, () => calls.push('clipboard'));
+    const stopRewrite = observeInputMethodFocus(input, () => calls.push('rewrite'));
+    input._currentFocus = {};
+    stopClipboard();
+    const finalFocus = input._currentFocus = {};
+    stopRewrite();
+    equal(calls, ['clipboard', 'rewrite', 'rewrite'], 'clipboard and Rewrite observe focus independently');
+    equal(Object.getOwnPropertyDescriptor(input, '_currentFocus').value === finalFocus, true,
+        'the last observer restores the stock field with the latest focus');
 }
 
 const eligible = {

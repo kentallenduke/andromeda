@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="2 2 12 12">
+  <!-- ChromeOS beta channel beetle, converted from Chromium ash/resources/vector_icons/channel_beta.icon
+       (Copyright 2022 The Chromium Authors, BSD-style license; see NOTICE.md). The viewBox is cropped
+       around the glyph. -->
+  <path fill="#222222" fill-rule="evenodd" d="M4.49 2.79C4.33 2.56 4.38 2.25 4.61 2.09C4.84 1.93 5.15 1.99 5.31 2.21L6.68 4.18C7.1 4.06 7.54 4 8 4C8.4 4 8.79 4.05 9.16 4.14L10.51 2.21C10.67 1.99 10.98 1.93 11.2 2.09C11.43 2.25 11.49 2.56 11.33 2.79L10.14 4.48C11.83 5.28 13 7 13 9C13 11.76 10.76 14 8 14C5.24 14 3 11.76 3 9C3 7.06 4.11 5.38 5.72 4.55L4.49 2.79ZM8.5 12.6C10.27 12.36 11.64 10.84 11.64 9C11.64 8.65 11.59 8.32 11.5 8H8.5V12.6ZM7.5 12.6C5.73 12.36 4.36 10.84 4.36 9C4.36 8.65 4.41 8.32 4.5 8H7.5V12.6ZM4.96 7H11.04C10.39 6.01 9.27 5.36 8 5.36C6.73 5.36 5.61 6.01 4.96 7Z"/>
+</svg>

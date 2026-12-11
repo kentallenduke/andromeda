@@ -26,6 +26,7 @@
 # PROBE_STEPS=snapAssist checks desktop snaps opening the half overview, keyboard pairing and suppression.
 # Use PROBE_SCALE=1|1.6666667|2 and PROBE_TEXT_SCALE=1|1.5 on MONITOR=2560x1600.
 # PROBE_STEPS=pixelShift PROBE_SCALE=1|2 checks OLED pixel shift with a synthetic detection result.
+# PROBE_BAR_SIZE=auto|normal|compact seeds bar-size (default normal; spec 123).
 # PROBE_STEPS=name,name runs only those steps of the full run (step names as the log prints them).
 # PROBE_TASKBAR_IDLE_TRACE=1 records paint clips and actor changes around the taskbar idle sample.
 # PROBE_STEPS=liveLockscreen MONITOR=3840x2160 PROBE_SCALE=1 or 2 checks live lock backgrounds and hidden windows.
@@ -33,7 +34,7 @@
 # PROBE_SKIP=name,name leaves those steps out of the full run.
 # A batch of overviewStateRace,desksRev3,overviewExitShift runs in the listed order.
 # PROBE_LIMIT is the whole shell's timeout in seconds, not a per-step budget.
-# Full user runs default to 2400s (the completed sweep3 run took 1249s); focused runs use 700s.
+# Full user runs default to 3600s (nightly-12112026's took up to 2400s); focused runs use 700s.
 # PROBE_G_DEBUG passes G_DEBUG (e.g. fatal-criticals); PROBE_COGL_DEBUG passes COGL_DEBUG (show-source prints
 # each newly generated shader program, to count them per step against Cogl's "Over 50 separate programs").
 # PROBE_GC_PROFILE=<ms> enables JS_GC_PROFILE for gnome-shell: SpiderMonkey prints major GC slices of at least that many ms
@@ -228,10 +229,7 @@ stop_shell() {
   if [ -n "$shell_pid" ]; then
     kill "$shell_pid" 2>/dev/null || true
   fi
-  if [ -z "$interrupted" ] && [ "${PROBE_GJS_PROFILE:-}" != 1 ] && [ "${PROBE_MUTTER_PROFILE:-}" != 1 ]; then
-    stop_wrapper
-  fi
-  # On interrupt or when profiling, let the Shell finish while the private bus and a11y helpers are alive.
+  # As at a real logout, let the Shell finish while the private bus and a11y helpers are alive.
   if [ -n "$shell_pid" ]; then
     for _ in $(seq 1 100); do
       if ! read -r stat 2>/dev/null < "/proc/$shell_pid/stat" || [[ ${stat##*) } == Z\ * ]]; then
@@ -243,6 +241,11 @@ stop_shell() {
     if [ -n "$shell_pid" ]; then
       kill -KILL "$shell_pid" 2>/dev/null || true
     fi
+    # The wrapper records how the Shell ended.
+    for _ in $(seq 1 10); do
+      [ -s "$RT/probe-shell.status" ] && break
+      sleep 0.1
+    done
   fi
   if [ -n "$PID" ]; then
     stop_wrapper
@@ -455,6 +458,9 @@ taskbar-enabled=true
 app-drawer-enabled=false
 desks-enabled=true
 magic-pointer-vision-device='off'
+# The default 1366x768 output is compact under Automatic (spec 123); steps that check the normal bars keep
+# working, and the compactMode step (or PROBE_BAR_SIZE=auto|compact) checks the compact ones.
+bar-size='${PROBE_BAR_SIZE:-normal}'
 KF
 if [ -n "$GC_PACING" ]; then
   echo "gc-pacing-enabled=$GC_PACING" >> "$H/.config/glib-2.0/settings/keyfile"
@@ -496,7 +502,7 @@ DEFAULT_LIMIT=700
 if [ "${SESSION_MODE:-user}" = user ] && [ -z "${PROBE_STEPS:-}" ] &&
    [ -z "${PROBE_SETUP_SWEEP:-}" ] && [ -z "${PROBE_LATE_ENABLE:-}" ] &&
    { [ -z "${PROBE_MODE:-}" ] || [ "${PROBE_MODE:-}" = shots ]; }; then
-  DEFAULT_LIMIT=2400
+  DEFAULT_LIMIT=3600
 fi
 LIMIT=${PROBE_LIMIT:-$DEFAULT_LIMIT}
 POLL=$((LIMIT - 5))
@@ -638,6 +644,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
       ) > "$PROBE_OUT/mutter-profile.log" 2>&1 &
     fi
     wait "$shell_pid"
+    echo "$?" > "$XDG_RUNTIME_DIR/probe-shell.status"
   ' probe-shell --mode="${SESSION_MODE:-user}" --headless "${VIRTUAL_MONITORS[@]}" --no-x11 \
   --wayland-display=wl-probe --force-animations > "$OUT/shell.log" 2>&1 &
 PID=$!
@@ -657,6 +664,11 @@ for _ in $(seq 1 "$POLL"); do
 done
 sleep 1
 stop_shell
+SHELL_STATUS=$(cat "$RT/probe-shell.status" 2>/dev/null || echo 0)
+# 137 and 143 are this runner's own signals.
+if [ "$SHELL_STATUS" -gt 128 ] && [ "$SHELL_STATUS" -ne 137 ] && [ "$SHELL_STATUS" -ne 143 ]; then
+  echo "ERROR the Shell died on signal $((SHELL_STATUS - 128)) (see coredumpctl)" >> "$OUT/log.txt"
+fi
 if [ -d "$H/.cache/andromeda/motion" ]; then
   shopt -s nullglob
   traces=("$H"/.cache/andromeda/motion/*.jsonl)

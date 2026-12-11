@@ -7,6 +7,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {deskName, isDefaultDeskName, limitDeskName, restoreDesksSettings} from '../lib/desksSettings.js';
+import {MAX_DESKS} from '../lib/tidyDesks.js';
 
 import {DesksAnimation} from './desksAnimation.js';
 import {DesksOverview} from './desksOverview.js';
@@ -15,8 +16,6 @@ import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {markUsed} from '../lib/tipsUsage.js';
 
 const CLOSE_TIMEOUT_MS = 5000;
-// Cap new desks so the desk menu can show all 14 on the 1536 px work area.
-const MAX_DESKS = 14;
 const SHORTCUTS = [
     ['desks-switch-previous', 'switchDesk', -1],
     ['desks-switch-next', 'switchDesk', 1],

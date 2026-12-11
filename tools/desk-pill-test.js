@@ -3,7 +3,9 @@
 const assert = require('assert/strict');
 const fs = require('fs');
 const path = require('path');
+const {isUserSession} = require('../lib/sessionMode.js');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+const {NORMAL} = new Function(`${read('lib/taskbarGeometry.js').replace(/^import .*;\n|^export /gm, '')}\nreturn {NORMAL};`)();
 const names = ['deskPillMetrics', 'deskPillSlotLength', 'deskPillSlotStep', 'deskPillLayout', 'deskPillTarget', 'deskPillCanSwitch',
     'deskPillTrackLength', 'deskPillArrowOpacity', 'deskPillAccessibleName', 'deskPillScroll', 'deskPinOffset',
     'DESK_PILL_EXPAND_DURATION', 'DESK_PILL_COLLAPSE_DURATION', 'DESK_PILL_SLIDE_CURVE', 'DESK_PILL_HOVER_DWELL',
@@ -13,7 +15,8 @@ const names = ['deskPillMetrics', 'deskPillSlotLength', 'deskPillSlotStep', 'des
     'DESK_PILL_NAME_MAX_WIDTH', 'deskPillMotion'];
 const pill = new Function(`${read('lib/deskPill.js').replace(/^export /gm, '')}
     return {${names.join(', ')}};`)();
-const {deskPillMetrics: metrics, deskPillSlotLength: slotLength, deskPillLayout: layout, deskPillTarget: target,
+const metrics = (...args) => pill.deskPillMetrics(NORMAL.deskPill, ...args);
+const {deskPillSlotLength: slotLength, deskPillLayout: layout, deskPillTarget: target,
     deskPillCanSwitch: canSwitch, deskPillArrowOpacity: arrowOpacity, deskPillScroll: scroll} = pill;
 
 // Spec 108 Part 3.5/3.7 timings, measured from the Googlebook recording.
@@ -56,7 +59,7 @@ assert.deepEqual(pill.DESK_PILL_SLIDE_CURVE, [0, 0, 0.58, 1]);
     const slide = bezier(pill.DESK_PILL_SLIDE_CURVE);
     const standard = bezier([0.2, 0, 0, 1]);
     const unit = (curve, x) => x <= 0 ? 0 : x >= 1 ? 1 : curve(x);
-    const m = pill.deskPillMetrics(false);
+    const m = metrics(false);
     const progressAt = time => 1 - unit(slide, time / pill.DESK_PILL_COLLAPSE_DURATION);
     let dips = 0;
     for (let reversed = 0; reversed <= 340; reversed += 5) {
@@ -404,7 +407,7 @@ assert.equal(pill.deskPillAccessibleName('Work', 0, 2), 'Work, desktop 1 of 2');
     const motionSource = read('lib/taskbarIconMotion.js').split('\nconst BODY')[0]
         .replace(/^import .*\n/gm, '').replace(/^export /gm, '');
     const motions = new Function('cubicBezier', `${motionSource}
-        return {PILL_ICON_MOTIONS: MOTIONS, DESK_NUMBER_ROLL, DESK_NUMBER_ROLL_DISTANCE, deskNumberRoll};`)(cubicBezier);
+        return {PILL_ICON_MOTIONS: MOTIONS, DESK_NUMBER_ROLL, deskNumberRoll};`)(cubicBezier);
     const TextDirection = {LTR: 0, RTL: 1};
     const bindings = {...pill, ...motions, GLib, GObject: {registerClass: cls => cls}, Clutter: {Timeline, TextDirection},
         St: {DrawingArea, Widget: class {}, Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}},
@@ -415,8 +418,8 @@ assert.equal(pill.deskPillAccessibleName('Work', 0, 2), 'Work, desktop 1 of 2');
     const source = read('features/taskbar.js');
     const classes = ['PillIconMotion', 'TaskbarDeskPill'].map(name =>
         source.match(new RegExp(`^const ${name} = GObject\\.registerClass\\([\\s\\S]*?^\\}\\);`, 'm'))[0]);
-    const {PillIconMotion, TaskbarDeskPill} = new Function(...Object.keys(bindings),
-        `${classes.join('\n')}\nreturn {PillIconMotion, TaskbarDeskPill};`)(...Object.values(bindings));
+    const {PillIconMotion, TaskbarDeskPill} = new Function('isUserSession', ...Object.keys(bindings),
+        `${classes.join('\n')}\nreturn {PillIconMotion, TaskbarDeskPill};`)(isUserSession, ...Object.values(bindings));
 
     const box = {x1: 0, y1: 0, get_width: () => 20};
     const segment = () => ({get_first_child: () => ({child: {}})});
@@ -425,7 +428,7 @@ assert.equal(pill.deskPillAccessibleName('Work', 0, 2), 'Work, desktop 1 of 2');
         const faces = [255, Math.round(255 * progress)].map(opacity => {
             const glyph = new Glyph(mapped);
             const motion = new PillIconMotion();
-            motion._init(glyph, 0);
+            motion._init(glyph, 0, NORMAL.deskPill.bottom.glyph);
             return {actor: {opacity}, glyph, motion, number: label('1'), oldNumber: {...label(''), opacity: 0},
                 content: {allocation: box}};
         });
@@ -434,7 +437,7 @@ assert.equal(pill.deskPillAccessibleName('Work', 0, 2), 'Work, desktop 1 of 2');
             _stopped: false, _roll: null, _rollStopId: 0, _switchMapId: 0, _switchIdleId: 0,
             _deskState: {shown: true, index: 0, count: 2}, _faces: faces, _numbers: faces.map(face => face.number),
             _activeFace: faces[1].actor, _hoverLayer: {},
-            _bar: {deskSlot: {}, _length: 'width', feature: {_extension: {_features: new Map()}}},
+            _bar: {_sizes: NORMAL, deskSlot: {}, _length: 'width', feature: {_extension: {_features: new Map()}}},
             _previous: segment(), _next: segment(), _scale: () => 1,
             set_scale() {}, queue_relayout() {}, _setShown() {}, _syncInput() {}, _syncPointer() {},
             disconnectObject() {},

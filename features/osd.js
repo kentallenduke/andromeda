@@ -14,19 +14,21 @@ import {SliderGlyph} from '../lib/sliderGlyph.js';
 import {isHeadphoneIcon} from '../lib/sliderIconMotion.js';
 import {outputHeadphoneIcon} from '../lib/audioIcons.js';
 import {AsyncProxy} from '../lib/asyncProxy.js';
-import {BAR_HEIGHT, taskbarEdge} from '../lib/taskbarGeometry.js';
+import {taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE, motionTime, STANDARD} from '../lib/motion.js';
 import {topBarRect} from '../lib/topBars.js';
 import {cancelQuickSettingsOpen, openQuickSettings, quickSettingsOpenSerial} from '../lib/quickSettingsOpen.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 const KeyboardProxy = Gio.DBusProxy.makeProxyWrapper(
     loadInterfaceXML('org.gnome.SettingsDaemon.Power.Keyboard'));
 
 export function bottomOsdPosition(monitor, width, height, scale, settings) {
     // TaskbarFeature creates a bar on every monitor, including when auto-hidden.
-    const hasTaskbar = Main.sessionMode.currentMode === 'user' && settings.get_boolean('taskbar-enabled');
-    const offset = (hasTaskbar && taskbarEdge(settings) === 'bottom' ? BAR_HEIGHT + 12 : 48) * scale;
+    const hasTaskbar = isUserSession(Main.sessionMode) && settings.get_boolean('taskbar-enabled');
+    const offset = (hasTaskbar && taskbarEdge(settings) === 'bottom'
+        ? taskbarTable(settings, monitor).thickness + 12 : 48) * scale;
     return [monitor.x + Math.round((monitor.width - width) / 2),
         monitor.y + monitor.height - height - offset];
 }
@@ -230,7 +232,7 @@ class Osd {
         Main.uiGroup.set_child_above_sibling(this.actor, null);
         this.actor.opacity = visible ? 255 : 0;
         easeActor(this.actor, {opacity: 255, duration: 100}, STANDARD_DECELERATE);
-        this.later(() => this._position());
+        this.queuePosition();
         this._arm();
     }
 
@@ -372,7 +374,7 @@ class Osd {
             }
             this.watch(item, 'notify::visible', syncReactive);
         }
-        if (kind === 'volume' && Main.sessionMode.currentMode === 'user') {
+        if (kind === 'volume' && isUserSession(Main.sessionMode)) {
             const circle = new St.Bin({style_class: 'chromeos-osd-sound-circle',
                 child: new St.Icon({icon_size: 18, gicon: new Gio.FileIcon({file:
                     Gio.File.new_for_path(`${this.feature._extension.path}/icons/tune-symbolic.svg`)})})});
@@ -418,6 +420,17 @@ class Osd {
         }
     }
 
+    get bottomAligned() {
+        return this.kind !== 'volume' && this.kind !== 'brightness';
+    }
+
+    queuePosition() {
+        this.later(() => {
+            if (this.actor.visible)
+                this._position();
+        });
+    }
+
     _position() {
         const m = Main.layoutManager.monitors[this.monitor];
         if (!m)
@@ -425,7 +438,7 @@ class Osd {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const [, width] = this.actor.get_preferred_width(-1);
         const [, height] = this.actor.get_preferred_height(width);
-        if (this.kind !== 'volume' && this.kind !== 'brightness') {
+        if (this.bottomAligned) {
             this.actor.set_position(...bottomOsdPosition(m, width, height, scale, this.feature._settings));
             return;
         }
@@ -482,6 +495,12 @@ export class OsdFeature {
             });
         this._windows = [];
         this._rebuild();
+        this._settings.connectObject('changed::bar-size', () => {
+            for (const osd of this._windows) {
+                if (osd.actor.visible && osd.bottomAligned)
+                    osd.queuePosition();
+            }
+        }, this);
         Main.layoutManager.connectObject('monitors-changed', () => {
             this._cancelAudioPage();
             this._rebuild();
@@ -563,6 +582,7 @@ export class OsdFeature {
     disable() {
         cancelQuickSettingsOpen(this);
         this._cancelAudioPage();
+        this._settings.disconnectObject(this);
         this._quickSettingsMenu?.disconnectObject(this);
         this._quickSettingsMenu = null;
         Main.layoutManager.disconnectObject(this);

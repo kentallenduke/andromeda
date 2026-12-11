@@ -72,7 +72,8 @@
       "secs": {"batteryColor": 5}
     },
     "top-bar-large-text": {
-      "globs": ["lib/panelEdges.js", "lib/topBarHeight.js", "lib/compactCircle.js", "tools/compact-circle-test.js",
+      "globs": ["lib/panelEdges.js", "lib/barSize.js", "lib/topBarHeight.js", "lib/compactCircle.js", "tools/compact-circle-test.js",
+        "tools/probe/topBarHeights.js",
         "features/secondaryTopBar.js", "lib/startupChrome.js", "docs/specs/120-top-bar-large-text.md"],
       "css": ["andromeda-share-chip-pill"],
       "steps": ["topBarLargeText"],
@@ -149,7 +150,7 @@
       "secs": {"topbarEdges": 55, "topbarEdgesGdm": 40}
     },
     "secondary-top-bar": {
-      "globs": ["features/secondaryTopBar.js", "lib/topBars.js", "lib/popupAnchor.js", "lib/clockFormat.js",
+      "globs": ["features/secondaryTopBar.js", "lib/barSize.js", "lib/topBars.js", "lib/popupAnchor.js", "lib/clockFormat.js",
         "lib/statusMirror.js", "features/clockPosition.js", "features/statusBarFeature.js", "lib/barFill.js",
         "features/battery.js", "features/statusIcons.js", "features/qsIconMotion.js", "features/pressedPill.js", "features/dynamicColor.js",
         "tools/secondary-top-bar-test.js",
@@ -299,6 +300,16 @@
       "scaled": true,
       "secs": {"taskbarIconMotion": 26}
     },
+    "compact-mode": {
+      "globs": ["lib/barSize.js", "lib/taskbarGeometry.js", "lib/topBarHeight.js", "lib/panelEdges.js",
+        "features/secondaryTopBar.js", "features/taskbar.js", "tools/probe/compactMode.js"],
+      "css": ["andromeda-compact", "andromeda-taskbar-compact"],
+      "steps": ["compactMode"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"compactMode": 55}
+    },
     "switcher": {
       "globs": ["features/quickSwitch.js", "lib/quietFocus.js", "lib/quietReactive.js", "lib/uiGroupStop.js"],
       "css": ["andromeda-quick-switch"],
@@ -319,17 +330,18 @@
     },
     "drawer": {
       "globs": ["features/appDrawer.js", "features/desktopSnackbar.js", "lib/drawerLayout.js", "lib/drawerReorder.js", "lib/gridSlots.js",
-        "lib/appDrag.js", "lib/folderPreview.js", "lib/itemSwitch.js", "lib/quietFocus.js", "lib/smoothScroll.js", "tools/app-drawer-reorder-test.js",
+        "lib/appDrag.js", "lib/entryFocus.js", "lib/folderPreview.js", "lib/itemSwitch.js", "lib/quietFocus.js", "lib/smoothScroll.js", "tools/app-drawer-reorder-test.js",
         "icons/andromeda-drag-handle-symbolic.svg", "icons/andromeda-sort-alpha-symbolic.svg", "tools/app-drawer-test.js",
         "features/drawerDictionary.js", "lib/dictionary.js", "lib/iconPlate.js", "data/dictionary/oewn-2025.bin", "tools/gen-dictionary-data.py",
-        "tools/dictionary-test.js", "tools/data/dictionary-normalization.json", "lib/styleWarmup.js", "tools/style-warmup-test.js"],
+        "tools/dictionary-test.js", "tools/data/dictionary-normalization.json", "lib/styleWarmup.js", "tools/style-warmup-test.js",
+        "lib/windowSearch.js", "tools/window-search-test.js", "tools/web-suggestions-test.js"],
       "css": ["andromeda-drawer", "andromeda-app-drawer"],
-      "steps": ["appDrawer", "styleWarmup", "drawerDictionary", "drawerSortByName", "drawerRecentRow", "drawerDragReorder", "drawerFolder",
+      "steps": ["appDrawer", "styleWarmup", "drawerDictionary", "drawerWindows", "drawerSortByName", "drawerRecentRow", "drawerDragReorder", "drawerFolder",
         "drawerOpenTrace", "drawerWheelScroll", "drawerFilletsUndimmed"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"appDrawer": 65, "styleWarmup": 12, "drawerDictionary": 18, "drawerSortByName": 14, "drawerRecentRow": 15, "drawerDragReorder": 28,
+      "secs": {"appDrawer": 65, "styleWarmup": 12, "drawerDictionary": 18, "drawerWindows": 24, "drawerSortByName": 14, "drawerRecentRow": 15, "drawerDragReorder": 28,
         "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 42, "drawerFilletsUndimmed": 22}
     },
     "settings-drawer": {
@@ -413,7 +425,7 @@
     },
     "desktop-menu": {
       "globs": ["features/desktopMenu.js", "lib/deskIcon.js", "lib/menuTray.js", "lib/templateIcon.js", "icons/andromeda-settings-symbolic.svg", "icons/andromeda-template-*-symbolic.svg", "features/desktopSnackbar.js", "tools/probe/probe-ext/desktopMenuMotion.js"],
-      "css": ["andromeda-desktop-menu", "andromeda-desktop-snackbar"],
+      "css": ["andromeda-desktop-menu", "andromeda-desktop-snackbar", "andromeda-desktop-wallpaper-check"],
       "steps": ["desktopMenu", "desktopClearFade"],
       "modes": [],
       "needs": [],
@@ -451,6 +463,7 @@
     },
     "widgets": {
       "globs": ["features/widgetPicker.js", "features/desktop.js", "lib/gridSlots.js", "lib/deskIcon.js", "lib/widgets/dashboard.js", "lib/widgets/imageLoader.js",
+        "lib/entryFocus.js", "lib/widgets/localWidget.js", "lib/widgets/note.js", "lib/widgets/noteViews.js", "lib/widgets/timeEntry.js",
         "lib/widgets/focus.js", "lib/widgets/focusData.js", "tools/focus-widget-test.js",
         "tools/probe/widgetsLocal.js", "tools/probe/widgetsMore.js"],
       "css": ["andromeda-widget"],
@@ -491,8 +504,8 @@
     },
     "qs": {
       "globs": ["features/quickSettings.js", "features/qsEdit.js", "features/pressedPill.js", "features/panelMenuReveal.js",
-        "lib/shadeReveal.js", "lib/qsTiles.js", "lib/roundedClip.js", "lib/windowMenuAnchor.js", "lib/unifiedMenus.js",
-        "tools/menu-owner-test.js",
+        "lib/buildLabel.js", "lib/shadeReveal.js", "lib/qsTiles.js", "lib/roundedClip.js", "lib/windowMenuAnchor.js",
+        "lib/unifiedMenus.js", "icons/andromeda-bug-symbolic.svg", "tools/build-label-test.js", "tools/menu-owner-test.js",
         "tools/probe/probe-ext/interactionPerf.js", "docs/specs/01-quick-settings.md"],
       "css": ["andromeda-qs", "andromeda-shade", "andromeda-pressed-pill", "quick-settings"],
       "steps": ["qsStyleChain", "qsEdit", "qsPowerMenuWidth", "qsLabelMarquee", "shadeReveals"],
@@ -669,10 +682,12 @@
       "secs": {"wallpaperBlurProbe": 10}
     },
     "wallpaper-schedule": {
-      "globs": ["data/backgrounds/andromeda/andromeda-prism-ember.xml",
-        "data/backgrounds/andromeda/andromeda-outline.xml",
+      "globs": ["data/backgrounds/andromeda/andromeda-outline.xml",
+        "data/backgrounds/andromeda/andromeda-outline-day.jxl",
+        "data/backgrounds/andromeda/*-beta-outline-*.jxl",
         "data/systemd/andromeda-wallpaper.service.in", "packaging/wallpaper-calendar.py",
-        "lib/wallpaperSlides.js", "lib/stockSlideshow.js", "tools/wallpaper-slides-test.js"],
+        "lib/wallpaperSlides.js", "lib/stockSlideshow.js", "lib/retiredWallpapers.js",
+        "tools/wallpaper-slides-test.js", "tools/retired-wallpapers-test.js"],
       "css": ["andromeda-wallpaper-time"],
       "steps": ["timeOfDayWallpaper"],
       "modes": [],
@@ -691,13 +706,24 @@
       "secs": {"notifications": 46, "app text direction": 0, "create plain, group, actions and image": 0, "open tray": 0, "popup arrival and dismissal motion": 0, "popup expanded row arrival and dismissal motion": 0, "expanded group becomes a single card": 0, "single expand and collapse motion": 0, "expand group and actions": 0, "expanded group action padding and action motion": 0, "show banner": 0, "destroy sources": 0}
     },
     "notification-banners": {
-      "globs": ["features/notificationBanner.js", "features/notifications.js", "lib/softShadow.js"],
+      "globs": ["features/notificationBanner.js", "features/notifications.js", "lib/softShadow.js",
+        "lib/screenSharing.js", "tools/screen-sharing-test.js"],
       "css": ["andromeda-notification-banner"],
       "steps": ["notificationBanners"],
       "modes": [],
       "needs": [],
       "scaled": true,
       "secs": {"notificationBanners": 35}
+    },
+    "banner-replay": {
+      "globs": ["features/notificationBanner.js", "features/notificationSwipe.js",
+        "lib/notificationBannerTimer.js", "tools/notification-banner-timer-test.js"],
+      "css": [],
+      "steps": ["bannerReplay"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"bannerReplay": 45}
     },
     "notification-copy-code": {
       "globs": ["features/copyCode.js", "features/clipboard.js", "lib/copyCode.js", "lib/notificationOverflow.js", "tools/copy-code-test.js"],
@@ -757,7 +783,7 @@
     },
     "quick-share": {
       "globs": ["features/quickShare*.js", "features/iconChip.js", "features/panelOverflow.js", "features/statusIcons.js",
-        "tools/probe/quickShare.js"],
+        "tools/probe/quickShare.js", "tools/probe/topBarHeights.js"],
       "css": ["andromeda-share", "andromeda-quick-share", "andromeda-icon-chip"],
       "steps": ["quickShare"],
       "modes": ["quick-share"],
@@ -767,7 +793,7 @@
     },
     "updater": {
       "globs": ["features/updater.js", "features/quickSharePanelBase.js", "lib/updateState.js", "lib/updateView.js",
-        "helper/andromeda-update", "tools/probe/updater.js"],
+        "helper/andromeda-update", "tools/probe/updater.js", "tools/probe/topBarHeights.js"],
       "css": ["andromeda-share-chip", "andromeda-share-receive-card", "andromeda-share-receive-panel"],
       "steps": ["updateChip"],
       "modes": [],
@@ -788,6 +814,10 @@
     "updater-preferences": {
       "globs": ["prefs.js", "prefsPages.js", "features/updater.js", "lib/updateView.js", "lib/updatePreferences.js",
         "lib/updateSession.js", "lib/publishPreferences.js", "lib/publishDev.js", "tools/publish-dev.sh",
+        "lib/promotionPreferences.js", "tools/promote.sh", "tools/promote.py", "tools/release-notes.py",
+        "tools/promotion-notify.js", "data/systemd/user/andromeda-promote.*", "tools/probe/sweep.sh",
+        "tools/probe/probe_lanes.py",
+        "data/org.gnome.Andromeda.Promotion.desktop", "data/dbus-1/services/org.gnome.Andromeda.Promotion.service",
         "tools/probe/update-prefs.js", "tools/probe/updater.js"],
       "css": [],
       "steps": ["updatePreferences"],
@@ -838,13 +868,28 @@
       "secs": {"nudges": 15}
     },
     "quick-insert": {
-      "globs": ["features/quickInsert.js", "lib/insertText.js", "lib/quietFocus.js", "tools/probe/quick-insert-*.js"],
-      "css": ["andromeda-qi", "andromeda-quick-insert"],
-      "steps": ["quickInsert"],
+      "globs": ["features/quickInsert.js", "lib/insertText.js", "lib/quietFocus.js", "lib/snippets.js",
+        "lib/entryFocus.js", "lib/quickInsertSheet.js", "tools/snippets-test.js", "tools/quick-insert-test.js",
+        "tools/probe/quick-insert-*.js"],
+      "css": ["andromeda-qi", "andromeda-quick-insert", "quick-insert-"],
+      "steps": ["quickInsert", "quickInsertSnippets"],
       "modes": [],
       "needs": ["dictationDropIn", "dictationDropInClick", "dictationDropInOutside"],
       "scaled": true,
-      "secs": {"quickInsert": 25}
+      "secs": {"quickInsert": 25, "quickInsertSnippets": 8}
+    },
+    "rewrite-text": {
+      "globs": ["features/rewriteText.js", "features/clipboard.js", "lib/rewrite.js", "lib/localModel.js",
+        "lib/quickInsertSheet.js", "lib/insertText.js", "lib/clipboardPaste.js", "lib/shortcutCatalog.js",
+        "tools/rewrite*-test.js", "tools/local-model-fixture.js", "tools/probe/quick-insert-entry.js",
+        "docs/specs/126-rewrite-selected-text.md"],
+      "css": ["rewrite-", "quick-insert-"],
+      "steps": ["rewriteText"],
+      "modes": ["rewrite-text"],
+      "needs": [],
+      "scaled": true,
+      "text_scale": 1.25,
+      "secs": {"rewriteText": 15}
     },
     "dictation": {
       "globs": ["features/rambler.js", "features/clipboard.js", "lib/ramblerHelper.js", "lib/ramblerSession.js", "lib/insertText.js",
@@ -1129,6 +1174,18 @@
       "scaled": true,
       "secs": {"desks": 136, "desksWindowDrag": 11, "desksPreviewHover": 5, "desksNewDeskPill": 16, "desksCardScale": 4, "overviewDeskExit": 30}
     },
+    "desk-ai": {
+      "globs": ["features/deskAi.js", "features/desks.js", "features/desksOverview.js", "features/desktopSnackbar.js",
+        "features/windowTiling.js", "features/dynamicColor.js", "lib/deskModel.js", "lib/tidyDesks.js", "lib/entryFocus.js", "lib/localModel*.js",
+        "tools/desk-ai-test.js", "tools/local-model-fixture.js", "tools/probe/deskAi.js"],
+      "css": ["andromeda-desks-suggest", "andromeda-tidy-"],
+      "steps": ["deskAi"],
+      "modes": ["desk-ai"],
+      "needs": [],
+      "scaled": true,
+      "text_scale": 1.25,
+      "secs": {"deskAi": 18}
+    },
     "desks-revisions": {
       "globs": ["features/desksAnimation.js", "features/desksWindows.js", "features/iconChip.js"],
       "css": [],
@@ -1222,13 +1279,13 @@
       "secs": {"swipeStuck": 5}
     },
     "swipe-input": {
-      "globs": [],
+      "globs": ["features/workspaceWall.js"],
       "css": [],
       "steps": ["swipeInput"],
       "modes": ["swipe-input"],
       "needs": [],
       "scaled": true,
-      "secs": {"swipeInput": 30}
+      "secs": {"swipeInput": 38}
     },
     "motion-traces": {
       "globs": [],
@@ -1259,7 +1316,7 @@
     },
     "glint": {
       "globs": ["features/magicPointer.js", "features/magicPointerOverlay.js", "features/magicPointerSetup.js", "lib/chromiumBrowser.js",
-        "lib/magicPointerDesktopEntry.js", "lib/setupIllustration.js", "lib/wiggleDetector.js", "magic-pointer-web.js",
+        "lib/entryFocus.js", "lib/magicPointerDesktopEntry.js", "lib/setupIllustration.js", "lib/wiggleDetector.js", "magic-pointer-web.js",
         "magic-pointer-chromium.js", "tools/probe/magic-pointer-window.js", "tools/probe/magic-pointer-chromium-shell-test.sh"],
       "css": ["andromeda-mp", "andromeda-magic-pointer", "andromeda-glint"],
       "steps": ["magicPointerActivation", "magicPointerSelection", "magicPointerEnergy"],
@@ -1267,6 +1324,17 @@
       "needs": [],
       "scaled": true,
       "secs": {"magicPointerActivation": 8, "magicPointerSelection": 10, "magicPointerEnergy": 21}
+    },
+    "glint-local": {
+      "globs": ["features/magicPointerSetup.js", "features/magicPointerOverlay.js", "lib/assistants.js",
+        "lib/localModel*.js", "lib/miniMarkdown.js", "magic-pointer-local.js", "prefsPages.js", "icons/assistants/*.svg",
+        "tools/local-model-*.js", "tools/mini-markdown-test.js"],
+      "css": [],
+      "steps": ["glintLocal"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"glintLocal": 25}
     },
     "glint-vision": {
       "globs": ["tools/probe/magic-pointer-vision.js"],
@@ -1305,16 +1373,18 @@
       "secs": {"magicPointerDiag": 25}
     },
     "glance": {
-      "globs": ["lib/glance.js", "lib/glanceSource.js", "lib/clockFormat.js", "lib/weather.js",
-        "lib/widgets/dashboard.js", "features/calendar.js", "features/dynamicColor.js", "features/lockScreen.js",
+      "globs": ["lib/glance.js", "lib/glanceSource.js", "lib/glanceMeeting.js", "lib/meetingLink.js",
+        "lib/clockFormat.js", "lib/weather.js", "lib/widgets/contactsData.js", "lib/widgets/dashboard.js",
+        "features/calendar.js", "features/desktop.js", "features/dynamicColor.js", "features/lockScreen.js",
         "lib/lockCurtain.js", "prefsPages.js", "schemas/org.gnome.shell.extensions.andromeda.gschema.xml",
-        "tools/glance-test.js", "tools/calendar-test.js", "tools/widgets-test.js"],
+        "tools/glance-test.js", "tools/glance-source-test.js", "tools/glance-test-utils.js",
+        "tools/meeting-link-test.js", "tools/calendar-test.js", "tools/widgets-test.js"],
       "css": ["chromeos-glance-", "chromeos-calendar-glance", "andromeda-widget-glance-"],
-      "steps": ["spec121Glance", "spec121Greeter"],
+      "steps": ["spec121Glance", "spec121Greeter", "sourceRegistryExit"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"spec121Glance": 25, "spec121Greeter": 2}
+      "secs": {"spec121Glance": 25, "spec121Greeter": 2, "sourceRegistryExit": 2}
     },
     "screenshots": {
       "globs": [],

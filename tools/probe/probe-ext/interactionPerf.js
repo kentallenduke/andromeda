@@ -75,7 +75,7 @@ function actorCenter(actor) {
     return [Math.round(x + width / 2), Math.round(y + height / 2)];
 }
 
-export async function qsStyleChain(ext, check, {wait, poll, log, featureReady}) {
+export async function qsStyleChain(ext, check, {wait, poll, log, featureReady, checkKeyboardMenuFocus}) {
     await featureReady(ext);
     const feature = await featureReady(ext, 'quick-settings');
     await ext.stateObj._features.get('dynamic-color')?.whenIdle();
@@ -112,7 +112,6 @@ export async function qsStyleChain(ext, check, {wait, poll, log, featureReady}) 
     const {x, y, width, height} = Main.layoutManager.primaryMonitor;
     const outside = [Math.round(x + width / 2), Math.round(y + height / 2)];
     const [savedX, savedY] = global.get_pointer();
-    const savedFocus = global.stage.get_key_focus();
     const click = async ([px, py]) => {
         pointer.notify_absolute_motion(now(), px, py);
         await wait(70);
@@ -123,18 +122,11 @@ export async function qsStyleChain(ext, check, {wait, poll, log, featureReady}) 
     const opened = () => menu.isOpen && actor.mapped && boxPointer.mapped && !feature._shadeReveal.running;
     const owner = {};
     const changes = [];
-    const menuPseudos = () => (actor.get_style_pseudo_class() ?? '').trim().split(/\s+/)
-        .filter(pseudo => pseudo !== 'focus').join(' ');
-    let previousPseudos = menuPseudos();
     let firstOpen = true;
     let styleChanged = 0;
     try {
-        actor.connectObject('notify::pseudo-class', () => {
-            const pseudos = menuPseudos();
-            if (pseudos !== previousPseudos)
-                changes.push('menu pseudo-class');
-            previousPseudos = pseudos;
-        }, 'notify::style', () => changes.push('menu inline style'), owner);
+        actor.connectObject('notify::pseudo-class', () => changes.push('menu pseudo-class'),
+            'notify::style', () => changes.push('menu inline style'), owner);
         boxPointer.connectObject('notify::pseudo-class', () => changes.push('BoxPointer pseudo-class'),
             'notify::style', () => changes.push('BoxPointer inline style'), owner);
         for (const child of descendants) {
@@ -158,19 +150,9 @@ export async function qsStyleChain(ext, check, {wait, poll, log, featureReady}) 
             await click(outside);
             check(`QS styles: click closes ${i}`, await poll(closed, 2500, 25));
         }
-        sourceActor.grab_key_focus();
-        tapKey(keyboard, Clutter.KEY_Return);
-        check('QS styles: Enter opens', await poll(opened, 2500, 25));
-        actor.grab_key_focus();
-        tapKey(keyboard, Clutter.KEY_Down);
-        check('QS styles: Down moves focus into the menu', await poll(() => {
-            const focus = global.stage.get_key_focus();
-            return focus && focus !== actor && actor.contains(focus);
-        }, 2500, 25));
-        tapKey(keyboard, Clutter.KEY_Escape);
-        check('QS styles: Escape closes', await poll(closed, 2500, 25));
+        await checkKeyboardMenuFocus(check, 'QS styles', menu, keyboard);
         await wait(300);
-        check('QS styles: menu and BoxPointer emit zero style notifications (excluding menu :focus)',
+        check('QS styles: menu and BoxPointer emit zero style notifications',
             changes.length === 0, {changes});
     } finally {
         actor.disconnectObject(owner);
@@ -179,7 +161,6 @@ export async function qsStyleChain(ext, check, {wait, poll, log, featureReady}) 
             child.disconnectObject(owner);
         if (menu.isOpen)
             menu.close({animate: false});
-        global.stage.set_key_focus(savedFocus);
         pointer.notify_absolute_motion(now(), savedX, savedY);
     }
 }

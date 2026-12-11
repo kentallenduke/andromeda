@@ -4,13 +4,13 @@ import {accelerators, ANDROMEDA, conflictMessage, CUSTOM_SHORTCUT, findConflict,
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const rows = SHORTCUT_GROUPS.flatMap(group => group.rows);
 assert(SHORTCUT_GROUPS.map(group => group.title).join('|') === 'Andromeda|Desks|Windows|Taskbar|System|Accessibility' &&
-    SHORTCUT_GROUPS.map(group => group.rows.length).join() === '5,5,7,1,6,2', 'groups and row counts match the page');
+    SHORTCUT_GROUPS.map(group => group.rows.length).join() === '6,5,7,1,6,2', 'groups and row counts match the page');
 assert(new Set(rows.map(row => row.title)).size === rows.length &&
     new Set(rows.map(row => `${row.schema}/${row.key}`)).size === rows.length &&
     rows.every(row => row.schema.startsWith('org.gnome.') && typeof row.editable === 'boolean'),
 'each catalog row has a unique title and source with an explicit edit flag');
 assert(rows.filter(row => !row.editable).map(row => row.key).join() === 'overlay-key,switch-to-application-1' &&
-    rows.filter(row => row.schema === ANDROMEDA).length === 8 &&
+    rows.filter(row => row.schema === ANDROMEDA).length === 9 &&
     SHORTCUT_GROUPS[3].rows[0].rangeKeys.join() ===
         Array.from({length: 9}, (_, index) => `switch-to-application-${index + 1}`).join(),
 'only the drawer and taskbar row are read-only, and all nine taskbar keys are represented');

@@ -33,11 +33,18 @@ class Signals {
 function fixture(scale, highlight, classes = []) {
     const panel = Object.assign(new Signals(), {
         highlight,
+        compact: false,
+        has_style_class_name(name) { return name === 'andromeda-compact' && this.compact; },
         get_theme_node() {
-            return {get_length: name => {
-                assert(name === '-andromeda-highlight-height', 'use the panel highlight height');
-                return this.highlight * scale;
-            }};
+            return {
+                get_length: name => {
+                    if (name === '-andromeda-highlight-inset')
+                        return (this.compact ? 4 : 6) * scale;
+                    assert(name === '-andromeda-highlight-height', 'use the panel highlight height');
+                    return this.highlight * scale;
+                },
+                get_min_height: () => (this.compact ? 28 : 36) * scale,
+            };
         },
     });
     const button = Object.assign(new Signals(), {
@@ -79,6 +86,13 @@ for (const scale of [1, 2]) {
     panel.highlight = 23.99;
     button.emit('style-changed');
     assert(container.style === 'padding: 0;', 'returning to default text restores the original style');
+    panel.compact = true;
+    for (const [highlight, width] of [[19.994, 36], [24.99, 36], [29.99, 38]]) {
+        panel.highlight = highlight;
+        panel.emit('style-changed');
+        assert(container.style === floor(width), 'compact reserves a 28px pill or the scaled height plus the borders');
+    }
+    panel.compact = false;
     panel.highlight = 29.99;
     button.emit('style-changed');
     button.classes.delete(compact);

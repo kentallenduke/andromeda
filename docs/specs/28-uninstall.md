@@ -712,3 +712,10 @@ Spec 29 Rev 17 can install Flathub's `org.chromium.Chromium` for the user, with 
 
 ### Testing
 `tools/uninstall-test.js`: the marker read before the state folder goes; the check box absent without the marker or when `flatpak info` fails; its default with and without the `Default` folder; checked → the uninstall argv runs once, and a failure prints the line; unchecked → no argv and the line; the CLI prints the line.
+
+## Rev (2026-12-10) Nightly preparation
+
+The user cleanup disables and stops `andromeda-promote.timer`, stops any running preparation or publish unit,
+and clears the timer's persistent stamp. The Andromeda config and state cleanup also removes `promote-hold`,
+install history, sweep verdicts, the nightly draft and its logs. Package removal or direct-install cleanup removes
+the shipped units and notification launcher.

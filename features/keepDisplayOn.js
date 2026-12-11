@@ -8,6 +8,7 @@ import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {DISPLAY_DURATIONS, displayDuration, displaySubtitle, KeepDisplayOnSession} from '../lib/keepDisplayOn.js';
 
 const KeepDisplayOnToggle = GObject.registerClass(
@@ -38,12 +39,12 @@ export class KeepDisplayOnFeature {
     _syncSession() {
         // Release immediately on lock; defer actor changes past the mode's
         // signal/unmap stack. Keep the session and deadline across unlock.
-        this._session.setLocked(Main.screenShield.locked || Main.sessionMode.currentMode !== 'user');
+        this._session.setLocked(Main.screenShield.locked || !isUserSession(Main.sessionMode));
         if (this._sessionSource)
             return;
         this._sessionSource = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._sessionSource = 0;
-            if (Main.sessionMode.currentMode === 'user') {
+            if (isUserSession(Main.sessionMode)) {
                 if (!this._indicator)
                     this._addIndicator();
             } else {

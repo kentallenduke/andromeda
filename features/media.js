@@ -2522,7 +2522,7 @@ export class MediaPill {
         this.button = new PanelMenu.Button(1, 'Media controls');
         this.button.add_style_class_name('chromeos-media-pill-button');
         const box = new MediaPillBox({style_class: 'chromeos-media-pill'});
-        this._icon = new St.Icon({icon_size: 18, y_align: Clutter.ActorAlign.CENTER});
+        this._icon = new St.Icon({y_align: Clutter.ActorAlign.CENTER});
         this._hoverPlayPause = new St.Button({style_class: 'chromeos-media-pill-play',
             child: new St.Icon({icon_size: 14}), can_focus: false, visible: false,
             accessible_name: 'Play or pause', y_align: Clutter.ActorAlign.CENTER});

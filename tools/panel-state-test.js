@@ -3,6 +3,7 @@ import './motion-test-utils.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const assert = (condition, message) => {
@@ -12,8 +13,8 @@ const assert = (condition, message) => {
 function loadClass(path, name, bindings = {}) {
     const [, bytes] = root.resolve_relative_path(path).load_contents(null);
     const source = new TextDecoder().decode(bytes);
-    return new Function(...Object.keys(bindings), source.slice(source.indexOf(`export class ${name}`))
-        .replace('export class', 'return class'))(...Object.values(bindings));
+    return new Function('isUserSession', ...Object.keys(bindings), source.slice(source.indexOf(`export class ${name}`))
+        .replace('export class', 'return class'))(isUserSession, ...Object.values(bindings));
 }
 function actor() {
     let signalId = 0;
@@ -751,6 +752,7 @@ const QuickSettingsFeature = loadClass('features/quickSettings.js', 'QuickSettin
         layoutManager: {_startingUp: true, connectObject() {}}},
     St: {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
     addSoftShadow() {}, resetPopupAnchor() {},
+    runningBuildLabel: () => null,
     QSDetails: class { constructor() { return details; } },
     SliderFill: class {}, SliderOverlayLayout: class {},
     configureShadeReveal(_menu, callbacks) {

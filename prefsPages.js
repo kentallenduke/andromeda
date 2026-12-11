@@ -14,6 +14,8 @@ import {adminArgv, AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAc
 import {snapAnimationScale} from './lib/animationScale.js';
 import {ICON_SHAPES, iconShapeOutline} from './lib/iconShapeGeometry.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
+import {installedGreeterDirectory} from './lib/greeterTheme.js';
+import {assistantIconFactory, bindRewriteAvailability, localModelRows} from './lib/localModelPreferences.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
 import {packageRemovalCommand, requestRestart, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
 import {createUninstallProgress} from './lib/uninstallProgress.js';
@@ -31,6 +33,7 @@ import {browserHostStatus} from './lib/browserHost.js';
 import {hasNautilusPython, installStash, stashInstalled, uninstallStash} from './lib/toteScripts.js';
 import {DEVELOPER_MODE_KEY, UpdatesPreferences} from './lib/updatePreferences.js';
 import {PublishPreferences} from './lib/publishPreferences.js';
+import {PromotionPreferences} from './lib/promotionPreferences.js';
 import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/ramblerHelper.js';
 import {deskSwitcherPlacement} from './lib/desksSettings.js';
 import {createClockPicker} from './lib/prefsClockPicker.js';
@@ -40,7 +43,8 @@ import {Hct} from './lib/material-color-utilities/hct/hct.js';
 import {hexFromArgb} from './lib/material-color-utilities/utils/string_utils.js';
 
 const AUTHOR = 'Kent Duke';
-const RELEASE_TAG = 'Beta';
+const RELEASE_TAG = 'Nightly';
+const UX_FEEDBACK = 'Kent Duke, Justin W, Shane C, Brynn N, Kevin D and Kaden';
 const CORNER_ACTIONS = [
     ['none', 'None'], ['home', 'Home'], ['overview', 'Overview'],
     ['notifications', 'Notifications'], ['quick-settings', 'Quick settings'],
@@ -553,6 +557,9 @@ export class PreferencesPages {
                 'Turn off to hide the taskbar when it overlaps a window'),
             this._choice(settings, 'taskbar-position', 'Taskbar position', null,
                 [['left', 'Left'], ['bottom', 'Bottom'], ['right', 'Right']]),
+            this._choice(settings, 'bar-size', 'Bar size',
+                'Compact makes the top bar and taskbar shorter. Automatic uses it on screens 800 pixels tall or less.',
+                [['auto', 'Automatic'], ['normal', 'Normal'], ['compact', 'Compact']]),
             this._switch(settings, 'taskbar-centered', 'Center taskbar items',
                 'Turn off to line up apps from the left, or from the top of a side taskbar'),
             this._switch(settings, 'taskbar-window-titles', 'Show window titles',
@@ -913,6 +920,8 @@ export class PreferencesPages {
         this._phoneCleanup = null;
         this._visionCleanup?.();
         this._visionCleanup = null;
+        this._localModelCleanup?.();
+        this._localModelCleanup = null;
     }
 
     _createMagicPointerPage(settings) {
@@ -974,22 +983,36 @@ export class PreferencesPages {
     }
 
     _createMagicPointerGroup(settings) {
-        const available = this._checks.magicAvailable;
-        const enabled = available
-            ? this._switch(settings, 'magic-pointer-enabled', 'Use Glint',
-                'Select something on screen with Super+G or a cursor wiggle')
-            : new Adw.SwitchRow({title: 'Use Glint', subtitle: this._checks.magicReason,
-                active: false, sensitive: false});
+        const available = () => this._checks.magicAvailable || settings.get_string('magic-pointer-assistant') === 'local';
+        const title = 'Use Glint';
+        const subtitle = 'Select something on screen with Super+G or a cursor wiggle';
+        const enabled = this._checks.magicAvailable ? this._switch(settings, 'magic-pointer-enabled', title, subtitle)
+            : new Adw.SwitchRow({title});
+        if (!this._checks.magicAvailable) {
+            const sync = () => {
+                enabled.sensitive = available();
+                enabled.active = enabled.sensitive && settings.get_boolean('magic-pointer-enabled');
+                enabled.subtitle = enabled.sensitive ? subtitle : this._checks.magicReason;
+            };
+            const ids = ['magic-pointer-enabled', 'magic-pointer-assistant']
+                .map(key => settings.connect(`changed::${key}`, sync));
+            enabled.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
+            enabled.connect('notify::active', () => {
+                if (available() && !this._uninstalling)
+                    settings.set_boolean('magic-pointer-enabled', enabled.active);
+            });
+            sync();
+        }
         const wiggle = this._switch(settings, 'magic-pointer-wiggle', 'Wiggle to start');
         const sensitivity = new Adw.ActionRow({title: 'Cursor wiggling sensitivity'});
         for (const row of [wiggle, sensitivity]) {
             const sync = () => {
                 const shake = settings.get_boolean('cursor-shake-enabled');
-                row.sensitive = available && settings.get_boolean('magic-pointer-enabled') && !shake;
+                row.sensitive = available() && settings.get_boolean('magic-pointer-enabled') && !shake;
                 if (row === wiggle)
                     wiggle.subtitle = shake ? 'Off while Shake to find cursor is on' : '';
             };
-            const ids = ['magic-pointer-enabled', 'cursor-shake-enabled']
+            const ids = ['magic-pointer-enabled', 'cursor-shake-enabled', 'magic-pointer-assistant']
                 .map(key => settings.connect(`changed::${key}`, sync));
             row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
             sync();
@@ -1017,19 +1040,34 @@ export class PreferencesPages {
         runSetup.connect('clicked', () => settings.set_boolean('magic-pointer-setup-done', false));
         setup.add_suffix(runSetup);
         setup.activatable_widget = runSetup;
-        const dependent = [shortcut, ...this._assistantRows(settings), setup, this._visionDeviceRow(settings)];
-        for (const row of dependent) {
-            if (available)
+        const [assistant, ...local] = this._assistantRows(settings);
+        const rewrite = this._shortcut(settings, 'rewrite-shortcut', 'Rewrite selected text', 'rewrite-shortcut');
+        bindRewriteAvailability(settings, rewrite);
+        const vision = this._visionDeviceRow(settings);
+        for (const row of [shortcut, assistant, setup, vision]) {
+            if (this._checks.magicAvailable) {
                 settings.bind('magic-pointer-enabled', row, 'sensitive', Gio.SettingsBindFlags.GET);
-            else
-                row.sensitive = false;
+                continue;
+            }
+            const sync = () => {
+                row.sensitive = row === assistant || available() && settings.get_boolean('magic-pointer-enabled');
+            };
+            const ids = ['magic-pointer-enabled', 'magic-pointer-assistant']
+                .map(key => settings.connect(`changed::${key}`, sync));
+            row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
+            sync();
         }
-        return this._group('', [enabled, wiggle, sensitivity, ...dependent]);
+        return this._group('', [enabled, wiggle, sensitivity, shortcut, assistant, ...local, rewrite, setup, vision]);
     }
 
     _assistantRows(settings) {
-        return [this._choice(settings, 'magic-pointer-assistant', 'Assistant', '',
-            this.assistants.map(provider => [provider.id, provider.name]))];
+        const assistant = this._choice(settings, 'magic-pointer-assistant', 'Assistant', '',
+            this.assistants.map(provider => [provider.id, provider.name]));
+        assistant.factory = assistantIconFactory(this.path, this.assistants);
+        this._localModelCleanup?.();
+        const {rows, cleanup} = localModelRows(settings, () => !this._uninstalling, assistant);
+        this._localModelCleanup = cleanup;
+        return [assistant, ...rows];
     }
 
     _visionDeviceRow(settings) {
@@ -1177,6 +1215,8 @@ export class PreferencesPages {
     }
 
     closeAboutSubpage() {
+        this._aboutPromotion?.destroy();
+        this._aboutPromotion = null;
         this._aboutUpdates?.destroy();
         this._aboutUpdates = null;
         this._aboutPublish?.destroy();
@@ -1184,7 +1224,13 @@ export class PreferencesPages {
     }
 
     whenAboutReady(section) {
+        if (section === 'promotion')
+            return this._aboutPromotion?.ready;
         return section === 'updates' ? this._aboutUpdates?.ready : this._aboutPublish?.ready;
+    }
+
+    reviewPromotion() {
+        this._aboutPromotion?.review();
     }
 
     _createAboutPage() {
@@ -1211,6 +1257,8 @@ export class PreferencesPages {
         page.add(this._group('', [header]));
         this._aboutUpdates = new UpdatesPreferences(this.path, this._settings, this.metadata);
         page.add(this._aboutUpdates.group);
+        this._aboutPromotion = new PromotionPreferences(this._settings, this._aboutUpdates.access);
+        page.add(this._aboutPromotion.group);
         const version = new Adw.ActionRow({title: 'Version', activatable: true,
             subtitle: this.metadata['version-name'] ?? String(this.metadata.version)});
         let count = 0;
@@ -1282,6 +1330,7 @@ export class PreferencesPages {
             rows.push(source);
         }
         page.add(this._group('Details', rows));
+        page.add(this._group('Credits', [new Adw.ActionRow({title: 'UX/UI feedback', subtitle: UX_FEEDBACK})]));
         page.add(this._createDeveloperGroup(this._settings));
         page.add(this._aboutPublish.group);
         page.add(this._createUninstallGroup(this._settings));
@@ -1622,7 +1671,9 @@ export class PreferencesPages {
                     return;
                 }
                 const body = uninstallFinishBody(result);
-                const done = new Adw.AlertDialog({heading: result.eraseError ? 'Uninstall could not finish' : 'Andromeda is uninstalled',
+                const heading = result.eraseError ? 'Uninstall could not finish'
+                    : result.removeCommand === 'rpm-ostree' ? 'Finish uninstalling Andromeda' : 'Andromeda is uninstalled';
+                const done = new Adw.AlertDialog({heading,
                     body: result.restart ? `${body}\n\nSave your work in open apps first.` : body});
                 if (result.packages.length) {
                     const copy = new Gtk.Button({label: 'Copy package removal command', halign: Gtk.Align.CENTER});
@@ -1636,7 +1687,7 @@ export class PreferencesPages {
                 if (result.restart) {
                     done.add_response('restart', 'Restart');
                     done.set_response_appearance('restart', Adw.ResponseAppearance.SUGGESTED);
-                } else {
+                } else if (result.removeCommand !== 'rpm-ostree') {
                     done.add_response('logout', 'Log Out');
                 }
                 done.default_response = done.close_response = 'later';
@@ -2068,8 +2119,9 @@ export class PreferencesPages {
         const section = 'org/gnome/shell/extensions/andromeda';
         const installedMetadata = Gio.File.new_for_path(
             `/usr/share/gnome-shell/extensions/${this.uuid}/metadata.json`);
+        const assets = installedGreeterDirectory(this._checks.layered);
         const configured = () => GLib.file_test(keyFile, GLib.FileTest.IS_REGULAR) &&
-            GLib.file_test('/usr/share/andromeda/greeter', GLib.FileTest.IS_DIR);
+            GLib.file_test(assets, GLib.FileTest.IS_DIR);
         const helperOwned = () => GLib.file_test(
             `/usr/share/gnome-shell/extensions/${this.uuid}/.andromeda-admin-copy`, GLib.FileTest.IS_REGULAR);
         // gdm-install.sh copies files with the current time, so any source file modified

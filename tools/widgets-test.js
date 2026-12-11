@@ -11,6 +11,7 @@ import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import {editWhileFocused} from '../lib/entryFocus.js';
 import {missingWidget} from '../lib/widgets/declarativeModel.js';
 import * as notesFormatting from '../lib/notesFormatting.js';
 import {NOTE_COLORS, noteSurface} from '../lib/noteColors.js';
@@ -30,11 +31,13 @@ import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {greeterDimensionsFit} from '../lib/greeterTheme.js';
 import {cookiePoints} from '../lib/focusProgress.js';
 import {glanceTexts} from '../lib/glance.js';
+import {glanceJoinTestApi} from './glance-test-utils.js';
 import {mergePeripherals, peripheralBatteryText, peripheralIcon, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {coverRangeCrop, imageByteLimit, orientationSwapsAxes, sampleDimensions} from '../lib/widgets/imageSizing.js';
 import {writeArtFixture, writeMediaArtFixtures} from './probe/probe-ext/mediaArtFixture.js';
 import {singleLineText} from '../lib/widgets/text.js';
 import {syncTextAlignment} from '../lib/textDirection.js';
+import {isUserSession} from '../lib/sessionMode.js';
 const {motionTime} = globalThis;
 const noteStores = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-widget-note-stores-XXXXXX'));
 const registryStub = {definitions: [], users: [], connectObject(name, callback, owner) { this.users.push({name, callback, owner}); },
@@ -290,6 +293,7 @@ releaseThird();
 
 // Construct the picker against St's scrollable contract, without a Shell/display.
 // Rejecting a plain Widget here catches the constructor failure seen in the probe.
+const actorGObject = {registerClass: klass => klass, ConnectFlags: GObject.ConnectFlags};
 class Actor {
     constructor(...args) { this._init(...args); }
     _init(props = {}) {
@@ -315,8 +319,13 @@ class Actor {
     connect_after(name, callback) { this.signals.push({name, callback, after: true}); }
     connectObject(...args) {
         const owner = args.pop();
-        for (let i = 0; i < args.length; i += 2)
-            this.signals.push({name: args[i], callback: args[i + 1], owner});
+        for (let i = 0; i < args.length;) {
+            const name = args[i++], callback = args[i++];
+            const after = args[i] === GObject.ConnectFlags.AFTER;
+            if (after)
+                i++;
+            this.signals.push({name, callback, owner, after});
+        }
     }
     disconnectObject(owner) { this.signals = this.signals.filter(signal => signal.owner !== owner); }
     emit(name, ...args) {
@@ -584,7 +593,7 @@ let focusEnabled = false;
 let pickerTextDirection = 0;
 const helpLaunches = [], helpResults = [], focusScrolls = [];
 const launchContext = {};
-const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib', 'GObject', 'Atk', 'Pango', 'Shell', 'Main', 'global',
+const pickerModule = new Function('isUserSession', 'registryStub', 'Gio', 'St', 'Clutter', 'GLib', 'GObject', 'Atk', 'Pango', 'Shell', 'Main', 'global',
     'weatherClient', 'addSoftShadow', 'ClockWidget', 'BatteryWidget', 'CalendarWidget', 'WeatherWidget', 'weatherAvailable',
     'NotesWidget', 'ChronographWidget', 'IconPlate', 'setTimelineBezier', 'contactsSource', 'contactsAvailable', 'missingWidget',
     'focusAvailability', 'focusFeature', 'ensureActorVisibleInScrollView',
@@ -602,7 +611,7 @@ const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib'
     const MissingWidget = ClockWidget;
     ${desktopWidgetSource}\n${plain(read('features/widgetPicker.js'))}
     return {WIDGETS, WidgetPicker, ClockFaceChooser, showWidgetPicker, setShellVariant};`)(
-    registryStub, {FileIcon: class { constructor(props) { Object.assign(this, props); } },
+    isUserSession, registryStub, {FileIcon: class { constructor(props) { Object.assign(this, props); } },
         ThemedIcon: class { constructor(props) { Object.assign(this, props); } },
         File: {new_for_path: path => ({path})},
         AppInfo: {launch_default_for_uri_async(uri, context, cancellable, callback) {
@@ -1561,7 +1570,7 @@ assert(reduced.destroyed && feature.added.at(-1).kind === 'note', 'reduced motio
             BUTTON_PRIMARY: 1, EventType: {BUTTON_PRESS: 1, TOUCH_BEGIN: 2, KEY_PRESS: 3}},
         GLib: {idle_add(_priority, callback) { timers.set(++id, {deadline: time, callback}); return id; },
             timeout_add(_priority, delay, callback) { timers.set(++id, {deadline: time + delay, callback}); return id; },
-            source_remove: id => timers.delete(id)}, GObject: {registerClass: klass => klass},
+            source_remove: id => timers.delete(id)}, GObject: actorGObject,
         Atk: {StateType: {HORIZONTAL: 0}}, global: {stage}, Gio, Pango, Main: {sessionMode: new Signals(), getStyleVariant: () => 'light'},
         NOTE_COLORS, noteSurface, noteAttributes, ...notesFormatting});
     const tick = ms => {
@@ -1813,7 +1822,7 @@ assert(reduced.destroyed && feature.added.at(-1).kind === 'note', 'reduced motio
         `${shellStyleBindings}\n${plain(read('lib/widgets/noteViews.js')).replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/noteViews.js').get_uri()))}; return NotesWidget;`)(
         {Widget: Actor, BoxLayout: CheckLayout, Label: Actor, Button: CheckButton, Icon: Actor, Entry, ScrollView,
             PolicyType: {NEVER: 0, AUTOMATIC: 1}, Settings: {get: () => noteSettings}},
-        {registerClass: klass => klass}, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, ActorAlign: {START: 0}, BinLayout: class {}},
+        actorGObject, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, ActorAlign: {START: 0}, BinLayout: class {}},
         Gio, GLib, {StateType: {HORIZONTAL: 0}}, Pango, {sessionMode: new Signals(), getStyleVariant: () => 'light'}, {ModalDialog: Actor},
         Note, () => {}, fadeNoteScroll, {stage}, noteSurface, noteAttributes, notesFormatting.checklistItemState, notesFormatting.checklistPatch, () => null, () => null);
     // Rev 24: model BoxLayout's inherited expansion when assigning surplus
@@ -2008,7 +2017,7 @@ assert(reduced.destroyed && feature.added.at(-1).kind === 'note', 'reduced motio
             {Widget: Actor, BoxLayout: Box, Label, Button: NoteButton, Entry, Icon: Actor, ScrollView,
                 PolicyType: {NEVER: 0, AUTOMATIC: 1}, Settings: {get: () => noteSettings},
                 ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
-            {registerClass: klass => klass}, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, ActorAlign: {START: 0},
+            actorGObject, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, ActorAlign: {START: 0},
                 BinLayout: class {}, ActorBox: class { constructor(props) { Object.assign(this, props); } }},
             Gio, GLib, {StateType: {HORIZONTAL: 0}}, Pango,
             {sessionMode: new Signals(), getStyleVariant: () => 'light', layoutManager: {primaryMonitor: {height: 960}}},
@@ -2687,7 +2696,7 @@ assert(!pendingRoot.enumerate && pendingRoot.disposed, 'late initialization cann
         sounds++; soundNames.push(name); tokens.push(token);
     }})}};
     const TimeEntry = new Function('St', 'GObject', 'Clutter', 'GLib', 'global', 'TimeDigits',
-        `${plain(read('lib/widgets/timeEntry.js'))}; return TimeEntry;`)(st, gobject, clutter, glib, globals, TimeDigits);
+        `${plain(read('lib/widgets/timeEntry.js'))}; return TimeEntry;`)(st, actorGObject, clutter, glib, globals, TimeDigits);
     class Notification extends Actor {
         _init(props) { super._init(props); this.actions = []; }
         addAction(label, callback) {
@@ -3615,7 +3624,7 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
             Clipboard: {get_default: () => ({get_text(_type, callback) { clipboardRequests++; callback(null, 'Clipboard note'); }})},
             Settings: {get: () => ({connectObject() {}, disconnectObject() {}})},
             ThemeContext: {get_for_stage: () => ({scale_factor: noteScale})}},
-        {registerClass: klass => klass}, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, ActorAlign: {START: 0, END: 1, CENTER: 2, FILL: 3}, BinLayout: class {},
+        actorGObject, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, ActorAlign: {START: 0, END: 1, CENTER: 2, FILL: 3}, BinLayout: class {},
             ActorBox: class { constructor(props) { Object.assign(this, props); } }, KEY_Escape: 27, EVENT_STOP: true, EVENT_PROPAGATE: false},
         Gio, GLib, {StateType: {HORIZONTAL: 0}}, Pango, {sessionMode: new Signals(), getStyleVariant: () => 'light', layoutManager: {primaryMonitor: {width: 2560, height: 1600}}},
         {ModalDialog: Dialog}, Body, followInk, fadeNoteScroll, {stage: titleStage}, noteSurface, noteAttributes,
@@ -3905,7 +3914,11 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
 // selected contacts, photo decoding/fades and native allocation at every span.
 {
     class LocalActor extends Actor {
-        _init(props = {}) { super._init(props); this.layout_manager ??= {}; }
+        _init(props = {}) {
+            super._init(props);
+            this.layout_manager ??= {};
+            this.clutter_text.has_key_focus = () => false;
+        }
         add_child(child) { super.add_child(child); child.parent = this; }
         destroy_all_children() { for (const child of [...this.children]) child.destroy(); this.children = []; }
         destroy() {
@@ -3925,7 +3938,9 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
         get_theme_node() { assert(this.mapped, 'contact avatar theme lookup requires a mapped actor'); return {}; }
     }
     class LocalButton extends Button {
-        _init(props = {}) { super._init(props); }
+        _init(props = {}) {
+            super._init(props.label ? {...props, child: new LocalActor({text: props.label})} : props);
+        }
         allocate(box) { this.box = box; }
         get_preferred_width() { return [0, this.preferredWidth ?? 0]; }
         get_preferred_height() { return this.child?.get_preferred_height() ?? [0, 0]; }
@@ -3965,10 +3980,10 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
         query_info_finish: () => ({get_file_type: () => Gio.FileType.DIRECTORY})};
     const loadImage = () => { const image = new LocalActor(); decoded.push(image); return image; };
     const ui = new Function('St', 'GObject', 'Clutter', 'Gio', 'GLib', 'Atk', 'Pango', 'Main', 'ModalDialog', 'localFolder', 'global',
-        'RoundedBoxClip', 'RevealBounds', 'loadImage', `${shellStyleBindings}\n${plain(read('lib/widgets/localWidget.js'))};
+        'RoundedBoxClip', 'RevealBounds', 'loadImage', 'editWhileFocused', `${shellStyleBindings}\n${plain(read('lib/widgets/localWidget.js'))};
         return {LocalCard, PathDialog, accessible, avatar, button, column, fileRow, fileThumbnail, hoverTooltips, iconButton, label, openUri, setShellVariant};`)(
         st, gobject, clutter, Gio, glib, atk, Pango, shell, {ModalDialog: Dialog},
-        value => value === '/pending' ? pendingFolder : localFolder(value), {stage: {}}, class {}, class {}, loadImage);
+        value => value === '/pending' ? pendingFolder : localFolder(value), {stage: {}}, class {}, class {}, loadImage, editWhileFocused);
     for (const count of [1, 2, 3, 4]) {
         for (const [width, height] of [[368, 80], [498.11, 80], [752, 176]]) {
             const l = contactLayout(width, height, count);
@@ -4088,19 +4103,22 @@ print(JSON.stringify(counts));
         glanceUsers++;
         return {source: glanceSource, release: () => glanceUsers--};
     };
-    const setGlance = (state, now = new Date(0)) => {
-        glanceSource.current = {state, now, ...glanceTexts(state, {formatTime: () => '10:00'})};
+    const setGlance = (state, now = new Date(0), meetingLink = null) => {
+        glanceSource.current = {state, now, meetingLink, ...glanceTexts(state, {formatTime: () => '10:00'})};
         glanceSource.emit('changed');
     };
+    const glanceJoin = glanceJoinTestApi(st, clutter, Pango);
+    const joinedMeetings = [];
+    const dashboardUi = {...ui, openUri: uri => joinedMeetings.push(uri)};
     const dashboard = new Function('St', 'GObject', 'Clutter', 'Gio', 'GioUnix', 'GLib', 'Atk', 'Main', 'global', 'shareCalendarRange', 'addDays', 'dayStart', 'Pango',
         'openCalendar', 'timeFormat', 'watchClock', 'filesSource', 'editNote', 'weatherClient', 'previewWeather', 'weatherGicon', 'AnimationUtils', 'appMenuIcon', 'DeskIcon', 'cookiePoints',
         'retainGlanceSource', 'glanceFocusRing', 'focusFeature',
-        ...Object.keys(ui), `${plain(read('lib/widgets/dashboard.js')).replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/dashboard.js').get_uri()))}; return {UpNextWidget, GlanceWidget, nextEvents};`)(
+        ...Object.keys(glanceJoin), ...Object.keys(dashboardUi), `${plain(read('lib/widgets/dashboard.js')).replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/dashboard.js').get_uri()))}; return {UpNextWidget, GlanceWidget, nextEvents};`)(
         st, gobject, clutter, Gio, GioUnix, dashboardGLib, atk, shell, {stage: {}}, shareCalendarRange, addDays, dayStart, Pango, () => {}, () => '%H:%M',
         (_owner, callback) => { ticks.add(callback); return () => ticks.delete(callback); }, filesSource, () => {}, () => null,
         weatherModel.previewWeather, info => info.get_icon_name(), {adjustAnimationTime: ms => ms}, name => new Gio.ThemedIcon({name: `andromeda-${name}-symbolic`}), DeskIcon, cookiePoints,
         retainGlanceSource, () => new LocalActor(), () => ({openSettings() { focusOpens++; }}),
-        ...Object.values(ui));
+        ...Object.values(glanceJoin), ...Object.values(dashboardUi));
     const now = new Date(2026, 10, 11, 9);
     const photos = [0, 1].map(i => ({name: `Photo ${i}`, uri: `file:///photo${i}.png`, mime: 'image/png', size: 1000,
         date: +new Date(2024, 10, 11) / 1000}));
@@ -4400,6 +4418,24 @@ print(JSON.stringify(counts));
         'remapping with a live state retains the glance source before the first synchronous event update');
     let stockTaps = 0;
     shell.panel.statusArea.dateMenu = {_eventsItem: {reactive: true, vfunc_clicked: () => stockTaps++}};
+    const joinControls = [compact._pillJoin, tall._headlineJoin];
+    assert(joinControls.every(join => !join.visible), 'the event appears before its Join lookup finishes');
+    const link = 'https://zoom.us/j/123?pwd=abc';
+    setGlance({kind: 'event-soon', event: winner, minutes: 10}, now, link);
+    for (const [i, widget] of placements.entries()) {
+        const join = joinControls[i];
+        const eventButton = i ? widget._headlineButton : widget._glancePill;
+        assert(join.visible && join.can_focus && join.accessible_name === 'Join Review' &&
+            !eventButton.contains(join) && widget.containsInput(join) && widget.blocksWidgetDrag(join) &&
+            !widget.blocksWidgetDrag(eventButton), 'Join has independent input handling in each layout');
+        join.emit('clicked', 1);
+    }
+    assert(joinedMeetings.length === 2 && joinedMeetings.every(uri => uri === link) && !stockTaps && !openedGlanceEvents.length,
+        'both Join buttons launch the link without activating the event');
+    setGlance({kind: 'event-soon', event: {...winner, summary: ''}, minutes: 10}, now, link);
+    assert(joinControls.every(join => join.accessible_name === 'Join meeting'), 'untitled meetings have a fallback name');
+    setGlance({kind: 'event-soon', event: winner, minutes: 10}, now);
+    assert(joinControls.every(join => !join.visible), 'an event without a link hides Join in both layouts');
     for (const control of [compact._glancePill, tall._headlineButton]) control.emit('clicked', 1);
     assert(stockTaps === 2 && !openedGlanceEvents.length, 'both event layouts do what the calendar card does');
     shell.panel.statusArea.dateMenu._eventsItem.reactive = false;
@@ -4903,11 +4939,12 @@ print(JSON.stringify(counts));
         emit(name, value) { for (const signal of [...this.signals.values()]) if (signal.name === name) signal.callback(this, value); }
     }
     const registry = new Emitter(), view = new Emitter();
-    Object.assign(registry, {list_sources: () => [{get_uid: () => 'book'}], check_enabled: () => true});
+    const heldRegistry = Object.assign(new GObject.Object(), {list_sources: () => [{get_uid: () => 'book'}], check_enabled: () => true,
+        connect: registry.connect.bind(registry), disconnect: registry.disconnect.bind(registry)});
     Object.assign(view, {start() { this.emit('objects-added', [card]); }, stop() { this.stopped = true; }});
     const client = {get_view(_query, _token, callback) { callback(this, {}); }, get_view_finish() { return [true, view]; }};
     const load = async () => [{default: {SOURCE_EXTENSION_ADDRESS_BOOK: 'Address Book', SourceRegistry: {
-        new(_token, callback) { callback(null, {}); }, new_finish() { return registry; },
+        new(_token, callback) { callback(null, {}); }, new_finish() { return heldRegistry; },
     }}}, {default: {BookClient: {connect(_book, _wait, _token, callback) { callback(null, {}); }, connect_finish() { return client; }}}}];
     const contacts = new ContactsSource(load);
     const releaseContacts = contacts.ref(() => {});
@@ -6369,7 +6406,7 @@ if (!seedMode || name === 'seedWithPayload')
         Button: QAActor, Entry, ScrollView: QAActor, PolicyType: {NEVER: 0, AUTOMATIC: 1}, Side: {TOP: 0, RIGHT: 1, BOTTOM: 2, LEFT: 3},
         ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, Settings: {get: () => new Signals()}};
     const roles = [], painted = [];
-    const scope = {St: st, GObject: {registerClass: klass => klass}, Gio, GioUnix, GLib, Pango, Atk: {StateType: {HORIZONTAL: 0}},
+    const scope = {St: st, GObject: actorGObject, Gio, GioUnix, GLib, Pango, Atk: {StateType: {HORIZONTAL: 0}},
         Clutter: {ActorBox: Box, Orientation: {VERTICAL: 1}, ActorAlign: {START: 0, CENTER: 1, FILL: 2}, TextDirection: {RTL: 1}, BinLayout: class {}},
         Main: {sessionMode: new Signals(), getStyleVariant: () => 'light', layoutManager: {primaryMonitor: {height: 1600}}},
         global: {stage: new QAActor()}, ModalDialog: {ModalDialog: Dialog}, Shell: {util_get_week_start: () => 0},

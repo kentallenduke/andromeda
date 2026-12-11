@@ -61,8 +61,10 @@ may not exist in stock GNOME. My mess goes to me, not to them.
 
 ## Which systems does it run on?
 
-It's tested only on Fedora 45 with GNOME 51. That's the whole list. GNOME 50 loads, but it's
-untested, so no promises there. Each new GNOME release will likely need a new Andromeda version.
+Fedora 45 with GNOME 51 is the tested system. The installer can also install Andromeda on Ubuntu
+26.04 or later and on Arch-based systems like CachyOS. Those installs are in testing and haven't
+been verified yet. GNOME 50 loads, but it's untested, so no promises there. Each new GNOME release
+will likely need a new Andromeda version.
 
 ## Does it work in my language?
 
@@ -152,8 +154,8 @@ use it.
 
 ### The login screen, boot animation or sound options are missing
 
-On atomic systems such as Silverblue and Bazzite, `/usr` is read-only, so Andromeda can't change the
-login screen, boot animation or sound theme. The rest of Andromeda works.
+The same install command layers a matching Andromeda RPM on atomic Fedora systems such as Silverblue and Bazzite.
+Atomic Fedora support, including the login screen and sound theme, is in testing and hasn't been verified yet, and the boot animation is unavailable.
 
 ### I want my old GNOME back
 

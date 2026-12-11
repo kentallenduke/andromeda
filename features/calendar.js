@@ -13,10 +13,13 @@ import {formatTime} from 'resource:///org/gnome/shell/misc/dateUtils.js';
 import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {deferIconScales} from '../lib/deskIcon.js';
 import {addDeviceHairline} from '../lib/hairline.js';
+import {quietFocus} from '../lib/quietFocus.js';
+import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {weatherGicon} from '../lib/weather.js';
 import {focusFeature} from '../lib/focusAvailability.js';
-import {glanceFocusRing, retainGlanceSource} from '../lib/glanceSource.js';
+import {glanceFocusRing, glanceJoinButton, retainGlanceSource, syncGlanceJoinButton} from '../lib/glanceSource.js';
+import {openUri} from '../lib/widgets/localWidget.js';
 import {singleLineText} from '../lib/widgets/text.js';
 import {weatherCondition} from '../lib/widgets/weather.js';
 import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
@@ -54,6 +57,9 @@ export class CalendarFeature {
         menu.menu.box.add_style_class_name('chromeos-calendar-menu');
         this._addedShadow = !menu.menu.box.get_effect('andromeda-soft-shadow');
         addSoftShadow(menu.menu.box);
+        // Key focus and the reveal must not restyle the whole menu on each open.
+        quietFocus(menu.menu.actor, this);
+        this._shadeReveal = configureShadeReveal(menu.menu, {fillBackground: true});
         this._arrowAlignment = menu.menu._arrowAlignment;
         this._sourceAlignment = menu.menu._boxPointer._sourceAlignment;
         // BoxPointer mirrors only arrow alignment: keep it at 0 for the leading edge.
@@ -258,7 +264,7 @@ export class CalendarFeature {
         text.add_child(this._glanceTitle);
         text.add_child(this._glanceStatus);
         row.add_child(text);
-        this._glanceCard = this._button('chromeos-calendar-glance', row, () => {
+        this._glanceOpen = this._button('chromeos-calendar-glance-open', row, () => {
             if (this._glance.source.current.state.kind === 'focus') {
                 const focus = focusFeature(this._extension);
                 if (focus) {
@@ -269,13 +275,25 @@ export class CalendarFeature {
                 this._activate(this._dateMenu._eventsItem);
             }
         });
+        const {button, slot} = glanceJoinButton('chromeos-calendar-glance-join', () => {
+            const {meetingLink} = this._glance.source.current;
+            if (meetingLink) {
+                this._dateMenu.menu.close();
+                openUri(meetingLink);
+            }
+        });
+        this._glanceJoin = button;
+        this._glanceCard = this._box('chromeos-calendar-glance', Clutter.Orientation.HORIZONTAL);
         this._glanceCard.hide();
+        this._glanceCard.add_child(this._glanceOpen);
+        this._glanceCard.add_child(slot);
         day.add_child(this._glanceCard);
     }
 
     _syncGlance() {
-        const {state, calendarTitle, calendarStatus} = this._glance.source.current;
+        const {state, calendarTitle, calendarStatus, meetingLink} = this._glance.source.current;
         this._glanceCard.visible = !!state;
+        syncGlanceJoinButton(this._glanceJoin, state, meetingLink);
         if (state) {
             const focus = state.kind === 'focus';
             const title = singleLineText(calendarTitle);
@@ -283,8 +301,10 @@ export class CalendarFeature {
                 this._glanceTitle.text = title;
             if (this._glanceStatus.text !== calendarStatus)
                 this._glanceStatus.text = calendarStatus;
-            this._glanceCard.accessible_name = focus ? `${title}, ${calendarStatus}, Show Focus settings`
+            const name = focus ? `${title}, ${calendarStatus}, Show Focus settings`
                 : `${title}, ${calendarStatus}`;
+            if (this._glanceOpen.accessible_name !== name)
+                this._glanceOpen.accessible_name = name;
             this._glanceAccent.visible = !focus;
             this._glanceRing.visible = focus;
             if (focus)
@@ -712,6 +732,8 @@ export class CalendarFeature {
         this._calendar._update();
         this._dateMenu._date.visible = this._visibility[0];
         this._dateMenu._displaysSection.visible = this._visibility[1] && Main.sessionMode.allowSettings;
+        this._shadeReveal.destroy();
+        this._dateMenu.menu.actor.disconnectObject(this);
         if (this._addedShadow)
             removeSoftShadow(this._dateMenu.menu.box);
         if (!this._hadMenuClass)

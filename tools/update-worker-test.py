@@ -66,6 +66,9 @@ if name == 'git':
             if time.monotonic() > deadline:
                 sys.exit('Timed out waiting to release ls-remote')
             time.sleep(0.01)
+    if 'ls-remote' in args and os.environ.get('TEST_GIT_AUTH_FAIL') == '1':
+        print('Authentication failed', file=sys.stderr)
+        sys.exit(1)
     os.execv(os.environ['TEST_GIT'], [os.environ['TEST_GIT'], *args])
 if name == 'gh':
     assert args == ['auth', 'token', '--hostname', 'github.com']
@@ -164,6 +167,7 @@ class UpdateWorkerTest(unittest.TestCase):
         self.state_dir = self.root / 'state'
         self.state_file = self.state_dir / 'state.json'
         self.log = self.state_dir / 'update.log'
+        self.installs = self.root / '.local/state/andromeda/installs.jsonl'
         self.calls_file = self.root / 'calls.jsonl'
         self.build_info = self.root / 'build-info.json'
         self.stable = self.root / 'stable.git'
@@ -203,7 +207,7 @@ class UpdateWorkerTest(unittest.TestCase):
         for name in ('git', 'gh', 'systemctl', 'systemd-run', 'pkexec', 'meson', 'gsettings',
                      'dnf', 'sudo', 'gnome-extensions'):
             (self.bin / name).symlink_to(stub.name)
-        for name in ('bash', 'dirname', 'realpath'):
+        for name in ('bash', 'dirname', 'id', 'realpath'):
             (self.bin / name).symlink_to(shutil.which(name))
         self.env['PATH'] = str(self.bin)
 
@@ -215,12 +219,12 @@ class UpdateWorkerTest(unittest.TestCase):
         return self.git('rev-parse', 'HEAD')
 
     def publish(self, remote=None, ref='stable'):
-        self.git('push', '-q', remote or self.stable, f'HEAD:refs/heads/{ref}')
+        self.git('--git-dir', remote or self.stable, 'fetch', '-q', str(self.seed), f'HEAD:refs/heads/{ref}')
 
     def publish_snapshot(self):
         tree = self.git('write-tree')
         target = self.git('commit-tree', tree, '-m', 'Public release')
-        self.git('push', '-q', self.stable, f'+{target}:refs/heads/stable')
+        self.git('--git-dir', self.stable, 'fetch', '-q', str(self.seed), f'+{target}:refs/heads/stable')
         return target
 
     def worker(self, *args, code=0, timeout=15, **env):
@@ -564,7 +568,8 @@ export const RELEASES = [{
                 calls = self.calls()
                 self.assertNotIn('gh', {call[0] for call in calls})
                 listings = [argv[2:] for name, argv, _, _ in calls if name == 'git' and 'ls-remote' in argv]
-                self.assertEqual(listings, [['-c', 'credential.helper=', 'ls-remote', self.stable.as_uri(),
+                self.assertEqual(listings, [['-c', 'credential.helper=', '-c', 'http.followRedirects=false',
+                                             'ls-remote', self.stable.as_uri(),
                                              'refs/heads/stable']])
 
     def test_dev_state_refuses_stale_start_and_install(self):
@@ -583,20 +588,15 @@ export const RELEASES = [{
         self.assertEqual(self.state()['target'], target)
         self.assertEqual(self.state()['channel'], 'branch')
         for _, argv, _, _ in (call for call in self.calls() if 'fetch' in call[1] or 'ls-remote' in call[1]):
-            self.assertEqual(argv[2:6], ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'])
+            self.assertIn('credential.helper=!gh auth git-credential', argv)
             self.assertIn(self.private.as_uri(), argv)
         self.calls_file.unlink()
-        self.worker('check', '--channel', 'branch', '--branch', 'master', TEST_AUTH_EXIT='1', code=1)
-        self.assertFalse(any('ls-remote' in call[1] for call in self.calls()))
-        self.assertIn('gh', {call[0] for call in self.calls()})
+        self.worker('check', '--channel', 'branch', '--branch', 'master', TEST_GIT_AUTH_FAIL='1', code=1)
+        self.assertTrue(any('ls-remote' in call[1] for call in self.calls()))
+        self.assertNotIn('gh', {call[0] for call in self.calls()})
         self.assertEqual(self.state()['phase'], 'available')
         self.assertEqual(self.state()['target'], target)
         self.assertEqual(self.state()['error'], 'github-auth')
-        (self.bin / 'gh').unlink()
-        self.worker('check', '--channel', 'branch', '--branch', 'master', code=1)
-        self.assertEqual(self.state()['error'], 'github-auth')
-        (self.bin / 'gh').symlink_to('stub')
-
         self.git('switch', '-q', '--orphan', 'release/new')
         target = self.commit('Snapshot release', '-m', 'Publisher notes\n\nA second detail')
         self.publish(self.private, 'release/new')
@@ -607,33 +607,42 @@ export const RELEASES = [{
         self.assertEqual(self.state()['moreChanges'], 0)
         self.worker('check', '--channel', 'branch', ANDROMEDA_UPDATE_BRANCH='release/new')
         self.assertEqual(self.state()['target'], target)
-        for branch in ('--help', '@{-1}', 'invalid branch', ''):
+        for branch in ('--help', '@{-1}', 'invalid branch'):
             self.worker('check', '--channel', 'branch', f'--branch={branch}', code=1)
             self.assertEqual(self.state()['error'], 'check-failed')
         self.worker('check', '--channel', 'stable', code=1, ANDROMEDA_UPDATE_TEST_REMOTES=json.dumps({
             'stable': (self.root / 'missing.git').as_uri(), 'private': self.private.as_uri()}))
         self.assertEqual(self.state()['error'], 'network')
 
-    def test_stored_branch_falls_back_to_stable_with_developer_mode_off(self):
-        stable_target = self.commit('Public release')
-        self.publish()
+    def test_about_access_checks_token_then_private_master(self):
+        self.worker('dev-access')
+        self.assertEqual([call[0] for call in self.calls()], ['gh', 'git'])
+        self.assertEqual(self.calls()[-1][1][-4:],
+                         ['ls-remote', '--exit-code', self.private.as_uri(), 'refs/heads/master'])
+        self.calls_file.unlink()
+        self.worker('dev-access', TEST_AUTH_EXIT='1', code=1)
+        self.assertEqual([call[0] for call in self.calls()], ['gh'])
+        self.assertFalse(self.state_file.exists())
+
+    def test_dev_defaults_to_master_and_ignores_developer_mode(self):
         branch = 'release/new'
         branch_target = self.commit('Branch release')
         self.publish(self.private, branch)
-        for mode, args, channel, ref, target in (
-                ('false', (), 'stable', 'stable', stable_target),
-                ('true', (), 'branch', branch, branch_target),
-                ('false', ('--channel', 'branch', '--branch', branch), 'branch', branch, branch_target)):
-            with self.subTest(mode=mode, args=args):
+        master_target = self.commit('Dev master release')
+        self.publish(self.private, 'master')
+        for mode, args, stored_branch, ref, target in (
+                ('false', (), '', 'master', master_target),
+                ('true', (), branch, branch, branch_target),
+                ('false', ('--channel', 'branch', '--branch', ''), branch, 'master', master_target)):
+            with self.subTest(args=args):
                 self.calls_file.unlink(missing_ok=True)
-                self.worker('check', *args, ANDROMEDA_UPDATE_CHANNEL='branch', ANDROMEDA_UPDATE_BRANCH=branch,
+                self.worker('check', *args, ANDROMEDA_UPDATE_CHANNEL='branch', ANDROMEDA_UPDATE_BRANCH=stored_branch,
                             ANDROMEDA_UPDATE_EXTENSION_GUARD_DEVELOPER_MODE=mode)
                 calls = self.calls()
-                self.assertEqual(any(call[0] == 'gh' for call in calls), channel == 'branch')
+                self.assertFalse(any(call[0] == 'gh' for call in calls))
                 listings = [argv[-3:] for name, argv, _, _ in calls if name == 'git' and 'ls-remote' in argv]
-                remote = self.private if channel == 'branch' else self.stable
-                self.assertEqual(listings, [['ls-remote', remote.as_uri(), f'refs/heads/{ref}']])
-                self.assertEqual(self.state()['channel'], channel)
+                self.assertEqual(listings, [['ls-remote', self.private.as_uri(), f'refs/heads/{ref}']])
+                self.assertEqual(self.state()['channel'], 'branch')
                 self.assertEqual(self.state()['target'], target)
 
     def test_developer_mode_reads_gsettings_booleans(self):
@@ -659,6 +668,9 @@ export const RELEASES = [{
         state = self.state()
         self.assertEqual((state['phase'], state['percent'], state['step'], state['installed']),
                          ('installed', 100, 'done', target))
+        record, = [json.loads(line) for line in self.installs.read_text().splitlines()]
+        self.assertEqual((record['sha'], record['channel']), (target, 'stable'))
+        self.assertIsNotNone(datetime.fromisoformat(record['time']).tzinfo)
         self.assertGreater(state['buildDuration'], 0)
         self.assertIsNone(state['failedAt'])
         previous = None
@@ -774,6 +786,7 @@ export const RELEASES = [{
         state = self.state()
         self.assertEqual((state['phase'], state['error'], state['installed'], state['percent']),
                          ('failed', 'install-mismatch', self.base, 99))
+        self.assertFalse(self.installs.exists())
         self.assertIn('does not match the update target', state['logTail'][-1])
         self.assertEqual(state['failedAt'], state['steps']['install']['end'])
         self.assertFalse(any(call[0] == 'systemctl' for call in self.calls()))
@@ -787,7 +800,7 @@ export const RELEASES = [{
         self.worker('run', target, TEST_BUILD_EXIT='10', code=10)
         failed_at = self.state()['failedAt']
         self.assertIsNotNone(datetime.fromisoformat(failed_at).tzinfo)
-        self.worker('check', '--channel', 'branch', '--branch', 'master', TEST_AUTH_EXIT='1', code=1)
+        self.worker('check', '--channel', 'branch', '--branch', 'master', TEST_GIT_AUTH_FAIL='1', code=1)
         self.assertEqual((self.state()['phase'], self.state()['failedAt'], self.state()['error'], self.state()['checkError']),
                          ('failed', failed_at, 'build-failed', 'github-auth'))
         self.worker('check')

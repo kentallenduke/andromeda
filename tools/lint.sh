@@ -8,7 +8,7 @@ if [[ ${#paths[@]} -eq 0 ]]; then
     paths=(extension.js prefs.js features lib settings setup tools magic-pointer-helper.js tote-drag.js desktop-drop.js uninstall-cli.js)
     [[ -n $(find tips -type f -name '*.js' -print -quit) ]] && paths+=(tips)
 fi
-for optional in prefsPages.js prefsGalaxy.js prefsShortcuts.js magic-pointer-web.js magic-pointer-chromium.js; do
+for optional in prefsPages.js prefsGalaxy.js prefsShortcuts.js magic-pointer-web.js magic-pointer-chromium.js magic-pointer-local.js; do
     [[ $# -eq 0 && -e $optional ]] && paths+=("$optional")
 done
 # ESLint does not resolve named imports; a missing export only fails when the shell loads it.

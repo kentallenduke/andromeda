@@ -3,15 +3,16 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
-const {taskbarEdge, barRestingRect, bottomDrawerX, sideDrawerGeometry} = new Function(
-    fs.readFileSync(path.join(__dirname, '..', 'lib/taskbarGeometry.js'), 'utf8').replace(/^export /gm, '') +
-    '\nreturn {taskbarEdge, barRestingRect, bottomDrawerX, sideDrawerGeometry};')();
+const {COMPACT, taskbarEdge, taskbarTable, barRestingRect, bottomDrawerX, sideDrawerGeometry} = new Function(
+    fs.readFileSync(path.join(__dirname, '..', 'lib/barSize.js'), 'utf8').replace(/^export /gm, '') +
+    fs.readFileSync(path.join(__dirname, '..', 'lib/taskbarGeometry.js'), 'utf8').replace(/^import .*;\n|^export /gm, '') +
+    '\nreturn {COMPACT, taskbarEdge, taskbarTable, barRestingRect, bottomDrawerX, sideDrawerGeometry};')();
 const source = fs.readFileSync(path.join(__dirname, '..', 'features/appDrawer.js'), 'utf8');
 const gridSlots = fs.readFileSync(path.join(__dirname, '..', 'lib/gridSlots.js'), 'utf8').replace(/^export /gm, '');
 const stylesheet = fs.readFileSync(path.join(__dirname, '..', 'stylesheet.css'), 'utf8');
 assert.match(stylesheet, /\.andromeda-drawer-app\s*\{[^}]*min-height:\s*108px/);
 Math.clamp ??= (value, low, high) => Math.min(high, Math.max(low, value));
-let monitor, area, bar = null, launcherBar = null, edge = 'bottom', centered = true, rtl = false;
+let monitor, area, bar = null, launcherBar = null, edge = 'bottom', barSize = 'normal', centered = true, rtl = false;
 const main = {layoutManager: {get monitors() { return [monitor]; }, getWorkAreaForMonitor: () => area}};
 const shell = {stage: {width: 10000, height: 5000}};
 const methods = ['_position', '_sizeSearchBody', '_cellWidth', '_attachGridButton', '_gridButton',
@@ -22,10 +23,10 @@ class Margin {
         Object.assign(this, {top, right, bottom, left});
     }
 }
-const geometry = new Function('Main', 'global', 'Clutter', 'taskbarEdge', 'bottomDrawerX', 'sideDrawerGeometry', 'entryId', `
+const geometry = new Function('Main', 'global', 'Clutter', 'taskbarEdge', 'taskbarTable', 'bottomDrawerX', 'sideDrawerGeometry', 'entryId', `
     ${gridSlots}
     ${source.match(/const CELL_SIZE =[^]*?const SCROLL_FADE_HEIGHT =[^;]+;/)[0]}
-    return {${methods.join(',\n')}};`)(main, shell, {Margin, TextDirection: {RTL: 1}}, taskbarEdge, bottomDrawerX, sideDrawerGeometry,
+    return {${methods.join(',\n')}};`)(main, shell, {Margin, TextDirection: {RTL: 1}}, taskbarEdge, taskbarTable, bottomDrawerX, sideDrawerGeometry,
     entry => entry.app);
 const actor = () => ({set_size(width, height) { Object.assign(this, {width, height}); },
     set_position(x, y) { Object.assign(this, {x, y}); }});
@@ -44,7 +45,7 @@ const drawer = {...geometry, _columns: 6, _monitorIndex: 0, _openProgress: 1, _l
     _grid: {get_text_direction: () => Number(rtl), layout_manager: {get_child_meta: (_grid, button) => button.meta}},
     _fastScroller: {configure(...args) { this.config = args; }},
     _taskbar: {getBarRect: () => bar, getBarActor: () => launcherBar, getSideRowStart: () => null},
-    _settings: {get_string: () => edge, get_boolean: () => centered},
+    _settings: {get_string: key => key === 'bar-size' ? barSize : edge, get_boolean: () => centered},
     _setOpenProgress() {}, _clipSheet() {}, _syncRecentRow() {}};
 for (const [width, height, physicalScale, expectedHeight] of [
     [1366, 768, 1, 576], [2560, 1600, 1.667, 720],
@@ -112,6 +113,27 @@ drawer._position();
 assert.equal(drawer._panel.x, 944, 'a missing side bar keeps the centered fallback');
 console.log('app-drawer: density, centering, grid/search cells, fade margin and scroller sections passed');
 centered = true;
+edge = 'bottom';
+for (const scale of [1, 2]) {
+    drawer._themeContext.scale_factor = scale;
+    bar = null;
+    drawer._position();
+    assert.equal(drawer._panel.y + drawer._panel.height, monitor.y + monitor.height - 64 * scale);
+    bar = barRestingRect(monitor, edge, COMPACT.thickness * scale);
+    drawer._position();
+    assert.equal(drawer._panel.y + drawer._panel.height, bar.y - 8 * scale, 'the sheet follows the current bar');
+}
+bar = null;
+barSize = 'auto';
+drawer._themeContext.scale_factor = 1;
+for (const [width, height, clearance] of [[1280, 800, 44], [1536, 960, 64]]) {
+    monitor = {x: -width, y: 40, width, height};
+    area = {...monitor, y: monitor.y + 32, height: height - 32};
+    drawer._position();
+    assert.equal(drawer._panel.y + drawer._panel.height, monitor.y + height - clearance,
+        'the drawer fallback uses the size for its own monitor');
+}
+barSize = 'normal';
 for (edge of ['left', 'right']) {
     for (const scale of [1, 2]) {
         monitor = {x: -1920 * scale, y: 100 * scale, width: 1920 * scale, height: 1080 * scale};

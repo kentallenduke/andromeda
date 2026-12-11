@@ -2840,3 +2840,58 @@ settling. The sheet relayout runs outside the signal handler.
 A geometry change that is undone before the drop commits (the viewport is back at its pressed
 stage position, to within 1 px) does not cancel the drop; the target is computed from the geometry
 at commit.
+
+## Rev 73 — Desk names and Tidy desks from your local model (user-approved plan 2026-12-09, built 2026-12-10)
+Two optional helpers that use the user's own model server (spec 13 Rev AW, `lib/localModel.js`). They exist only after a server has been found: the hidden key `local-model-ready` (b, default false)
+is set when Glint's settings, Glint's setup or a question finds a usable model, and cleared when one of them looks and finds none. With it false, nothing here shows and nothing runs. Nothing is ever sent
+without the user pressing one of these two items. With a server on another computer, window titles go there; the Glint settings say so (spec 13 Rev AW).
+
+### What is sent
+Per window: app name and window title (first 120 characters), and for Tidy desks a number. Never window contents, addresses, user name or file paths added by us. At most 60 windows. Titles are data: the prompt says so, the
+reply must be JSON that matches a schema, and anything else is "no suggestion". Text in a title can at worst produce a silly name; it can't cause any action.
+
+### Suggest a name
+- In the overview, a desk's context menu has **Suggest a name** right after Rename, when the desk has a window. While a desk is being renamed in the overview, a small **Suggest** chip sits under the field; pressing it keeps the field
+  focused and the rename open.
+- Both ask for 3 names of 1 to 3 words (at most 24 characters each, no emoji, no quotes, in the language of the titles). While waiting, the chip reads "Thinking…", pressing it again cancels. The result fills the rename field, selected, so
+  Enter keeps it, Escape keeps the old name and typing replaces it. Pressing Suggest again gives the next of the 3, then asks anew.
+- Nothing is renamed until the user confirms. Leaving the overview, deleting the desk or ending the rename cancels the request. After 20 s or an error the chip reads "No suggestion" for 2 s.
+
+### Tidy desks
+- The overview's desk context menu ends with **Tidy desks…**, when at least 4 normal windows are open on 1 or more desks. It closes the menu and opens a dialog titled "Tidy desks" (a stock ModalDialog, Andromeda's dialog styling) with a spinner and "Grouping your windows…".
+- The model returns groups: a name and window numbers. `lib/tidyDesks.js` (pure) checks and repairs it: every window once (a missing one stays on its desk), unknown numbers dropped, empty groups dropped, at most 14 desks in all and at most 8 groups, names cut to 24 characters and made unique. Windows on all desks, skip-taskbar windows and dialogs are
+  left alone, and dialogs follow their parent. Groups are matched to existing desks so the fewest windows move; a desk the user named keeps its name if it stays the best match.
+- **Preview:** one row per resulting desk, its name over its windows' icons and titles, windows that would move marked "from ${desk}". It scrolls. Buttons: **Cancel**, **Try again**, **Tidy up** (default). A result that changes nothing shows "Your desks are already tidy" with Close.
+- **Tidy up** creates the desks needed at the end, moves the windows, names the desks and leaves now-empty desks alone, staying on the desk that has the focused window. A snackbar reads "Desks tidied" with **Undo** for 8 s: it moves windows that still exist back and restores names, and removes the desks it made if they're empty. A window that closed meanwhile is skipped.
+- Saved per-window settings (snapped, tiled, minimized, fullscreen) stay as they are. Split-view pairs always stay together.
+- Cancel, Escape, locking the screen or disable() cancels the request. After 60 s or an error: "Your local model couldn't group these windows" with Try again.
+
+### Checks
+Host tests for both prompts' parsing, `lib/tidyDesks.js` (missing, duplicate and unknown windows, limits, matching, pairs, undo plan) with hostile replies. Probe `deskAi` with the fake model server: items hidden until `local-model-ready`; suggest
+fills the field and Escape restores; tidy preview, apply, undo; server error; cancel closes the connection. Large Text and right-to-left for the dialog.
+
+## Rev 74 — A swipe slides back when a password prompt takes over (user, 2026-12-10)
+User: "While using the swipe animation to switch virtual desks, if a password prompt shows up, the desk animation gets interrupted and stops, rather than sliding back into the desk."
+
+Cause: during a swipe the stage holds the grab, and `SwipeTracker` listens for touchpad events on the stage. A dialog (password prompt, keyring, log out), a menu or the lock screen takes its own grab, so the
+rest of the gesture, its END included, never reaches the stage. The tracker stays in `SCROLLING`, the desk groups stay half way, and once the dialog closes the swipe's grab still blocks the desktop until
+another swipe. The overview's, its desk strip's and the app grid's swipes have the same hole. Stock has no handling for it.
+
+### Behavior
+- When something else takes the grab mid-swipe, the swipe ends at once as a canceled one: the desks slide back to the desk the swipe started from, under the dialog, with the normal release motion. A swipe
+  held past the edge springs back as it does on release. The overview, its desk strip and the app grid return to where they were the same way.
+- The rest of that gesture does nothing, even if the dialog closes before the fingers lift. The next gesture works normally. (A two-finger scroll still moving after the dialog closes counts as a new one.)
+- A released swipe that is already sliding, and a keyboard switch, carry on as before. With animations off the desk returns instantly.
+
+### Implementation (`features/workspaceWall.js`)
+- `global.stage` `notify::key-focus` (`Main.pushModal` always moves key focus, after the grab). For each of the four trackers the feature already holds: skip it unless its `_state` is `SCROLLING` and the
+  stage's grab actor is set and doesn't contain the actor the tracker listens on (`tracker._panGesture.actor`). A stage grab contains everything, so a swipe's own grab never counts.
+- End it through the tracker's own `_endGesture()` with `_cancelled` set, so the wall's, the desks feature's and stock's handling all run. `pushModal()` has changed `Main.actionMode` by then (to NONE for some
+  surfaces) and stock answers that with `_interrupt()`, an instant jump. For that one call an own `_interrupt` on the tracker resets it and emits `end` with a duration instead. `_releaseEdge()` skips its mode
+  check for a canceled swipe, so a pull past the edge still springs back.
+- Stock's end loop destroys every monitor group when the primary's ease ends, at once with animations off, while later groups are still to come. The wall's `begin` handler sorts the primary last.
+- Drop the gesture's remainder: `_touchpadGesture._state` becomes IGNORED (its next BEGIN clears that), `_scrollGesture._began` false where there is one, and `_panGesture.cancel()`.
+
+### Checks
+Host test `tools/workspace-wall-test.js`; probe `swipeInput`: a stock ModalDialog opened mid-swipe leaves the desk animating back below it, the first desk active, no leftover grab, and the remainder of the
+gesture ignored. At scale 1 and 1.667.

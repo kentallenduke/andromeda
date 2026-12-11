@@ -1472,3 +1472,27 @@ fraction-to-section drag mapping are unchanged; travel stays `track height − t
   A track height change from `configure()` during a drag ends the drag.
 - Probe: the `app-drawer` "source scrollbar dimensions" check expects the proportional height (±1 px) and reports the
   expected height and the adjustment values. Holds at s1, s1667, s2.
+
+## Rev — Drawer search finds open windows (user-approved plan, 2026-12-09; built 2026-12-10)
+Typing in the drawer also finds windows you already have open, on any desk.
+
+- A **Windows** section sits first among the results (after a dictionary card), above Apps, with up to **3** rows. It shows only when something matches.
+- **Match:** case and accents folded; every typed word must appear in the window's title or its app's name. Order: titles that start with the query, then
+  titles with a word that starts with it, then the rest; ties go to the most recently used window.
+- **Which windows:** every normal window on every desk and monitor, minimized ones included. Not skip-taskbar windows, and not attached dialogs (their parent
+  is found instead). User session only.
+- **Row:** the same row as other results: the app's icon, the window title, and the app's name as the subtitle. When there is more than one desk, a pill at the
+  row's end names the window's desk (the desk's own name, or "Desk 2"); a window on all desks says "All desks". The pill uses the secondary-container
+  fill, 24 tall or taller with Large Text, radius half its height, and never shrinks; the title ellipsizes instead.
+- The accessible name is the title, the app and the desk.
+- **Activate:** the drawer closes, then the window's desk is shown and the window focused (`Main.activateWindow`). A window that closed meanwhile does nothing.
+- **Enter:** still opens the first app when an app's name starts with what was typed; otherwise it takes the first result, which may be a window. So "fi" + Enter keeps
+  opening Firefox the way it does today.
+- **Cost:** windows are read once per query change. While results with windows show, a closed window's row goes away and a retitled one updates; those signals are
+  connected only then. Nothing runs while the drawer is closed or the field is empty. No setting.
+- Context menu, drag and drop: none on window rows.
+
+### Checks
+- `lib/windowSearch.js` (pure) with a host test: folding, every-word rule, order, cap, exclusions, desk label choice.
+- Probe `drawerWindows`: windows on 3 desks, one minimized; searching a title shows the row and its desk pill; activating it switches desk and focuses the window; closing
+  a window removes its row; an app-prefix query keeps the app as the Enter target; Large Text keeps the pill whole; right-to-left puts it on the left.

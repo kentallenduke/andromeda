@@ -15,7 +15,7 @@ import {settleChildStyles} from '../lib/childStyles.js';
 import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier} from '../lib/easing.js';
 import {RoundedClip} from '../lib/roundedClip.js';
-import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
+import {subtractBar, taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {motionTime} from '../lib/motion.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
@@ -335,9 +335,10 @@ export class QuickSwitchFeature {
             return;
         const height = CARD_HEIGHT + 2 * INSET;
         this._panel.set_size(width * scale, height * scale);
-        // The auto-hidden shelf reserves no work area. Use its shown 56px height.
+        // The auto-hidden shelf reserves no work area. Use its shown height.
         const barTop = side ? available.y + available.height
-            : Math.min(area.y + area.height, monitor.y + monitor.height - 56 * scale);
+            : Math.min(area.y + area.height,
+                monitor.y + monitor.height - taskbarTable(this._settings, monitor).thickness * scale);
         this._panel.set_position(Math.round(monitor.x + (monitor.width - width * scale) / 2),
             Math.max(monitor.y + 16 * scale, barTop - (24 + height) * scale));
         if (side) {

@@ -8,6 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
 import {FocusModel, FocusDnd, clampDuration, clampBreak, focusAction, focusStrings, focusVisible,
     remainingText, durationText, transitionStrings, timerSchedule, ENDING_TIME, TRANSITION_TIME} from '../lib/focusModel.js';
 import {FocusPanel, FocusProgress, FocusToggle} from './focus/panel.js';
@@ -136,7 +137,7 @@ export class FocusFeature {
                 this._cancelTransition();
                 this._once('transition-view', 0, () => this._changed(), true);
             }
-            if (!open && this.model.state === 'ending' && Main.sessionMode.currentMode === 'user' &&
+            if (!open && this.model.state === 'ending' && isUserSession(Main.sessionMode) &&
                 !this._hidingForLock && this._enabled)
                 this.finish();
         }, this);
@@ -232,7 +233,7 @@ export class FocusFeature {
     until(time) { return `Until ${this.clockTime(time)}`; }
 
     openSettings() {
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || !isUserSession(Main.sessionMode))
             return;
         if (this._panel.visible && this._panel.mapped) {
             this._panel.menu.open();
@@ -339,7 +340,7 @@ export class FocusFeature {
         const model = this.model;
         const strings = focusStrings(model.state, this._settings.get_boolean('focus-used'),
             this._settings.get_int('focus-duration'), model.remaining, model);
-        this._panel.visible = focusVisible(Main.sessionMode.currentMode, this.pinned, model.state);
+        this._panel.visible = focusVisible(normalizeSessionMode(Main.sessionMode), this.pinned, model.state);
         this._panel.accessible_name = model.state === 'ending' ? this.endingTitle : strings.chip;
         this._ring.visible = model.state !== 'inactive';
         this._ring.update(model.progress, model.pomodoro && model.phase !== 'focus');
@@ -422,7 +423,7 @@ export class FocusFeature {
     _chime() {
         this._sound?.cancel();
         this._once('sound', 200, () => {
-            if (Main.sessionMode.currentMode !== 'user' ||
+            if (!isUserSession(Main.sessionMode) ||
                 !this._soundSettings.get_boolean('event-sounds'))
                 return;
             this._sound = new Gio.Cancellable();
@@ -450,10 +451,10 @@ export class FocusFeature {
     }
 
     _queueTransitionPopup() {
-        if (Main.sessionMode.currentMode !== 'user' || this._sources.has('transition-close'))
+        if (!isUserSession(Main.sessionMode) || this._sources.has('transition-close'))
             return;
         this._once('transition-popup', 0, () => {
-            if (!this.transition || Main.sessionMode.currentMode !== 'user')
+            if (!this.transition || !isUserSession(Main.sessionMode))
                 return;
             Main.panel.statusArea.quickSettings.menu.close({animate: false});
             this._panel.menu.open();
@@ -471,10 +472,10 @@ export class FocusFeature {
     }
 
     _queueEndingPopup() {
-        if (Main.sessionMode.currentMode !== 'user' || this._panel.menu.isOpen && this._announcedEnding)
+        if (!isUserSession(Main.sessionMode) || this._panel.menu.isOpen && this._announcedEnding)
             return;
         this._once('ending-popup', 0, () => {
-            if (this.model.state !== 'ending' || Main.sessionMode.currentMode !== 'user')
+            if (this.model.state !== 'ending' || !isUserSession(Main.sessionMode))
                 return;
             Main.panel.statusArea.quickSettings.menu.close({animate: false});
             this._panel.menu.open();
@@ -537,7 +538,7 @@ export class FocusFeature {
 
     _syncSession() {
         this._positionChip();
-        const user = Main.sessionMode.currentMode === 'user';
+        const user = isUserSession(Main.sessionMode);
         if (!user) {
             this._hidingForLock = true;
             this._panel.menu.close({animate: false});

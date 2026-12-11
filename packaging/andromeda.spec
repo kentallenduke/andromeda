@@ -1,7 +1,8 @@
 # Fedora 45 / GNOME Shell 51
 Name:           andromeda
 Version:        1
-Release:        1%{?dist}
+# Keep this in sync with metadata.json's version.
+Release:        36%{?dist}
 Summary:        Andromeda desktop extension
 License:        GPL-3.0-only AND Apache-2.0 AND MIT AND BSD-3-Clause AND CC-BY-4.0 AND ISC AND LGPL-2.1-or-later AND Unicode-3.0
 Source0:        %{name}-%{version}.tar.gz
@@ -59,6 +60,11 @@ The user session and GDM share the packaged system-wide extension.
 
 %prep
 %autosetup
+metadata_version=$(%{__python3} -I -c 'import json; print(json.load(open("metadata.json"))["version"])')
+if [ "%{release}" != "${metadata_version}%{?dist}" ]; then
+    echo 'RPM Release must match the version in metadata.json.' >&2
+    exit 1
+fi
 tar --zstd -xf %{SOURCE1} -C connect
 
 %build
@@ -67,9 +73,14 @@ tar --zstd -xf %{SOURCE1} -C connect
 
 %install
 %meson_install
+install -Dm0644 /dev/null "%{buildroot}%{_datadir}/andromeda/packaged-rpm"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/andromeda-rambler.py"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/rambler_cleanup.py"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/data/rambler-requirements.txt"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/features/rewriteText.js"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/rewrite.js"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/quickInsertSheet.js"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/clipboardPaste.js"
 # A source checkout can omit either signed browser artifact.
 : > browser-files.list
 if test -f browser/andromeda-stash.crx || test -f browser/andromeda-stash.xpi; then
@@ -97,29 +108,42 @@ dbus-run-session -- %{__python3} -I tools/package-wifi-direct-test.py \
     "%{buildroot}%{_libexecdir}/andromeda-connectd" "$probe_dir"
 
 %post
+if [ -e /run/ostree-booted ]; then
+    # Keep the fixed daily wallpaper in the deployment. The per-machine
+    # calendar service skips its read-only directory when booted.
+    cp -- "%{_datadir}/andromeda/andromeda-outline.xml" "%{_datadir}/backgrounds/andromeda/andromeda-outline.xml" || :
+    # NetworkManager, firewalld and udev read the shipped files at boot.
+    # A fresh layer has no old Wi-Fi grant to migrate; login setup can migrate
+    # an older manual install. Plymouth stays stock.
+    exit 0
+fi
 # Adopt an existing helper copy without retaining permission to delete RPM files.
 rm -f -- "%{_datadir}/gnome-shell/extensions/andromeda@kent/.andromeda-admin-copy"
 rm -f -- "%{_datadir}/sounds/andromeda-os/.andromeda-managed"
 rm -f -- "%{_libexecdir}/andromeda/.andromeda-helper-installed"
+rm -f -- "%{_datadir}/andromeda/andromeda-prism-ember.xml"
+rm -f -- "%{_datadir}/backgrounds/andromeda/andromeda-prism-ember.xml"
+rm -f -- "%{_datadir}/backgrounds/andromeda/prism-light.jxl"
+rm -f -- "%{_datadir}/backgrounds/andromeda/prism-dark.jxl"
+rm -f -- "%{_datadir}/backgrounds/andromeda/ember-light.jxl"
+rm -f -- "%{_datadir}/backgrounds/andromeda/ember-dark.jxl"
 "%{_libexecdir}/andromeda/andromeda-admin" migrate-wifi-direct
 "%{_libexecdir}/andromeda/andromeda-admin" refresh-boot-animation || :
 /usr/bin/nmcli general reload conf || :
 /usr/bin/udevadm trigger --subsystem-match=hidraw --action=change || :
 %firewalld_reload
 %{__python3} -I "%{_libexecdir}/andromeda/wallpaper-calendar.py" \
-    "%{_datadir}/andromeda/andromeda-prism-ember.xml" \
-    "%{_datadir}/backgrounds/andromeda/andromeda-prism-ember.xml" || exit $?
-%{__python3} -I "%{_libexecdir}/andromeda/wallpaper-calendar.py" \
     "%{_datadir}/andromeda/andromeda-outline.xml" \
     "%{_datadir}/backgrounds/andromeda/andromeda-outline.xml"
 
 %preun
+# rpm-ostree does not run this on removal. Run Uninstall in Andromeda first.
 if [ "$1" -eq 0 ]; then
     "%{_libexecdir}/andromeda/andromeda-admin" purge --package-erase || "%{_libexecdir}/andromeda/andromeda-admin" remove || :
 fi
 
 %postun
-if [ "$1" -eq 0 ]; then
+if [ "$1" -eq 0 ] && [ ! -e /run/ostree-booted ]; then
     %firewalld_reload
     /usr/bin/nmcli general reload conf || :
 fi
@@ -130,21 +154,17 @@ fi
 %{_datadir}/gnome-shell/extensions/andromeda@kent/
 %{_datadir}/glib-2.0/schemas/20_andromeda.gschema.override
 %dir %{_datadir}/backgrounds/andromeda
-%{_datadir}/backgrounds/andromeda/prism-light.jxl
-%{_datadir}/backgrounds/andromeda/prism-dark.jxl
-%{_datadir}/backgrounds/andromeda/ember-light.jxl
-%{_datadir}/backgrounds/andromeda/ember-dark.jxl
+%{_datadir}/backgrounds/andromeda/andromeda-outline-day.jxl
 %{_datadir}/backgrounds/andromeda/prism-beta-outline-light.jxl
 %{_datadir}/backgrounds/andromeda/prism-beta-outline-dark.jxl
 %{_datadir}/backgrounds/andromeda/ember-beta-outline-light.jxl
 %{_datadir}/backgrounds/andromeda/ember-beta-outline-dark.jxl
-%ghost %attr(0644,root,root) %{_datadir}/backgrounds/andromeda/andromeda-prism-ember.xml
 %ghost %attr(0644,root,root) %{_datadir}/backgrounds/andromeda/andromeda-outline.xml
 %{_datadir}/gnome-background-properties/andromeda.xml
 %{_datadir}/sounds/andromeda-os/
 %{_datadir}/icons/Andromeda/
 %dir %{_datadir}/andromeda
-%{_datadir}/andromeda/andromeda-prism-ember.xml
+%{_datadir}/andromeda/packaged-rpm
 %{_datadir}/andromeda/andromeda-outline.xml
 %dir %{_libexecdir}/andromeda
 %{_libexecdir}/andromeda/andromeda-admin
@@ -162,6 +182,14 @@ fi
 %endif
 /usr/libexec/andromeda/andromeda-stash-host
 /usr/libexec/andromeda/andromeda-update
+/usr/libexec/andromeda/promote.sh
+/usr/libexec/andromeda/promote.py
+/usr/libexec/andromeda/release-notes.py
+/usr/libexec/andromeda/promotion-notify.js
+%{_datadir}/applications/org.gnome.Andromeda.Promotion.desktop
+%{_datadir}/dbus-1/services/org.gnome.Andromeda.Promotion.service
+%{_userunitdir}/andromeda-promote.service
+%{_userunitdir}/andromeda-promote.timer
 /etc/chromium/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 /etc/opt/chrome/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 %config(noreplace) /etc/opt/chrome/policies/managed/00-andromeda-stash.json

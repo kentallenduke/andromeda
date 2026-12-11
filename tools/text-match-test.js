@@ -26,10 +26,12 @@ const start = source.indexOf('    _buildSettingsIndex(');
 const body = source.slice(start, source.indexOf('\n    }', start) + '\n    }'.length);
 const drawer = new Function('settingsSearchItems', `return {${body}};`)(settingsSearchItems);
 const ids = searchIndex => searchIndex.map(({item}) => item.id).join();
-const withoutPython = SETTINGS_INDEX.filter(entry => !entry.requiresNautilusPython);
-assert(withoutPython.length < SETTINGS_INDEX.length && ids(settingsSearchItems(false)) === withoutPython.map(entry => entry.id).join(),
+// Promotion rows show only to the owner, so the drawer leaves them out.
+const searchable = SETTINGS_INDEX.filter(entry => entry.aboutSection !== 'promotion');
+const withoutPython = searchable.filter(entry => !entry.requiresNautilusPython);
+assert(withoutPython.length < searchable.length && ids(settingsSearchItems(false)) === withoutPython.map(entry => entry.id).join(),
     'the settings index excludes Nautilus Python entries when unavailable');
-assert(ids(settingsSearchItems(true)) === SETTINGS_INDEX.map(entry => entry.id).join(),
+assert(ids(settingsSearchItems(true)) === searchable.map(entry => entry.id).join(),
     'the settings index preserves the catalog order');
 for (const hasNautilusPython of [false, true]) {
     drawer._buildSettingsIndex(hasNautilusPython);

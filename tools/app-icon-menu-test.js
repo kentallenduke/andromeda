@@ -5,10 +5,12 @@ import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 
 import {appIcon, appIsCustomized} from '../lib/appIconOverrides.js';
+import {NORMAL} from '../lib/taskbarGeometry.js';
 import {APP_MENU_EDGE_MARGIN, appIconMenuPosition, appMenuIcon,
     FILES_USER_DIRECTORIES, filesMenuPlaces, filesMenuTrash} from '../lib/appIconMenu.js';
 import {desktopChanged, desktopHost, io, setDesktopHost, watchDesktop} from '../lib/desktopStore.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -474,8 +476,8 @@ function trashFeature(context) {
     // Run the actual lifecycle's Trash setup/teardown without building Shell UI.
     const enable = method('enable').split(drawer ? '        this.isOpen' : '        this._panelInsetStyles')[0];
     const disable = method('disable').split(drawer ? '        this._touchClose' : '        this._phoneOffSource')[0];
-    const Feature = new Function('Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen',
-        `return class {${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(Gio, menuMain, confirmTrash, () => {});
+    const Feature = new Function('isUserSession', 'Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen',
+        `return class {${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(isUserSession, Gio, menuMain, confirmTrash, () => {});
     const feature = new Feature();
     feature.enable();
     return feature;
@@ -536,7 +538,7 @@ const actions = new Function('Gio', 'GLib', 'Shell', 'Main', 'global', 'isHidden
         customizeCalls.push(args);
     }}}, DBusCallFlags: Gio.DBusCallFlags},
     GLib, menuShell, menuMain, menuGlobal, isHiddenPlayerWindow, {warn: message => customizeWarnings.push(message)});
-const {Menu} = new Function('AppMenu', 'PopupMenu', 'St', 'Clutter', 'Gio', 'desktopHost', 'watchDesktop',
+const {Menu} = new Function('isUserSession', 'AppMenu', 'PopupMenu', 'St', 'Clutter', 'Gio', 'desktopHost', 'watchDesktop',
     'appMenuIcon', 'GroupedMenu', 'MenuTray', 'menuItemHasIcon', 'setMenuItemIcon',
     'Main', 'GLib', 'global', 'io', 'FILES_USER_DIRECTORIES', 'filesMenuPlaces', 'filesMenuTrash',
     'queryTrashCount',
@@ -546,7 +548,7 @@ const {Menu} = new Function('AppMenu', 'PopupMenu', 'St', 'Clutter', 'Gio', 'des
     'const settingsWindowTitle = "Andromeda";\n' +
     taskbarSource.slice(taskbarSource.indexOf('let shortcutsExpanded ='), taskbarSource.indexOf('const TaskbarAppButton ='))
         .replace('export class', 'class') + '\nreturn {Menu: TaskbarAppMenu};')(
-    AppMenu, popup, st, menuClutter, Gio, desktopHost, watchDesktop, appMenuIcon, GroupedMenu, MenuTray, menuItemHasIcon, setMenuItemIcon,
+    isUserSession, AppMenu, popup, st, menuClutter, Gio, desktopHost, watchDesktop, appMenuIcon, GroupedMenu, MenuTray, menuItemHasIcon, setMenuItemIcon,
     menuMain, menuGLib, menuGlobal, menuIo, FILES_USER_DIRECTORIES, filesMenuPlaces, filesMenuTrash, queryCount,
     {StateType: {HORIZONTAL: 1}}, APP_MENU_EDGE_MARGIN, appIconMenuPosition,
     menuGObject, {EllipsizeMode: {END: 1}}, appIcon, currentApp, watchAppIdentity, appIsCustomized,
@@ -1476,7 +1478,7 @@ for (const edge of ['left', 'bottom', 'right']) {
     }};
     const phone = {_enabled: true, close(animate) { assert(animate === false, 'phone panel closes immediately'); phoneClosed++; },
         openPreferences() { preferences++; }};
-    const bar = {...barMethods, phone: new Actor(), _menuAnchor: {}, _menuSide: `side-${edge}`,
+    const bar = {...barMethods, _sizes: NORMAL, phone: new Actor(), _menuAnchor: {}, _menuSide: `side-${edge}`,
         _finishAlignmentSlide() {},
         _phoneGlow: new Actor({visible: true, opacity: 255}),
         _phoneAlertFill: new Actor({visible: true, opacity: 255}),
@@ -2001,7 +2003,7 @@ const windows = Array.from({length: 3}, () => new Actor({get_frame_rect: () => (
 const app = new Actor({get_name: () => 'Test app'});
 const {_restingButtonPosition} = new Function(
     `return {${taskbarSource.match(/^    _restingButtonPosition\([\s\S]*?^    }/m)[0]}};`)();
-const previewBar = {monitorIndex: 0, y: 1024, _restingButtonPosition, _slideOffset: () => 0, _finishAlignmentSlide() {}};
+const previewBar = {_sizes: NORMAL, monitorIndex: 0, y: 1024, _restingButtonPosition, _slideOffset: () => 0, _finishAlignmentSlide() {}};
 const button = new Actor({app, accessible_name: 'Test app', mapped: true, width: 48, _bar: previewBar});
 const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol, get_state: () => state});
 {

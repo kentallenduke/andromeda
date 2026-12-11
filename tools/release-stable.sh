@@ -83,6 +83,10 @@ if ! $yes; then
     esac
 fi
 
+if [[ ${RELEASE_STABLE_TESTING-} != 1 ]]; then
+    exec 9>"${XDG_RUNTIME_DIR:-/run/user/$UID}/andromeda-push.lock"
+    flock -n 9 || die 'Another Andromeda publish is already running.'
+fi
 if ! output=$(git -c http.followRedirects=false -c core.abbrev=no push --no-recurse-submodules \
     --no-follow-tags --porcelain --force-with-lease="$ref:$parent" "$public" "$new:$ref"); then
     printf '%s\n' "$output" >&2

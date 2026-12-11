@@ -4,7 +4,9 @@ import GObject from 'gi://GObject';
 import {DESK_NAME_PENCIL_SIZE, deskNameContents, deskNameWidth} from '../lib/deskNameGeometry.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {defaultDeskName, deskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
+import {editWhileFocused} from '../lib/entryFocus.js';
 import {halfPackBounds, halfSessionRegion, oppositeSide, snapAssistCandidates, visibleTiles} from '../lib/overviewSnap.js';
+import {MAX_DESKS} from '../lib/tidyDesks.js';
 
 const assert = (condition, message = 'assertion failed') => {
     if (!condition)
@@ -315,7 +317,7 @@ feature._instantHalfExit = false;
 
 // Own shortcut eligibility and registration, including the Super-key path.
 const desks = read('features/desks.js');
-const modelBindings = {isHiddenPlayerWindow, deskName, isDefaultDeskName, limitDeskName};
+const modelBindings = {isHiddenPlayerWindow, deskName, isDefaultDeskName, limitDeskName, MAX_DESKS};
 const loadModel = (main, world) => new Function('Main', 'global', ...Object.keys(modelBindings),
     `${plain(desks)}\nreturn DesksFeature;`)(main, world, ...Object.values(modelBindings));
 const DesksFeature = loadModel(Main, global);
@@ -665,17 +667,18 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
             const owner = args.pop();
             owner.emitters?.add(this);
             for (let i = 0; i < args.length;) {
-                this.signals.set(this.next++, {name: args[i++], callback: args[i++], owner});
-                if (typeof args[i] === 'number')
-                    i++;
+                const name = args[i++], callback = args[i++];
+                const flags = typeof args[i] === 'number' ? args[i++] : 0;
+                this.signals.set(this.next++, {name, callback, owner, after: Boolean(flags & GObject.ConnectFlags.AFTER)});
             }
         }
-        connect(name, callback) {
+        connect(name, callback, after = false) {
             assert(name !== 'map' && name !== 'unmap', 'GNOME 51 has no actor map/unmap signals');
             const id = this.next++;
-            this.signals.set(id, {name, callback});
+            this.signals.set(id, {name, callback, after});
             return id;
         }
+        connect_after(name, callback) { return this.connect(name, callback, true); }
         disconnectObject(owner) {
             for (const [id, record] of this.signals) {
                 if (record.owner === owner)
@@ -684,10 +687,12 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         }
         emit(name, ...args) {
             let result;
-            for (const record of [...this.signals.values()]) {
-                if (record.name === name)
-                    result = record.callback(this, ...args);
-            }
+            const handlers = [...this.signals.values()].filter(record => record.name === name);
+            for (const record of handlers.filter(record => !record.after))
+                result = record.callback(this, ...args);
+            this.classHandlers?.[name]?.();
+            for (const record of handlers.filter(record => record.after))
+                result = record.callback(this, ...args);
             return result;
         }
     }
@@ -709,6 +714,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         _init(props = {}) {
             Object.assign(this, {children: [], actions: new Set(), opacity: 255, visible: true, mapped: true, text: ''}, props);
             this.clutter_text = new Signals();
+            this.clutter_text.has_key_focus = () => stage.key_focus === this.clutter_text;
         }
         add_action(action) { this.actions.add(action); }
         remove_action(action) { this.actions.delete(action); }
@@ -808,7 +814,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     const themeContext = {scale_factor: 1};
     let watchedDash = null;
     let rtl = false;
-    const deps = {...bindings, Main: {overview, layoutManager, uiGroup}, global: world, DeskIcon: Actor,
+    const deps = {...bindings, Main: {overview, layoutManager, uiGroup, sessionMode: new Signals()}, global: world, DeskIcon: Actor, editWhileFocused,
         deferIconScales(dash) {
             assert(!watchedDash);
             watchedDash = dash;
@@ -821,7 +827,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
             Settings: {get: () => settings},
             Side: {TOP: 1}, ThemeContext: {get_for_stage: () => themeContext}},
         Clutter: {...Clutter, ClickGesture, EventType, BUTTON_SECONDARY: 3, PickMode: {REACTIVE: 1},
-            KEY_Menu: 0xff67, KEY_F10: 0xffc7, ModifierType: {SHIFT_MASK: 1},
+            KEY_Menu: 0xff67, KEY_F10: 0xffc7, KEY_Return: 0xff0d, KEY_Escape: 0xff1b, ModifierType: {SHIFT_MASK: 1, CONTROL_MASK: 2},
             ActorBox, ActorAlign: {CENTER: 1}, BindCoordinate: {ALL: 1}, BindConstraint: class {},
             TextDirection: {RTL: 1}, get_default_text_direction: () => rtl ? 1 : 0},
         Shell: {util_set_hidden_from_pick: (actor, hidden) => { actor.hiddenFromPick = hidden; }},
@@ -840,6 +846,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     const desks = {_wmSettings: wm, _mutterSettings: mutter, count: 2, getName: index => ['One', 'Two'][index],
         _deskWindows() { windowScans++; return deskWindows; }};
     const p = new PerfOverview(desks, {path: '/test', _features: new Map()}, routing);
+    p._deskAi = {canSuggest: () => false, canTidy: () => false, beginRename: () => null, disable() {}};
     let interceptorWrites = 0;
     const controller = Object.assign(new Actor(), {_text: {set_input_interceptor() { interceptorWrites++; }},
         reset() { this.searchActive = false; }});
@@ -1080,8 +1087,9 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     stage.set_key_focus = focus => {
         if (stage.key_focus === focus)
             return;
-        stage.key_focus?.emit('key-focus-out');
+        const previous = stage.key_focus;
         stage.key_focus = focus;
+        previous?.emit('key-focus-out');
         focus?.emit('key-focus-in');
         stage.emit('notify::key-focus');
     };
@@ -1100,6 +1108,8 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     });
     desks.renameDesk = () => { commits++; };
     one.entry.clutter_text.set_cursor_position = () => {};
+    one.entry.clutter_text.classHandlers = {'key-focus-out': () =>
+        assert(one.entry.clutter_text.editable, 'Clutter releases IM focus while the desk name stays editable')};
     one.entry.clutter_text.contains = actor => actor === one.entry.clutter_text;
     one.entry.add_child(one.entry.clutter_text);
     one.entry.grab_key_focus = () => stage.set_key_focus(one.entry.clutter_text);
@@ -1222,6 +1232,29 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     stage.set_key_focus(preview); // Tab or an explicit focus change still commits.
     assert(!p._editing && !one.entry.clutter_text.editable && commits === 1 && preview._overlayShown,
         'leaving the entry commits and restores normal preview chrome/focus handling');
+    stage.set_key_focus(null);
+
+    p._deskAi.canSuggest = p._deskAi.canTidy = () => true;
+    p._refreshCardMenu(one);
+    assert(one.menu.items[1] === one.suggestItem && one.suggestItem.visible &&
+        one.menu.items.at(-1) === one.tidyItem && one.tidyItem.visible, 'The two model actions are in spec order');
+    let suggestion;
+    p._deskAi.beginRename = () => suggestion = new Actor();
+    p._deskAi.suggestName = () => { one.entry.text = 'Model name'; };
+    p._deskAi.endRename = () => { suggestion.destroy(); return true; };
+    for (const confirm of [false, true]) {
+        p._beginRename(one);
+        assert(one.suggestChip === suggestion && one.entry.clutter_text.has_key_focus(), 'The model chip keeps the entry focused');
+        const handled = one.entry.clutter_text.emit('key-press-event', {
+            get_key_symbol: () => deps.Clutter.KEY_Return, get_state: () => ModifierType.CONTROL_MASK,
+        });
+        assert(handled === Clutter.EVENT_STOP && one.entry.text === 'Model name', 'Control+Enter invokes Suggest from the entry');
+        if (confirm)
+            one.entry.clutter_text.emit('activate');
+        else
+            stage.set_key_focus(preview);
+        assert(!p._editing && !one.suggestChip && commits === (confirm ? 2 : 1), 'A model name only commits on explicit confirmation');
+    }
     stage.set_key_focus(null);
 
     wire("        global.stage.connectObject('notify::key-focus'", '        this._controls._searchController.connectObject');

@@ -2,6 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {phoneView, PhonePairing, pairingNotification} from '../lib/phoneState.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const checks = {available: true, missing: [], soft: []};
@@ -58,8 +59,8 @@ class Notification {
 }
 const main = {sessionMode: {currentMode: 'user', disconnectObject() {}}, messageTray: {add() {}}};
 const source = read('features/phone.js').replace(/^import .*;\n/gm, '').replace('export const PhoneFeature', 'const PhoneFeature');
-const Feature = new Function('GObject', 'Gio', 'GLib', 'Main', 'MessageTray', 'PhonePairing', 'phoneView', 'pairingNotification',
-    `${source}\nreturn PhoneFeature;`)({Object: Signals, registerClass: (_meta, cls) => cls}, Gio, GLib, main,
+const Feature = new Function('isUserSession', 'GObject', 'Gio', 'GLib', 'Main', 'MessageTray', 'PhonePairing', 'phoneView', 'pairingNotification',
+    `${source}\nreturn PhoneFeature;`)(isUserSession, {Object: Signals, registerClass: (_meta, cls) => cls}, Gio, GLib, main,
     {Source, Notification}, PhonePairing, phoneView, pairingNotification);
 const extension = {path: root.get_path(), _features: new Map()};
 const feature = new Feature();

@@ -8,6 +8,7 @@ import {CloseDialog} from 'resource:///org/gnome/shell/ui/closeDialog.js';
 import {InhibitShortcutsDialog} from 'resource:///org/gnome/shell/ui/inhibitShortcutsDialog.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {PHONE_APP_ID, alertSoundName, callNotificationDeviceId, dialogSound, notificationSound} from '../lib/alertSounds.js';
 import {DISABLED, disposeSoundTheme, themeSound, themeSoundPath} from '../lib/soundTheme.js';
 
@@ -200,7 +201,7 @@ export class AlertSoundsFeature {
     }
 
     _notificationRequested(notification, alreadySeen) {
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || !isUserSession(Main.sessionMode))
             return;
         const now = GLib.get_monotonic_time() / 1000;
         // GJS freezes console.warn. The synchronous notify() / notifyError()
@@ -265,7 +266,7 @@ export class AlertSoundsFeature {
     }
 
     _ringAllowed(source = this._ringSource) {
-        return ['user', 'unlock-dialog'].includes(Main.sessionMode.currentMode) &&
+        return (isUserSession(Main.sessionMode) || Main.sessionMode.currentMode === 'unlock-dialog') &&
             this._allowed('notification') &&
             (source?.policy.showBanners ?? this._notificationSettings.get_boolean('show-banners'));
     }
@@ -374,9 +375,8 @@ export class AlertSoundsFeature {
         if (!kind || !this._enabled)
             return false;
         const ring = category === 'ring';
-        const mode = Main.sessionMode.currentMode;
         const phone = ring || kind === 'hangup';
-        if (mode !== 'user' && !(phone && mode === 'unlock-dialog'))
+        if (!isUserSession(Main.sessionMode) && !(phone && Main.sessionMode.currentMode === 'unlock-dialog'))
             return false;
         if (!(ring ? this._ringAllowed() : this._allowed(category)))
             return false;

@@ -10,6 +10,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {appIcon} from '../lib/appIconOverrides.js';
 import {watchAppIdentity} from '../lib/appIdentity.js';
 import {stableTree} from '../lib/a11y.js';
@@ -414,7 +415,7 @@ class CaptureShelf extends St.BoxLayout {
         this._area = captureWorkArea(Main.layoutManager, this._monitorIndex) ?? this._area;
         const monitorIndex = Main.layoutManager.monitors[this._monitorIndex]
             ? this._monitorIndex : Main.layoutManager.primaryIndex;
-        const hasTaskbar = Main.sessionMode.currentMode === 'user' &&
+        const hasTaskbar = isUserSession(Main.sessionMode) &&
             this._feature._settings.get_boolean('taskbar-enabled');
         const bar = hasTaskbar ? this._feature._extension._features.get('taskbar')?.getBarActor(monitorIndex) ?? null : null;
         if (bar !== this._taskbar) {

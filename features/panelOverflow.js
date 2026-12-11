@@ -10,6 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {HoverTooltip} from '../lib/hoverTooltip.js';
 import {addCompactButton} from '../lib/compactCircle.js';
 import {PanelLeaveCopy} from '../lib/leaveCopy.js';
@@ -383,7 +384,7 @@ export class PanelOverflowFeature {
     _canAnimateItem(record, requireMapped = false) {
         if (!record.isFocus)
             return true;
-        return Main.sessionMode.currentMode === 'user' && !Main.layoutManager.primaryMonitor?.inFullscreen &&
+        return isUserSession(Main.sessionMode) && !Main.layoutManager.primaryMonitor?.inFullscreen &&
             (!requireMapped || record.focusIcon?.mapped === true);
     }
 

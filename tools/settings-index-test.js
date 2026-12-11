@@ -8,9 +8,10 @@ import Gtk from 'gi://Gtk?version=4.0';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import * as ShortcutCatalog from '../lib/shortcutCatalog.js';
 import {deskSwitcherPlacement} from '../lib/desksSettings.js';
+import {installedGreeterDirectory} from '../lib/greeterTheme.js';
 import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
 import {matchItems} from '../lib/textMatch.js';
-import {ASSISTANTS} from '../lib/assistants.js';
+import {ASSISTANTS, assistantIcon} from '../lib/assistants.js';
 import {formatMinute, scheduleSubtitle, wallpaperScheduleFile} from '../lib/darkThemeSchedule.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from '../lib/quickShare.js';
@@ -168,10 +169,11 @@ const Adw = {PreferencesPage: Node, PreferencesGroup: Node, PreferencesRow: Row,
 const gtk = {Button, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport,
     Scale, Adjustment: Node, GestureClick: Node, ToggleButton, SearchEntry, MenuButton: Node,
     ListBox, ListBoxRow: Node, SelectionMode: {NONE: 0}, PropagationPhase: Gtk.PropagationPhase,
+    Entry: Node, EventControllerFocus: Node, SignalListItemFactory: Node, InputPurpose: {URL: 0},
     EventControllerKey: class extends Node { get_current_event() { return this.event; } },
     accelerator_parse: Gtk.accelerator_parse, accelerator_get_label: Gtk.accelerator_get_label, accelerator_name: Gtk.accelerator_name,
     DrawingArea: class extends Node { set_draw_func(draw) { this.draw = draw; } queue_draw() { this.redraw = true; } },
-    AccessibleProperty: {LABEL: 0},
+    AccessibleProperty: {LABEL: 0}, AccessibleRole: {PRESENTATION: 0},
     StringList: {new: labels => labels},
     Align: {CENTER: 0, START: 1, END: 2}, Orientation: {HORIZONTAL: 0, VERTICAL: 1}, Justification: {CENTER: 0},
     PositionType: {BOTTOM: 0}, CssProvider: class { load_from_string() {} },
@@ -304,18 +306,40 @@ try {
         }
         destroy() { this.destroyed = true; }
     }
+    class PromotionPreferences {
+        constructor() {
+            this.group = new Node({title: 'Dev', visible: false});
+            for (const row of SETTINGS_INDEX.filter(entry => entry.aboutSection === 'promotion'))
+                this.group.add(new Row({title: row.title, subtitle: row.subtitle}));
+        }
+        destroy() {}
+    }
     const gdk = Object.create(Gdk, {Display: {value: {get_default: () => ({})}}});
     const ShortcutPreferences = new Function('Adw', 'Gdk', 'Gio', 'Gtk', ...Object.keys(ShortcutCatalog),
         stripImports(read('prefsShortcuts.js')).replace('export class ', 'class ') + '\nreturn ShortcutPreferences;')(
         Adw, gdk, gio, gtk, ...Object.values(ShortcutCatalog));
+    const {loopbackModelReady, parseServerAddress, pickModel} = await import('../lib/localModel.js');
+    const localChecks = [];
+    const {assistantIconFactory, bindRewriteAvailability, localModelRows} = new Function('Adw', 'Gio', 'Gtk', 'assistantIcon',
+        'checkLocalModels', 'loopbackModelReady', 'parseServerAddress', 'pickModel',
+        stripImports(read('lib/localModelPreferences.js')).replaceAll('export ', '') +
+        '\nreturn {assistantIconFactory, bindRewriteAvailability, localModelRows};')(
+        Adw, Gio, gtk, assistantIcon, async (settings, operation) => {
+            localChecks.push(operation);
+            await Promise.resolve();
+            if (!operation.is_cancelled())
+                settings.set_boolean('local-model-ready', true);
+            return {server: {name: 'Ollama'}, models: [{id: 'qwen3-vl:4b', vision: true}]};
+        }, loopbackModelReady, parseServerAddress, pickModel);
     const Pages = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'GObject', 'Gtk', 'Config',
         'runChecks', 'parsePretend', 'snapAnimationScale', 'visionStatusFile', 'visionSubtitle', 'PhoneDevices', 'GalaxyView',
         'formatMinute', 'scheduleSubtitle', 'wallpaperScheduleFile', 'PowerSaverWatch', 'hasNautilusPython', 'stashInstalled',
         'adminArgv', 'AdminHelperError', 'adminHelperUpdateNotice', 'CONNECT_BUS_NAME', 'CONNECT_OBJECT_PATH',
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
-        'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
-        'deskSwitcherPlacement', 'ShortcutPreferences', 'createClockPicker', 'Hct', 'hexFromArgb',
+        'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'PromotionPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
+        'deskSwitcherPlacement', 'ShortcutPreferences', 'createClockPicker', 'Hct', 'hexFromArgb', 'installedGreeterDirectory',
+        'assistantIconFactory', 'bindRewriteAvailability', 'localModelRows',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
         Adw, gdk, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
@@ -325,9 +349,10 @@ try {
         'Fast transfers without shared Wi-Fi', () => () => {}, () => true, async () => false,
         () => new Promise(resolve => { finishPermissionCheck = resolve; }), () => false,
         cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null,
-        UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
+        UpdatesPreferences, PublishPreferences, PromotionPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
         deskSwitcherPlacement, ShortcutPreferences,
-        () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}), Hct, hexFromArgb);
+        () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}), Hct, hexFromArgb, installedGreeterDirectory,
+        assistantIconFactory, bindRewriteAvailability, localModelRows);
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     // GDM's unconfigured path does no IO; boot's helper fails before spawning anything.
     const build = () => {
@@ -350,7 +375,7 @@ try {
             // The hidden, untitled login helper warning is a status line, not a setting.
             const statusLine = widget.visible === false && !widget.title;
             if (widget instanceof Row && widget.name !== 'update-status' &&
-                widget.title !== 'Author' && !statusLine)
+                widget.title !== 'Author' && widget.title !== 'UX/UI feedback' && !statusLine)
                 rows.push({page, row: widget});
             for (const child of widget.children) walk(child, page);
         };
@@ -375,14 +400,19 @@ try {
     const [aboutHeader] = aboutPage.children[0].children;
     const [, titleRow] = aboutHeader.children;
     const [aboutTitle, betaTag] = titleRow.children;
-    assert(aboutTitle.label === 'Andromeda' && betaTag.label === 'Beta' && betaTag.css_classes.includes('andromeda-tag'),
-        'the About header shows a Beta tag next to Andromeda');
+    assert(aboutTitle.label === 'Andromeda' && betaTag.label === 'Nightly' && betaTag.css_classes.includes('andromeda-tag'),
+        'the About header shows a Nightly tag next to Andromeda');
     assert(aboutPage.children.map(group => group.title).join('|') ===
-        '|Updates|Details|Developer|Publish update|Reset and uninstall' && !aboutPage.children.at(-2).visible,
-    'updates follow the header, publishing is hidden below Developer mode and Reset and uninstall comes last');
+        '|Updates|Dev|Details|Credits|Developer|Publish update|Reset and uninstall' && !aboutPage.children.at(-2).visible,
+    'Dev follows Updates, Credits follows Details, publishing is hidden below Developer mode and Reset and uninstall comes last');
     const details = aboutPage.children.find(group => group.title === 'Details');
     assert(details.children.map(row => row.title).join('|') === 'Version|Author|GNOME Shell|Extension ID|System info',
         'System info follows Extension ID in the About Details group');
+    const credits = aboutPage.children.find(group => group.title === 'Credits');
+    const [feedback] = credits.children;
+    assert(credits.children.length === 1 && feedback.title === 'UX/UI feedback' &&
+        feedback.subtitle === 'Kent Duke, Justin W, Shane C, Brynn N, Kevin D and Kaden',
+    'Credits contains only the UX/UI feedback row with the credited names');
     const systemInfo = details.children.at(-1);
     assert(systemInfo.activatable_widget instanceof Button && systemInfo.children.includes(systemInfo.activatable_widget),
         'the System info row activates its suffix button');
@@ -431,7 +461,7 @@ try {
             first.accelerator === '<Super>b' && separator.label === 'or' && second.accelerator === '<Alt>c',
         'both shortcut rows show live keycaps without disabled entries');
     }
-    for (const id of ['clipboard-shortcut', 'drop-in-shortcuts', 'dictation-shortcut', 'glint-shortcut']) {
+    for (const id of ['clipboard-shortcut', 'drop-in-shortcuts', 'dictation-shortcut', 'glint-shortcut', 'rewrite-shortcut']) {
         const entry = SETTINGS_INDEX.find(entry => entry.id === id);
         const row = rows.find(({page, row}) => page.name === entry.page && row.title === entry.title).row;
         assert(row.activatable && !(row instanceof EntryRow) && row.name === id,
@@ -604,7 +634,7 @@ try {
     customSettings.reset('name');
     windowBindings.reset('switch-windows');
     shellBindings.reset('switch-to-application-9');
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 11',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === metadata['version-name'],
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();
@@ -734,8 +764,8 @@ try {
     const glintGroup = glintPage.children[1];
     assert(glintGroup.title === '' && !glintGroup.children.some(row => row instanceof ExpanderRow) &&
         glintGroup.children[0] instanceof SwitchRow &&
-        glintGroup.children.map(row => row.title).join('|') ===
-            'Use Glint|Wiggle to start|Cursor wiggling sensitivity|Keyboard shortcut|Assistant|Run Glint setup again|Vision processor',
+        glintGroup.children.filter(row => row.visible !== false).map(row => row.title).join('|') ===
+            'Use Glint|Wiggle to start|Cursor wiggling sensitivity|Keyboard shortcut|Assistant|Rewrite selected text|Run Glint setup again|Vision processor',
     'Glint settings are always expanded as top-level rows in order');
     checks.magicAvailable = false;
     checks.magicReason = 'Glint unavailable in fixture';
@@ -743,10 +773,10 @@ try {
     const unavailableGroup = unavailableGlint.widgets.find(page => page.name === 'glint').children[1];
     const [unavailableUseGlint, ...unavailableDependents] = unavailableGroup.children;
     assert(unavailableUseGlint instanceof SwitchRow && !unavailableUseGlint.sensitive &&
-        !unavailableUseGlint.active && !unavailableUseGlint.boundKey &&
-        unavailableUseGlint.subtitle === 'Glint unavailable in fixture' &&
-        unavailableDependents.every(row => !row.sensitive),
-    'when Glint is unavailable, Use Glint is unbound and insensitive with its reason and every row after it is insensitive');
+        !unavailableUseGlint.active && unavailableUseGlint.subtitle === 'Glint unavailable in fixture' &&
+        unavailableDependents.find(row => row.title === 'Assistant').sensitive &&
+        unavailableDependents.filter(row => row.title !== 'Assistant').every(row => row.visible === false || !row.sensitive),
+    'When web engines are unavailable, Assistant can still select a local model');
     unavailableGlint.pages.destroy();
     checks.magicAvailable = true;
     delete checks.magicReason;
@@ -757,21 +787,22 @@ try {
         ['material you', 'colors-from'], ['hue', 'custom-color'],
         ['quick share', 'quick-share'], ['nearby share', 'quick-share'],
         ['quickshare', 'quick-share'], ['swoop', 'quick-share'],
-        ['keyboard shortcuts', 'keyboard-shortcuts'], ['launch', 'custom-shortcuts'],
-        ['tips', 'tips-nudges'],
+        ['keyboard shortcuts', 'keyboard-shortcuts'], ['launch', 'custom-shortcuts'], ['rephrase', 'rewrite-shortcut'],
+        ['tips', 'tips-nudges'], ['compact', 'bar-size'], ['dense', 'bar-size'],
     ]) {
         assert(matchItems(SETTINGS_INDEX, phrase, 3, entry => entry.title, entry => entry.keywords)
             .some(entry => entry.id === id), `whole-query keyword finds its row: ${phrase}`);
     }
     assert(SETTINGS_INDEX.filter(entry => entry.choices).map(entry => entry.id).sort().join() ===
         ['colors-from', 'color-style', 'shell-color-style', 'apps-color-style', 'color-contrast', 'dark-theme-schedule',
-            'resize-placeholder', 'web-search-engine', 'restore-apps', 'taskbar-position'].sort().join(),
-    'only the ten inline choice rows expose choices');
+            'resize-placeholder', 'web-search-engine', 'restore-apps', 'taskbar-position', 'bar-size'].sort().join(),
+    'only the eleven inline choice rows expose choices');
     const runtimeSubtitles = new Map([
         ['dark-theme', 'Will turn off automatically at sunrise'],
         ['dark-theme-schedule', 'Uses your location in Weather, or your time zone'],
         ['dark-theme-start-time', ''], ['dark-theme-end-time', ''],
         ['wiggle-to-start', 'Off while Shake to find cursor is on'],
+        ['rewrite-shortcut', 'Rewrite needs a model server on this computer'],
         ['desktop-folder', '/fixture/Desktop'], ['version', metadata['version-name'] ?? String(metadata.version)],
         ['gnome-shell-version', '51'], ['extension-id', metadata.uuid],
         ['system-info', 'Copy your device, system and displays for a bug report'],
@@ -829,6 +860,14 @@ try {
             settings.set_value(entry.key, saved);
         }
         const required = [...(row.sensitiveKeys ?? [])];
+        if (entry.id === 'rewrite-shortcut') {
+            assert(!row.sensitive, 'Rewrite is insensitive before the model server is ready');
+            required.push('local-model-ready');
+        }
+        if (['glint-local-model', 'glint-local-server'].includes(entry.id)) {
+            assert(!row.visible, `${entry.id} is hidden with a website assistant`);
+            required.push('magic-pointer-assistant=local');
+        }
         if (['shell-color-style', 'apps-color-style'].includes(entry.id)) {
             const saved = settings.get_value('dynamic-color-style');
             settings.set_string('dynamic-color-style', 'standard');
@@ -891,11 +930,71 @@ try {
             `requires matches preferences sensitivity, visibility and parent expanders: ${entry.id}`);
     }
     for (const {page, row} of rows) {
-        if (page === hotCorners || page === keyboard)
+        if (page === hotCorners || page === keyboard || row.name === 'glint-local-status')
             continue;
         assert(SETTINGS_INDEX.filter(entry => entry.page === page.name && entry.title === row.title).length === 1,
             `real row has exactly one index entry: ${page.name}/${row.title}`);
     }
+    const [assistantRow, modelRow, addressRow, statusRow, rewriteRow] = glintGroup.children.slice(4, 9);
+    const selectedItem = {position: 0, item: {string: 'ChatGPT'}};
+    assistantRow.factory.emit('setup', selectedItem);
+    assistantRow.factory.emit('bind', selectedItem);
+    const selectedIcon = selectedItem.child.get_first_child();
+    assert(selectedIcon.gicon.get_file().get_basename() === 'chatgpt-symbolic.svg' &&
+        selectedIcon.pixel_size === 20 && selectedIcon.get_next_sibling().label === 'ChatGPT',
+    'The selected row binds the model item and displays its symbolic icon');
+    assert(assistantRow.model.at(-1) === 'Local model' && !modelRow.visible && !addressRow.visible && !statusRow.visible,
+        'Local model is last and its rows start hidden');
+    const checksBefore = localChecks.length;
+    assistantRow.map();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert(settings.get_boolean('local-model-ready') && !statusRow.visible && localChecks.length === checksBefore + 1,
+        'Opening Glint while a web assistant is selected discovers the local model with its rows hidden');
+    assert(rewriteRow.sensitive && rewriteRow.subtitle === '', 'Automatic local discovery enables Rewrite');
+    settings.set_string('magic-pointer-assistant', 'local');
+    assert(modelRow.visible && addressRow.visible && statusRow.visible, 'Local model rows appear when selected');
+    statusRow.map();
+    assert(statusRow.title === 'Connected to Ollama' && modelRow.model[0] === 'Automatic (qwen3-vl:4b)',
+        'The hidden rows remember the discovered automatic model');
+    assert(localChecks.length === checksBefore + 1, 'Showing local model rows does not trigger a second check');
+    const addressEntry = addressRow.activatable_widget;
+    addressEntry.text = 'ftp://models.example';
+    addressEntry.emit('activate');
+    assert(settings.get_string('local-model-server') === '' && addressEntry.css_classes.includes('error'),
+        'Invalid address text is never saved');
+    addressEntry.text = 'https://models.example:4321/v1';
+    addressEntry.emit('activate');
+    assert(settings.get_string('local-model-server') === 'https://models.example:4321' &&
+        statusRow.title === 'Your selections are sent to models.example' &&
+        statusRow.subtitle.includes('Desk suggestions and Tidy desks send window titles to models.example'),
+        'Remote address is normalized and the status explains where desk window titles go');
+    assert(!settings.get_boolean('local-model-ready') && !rewriteRow.sensitive &&
+        rewriteRow.subtitle === 'Rewrite needs a model server on this computer',
+    'Changing the server clears readiness and Rewrite explains why it is disabled');
+    assistantRow.unmap();
+    assert(localChecks.length === checksBefore + 2 && localChecks.at(-1).is_cancelled(),
+        'Leaving Glint cancels the pending address check');
+    assistantRow.map();
+    assert(localChecks.length === checksBefore + 3, 'Reopening Glint starts one new check');
+    await Promise.resolve();
+    await Promise.resolve();
+    assert(settings.get_boolean('local-model-ready') && !rewriteRow.sensitive &&
+        rewriteRow.subtitle === 'Rewrite needs a model server on this computer' && statusRow.subtitle.startsWith('Connected to Ollama\n'),
+    'A successful remote check keeps Rewrite disabled and updates the Glint status');
+    addressEntry.text = 'http://[::1]:11434';
+    addressEntry.emit('activate');
+    assert(!rewriteRow.sensitive, 'The new loopback address waits for its own readiness check');
+    await Promise.resolve();
+    await Promise.resolve();
+    assert(rewriteRow.sensitive && rewriteRow.subtitle === '', 'A ready loopback address enables Rewrite');
+    assistantRow.unmap();
+    settings.reset('local-model-ready');
+    settings.reset('local-model-server');
+    settings.reset('magic-pointer-assistant');
+    statusRow.title = 'No model server found';
+    statusRow.subtitle = '';
+    print('Glint local preferences: assistant, visibility, discovery, model choice, address validation and privacy PASS');
     assert(!SETTINGS_INDEX.some(entry => entry.key === 'popup-blur-enabled'), 'removed Blur row stays absent');
     // Hidden custom-color rows are static and indexed; paired device rows are runtime data.
     phoneList = [{id: 'phone-1', name: 'Runtime phone', paired: true}];

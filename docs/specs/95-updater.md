@@ -610,3 +610,9 @@ the group below, "Also in this update", lists any other newer releases (in place
 there are none). "See tip" links stay only for tips the installed build has (`visibleTips`). Showing the page in
 update mode doesn't write `tips-seen-version`. `--whats-new` without `--releases` returns the page to the
 installed notes. Home's "What's new in …" link and the New badges keep using the installed notes.
+
+## Rev 9 (2026-12-10) — Dev channel and nightly promotion
+
+[Spec 122](122-dev-channel.md) supersedes the channel visibility and Developer mode rules above. Public beta
+keeps the `stable` value, and Dev uses `branch` with master as its default. About checks private repository
+access when it opens. Verified installs record their commit, time and channel for the nightly preparation job.

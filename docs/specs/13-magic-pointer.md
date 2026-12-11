@@ -1719,3 +1719,54 @@ Not changed: a window opened by the `Target.createTarget` fallback is a normal b
 Glint's active fill follows the rounded 24sp highlight height from spec 120, with a 24px minimum.
 Its width fits the glyph plus 8px and is at least its height. The shader rounds the ends with a
 radius of half the current height. At the default text size the fill is 24 × 24px with a 12px radius.
+
+## *Rev AW* Local models, and a color icon for each assistant (user decisions 2026-12-09, built 2026-12-10)
+Glint can ask a model the user already runs on this computer: Ollama, LM Studio or the llama.cpp server. Andromeda doesn't install or run models. Nothing changes for anyone who
+doesn't choose it. (Grok stays out; the older sentences naming it are history. No API keys and no keyring.)
+
+### The client (`lib/localModel.js`: Gio, GLib and Soup only; used by the Shell, prefs and the helper)
+- **Where:** `local-model-server` (s, default empty). Empty tries `http://127.0.0.1` on 11434 (Ollama), 1234 (LM Studio) and 8080 (llama.cpp), all at once, 700 ms each, first in that order that
+  answers as one of the three. A set address (`http` or `https`, host and optional port; a path is dropped) is tried alone with 3 s.
+- **Which kind**, and which models read images: Ollama `/api/tags` then `/api/show` (`capabilities` includes `vision`, and `completion`); LM Studio `/api/v0/models` (`type` is `vlm`, or
+  `llm` for text only); llama.cpp `/props` (`modalities.vision`) with `/v1/models`. Any other server that answers `/v1/models` counts as generic and its models as unknown, shown and usable.
+  Embedding models are left out.
+- **Which model:** `local-model-name` (s, default empty). Empty, or a model that's gone, means the first of those installed, by family: qwen3-vl, qwen2.5vl, gemma3, llama3.2-vision, mistral-small,
+  minicpm-v, llava, then any other that reads images. Text-only jobs (specs 12 and 18 will use this client) accept any model and prefer the same one.
+- **Asking:** POST `/v1/chat/completions`, `stream: true`; images as PNG data URLs at most 1568 px on the long side, at most 4. Ollama also gets `keep_alive: '5m'` (through its own `/api/chat`
+  if the OpenAI route ignores it). Server-sent events parsed incrementally as UTF-8 across chunk edges. `<think>…</think>` and `reasoning_content` are never shown as the answer. No total time limit, because a slow computer is
+  slow; 120 s without any byte, or 15 s without a connection, is an error. Canceling closes the connection at once, which makes these servers stop generating.
+- **Checked only on demand:** when Glint's settings open, when Glint's setup opens, or when a question is asked. Never in the background, never at login. No redirects followed. No proxy for loopback.
+- Errors are one of: no server, no model, can't read images, interrupted. Server text goes only to the log.
+
+### The answer: a small window, the way the web assistants work
+Sending closes Glint's overlay and opens an answer window in the same place the web assistant's window would. It's a separate GTK program (`magic-pointer-local.js`, `gjs -m`, GTK4 and Adwaita) started
+through the same helper code as `magic-pointer-web.js`: one JSON request per line on stdin, the same readiness, placement, focus, animation, one-window reuse and shutdown. Streaming text never runs inside the
+Shell, the rest of the desktop stays usable while a model thinks, and text selection, screen readers, Large Text and right-to-left come from GTK.
+- **Window:** 420 × 560 logical px, resizable, title "Glint", headerbar with the model's name as the subtitle and a menu: Copy answer, New question (clears the conversation), Glint settings. Colors follow light and dark and the
+  user's accent the way Andromeda's other GTK windows do.
+- **Content:** the selection's thumbnails and the question as a message at the end side, the answer below it at the start side, scrolling to follow new text until the user scrolls up. While nothing has arrived: a spinner and
+  "Thinking…". A **Stop** button replaces Send while it runs.
+- **Answer text:** selectable, with a small Markdown subset: paragraphs, bold, italic, inline code, code blocks (monospace, own Copy button, horizontal scroll), bulleted and numbered lists, headings as bold. Anything else shows as typed. Never markup from the model:
+  everything is escaped or set through text tags, links are plain text, nothing is fetched or opened.
+- **Follow-up:** an entry at the bottom, "Ask a follow-up"; Enter sends; the conversation (with the images) is sent again each time. Escape or closing the window stops the model and forgets everything. Nothing is saved to disk; the
+  hand-off's image files are deleted once read.
+- **Ask <assistant> instead:** a button under the finished or failed answer, one per website assistant in a menu ("Ask Gemini instead"); it sends the same images and question through the existing web hand-off and closes the window.
+- **Failures**, as a status page in the window: "Your local model isn't running" / "Start Ollama, LM Studio or a llama.cpp server, then try again"; "No model that can read images" / "Download a vision model in your model server"; "The answer stopped" / "Your model server closed the connection". Each has **Try again** and the Ask instead menu.
+
+### Choosing it
+- `lib/assistants.js` gets a fourth entry `{id: 'local', name: 'Local model'}`, with its own green palette, `ask: 'your local model'`, and no `webUrl`. `magic-pointer-assistant` gets the choice `local`. Every `webUrl`, sign-in, desktop-entry and site-icon path must skip it.
+- **Settings › Glint:** the Assistant row lists Local model last, always. When it's chosen, three rows follow: **Model** (the models found, "Automatic" first with the model it means), **Server address** (an entry, "Automatic" when empty; invalid text isn't saved), and a status row:
+  "Connected to Ollama", "No model server found" with the subtitle "Start Ollama, LM Studio or a llama.cpp server" and a **Check again** button. With an address that isn't this computer, the status row says "Your selections are sent to ${host}".
+- **Glint setup:** the assistant step lists Local model only if a server answers while that step is open (or it's already chosen). Choosing it skips the sign-in step. The privacy sentence becomes "Your selections stay on this computer" (or names the host).
+- The overlay's hints read "Point and select to ask your local model" and "Ask your local model".
+
+### Color icons
+- `icons/assistants/{gemini,chatgpt,claude,local}.svg`, in full color (ChatGPT's follows light or dark), are shown 20 px beside each name in Settings' Assistant row and Glint setup's list. Decorative: the accessible name stays the assistant's name. `NOTICE.md` says the three logos are their owners' trademarks and where the files came from.
+- The local icon is Andromeda's own: a rounded chip with four-point sparkle in the palette's green. No server's branding.
+
+### Checks
+- `tools/local-model-test.js`: a fake server (Soup.Server on a free loopback port) for each kind: detection order, vision detection, model choice, streaming with split UTF-8 and split lines, think blocks, cancellation closes the connection, every error, no redirect followed, address validation, loopback detection.
+- A display-free test of the Markdown parser (`lib/miniMarkdown.js`), hostile input included.
+- `PROBE_MODE` never contacts a real server: the client refuses any address but the probe's own.
+- Probe `glintLocal` with a fake server: choose Local model, select, send; the window opens in the hand-off place, the streamed answer is complete, a follow-up carries the history, Stop stops, server gone shows the failure page, and the window closes with Glint off. Also the overlay's hint text and the setup list with and without a server.
+- `tools/local-model-bench.js <folder of PNGs> [model…]`: for the real-model test on the user's desktop. Prints, per image and model, seconds to the first word, words per second and the answer. Run by hand only.

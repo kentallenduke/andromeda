@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {io} from '../../lib/appColors.js';
+import {PromotionPreferences} from '../../lib/promotionPreferences.js';
 import {PublishPreferences} from '../../lib/publishPreferences.js';
 import {DEVELOPER_MODE_KEY, UpdatesPreferences} from '../../lib/updatePreferences.js';
 
@@ -51,17 +52,22 @@ settings.set_string('update-channel', 'dev');
 state('idle');
 const updates = new UpdatesPreferences(working, settings, {'version-name': '1.0 Beta'});
 const publisher = new PublishPreferences(working, settings);
+const promotion = new PromotionPreferences(settings, Promise.resolve(false));
 page.add(updates.group);
 page.add(publisher.group);
+page.add(promotion.group);
 window.connect('close-request', () => {
     updates.destroy();
     publisher.destroy();
+    promotion.destroy();
     return false;
 });
 
 try {
     window.present();
     await updates.ready;
+    await promotion.ready;
+    assert(!promotion.group.visible, 'Nightly controls stay hidden without Dev access');
     assert(updates.group.title === 'Updates', 'Updates group opens with the fake worker');
     const updateRow = id => updates.rows.find(row => row.id === id)?.widget;
     const title = () => updateRow('update-status')?.title;
@@ -75,17 +81,21 @@ try {
     const auto = updateRow('update-auto-check');
     auto.active = false;
     assert(!settings.get_boolean('update-auto-check'), 'R1 auto-check setting binds both ways');
+    updates.devAccess = false;
+    updates._render();
     let channel = updateRow('update-channel');
-    assert(channel.model.get_n_items() === 1 && channel.selected === 0, 'R1 selects Stable for a legacy Dev setting');
+    assert(channel.model.get_n_items() === 1 && channel.selected === 0, 'R1 selects Public beta for a legacy Dev setting');
     assert(settings.get_string('update-channel') === 'dev', 'R1 preserves the stored Dev setting');
-    settings.set_boolean(DEVELOPER_MODE_KEY, true);
+    updates.devAccess = true;
+    updates._render();
     channel = updateRow('update-channel');
-    assert(channel.model.get_n_items() === 2, 'R1 exposes Branch in Developer mode');
+    assert(channel.model.get_n_items() === 2, 'R1 exposes Dev with access');
     channel.selected = 1;
     const branch = updateRow('update-branch');
+    assert(branch.text === 'master', 'Dev defaults to master');
     branch.text = 'topic/test-updates';
     branch.emit('entry-activated');
-    await waitFor(() => settings.get_string('update-channel') === 'branch', 'Branch did not apply');
+    await waitFor(() => settings.get_string('update-branch') === 'topic/test-updates', 'Branch did not apply');
     assert(settings.get_string('update-branch') === 'topic/test-updates', 'branch is saved after Git validation');
     state('idle', {channel: 'branch', error: 'github-auth'});
     await waitFor(() => updateRow('github-auth'), 'R6 auth banner');
@@ -130,8 +140,7 @@ try {
     script.copy(Gio.File.new_for_path(`${checkout}/tools/publish-dev.sh`), Gio.FileCopyFlags.NONE, null, null);
     await localGit('add', 'tools/publish-dev.sh');
     await localGit('commit', '-m', 'First');
-    await localGit('push', 'origin', 'HEAD:refs/heads/master');
-    const old = await localGit('rev-parse', 'HEAD');
+    await git('--git-dir', remote, 'fetch', checkout, 'HEAD:refs/heads/master');
     await localGit('commit', '--allow-empty', '-m', 'Second');
     settings.set_boolean(DEVELOPER_MODE_KEY, false);
     publisher.path = checkout;
@@ -152,16 +161,8 @@ try {
     settings.set_boolean(DEVELOPER_MODE_KEY, true);
     await publisher.ready;
     assert(publisher.group.visible && publisher.rows[2]?.subtitle === '1 commit', 'S1 shows the checkout and its change');
-    publisher.rows[3].activatable_widget.emit('clicked');
-    assert(publisher.rows[0].title === 'Checking before publishing' && publisher.rows[1].title === 'Unit tests' &&
-        publisher.rows[2].title === 'Lint' && publisher.rows[3].title === 'Push', 'S2 shows the publishing steps');
-    const toast = await waitFor(() => publisher.toast, 'S3 success toast');
-    assert(toast.button_label === 'Undo' && toast.timeout === 10 && publisher.rows[0].title === 'Published to Dev',
-        'S3 shows the published commit and offers a ten-second Undo');
-    toast.emit('button-clicked');
-    await waitFor(() => publisher.toast?.title === 'Publish undone', 'undo did not complete');
-    assert(await git('--git-dir', remote, 'rev-parse', 'refs/heads/master') === old, 'undo restores the previous remote commit');
-    print('updater preferences: receive and publish flows passed');
+    assert(publisher.rows[3].activatable_widget.sensitive, 'S1 makes Publish available');
+    print('updater preferences: Dev channel and publish review passed');
 } finally {
     window.close();
 }

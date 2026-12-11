@@ -9,6 +9,7 @@ import {parseManifest, parseLayout, parseAction, pickLayout, relativePath, treeS
 import {packageProcess, runCommand, userWidgetRoot, widgetCache, packageHelper} from '../lib/widgets/thirdPartyIO.js';
 import {singleLineText} from '../lib/widgets/text.js';
 import {noteAttributes} from '../lib/notesRender.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -199,11 +200,11 @@ const {allocateScaled, widgetContentScale} = new Function('Clutter',
     `${plain('lib/widgets/resizeLayout.js')}; return {allocateScaled, widgetContentScale};`)(clutter);
 const fakeGLib = {PRIORITY_DEFAULT_IDLE: 0, SOURCE_REMOVE: false,
     idle_add(_priority, callback) { const id = ++timerId; timers.set(id, {callback}); return id; }, source_remove: id => timers.delete(id)};
-const actorModule = new Function('global', 'St', 'GObject', 'Atk', 'Clutter', 'Gio', 'GLib', 'Pango', 'Shell', 'Main', 'ModalDialog',
+const actorModule = new Function('isUserSession', 'global', 'St', 'GObject', 'Atk', 'Clutter', 'Gio', 'GLib', 'Pango', 'Shell', 'Main', 'ModalDialog',
     'accessible', 'column', 'label', 'openUri', 'loadImage', 'pickLayout', 'treeShape', 'RADII', 'TYPE_SCALE',
     'packageProcess', 'widgetCache', 'allocateScaled', 'widgetContentScale', 'RevealBounds', 'RoundedBoxClip', 'meterInk', 'paintMeter', 'liveAppIcon', 'singleLineText',
     'softLineBreaks', `${plain('lib/widgets/declarative.js')}; return {DeclarativeWidget, MissingWidget};`)(
-    {stage: {}}, st, {registerClass}, {StateType: {HORIZONTAL: 1}}, clutter, Gio, fakeGLib, Pango,
+    isUserSession, {stage: {}}, st, {registerClass}, {StateType: {HORIZONTAL: 1}}, clutter, Gio, fakeGLib, Pango,
     {AppSystem: {get_default: () => ({lookup_app: () => null})}}, {sessionMode: {currentMode: 'user'}}, {},
     actor => actor, props => new Actor(props), label, () => {}, () => {}, pickLayout, treeShape, RADII, TYPE_SCALE,
     packageProcess, widgetCache, allocateScaled, widgetContentScale, class {}, class {}, () => {}, () => {},
@@ -474,11 +475,11 @@ const cleaned = [], pickerWarnings = [];
 const pickerClutter = {ActorAlign: {START: 0, CENTER: 1, END: 2, FILL: 3}, Orientation: {HORIZONTAL: 0, VERTICAL: 1},
     FixedLayout: class {}, TextDirection: {RTL: 1}, get_default_text_direction: () => 0};
 const pickerMain = {layoutManager: {primaryMonitor: {}}, sessionMode: {currentMode: 'user'}};
-const {WidgetPicker, PreviewViewport, INSTALL} = new Function('St', 'GObject', 'Atk', 'Clutter', 'Gio', 'GLib', 'Pango', 'Main', 'Switch',
+const {WidgetPicker, PreviewViewport, INSTALL} = new Function('isUserSession', 'St', 'GObject', 'Atk', 'Clutter', 'Gio', 'GLib', 'Pango', 'Main', 'Switch',
     'thirdPartyWidgets', 'allWidgets', 'parseManifest', 'parseLayout', 'installLabel', 'DeclarativeWidget',
     'packageProcess', 'userWidgetRoot', 'widgetCache', 'deleteTree', 'console', 'global',
     `${plain('features/widgetPicker.js')}; return {WidgetPicker, PreviewViewport, INSTALL};`)(
-    {...st, Bin: Actor}, {registerClass}, {StateType: {HORIZONTAL: 1, CHECKED: 2}, Role: {SWITCH: 1}},
+    isUserSession, {...st, Bin: Actor}, {registerClass}, {StateType: {HORIZONTAL: 1, CHECKED: 2}, Role: {SWITCH: 1}},
     pickerClutter, Gio, fakeGLib, Pango, pickerMain,
     class extends Actor {
         _init(state) { super._init(); this.state = state; }
@@ -604,8 +605,8 @@ assert(cleaned.length === cleanupsBeforeLeaving + 1 && cleaned.at(-1) === '/tmp/
 picker.selectApp(INSTALL);
 const sessionCallback = read('features/desktop.js').match(/Main\.sessionMode\.connectObject\('updated', (async \(\) => \{[\s\S]*?\n        \}), this\);/)[1];
 const sessionEvents = [];
-const onSessionUpdated = new Function('Main', 'thirdPartyWidgets', `return ${sessionCallback};`).call(
-    {_enabled: true, _generation: 1, _syncInput() {}}, pickerMain,
+const onSessionUpdated = new Function('isUserSession', 'Main', 'thirdPartyWidgets', `return ${sessionCallback};`).call(
+    {_enabled: true, _generation: 1, _syncInput() {}}, isUserSession, pickerMain,
     {rescan: () => fallback.rescan(), refresh: event => sessionEvents.push(event), cancelCommands: () => sessionEvents.push('cancel')});
 holdScans = true;
 const unlocking = onSessionUpdated();

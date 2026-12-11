@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {isUserSession} = require('../lib/sessionMode.js');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const plain = file => read(file).replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
 const GObject = {ConnectFlags: {AFTER: 1}};
@@ -187,8 +188,8 @@ function fixture(scale = 1, alwaysShow = true) {
         St: {Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}, Widget: Actor},
         Main, GLib, global, sessionExit, WINDOW_ANIMATION_TIME,
         adjustAnimationTime: ms => ms * settings.slow_down_factor};
-    const Feature = new Function(...Object.keys(bindings),
-        `${plain('lib/topBars.js')}\n${plain('features/fullscreenBars.js')}\nreturn FullscreenBarsFeature;`)(...Object.values(bindings));
+    const Feature = new Function('isUserSession', ...Object.keys(bindings),
+        `${plain('lib/topBars.js')}\n${plain('features/fullscreenBars.js')}\nreturn FullscreenBarsFeature;`)(isUserSession, ...Object.values(bindings));
     const taskbarSource = read('features/taskbar.js');
     const autohide = taskbarSource.match(/^    _enableAutohide\([\s\S]*?^    }/m)[0];
     const enableAutohide = new Function('Main', 'global', 'St', 'GObject',
@@ -201,7 +202,7 @@ function fixture(scale = 1, alwaysShow = true) {
         getBarActor(index) { return this._bars[index]; },
         queuePanelInset() { this.insetSyncs++; },
         _appSystem: {get_running: () => []}, _drawer() {}, _clearIconGeometry() {}, hideTooltip() {},
-        _cancelDrags() {}, _restoreBarStacking() {}, _syncPanelInset() {}, _syncStyle() {},
+        _cancelDrags() {}, _restoreBarStacking() {}, _syncWorkspaceSwitcherMargins() {}, _syncPanelInset() {}, _syncStyle() {},
         _syncApps() {}, queueApps() {}, syncVisibility() {}, _stopWindowTitleUpdates() {}};
     const features = new Map([['taskbar', taskbar]]);
     const extension = {_features: features};

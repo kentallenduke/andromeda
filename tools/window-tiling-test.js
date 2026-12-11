@@ -13,6 +13,7 @@ const {default: Gio} = await import('gi://Gio');
 const {default: GLib} = await import('gi://GLib');
 const {taskbarFilletRects} = await import('../lib/taskbarGeometry.js');
 const {appWindowRadius} = await import('../lib/appWindowShape.js');
+const {normalizeSessionMode} = await import('../lib/sessionMode.js');
 
 function assert(value, message = 'assertion failed') {
     if (!value)
@@ -288,7 +289,7 @@ const {LayoutPicker, pickerGeometry, pickerShadowAtlases, pickerState, pickerPar
         return actor.shadow ??= params;
     }, actor => { delete actor.shadow; });
 
-const monitor = {x: -1000, y: 200, width: 1001, height: 801, inFullscreen: false};
+const monitor = {index: 0, x: -1000, y: 200, width: 1001, height: 801, inFullscreen: false};
 const area = {x: -1000, y: 236, width: 1001, height: 709};
 const expected = {
     left: {x: -1000, y: 236, width: 500, height: 709},
@@ -700,7 +701,7 @@ let activeWorkspace = {};
 workspaces.get_active_workspace = () => activeWorkspace;
 const bindings = new Map();
 const layout = new Signals();
-layout.monitors = [monitor, {...monitor, x: 1, y: 0}];
+layout.monitors = [monitor, {...monitor, index: 1, x: 1, y: 0}];
 let monitorCount = layout.monitors.length;
 let monitorScales = [1, 1];
 display.get_n_monitors = () => monitorCount;
@@ -1803,7 +1804,7 @@ async function testTilingSettings() {
     const source = read('extension.js');
     const sessionMode = {currentMode: 'user'};
     const methods = source.slice(source.indexOf('    _featureKey('), source.indexOf('    _exportGreeterBlur()'));
-    const extension = new Function('Main', `return new class {${methods}};`)({sessionMode});
+    const extension = new Function('Main', 'normalizeSessionMode', `return new class {${methods}};`)({sessionMode}, normalizeSessionMode);
     extension._runtimeEnabled = true;
     const wantsTiling = () => extension._wantsFeature('window-tiling', ['user']);
     for (const [quarters, snapAssist] of [[true, false], [false, true]]) {
@@ -1811,9 +1812,13 @@ async function testTilingSettings() {
         const {settings, feature, window} = f;
         extension._settings = settings;
         assert(wantsTiling(), 'either setting starts the tiling runtime');
-        sessionMode.currentMode = 'unlock-dialog';
+        Object.assign(sessionMode, {currentMode: 'ubuntu', parentMode: 'user'});
+        assert(wantsTiling(), 'Ubuntu matches a user-only feature');
+        Object.assign(sessionMode, {currentMode: 'unlock-dialog', parentMode: null});
         assert(!wantsTiling(), 'tiling only runs in the user session');
-        sessionMode.currentMode = 'user';
+        Object.assign(sessionMode, {currentMode: 'ubuntu', parentMode: 'user'});
+        assert(wantsTiling(), 'unlocking Ubuntu restores the user-only feature');
+        Object.assign(sessionMode, {currentMode: 'user', parentMode: null});
         assert.equal(feature.canTileQuarter(window), quarters);
         assert.equal(feature.canSnap(window, 'top-left', 0), quarters);
         assert.equal(feature.canSnap(window, 'left', 0), true);
@@ -3917,6 +3922,19 @@ async function run() {
     await settleDividers();
     divider = feature._dividers.get(0);
     assert(divider, 'retiling reforms the pair');
+    const workspace = left.workspace;
+    right.minimized = true;
+    right.emit('notify::minimized');
+    await settleDividers();
+    assert.equal(feature._dividers.size, 0, 'minimizing a half hides the divider');
+    assert.deepEqual(feature.splitPairs([left, right], [workspace]).map(pair => pair.map(window => window.id)),
+        [[left.id, right.id]],
+        'Tidy and Undo still see both halves with a minimized member');
+    assert.deepEqual(feature.splitPairs([left], [workspace]), [], 'an absent half cannot make a pair');
+    right.minimized = false;
+    right.emit('notify::minimized');
+    await settleDividers();
+    divider = feature._dividers.get(0);
     right.move_resize_frame = function (user, x, y, width, height) {
         return rightMove.call(this, user, x - 20, y, width + 20, height);
     };

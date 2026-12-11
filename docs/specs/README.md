@@ -126,6 +126,14 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 
 [Spec 120](120-top-bar-large-text.md) (2026-12-09) makes the top bar follow Large Text: highlights are 24sp tall and the bar grows from 36px only when they need it.
 
+[Spec 122](122-dev-channel.md) adds a Dev channel gated by private-repository access and an opt-in job that prepares a nightly from a swept, soaked and unheld Dev build. Publishing requires the owner to press Publish.
+
+[Spec 124](124-ubuntu-cachyos.md) (2026-12-10) brings Andromeda to Ubuntu and CachyOS. Section H makes Andromeda recognize Ubuntu's GNOME user session. Ubuntu remains untested pending the VM run.
+
+[Spec 125](125-atomic-fedora.md) (2026-12-10) adds layered RPM installation for atomic Fedora. Silverblue and Bazzite are in testing and haven't been verified yet.
+
+[Spec 126](126-rewrite-selected-text.md) (2026-12-10) adds Super+Shift+W to rewrite selected text with a local model.
+
 ## Workflow (per spec)
 
 When writing or updating a spec, document Andromeda's visible behavior and cite only public
@@ -322,3 +330,5 @@ The one exception, by the user's decision: `drawer-web-suggestions` stays defaul
 
 
 Spec 38 Rev 4 (2026-11-30) adds an opt-in Windows 11 mode to the taskbar (defaults keep the Googlebook look): "Center taskbar items" off lines the apps up from the left (top of a side bar) and opens the drawer above the launcher; "Show window titles" gives one button per window with its title on a bottom bar, falling back to one icon per app, then overflow, when they don't fit.
+
+Spec 123 (2026-12-09) adds compact mode for small screens: a 28 dp top bar and a 36 dp taskbar (Windows 10 "small taskbar buttons" style, Googlebook layout kept). A "Bar size" row picks Automatic (default: compact on monitors 800 logical px tall or less), Normal or Compact. The taskbar never turns compact on its own because it is full. Window titles stay a separate toggle, off by default.

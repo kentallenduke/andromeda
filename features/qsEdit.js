@@ -12,6 +12,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickMenuToggle, QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {holdStable} from '../lib/a11y.js';
 import {deferIconScales} from '../lib/deskIcon.js';
@@ -244,7 +245,7 @@ export class QSEdit {
         this._records = new Map();
         this._seen = new Set(this._settings.get_strv('qs-tiles-seen'));
         this._seenDirty = false;
-        this._stockOrder = this._grid.get_children();
+        this._stockOrder = this._grid.get_children().filter(child => child !== this._owner._buildRow);
         this._stockColumns = this._grid.layout_manager.nColumns;
         this._laters = new Set();
         this._sources = new Set();
@@ -513,6 +514,8 @@ export class QSEdit {
     }
 
     _track(actor) {
+        if (actor === this._owner._buildRow)
+            return;
         if (this._records.has(actor)) {
             this._watchSpan(this._records.get(actor));
             return;
@@ -1053,7 +1056,7 @@ export class QSEdit {
                 return;
             this._installSlot();
             this._owner._syncEditButton?.();
-            this._owner._queueStyleWarmup?.(true);
+            this._owner._queueStyleWarmup?.();
         }
         this._applying = true;
         this._owner._pairNightLight();
@@ -1291,7 +1294,7 @@ export class QSEdit {
     }
 
     enter() {
-        if (!this._enabled || this._dead || this.editing || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || this._dead || this.editing || !isUserSession(Main.sessionMode))
             return;
         this._owner._powerMenu?.close();
         this._owner._details?._closePages();
@@ -1356,7 +1359,7 @@ export class QSEdit {
                     if (this._pageBuild.next().done) {
                         this._pageBuild = null;
                         if (this._pageMounted && !this._pageGeometryDirty)
-                            this._owner._queueStyleWarmup?.(true);
+                            this._owner._queueStyleWarmup?.();
                         break;
                     }
                 }
@@ -1369,7 +1372,7 @@ export class QSEdit {
             if (!this._pageMounted)
                 this._insertPage();
             else
-                this._owner._queueStyleWarmup?.(true);
+                this._owner._queueStyleWarmup?.();
         }
         return !!this._owner._canWarmStyle();
     }
@@ -1465,7 +1468,7 @@ export class QSEdit {
     _insertPage() {
         this._slot.insert_child_below(this._page, this._slot.get_last_child());
         this._pageMounted = true;
-        this._owner._queueStyleWarmup?.(true);
+        this._owner._queueStyleWarmup?.();
     }
 
     _refreshPage() {
@@ -1482,7 +1485,7 @@ export class QSEdit {
                 // Finish the build synchronously when entry beats the idle.
             }
             this._pageBuild = null;
-            this._owner._queueStyleWarmup?.(true);
+            this._owner._queueStyleWarmup?.();
         }
         this._syncPageGeometry();
     }

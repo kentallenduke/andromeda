@@ -1,6 +1,7 @@
 // Display/session-bus free: gjs -m tools/session-exit-test.js
 import Gio from 'gi://Gio';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -253,10 +254,10 @@ const path = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get
 const source = new TextDecoder().decode(path.load_contents(null)[1]);
 const shellPid = 9000;
 let soundDuration = 1500;
-const {SessionExit, sessionExitHooks, sessionExit: sharedExit, playSessionExit} = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'Meta', 'Shell',
+const {SessionExit, sessionExitHooks, sessionExit: sharedExit, playSessionExit} = new Function('isUserSession', 'Atk', 'Clutter', 'Gio', 'GLib', 'Meta', 'Shell',
     'St', '_', 'Main', 'ModalDialog', 'Signals', 'global', 'logError', 'soundWait', 'playLogoutSound',
     'isHiddenPlayerWindow', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {SessionExit, sessionExitHooks, sessionExit, playSessionExit};')(
-    {StateType: {HORIZONTAL: 0}}, {AnimationMode: animationModes, BindConstraint, BindCoordinate: bindCoordinates, Timeline},
+    isUserSession, {StateType: {HORIZONTAL: 0}}, {AnimationMode: animationModes, BindConstraint, BindCoordinate: bindCoordinates, Timeline},
     {Subprocess: {new() { throw new Error('a test must never launch kill'); }}, SubprocessFlags: {NONE: 0},
         Credentials: class { get_unix_pid() { return shellPid; } }},
     glib, {WindowType: types}, {ActionMode: actionModes, WindowTracker: {get_default: () => ({get_window_app: window =>

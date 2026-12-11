@@ -5,6 +5,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {cubicBezier} from '../lib/easing.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.get_child('lib/unlockAnimation.js').load_contents(null)[1]);
@@ -950,8 +951,8 @@ renderHost.finishUnlock();
 assert(laters.size === 1, 'lock completion releases pending grid work');
 
 const dropSource = new TextDecoder().decode(root.get_child('lib/desktopDrop.js').load_contents(null)[1]);
-const syncInput = new Function('Main', `return ({${dropSource.match(/    _syncInput\(\) \{[\s\S]*?\n    \}/)[0]}})._syncInput;`)(
-    {sessionMode, overview: {visible: false}});
+const syncInput = new Function('isUserSession', 'Main', `return ({${dropSource.match(/    _syncInput\(\) \{[\s\S]*?\n    \}/)[0]}})._syncInput;`)(
+    isUserSession, {sessionMode, overview: {visible: false}});
 const dropActor = {remove_clip() { this.clipped = false; }, set_clip() { this.clipped = true; }};
 const dropHost = {_enabled: true, _active: true, _helper: {ready: true,
     window: {get_compositor_private: () => dropActor}}, _host: {dropArea: () => ({width: 100})}};

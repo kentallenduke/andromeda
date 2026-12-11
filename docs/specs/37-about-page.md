@@ -803,3 +803,27 @@ addresses, the EDID serial. The module reads none of the files that hold them (`
   "Andromeda 1.0 Beta 11".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 11`; `tools/tips-model-test.js` expects `Beta 11` and moves
   its newer-release fixtures to Beta 12 and later.
+
+## *Rev 40* nightly-12112026 (user request 2026-12-10: "change from Beta to nightly"; dated 12-11 because the work runs overnight)
+
+The build after 1.0 Beta 11 is named `nightly-12112026`. The work planned for 1.0 Beta 12 and the Ubuntu and CachyOS
+release after it goes into this one build.
+
+- **metadata.json:** `"version": 36`, `"version-name": "nightly-12112026"`. About's Version row, Copy system info and the update
+  notice read it, so they need no change.
+- **Pills:** `RELEASE_TAG` is `Nightly` in `prefsPages.js` (About) and `setup/setupDialog.js` (Welcome).
+- **lib/whatsNew.js:** a `nightly-12112026` release. Each branch that merges into the build adds its own item.
+- **tips/model.js:** the date is MMDDYYYY, which doesn't sort across a new year, so releases compare through
+  `compareVersions()`, year first. A nightly sorts after every `1.0 Beta N`.
+- README, FAQ and published release notes keep saying beta until the build is published.
+- **Test:** `tools/settings-index-test.js`, `tools/setup-test.js` and `tools/tips-model-test.js` expect the new name; the last one
+  also covers date order across a new year.
+
+## *Rev 41* Credits (user request 2026-12-10: credit the people who gave UX/UI feedback)
+
+- The About page gets a **Credits** group right after Details, with one row: title "UX/UI feedback", subtitle
+  "Kent Duke, Justin W, Shane C, Brynn N, Kevin D and Kaden". The names stay as written here; surnames are
+  initials on purpose. The Author row stays.
+- The subtitle wraps, so Large Text grows the row. No settings search entry, like the Author row.
+- The README has the same credit in a Credits section before License.
+- **Test:** `tools/settings-index-test.js` expects the Credits group after Details, with that row and subtitle.

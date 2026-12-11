@@ -7,6 +7,7 @@ import {providerKind, parseDesktopWidgets, ownsInstance, checkUpdateSize,
     providerImagePath, parseProviderLayout, activationParams, UpdateLimiter} from '../lib/widgets/providersModel.js';
 import {ProviderRegistry, ProviderCache, providerConfig, saveProviderConfig, PROVIDER_XML, SERVICE_XML} from '../lib/widgets/providers.js';
 import {packageProcess} from '../lib/widgets/thirdPartyIO.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 const assert = (condition, message) => { if (!condition) throw new Error(message); checks++; };
@@ -197,7 +198,7 @@ const fakeGlobal = {get_current_time: () => 42, create_app_launch_context: (time
 }};
 const renderer = {_alive: true, _context: {}, definition: {provider: true, appId: desktop},
     _subscription: {activate: (id, token) => { activated = {id, token}; }}};
-new Function('action', 'global', 'Shell', 'Main', body).call(renderer, {type: 'activate', id: 'minus'}, fakeGlobal,
+new Function('isUserSession', 'action', 'global', 'Shell', 'Main', body).call(renderer, isUserSession, {type: 'activate', id: 'minus'}, fakeGlobal,
     {AppSystem: {get_default: () => ({lookup_app: () => ({get_app_info: () => ({id: desktop})})})}}, {sessionMode: {currentMode: 'user'}});
 assert(activated.id === 'minus' && activated.token === 'context-token', 'renderer passes activation id and launch token');
 

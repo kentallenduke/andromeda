@@ -14,6 +14,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickMenuToggle, QuickSlider, QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {readBatteryState, paintBattery, batteryIconSize} from './battery.js';
 
 import {batteryModel, peripheralBatteryIcon} from '../lib/batteryModel.js';
@@ -24,6 +25,7 @@ import {QSQuickNote} from './qsQuickNote.js';
 import {destroyFromStockParent, holdStable, stable} from '../lib/a11y.js';
 import {audioDeviceName} from '../lib/audioDevice.js';
 import {acquireOutputIcons} from '../lib/audioIcons.js';
+import {runningBuildLabel} from '../lib/buildLabel.js';
 import {wrapTileLabel, restoreTileLabel, tileLabelsBox} from '../lib/labelMarquee.js';
 import {MotionTrace} from '../lib/motionTrace.js';
 import {peripheralAlertLevel, peripheralBatteryText, peripheralChipScrollValue,
@@ -32,6 +34,7 @@ import {resetPopupAnchor} from '../lib/popupAnchor.js';
 import {PullDownMenu} from '../lib/pullDownMenu.js';
 import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
 import {activateTile} from '../lib/qsTileWatch.js';
+import {quietFocus} from '../lib/quietFocus.js';
 import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {setTimelineBezier} from '../lib/easing.js';
@@ -132,16 +135,31 @@ export class QuickSettingsFeature {
             queueTileLabels();
         }, 'open-state-changed', queueTileLabels, this);
         // Upstream adds its items asynchronously, and other extensions add theirs later.
-        this._grid.connectObject('child-added', (_grid, child) => this._restyle(child),
-            'child-removed', (_grid, child) => {
-                if (this._pendingTileWraps.has(child))
-                    queueTileLabels();
-                if (child === this._nightLight?.brightness)
-                    this._queueEdit();
-            }, this);
+        this._grid.connectObject('child-added', (grid, child) => {
+            this._restyle(child);
+            const row = this._buildRow;
+            if (this._enabled && !this._gridDestroying && this._alive(row) && row !== grid.get_last_child())
+                grid.set_child_above_sibling(row, null);
+        }, 'child-removed', (_grid, child) => {
+            if (this._pendingTileWraps.has(child))
+                queueTileLabels();
+            if (child === this._nightLight?.brightness)
+                this._queueEdit();
+        }, this);
         for (const child of this._grid.get_children())
             this._restyle(child);
         this._setupToolbar();
+        const text = runningBuildLabel(this._extension.metadata);
+        if (text) {
+            const row = this._buildRow = stable(new St.BoxLayout({style_class: 'andromeda-qs-build',
+                x_align: Clutter.ActorAlign.CENTER}));
+            row.add_child(new St.Icon({gicon: new Gio.FileIcon({file: Gio.File.new_for_path(
+                `${this._extension.path}/icons/andromeda-bug-symbolic.svg`)}), y_align: Clutter.ActorAlign.CENTER}));
+            row.add_child(new St.Label({text, y_align: Clutter.ActorAlign.CENTER}));
+            this._watchActors(row);
+            this._grid.add_child(row);
+            this._grid.layout_manager.child_set_property(this._grid, row, 'column-span', 4);
+        }
         this._pinOverlay();
         this._details = new QSDetails(this._menu, {SliderFill, SliderOverlayLayout},
             () => {
@@ -197,7 +215,7 @@ export class QuickSettingsFeature {
                 uiGroup.set_child_above_sibling(top, null);
         }, owner);
 
-        this._styleWarmFocusPending = true;
+        quietFocus(actor, owner);
         this._styleIdleMonitor = global.backend.get_core_idle_monitor();
         const queue = () => this._queueStyleWarmup();
         const resume = () => this._scheduleStyleWarmup();
@@ -213,7 +231,6 @@ export class QuickSettingsFeature {
         pointer.connectObject('notify::mapped', popupMappedChanged, owner);
         const themeChanged = () => {
             this._edit?._invalidatePageGeometry();
-            this._styleWarmFocusPending = true;
             this._queueStaticIcons();
             queue();
         };
@@ -254,11 +271,6 @@ export class QuickSettingsFeature {
         this._menu.connectObject('menu-closed', queue, 'open-state-changed', (_menu, open) => {
             if (!open)
                 resume();
-            else if (this._styleWarmFocus && global.stage.get_key_focus() === actor) {
-                // The popup manager now owns :focus and maps the focused chain.
-                this._styleWarmFocus = false;
-                this._styleWarmFocusPending = false;
-            }
         }, owner);
         connectShellStyle(() => this._queueStaticIcons(), owner);
         this._queueStaticIcons();
@@ -343,18 +355,9 @@ export class QuickSettingsFeature {
             actor.set_style(style);
     }
 
-    _clearStyleWarmFocus(actor) {
-        if (!this._styleWarmFocus)
-            return;
-        this._styleWarmFocus = false;
-        if (this._alive(actor) && global.stage.get_key_focus() !== actor)
-            actor.remove_style_pseudo_class('focus');
-    }
-
-    _queueStyleWarmup(warmFocus = false) {
+    _queueStyleWarmup() {
         if (!this._styleOwner)
             return;
-        this._styleWarmFocusPending ||= warmFocus;
         this._styleWarmStack = [];
         this._scheduleStyleWarmup();
     }
@@ -428,14 +431,6 @@ export class QuickSettingsFeature {
             this._warmStyleMaxHeight(actor);
             if (this._styleWarmStack !== stack || !this._canWarmStyle())
                 return;
-            // Intern the focus chain used by the popup manager, then leave the
-            // unfocused chain applied for the first map.
-            if (this._styleWarmFocusPending && !actor.has_style_pseudo_class('focus')) {
-                this._styleWarmFocus = true;
-                actor.add_style_pseudo_class('focus');
-                if (this._styleWarmStack !== stack || !this._canWarmStyle())
-                    return;
-            }
         }
 
         // Only the DFS indices survive the idle. Rebuild the path to the
@@ -472,11 +467,7 @@ export class QuickSettingsFeature {
         } while (stack.length && GLib.get_monotonic_time() - start < QuickSettingsFeature.#styleWarmSliceUs);
         if (stack.length)
             return;
-        this._styleWarmFocusPending = false;
-        if (this._styleWarmFocus)
-            this._clearStyleWarmFocus(actor);
-        else
-            this._styleWarmStack = null;
+        this._styleWarmStack = null;
     }
 
     _stopStyleWarmup(actor) {
@@ -507,7 +498,6 @@ export class QuickSettingsFeature {
         this._styleIdleWatch = 0;
         this._styleIdleMonitor = null;
         this._styleWarmStack = null;
-        this._clearStyleWarmFocus(actor);
         if (this._alive(actor) && this._styleMaxHeight) {
             const current = actor.get_style();
             const style = this._withoutStyleMaxHeight(current);
@@ -544,7 +534,7 @@ export class QuickSettingsFeature {
             (this._menu?.isOpen === false && this._menu._boxPointer?.mapped))
             return;
         this._restorePendingNightLightTile();
-        if (Main.sessionMode.currentMode === 'user') {
+        if (isUserSession(Main.sessionMode)) {
             if (!this._quickNote) {
                 this._quickNote = new QSQuickNote(this._menu, this._extension);
                 this._quickNote.enable();
@@ -557,7 +547,7 @@ export class QuickSettingsFeature {
                 }
                 this._edit = new QSEdit(this, this._settings, () => this._queueTileLabels());
                 this._edit.enable();
-                this._queueStyleWarmup(true);
+                this._queueStyleWarmup();
             }
         } else {
             resetPopupAnchor(this._menu);
@@ -572,7 +562,7 @@ export class QuickSettingsFeature {
 
     _syncEditButton() {
         if (this._alive(this._editButton))
-            this._editButton.visible = Main.sessionMode.currentMode === 'user' && !!this._edit?._slot;
+            this._editButton.visible = isUserSession(Main.sessionMode) && !!this._edit?._slot;
     }
 
     _queueEdit() {
@@ -640,7 +630,7 @@ export class QuickSettingsFeature {
             this._destroyMedia();
             return;
         }
-        if (Main.sessionMode.currentMode !== 'user' || this._pill)
+        if (!isUserSession(Main.sessionMode) || this._pill)
             return;
         if (!mediaModule) {
             const generation = this._mediaGeneration;
@@ -666,7 +656,7 @@ export class QuickSettingsFeature {
     }
 
     openSound() {
-        if (!this._menu || Main.sessionMode.currentMode !== 'user') return;
+        if (!this._menu || !isUserSession(Main.sessionMode)) return;
         this._edit?.leave(false);
         openQuickSettings(this, this._extension, () => this._details.openPage('Audio'));
     }
@@ -1381,6 +1371,8 @@ export class QuickSettingsFeature {
             return;
         if (this._alive(brightnessSibling) && brightnessSibling.get_parent() === this._grid)
             this._grid.set_child_below_sibling(brightness, brightnessSibling);
+        else if (this._alive(this._buildRow))
+            this._grid.set_child_below_sibling(brightness, this._buildRow);
         else
             this._grid.set_child_above_sibling(brightness, null);
     }
@@ -2012,6 +2004,8 @@ export class QuickSettingsFeature {
         }
         if (this._alive(this._screenshot))
             this._screenshot.destroy();
+        if (this._alive(this._buildRow))
+            this._buildRow.destroy();
         if (this._alive(this._system) && !this._gridDestroying) {
             if (this._alive(this._toolbarContainer))
                 this._system.remove_child(this._toolbarContainer);

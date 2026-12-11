@@ -29,6 +29,8 @@ import {DeskIcon, deferIconScales} from '../lib/deskIcon.js';
 import {DeskNameContents, watchDeskName} from '../lib/deskNameContents.js';
 import {DESK_NAME_PENCIL_SIZE, deskNameWidth} from '../lib/deskNameGeometry.js';
 import {defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
+import {editWhileFocused} from '../lib/entryFocus.js';
+import {isUserSession} from '../lib/sessionMode.js';
 import {RoundedBoxClip} from '../lib/roundedClip.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {addWallpaperBlur, DESKS_SIGMA} from '../lib/wallpaperBlur.js';
@@ -42,6 +44,7 @@ import {SNAP_OUTLINE_TIME, SnapZoneLayer} from '../lib/overviewSnapLayer.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {matches} from '../lib/windowResize.js';
+import {DeskAi} from './deskAi.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 import {WindowTilingFeature} from './windowTiling.js';
 
@@ -90,6 +93,12 @@ const EXIT_FIRST_FRAME_TIMEOUT = 100;
 const logged = new Set();
 const unit = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 const boxAt = (x, y, width, height) => new Clutter.ActorBox({x1: x, y1: y, x2: x + width, y2: y + height});
+function allocateSuggest(chip, left, top, availableWidth, scale) {
+    const [, natural] = chip.get_preferred_width(-1);
+    const width = Math.round(Math.min(natural, availableWidth));
+    const [, height] = chip.get_preferred_height(width);
+    chip.allocate(boxAt(Math.round(left + (availableWidth - width) / 2), Math.round(top + 4 * scale), width, Math.round(height)));
+}
 const accessible = actor => {
     actor.add_accessible_state(Atk.StateType.HORIZONTAL);
     return actor;
@@ -133,11 +142,14 @@ class CardControls extends St.Widget {
     vfunc_allocate(box) {
         this.set_allocation(box);
         const s = unit(), w = box.get_width(), h = box.get_height();
-        const [ring, chip, close] = this.get_children();
+        const [ring, chip, close, suggest] = this.get_children();
         const outset = CARD_RING_OUTSET * s;
         ring.allocate(boxAt(-outset, -outset, w + 2 * outset, h + 2 * outset));
         const [, chipWidth] = chip.get_preferred_width(30 * s);
-        chip.allocate(boxAt(10 * s, 10 * s, Math.min(chipWidth, Math.max(0, w - 50 * s)), 30 * s));
+        const width = Math.min(chipWidth, Math.max(0, w - 50 * s));
+        chip.allocate(boxAt(10 * s, 10 * s, width, 30 * s));
+        if (suggest)
+            allocateSuggest(suggest, 10 * s, 40 * s, width, s);
         close.allocate(boxAt(w - 30 * s, 10 * s, 20 * s, 20 * s));
     }
 });
@@ -180,6 +192,12 @@ export class DesksOverview {
 
     enable() {
         this._enabled = true;
+        this._deskAi = new DeskAi(this._feature, this._extension, this._settings);
+        this._deskAi.enable();
+        Main.sessionMode.connectObject('updated', () => {
+            if (this._editing?.suggestChip && (!isUserSession(Main.sessionMode) || Main.sessionMode.isLocked))
+                this._finishRename(this._editing, false);
+        }, this);
         this._windowParents = new WindowParentWatch(window => {
             this._changedParents.add(window);
             this._queueRefresh();
@@ -435,6 +453,9 @@ export class DesksOverview {
                 const width = thumbnail === editor ? card + 2 * budget : Math.max(card, pillWidth);
                 data.button.allocate(boxAt(Math.round((x1 + x2 - width) / 2),
                     Math.round(y2 + NAME_GAP * s), width, feature._nameHeight));
+                if (data.suggestChip)
+                    allocateSuggest(data.suggestChip, (x1 + x2 - width - 24 * s) / 2,
+                        y2 + NAME_GAP * s + feature._nameHeight, width + 24 * s, s);
                 const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
                 const closeX = rtl ? x1 + 4 * s : x2 - (THUMBNAIL_CLOSE + 4) * s;
                 data.close.allocate(boxAt(closeX, y1 + 4 * s, THUMBNAIL_CLOSE * s, THUMBNAIL_CLOSE * s));
@@ -1188,6 +1209,9 @@ export class DesksOverview {
                     this._stopSnapTrace();
             }
         }, 'hiding', () => {
+            if (this._editing?.suggestChip)
+                this._finishRename(this._editing, false);
+            this._deskAi.closeTidy();
             this._cancelHoverSample();
             this._clearSnapFeedback(true);
             this._releasedPeek = null;
@@ -1245,6 +1269,8 @@ export class DesksOverview {
             return Clutter.EVENT_STOP;
         }, this);
         this._unsubscribe = this._feature.onCountChanged(() => {
+            if (this._editing?.suggestChip && this._workspaceIndex(this._editing.workspace) === null)
+                this._finishRename(this._editing, false);
             this._cancelDeskDrag();
             this._invalidateThumbnails();
             this._queueRefresh();
@@ -1276,9 +1302,19 @@ export class DesksOverview {
         }, 'changed::window-tiling-quarters', () => {
             if (!this._settings.get_boolean('window-tiling-quarters'))
                 this.cancelOverviewSnap();
+        }, 'changed::local-model-ready', () => {
+            if (!this._deskAi.available) {
+                if (this._editing?.suggestChip)
+                    this._finishRename(this._editing, false);
+            } else if (this._editing) {
+                this._addSuggestChip(this._editing);
+            }
+            this._queueRefresh();
         }, 'changed::debug-motion-trace', () => this._syncMotionTrace(), this);
         this._syncMotionTrace();
         global.workspace_manager.connectObject('active-workspace-changed', () => {
+            if (this._editing?.suggestChip && !this._editing.workspace.metaWorkspace)
+                this._finishRename(this._editing, false);
             this._cancelPendingSnap();
             this._clearHalfSession();
             this._cancelDeskDrag();
@@ -4293,6 +4329,8 @@ export class DesksOverview {
         for (const data of this._names.values()) {
             if (data.box === actor) {
                 items.push(data.button, data.close, data.merge);
+                if (data.suggestChip)
+                    items.push(data.suggestChip);
                 if (includeDropRings)
                     items.push(data.drop);
             }
@@ -4461,8 +4499,10 @@ export class DesksOverview {
             const opacityBinding = thumbnail.bind_property('opacity', button, 'opacity', GObject.BindingFlags.SYNC_CREATE);
             thumbnail.connectObject('destroy', () => {
                 this._invalidateThumbnails(box);
-                if (this._editing === data)
+                if (this._editing === data) {
+                    this._removeSuggestChip(data);
                     this._editing = null;
+                }
                 destroyFromStockParent(close);
                 destroyFromStockParent(merge);
                 destroyFromStockParent(drop);
@@ -4486,8 +4526,10 @@ export class DesksOverview {
                 growth.remove_transition('value');
                 if (this._tooltipOwner === button)
                     this._hideTooltip();
-                if (this._editing === data)
+                if (this._editing === data) {
+                    this._removeSuggestChip(data);
                     this._editing = null;
+                }
                 binding.unbind();
                 opacityBinding.unbind();
                 this._names.delete(thumbnail);
@@ -4865,19 +4907,30 @@ export class DesksOverview {
         }, chrome.chip);
         menu.connect('menu-closed', () => this._queueMenuAction(data));
         menu.addAction('Rename', () => this._afterMenu(data, () => this._beginRename(data)));
+        data.suggestItem = menu.addAction('Suggest a name', () => this._afterMenu(data, () => {
+            if (!this._deskAi.canSuggest(this._metaWorkspace(workspace)))
+                return;
+            this._beginRename(data);
+            if (this._editing === data)
+                this._deskAi.suggestName();
+        }));
         data.combine = menu.addAction('', () => this._afterMenu(data,
             () => this._feature.combineDesk(this._workspaceIndex(workspace))));
         data.closeItem = menu.addAction('Close desk and windows', () => this._afterMenu(data,
             () => this._feature.removeDesk(this._workspaceIndex(workspace))));
+        data.tidyItem = menu.addAction('Tidy desks…', () => this._afterMenu(data, () => this._deskAi.openTidy()));
     }
 
     _refreshCardMenu(data) {
         const index = this._workspaceIndex(data.workspace);
         if (index === null)
             return;
+        const workspace = this._metaWorkspace(data.workspace);
         data.combine.label.text = `Combine with ${this._deskName(index > 0 ? index - 1 : 1)}`;
-        data.combine.visible = this._feature.count > 1 && this._feature._deskWindows(data.workspace.metaWorkspace ?? global.workspace_manager.get_active_workspace()).length > 0;
+        data.combine.visible = this._feature.count > 1 && this._feature._deskWindows(workspace).length > 0;
         data.closeItem.visible = this._feature.count > 1;
+        data.suggestItem.visible = this._deskAi.canSuggest(workspace);
+        data.tidyItem.visible = this._deskAi.canTidy();
     }
 
     _queueCard(workspace) {
@@ -4921,22 +4974,28 @@ export class DesksOverview {
         const text = data.entry.clutter_text;
         text.single_line_mode = true;
         text.max_length = DESK_NAME_MAX_LENGTH;
-        text.editable = false;
+        editWhileFocused(data.entry, data.entry);
         text.connect('key-focus-in', () => {
             if (this._workspaceIndex(data.workspace) === null)
                 return;
-            text.editable = true;
             text.set_cursor_position(-1);
         });
-        text.connect('key-focus-out', () => this._finishRename(data));
+        text.connect_after('key-focus-out', () => this._finishRename(data));
         text.connect('activate', () => {
             if (this._workspaceIndex(data.workspace) === null)
                 return;
-            this._finishRename(data);
+            this._finishRename(data, true, true);
             (data.button ?? data.chrome.chip).grab_key_focus();
         });
         text.connect('key-press-event', (_text, event) => {
-            if (this._workspaceIndex(data.workspace) === null || event.get_key_symbol() !== Clutter.KEY_Escape)
+            if (this._workspaceIndex(data.workspace) === null)
+                return Clutter.EVENT_PROPAGATE;
+            const key = event.get_key_symbol();
+            if (data.suggestChip && key === Clutter.KEY_Return && event.get_state() & Clutter.ModifierType.CONTROL_MASK) {
+                this._deskAi.suggestName();
+                return Clutter.EVENT_STOP;
+            }
+            if (key !== Clutter.KEY_Escape)
                 return Clutter.EVENT_PROPAGATE;
             this._finishRename(data, false);
             (data.button ?? data.chrome.chip).grab_key_focus();
@@ -4987,16 +5046,42 @@ export class DesksOverview {
             this._syncNameGrowth(data);
         }
         data.entry.grab_key_focus();
+        this._addSuggestChip(data);
     }
 
-    _finishRename(data, commit = true) {
+    _metaWorkspace(workspace) {
+        return workspace.metaWorkspace ?? global.workspace_manager.get_active_workspace();
+    }
+
+    _addSuggestChip(data) {
+        if (data.suggestChip)
+            return;
+        const chip = this._deskAi.beginRename(this._metaWorkspace(data.workspace), data.entry);
+        if (!chip)
+            return;
+        data.suggestChip = chip;
+        (data.box ?? data.chrome.controls).add_child(chip);
+    }
+
+    _removeSuggestChip(data) {
+        if (!data.suggestChip)
+            return false;
+        data.suggestChip = null;
+        return this._deskAi.endRename();
+    }
+
+    _finishRename(data, commit = true, confirmed = false) {
         if (this._editing !== data)
             return;
-        data.entry.clutter_text.editable = false;
         this._editing = null;
+        const suggested = this._removeSuggestChip(data);
+        const text = data.entry.clutter_text;
+        if (text.has_key_focus())
+            global.stage.set_key_focus(null);
+        text.editable = false;
         this._queueRefresh();
         const index = this._workspaceIndex(data.workspace);
-        if (commit && this._enabled && index !== null && data.entry.text !== data.initialName)
+        if (commit && (!suggested || confirmed) && this._enabled && index !== null && data.entry.text !== data.initialName)
             this._feature.renameDesk(index, data.entry.text);
         data.entry.hide();
         data.label.show();
@@ -5487,10 +5572,14 @@ export class DesksOverview {
         if (data.actionSource)
             GLib.source_remove(data.actionSource);
         if (this._editing === data) {
-            if (restore)
+            if (restore) {
                 this._finishRename(data, false);
-            else
+            } else {
+                this._removeSuggestChip(data);
                 this._editing = null;
+                if (data.entry.clutter_text.has_key_focus())
+                    global.stage.set_key_focus(null);
+            }
         }
         if (data.menu) {
             data.menus.removeMenu(data.menu);
@@ -5512,6 +5601,8 @@ export class DesksOverview {
         this._cancelDeskDrag(true);
         this._removeDeskDragFilter();
         this._enabled = false;
+        Main.sessionMode.disconnectObject(this);
+        this._deskAi.disable();
         this._releaseDashIconScales();
         this._releaseDashIconScales = null;
         this._cancelHoverSample();

@@ -75,7 +75,8 @@ const workspaces = Array.from({length: 4}, (_, i) => ({index: () => i,
 const manager = Object.assign(new Signals(), {active: 0, layout_rows: 1,
     get_workspace_by_index: index => workspaces[index], get_active_workspace: () => workspaces[manager.active],
     get_active_workspace_index: () => manager.active});
-const global = {workspace_manager: manager, get_current_time: () => 0,
+const global = {stage: Object.assign(new Signals(), {get_grab_actor: () => null}),
+    workspace_manager: manager, get_current_time: () => 0,
     compositor: {get_laters: () => compositorLaters}};
 const Main = {layoutManager: Object.assign(new Signals(), {primaryIndex: 0,
     uiGroup: {add_style_class_name() {}, remove_style_class_name() {}}}),

@@ -9,6 +9,7 @@ import * as Model from '../lib/focusModel.js';
 import * as Progress from '../lib/focusProgress.js';
 import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES} from '../lib/greeterScheme.js';
 import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
+import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
 
 const {SECOND, MINUTE, ENDING_TIME, TRANSITION_TIME, clampDuration, stepDuration, clampBreak, stepBreak, FocusModel, FocusDnd,
     timerSchedule, focusStrings, focusAction, focusVisible, digitalTime, durationText, focusAllowsSource, pomodoroNextText} = Model;
@@ -270,6 +271,11 @@ class Signals {
         this.signals.set(id, {name, callback});
         return id;
     }
+    connect_after(name, callback) {
+        const id = this.connect(name, callback);
+        this.signals.get(id).after = true;
+        return id;
+    }
     disconnect(id) { this.signals.delete(id); }
     connectObject(...args) {
         const owner = args.pop();
@@ -283,8 +289,12 @@ class Signals {
             if (signal.owner === owner) this.signals.delete(id);
     }
     emit(name, ...args) {
-        for (const signal of [...this.signals.values()])
-            if (signal.name === name) signal.callback(this, ...args);
+        const signals = [...this.signals.values()].filter(signal => signal.name === name);
+        for (const signal of signals.filter(signal => !signal.after))
+            signal.callback(this, ...args);
+        this.classHandlers?.[name]?.();
+        for (const signal of signals.filter(signal => signal.after))
+            signal.callback(this, ...args);
     }
 }
 let serial = 0;
@@ -386,7 +396,8 @@ class Actor extends Signals {
 class Entry extends Actor {
     constructor(props) {
         super(props);
-        this.clutter_text = Object.assign(new Signals(), {editable: false, set_max_length() {}, set_line_alignment() {}});
+        this.clutter_text = Object.assign(new Signals(), {editable: false, has_key_focus: () => false,
+            set_max_length() {}, set_line_alignment() {}});
         this.text = '';
     }
 }
@@ -1017,8 +1028,8 @@ const env = {...common, GLib: glib, Gio: gio, Main: main, PanelMenu: {Button: Pa
     },
     themeSound: (name, fallback) => { themeRequests.push([name, fallback]); return themeResult ?? name; },
     global: {display: {get_sound_player: () => ({play_from_theme: (...args) => sounds.push(args)})}}};
-const {FocusFeature: Feature, FocusChipLayout} = new Function(...Object.keys(env),
-    `${strip(read('features/focus.js'))}\nreturn {FocusFeature, FocusChipLayout};`)(...Object.values(env));
+const {FocusFeature: Feature, FocusChipLayout} = new Function('isUserSession', 'normalizeSessionMode', ...Object.keys(env),
+    `${strip(read('features/focus.js'))}\nreturn {FocusFeature, FocusChipLayout};`)(isUserSession, normalizeSessionMode, ...Object.values(env));
 {
     const layout = new FocusChipLayout();
     const box = (x1, y1, width, height) => new clutter.ActorBox({x1, y1, x2: x1 + width, y2: y1 + height});
@@ -1480,6 +1491,8 @@ for (const hidden of [false, true]) {
         'minutes field remains centered while editing is enabled by key focus');
     view._entry.text = '2x5'; view._entry.clutter_text.emit('text-changed');
     assert(view._entry.text === '25', 'timer accepts digits only');
+    view._entry.clutter_text.classHandlers = {'key-focus-out': () =>
+        assert(view._entry.clutter_text.editable, 'Clutter releases IM focus before the timer field becomes noneditable')};
     view._entry.text = '999'; view._entry.clutter_text.emit('key-focus-out');
     assert(!view._entry.clutter_text.editable && view._entry.clutter_text.x_align === clutter.ActorAlign.CENTER,
         'minutes field remains centered and stops editing before an unfocused commit');

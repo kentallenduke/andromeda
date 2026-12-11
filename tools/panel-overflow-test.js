@@ -4,6 +4,7 @@ import Gio from 'gi://Gio';
 import {arrivalDelay, dropTranslation, outerSlotNeighbors, slotWidth, withClosingSlots,
     DROP_DELAY, DROP_DURATION, LEAVE_FADE_DURATION, SLOT_DURATION} from '../lib/panelArrival.js';
 import {panelOverflow} from '../lib/panelOverflow.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function check(name, widths, spacing, dots, available, neverHide, expected) {
@@ -145,11 +146,11 @@ const clutter = {
 const gobject = {registerClass: cls => cls};
 const PanelLeaveCopy = new Function('Clutter', 'GObject',
     readSource('lib/leaveCopy.js') + '\nreturn PanelLeaveCopy;')(clutter, gobject);
-const {PanelOverflowLayout, PanelOverflowFeature} = new Function('Clutter', 'Gio', 'GObject', 'St', 'Main', 'global',
+const {PanelOverflowLayout, PanelOverflowFeature} = new Function('isUserSession', 'Clutter', 'Gio', 'GObject', 'St', 'Main', 'global',
     'Meta', 'GLib', 'panelOverflow', 'PopupMenu', 'removeSoftShadow', 'slotWidth', 'withClosingSlots',
     'outerSlotNeighbors', 'Atk', 'motionTimeline', 'stopMotionTimeline', 'STANDARD', 'LEAVE_FADE_DURATION', 'SLOT_DURATION',
     'dropTranslation', 'DROP_DELAY', 'DROP_DURATION', 'PanelLeaveCopy', 'arrivalDelay', readSource('features/panelOverflow.js') +
-    '\nreturn {PanelOverflowLayout, PanelOverflowFeature};')(clutter, {Settings: Actor}, gobject,
+    '\nreturn {PanelOverflowLayout, PanelOverflowFeature};')(isUserSession, clutter, {Settings: Actor}, gobject,
 {Widget: Actor, Button, DirectionType: {TAB_FORWARD: 1},
     ThemeContext: {get_for_stage: () => theme}, Settings: {get: () => settings}},
 main, globals, {LaterType: {BEFORE_REDRAW: 1}}, {SOURCE_REMOVE: false}, panelOverflow,

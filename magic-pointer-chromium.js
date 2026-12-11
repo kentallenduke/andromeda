@@ -4,7 +4,7 @@ import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 
-import {ASSISTANTS} from './lib/assistants.js';
+import {WEB_ASSISTANTS} from './lib/assistants.js';
 import {findChromiumBrowser} from './lib/chromiumBrowser.js';
 import {chromiumProcessEntries, clearChromiumOrphan, hostPidFor} from './lib/chromiumOrphan.js';
 import {handoffFailureReason, handoffScript} from './lib/handoffScript.js';
@@ -12,7 +12,7 @@ import {canOpenPopupExternally, popupStaysInApp} from './lib/webPopupRules.js';
 
 const TEST = GLib.getenv('ANDROMEDA_MAGIC_POINTER_WEB_TEST') === 'local-fixtures';
 const RETRY_DELAY = TEST ? Number(GLib.getenv('ANDROMEDA_MAGIC_POINTER_CHROMIUM_RETRY_DELAY_MS')) : 0;
-const PROVIDERS = Object.fromEntries(ASSISTANTS.map(provider => [provider.id, provider.webUrl]));
+const PROVIDERS = Object.fromEntries(WEB_ASSISTANTS.map(provider => [provider.id, provider.webUrl]));
 const scriptPath = Gio.File.new_for_uri(import.meta.url).get_path();
 const ICON_LIMIT = 1024 * 1024;
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -1097,6 +1097,7 @@ function run(browser) {
             if (record.pending !== request || stopped)
                 return;
             request.pollReady = true;
+            print(JSON.stringify({stage: 'accepted', handoff: request.handoff, provider}));
             if (TEST)
                 print(JSON.stringify({id: request.id, handoff: request.handoff,
                     stage: 'request', provider: record.provider, target: record.targetId}));

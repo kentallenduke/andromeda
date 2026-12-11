@@ -1,5 +1,6 @@
 import Gio from 'gi://Gio';
 import {BANNER_DECAY, NotificationBannerTimer, notificationBannerBudget} from '../lib/notificationBannerTimer.js';
+import {ScreenSharing} from '../lib/screenSharing.js';
 
 const normal = 1;
 const high = 2;
@@ -69,6 +70,12 @@ function fixture() {
         set_pivot_point(x, y) { this.pivot = [x, y]; }
         get_offscreen_redirect() { return this.redirect; }
         set_offscreen_redirect(value) { this.redirect = value; }
+        set_hover(hover) {
+            this.hover = hover;
+            this.emit('notify::hover');
+        }
+
+        get_transformed_extents() { return {origin: {x: 300, y: 50}, size: {width: 250, height: 100}}; }
         set_scale(x, y) { this.scale = [x, y]; }
         remove_transition() {}
         get_transition() { return null; }
@@ -119,10 +126,10 @@ function fixture() {
     const EventType = {MOTION: 1};
     const EVENT_PROPAGATE = false;
     let pointer = {x: 400, y: 100};
-    const cursorTracker = {get_pointer: () => [pointer, 0]};
+    const cursorTracker = Object.assign(new Actor(), {get_pointer: () => [pointer, 0]});
     const global = {
         stage,
-        backend: {get_cursor_tracker: () => cursorTracker},
+        backend: {get_cursor_tracker: () => cursorTracker, get_remote_access_controller: () => null},
         get_pointer: () => [Math.trunc(pointer.x), Math.trunc(pointer.y), 0],
     };
     let hoverBlocked = false;
@@ -131,6 +138,7 @@ function fixture() {
     const js = new TextDecoder().decode(file.load_contents(null)[1]);
     const Banner = new Function('Clutter', 'GObject', 'St', 'MessageTray', 'InjectionManager',
         'isDisposed', 'BANNER_DECAY', 'NotificationBannerTimer', 'notificationBannerBudget', 'global',
+        'Main', 'ScreenSharing',
         js.replace(/^import .*;\n/gm, '').replace('export class', 'return class'))(
         {Text, EventType, EVENT_PROPAGATE, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}, AnimationMode: {LINEAR: 1}},
         {signal_handler_find: () => 7, signal_handler_block: () => { hoverBlocked = true; },
@@ -138,10 +146,10 @@ function fixture() {
         {Entry, ThemeContext: {get_for_stage: () => ({scale_factor: 2})},
             Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1}},
         {State, Urgency: {CRITICAL: critical}}, Injections, actor => !actor || actor.disposed,
-        BANNER_DECAY, Timer, notificationBannerBudget, global);
+        BANNER_DECAY, Timer, notificationBannerBudget, global, {panel: {statusArea: {}}}, ScreenSharing);
     const tray = new Tray();
     const bin = Object.assign(new Actor(), {pivot: [0.5, 0.5], redirect: 0, translation_x: 0, translation_y: 0,
-        hover: false, mapped: true, track_hover: true});
+        hover: false, mapped: true, track_hover: true, allocation: {x1: 300}});
     const notification = Object.assign(new Actor(), {urgency: normal});
     const reply = Object.assign(new Text(), {parent: new Entry()});
     const banner = Object.assign(new Actor(), {notification, contains: actor => actor === reply});
@@ -205,6 +213,16 @@ function fixture() {
     bin.hover = true;
     bin.emit('notify::hover');
     check('re-entering at the original pointer position pauses decay', !behavior._timer._source);
+    pointer = {x: 430, y: 110};
+    cursorTracker.emit('position-invalidated');
+    check('motion inside the banner keeps decay paused', !behavior._timer._source);
+    // A grab on a banner child can keep the bin from receiving LEAVE.
+    pointer = {x: 650, y: 110};
+    cursorTracker.emit('position-invalidated');
+    check('leaving during a grab resumes decay even when the bin misses LEAVE',
+        !bin.hover && behavior._timer._source > 0);
+    pointer = {x: 430, y: 110};
+    bin.set_hover(true);
     stage.focus = reply;
     stage.emit('notify::key-focus');
     bin.hover = false;
@@ -225,7 +243,8 @@ function fixture() {
     check('leaving clears the swipe spring-back waiver on re-entry', !behavior._timer._source);
     behavior.disable();
     check('disable mid-pause restores stock hover, bin geometry and a stock timer',
-        !hoverBlocked && !bin.signals.has('captured-event') && !behavior._timer.running && tray._notificationTimeoutId === 4000 &&
+        !hoverBlocked && !bin.signals.has('captured-event') && !cursorTracker.signals.has('position-invalidated') &&
+        !behavior._timer.running && tray._notificationTimeoutId === 4000 &&
         bin.redirect === 0 && bin.translation_x === 0 && bin.translation_y === 0 &&
         bin.scale.join() === '1,1' && bin.pivot.join() === '0.5,0.5');
     retainedTimeout();

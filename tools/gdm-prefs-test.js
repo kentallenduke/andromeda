@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {AdminHelperError} from '../lib/adminHelper.js';
 import {io} from '../lib/appColors.js';
+import {installedGreeterDirectory} from '../lib/greeterTheme.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 class Widget {
@@ -44,6 +45,7 @@ let helperDamaged = false;
 let helperNotice = 'Login screen helper is out of date. Run sudo ./gdm-install.sh in the extension folder to update it.';
 let helperPath = '/usr/libexec/andromeda-admin';
 let helperSource = checkout.get_path();
+const checkedPaths = [];
 const wrap = file => new Proxy(file, {get(target, key) {
     if (key === 'get_child')
         return name => wrap(target.get_child(name));
@@ -63,12 +65,13 @@ const wrap = file => new Proxy(file, {get(target, key) {
 const pagesSource = source.slice(source.indexOf('export class PreferencesPages'), source.indexOf('\nfunction command('))
     .replace('export class', 'return class');
 const Pages = new Function('Adw', 'Gtk', 'Gio', 'GLib', 'command', 'io', 'adminArgv',
-    'AdminHelperError', 'adminHelperUpdateNotice', pagesSource)(
+    'AdminHelperError', 'adminHelperUpdateNotice', 'installedGreeterDirectory', pagesSource)(
     {PreferencesGroup: Widget, SwitchRow: Widget, ActionRow: Widget}, {Button: Widget, Align: {CENTER: 0}},
     {Cancellable: Gio.Cancellable, FileType: Gio.FileType, FileQueryInfoFlags: Gio.FileQueryInfoFlags,
         File: {new_for_path: path => wrap(path === checkout.get_path() ? checkout : metadata)}},
     {PRIORITY_DEFAULT: GLib.PRIORITY_DEFAULT, FileTest: GLib.FileTest, KeyFileFlags: GLib.KeyFileFlags,
-        file_test: () => true, KeyFile: class { load_from_file() {} get_value() { return 'true'; } }},
+        file_test: path => { checkedPaths.push(path); return true; },
+        KeyFile: class { load_from_file() {} get_value() { return 'true'; } }},
     async (argv, capture) => {
         commands.push(argv);
         if (capture)
@@ -83,10 +86,10 @@ const Pages = new Function('Adw', 'Gtk', 'Gio', 'GLib', 'command', 'io', 'adminA
         if (helperDamaged)
             throw new AdminHelperError();
         return ++helperChecks === 1 ? helperNotice : null;
-    });
-function fixture() {
+    }, installedGreeterDirectory);
+function fixture(layered = false) {
     const pages = new Pages({path: checkout.get_path(), uuid: 'andromeda@kent'});
-    pages._checks = {loginAvailable: true};
+    pages._checks = {loginAvailable: true, layered};
     const group = pages._createGdmGroup();
     return {pages, group, install: group.rows[0], update: group.rows[0].suffix};
 }
@@ -151,8 +154,11 @@ try {
 
     helperNotice = 'Login screen helper is out of date. Update the Andromeda package to update it.';
     helperChecks = 0;
-    const packaged = fixture();
+    checkedPaths.length = 0;
+    const packaged = fixture(true);
     await until(() => packaged.group.rows[2].visible);
+    assert(checkedPaths.includes('/var/lib/andromeda/greeter') &&
+        !checkedPaths.includes('/usr/share/andromeda/greeter'), 'Layered preferences use the writable greeter assets');
     assert(packaged.group.rows[2].title === helperNotice, 'preferences show the package update notice verbatim');
     packaged.pages.destroy();
 

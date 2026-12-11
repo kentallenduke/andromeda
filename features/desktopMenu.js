@@ -15,6 +15,7 @@ import {BackgroundMenu} from 'resource:///org/gnome/shell/ui/backgroundMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {deferIconScales} from '../lib/deskIcon.js';
 import {addSoftShadow, prepareShadowAtlas, removeSoftShadow} from '../lib/softShadow.js';
 import {RevealBounds, RevealClip} from '../lib/roundedClip.js';
@@ -740,15 +741,19 @@ export class DesktopMenuFeature {
         this._readyHost = null;
         this._wallpapers = [];
         this._thumbnailFiles = new Map();
+        this._thumbnailSlides = new Map();
         this._cancellable = new Gio.Cancellable();
         this._background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
         this._currentWallpaper = this._wallpaper();
         this._recentWallpapers = this._readRecentWallpapers();
         this._background.connectObject('changed', (_settings, key) => {
-            if (key === 'picture-uri' || key === 'picture-uri-dark')
+            if (key === 'picture-uri' || key === 'picture-uri-dark') {
+                // GNOME rereads a slideshow's file when the wallpaper changes to it.
+                this._thumbnailSlides.clear();
                 this._queueWallpaperChange();
-            else
+            } else {
                 this._queueAll();
+            }
         }, this);
         this._selection = global.display.get_selection();
         this._selection.connectObject('owner-changed', (_selection, type) => {
@@ -904,7 +909,8 @@ export class DesktopMenuFeature {
                     for (const section of [state.toggles, state.templates])
                         this._resetSection(section);
                     state.anchor = null;
-                    // Every opening starts at the current wallpaper.
+                    // Refresh slideshow tiles before resetting the carousel to the current wallpaper.
+                    this._wallpaperRow(state, true);
                     state.carousel?.jump(0);
                     this._refreshClipboard(state);
                     this._refreshTemplates(state);
@@ -1029,7 +1035,7 @@ export class DesktopMenuFeature {
     }
 
     _awaitDesktop() {
-        if (!this._enabled || Main.sessionMode.currentMode !== 'user' || Main.layoutManager._startingUp)
+        if (!this._enabled || !isUserSession(Main.sessionMode) || Main.layoutManager._startingUp)
             return;
         const host = desktopHost();
         if (!host)
@@ -1040,7 +1046,7 @@ export class DesktopMenuFeature {
             const lifetime = this._cancellable;
             Promise.resolve(host.ready).then(() => {
                 if (!this._enabled || this._cancellable !== lifetime || this._readyHost !== host ||
-                    Main.sessionMode.currentMode !== 'user')
+                    !isUserSession(Main.sessionMode))
                     return;
                 this._desktopReady = true;
                 for (const state of this._menus.values())
@@ -1087,7 +1093,7 @@ export class DesktopMenuFeature {
     }
 
     _warmupBlocked() {
-        return Main.sessionMode.currentMode !== 'user' || Main.sessionMode.isLocked ||
+        return !isUserSession(Main.sessionMode) || Main.sessionMode.isLocked ||
             global.stage.get_grab_actor() || Main.modalCount > 0 ||
             Main.overview.visible || Main.overview.visibleTarget ||
             Main.panel.statusArea.quickSettings?.menu.isOpen ||
@@ -1097,7 +1103,7 @@ export class DesktopMenuFeature {
 
     _suspendWarmup() {
         for (const state of this._menus.values()) {
-            if (state.shadowsPending || Main.sessionMode.currentMode !== 'user')
+            if (state.shadowsPending || !isUserSession(Main.sessionMode))
                 this._releaseShadows(state);
         }
     }
@@ -1108,7 +1114,7 @@ export class DesktopMenuFeature {
         this._warmSyncIdle = 0;
         if (!this._enabled)
             return;
-        if (Main.sessionMode.currentMode !== 'user') {
+        if (!isUserSession(Main.sessionMode)) {
             this._suspendWarmup();
             return;
         }
@@ -1719,23 +1725,33 @@ export class DesktopMenuFeature {
         }
     }
 
-    _thumbnailFile(value) {
-        if (!this._thumbnailFiles.has(value)) {
-            const cancellable = this._cancellable;
-            this._thumbnailFiles.set(value, (async () => {
-                let file = Gio.File.new_for_uri(value);
-                if (file.get_basename()?.endsWith('.xml')) {
-                    // The stock background loader uses the current BGSlideShow frame.
-                    const slideshow = new GnomeBG.BGSlideShow({file});
-                    await io(slideshow, 'load_async', 'load_finish', cancellable);
-                    if (cancellable.is_cancelled() || !slideshow.get_num_slides())
-                        return null;
-                    const monitor = Main.layoutManager.primaryMonitor;
-                    const [, , , path] = slideshow.get_current_slide(monitor?.width ?? 1920, monitor?.height ?? 1080);
-                    if (!path)
-                        return null;
-                    file = Gio.File.new_for_path(path);
-                }
+    _thumbnailSlidePath(slideshow) {
+        // During a fade the current image is the incoming one (spec 81).
+        const [, , fixed, from, to] = slideshow.get_current_slide(CAROUSEL.large, CAROUSEL.large * 3 / 4);
+        return fixed ? from : to;
+    }
+
+    async _thumbnailFile(value, slides) {
+        const cancellable = this._cancellable;
+        let file = Gio.File.new_for_uri(value);
+        if (file.get_basename()?.endsWith('.xml')) {
+            if (!this._thumbnailSlides.has(value)) {
+                const slideshow = new GnomeBG.BGSlideShow({file});
+                this._thumbnailSlides.set(value, io(slideshow, 'load_async', 'load_finish', cancellable)
+                    .then(() => !cancellable.is_cancelled() && slideshow.get_num_slides() ? slideshow : null));
+            }
+            const slideshow = await this._thumbnailSlides.get(value);
+            if (!slideshow || cancellable.is_cancelled())
+                return null;
+            const path = this._thumbnailSlidePath(slideshow);
+            slides.push({slideshow, path});
+            if (!path)
+                return null;
+            file = Gio.File.new_for_path(path);
+        }
+        const key = file.get_uri();
+        if (!this._thumbnailFiles.has(key)) {
+            this._thumbnailFiles.set(key, (async () => {
                 try {
                     const info = await io(file, 'query_info_async', 'query_info_finish',
                         'thumbnail::path,thumbnail::is-valid', Gio.FileQueryInfoFlags.NONE,
@@ -1753,7 +1769,7 @@ export class DesktopMenuFeature {
                 return file;
             })());
         }
-        return this._thumbnailFiles.get(value);
+        return this._thumbnailFiles.get(key);
     }
 
     _wallpaper() {
@@ -1789,7 +1805,7 @@ export class DesktopMenuFeature {
         this._queueAll();
     }
 
-    _wallpaperRow(state) {
+    _wallpaperRow(state, refreshSlides = false) {
         const current = this._wallpaper();
         // Follow the desktop background (stock background.js), not the Shell's style variant:
         // a "default" color scheme shows picture-uri under a dark Shell.
@@ -1799,9 +1815,11 @@ export class DesktopMenuFeature {
         const scale = unit();
         const resourceScale = state.background.peek_stage_views()[0]?.get_scale() ?? state.background.get_resource_scale();
         const key = JSON.stringify([dark, scale, resourceScale, entries, this._recentWallpapers]);
-        if (state.wallpaperKey === key)
+        if (state.wallpaperKey === key && (!refreshSlides ||
+            !state.wallpaperSlides.some(({slideshow, path}) => this._thumbnailSlidePath(slideshow) !== path)))
             return;
         state.wallpaperKey = key;
+        const slides = state.wallpaperSlides = [];
         const generation = state.wallpaperGeneration = (state.wallpaperGeneration ?? 0) + 1;
         state.wallpaperRow.box.destroy_all_children();
         state.thumbnails = [];
@@ -1829,7 +1847,7 @@ export class DesktopMenuFeature {
                     thumbnail.failed = true;
                     return;
                 }
-                this._thumbnailFile(variant(entry)).then(file => {
+                this._thumbnailFile(variant(entry), slides).then(file => {
                     if (!alive || cancellable.is_cancelled() || !this._enabled || this._menus.get(state.menu) !== state ||
                         state.wallpaperGeneration !== generation)
                         return;
@@ -1855,8 +1873,8 @@ export class DesktopMenuFeature {
             let check = null;
             if (i === 0) {
                 check = new St.Bin({style_class: 'andromeda-desktop-wallpaper-check',
-                    x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
-                    child: new St.Icon({icon_name: 'object-select-symbolic', icon_size: 20})});
+                    x_expand: true, y_expand: true, x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START,
+                    child: new St.Icon({icon_name: 'object-select-symbolic', icon_size: 16})});
                 stack.add_child(check);
             }
             const ring = new St.Widget({style_class: 'andromeda-desktop-wallpaper-ring',
@@ -1913,6 +1931,8 @@ export class DesktopMenuFeature {
         };
         cleanup(() => this._unwatch?.());
         cleanup(() => this._cancellable?.cancel());
+        this._thumbnailFiles.clear();
+        this._thumbnailSlides.clear();
         if (this._warmSyncIdle)
             cleanup(() => GLib.source_remove(this._warmSyncIdle));
         this._warmSyncIdle = 0;

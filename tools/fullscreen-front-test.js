@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const source = ['../features/fullscreenFront.js', '../lib/quickSettingsOpen.js']
+const source = ['../lib/sessionMode.js', '../features/fullscreenFront.js', '../lib/quickSettingsOpen.js']
     .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n')
     .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const load = new Function('global', 'Main', 'Meta', 'GLib', 'GObject',

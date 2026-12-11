@@ -87,10 +87,10 @@ const xml = text => {
 const wallpaperXml = (name, night = 46800) => xml(`<background>
     <starttime><year>2026</year><month>11</month><day>15</day><hour>6</hour><minute>0</minute><second>0</second></starttime>
     <static><duration>18000</duration><file>/${name}-light.png</file></static>
-    <transition><duration>21600</duration><from>/${name}-light.png</from><to>/prism-light.png</to></transition>
-    <transition><duration>${night}</duration><from>/prism-light.png</from><to>/${name}-dark.png</to></transition>
+    <transition><duration>21600</duration><from>/${name}-light.png</from><to>/afternoon-light.png</to></transition>
+    <transition><duration>${night}</duration><from>/afternoon-light.png</from><to>/${name}-dark.png</to></transition>
 </background>`);
-const wallpaper = await loadWallpaperSchedule(wallpaperXml('ember'));
+const wallpaper = await loadWallpaperSchedule(wallpaperXml('personal'));
 const follow = {...solar, wallpaper};
 const evening = (wallpaperStart + 39600) * 1000;
 const morning = (wallpaperStart + 86400) * 1000;
@@ -141,7 +141,7 @@ const main = {extensionManager: manager,
     panel: {statusArea: {quickSettings: {menu: {_grid: grid}}}}};
 let now = utc('2026-11-15T23:00'), skyChanged, skyDestroyed = false;
 let wallpaperLoading;
-const wallpaperFiles = new Map([[xmlUri, wallpaperXml('ember')], [replacementUri, wallpaperXml('replacement')]]);
+const wallpaperFiles = new Map([[xmlUri, wallpaperXml('personal')], [replacementUri, wallpaperXml('replacement')]]);
 const gio = {...e.bindings.Gio, Settings: class {
     constructor({schema_id: id}) {
         return {'org.gnome.shell': shell, 'org.gnome.desktop.interface': desktop, 'org.gnome.desktop.background': background}[id];
@@ -399,12 +399,12 @@ assert(wallpaperLoading === timezoneLoad, 'a later resume does not repeat the ti
 const writesBeforeSwitch = desktop.writes.length;
 background.set_string('picture-uri', replacementUri); background.flush();
 e.tick(150); desktop.flush();
-assert(feature._options().wallpaper?.slides.at(-1).image === '/ember-dark.png' &&
+assert(feature._options().wallpaper?.slides.at(-1).image === '/personal-dark.png' &&
     desktop.writes.length === writesBeforeSwitch && settings.get_string('dark-theme-override') === 'off',
     'the first URI change keeps the current wallpaper and override during the debounce');
 background.set_string('picture-uri-dark', replacementUri); background.flush();
 e.tick(299);
-assert(feature._options().wallpaper?.slides.at(-1).image === '/ember-dark.png' && e.timers.size === 2,
+assert(feature._options().wallpaper?.slides.at(-1).image === '/personal-dark.png' && e.timers.size === 2,
     'the second URI change restarts the debounce with one reload source');
 e.tick(1); await wallpaperLoading; desktop.flush();
 assert(feature._options().wallpaper?.slides.at(-1).image === '/replacement-dark.png' &&

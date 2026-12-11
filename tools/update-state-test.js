@@ -138,6 +138,8 @@ try {
         'Ignores an executable worker override without explicit test mode');
     GLib.setenv('ANDROMEDA_UPDATE_TESTING', '1', true);
     assert((await updateReceiveGate(root)).enabled, 'The test hook bypasses the install gate');
+    const layered = await updateReceiveGate(root, null, () => true);
+    assert(!layered.enabled && layered.reason === 'layered', 'The layered package always disables the in-app updater');
     assert(await updateSourceDirectory() === `${root}/source-override`, 'Opted-in tests can use a source fixture');
 
     assert(updateWorkerAvailable(), 'Worker override points to an executable');

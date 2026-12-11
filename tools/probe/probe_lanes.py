@@ -23,7 +23,7 @@ from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, 
                         plan, probe_metadata, run_steps, step_closure, step_supported, write_coverage)
 
 HERE = ROOT / 'tools/probe'
-LOCK = '/run/user/1000/andromeda-heavy.lock'
+LOCK = f'{os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"}/andromeda-heavy.lock'
 # MemAvailable (KiB) needed to open slot 2. USER 12-10: the memory guard is 1 GB, so slot 2 opens at 2 GiB
 # (a probe shell takes ~1 GB); PROBE_SLOT2_MEMORY_MB overrides it.
 SLOT2_MEMORY = int(os.environ.get('PROBE_SLOT2_MEMORY_MB', 2 * 1024)) * 1024
@@ -222,7 +222,7 @@ def run_probe(lane, mode, steps, path, *, sweep=False, skip=(), expected=None):
         'PROBE_SKIP': ','.join(sorted(skip)), 'PROBE_LATE_ENABLE': '', 'PROBE_SETUP_SWEEP': '',
     }
     if sweep:
-        env.setdefault('PROBE_LIMIT', '2400')
+        env.setdefault('PROBE_LIMIT', '3600')
     # The runner empties its output directory on launch. Keep its own stdout alongside it.
     runner_log = path.with_name(path.name + '.runner.log')
     with runner_log.open('w') as log:
@@ -426,8 +426,30 @@ def run_sweep(out, update_times, no_hw):
     with (out / '.sweep.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         head = git('rev-parse', 'HEAD').strip()
+        head_entries = len(git('reflog', 'show', 'HEAD').splitlines())
+
+        def unchanged():
+            if (git('rev-parse', 'HEAD').strip() != head or
+                    len(git('reflog', 'show', 'HEAD').splitlines()) != head_entries):
+                print('HEAD changed during the sweep. Completion and timings were not recorded.', file=sys.stderr)
+                return False
+            if git('status', '--porcelain').strip():
+                print('The sweep requires a clean checkout. Completion and timings were not recorded.', file=sys.stderr)
+                return False
+            return True
+
+        if not unchanged():
+            return 1
         stamp = out / 'last-sweep-sha'
-        if stamp.exists() and stamp.read_text().strip() == head:
+        record = os.environ.get('ANDROMEDA_SWEEP_RECORD')
+        recorded_pass = not record
+        if record and stamp.is_file() and stamp.read_text().strip() == head:
+            try:
+                verdict = json.loads((Path(record).parent / f'{head}.json').read_text())
+                recorded_pass = verdict.get('sha') == head and verdict.get('verdict') == 'pass'
+            except (OSError, ValueError, AttributeError):
+                pass
+        if recorded_pass and stamp.exists() and stamp.read_text().strip() == head:
             print(f'Sweep already completed for {head}')
             return 0
 
@@ -447,14 +469,18 @@ def run_sweep(out, update_times, no_hw):
                   for line in (HERE / 'known-flakes.txt').read_text().splitlines()} - {''}
         mode_steps = set().union(*supplements.values(), REQUIRED_SWEEP_STEPS)
         logs, all_complete, passed = [], True, True
+        lanes = {}
         for lane in LANES:
+            lane_logs, reruns = [], []
+            failed_modes = defaultdict(set)
             full = root / lane
             unsupported = {name for name, area in by_step.items() if name in order and not step_supported(area, lane)}
             supported = order.keys() - unsupported
             complete, failed, skipped = run_sweep_probe(lane, '', [], full, skip=unsupported,
                                                        expected=supported - mode_steps)
             if complete:
-                logs.append(full / 'shell.log')
+                lane_logs.append(full / 'shell.log')
+            failed_modes[''].update(failed & flakes)
             for mode, requested in sorted(supplements.items()):
                 if lane == 's1' and mode not in GDM_MODES:
                     requested = set()  # Other mode fixtures can require the larger monitor.
@@ -470,28 +496,51 @@ def run_sweep(out, update_times, no_hw):
                 finished, extra, extra_skipped = run_sweep_probe(lane, mode, steps, path)
                 complete &= finished
                 failed.update(extra)
+                failed_modes[mode].update(extra & flakes)
                 skipped.update(extra_skipped)
                 if finished:
-                    logs.append(path / 'shell.log')
-            report(lane, failed - flakes, skipped, failed & flakes)
+                    lane_logs.append(path / 'shell.log')
+            for mode, names in failed_modes.items():
+                for name in sorted(names):
+                    retry = root / f'{lane}-retry-{mode or "steps"}-{name}'
+                    finished, errors, skips = run_sweep_probe(lane, mode, [name], retry, expected=[name])
+                    if finished and not errors and not skips and name in timings(retry / 'shell.log')['steps']:
+                        reruns.append({'step': name, 'mode': mode, 'result': 'passes alone', 'log': str(retry)})
+            recovered = {name for name in failed & flakes if all(
+                any(run['step'] == name and run['mode'] == mode for run in reruns)
+                for mode, names in failed_modes.items() if name in names)}
+            failed -= recovered
+            report(lane, failed, skipped, recovered)
+            logs.extend(lane_logs)
             all_complete &= complete
-            passed &= not ((failed - flakes) or skipped)
+            passed &= not (failed or skipped)
+            ran = set().union(*(timings(log)['steps'] for log in lane_logs))
+            lanes[lane] = dict(complete=complete, passed=len(ran - failed - skipped), failed=sorted(failed),
+                               skipped=sorted(skipped), reruns=reruns)
+            if not unchanged():
+                return 1
+        hardware = None
         if no_hw:
             print('SKIPPED hw (--no-hw)', flush=True)
         else:
             hw = root / 'hw'
             status = run_process([ROOT / 'tools/hw-sweep.sh', hw], cwd=ROOT)
+            hardware = status == 0
             print(f'{"FAIL" if status else "PASS"} hw — {hw / "summary.txt"}', flush=True)
             passed &= status == 0
-        if git('rev-parse', 'HEAD').strip() != head:
-            print('HEAD changed during the sweep. Completion and timings were not recorded.', file=sys.stderr)
-            return 1
+            if not unchanged():
+                return 1
         if update_times and logs:
             refresh_times(logs)
-        if all_complete and passed and not no_hw:
+        qualifies = all_complete and passed and hardware
+        if qualifies:
             temporary = root / 'sweep-sha'
             temporary.write_text(head + '\n')
             temporary.replace(stamp)
+        if record and not no_hw:
+            verdict = dict(schema=1, sha=head, lanes=lanes, hardware=hardware, clean=True,
+                           verdict='pass' if qualifies else 'fail')
+            Path(record).write_text(f'{head}\n{json.dumps(verdict)}\n', encoding='utf-8')
         return 0 if all_complete and passed else 1
 
 

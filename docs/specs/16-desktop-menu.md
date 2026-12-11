@@ -941,3 +941,8 @@ each clone was removed. While closed, prepare only the shadow atlases in low-pri
 The menu uses its first-paint hold on open and warms hidden sections once the open settles.
 The taskbar probe still requires zero idle frames in check mode and logs top-level relayouts
 on failure, including those from hidden popups.
+
+## Rev 19 — day tile and corner check (user, 2026-12-10)
+
+A time-of-day wallpaper's tile shows the whole day or its current image, and the check moves to the tile's top end corner:
+spec 81, Rev (2026-12-10).

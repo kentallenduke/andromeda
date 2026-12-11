@@ -95,7 +95,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
         arrivalId = 0;
         check('updater: available chip arrives', arrived);
         if (arrived)
-            checkPillFillsBar(check, 'updater: pill fills the bar', chip());
+            checkPillFillsBar(check, 'updater: pill fills the bar', chip(), settings);
         if (!arrived)
             return;
         const finalWidth = chip().container.allocation.get_width();
@@ -250,12 +250,12 @@ export async function updatePreferences(ext, check) {
         GSETTINGS_BACKEND: 'memory', GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Probe', GIT_AUTHOR_EMAIL: 'probe@example.invalid',
         GIT_COMMITTER_NAME: 'Probe', GIT_COMMITTER_EMAIL: 'probe@example.invalid',
-        PUBLISH_DEV_TESTING: '1', PUBLISH_DEV_TEST_CMD: '/usr/bin/true', PUBLISH_DEV_LINT_CMD: '/usr/bin/true',
+        PUBLISH_DEV_TESTING: '1',
         ANDROMEDA_UPDATE_STATE_DIR: state,
     }))
         launcher.setenv(name, value, true);
     const child = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/update-prefs.js`, ext.path, running]);
     const [, stdout, stderr] = await io(child, 'communicate_utf8_async', 'communicate_utf8_finish', null, null);
-    check('updater preferences: About rows, FileMonitor, branch, publish, and Undo', child.get_successful() &&
-        stdout.includes('receive and publish flows passed') && !/CRITICAL|JS ERROR/.test(stderr), stdout + stderr);
+    check('updater preferences: About rows, FileMonitor, Dev access and publish review', child.get_successful() &&
+        stdout.includes('Dev channel and publish review passed') && !/CRITICAL|JS ERROR/.test(stderr), stdout + stderr);
 }

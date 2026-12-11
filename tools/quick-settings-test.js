@@ -2,12 +2,22 @@
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
+import {runningBuildLabel} from '../lib/buildLabel.js';
 import {marqueeMotion} from '../lib/labelMarqueeMath.js';
 import {trackSliderDrag} from '../lib/sliderDrag.js';
+import {taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
 import {plain as plainSource} from './widget-test-utils.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const activateTile = new Function(`${plainSource('lib/qsTileWatch.js')}\nreturn activateTile;`)();
 const smoothWheelScroll = new Function(`${plainSource('lib/smoothScroll.js')}\nreturn smoothWheelScroll;`)();
+const quietFocus = new Function('GObject', 'St', `${plainSource('lib/quietFocus.js')}\nreturn quietFocus;`)({
+    registerClass: klass => klass,
+    signal_stop_emission_by_name(actor, name) {
+        assert(actor.emission.name === name, 'stop the current focus signal');
+        actor.emission.stopped = true;
+    },
+}, {Widget: class {}, BoxLayout: class {}});
 
 const assert = (passed, message) => {
     if (!passed)
@@ -54,8 +64,15 @@ class Signals {
         return {unbind: () => this.disconnectObject(target)};
     }
     emit(name, ...args) {
-        for (const s of [...this.signals].filter(s => s.name === name))
+        const previous = this.emission;
+        const emission = this.emission = {name, stopped: false};
+        for (const s of [...this.signals].filter(s => s.name === name)) {
             s.callback(this, ...args);
+            if (emission.stopped)
+                break;
+        }
+        this.emission = previous;
+        return emission.stopped;
     }
 }
 class Actor extends Signals {
@@ -205,8 +222,8 @@ class Actor extends Signals {
     grab_key_focus() {
         shell.stage.key_focus?.remove_style_pseudo_class('focus');
         shell.stage.key_focus = this;
-        this.emit('key-focus-in');
-        this.add_style_pseudo_class('focus');
+        if (!this.emit('key-focus-in'))
+            this.add_style_pseudo_class('focus');
     }
     remove_all_transitions() {}
     destroy() {
@@ -245,8 +262,8 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 function load(path, name, bindings) {
     const bytes = root.resolve_relative_path(path).load_contents(null)[1];
     const source = new TextDecoder().decode(bytes);
-    return new Function(...Object.keys(bindings), source.slice(source.indexOf(`export class ${name}`))
-        .replace('export class', 'return class'))(...Object.values(bindings));
+    return new Function('isUserSession', ...Object.keys(bindings), source.slice(source.indexOf(`export class ${name}`))
+        .replace('export class', 'return class'))(isUserSession, ...Object.values(bindings));
 }
 const main = {layoutManager: Object.assign(new Signals(), {
     primaryIndex: 0, workAreaHeight: 868, getWorkAreaForMonitor() { return {height: this.workAreaHeight}; },
@@ -313,8 +330,8 @@ const shell = {stage: Object.assign(new Signals(), {get_key_focus() { return thi
     add(_type, callback) { const id = ++nextId; pending.set(id, callback); return id; },
     remove(id) { pending.delete(id); },
 })}};
-const qsOpener = new Function('Main', 'GLib', 'Meta', 'global',
-    `${plainSource('lib/quickSettingsOpen.js')}\nreturn {openQuickSettings, cancelQuickSettingsOpen, quickSettingsOpenSerial};`)(main, glib, meta, shell);
+const qsOpener = new Function('isUserSession', 'Main', 'GLib', 'Meta', 'global',
+    `${plainSource('lib/quickSettingsOpen.js')}\nreturn {openQuickSettings, cancelQuickSettingsOpen, quickSettingsOpenSerial};`)(isUserSession, main, glib, meta, shell);
 class Label extends Actor {
     constructor({ellipsize = Pango.EllipsizeMode.NONE, ...props} = {}) {
         super({...props, clutter_text: Object.assign(new Signals(), {ellipsize, line_wrap: true, single_line_mode: false})});
@@ -394,6 +411,7 @@ const AllocationBindConstraint = new Function('GObject', 'Clutter',
     {registerClass: (_metadata, klass) => klass}, {Constraint: class {}, Orientation: {HORIZONTAL: 0}});
 const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSliderDrag, activateTile, Pango,
     Gio, stable: actor => actor, holdStable: () => () => {}, smoothWheelScroll, AllocationBindConstraint, ...qsOpener,
+    runningBuildLabel,
     holdStyleWarmup: owner => styleWarmHolds.add(owner),
     releaseStyleWarmup: owner => assert(styleWarmHolds.delete(owner), 'release a live style warm-up hold'),
     batteryModel: {ref: () => () => peripheralBatteryReleases++},
@@ -412,7 +430,7 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
         assert(width === 90 && wrapMode === Pango.WrapMode.WORD, 'DND measures its word wrap in the label slot');
         return label.lineHeights.slice(0, maxLines).filter(height => height <= budget).at(-1) ?? 0;
     },
-    St: {Widget: StyledActor, BoxLayout: Actor, ScrollView, PolicyType: {EXTERNAL: 0, NEVER: 1},
+    St: {Widget: StyledActor, BoxLayout: class extends Actor {}, Label, ScrollView, PolicyType: {EXTERNAL: 0, NEVER: 1},
         IconTheme: {new: () => ({has_icon: () => true})}, Icon: class extends Actor {}, Side: {TOP: 0}, Button: class extends Actor {
         constructor({child, ...props}) { super(props); this.child = child; this.add_child(child); }
     }, Settings: {get: () => ({connectObject() {}, reducedMotion: 1})}, ReducedMotion: {REDUCE: 1},
@@ -459,7 +477,7 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
         enable() {}
         destroy() { this.menu.emit('menu-closed'); }
     },
-    configureShadeReveal: (_menu, options) => ({options, destroy() {}}), addSoftShadow: actor => (actor.shadow = true),
+    quietFocus, configureShadeReveal: (_menu, options) => ({options, destroy() {}}), addSoftShadow: actor => (actor.shadow = true),
     removeSoftShadow: actor => (actor.shadow = false), Meta: meta, global: shell};
 const QuickSettingsFeature = load('features/quickSettings.js', 'QuickSettingsFeature', bindings);
 {
@@ -523,10 +541,11 @@ function makeSlider(SliderType) {
     return slider;
 }
 
-function fixture(nightLight = false, editor = false, isOpen = false) {
+function fixture(nightLight = false, editor = false, isOpen = false, versionName) {
     const actor = new Actor({mapped: isOpen, margin_top: 0, margin_bottom: 0, get_stage: () => shell.stage});
     const pointer = new Actor({mapped: isOpen, visible: isOpen});
     const box = new Actor(), grid = new Actor({mapped: isOpen}), overlay = new PlainActor();
+    grid.layout_manager = {child_set_property: (_grid, child, property, value) => (child[property] = value)};
     main.uiGroup.add_child(actor);
     actor.add_child(pointer);
     pointer.add_child(box);
@@ -558,7 +577,8 @@ function fixture(nightLight = false, editor = false, isOpen = false) {
         night.add_child(night._title);
         grid.add_child(night);
     }
-    const feature = new QuickSettingsFeature({_features: new Map()}, new Signals());
+    const feature = new QuickSettingsFeature({_features: new Map(), metadata: {'version-name': versionName},
+        path: root.get_child('tools').get_path()}, new Signals());
     for (const method of ['_syncMedia', '_pinOverlay', '_syncMotionTrace'])
         feature[method] = () => {};
     if (!editor)
@@ -586,6 +606,25 @@ function redraw() {
                 callback();
         }
     }
+}
+
+{
+    const {feature, grid} = fixture(false, false, false, 'nightly-12112026');
+    const row = feature._buildRow;
+    const [icon, label] = row.get_children();
+    const center = bindings.Clutter.ActorAlign.CENTER;
+    assert(row instanceof bindings.St.BoxLayout && row.style_class === 'andromeda-qs-build' &&
+        row.x_align === center && row['column-span'] === 4 && grid.get_last_child() === row,
+    'the build row is centered and spans the last grid row');
+    assert(row.get_n_children() === 2 && icon instanceof bindings.St.Icon && icon.gicon instanceof Gio.FileIcon &&
+        icon.gicon.get_file().equal(root.resolve_relative_path('tools/icons/andromeda-bug-symbolic.svg')) &&
+        label instanceof Label && label.text === 'Andromeda Nightly 12112026' &&
+        icon.y_align === center && label.y_align === center, 'the build row aligns the bug icon and build label vertically');
+    grid.add_child(new Actor());
+    assert(grid.get_last_child() === row, 'late items must go above the build row');
+    feature.disable();
+    assert(row.dead && icon.dead && label.dead, 'disable must destroy the build row and its children');
+    redraw();
 }
 
 {
@@ -687,7 +726,8 @@ function finishWarmup() {
             assert(!actor.mapped && !pointer.mapped && !menu.isOpen, 'warm only the closed popup');
             assert(idleMonitor.idletime >= 1000 && !main.overview.visible &&
                 !main.overview.animationInProgress && main.modalCount === 0, 'warm only when interactions are idle');
-            warmed.push([child, actor.pseudos.has('focus')]);
+            assert(!actor.pseudos.has('focus'), 'warmup never adds :focus to the root');
+            warmed.push(child);
         };
     }
     grid.get_preferred_size = () => { throw Error('style warmup must not measure the grid'); };
@@ -704,14 +744,13 @@ function finishWarmup() {
         'startup completion leaves warming pending at 999 ms of input idle');
     setIdleTime(1000);
     warmSlice();
-    assert(warmed.length === 2 && warmed[0][0] === actor && warmed[1][0] === pointer &&
-        warmed.every(([, focused]) => focused) && !box.styleEnsured &&
+    assert(warmed.length === 2 && warmed[0] === actor && warmed[1] === pointer && !box.styleEnsured &&
         actor.style === 'max-height: 868px;' && warmups.size === 1,
-        'warm the focused root with its stock max-height and yield at the 2 ms budget');
-    const focusedPath = feature._styleWarmStack;
+        'warm the root with its stock max-height and yield at the 2 ms budget');
+    const warmPath = feature._styleWarmStack;
     setIdleTime(0);
     warmSlice();
-    assert(!warmups.size && warmed.length === 2 && actor.pseudos.has('focus'),
+    assert(!warmups.size && warmed.length === 2 && !actor.pseudos.has('focus'),
         'input interrupts a pass without changing the root pseudo-class');
     main.overview.visible = true;
     setIdleTime(1000);
@@ -729,7 +768,7 @@ function finishWarmup() {
     assert(!warmups.size, 'a modal blocks warming after the overview hides');
     main.modalCount = 0;
     assert(main.layoutManager.modalEnded() === 0, 'the final modal pop preserves stock behavior');
-    assert(warmups.size === 1 && feature._styleWarmStack === focusedPath,
+    assert(warmups.size === 1 && feature._styleWarmStack === warmPath,
         'releasing the modal while input is idle resumes at the saved index path');
     for (let count = 0; !slowTile.styleEnsured; count++) {
         assert(count < 50, 'warmup must reach the slow tile');
@@ -743,10 +782,8 @@ function finishWarmup() {
     Object.defineProperty(removedTile, 'dead', {get() { throw new Error('warmup touched a disposed tile'); }});
     finishWarmup();
     const order = [actor, pointer, grid, toolbar, detail];
-    assert(warmed.length === 2 * order.length && order.every((child, index) =>
-        warmed[index][0] === child && warmed[index][1] &&
-        warmed[index + order.length][0] === child && !warmed[index + order.length][1]),
-    'warm parents first and the BoxPointer before the overlay in both focus states');
+    assert(warmed.length === order.length && order.every((child, index) => warmed[index] === child),
+        'warm parents first and the BoxPointer before the overlay');
     assert(!actor.pseudos.has('focus') && order.every(child => child.styleEnsured),
         'finish with the unfocused styles applied');
 
@@ -755,10 +792,12 @@ function finishWarmup() {
         rootActor.connect('notify::style', () => notifications++);
     pointer.connect('notify::pseudo-class', () => notifications++);
     let focusEvents = 0;
-    actor.connect('key-focus-in', () => focusEvents++);
+    const focusWatch = actor.connect('key-focus-in', () => focusEvents++);
+    assert(actor.signals.some(signal => signal.name === 'key-focus-in' && signal.owner === feature._styleOwner),
+        'the popup root owns a key-focus-in handler while enabled');
     const keyPress = key => {
         // Stock PopupMenuManager's handling after pushModal assigns focus.
-        if (key === 'Down' && shell.stage.key_focus === actor)
+        if (key === 'Tab' && shell.stage.key_focus === actor)
             toolbar.grab_key_focus();
         else if (key === 'Escape' && menu.isOpen) {
             menu.isOpen = actor.mapped = pointer.mapped = false;
@@ -774,12 +813,13 @@ function finishWarmup() {
     button._onOpenStateChanged(menu, true);
     actor.grab_key_focus();
     menu.emit('open-state-changed', true);
-    assert(shell.stage.key_focus === actor && actor.pseudos.has('focus') && focusEvents === 1,
-        'modal focus applies the root pseudo and reaches other listeners');
-    keyPress('Down');
-    assert(shell.stage.key_focus === toolbar, 'Down enters the toolbar after assigning modal focus');
+    assert(shell.stage.key_focus === actor && !actor.pseudos.has('focus') && focusEvents === 0,
+        'the handler stops key-focus-in before the stock class handler and later listeners');
+    keyPress('Tab');
+    assert(shell.stage.key_focus === toolbar, 'Tab enters the toolbar after assigning modal focus');
     keyPress('Escape');
-    assert(!menu.isOpen && !notifications, 'Escape closes the keyboard-opened menu with stable root styles');
+    assert(!menu.isOpen && !shell.stage.key_focus && !notifications,
+        'Escape closes the keyboard-opened menu and releases focus with stable root styles');
     finishWarmup();
 
     let focusChanges = 0;
@@ -792,11 +832,10 @@ function finishWarmup() {
     menu.emit('open-state-changed', true);
     const warmCount = warmed.length;
     warmSlice();
-    assert(!warmups.size && warmed.length === warmCount && focusChanges === 1 && actor.pseudos.has('focus'),
-        'opening stops an in-progress warmup and hands focus to the popup manager without restyling');
+    assert(!warmups.size && warmed.length === warmCount && !focusChanges && !actor.pseudos.has('focus'),
+        'opening stops an in-progress warmup and leaves the root styles unchanged');
     menu.isOpen = false;
     shell.stage.key_focus = null;
-    actor.remove_style_pseudo_class('focus');
     pointer.mapped = true;
     menu.emit('menu-closed');
     finishWarmup();
@@ -804,17 +843,17 @@ function finishWarmup() {
     pointer.mapped = false;
     pointer.emit('notify::mapped');
     finishWarmup();
-    assert(detail.styleEnsured && focusChanges === 2,
+    assert(detail.styleEnsured && !focusChanges,
         'a closed menu warms the current chain after stock has taken and released focus');
     const beforeChild = warmed.length;
     const added = new Actor();
     grid.add_child(added);
     finishWarmup();
-    assert(added.styleEnsured && warmed.length === beforeChild && focusChanges === 2,
+    assert(added.styleEnsured && warmed.length === beforeChild && !focusChanges,
         'a new tile warms without touching the cached chain or toggling focus');
     menu.emit('menu-closed');
     finishWarmup();
-    assert(warmed.length === beforeChild && focusChanges === 2, 'an ordinary close keeps cached styles and focus');
+    assert(warmed.length === beforeChild && !focusChanges, 'an ordinary close keeps cached styles and focus');
     shell.display.emit('workareas-changed');
     assert(!warmups.size && !notifications, 'an unchanged work area queues no warmup and writes no style');
 
@@ -836,7 +875,7 @@ function finishWarmup() {
     main.layoutManager.modalEnded();
     finishWarmup();
     assert(actor.style === 'color: red; max-height: 820px;' && added.styleEnsured &&
-        notifications === 1 && focusChanges === 2,
+        notifications === 1 && !focusChanges,
         'a changed work area primes the new max-height once and keeps the current focus state');
     shell.display.emit('workareas-changed');
     assert(!warmups.size && notifications === 1, 'the new max-height also ignores repeated work area signals');
@@ -845,18 +884,25 @@ function finishWarmup() {
     main.layoutManager.workAreaHeight = 1649;
     themeContext.emit('notify::scale-factor');
     finishWarmup();
-    assert(actor.style === 'color: red; max-height: 820px;' && notifications === 1 && focusChanges === 4,
-        'a scale change warms both chains without rewriting an identical rounded max-height');
+    assert(actor.style === 'color: red; max-height: 820px;' && notifications === 1 && !focusChanges,
+        'a scale change warms styles without rewriting an identical rounded max-height');
     themeContext.emit('changed');
     finishWarmup();
-    assert(notifications === 1 && focusChanges === 6, 'a theme change warms both chains once');
+    assert(notifications === 1 && !focusChanges, 'a theme change warms styles without adding :focus');
     actor.set_style(`${actor.style} padding: 1px; max-height: 810px;`);
     themeContext.emit('changed');
     assert(warmups.size === 1, 'theme changes queue the low-priority idle');
     warmSlice();
     feature.disable();
     assert(actor.style === 'color: red; padding: 1px; max-height: 810px;' && !actor.pseudos.has('focus'),
-        'disable removes its own max-height and synthetic focus while preserving later declarations');
+        'disable removes its own max-height while preserving later declarations');
+    assert(actor.signals.filter(signal => signal.name === 'key-focus-in').every(signal => signal === focusWatch),
+        'disable disconnects the quiet focus handler and keeps unrelated listeners');
+    actor.grab_key_focus();
+    assert(actor.has_style_pseudo_class('focus') && focusEvents === 1,
+        'the root returns to stock focus handling after disable');
+    actor.remove_style_pseudo_class('focus');
+    shell.stage.key_focus = null;
     themeContext.scale_factor = 1;
     main.layoutManager.workAreaHeight = 868;
     themeContext.emit('changed');
@@ -1753,8 +1799,11 @@ const NativeVolumeTarget = GObject.registerClass({
     Signals: {'stream-updated': {}},
 }, class NativeVolumeTarget extends NativeSliderTarget {});
 const osdSource = new TextDecoder().decode(root.resolve_relative_path('features/osd.js').load_contents(null)[1]);
-const Osd = new Function('GObject', 'global', `return ${osdSource.slice(osdSource.indexOf('class Osd {'),
-    osdSource.indexOf('export class OsdFeature'))}`)(GObject, shell);
+const Osd = new Function('isUserSession', 'GObject', 'global', 'GLib', 'Meta', 'Main', 'St', 'taskbarEdge', 'taskbarTable',
+    `${osdSource.slice(osdSource.indexOf('export function bottomOsdPosition'), osdSource.indexOf('export class OsdFeature'))
+        .replace('export function', 'function')}
+    return Osd;`)(isUserSession, GObject, shell, glib, meta, main,
+    {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, taskbarEdge, taskbarTable);
 const osd = Object.create(Osd.prototype);
 osd.stock = new Set();
 let hides = 0, values = 0, streams = 0;
@@ -1805,6 +1854,55 @@ for (let step = 0; step < 3; step++) {
 }
 osd._setLevel(1.2, 1.5);
 assert(glyphLevel === 1, 'the volume glyph level must stop at 100%');
+
+{
+    const OsdFeature = load('features/osd.js', 'OsdFeature', {Main: main, GLib: glib, Meta: meta, global: shell,
+        AsyncProxy: class { destroy() {} }, Gio: {DBus: {session: {}}}, KeyboardProxy: {}, ...qsOpener});
+    const settings = new Signals();
+    let size = 'normal';
+    settings.get_boolean = () => true;
+    settings.get_string = key => key === 'bar-size' ? size : 'bottom';
+    const {osdWindowManager} = main;
+    const {currentMode} = main.sessionMode;
+    const {monitors} = main.layoutManager;
+    main.osdWindowManager = {hideAll() {}};
+    main.sessionMode.currentMode = 'user';
+    main.layoutManager.monitors = [{x: 0, y: 0, width: 1280, height: 800}, {x: 1280, y: 0, width: 1600, height: 960}];
+    const feature = new OsdFeature({}, settings);
+    const windows = [
+        ['generic', true, 0], ['keyboard', true, 1], ['volume', true, 0],
+        ['brightness', true, 0], ['generic', false, 0], ['generic', true, 0],
+    ].map(([kind, visible, monitor]) => {
+        const moves = [];
+        const actor = {visible, moves, get_preferred_width: () => [80, 80], get_preferred_height: () => [40, 40],
+            set_position(_x, y) { moves.push(y); },
+            hide() { this.visible = false; }, remove_all_transitions() {}, destroy_all_children() {},
+            disconnectObject() {}, destroy() {}};
+        return Object.assign(Object.create(Osd.prototype), {actor, kind, monitor, feature, laters: new Set(), stock: new Set()});
+    });
+    feature._rebuild = () => { feature._windows = windows; };
+    feature.enable();
+    const [generic, keyboard, , , , hiding] = windows;
+    generic._position();
+    keyboard._position();
+    assert(generic.actor.moves.join() === '692' && keyboard.actor.moves.join() === '852', 'both bottom OSDs start at normal clearance');
+    size = 'auto';
+    settings.emit('changed::bar-size');
+    assert(pending.size === 3 && generic.actor.moves.length === 1, 'only visible bottom OSDs defer their layout');
+    hiding.hide(true);
+    redraw();
+    assert(generic.actor.moves.join() === '692,712' && keyboard.actor.moves.join() === '852,852',
+        'a visible OSD follows its monitor’s new bar size');
+    assert(windows.slice(2).every(window => !window.actor.moves.length), 'top and hidden OSDs keep their positions');
+    size = 'compact';
+    settings.emit('changed::bar-size');
+    feature.disable();
+    assert(!settings.signals.length && !pending.size, 'disabling disconnects bar size and cancels queued layouts');
+    main.osdWindowManager = osdWindowManager;
+    main.sessionMode.currentMode = currentMode;
+    main.layoutManager.monitors = monitors;
+}
+print('OSD bar size: visible bottom surfaces follow per-monitor clearance and cancel deferred work on disable PASS');
 
 {
     const OsdFeature = load('features/osd.js', 'OsdFeature', {Main: main, GLib: glib, Meta: meta, global: shell, ...qsOpener});
@@ -2143,12 +2241,20 @@ for (const dynamic of [false, true]) {
         const scheme = {isDark};
         const rules = parseCss((dynamic ? colors[0](palette, scheme) + colors[1](palette, scheme) : '') +
             read('stylesheet.css'));
+        const staticClass = dynamic ? '' : isDark ? 'andromeda-static-dark' : 'andromeda-static-light';
+        const runtime = cssActor(`andromeda-runtime andromeda-owned-menu ${staticClass} ${isDark ? '' : 'andromeda-menus-light'}`);
+        const buildGrid = cssActor('quick-settings-grid', cssActor('quick-settings', runtime));
+        const buildRow = cssActor('andromeda-qs-build', buildGrid, [], 'StBoxLayout');
+        const buildIcon = computed(cssActor('', buildRow, [], 'StIcon'), rules);
+        const buildStyle = computed(buildRow, rules);
+        assert(buildStyle['font-size'] === '9pt' && buildStyle.spacing === '6px' &&
+            buildStyle.color === (dynamic ? 'variant' : isDark ? '#C4C4C4' : '#474747') &&
+            buildIcon['icon-size'] === '14px' && buildIcon.color === 'inherit',
+        'the build icon keeps its size and inherits the row color in every color mode');
         for (const dual of [false, true]) {
             for (const direction of ['ltr', 'rtl']) {
                 for (const checked of [false, true]) {
                     for (const state of ['', 'hover', 'focus', 'active']) {
-                        const staticClass = dynamic ? '' : isDark ? 'andromeda-static-dark' : 'andromeda-static-light';
-                        const runtime = cssActor(`andromeda-runtime andromeda-owned-menu ${staticClass} ${isDark ? '' : 'andromeda-menus-light'}`);
                         const grid = cssActor('quick-settings-grid', runtime);
                         const tile = cssActor(`chromeos-qs-tile andromeda-qs-small ${dual
                             ? 'quick-toggle-has-menu chromeos-qs-dual' : 'quick-toggle button'}`, grid,

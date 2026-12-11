@@ -13,6 +13,7 @@ import select
 import shutil
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import termios
 import time
@@ -22,9 +23,32 @@ from unittest.mock import patch
 
 INSTALLER = Path(__file__).resolve().parents[1] / 'install.sh'
 INSTALL_COMMAND = ['flock', '/run/andromeda-install.lock', 'meson', 'install', '-C', 'build']
+PACKAGE_COMMANDS = {
+    'dnf': [
+        'dnf install -y meson glib2-devel python3 gjs cargo rust gcc python3-cairo python3-gobject librsvg2 '
+        'python3-numpy python3-pillow gstreamer1-plugins-good pipewire-gstreamer git curl',
+        'dnf install -y python3-openvino',
+        'dnf install -y ddcutil',
+    ],
+    'pacman': [
+        'pacman -S --needed --noconfirm meson glib2 python gjs rust gcc python-cairo python-gobject librsvg '
+        'python-numpy python-pillow gst-plugins-good gst-plugin-pipewire git curl iw nftables',
+        'pacman -S --needed --noconfirm ddcutil',
+    ],
+    'apt-get': [
+        'apt-get update',
+        'apt-get install -y meson libglib2.0-bin python3 gjs cargo rustc gcc python3-cairo python3-gi gir1.2-rsvg-2.0 '
+        'python3-numpy python3-pil gstreamer1.0-plugins-good gstreamer1.0-pipewire git curl iw nftables',
+    ],
+}
 SYSTEM_METADATA = '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json'
 SLIDESHOW_LINE = 'local slideshow=/usr/share/backgrounds/andromeda/andromeda-outline.xml'
 SOUND_INDEX = '/usr/share/sounds/andromeda-os/index.theme'
+LATEST_RELEASE = 'https://api.github.com/repos/kentallenduke/andromeda/releases/latest'
+DOWNLOAD_ROOT = 'https://github.com/kentallenduke/andromeda/releases/download/test/'
+RPM_NAME = 'andromeda-1-36.fc45.x86_64.rpm'
+RPM_CONTENTS = b'test rpm contents\n'
+RPM_RESTART = 'Restart your computer to apply the Andromeda RPM.\n'
 WALLPAPER = "'file:///usr/share/backgrounds/andromeda/andromeda-outline.xml'"
 FIRST_INSTALL_ENDING = 'Log out and log back in. Andromeda will ask you to finish setting it up.'
 UPDATE_ENDING = 'Log out and log back in to finish updating Andromeda.'
@@ -37,6 +61,13 @@ SETTINGS = [
 
 
 class InstallManifestTest(unittest.TestCase):
+    def test_rpm_release_tracks_metadata_version(self):
+        root = INSTALLER.parent
+        metadata = json.loads((root / 'metadata.json').read_text())
+        rpm_spec = (root / 'packaging/andromeda.spec').read_text()
+        self.assertRegex(rpm_spec, r'(?m)^Version:\s+1$')
+        self.assertRegex(rpm_spec, rf'(?m)^Release:\s+{metadata["version"]}%\{{\?dist\}}$')
+
     def test_direct_install_and_firefox_ownership(self):
         script = INSTALLER.with_name('packaging') / 'install-manifest.py'
         write_manifest = runpy.run_path(str(script))['write_manifest']
@@ -65,14 +96,13 @@ class InstallManifestTest(unittest.TestCase):
                 'helper': '/usr/custom-libexec/andromeda/andromeda-admin',
             }))
             manifest = helper / 'install-manifest.json'
-            wallpapers = ['/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml',
-                          '/usr/share/backgrounds/andromeda/andromeda-outline.xml']
+            wallpaper = '/usr/share/backgrounds/andromeda/andromeda-outline.xml'
 
             def write(firefox_source=policy_source):
                 # /tmp is shared. Keep the production ownership check on the manifest file itself.
                 with patch.dict(firefox, {'open_directory': lambda path, **opts:
                                          open_directory(path, create=opts.get('create', True))}):
-                    write_manifest(root, helper, [*wallpapers, wallpapers[0]], [extension, icon.parent],
+                    write_manifest(root, helper, [wallpaper, wallpaper], [extension, icon.parent],
                                    firefox_source, policy=policy_target, owner=os.geteuid())
                 return json.loads(manifest.read_text())
 
@@ -100,7 +130,7 @@ class InstallManifestTest(unittest.TestCase):
             self.assertEqual(installed['files'], sorted({
                 '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json',
                 '/usr/custom-libexec/andromeda/andromeda-admin', str(generated_schema),
-                str(icon), *wallpapers, policy_entry,
+                str(icon), wallpaper, policy_entry,
             }))
             self.assertEqual(installed['firefoxPolicySha256'], hashlib.sha256(policy_source.read_bytes()).hexdigest())
             self.assertEqual(write(), installed, 'A reinstall retains the hash of an unchanged owned policy')
@@ -148,6 +178,57 @@ class InstallManifestTest(unittest.TestCase):
             connect.unlink()
             self.assertEqual(write([])['files'], [str(stash)])
 
+    def test_finalizer_prunes_wallpapers_without_following_a_linked_template_parent(self):
+        source = INSTALLER.parent
+        with TemporaryDirectory(prefix='wallpaper-finalizer-test-') as temporary:
+            root = Path(temporary)
+            stage = root / 'stage'
+            datadir = Path('/usr/custom-share')
+            extension = datadir / 'gnome-shell/extensions/andromeda@kent'
+            sound = datadir / 'sounds/andromeda-os'
+            wallpaper = datadir / 'backgrounds/andromeda/andromeda-outline.xml'
+
+            def staged(path):
+                return stage / path.relative_to('/')
+
+            shutil.copytree(source / 'schemas', staged(extension / 'schemas'))
+            staged(wallpaper).parent.mkdir(parents=True)
+            staged(wallpaper).write_text('Outline calendar')
+            retired = staged(wallpaper).with_name('andromeda-prism-ember.xml')
+            retired.write_text('retired calendar')
+            (root / 'meson-info').mkdir()
+            required = [extension / name for name in ('metadata.json', 'extension.js', 'build-info.json')]
+            (root / 'meson-info/intro-installed.json').write_text(json.dumps({
+                path.name: str(path) for path in [*required, sound / 'index.theme']
+            }))
+            outside = root / 'outside'
+            outside.mkdir()
+            (outside / retired.name).write_text('outside the stage')
+            templates = staged(datadir / 'andromeda')
+            templates.symlink_to(outside, target_is_directory=True)
+
+            def finalize():
+                subprocess.run([sys.executable, '-I', source / 'packaging/compile-schemas.py',
+                                'glib-compile-schemas', extension, sound, wallpaper], check=True, capture_output=True,
+                               env={**os.environ, 'DESTDIR': str(stage), 'MESON_BUILD_ROOT': str(root),
+                                    'MESON_SOURCE_ROOT': str(source)})
+
+            finalize()
+            self.assertTrue(templates.is_symlink())
+            self.assertEqual((outside / retired.name).read_text(), 'outside the stage')
+            self.assertFalse(retired.exists())
+            self.assertEqual(staged(wallpaper).read_text(), 'Outline calendar')
+
+            templates.unlink()
+            templates.mkdir()
+            (templates / retired.name).symlink_to(outside / retired.name)
+            (templates / wallpaper.name).write_text('Outline template')
+            (templates / 'other.xml').write_text('unrelated data')
+            finalize()
+            self.assertEqual({path.name for path in templates.iterdir()}, {wallpaper.name, 'other.xml'})
+            self.assertEqual((outside / retired.name).read_text(), 'outside the stage')
+
+
 STUB = r'''#!/usr/bin/python3 -I
 import json
 import os
@@ -162,9 +243,36 @@ with open(os.environ['TEST_CALLS'], 'a') as log:
     print(json.dumps([name, *args]), file=log)
 
 if name == 'sudo':
-    if args[0] == 'flock':
+    if args[0] in ('flock', 'dnf', 'pacman', 'apt-get', 'rpm-ostree'):
         os.execvp(args[0], args)
     assert args[0] in ('chown', 'udevadm'), args
+elif name == 'curl':
+    assert args[:6] == ['-q', '-fsL', '--proto', '=https', '--proto-redir', '=https'], args
+    url, option, target = args[6:]
+    assert option == '-o', args
+    if url == os.environ['TEST_LATEST_RELEASE']:
+        Path(target).write_text(os.environ['TEST_RELEASE_JSON'])
+    else:
+        assert url.startswith(os.environ['TEST_DOWNLOAD_ROOT']), args
+        Path(target).write_text('test rpm contents\n')
+        if os.environ.get('TEST_DOWNLOAD_FAIL'):
+            sys.exit(22)
+elif name == 'rpm-ostree':
+    if args[0] == 'install':
+        assert len(args) == 2, args
+        rpm = args[1]
+    else:
+        assert args[:2] == ['uninstall', 'andromeda'] and len(args) == 3 and args[2].startswith('--install='), args
+        rpm = args[2].removeprefix('--install=')
+    assert Path(rpm).read_text() == 'test rpm contents\n'
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_text('{}')
+elif name == 'uname':
+    assert args == ['-m'], args
+    print(os.environ.get('TEST_ARCH', 'x86_64'))
+elif name in ('dnf', 'pacman', 'apt-get'):
+    if os.environ.get('TEST_PACKAGE_FAIL') in args:
+        sys.exit(7)
 elif name == 'flock':
     assert args == ['/run/andromeda-install.lock', 'meson', 'install', '-C', 'build'], args
     os.execvp(args[1], args[1:])
@@ -217,7 +325,7 @@ elif name == 'gdbus':
         assert args[-1] == 'org.freedesktop.DBus.GetId', args
     sys.exit(int(os.environ.get('TEST_BUS_STATUS', '0')))
 elif name == 'findmnt':
-    print('rw')
+    print(os.environ.get('TEST_MOUNT_OPTIONS', 'rw'))
 elif name == 'git' and args == ['log', '-1', '--format=Commit %H']:
     print('Commit test')
 elif name == 'gnome-extensions':
@@ -247,7 +355,13 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertEqual(installer.count(SOUND_INDEX), 1)
         self.installer.write_text(installer.replace(SYSTEM_METADATA, '"$TEST_SYSTEM_METADATA"')
                                   .replace(SLIDESHOW_LINE, 'local slideshow="$TEST_SLIDESHOW"')
-                                  .replace(SOUND_INDEX, '"$TEST_SOUND_INDEX"'))
+                                  .replace(SOUND_INDEX, '"$TEST_SOUND_INDEX"')
+                                  .replace('/run/ostree-booted', '"$TEST_OSTREE_BOOTED"')
+                                  .replace('/usr/share/andromeda/packaged-rpm', '"$TEST_RPM_MARKER"')
+                                  .replace('/etc/os-release', '"$TEST_OS_RELEASE"'))
+        self.ostree_booted = self.root / 'ostree-booted'
+        self.rpm_marker = self.root / 'packaged-rpm'
+        self.os_release = self.root / 'os-release'
         self.slideshow = self.root / 'system/andromeda-outline.xml'
         self.sound_index = self.root / 'system/sounds/andromeda-os/index.theme'
         self.home = self.root / 'home'
@@ -266,16 +380,18 @@ class InstallWallpaperTest(unittest.TestCase):
         stub.write_text(STUB)
         stub.chmod(0o755)
         for name in ('sudo', 'flock', 'meson', 'gsettings', 'gdbus', 'findmnt', 'git', 'gjs',
-                     'systemctl', 'gnome-extensions'):
+                     'systemctl', 'gnome-extensions', 'curl', 'uname'):
             (self.bin / name).symlink_to(stub.name)
-        for name in ('bash', 'python3', 'mkdir', 'touch', 'rm', 'cat', 'id', 'ps'):
+        for name in ('bash', 'python3', 'mkdir', 'touch', 'rm', 'cat', 'id', 'ps', 'mktemp'):
             (self.bin / name).symlink_to(shutil.which(name))
 
     def install_environment(self, **environment):
         return {'HOME': str(self.home), 'XDG_STATE_HOME': str(self.state),
                 'PATH': str(self.bin), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/stub',
                 'XDG_SESSION_TYPE': 'wayland', 'TEST_CALLS': str(self.calls), 'TEST_SYSTEM_METADATA': str(self.metadata),
-                'TEST_SLIDESHOW': str(self.slideshow), 'TEST_SOUND_INDEX': str(self.sound_index), **environment}
+                'TEST_SLIDESHOW': str(self.slideshow), 'TEST_SOUND_INDEX': str(self.sound_index),
+                'TEST_OSTREE_BOOTED': str(self.ostree_booted), 'TEST_RPM_MARKER': str(self.rpm_marker),
+                'TEST_OS_RELEASE': str(self.os_release), **environment}
 
     def run_installer(self, *args, status=0, **environment):
         self.calls.unlink(missing_ok=True)
@@ -288,6 +404,66 @@ class InstallWallpaperTest(unittest.TestCase):
 
     def install(self, *args, status=0, **environment):
         return self.run_installer('--skip-deps', *args, status=status, **environment)
+
+    def atomic_install(self, names=(RPM_NAME,), *, digest=hashlib.sha256(RPM_CONTENTS).hexdigest(), status=0, **environment):
+        (self.bin / 'rpm-ostree').symlink_to('stub')
+        self.ostree_booted.touch()
+        self.os_release.write_text('ID=fedora\nVERSION_ID="45"\n')
+        assets = [{'name': name, 'browser_download_url': DOWNLOAD_ROOT + name,
+                   'digest': f'sha256:{digest}' if digest else None} for name in names]
+        result = self.run_installer(status=status, TEST_LATEST_RELEASE=LATEST_RELEASE, TEST_DOWNLOAD_ROOT=DOWNLOAD_ROOT,
+                                    TEST_RELEASE_JSON=json.dumps({'assets': assets}), TMPDIR=str(self.root), **environment)
+        self.assertEqual(list(self.root.glob('tmp.*')), [], 'The installer must remove its download directory')
+        return result
+
+    def test_atomic_installs_the_matching_rpm(self):
+        result = self.atomic_install((RPM_NAME, 'andromeda-debuginfo-1-36.fc45.x86_64.rpm',
+                                      'andromeda-1-36.fc44.x86_64.rpm'))
+        _, api, download, privileged, transaction, *_ = self.commands()
+        self.assertEqual((api[7], download[7]), (LATEST_RELEASE, DOWNLOAD_ROOT + RPM_NAME))
+        file = Path(download[-1])
+        self.assertEqual(file.name, RPM_NAME)
+        self.assertEqual(file.parent, Path(api[-1]).parent)
+        self.assertEqual(transaction, ['rpm-ostree', 'install', str(file)])
+        self.assertEqual(privileged, ['sudo', *transaction])
+        self.assertIn(['gsettings', 'set', 'org.gnome.shell', 'enabled-extensions', '["andromeda@kent"]'], self.commands())
+        self.assertEqual(result.stdout, RPM_RESTART)
+        self.assertEqual(result.stderr, '')
+
+    def test_atomic_replaces_the_layered_package_without_an_optional_digest(self):
+        self.rpm_marker.touch()
+        self.assertEqual(self.atomic_install(digest=None).stdout, RPM_RESTART)
+        _, _, download, privileged, transaction = self.commands()
+        self.assertEqual(transaction, ['rpm-ostree', 'uninstall', 'andromeda', f'--install={download[-1]}'])
+        self.assertEqual(privileged, ['sudo', *transaction])
+
+    def test_atomic_refuses_no_asset_wrong_fedora_or_arch_and_multiple_matches(self):
+        for names in ((), ('andromeda-1-36.fc44.x86_64.rpm',), ('andromeda-1-36.fc45.aarch64.rpm',),
+                      ('andromeda-debuginfo-1-36.fc45.x86_64.rpm',), (RPM_NAME, 'andromeda-1-37.fc45.x86_64.rpm')):
+            with self.subTest(names=names):
+                result = self.atomic_install(names, status=1)
+                self.assertEqual(result.stderr, 'The latest Andromeda release has no single RPM for Fedora 45 on x86_64.\n')
+                self.assertEqual([command[0] for command in self.commands()], ['uname', 'curl'])
+                (self.bin / 'rpm-ostree').unlink()
+        result = self.atomic_install(status=1, TEST_ARCH='aarch64')
+        self.assertEqual(result.stderr, 'The latest Andromeda release has no single RPM for Fedora 45 on aarch64.\n')
+        self.assertEqual([command[0] for command in self.commands()], ['uname'])
+
+    def test_atomic_refuses_a_digest_mismatch(self):
+        result = self.atomic_install(digest='0' * 64, status=1)
+        self.assertEqual(result.stderr, 'The downloaded Andromeda RPM does not match the SHA-256 digest from GitHub.\n')
+        self.assertEqual([command[0] for command in self.commands()], ['uname', 'curl', 'curl'])
+
+    def test_atomic_refuses_a_failed_download(self):
+        result = self.atomic_install(status=1, TEST_DOWNLOAD_FAIL='1')
+        self.assertEqual(result.stderr, 'Could not download the Andromeda RPM from GitHub.\n')
+        self.assertEqual([command[0] for command in self.commands()], ['uname', 'curl', 'curl'])
+
+    def test_read_only_usr_and_rpm_ostree_without_boot_marker_keep_the_old_refusal(self):
+        expected = 'This installer writes to /usr, which is read-only on atomic systems such as Silverblue and Bazzite.\n'
+        self.assertEqual(self.install(status=1, TEST_MOUNT_OPTIONS='ro,relatime').stderr, expected)
+        (self.bin / 'rpm-ostree').symlink_to('stub')
+        self.assertEqual(self.install(status=1).stderr, expected)
 
     def run_installer_pty(self, *args, columns=80, status=0, lastpipe=False, queued_input=b'',
                           uninstall_answer=None, redirect_stdout=False, **environment):
@@ -357,6 +533,69 @@ class InstallWallpaperTest(unittest.TestCase):
 
     def shell_settings_calls(self):
         return [call for call in self.commands() if call[0] == 'gsettings' and call[2] == 'org.gnome.shell']
+
+    def set_package_managers(self, *managers):
+        for name in PACKAGE_COMMANDS:
+            (self.bin / name).unlink(missing_ok=True)
+        for name in managers:
+            (self.bin / name).symlink_to('stub')
+
+    def assert_package_commands(self, expected):
+        expected_calls = []
+        for command in expected:
+            args = command.split()
+            expected_calls.extend([['sudo', *args], args])
+        calls = self.commands()
+        package_calls = [call for call in calls if call[0] in PACKAGE_COMMANDS or
+                         (call[0] == 'sudo' and call[1] in PACKAGE_COMMANDS)]
+        self.assertEqual(package_calls, expected_calls)
+        self.assertEqual(calls[1:1 + len(package_calls)], package_calls)
+
+    def test_package_manager_order_and_commands(self):
+        managers = list(PACKAGE_COMMANDS)
+        for index, name in enumerate(managers):
+            with self.subTest(manager=name):
+                self.set_package_managers(*managers[index:])
+                self.run_installer()
+                self.assert_package_commands(PACKAGE_COMMANDS[name])
+                self.assertIn(['sudo', *INSTALL_COMMAND], self.commands())
+
+    def test_failed_required_package_stops_install(self):
+        for name, commands in PACKAGE_COMMANDS.items():
+            with self.subTest(manager=name):
+                self.set_package_managers(name)
+                self.run_installer(status=7, TEST_PACKAGE_FAIL='meson')
+                required = commands[:2] if name == 'apt-get' else commands[:1]
+                self.assert_package_commands(required)
+                self.assertEqual(len(self.commands()), 1 + len(required) * 2)
+
+    def test_failed_apt_update_stops_install(self):
+        self.set_package_managers('apt-get')
+        self.run_installer(status=7, TEST_PACKAGE_FAIL='update')
+        self.assert_package_commands(['apt-get update'])
+        self.assertEqual(len(self.commands()), 3)
+
+    def test_failed_optional_package_warns_and_continues(self):
+        for name, package in (('dnf', 'python3-openvino'), ('pacman', 'ddcutil')):
+            with self.subTest(manager=name):
+                self.set_package_managers(name)
+                result = self.run_installer(TEST_PACKAGE_FAIL=package)
+                self.assert_package_commands(PACKAGE_COMMANDS[name])
+                self.assertEqual(result.stderr, f'Could not install optional package {package}.\n')
+                self.assertIn(['sudo', *INSTALL_COMMAND], self.commands())
+
+    def test_no_package_manager_suggests_skip_deps(self):
+        result = self.run_installer(status=1)
+        packages = PACKAGE_COMMANDS['dnf'][0].removeprefix('dnf install -y ')
+        self.assertEqual(result.stderr, 'Install these packages, then rerun with --skip-deps.\n'
+                         f'{packages}\nOptional packages: python3-openvino ddcutil\n')
+        self.assertEqual(self.commands(), [['findmnt', '-n', '-o', 'OPTIONS', '-T', '/usr']])
+
+    def test_skip_deps_bypasses_package_managers(self):
+        self.set_package_managers(*PACKAGE_COMMANDS)
+        self.install()
+        self.assert_package_commands([])
+        self.assertIn(['sudo', *INSTALL_COMMAND], self.commands())
 
     def test_uninstall_rejects_install_options(self):
         for option in ('--build-only', '--skip-deps'):

@@ -115,6 +115,11 @@ export function ignoreNextCopy(textOrMime, bytes = null, {ownerChange = false} =
 export function copyPrivateText(text) {
     const bytes = new GLib.Bytes(new TextEncoder().encode(text));
     const owner = Meta.SelectionSourceMemory.new('text/plain;charset=utf-8', bytes);
+    setPrivateClipboardOwner(owner);
+    return owner;
+}
+
+export function setPrivateClipboardOwner(owner) {
     privateOwners.add(owner);
     global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, owner);
 }

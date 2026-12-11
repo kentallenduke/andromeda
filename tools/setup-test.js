@@ -12,12 +12,14 @@ import {CHROMIUM_FLATPAK_ID, findFlatpakChromium, FLATPAK_BROWSERS, hardRequirem
     runChecks} from '../lib/compatibility.js';
 import {io, readTextWithEtag, writeText} from '../lib/appColors.js';
 import {fixedFile, info} from '../lib/ownedFiles.js';
+import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
 import {syncBundledSoundTheme, selectSoundTheme} from '../setup/soundTheme.js';
 import {clearSoundThemeCache, DISABLED, themeSoundPath} from '../lib/soundTheme.js';
 import {phoneConflict} from '../lib/phoneConflict.js';
 import {notificationSoundsAllowed} from '../lib/alertSounds.js';
 import {AnimationScale} from '../lib/animationScale.js';
 import {shouldDisableCursorShake} from '../lib/cursorShake.js';
+import {moveRetiredWallpapers} from '../lib/retiredWallpapers.js';
 import {AdminHelperError, makeAdminArgv} from '../lib/adminHelper.js';
 import {DURATIONS, ILLUSTRATIONS, SIZE} from '../setup/illustrations.js';
 import {QR_SIZE, qrModule} from '../setup/kdeConnectQr.js';
@@ -516,7 +518,9 @@ export async function setupTests() {
         `return class {${methods}}`)({find_program_in_path: command => programs.has(command)}, () => browser,
         () => nautilusPython, normalizeChoices, OPT_PAGES);
     const packageDialog = new PackageDialog();
-    Object.assign(packageDialog, {_choices: {...choices, dictation: true}, _settings: {get_boolean: () => true},
+    let assistant = 'gemini';
+    const assistantSettings = {get_boolean: () => true, get_string: () => assistant};
+    Object.assign(packageDialog, {_choices: {...choices, dictation: true}, _settings: assistantSettings,
         _checks: {packagesAvailable: true, chromiumAvailable: true, flatpakChromiumAvailable: false, magicAvailable: true,
             phone: {available: true}, loginAvailable: false, bootAvailable: false, dictationAvailable}});
     const expectPending = ids => assert(packageDialog._pendingPackages().join(',') === ids, `pending packages: ${ids}`);
@@ -543,6 +547,10 @@ export async function setupTests() {
     packageDialog._checks.phone.available = false;
     packageDialog._checks.dictationAvailable = dictationHidden;
     expectPending('tesseract');
+    assistant = 'local';
+    assert(packageDialog._choiceAvailable('glint') && !packageDialog._effectiveChoices().installChromium,
+        'A selected local model makes Glint available without installing Chromium');
+    assistant = 'gemini';
     const inaccessible = packageDialog._effectiveChoices();
     assert(!inaccessible.glint && !inaccessible.phone && !inaccessible.phoneFiles && !inaccessible.quickShare &&
         !inaccessible.dictation,
@@ -574,10 +582,11 @@ export async function setupTests() {
         .replace(/^export /gm, '') +
         '\nreturn {findInstalledChromium, runChecks, readSetupPower, gdmRunning, andromedaSoundPath, andromedaSoundThemeInstalled};');
     let flatpakLauncher = '';
-    const nativeLauncher = GLib.find_program_in_path('gjs');
+    let chromiumLauncher = GLib.find_program_in_path('gjs');
+    const systemMarkers = new Set();
     const fakeGLib = new Proxy(GLib, {get(target, key) {
-        return {find_program_in_path: command => !programs.has(command) ? null : command === 'chromium' ? nativeLauncher : `/bin/${command}`,
-            file_test: path => path.endsWith('.typelib') || path === flatpakLauncher,
+        return {find_program_in_path: command => !programs.has(command) ? null : command === 'chromium' ? chromiumLauncher : `/bin/${command}`,
+            file_test: path => path.endsWith('.typelib') || path === flatpakLauncher || systemMarkers.has(path),
             get_user_data_dir: () => '/user', get_system_data_dirs: () => ['/system', '/other']}[key] ?? target[key];
     }});
     const previewChecks = new Function('GLib', 'Config', source('tools/andromeda-test/compatibility.js')
@@ -591,6 +600,14 @@ export async function setupTests() {
     const {runChecks: fixtureChecks, findInstalledChromium: fixtureBrowser} = compatibility(Gio, fakeGLib);
     assert(fixtureChecks({shellVersion: '51', checkGdm}).packagesAvailable,
         'a supported manager on a mutable system enables packages');
+    systemMarkers.add('/usr/share/andromeda/packaged-rpm');
+    assert(!fixtureChecks({shellVersion: '51', checkGdm}).layered, 'An ordinary Fedora RPM does not count as layered');
+    systemMarkers.add('/run/ostree-booted');
+    const layered = fixtureChecks({shellVersion: '51', checkGdm});
+    assert(layered.layered && layered.loginAvailable && !layered.loginReason && !layered.bootAvailable &&
+        !layered.packagesAvailable && layered.rows[1].subtitle.includes('hasn\'t been verified yet'),
+    'The layered RPM enables login setup and keeps boot and system packages off');
+    systemMarkers.clear();
     programs.clear();
     assert(fixtureChecks({shellVersion: '51', checkGdm}).packagesReason === 'No supported package manager',
         'no manager explains package unavailability');
@@ -603,8 +620,8 @@ export async function setupTests() {
         programs = new Set(commands);
         const checks = chromiumChecks(flags);
         assert(checks.flatpakChromiumAvailable === expected && (!expected ||
-            (!checks.chromiumAvailable && checks.magicReason === 'Setup can install Chromium for it' &&
-                checks.rows.some(row => row.title === 'Glint' && row.state === 'ok'))),
+            (!checks.chromiumAvailable && checks.rows.some(row => row.title === 'Glint' && row.state === 'ok') &&
+                (flags === 'ubuntu' || checks.magicReason === 'Setup can install Chromium for it'))),
         `Flatpak Chromium availability follows ${flags} with ${commands.join(', ')}`);
     }
     programs = new Set(['flatpak']);
@@ -614,6 +631,29 @@ export async function setupTests() {
     'an installed Flatpak browser prevents the offer unless no-chromium hides discovery');
     flatpakLauncher = '';
     print('Setup: Flatpak Chromium availability, no-chromium and password-free choice PASS');
+    const temp = GLib.dir_make_tmp('andromeda-snap-chromium-test-XXXXXX');
+    const snapLauncher = `${temp}/chromium`;
+    try {
+        GLib.file_set_contents(snapLauncher, '#!/bin/sh\nexec /usr/bin/snap run chromium "$@"\n');
+        assert(GLib.chmod(snapLauncher, 0o700) === 0, 'must set the Snap test launcher mode');
+        chromiumLauncher = snapLauncher;
+        programs = new Set(['apt-get', 'chromium']);
+        const reason = 'Install Google Chrome or get Chromium from Flathub';
+        assert(fixtureBrowser() === null, 'a Snap launcher on PATH does not count as installed Chromium');
+        for (const hasFlatpak of [false, true]) {
+            if (hasFlatpak)
+                programs.add('flatpak');
+            const checks = chromiumChecks('ubuntu');
+            const row = checks.rows.find(({title}) => title === 'Glint');
+            assert(!checks.magicAvailable && !checks.chromiumAvailable && checks.flatpakChromiumAvailable === hasFlatpak &&
+                checks.magicReason === reason && row.subtitle === reason && row.state === (hasFlatpak ? 'ok' : 'warn'),
+            'Snap-only Ubuntu points to Google Chrome and Flathub and can still offer the Flatpak install');
+        }
+    } finally {
+        GLib.unlink(snapLauncher);
+        GLib.rmdir(temp);
+    }
+    print('Setup: Ubuntu Snap Chromium is skipped and Glint suggests Google Chrome and Flathub PASS');
     programs = new Set(['python3', 'pkexec', 'dconf']);
     for (const [options, passes] of [
         [{checkGdm}, true],
@@ -693,14 +733,14 @@ export async function setupTests() {
         {State: {CLOSING: 3}}, () => routeChecks, {PACKAGE_VERSION: '51'}, {sessionMode: {currentMode: 'user'}}, class {},
         fakeGLib, fixtureBrowser, () => nautilusPython);
     const featurePages = Object.assign(new Pages(), {_body: new CheckActor(), dialogLayout: {}, _gate: {path: root.get_path()},
-        _choices: defaultChoices(), _animationsEnabled: () => false, _chromiumInstallable: () => false,
+        _choices: defaultChoices(), _settings: assistantSettings, _animationsEnabled: () => false, _chromiumInstallable: () => false,
         _actions() {}, _radioGroup() {}});
     featurePages._welcomePage();
     const [welcomeText] = featurePages._body.children[0].children;
     const [icon, beta] = welcomeText.children[0].children;
     assert(icon.style_class === 'andromeda-setup-feature-icon' && icon.child.icon_name === 'computer-symbolic' &&
-        beta.style_class === 'andromeda-setup-beta' && beta.text === 'Beta',
-    'Welcome shows a Beta pill beside its feature icon');
+        beta.style_class === 'andromeda-setup-beta' && beta.text === 'Nightly',
+    'Welcome shows a Nightly pill beside its feature icon');
     featurePages._body = new CheckActor();
     featurePages._optPage('glint');
     const [glintText] = featurePages._body.children[0].children;
@@ -708,9 +748,9 @@ export async function setupTests() {
     const glintFile = root.resolve_relative_path('icons/magic-pointer-symbolic.svg');
     assert(glintIcon.style_class === 'andromeda-setup-feature-icon' && glintIcon.child.gicon instanceof Gio.FileIcon &&
         glintIcon.child.gicon.get_file().equal(glintFile) && glintFile.query_exists(null) &&
-        !labelsIn(featurePages._body).includes('Beta'), 'Glint keeps its bare icon and has no Beta pill');
+        !labelsIn(featurePages._body).includes('Nightly'), 'Glint keeps its bare icon and has no Nightly pill');
     const flatpakPage = Object.assign(new Pages(), {_body: new CheckActor(), _checks: packageDialog._checks,
-        _choices: defaultChoices(), _dotPages: ['welcome', 'glint', 'look'], _gate: featurePages._gate,
+        _choices: defaultChoices(), _settings: assistantSettings, _dotPages: ['welcome', 'glint', 'look'], _gate: featurePages._gate,
         dialogLayout: {}, _animationsEnabled: () => false, _actions() {}, _syncReady() {}});
     flatpakPage._optPage('glint');
     const glintLabels = labelsIn(flatpakPage._body);
@@ -745,7 +785,8 @@ export async function setupTests() {
         routeChecks = pages._checks;
         pages._runChecks();
     };
-    Object.assign(pages, {_checks: {blocked: {}, rows: [], magicAvailable: true, phone: {available: true}, dictationAvailable},
+    Object.assign(pages, {_settings: assistantSettings,
+        _checks: {blocked: {}, rows: [], magicAvailable: true, phone: {available: true}, dictationAvailable},
         _phoneSubtitle: () => null, _showPage(page) { this._page = page; },
         _actions(back, primary, secondary, enabled) { this.actions = {back, primary, secondary, enabled}; }});
     openPages();
@@ -1223,7 +1264,7 @@ export async function setupTests() {
     const gateSource = gateJS.slice(gateJS.indexOf('const STEP_FAILURES'), gateJS.indexOf('const SetupButton')) +
         gateJS.slice(gateJS.indexOf('export class SetupGate')).replace('export class SetupGate', 'return class SetupGate');
     const gateClass = (overrides = {}) => {
-        const dependencies = {Gio, GLib, Clutter: {Timeline}, normalizeChoices, choiceSettings,
+        const dependencies = {Gio, GLib, Clutter: {Timeline}, normalizeChoices, choiceSettings, isUserSession,
             adminArgv: makeAdminArgv(() => null), motionTime: ms => ms, adjustAnimationTime: ms => ms,
             logError: () => {}, ...overrides};
         return new Function(...Object.keys(dependencies), gateSource)(...Object.values(dependencies));
@@ -1388,9 +1429,9 @@ export async function setupTests() {
         const shell = {display: {...disconnect, get_sound_player: () => ({play_from_theme: (...args) => sounds.push(args)})}};
         const soundSource = source('lib/quickShareSounds.js').split('export function ')[1];
         const playQuickShareSound = new Function('Gio', 'Main', 'global', 'notificationSoundsAllowed',
-            'themeSound', 'themeSoundPath', 'DISABLED', `return function ${soundSource}`)(
+            'themeSound', 'themeSoundPath', 'DISABLED', 'isUserSession', `return function ${soundSource}`)(
             {Settings: class { get_boolean(key) { return settings.get_boolean(key); } }},
-            Main, shell, notificationSoundsAllowed, event => event, () => null, Symbol('disabled'));
+            Main, shell, notificationSoundsAllowed, event => event, () => null, Symbol('disabled'), isUserSession);
         class ModalDialogStub {
             close(timestamp) {
                 assert(!this._phonePairing, 'the pairing page is cleared before the modal starts fading');
@@ -2218,12 +2259,12 @@ export async function setupTests() {
         popModal() { this.popped = true; }
         destroy() { this.gate.cancel(); this.destroyed = true; this.onDestroy(); }
     }
-    const sessionGateClass = main => new Function('Gio', 'GLib', 'Main', 'SetupButton', 'SetupDialog', 'MessageTray',
+    const sessionGateClass = main => new Function('Gio', 'GLib', 'Main', 'SetupButton', 'SetupDialog', 'MessageTray', 'isUserSession',
         `let notifiedThisRun = false;\n${gateSource}`)(Gio,
         new Proxy(GLib, {get(target, key) {
             return {idle_add: addSource, timeout_add: (priority, _ms, callback) => addSource(priority, callback),
                 source_remove: id => sources.delete(id)}[key] ?? target[key];
-        }}), main, Button, Dialog, {NotificationDestroyedReason: {SOURCE_CLOSED: 0}});
+        }}), main, Button, Dialog, {NotificationDestroyedReason: {SOURCE_CLOSED: 0}}, isUserSession);
     const SessionGate = sessionGateClass(main);
     const sessionGate = new SessionGate({}, {get_string: () => 'ready', connectObject() {}, disconnectObject() {}}, {});
     let notifications = 0;
@@ -2612,13 +2653,13 @@ export async function setupTests() {
         'resource:///org/gnome/shell/extensions/extension.js', 'resource:///org/gnome/shell/ui/main.js',
         'resource:///org/gnome/shell/misc/extensionUtils.js', 'resource:///org/gnome/shell/misc/config.js',
         './lib/compatibility.js', './lib/animationScale.js', './lib/uiGroupStop.js', './lib/cursorShake.js', './lib/reducedMotionHold.js',
-        './lib/soundThemeWrapper.js'];
+        './lib/soundThemeWrapper.js', './lib/sessionMode.js', './lib/retiredWallpapers.js'];
     assert(staticImports.length === stableImports.length && staticImports.every(path => stableImports.includes(path)),
         'extension static imports must stay inside the stable gate boundary');
     const evaluate = new AsyncFunction('Extension', 'Main', 'Gio', 'GLib', 'St', 'Config', 'ExtensionState',
         'hardRequirementsMet', 'parsePretend', 'runChecks', 'importModule', 'moduleUrl', 'logError', 'AnimationScale', 'UiGroupStop',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'shouldDisableCursorShake',
-        'enableReducedMotionHold', 'disableReducedMotionHold',
+        'enableReducedMotionHold', 'disableReducedMotionHold', 'isUserSession', 'normalizeSessionMode', 'moveRetiredWallpapers',
         extensionSource.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', 'moduleUrl')
             .replaceAll('import(', 'importModule(').replace('export default class Andromeda', 'class Andromeda') +
             '\nreturn Andromeda;');
@@ -2741,7 +2782,8 @@ export async function setupTests() {
                     throw error;
             }, AnimationScale, RuntimeFeature, () => soundCalls.push('releaseGreeterSoundTheme'),
             {enable: () => soundCalls.push('wrapper.enable'), sync: () => soundCalls.push('wrapper.sync'),
-                disable: () => soundCalls.push('wrapper.disable')}, shouldDisableCursorShake, () => {}, () => {});
+                disable: () => soundCalls.push('wrapper.disable')}, shouldDisableCursorShake, () => {}, () => {},
+            isUserSession, normalizeSessionMode, moveRetiredWallpapers);
         const extension = new Andromeda();
         if (inPlace)
             extension._syncFeatures = () => {};

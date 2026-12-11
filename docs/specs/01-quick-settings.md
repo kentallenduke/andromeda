@@ -716,3 +716,26 @@ Disabling the Quick Settings redesign brings back the stock menu arrows. Reopeni
 could then replace the Power Mode, Swoop Share, and Keep awake arrow textures during stage-view
 updates. The Shell menu keeps its deferred icon refresh through both layouts, including its detail
 overlay. Closing cancels the pending idle until the icons map again. Runtime teardown releases the watch.
+
+## Rev — Build name under the tiles (user, 2026-12-10)
+
+While Andromeda is a nightly (`version-name` is `nightly-MMDDYYYY`), the last row of Quick Settings names the build and its commit in small secondary
+text, after a bug icon: `Andromeda Nightly 12112026 · 44894b126`. The icon and text are centered as a pair, and the text's
+middle lines up with the icon's. The top bar shows nothing (user, 2026-12-10).
+
+- **Text:** `version-name` from metadata and the first 9 characters of `commit` in `build-info.json`. `nightly-12112026` reads
+  "Nightly 12112026". A copy without `build-info.json` (a git checkout) shows only the name.
+- **Never on public builds:** any other version name has no row: no text, no bug icon, no space kept for it. The version name decides,
+  not the update channel, since the public channel carries the nightlies until Public Beta 1 (spec 122, Channels and build names). What's New doesn't use the bug icon
+  either, because its older entries stay listed on public builds (user, 2026-12-10).
+- **The running build:** an update replaces `build-info.json` while the old code still runs, so `extension.js` loads
+  `lib/buildLabel.js` at startup, which reads the commit once per Shell process.
+- **Icon:** `icons/andromeda-bug-symbolic.svg`, ChromeOS's beta channel beetle, 14px in the text's color.
+- **Where:** the row is the last child of the grid and spans every column, so the details pages, Edit tiles, the shade reveal
+  and the cached grid height handle it like any row. Tiles that other code adds later go above it. Edit tiles doesn't track it.
+- **Place:** the text is midway between the last tiles and the panel's bottom edge, 16px from each (user, 2026-12-10).
+- **Look:** 9pt, dimmer secondary text (`textVariant`, like tile subtitles with wallpaper colors on), not reactive or focusable. It shows wherever Quick Settings does, including the lock
+  and login screens.
+- **Test:** `tools/build-label-test.js` covers the text. The qsEdit probe checks that only a nightly has the row, that it is the grid's last visible child and below
+  every tile, after a late tile is added, and that the icon's and text's middles match and the pair is centered in the grid, within 1px,
+  and that the gaps above and below the text match within 1px.

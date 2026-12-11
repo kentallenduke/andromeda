@@ -655,3 +655,18 @@ existing checks with the new change counts. `tools/dynamic-color-test.js` covers
 case (High Contrast, slideshow, stamp mismatch, sheet-list change), reuse of the retired theme on a toggle back,
 restoring the prototype in `disable()` (also mid-prepare and with a ready theme held), and the icon-alias block
 always ending, also when the write throws.
+
+## Rev — Quick Settings and the date menu keep their styles on open (2026-12-10)
+
+Both menu roots take key focus without adding St's `:focus` pseudo-class. Quick Settings warms only its
+unfocused styles, and the date menu paints its opaque background through the shade reveal. Measured on
+repeat opens, Quick Settings dropped from 133 restyled widgets to 0–4, and the date menu dropped from 84
+to 0. The keyboard probes budget 10 restyled widgets per menu through 300 ms after reopening and check
+that Tab enters the menu and Escape closes it and releases focus.
+
+## Rev — The updater starts after unlock (2026-12-10)
+
+Forking the updater worker took about 28 ms of the roughly 69 ms spent enabling features on unlock.
+The updater now initializes on a three-second, low-priority timeout. Preferences can read the running
+build over D-Bus immediately. Disabling removes the pending timeout or cancels initialization if it
+already started.

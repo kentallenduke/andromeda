@@ -5,7 +5,8 @@ const path = require('path');
 const assert = require('assert/strict');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const plain = source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-const {TASKBAR_START_INSET} = new Function(`${plain(read('lib/taskbarGeometry.js'))}\nreturn {TASKBAR_START_INSET};`)();
+const {NORMAL, COMPACT, TASKBAR_START_INSET, taskbarPlateOffset} = new Function(`${plain(read('lib/taskbarGeometry.js'))}
+    return {NORMAL, COMPACT, TASKBAR_START_INSET, taskbarPlateOffset};`)();
 {
     const method = read('features/taskbar.js').match(/^    _syncAppName\([\s\S]*?^    }/m)[0];
     const {_syncAppName: sync} = new Function(`return {${method}};`)();
@@ -24,9 +25,10 @@ const {TASKBAR_START_INSET} = new Function(`${plain(read('lib/taskbarGeometry.js
     sync.call(running, 'Renamed running app');
     assert.equal(feature._previews.refreshes, 1, 'a name-equivalent entry leaves the preview in place');
 }
-const {OVERFLOW_MINI_SIZE, overflowFrame, overflowPositions, overflowLayout} = new Function(`
+const {overflowFrame, overflowPositions, overflowLayout} = new Function(`
     ${plain(read('lib/taskbarOverflow.js'))}
-    return {OVERFLOW_MINI_SIZE, overflowFrame, overflowPositions, overflowLayout};`)();
+    return {overflowFrame, overflowPositions, overflowLayout};`)();
+const frameAt = progress => overflowFrame(progress, NORMAL.overflow.iconBox);
 const near = (a, b) => assert(Math.abs(a - b) < 0.00001, `${a} != ${b}`);
 const patterns = [[], [[0, 0]], [[1, 0], [-1, 0]], [[0, -1], [-1, 1], [1, 1]],
     [[1, -1], [-1, -1], [-1, 1], [1, 1]]];
@@ -37,14 +39,14 @@ for (let count = 0; count <= 4; count++) {
             near(positions[i].x, x * 6.86 * (rtl ? -1 : 1));
             near(positions[i].y, y * 6.86);
         });
-        overflowPositions(count, overflowFrame(1).offset, rtl).forEach(({x, y}) => {
+        overflowPositions(count, frameAt(1).offset, rtl).forEach(({x, y}) => {
             near(x, 0); near(y, 0);
         });
     }
 }
 assert.equal(overflowPositions(12, 1).length, 4);
-const idle = overflowFrame(0), active = overflowFrame(1);
-near(OVERFLOW_MINI_SIZE, 19.75424);
+const idle = frameAt(0), active = frameAt(1);
+near(idle.size, 19.75424);
 near(idle.ring, 4.048);
 near(idle.offset, 6.31488);
 near(idle.ringRadius, 13.92512);
@@ -55,7 +57,7 @@ assert.equal(active.dotOpacity, 1);
 assert.equal(active.ring, 0);
 assert.equal(active.offset, 0);
 for (const progress of [-1, 0, 0.25, 0.5, 0.55, 0.6, 0.75, 1, 2]) {
-    const frame = overflowFrame(progress);
+    const frame = frameAt(progress);
     near(frame.size, idle.size + (active.size - idle.size) * Math.max(0, Math.min(1, progress * 2)));
     near(frame.ring, idle.ring * (1 - Math.max(0, Math.min(1, progress * 2))));
     near(frame.ringRadius, frame.size / 2 + frame.ring);
@@ -66,7 +68,7 @@ for (const progress of [-1, 0, 0.25, 0.5, 0.55, 0.6, 0.75, 1, 2]) {
 // Closing traverses the same playhead backwards: tint 400..1000, dot opacity
 // 400..500, and expansion 500..1000 of the scrubbed source clock.
 for (const time of [0, 400, 450, 500, 700, 1000]) {
-    const frame = overflowFrame(1 - time / 1000);
+    const frame = frameAt(1 - time / 1000);
     near(frame.tint, 1 - Math.max(0, Math.min(1, (time - 400) / 600)));
     near(frame.dotOpacity, 1 - Math.max(0, Math.min(1, (time - 400) / 100)));
     near(frame.offset, idle.offset * Math.max(0, Math.min(1, (time - 500) / 500)));
@@ -76,7 +78,7 @@ console.log('overflow cluster: 1–4 apps, RTL, radii, active endpoints and open
 for (const side of [false, true]) {
     for (const [count, available, perLine, lines] of [[4, 1920, 4, 1], [4, 256, 4, 1],
         [5, 256, 4, 2], [9, 240, 3, 3], [1, 88, 1, 1], [2, 88, 1, 2]]) {
-        const layout = overflowLayout(count, available, side);
+        const layout = overflowLayout(count, available, side, NORMAL.overflow);
         assert.equal(layout.perLine, perLine);
         assert.equal(layout[side ? 'height' : 'width'], perLine * 56);
         assert.equal(layout[side ? 'width' : 'height'], lines * 48 + (lines - 1) * 8);
@@ -188,8 +190,6 @@ class AllocatedActor {
 }
 const menuCleanup = plain(source.slice(source.indexOf('const pendingMenus'), source.indexOf('function getAppFromSource')));
 const {ReflowBar, flushPendingMenus} = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive', 'TASKBAR_START_INSET', `
-    const ROW_START = 76, APP_PITCH = 64, DIVIDER_A_WIDTH = 32, DIVIDER_B_WIDTH = 32;
-    const SIDE_LAUNCHER_MARGIN = 5;
     ${source.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
     ${menuCleanup}
     return {ReflowBar: class extends Actor {${reflowMethods}${dropReserve}${dropPitch}${allButtons}}, flushPendingMenus};`)(AllocatedActor,
@@ -226,7 +226,7 @@ function makeBar(edge, phoneVisible = true) {
     const row = {translation_x: 0, add_child(slot) { slot.parent = this; },
         remove_child(slot) { slot.parent = null; }, set_child_above_sibling() {}};
     const alertActor = {remove_all_transitions() { this.transition = null; }, hide() { this.visible = false; }};
-    const bar = Object.assign(new ReflowBar(), {_centered: true, _side: edge !== 'bottom', _edgeName: edge,
+    const bar = Object.assign(new ReflowBar(), {_sizes: NORMAL, _centered: true, _side: edge !== 'bottom', _edgeName: edge,
         monitorIndex: 0, _monitor: monitor,
         _restingRect: {height: monitor.height}, _launcherSlotLength: 68,
         x: 0, width: edge === 'bottom' ? monitor.width : 56, height: edge === 'bottom' ? 56 : monitor.height,
@@ -527,7 +527,7 @@ console.log('stale monitors: taskbar sync/capacity/overflow, drawer layout and p
             return changed;
         },
     }));
-    Object.assign(host, {_button: {mapped: true, _bar: {monitorIndex: 0}}, _pinned: true,
+    Object.assign(host, {_button: {mapped: true, _bar: {_sizes: NORMAL, monitorIndex: 0}}, _pinned: true,
         _syncId: 0, _pendingSync: new Set(), _getWindows: () => [...windows],
         _themeContext: {scale_factor: 1}, _measuredStyle: {scale: 1}, _windows: [...windows],
         _rowLengths: [2, 1], _cards: cards, _widestRow: 368,
@@ -620,7 +620,7 @@ class PopupGrid {
 const offscreenRedirect = {ALWAYS: 'always', AUTOMATIC_FOR_OPACITY: 'automatic-for-opacity'};
 class OverflowMenu extends PopupSignals {
     actor = Object.assign(new PopupSignals(), {offscreen_redirect: offscreenRedirect.ALWAYS,
-        add_style_class_name() {}, remove_style_class_name() {}, hide() { this.visible = false; },
+        add_style_class_name() {}, remove_style_class_name() {}, set_style() {}, hide() { this.visible = false; },
         get_allocation_box() { this.layoutFlushed = true; }});
     _boxPointer = this.actor;
     box = {set_style(style) { this.style = style; }};
@@ -639,7 +639,7 @@ class OverflowMenu extends PopupSignals {
     destroy() { this.destroyed = true; }
 }
 const entries = new Function('Main', 'St', 'global', 'Clutter', 'PopupMenu', 'addGroupedMenuShadow', 'wantsLightClass',
-    'TaskbarAppButton', 'overflowLayout', 'appDragActive', `return {${popupMethods}};`)(
+    'TaskbarAppButton', 'overflowLayout', 'appDragActive', 'COMPACT', `return {${popupMethods}};`)(
     {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => ({width: 512, height: 512})}, uiGroup: {add_child() {}}},
     {Widget: PopupGrid, Bin: Cell, ThemeContext: {get_for_stage: () => ({scale_factor: 2})}}, {stage: {}},
     {OffscreenRedirect: offscreenRedirect, GridLayout: class {}},
@@ -648,7 +648,7 @@ const entries = new Function('Main', 'St', 'global', 'Clutter', 'PopupMenu', 'ad
         add_style_class_name() {}
         add_accessible_state() {}
         add_child() {}
-    }}, () => {}, () => false, PopupButton, overflowLayout, button => button.dragging);
+    }}, () => {}, () => false, PopupButton, overflowLayout, button => button.dragging, COMPACT);
 for (const side of [false, true]) {
     const apps = Array.from({length: 6}, (_, i) => ({get_id: () => `app${i}`}));
     const bar = Object.assign(makeBar(side ? 'left' : 'bottom'), entries, {_monitor: {width: 512, height: 512},
@@ -718,25 +718,31 @@ class MiniLayer {
     constructor(params) { Object.assign(this, params); this.children = []; }
     add_accessible_state() {}
     add_child(child) { this.children.push(child); }
+    insert_child_below(child, sibling) { this.children.splice(this.children.indexOf(sibling), 0, child); }
     connect() {}
+    queue_repaint() {}
     destroy() { this.destroyed = true; }
 }
 class MiniIcon {
-    constructor(app, size, options) { Object.assign(this, {app, size, options}); }
+    constructor(app, size, options) { Object.assign(this, {app, size, options, _diameter: size}); }
     set_pivot_point() {}
+    set_translation(x, y) { this.position = [x, y]; }
+    set_scale() {}
     add_effect(effect) { this.effect = effect; }
 }
-const setApps = buttonClass.match(/^    setApps\([\s\S]*?^    }/m)[0];
-const clusterActors = new Function('St', 'Clutter', 'global', 'IconPlate', 'OverflowTint', 'OVERFLOW_MINI_SIZE', `
-    return {${setApps}};`)(
+const stackSetup = buttonClass.match(/^        const iconBox = this\._sizes\.overflow\.iconBox[\s\S]*?(?=^        this\._stack\.add_accessible_state)/m)[0];
+const ClusterActors = new Function('St', 'Clutter', 'global', 'IconPlate', 'OverflowTint', 'overflowFrame', 'overflowPositions', `
+    return class {
+        ${methods(['setApps', '_applyFrame'])}
+        setupStack(bar, scale) { ${stackSetup} }
+    };`)(
     {Widget: MiniLayer, DrawingArea: MiniLayer, ThemeContext: {get_for_stage: () => ({scale_factor: 2})}},
-    {BinLayout: class {}}, {stage: {}}, MiniIcon, class { set_uniform_float() {} }, OVERFLOW_MINI_SIZE);
+    {BinLayout: class {}, TextDirection: {RTL: 1}}, {stage: {}}, MiniIcon, class { set_uniform_float() {} }, overflowFrame, overflowPositions);
 const minis = Array.from({length: 5}, (_, i) => ({get_id: () => `mini${i}`, is_window_backed: () => false})), dot = {};
-const stack = {children: [dot], insert_child_below(child, sibling) {
-    this.children.splice(this.children.indexOf(sibling), 0, child);
-}};
-const clusterButton = {...clusterActors, _minis: [], _bar: {}, _stack: stack, _dot: dot, _progress: 0.55,
-    _applyFrame() { this.applied = this._progress; }};
+const stack = new MiniLayer();
+stack.add_child(dot);
+const clusterButton = Object.assign(new ClusterActors(), {_sizes: NORMAL, _minis: [], _bar: {}, _stack: stack, _dot: dot,
+    _progress: 0.55, _applyFrame() { this.applied = this._progress; }});
 clusterButton.setApps(minis);
 assert.equal(clusterButton._minis.length, 4);
 assert.equal(clusterButton.accessible_name, 'More apps (5)');
@@ -759,3 +765,26 @@ clusterButton.setApps(minis.slice(0, 1));
 assert(originalMinis.every(mini => mini.layer.destroyed));
 assert.equal(clusterButton._minis.length, 1);
 console.log('overflow cluster actors: four themed IconPlates, interleaved rings, front dot, scaled canvases and reuse PASS');
+
+for (const edge of ['bottom', 'left', 'right']) {
+    const scale = 2;
+    const {x, y} = taskbarPlateOffset(COMPACT, edge, scale);
+    const compact = Object.assign(new ClusterActors(), {_sizes: COMPACT, _minis: [], _bar: {}, _progress: 0,
+        _dot: new MiniLayer(), get_text_direction: () => 0});
+    compact.setupStack({_plateOffset: {x, y}}, scale);
+    compact._stack.add_child(compact._dot);
+    compact.setApps(minis);
+    const positions = () => compact._minis.map(mini => mini.icon.position);
+    const resting = positions();
+    assert(resting.some(([dx, dy]) => dx !== 0 || dy !== 0));
+    for (const progress of [0.5, 1, 0.5, 0]) {
+        compact._progress = progress;
+        compact._applyFrame();
+        assert.deepEqual([compact._stack.translation_x, compact._stack.translation_y], [x, y],
+            'opening and closing morph around the bar’s shifted cluster');
+        if (progress === 1)
+            assert(positions().every(([dx, dy]) => dx === 0 && dy === 0), 'the open cluster meets its dot');
+    }
+    assert.deepEqual(positions(), resting, 'closing returns the minis to their original bar positions');
+}
+console.log('compact overflow morph: shifted bar anchor and open and closed endpoints on all three edges PASS');

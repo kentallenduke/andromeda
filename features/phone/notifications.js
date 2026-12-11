@@ -4,12 +4,14 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gly from 'gi://Gly?version=2';
+import GObject from 'gi://GObject';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as NotificationDaemon from 'resource:///org/gnome/shell/ui/notificationDaemon.js';
 
+import {isUserSession} from '../../lib/sessionMode.js';
 import {holdStable} from '../../lib/a11y.js';
 import {styleNotificationCardAction} from '../../lib/notificationCardContent.js';
 import {addOverflowButton, removeEmptyNotificationButtonRow, wrapNotificationAddAction} from '../../lib/notificationOverflow.js';
@@ -232,7 +234,7 @@ export class PhoneNotifications {
         const feature = this;
         const original = notification.activate;
         notification.activate = function activate() {
-            if (feature._active && this.activate === activate && Main.sessionMode.currentMode === 'user') {
+            if (feature._active && this.activate === activate && isUserSession(Main.sessionMode)) {
                 if (feature._expandLinkStack(this))
                     return;
                 if (feature._openLink(this))
@@ -247,7 +249,7 @@ export class PhoneNotifications {
     }
 
     _openLink(notification) {
-        if (!this._active || Main.sessionMode.currentMode !== 'user')
+        if (!this._active || !isUserSession(Main.sessionMode))
             return false;
         const record = this._notifications.get(notification);
         const uri = record?.link?.uri;
@@ -475,8 +477,12 @@ export class PhoneNotifications {
         }, 'key-focus-out', () => {
             entry.clutter_text.editable = false;
             this._stopEditing(box);
-        }, box);
-        box.connect('destroy', () => this._stopEditing(box));
+        }, GObject.ConnectFlags.AFTER, box);
+        box.connect('destroy', () => {
+            if (entry.clutter_text.has_key_focus())
+                global.stage.set_key_focus(null);
+            this._stopEditing(box);
+        });
         entry.clutter_text.connectObject('activate', () => {
             if (!this._active || !message.notification || !entry.text.trim())
                 return;

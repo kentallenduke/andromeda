@@ -5,6 +5,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {io} from '../lib/appColors.js';
 import {captureRecords, launchRecords, validRecord} from '../lib/deskLauncher.js';
 import {defaultDeskName} from '../lib/desksSettings.js';
@@ -110,7 +111,7 @@ export class SessionRestoreFeature {
     }
 
     _recordingAllowed() {
-        return this._enabled && !this._frozen && Main.sessionMode.currentMode === 'user' &&
+        return this._enabled && !this._frozen && isUserSession(Main.sessionMode) &&
             !Main.sessionMode.isLocked;
     }
 

@@ -2,6 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {enumerate, io} from '../lib/desktopStore.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -64,11 +65,11 @@ class TrashFile {
 }
 const fakeGio = {File: {new_for_uri(uri) { assert(uri === 'trash:///', 'only the trash root is queried'); return file; }},
     FileQueryInfoFlags: Gio.FileQueryInfoFlags};
-const {confirmEmptyTrash, queryTrashCount} = new Function('Clutter', 'Gio', 'GLib', 'GObject', 'Pango', 'St', 'Main', 'ModalDialog',
+const {confirmEmptyTrash, queryTrashCount} = new Function('isUserSession', 'Clutter', 'Gio', 'GLib', 'GObject', 'Pango', 'St', 'Main', 'ModalDialog',
     'emptyTrash', 'io', 'addSoftShadow', 'global',
     read('lib/trash.js').replace(/^import[^;]+;\n/gmu, '').replace(/^export /gm, '') +
     '\nreturn {confirmEmptyTrash, queryTrashCount};')(
-    {OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}, ActorAlign: {END: 1}, KEY_Escape: 'Escape'}, fakeGio, GLib,
+    isUserSession, {OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}, ActorAlign: {END: 1}, KEY_Escape: 'Escape'}, fakeGio, GLib,
     {registerClass: klass => class extends klass { constructor(...args) { super(); this._init(...args); } }},
     {EllipsizeMode: {NONE: 0}},
     {Label: class extends Actor { constructor(...args) { super(...args); this.clutter_text = {}; } }}, {sessionMode}, {ModalDialog: Modal},
@@ -94,9 +95,9 @@ function featureOwner(context) {
         ? '        this._panelInsetStyles' : '        this.isOpen')[0];
     const disable = method('disable').split(context === 'taskbar'
         ? '        this._phoneOffSource' : '        this._touchClose')[0];
-    const Feature = new Function('Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen',
+    const Feature = new Function('isUserSession', 'Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen',
         `return class {${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(
-        {Cancellable: Token}, {sessionMode}, confirmEmptyTrash, () => {});
+        isUserSession, {Cancellable: Token}, {sessionMode}, confirmEmptyTrash, () => {});
     const feature = new Feature();
     feature.enable();
     return feature;

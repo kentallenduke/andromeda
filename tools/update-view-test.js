@@ -16,6 +16,11 @@ const about = (overrides = {}, options = {}, build = running) =>
     updateAboutRows({...state, ...overrides}, running, build, {...settings, ...options});
 const labels = actions => actions.map(action => action.label).join('|');
 
+const layered = about({}, {reason: 'layered'});
+assert(layered.length === 1 && layered[0].kind === 'status' && !layered[0].actions &&
+    layered[0].title === 'To update Andromeda, run the installer again and restart your computer.',
+'Layered packages only offer the installer and restart instruction');
+
 const cases = [
     ['idle', 0, '', '', '', null, '', 'Andromeda is up to date'],
     ['available', 0, 'Update', 'Update available', '7 changes: Smooth wheel scrolling, and 6 more.', null,
@@ -101,13 +106,13 @@ assert(!chip({...failed, checked: '2026-11-29T10:06:00Z', checkError: 'github-au
 assert(chip({...failed, failedAt: '2026-11-29T10:07:00Z'}, dismissed).chip.visible,
     'Another failure for the same target gets a chip');
 assert(about({phase: 'idle'}, {checking: true})[0].busy, 'Check Now can show a spinner');
-assert(about({phase: 'idle'})[0].subtitle === '1.0 Beta · Stable · checked 5 minutes ago', 'R1 checked time');
-assert(about({phase: 'idle'})[1].options.map(({label}) => label).join('|') === 'Stable', 'R1 offers only Stable');
-const developerRows = about({phase: 'idle'}, {channel: 'branch', branch: 'next', developerMode: true});
-assert(developerRows[1].options.map(({label}) => label).join('|') === 'Stable|Branch…' && developerRows[2].value === 'next',
-    'R1 exposes the Branch option and entry in Developer mode');
-assert(about()[0].subtitle === '7 changes · Stable · published 2 hours ago' && about()[1].more === 'and 6 more' &&
-    about()[1].monospace.endsWith(' · Stable channel'), 'R2 publication time and folded list');
+assert(about({phase: 'idle'})[0].subtitle === '1.0 Beta · Public beta · checked 5 minutes ago', 'R1 checked time');
+assert(about({phase: 'idle'})[1].options.map(({label}) => label).join('|') === 'Public beta', 'R1 offers only Public beta');
+const developerRows = about({phase: 'idle'}, {channel: 'branch', branch: 'next', devAccess: true});
+assert(developerRows[1].options.map(({label}) => label).join('|') === 'Public beta|Dev' && developerRows[2].value === 'next',
+    'R1 exposes the Dev option and entry with access');
+assert(about()[0].subtitle === '7 changes · Public beta · published 2 hours ago' && about()[1].more === 'and 6 more' &&
+    about()[1].monospace.endsWith(' · Public beta channel'), 'R2 publication time and folded list');
 const ready = about({phase: 'ready-to-install'});
 assert(ready[0].subtitle === about()[0].subtitle && ready[0].actions[0].id === 'install' && ready[1].id === 'changes',
     'Ready to install preserves the R2 publication and change details');
@@ -144,7 +149,7 @@ assert(about({phase: 'failed', step: 'install', error: 'install-mismatch'})[0].s
 assert(about({...failed, channel: 'branch', checkError: 'github-auth'})[0].id === 'github-auth',
     'Failed Branch jobs retain the latest auth warning');
 const auth = about({phase: 'idle', error: 'github-auth'}, {channel: 'branch'})[0];
-assert(auth.title === 'Branch needs this PC signed in to GitHub.' &&
+assert(auth.title === 'Dev needs this PC signed in to GitHub.' &&
     auth.subtitle === 'Run gh auth login in a terminal, then Check Now.' && auth.value === 'gh auth login',
     'R6 follows the selected Branch channel and offers the sign-in instructions');
 assert(about({phase: 'idle', channel: 'branch', error: 'github-auth'}, {channel: 'stable'})[0].id === 'update-status',

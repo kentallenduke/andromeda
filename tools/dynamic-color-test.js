@@ -1,6 +1,7 @@
 // No display, Shell or session bus: node tools/dynamic-color-test.js (or gjs -m).
 import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
 import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES as schemeRoles} from '../lib/greeterScheme.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 /* global process */
 if (typeof process !== 'undefined' && process.versions?.node) {
@@ -41,7 +42,7 @@ class Theme {
     }
 }
 // Run the color/CSS builders and theme swaps without loading Shell.
-const deps = {Gio, GLib, colorWrites, identitySync, io, parseShellManifest, createScheme, GOOGLE_BLUE, MIN_CHROMA,
+const deps = {Gio, GLib, isUserSession, colorWrites, identitySync, io, parseShellManifest, createScheme, GOOGLE_BLUE, MIN_CHROMA,
     GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, WINDOW_FILE, RESTORE_FILE, gtk4WindowCss,
     deleteFile, readTextWithEtag, stripAppBlocks, writeText, hueDiff,
     ROLES: schemeRoles,
@@ -265,6 +266,14 @@ function computed(actor, sheet) {
     return result;
 }
 const actor = (classes, parent = null, id = null, type = null) => ({classes: new Set(classes.split(' ')), parent, id, type});
+
+for (const light of [false, true]) {
+    const greeter = rules(greeterStylesheet(read('stylesheet.css'), light));
+    const panel = actor('login-screen andromeda-compact', actor('andromeda-runtime'), 'panel');
+    assert(computed(panel, greeter)['min-height'] === '28px' &&
+        computed(actor('panel-button', panel), greeter)['min-height'] === '1.538em',
+    'the generated greeter styles preserve the compact panel and highlight');
+}
 const seed = 0xff408b40;
 const fallback = read('stylesheet.css');
 
@@ -968,6 +977,16 @@ function assertWindowPopupParts(previews, quickSwitch, sheet, {panel, tile, text
         'Quick Switch uses the popup divider for its stroke');
 }
 const popupFallbacks = rules(fallback.replace(/:(active|checked|hover|focus|small-hover|small-active)\b/g, '.test-$1'));
+const snippetFallback = actor('quick-insert-snippet-editor high-contrast', actor('quick-insert-sheet'));
+const snippetFallbackField = computed(actor('quick-insert-snippet-entry quick-insert-snippet-field test-focus', snippetFallback),
+    popupFallbacks);
+const snippetFallbackSave = computed(actor('quick-insert-snippet-action quick-insert-snippet-save test-focus', snippetFallback),
+    popupFallbacks);
+assert(snippetFallbackField['background-color'] === 'rgba(235, 237, 223, 0.72)' &&
+    snippetFallbackField.color === '#1F1F1F' && snippetFallbackField['box-shadow'].endsWith('#1F1F1F') &&
+    snippetFallbackSave['background-color'] === '#536524' && snippetFallbackSave.color === '#ffffff' &&
+    snippetFallbackSave['box-shadow'].endsWith('#ffffff'),
+'Snippet fields and Save have legible colors and opaque High Contrast focus rings in the fallback');
 const neutral = deps.TonalPalette.fromHueAndChroma(0, 0);
 for (const rootClasses of ['', 'andromeda-menus-light']) {
     const root = actor(rootClasses);
@@ -1291,6 +1310,11 @@ for (const style of ['standard', 'vivid', 'neutral']) {
         const dotFiles = new Map();
         const generated = extensionRoleRules(roles, scheme, light.roles, dark.roles, dotFiles);
         const emitted = rules(generated);
+        const topBarRules = emitted.filter(({selector}) =>
+            /#panel\b|\.andromeda-secondary-(?:bar-surface|status)\b/.test(selector));
+        assert(topBarRules.length > 0 && topBarRules.every(({declarations}) =>
+            Object.keys(declarations).every(name => !/^(?:height|width|(?:min|max)-(?:height|width)|font-size|icon-size|margin|padding|border-width|border-(?:top|bottom|left|right)-width|-andromeda-highlight-height)(?:-|$)/.test(name))),
+        'generated top bar colors leave the compact geometry to the stylesheet');
         const handle = actor('andromeda-qs-edit-handle', actor('andromeda-qs-edit-preview'));
         const bar = actor('andromeda-qs-edit-handle-bar', handle);
         assert(computed(bar, emitted)['background-color'] === deps.hexFromArgb(roles.onSurface),
@@ -1520,6 +1544,16 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     `desks ${control}: primary/onPrimary and 20dp in both schemes and stylesheet orders`);
                 }
                 const pillSheet = rules(css.replace(/:(hover|active|focus)\b/g, '.test-$1'));
+                for (const lightParent of ['chromeos-calendar-light', 'andromeda-desktop-light', 'andromeda-widget-light']) {
+                    const parent = actor(lightParent, ancestor);
+                    for (const [state, alpha] of [['', 0], ['test-hover', 0.08], ['test-active', 0.12]]) {
+                        const join = computed(actor(`chromeos-glance-join ${state}`, parent), pillSheet);
+                        assert(join['background-color'] === layer(roles.primary, roles.onPrimary, alpha) &&
+                            join.color === deps.hexFromArgb(roles.onPrimary) && join['min-height'] === '32px' &&
+                            join['border-radius'] === '999px',
+                        'Join uses the live primary roles in both schemes and keeps its pill geometry');
+                    }
+                }
                 for (const icon of ['andromeda-desks-thumbnail-add-icon', 'andromeda-desk-label-add-icon'])
                     assert(computed(actor(icon, ancestor), pillSheet)['icon-size'] === '18px',
                         'strip and desk label New desk icons use 18 CSS px in every scheme and stylesheet order');
@@ -1601,6 +1635,16 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     (scheme.isDark || frameStyle['border-color'] === deps.hexFromArgb(roles.onSurface)),
                 'widget frame keeps a transparent center and the light onSurface border');
                 const ink = popupInk(scheme), {panel, tile, iconContainer} = bubbleColors(roles, scheme);
+                const snippetEditor = actor('quick-insert-snippet-editor', actor('quick-insert-sheet', runtime));
+                const snippetName = computed(actor('quick-insert-snippet-entry quick-insert-snippet-field test-focus', snippetEditor), sheet);
+                const snippetBody = computed(actor('quick-insert-snippet-field test-focus', snippetEditor), sheet);
+                const snippetSave = computed(actor('quick-insert-snippet-action quick-insert-snippet-save test-focus', snippetEditor), sheet);
+                assert(snippetName['background-color'] === rgba(parseInt(tile.slice(1), 16), 0.72) &&
+                    snippetBody['background-color'] === snippetName['background-color'] &&
+                    snippetName.color === ink.text && snippetName['caret-color'] === ink.text &&
+                    snippetSave['background-color'] === deps.hexFromArgb(roles.primary) &&
+                    snippetSave.color === deps.hexFromArgb(roles.onPrimary),
+                'Snippet entries and Save use the popup palette in either scheme and stylesheet order');
                 const share = actor('andromeda-quick-share-panel andromeda-share-send-panel', runtime);
                 const shareSurface = computed(share, sheet);
                 assert(shareSurface['background-color'] === panel && shareSurface.color === ink.text,

@@ -19,8 +19,14 @@ export function releaseShortName(version) {
     return version.replace(/^\d+(?:\.\d+)*\s+/, '');
 }
 
+// Nightly names carry the date as MMDDYYYY, so compare them year first.
+function compareVersions(a, b) {
+    const [left, right] = [a, b].map(version => version.replace(/^nightly-(\d{4})(\d{4})$/, 'nightly-$2$1'));
+    return left.localeCompare(right, 'en', {numeric: true});
+}
+
 export function shouldMarkReleaseSeen(seenVersion) {
-    return seenVersion.localeCompare(NEWEST_RELEASE.version, 'en', {numeric: true}) < 0;
+    return compareVersions(seenVersion, NEWEST_RELEASE.version) < 0;
 }
 
 function hasStringFields(value, required, optional) {
@@ -40,10 +46,10 @@ export function updateReleases(json, installedVersion = NEWEST_RELEASE.version) 
         const items = release.items.slice(0, 30);
         if (!items.every(item => hasStringFields(item, 'title', ['subtitle', 'icon', 'tip'])))
             return null;
-        if (release.version.localeCompare(installedVersion, 'en', {numeric: true}) > 0)
+        if (compareVersions(release.version, installedVersion) > 0)
             releases.push({...release, items});
     }
-    return releases.length ? releases.sort((a, b) => b.version.localeCompare(a.version, 'en', {numeric: true})) : null;
+    return releases.length ? releases.sort((a, b) => compareVersions(b.version, a.version)) : null;
 }
 
 export function isNewTip(tip, seenVersion) {

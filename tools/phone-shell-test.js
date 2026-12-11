@@ -2,18 +2,20 @@
 // or connecting to a real session bus. Called by phone-devices-test.js.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import {findCode} from '../lib/copyCode.js';
 import {findPhoneNotificationLink, HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp} from '../lib/phoneNotificationSections.js';
 import {PhonePairing} from '../lib/phoneState.js';
 import {notificationSound} from '../lib/alertSounds.js';
 import {canOpenQuickShareLink} from '../lib/quickShare.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 function load(root, path, names, values, className) {
     const file = root.resolve_relative_path(path);
     const text = new TextDecoder().decode(file.load_contents(null)[1])
         .replaceAll('import.meta.url', JSON.stringify(file.get_uri()));
-    return new Function(...names, text.replace(/^import .*;\n/gm, '')
-        .replace(/^export /gm, '') + `\nreturn ${className};`)(...values);
+    return new Function('isUserSession', ...names, text.replace(/^import .*;\n/gm, '')
+        .replace(/^export /gm, '') + `\nreturn ${className};`)(isUserSession, ...values);
 }
 
 export async function phoneShellTests(root, assert, Signals) {
@@ -62,9 +64,12 @@ export async function phoneShellTests(root, assert, Signals) {
     class ObjectSignals extends Signals {
         connectObject(...args) {
             const owner = args.pop();
-            for (let i = 0; i < args.length; i += 2) {
-                const id = this.connect(args[i], args[i + 1]);
-                this.signals.get(id).owner = owner;
+            for (let i = 0; i < args.length;) {
+                const id = this.connect(args[i++], args[i++]);
+                const signal = this.signals.get(id);
+                signal.owner = owner;
+                if (typeof args[i] === 'number')
+                    signal.flags = args[i++];
             }
         }
         disconnectObject(owner) {
@@ -147,9 +152,21 @@ export async function phoneShellTests(root, assert, Signals) {
             this.destroyed = true;
         }
     }
+    let keyFocus = null;
+    function setKeyFocus(actor) {
+        const previous = keyFocus;
+        keyFocus = actor;
+        previous?.emit('key-focus-out');
+        actor?.emit('key-focus-in');
+    }
     class Entry extends Widget {
-        constructor(params) { super(params); this.clutter_text = new ObjectSignals(); this.text = ''; }
-        grab_key_focus() { this.clutter_text.emit('key-focus-in'); }
+        constructor(params) {
+            super(params);
+            this.clutter_text = new ObjectSignals();
+            this.clutter_text.has_key_focus = () => keyFocus === this.clutter_text;
+            this.text = '';
+        }
+        grab_key_focus() { setKeyFocus(this.clutter_text); }
     }
     const NotificationDestroyedReason = {DISMISSED: 2, SOURCE_CLOSED: 3, REPLACED: 4};
     class BaseNotification extends ObjectSignals {
@@ -271,6 +288,7 @@ export async function phoneShellTests(root, assert, Signals) {
     const focusGroups = new Set();
     const shellGlobal = {
         get_current_time: () => 10,
+        stage: {set_key_focus: setKeyFocus},
         focus_manager: {
             add_group: row => focusGroups.add(row),
             remove_group: row => focusGroups.delete(row),
@@ -287,11 +305,11 @@ export async function phoneShellTests(root, assert, Signals) {
         [Message, {Orientation: {VERTICAL: 1}, ActorAlign: {END: 1}}, st, shellGlobal, holdStable, actor => actor],
         '({wrapNotificationAddAction, addOverflowButton, removeEmptyNotificationButtonRow})');
     const featureClass = load(root, 'features/phone/notifications.js',
-        ['Gio', 'GLib', 'Gly', 'St', 'Main', 'MessageTray', 'NotificationDaemon', 'global',
+        ['Gio', 'GLib', 'Gly', 'GObject', 'St', 'Main', 'MessageTray', 'NotificationDaemon', 'global',
             'wrapNotificationAddAction', 'HIDDEN_PHONE_CODE_BODY', 'isHiddenPhoneNotification', 'phoneNotificationApp',
             'findPhoneNotificationLink', 'canOpenQuickShareLink', 'styleNotificationCardAction',
             'addOverflowButton', 'removeEmptyNotificationButtonRow', 'holdStable', 'console'],
-        [fakeGio, glib, {Loader: {new_for_bytes: () => loader}}, st, main,
+        [fakeGio, glib, {Loader: {new_for_bytes: () => loader}}, GObject, st, main,
             {Notification: BaseNotification, NotificationDestroyedReason}, {GtkNotificationDaemonAppSource: Source}, shellGlobal,
             wrapNotificationAddAction, HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp,
             findPhoneNotificationLink, canOpenQuickShareLink,
@@ -364,6 +382,9 @@ export async function phoneShellTests(root, assert, Signals) {
     const replyBox = message._actions.get(notification.actions[0]);
     const [, entry] = replyBox.children;
     assert(!entry.clutter_text.editable, 'reply stays uneditable until input focus');
+    assert([...entry.clutter_text.signals.values()].some(signal =>
+        signal.name === 'key-focus-out' && signal.flags === GObject.ConnectFlags.AFTER),
+    'reply releases input-method focus before becoming noneditable');
     tray._banner = message;
     notification.actions[0].activate();
     assert(!sent.length, 'bare Reply opens an entry without sending empty text');
@@ -378,8 +399,12 @@ export async function phoneShellTests(root, assert, Signals) {
     const target = sent.at(-1)[4].deep_unpack()[1][0].deep_unpack();
     assert(target[0] === 'device' && target[1] === 'replyNotification' &&
         target[3].deep_unpack()[1] === 'Hello from Andromeda' && message.closed, 'inline reply reaches service');
-    entry.clutter_text.emit('key-focus-out');
+    setKeyFocus(null);
     assert(!entry.clutter_text.editable && !feature._editing.size, 'reply releases input focus and banner timer');
+    entry.grab_key_focus();
+    notification.removeAction(notification.actions[0]);
+    assert(replyBox.destroyed && !keyFocus && !feature._editing.size,
+        'removing a focused reply drops IM focus and releases the banner timer');
     notification.destroy(2);
     assert(sent.at(-1)[4].deep_unpack()[1][0].deep_unpack()[1] === 'closeNotification', 'dismissal closes remote notification');
     const local = new Notification('id', other);

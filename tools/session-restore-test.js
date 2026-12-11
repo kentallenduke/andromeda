@@ -2,6 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -153,10 +154,10 @@ const desks = {get count() { return manager.n_workspaces; }, get canAddDesk() { 
     addDesk() { if (!this.canAddDesk) return null; additions++; manager.n_workspaces++; return {}; }};
 const extension = {_features: new Map([['desks', desks]]), path: '/test-extension', openPreferences() { this.prefsOpened = true; }};
 const errors = [];
-const engine = new Function('GLib', 'Meta', 'Shell', 'Extension', 'Main', 'isBrowser', 'sessionExitWindowAllowed',
+const engine = new Function('isUserSession', 'GLib', 'Meta', 'Shell', 'Extension', 'Main', 'isBrowser', 'sessionExitWindowAllowed',
     'global', 'logError', 'isHiddenPlayerWindow', 'hasOnlyHiddenPlayerWindows', plain(read('lib/deskLauncher.js')) +
     '\nreturn {recordWindowAllowed, windowState, captureRecords, validRecord, matchRecord, placement, mapDesks, launchRecords};')(
-    glib, Meta, Shell, {lookupByUUID: () => extension}, main, isBrowser, sessionExitWindowAllowed,
+    isUserSession, glib, Meta, Shell, {lookupByUUID: () => extension}, main, isBrowser, sessionExitWindowAllowed,
     shell, error => errors.push(error), isHiddenPlayerWindow, hasOnlyHiddenPlayerWindows);
 const {recordWindowAllowed, windowState, captureRecords, validRecord, matchRecord, placement, mapDesks, launchRecords} = engine;
 function record(changes = {}) {
@@ -428,10 +429,10 @@ const settings = Object.assign(new Signals(['changed::session-restore-mode']), {
     get_string: key => store.get(key), set_string: (key, value) => store.set(key, value),
     get_int64: key => store.get(key), set_int64: (key, value) => store.set(key, value)});
 const featureSource = plain(read('lib/hiddenWindows.js')) + plain(read('features/sessionRestore.js'));
-const loadFeature = () => new Function('Gio', 'GLib', 'Shell', 'wrapNotificationAddAction', 'Main',
+const loadFeature = () => new Function('isUserSession', 'Gio', 'GLib', 'Shell', 'wrapNotificationAddAction', 'Main',
     'MessageTray', 'io', 'captureRecords', 'launchRecords', 'validRecord', 'sessionExit', 'global', 'logError',
     featureSource + '\nreturn {SessionRestoreFeature, pendingSnapshot};')(
-    {Cancellable, File: {new_for_path: () => file}, FileCreateFlags: {PRIVATE: 1, REPLACE_DESTINATION: 2},
+    isUserSession, {Cancellable, File: {new_for_path: () => file}, FileCreateFlags: {PRIVATE: 1, REPLACE_DESTINATION: 2},
         icon_new_for_string: text => text, IOErrorEnum: Gio.IOErrorEnum}, glib, Shell, wrapNotificationAddAction, main,
     {Source, Notification, Urgency: {HIGH: 2}},
     io, captureRecords, launchRecords, validRecord, sessionExit, shell, error => errors.push(error));
@@ -560,7 +561,7 @@ feature.disable(); await flush();
     const loadSubscriber = (path, name, bindings = {}) => {
         const fakeMain = {messageTray, notificationDaemon: {_fdoNotificationDaemon: daemon}};
         const args = {Gio, Main: fakeMain, wrapNotificationAddAction, ...bindings};
-        return new Function(...Object.keys(args), plain(read(path)) + `\nreturn ${name};`)(...Object.values(args));
+        return new Function('isUserSession', ...Object.keys(args), plain(read(path)) + `\nreturn ${name};`)(isUserSession, ...Object.values(args));
     };
     const LowSpace = loadSubscriber('features/lowSpaceAction.js', 'LowSpaceActionFeature', {
         Gio: {Cancellable: Gio.Cancellable, DBus: {session: fakeBus}, BusNameWatcherFlags: {NONE: 0}},

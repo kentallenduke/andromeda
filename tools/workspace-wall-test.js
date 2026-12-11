@@ -30,10 +30,25 @@ class Signals {
     }
 }
 
+class Actor extends Signals {
+    constructor(parent = null) {
+        super();
+        this.parent = parent;
+    }
+
+    contains(actor) {
+        for (let child = actor; child; child = child.parent) {
+            if (child === this)
+                return true;
+        }
+        return false;
+    }
+}
+
 let rtl = false;
 const Clutter = {AnimationMode: {EASE_OUT_CUBIC: 1}, TextDirection: {RTL: 1},
     get_default_text_direction: () => Number(rtl)};
-const Shell = {ActionMode: {NORMAL: 1, OVERVIEW: 2}, util_set_hidden_from_pick(group, hidden) {
+const Shell = {ActionMode: {NONE: 0, NORMAL: 1, OVERVIEW: 2, SYSTEM_MODAL: 4, ALL: 7}, util_set_hidden_from_pick(group, hidden) {
     assert(!group.destroyed, 'change pickability only on a live group');
     group.hiddenFromPick = hidden;
 }};
@@ -50,47 +65,87 @@ const workspaces = Array.from({length: 3}, (_, i) => ({
         manager.emit('active-workspace-changed');
     },
 }));
-const global = {stage: {}, workspace_manager: manager, get_current_time: () => 0};
 const grabs = new Set();
+const stage = Object.assign(new Actor(), {get_grab_actor: () => [...grabs].at(-1)?.actor ?? null});
+const global = {stage, workspace_manager: manager, get_current_time: () => 0};
+class Tracker extends Signals {
+    enabled = true;
+    distance = 1;
+    _state = 0;
+    _allowedModes = Shell.ActionMode.NORMAL;
+    _cancelled = false;
+    _cancelProgress = 0;
+    _touchpadGesture = {_state: 0};
+    panCancelStates = [];
+
+    constructor(actor = stage, allowScroll = true) {
+        super();
+        this._panGesture = {actor, cancel: () => this.panCancelStates.push(this._state)};
+        this._scrollGesture = allowScroll ? {_began: false} : null;
+    }
+
+    _reset() {
+        this._state = 0;
+        this._cancelProgress = 0;
+        this._cancelled = false;
+    }
+    _getEndProgress() { return this._cancelled ? this._cancelProgress : this.target; }
+    _interrupt() {
+        this.emit('end', 0, this._cancelProgress);
+        this._panGesture.cancel();
+        this._reset();
+    }
+    _endGesture() {
+        if (this._state !== 1)
+            return;
+        if ((this._allowedModes & Main.actionMode) === 0 || !this.enabled) {
+            this._interrupt();
+            return;
+        }
+        const target = this._getEndProgress();
+        this._reset();
+        this.emit('end', 120, target);
+    }
+}
+
 let pushes = 0;
 const pops = [];
 const Main = {
     actionMode: Shell.ActionMode.NORMAL,
     wm: {setCustomKeybindingHandler() {}, _showWorkspaceSwitcher() {}},
-    overview: Object.assign(new Signals(), {_swipeTracker: new Signals()}),
+    overview: Object.assign(new Signals(), {_swipeTracker: new Tracker(stage, false)}),
     layoutManager: Object.assign(new Signals(), {primaryIndex: 0,
         uiGroup: {add_style_class_name() {}, remove_style_class_name() {}}}),
     pushModal(actor, {actionMode}) {
-        assert(actor === global.stage && actionMode === Shell.ActionMode.NORMAL, 'use the stock stage grab');
-        const grab = {};
+        if (actionMode === Shell.ActionMode.NORMAL)
+            assert(actor === stage, 'use the stock stage grab');
+        const grab = {actor, previousMode: this.actionMode};
         pushes++;
         grabs.add(grab);
+        this.actionMode = actionMode;
+        stage.emit('notify::key-focus');
         return grab;
     },
     popModal(grab) {
+        const stack = [...grabs];
+        const next = stack[stack.indexOf(grab) + 1];
         assert(grabs.delete(grab), 'pop a live grab');
+        if (next)
+            next.previousMode = grab.previousMode;
+        else
+            this.actionMode = grab.previousMode;
         pops.push(manager.active);
     },
 };
 
-class Tracker extends Signals {
-    enabled = true;
-    _state = 0;
-    _allowedModes = Shell.ActionMode.NORMAL;
-    _reset() { this._state = 0; }
-    _getEndProgress() { return this.target; }
-    _endGesture() {
-        this._reset();
-        this.emit('end', 120, this.target);
-    }
-}
-
 class Group extends Signals {
     hiddenFromPick = false;
+    progress = manager.active;
     relayouts = 0;
     _container = {ease() {}, get_transition() { return null; }, remove_all_transitions() {}};
-    constructor(monitor = {width: 1000, height: 800}) {
+    constructor(index = 0, monitor = {width: 1000, height: 800}) {
         super();
+        this.index = index;
         this._monitor = monitor;
         this._workspaceGroups = workspaces.map((workspace, index) => ({workspace, position: index * this.baseDistance}));
     }
@@ -102,7 +157,13 @@ class Group extends Signals {
     findClosestWorkspace(progress) { return workspaces[progress]; }
     getWorkspaceProgress(workspace) { return workspaces.indexOf(workspace); }
     ease_property(_name, target, {duration, onComplete}) {
-        this.transition = {target, duration, onComplete,
+        assert(!this.destroyed, 'ease progress on a live group');
+        if (duration === 0) {
+            this.progress = target;
+            onComplete?.();
+            return;
+        }
+        this.transition = {from: this.progress, target, duration, onComplete,
             set_duration(value) { this.duration = value; }, set_cubic_bezier_progress() {}};
     }
     get_transition() { return this.transition; }
@@ -134,11 +195,16 @@ class Controller {
                 for (const group of this._switchData.monitors)
                     group.remove_transition('progress');
             } else {
-                const monitors = [new Group(), new Group()];
+                const monitors = [new Group(0), new Group(1)];
                 this._switchData = {monitors, baseMonitorGroup: monitors[0], gestureActivated: false};
                 this._grab = Main.pushModal(global.stage, {actionMode: Shell.ActionMode.NORMAL});
             }
             tracker._state = 1;
+            tracker._cancelProgress = manager.active;
+        }, 'stock');
+        this._swipeTracker.connectObject('update', (_tracker, progress) => {
+            for (const group of this._switchData.monitors)
+                group.progress = progress;
         }, 'stock');
         this._swipeTracker.connectObject('end', (_tracker, duration, target) => {
             const data = this._switchData;
@@ -148,13 +214,10 @@ class Controller {
                     workspaces[target].activate();
                 this._finishWorkspaceSwitch(data);
             };
-            if (!settings.enable_animations) {
-                complete();
-                return;
-            }
+            const easeDuration = settings.enable_animations ? duration : 0;
             for (const group of data.monitors)
-                group.ease_property('progress', target, {duration,
-                    onComplete: group === data.baseMonitorGroup ? complete : undefined});
+                group.ease_property('progress', target, {duration: easeDuration,
+                    onComplete: group.index === Main.layoutManager.primaryIndex ? complete : undefined});
         }, 'stock');
     }
 
@@ -180,8 +243,10 @@ const dependencies = {Clutter, GLib, Shell, St, Graphene, Main, MonitorGroup: Gr
 const Feature = new Function(...Object.keys(dependencies), `${source}\nreturn WorkspaceWallFeature;`)(
     ...Object.values(dependencies));
 const wall = new Feature();
-const grid = {_swipeTracker: new Signals(), remove_transition() {}, _grid: {remove_transition() {}}};
-const display = {_swipeTracker: new Signals(), remove_transition() {}};
+const overviewGrabActor = new Actor(stage);
+const overviewGroup = new Actor(overviewGrabActor);
+const grid = {_swipeTracker: new Tracker(new Actor(overviewGroup)), remove_transition() {}, _grid: {remove_transition() {}}};
+const display = {_swipeTracker: new Tracker(overviewGroup), remove_transition() {}};
 wall._appGrid = () => grid;
 wall._workspacesDisplay = () => display;
 
@@ -199,10 +264,11 @@ wall._workspacesDisplay = () => display;
 
     tracker.emit('begin', true);
     const deskSwitch = controller._switchData;
+    assert(deskSwitch.monitors.at(-1).index === Main.layoutManager.primaryIndex, 'a swipe puts the primary monitor last');
     const group = deskSwitch.baseMonitorGroup;
     assert(group.baseDistance === 1130 && group._workspaceGroups[1].position === 1130,
         'new horizontal groups on a 1000 px monitor place desks with a 130 px gap');
-    const wideGroup = new Group({width: 2560, height: 1600});
+    const wideGroup = new Group(0, {width: 2560, height: 1600});
     assert(wideGroup.baseDistance === 2893 && wideGroup._workspaceGroups[1].position === 2893,
         'a wider monitor places desks with its own rounded 333 px gap');
     theme.scale_factor = 2;
@@ -308,12 +374,90 @@ assert(controller._switchData === null && wall._swipeRelease === null && grabs.s
     'animations off finishes inline');
 settings.enable_animations = true;
 
+{
+    const dialog = new Actor(stage);
+    const startInput = current => {
+        current._touchpadGesture._state = 2;
+        current._scrollGesture._began = true;
+    };
+    const staysInSwipe = current => current._state === 1 && current._touchpadGesture._state === 2 &&
+        current._scrollGesture._began && current.panCancelStates.length === 0;
+    const strip = display._swipeTracker;
+    strip._state = 1;
+    startInput(strip);
+    stage.emit('notify::key-focus');
+    assert(staysInSwipe(strip), 'a focus change without a grab leaves the swipe alone');
+    const containingGrab = Main.pushModal(overviewGrabActor, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
+    assert(staysInSwipe(strip), 'a grab containing the tracker actor leaves the swipe alone');
+    Main.popModal(containingGrab);
+    strip._reset();
+
+    for (const actionMode of [Shell.ActionMode.SYSTEM_MODAL, Shell.ActionMode.NONE]) {
+        const openPrompt = () => Main.pushModal(dialog, {actionMode});
+        workspaces[1].activate();
+        tracker.panCancelStates.length = 0;
+        tracker.emit('begin', true);
+        tracker.target = 2;
+        const swipeGrab = controller._grab;
+        const blocked = controller._switchData;
+        tracker.emit('update', 1.75);
+        startInput(tracker);
+        stage.emit('notify::key-focus');
+        assert(staysInSwipe(tracker) && controller._grab === swipeGrab && controller._switchData === blocked,
+            'a stage grab leaves the swipe alone');
+        const idle = grid._swipeTracker;
+        startInput(idle);
+        const prompt = openPrompt();
+        assert(controller._switchData === blocked && blocked.gestureActivated && manager.active === 1 &&
+            blocked.monitors.every(group => group.transition.from === 1.75 && group.transition.target === 1 &&
+                group.transition.duration === 600), 'a foreign grab eases the held swipe back to the starting desk');
+        assert(controller._grab === null && !grabs.has(swipeGrab) && stage.get_grab_actor() === dialog &&
+            Main.actionMode === actionMode, 'the swipe frees its grab beneath the prompt');
+        assert(tracker._state === 0 && !tracker._cancelled && !Object.hasOwn(tracker, '_interrupt') &&
+            tracker._touchpadGesture._state === 3 && !tracker._scrollGesture._began &&
+            tracker.panCancelStates.length === 1 && tracker.panCancelStates[0] === 0,
+        'cancellation removes the interrupt override and drops the touchpad, scroll and pan input');
+        assert(idle._state === 0 && idle._touchpadGesture._state === 2 && idle._scrollGesture._began &&
+            idle.panCancelStates.length === 0, 'a foreign grab leaves an idle tracker alone');
+        blocked.baseMonitorGroup.transition.onComplete();
+        assert(controller._switchData === null && stage.get_grab_actor() === dialog,
+            'the prompt keeps its grab after the ease');
+        Main.popModal(prompt);
+
+        workspaces[0].activate();
+        tracker.emit('begin', true);
+        const edge = controller._switchData;
+        const springs = [];
+        for (const group of edge.monitors)
+            group._container.ease = params => springs.push(params);
+        wall._overshoot = -0.02;
+        const edgePrompt = openPrompt();
+        assert(springs.length === edge.monitors.length && springs.every(({translation_x, translation_y, duration}) =>
+            translation_x === 0 && translation_y === 0 && duration === 300) &&
+            edge.baseMonitorGroup.transition.duration === 300 && edge.baseMonitorGroup.transition.target === 0,
+        'a foreign grab springs back from a held edge overshoot');
+        assert(!Object.hasOwn(tracker, '_interrupt'), 'edge cancellation removes the interrupt override');
+        edge.baseMonitorGroup.transition.onComplete();
+        Main.popModal(edgePrompt);
+
+        settings.enable_animations = false;
+        tracker.emit('begin', true);
+        tracker.emit('update', 0.75);
+        const inlinePrompt = openPrompt();
+        assert(controller._switchData === null && controller._grab === null && manager.active === 0 && grabs.size === 1 &&
+            stage.get_grab_actor() === dialog, 'a foreign grab finishes inline with animations off');
+        Main.popModal(inlinePrompt);
+        settings.enable_animations = true;
+    }
+}
+
 tracker.emit('begin', true);
 data = controller._switchData;
 end(1);
 workspaces[2].activate();
 const pushesBeforeDisable = pushes;
 wall.disable();
+assert(stage.handlers.size === 0, 'disable disconnects the stage focus listener');
 assert(pushes === pushesBeforeDisable && controller._grab === null && grabs.size === 0,
     'disable does not push a modal grab');
 assert(controller._switchData === null && manager.active === 2, 'disable finishes on the redirected workspace');
@@ -322,6 +466,7 @@ assert(data.monitors.every(group => group.transition === null && group.destroyed
     'disable cancels progress and destroys every monitor group');
 
 print('workspace-wall: PASS (desk spacing, release input, edge settle, regrab, redirect, animations off, teardown)');
+print('workspace-wall: PASS (prompt cancellation, grab ownership, edge spring, animations off, stage disconnect)');
 
 // Overview edge uses the stock tracker and translates the views only.
 {
@@ -350,7 +495,7 @@ print('workspace-wall: PASS (desk spacing, release input, edge settle, regrab, r
     });
     const views = [view(800), view(640)];
     const scroll = {value: 0, get_transition: () => null};
-    const viewTracker = new Tracker();
+    const viewTracker = new Tracker(overviewGroup);
     const ended = [];
     viewTracker._allowedModes = Shell.ActionMode.OVERVIEW;
     viewTracker._getEndProgress = function () { return this._cancelled ? this._cancelProgress : this._progress; };

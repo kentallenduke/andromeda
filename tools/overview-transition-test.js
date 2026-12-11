@@ -164,7 +164,7 @@ function fixture() {
     }
     const overview = new Overview();
     const workspaceBoxes = new Map([0, 1, 2].map(value => [value, {state: value}]));
-    const Main = {overview, panel: {}, layoutManager: Object.assign(new Signals(), {
+    const Main = {overview, panel: {}, sessionMode: new Signals(), layoutManager: Object.assign(new Signals(), {
         monitors: [{}], overviewGroup: new Signals(), removeChrome: noop,
         hideOverview() {
             // Unmapping can synchronously allocate. Stock only interpolates
@@ -187,7 +187,7 @@ function fixture() {
         {_features: new Map()}, new Signals());
     const restores = [];
     Object.assign(ui, {_enabled: true, _windowParents: {destroy() {}}, _adjustment: state, _controls: controls, _patches: [],
-        _releaseDashIconScales: noop,
+        _releaseDashIconScales: noop, _deskAi: {disable: noop, closeTidy: noop},
         _exitScroll: false, _exitScrollTarget: null, _exitScrollIdle: 0,
         _injections: {
             overrideMethod(target, name, create) {

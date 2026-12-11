@@ -1,6 +1,7 @@
 // gjs -m tools/fly-test.js — the real fly states, actors and shared runtime.
 import Pango from 'gi://Pango';
 import {environment, plain, read} from './widget-test-utils.js';
+import {normalizeSessionMode} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -60,8 +61,8 @@ const math = Object.create(Math);
 math.random = () => { throw new Error('Fly test requires an injected random source'); };
 const bindings = {...e.bindings, ...motion, setTimelineBezier, Math: math};
 const {FlyWidget, FlyState, clampFly, startlesFly, flyAllowed, nearestFlyEdge, drawFly, getRuntime} =
-    new Function(...Object.keys(bindings), `${flySource}; return {
-        FlyWidget, FlyState, clampFly, startlesFly, flyAllowed, nearestFlyEdge, drawFly, getRuntime: () => shared};`)(...Object.values(bindings));
+    new Function('normalizeSessionMode', ...Object.keys(bindings), `${flySource}; return {
+        FlyWidget, FlyState, clampFly, startlesFly, flyAllowed, nearestFlyEdge, drawFly, getRuntime: () => shared};`)(normalizeSessionMode, ...Object.values(bindings));
 for (const random of [0, 0.5, 1 - Number.EPSILON]) {
     const state = new FlyState(200, 200, () => random);
     assert(state.mode === 'resting' && state.parked && state.duration >= 4 && state.duration <= 20, 'restored fly rests at home for 4–20 s');

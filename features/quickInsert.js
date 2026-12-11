@@ -17,17 +17,21 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {getClipboardEntries} from './clipboard.js';
 import {dictationAvailable, dictationContext, dictationShortcutLabel, startDictation} from './rambler.js';
 import {bindCardScrollbar} from '../lib/cardScrollbar.js';
+import {editWhileFocused} from '../lib/entryFocus.js';
 import {addDeviceHairline} from '../lib/hairline.js';
 import {insertText, pressKey} from '../lib/insertText.js';
+import {hideSheet, positionSheet, sheetPlacement, showSheet} from '../lib/quickInsertSheet.js';
 import {activateProviderResult, calculate, dates, fold, INSERT_PROVIDERS,
     providerTerms, providerText, QuickInsertSources, rank, searchFiles, searchProvider,
     warmSearchProviders} from '../lib/quickInsertSources.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import {firstSnippetLine, loadSnippets, MAX_SNIPPETS, saveSnippets, searchSnippets,
+    SNIPPET_NAME_LIMIT, SNIPPET_TEXT_LIMIT, updateSnippet} from '../lib/snippets.js';
 import {QuietFocusWidget} from '../lib/quietFocus.js';
-import {easeActor, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {weatherCondition} from '../lib/widgets/weather.js';
 
+const SNIPPETS_ICON = 'document-edit-symbolic';
 const CATEGORIES = [
     ['all', 'All', 'view-app-grid-symbolic'],
     ['emoji', 'Emoji', 'face-smile-symbolic'],
@@ -36,6 +40,7 @@ const CATEGORIES = [
     ['files', 'Files', 'text-x-generic-symbolic'],
     ['dates', 'Date & time', 'x-office-calendar-symbolic'],
     ['math', 'Math & units', 'accessories-calculator-symbolic'],
+    ['snippets', 'Snippets', SNIPPETS_ICON],
     ...INSERT_PROVIDERS.map(([id, name, icon]) => [id, name, icon]),
 ];
 const WIDTH = 360;
@@ -121,6 +126,11 @@ export class QuickInsertFeature {
         this._dataPending = null;
         this._state = {recent: [], tones: {}};
         this._stateLoaded = this._loadState();
+        this._snippetFile = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/andromeda/snippets.json`);
+        this._snippets = null;
+        this._snippetsReadFailed = false;
+        this._snippetWrite = null;
+        this._loadSnippets(this._cancellable);
         this._characters = characterData;
         this._dataIdle = GLib.idle_add(GLib.PRIORITY_LOW, () => {
             this._dataIdle = 0;
@@ -177,6 +187,22 @@ export class QuickInsertFeature {
         } catch {
             // A new profile has no character preferences yet.
         }
+    }
+
+    async _loadSnippets(cancellable) {
+        try {
+            const snippets = await loadSnippets(this._snippetFile, cancellable);
+            if (cancellable.is_cancelled())
+                return;
+            this._snippets = snippets;
+        } catch (error) {
+            if (cancellable.is_cancelled())
+                return;
+            this._snippetsReadFailed = true;
+            console.warn(`Andromeda Drop-in snippets: ${error.message}`);
+        }
+        if (this.isOpen && (this._category === 'snippets' || this._category === 'all' && this._query))
+            this._updateResults();
     }
 
     async _data() {
@@ -338,12 +364,7 @@ export class QuickInsertFeature {
                 this.close(false);
         }, this);
         this._entry.grab_key_focus();
-        if (this._animate()) {
-            this._surfaces.opacity = 0;
-            this._surfaces.set_scale(0.95, 0.95);
-            easeActor(this._surfaces, {opacity: 255, scale_x: 1, scale_y: 1,
-                duration: 150}, EMPHASIZED_DECELERATE);
-        }
+        showSheet(this._surfaces);
         this._sourceCache.checkRecents();
         const root = this._root;
         Promise.all([this._data(), this._stateLoaded]).then(([data]) => {
@@ -382,10 +403,6 @@ export class QuickInsertFeature {
 
     _scale() {
         return St.ThemeContext.get_for_stage(global.stage).scale_factor;
-    }
-
-    _animate() {
-        return St.Settings.get().enable_animations;
     }
 
     _watchLocalSources() {
@@ -516,16 +533,11 @@ export class QuickInsertFeature {
 
     _place() {
         const scale = this._scale();
-        const [px, py] = global.get_pointer();
-        const monitor = Main.layoutManager.findMonitorForPoint(px, py)?.index;
-        const area = Main.layoutManager.getWorkAreaForMonitor(monitor ?? Main.layoutManager.primaryIndex);
-        const x = Math.max(area.x + 16 * scale, Math.min(px + 8 * scale,
-            area.x + area.width - (WIDTH + 16) * scale));
-        return {x, y: py, area, pointerX: px};
+        return sheetPlacement(WIDTH * scale, scale);
     }
 
     _layoutResults() {
-        const scale = this._scale(), {area, x, y: pointerY} = this._placement;
+        const scale = this._scale(), {area} = this._placement;
         // Measure the fixed chrome with a zero-height list, outside allocation handlers.
         this._sheet.height = -1;
         this._scroll.height = 0;
@@ -537,16 +549,12 @@ export class QuickInsertFeature {
         this._scroll.height = height;
         this._listCap = cap;
         this._characterViewport = height;
-        const total = chrome + height;
-        const above = pointerY + 8 * scale + total > area.y + area.height - 16 * scale;
-        this._placement.above = above;
-        const top = above ? pointerY - 8 * scale - total : pointerY + 8 * scale;
-        const y = Math.max(area.y + 16 * scale, Math.min(top, area.y + area.height - 16 * scale - total));
-        this._surfaces.set_position(x, y);
-        this._surfaces.height = total;
-        this._sheet.height = total;
-        this._surfaces.set_pivot_point(Math.max(0, Math.min(1,
-            (this._placement.pointerX - x) / (WIDTH * scale))), above ? 1 : 0);
+        this._positionSheet(chrome + height);
+    }
+
+    _positionSheet(total) {
+        const scale = this._scale();
+        positionSheet(this._surfaces, this._sheet, this._placement, WIDTH * scale, scale, total);
     }
 
     _buildCategoryTabs() {
@@ -616,17 +624,19 @@ export class QuickInsertFeature {
     }
 
     _syncCategory() {
-        const [, name, icon] = CATEGORIES.find(([id]) => id === this._category);
-        const provider = this._providers.has(this._category);
-        this._activeTab = provider ? 7 : CATEGORIES.findIndex(([id]) => id === this._category);
+        const index = CATEGORIES.findIndex(([id]) => id === this._category);
+        const [, name, icon] = CATEGORIES[index];
+        const more = index >= 7;
+        this._activeTab = more ? 7 : index;
         this._tabButtons.forEach((button, index) => {
             const selected = index === this._activeTab;
             button[selected ? 'add_style_class_name' : 'remove_style_class_name']('selected');
             button[selected ? 'add_accessible_state' : 'remove_accessible_state'](Atk.StateType.SELECTED);
         });
-        this._moreButton.child.icon_name = provider ? icon : 'view-more-horizontal-symbolic';
+        this._moreButton.child.icon_name = more ? icon : 'view-more-horizontal-symbolic';
         this._entry.hint_text = this._category === 'all' ? 'Search to insert'
-            : this._category === 'emoji' ? 'Search emoji' : `Search ${name}`;
+            : this._category === 'emoji' ? 'Search emoji'
+                : this._category === 'snippets' ? 'Search snippets' : `Search ${name}`;
     }
 
     _setCategory(category) {
@@ -651,8 +661,8 @@ export class QuickInsertFeature {
         }
         this._closeTones();
         this._moreMenu.removeAll();
-        for (const id of ['calendar', 'contacts', 'clocks', 'weather']) {
-            if (!this._providers.has(id))
+        for (const id of ['snippets', 'calendar', 'contacts', 'clocks', 'weather']) {
+            if (id !== 'snippets' && !this._providers.has(id))
                 continue;
             const [, name, icon] = CATEGORIES.find(([category]) => category === id);
             const item = new PopupMenu.PopupImageMenuItem(name, icon);
@@ -685,6 +695,8 @@ export class QuickInsertFeature {
 
     _startSearch() {
         this._search?.cancel();
+        if (this._editor)
+            return;
         const search = this._search = new Gio.Cancellable();
         this._providerResults.clear();
         this._pendingProviders.clear();
@@ -736,9 +748,9 @@ export class QuickInsertFeature {
     }
 
     _row(title, subtitle, action, {icon = 'edit-paste-symbolic', gicon = null, end = '', math = false,
-        open = null, appName = '', key = title} = {}) {
+        open = null, appName = '', key = title, edit = null} = {}) {
         const button = this._reuseResult(JSON.stringify([this._sectionKey, key, title, subtitle, icon,
-            gicon?.to_string?.(), end, math, !!open, !!action]), () => {
+            gicon?.to_string?.(), end, math, !!open, !!action, !!edit]), () => {
             // St.Button centers a non-expanding child; rows are start-aligned like the mockup.
             const content = box({style_class: 'quick-insert-row-content', x_expand: true});
             content.add_child(new St.Icon({...(gicon ? {gicon} : {icon_name: icon}), icon_size: 20,
@@ -767,12 +779,22 @@ export class QuickInsertFeature {
             const button = new St.Button({child: content, style_class: `quick-insert-row${subtitle ? ' has-subtitle' : ''}`,
                 can_focus: !!action, reactive: !!action, x_expand: true,
                 accessible_name: [title, subtitle, end].filter(Boolean).join(', ')});
+            if (edit) {
+                const pencil = new St.Button({style_class: 'quick-insert-snippet-edit', can_focus: true,
+                    y_align: Clutter.ActorAlign.CENTER, accessible_name: `Edit ${title}`,
+                    child: new St.Icon({icon_name: SNIPPETS_ICON, icon_size: 16})});
+                pencil.connect('clicked', () => button._editResult());
+                pencil.connect('key-focus-in', () => this._selectButton(button));
+                content.add_child(pencil);
+                button._editButton = pencil;
+            }
             if (action)
                 this._wireButton(button, action);
             return button;
         });
         button._insert = action;
         button._openResult = open;
+        button._editResult = edit;
         if (action)
             this._navigation.push([button]);
         return button;
@@ -1150,6 +1172,284 @@ export class QuickInsertFeature {
             () => this._insert('', {files: [file.uri]}), {gicon: file.icon});
     }
 
+    _snippetSection(all, query) {
+        if (!this._snippets) {
+            if (!all) {
+                const message = this._snippetsReadFailed ? "Couldn't read your snippets" : 'Loading snippets…';
+                this._groupRows([this._row(message, '', null, {icon: SNIPPETS_ICON})]);
+            }
+            return;
+        }
+        if (!this._snippetSearch || this._snippetSearch.source !== this._snippets ||
+            this._snippetSearch.query !== query) {
+            this._snippetSearch = {source: this._snippets, query, matches: searchSnippets(this._snippets, query)};
+        }
+        const matches = this._snippetSearch.matches;
+        if (all && !matches.length)
+            return;
+        if (all)
+            this._header('Snippets');
+        const rows = [];
+        if (!all) {
+            const full = this._snippets.length >= MAX_SNIPPETS;
+            const subtitle = full ? 'You can save up to 100' : this._snippets.length ? '' : 'Save text you type often';
+            rows.push(this._row('New snippet', subtitle, full ? null : () => this._showSnippetEditor(),
+                {icon: 'list-add-symbolic'}));
+        }
+        for (const item of all ? matches.slice(0, 3) : matches) {
+            const row = this._row(item.name, firstSnippetLine(item.text), () => this._insert(item.text),
+                {icon: SNIPPETS_ICON, key: item.id, edit: () => this._showSnippetEditor(item)});
+            row._snippetId = item.id;
+            rows.push(row);
+        }
+        this._groupRows(rows);
+    }
+
+    _showSnippetEditor(item = null) {
+        this._search?.cancel();
+        if (this._debounce)
+            GLib.source_remove(this._debounce);
+        this._debounce = 0;
+        this._hideTabTooltip();
+        const actor = box({style_class: 'quick-insert-snippet-editor', orientation: Clutter.Orientation.VERTICAL});
+        const header = box({style_class: 'quick-insert-snippet-header'});
+        actor.add_child(header);
+        const back = new St.Button({style_class: 'quick-insert-end', can_focus: true, accessible_name: 'Back',
+            y_align: Clutter.ActorAlign.CENTER, child: new St.Icon({icon_name: 'go-previous-symbolic', icon_size: 20})});
+        back.connect('clicked', () => this._leaveSnippetEditor(item?.id));
+        header.add_child(back);
+        header.add_child(new St.Label({text: item ? 'Edit snippet' : 'New snippet',
+            style_class: 'quick-insert-snippet-heading', y_align: Clutter.ActorAlign.CENTER}));
+        const name = new St.Entry({style_class: 'quick-insert-snippet-entry quick-insert-snippet-field', hint_text: 'Name',
+            accessible_name: 'Name', can_focus: true, x_expand: true, min_width: 0});
+        const body = new St.Entry({style_class: 'quick-insert-snippet-entry', hint_text: 'Text to insert',
+            accessible_name: 'Text to insert', can_focus: true, x_expand: true, min_width: 0,
+            y_align: Clutter.ActorAlign.START});
+        editWhileFocused(name, actor);
+        editWhileFocused(body, actor);
+        name.clutter_text.max_length = SNIPPET_NAME_LIMIT;
+        const text = body.clutter_text;
+        text.set({single_line_mode: false, line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+            ellipsize: Pango.EllipsizeMode.NONE, activatable: true, max_length: SNIPPET_TEXT_LIMIT});
+        if (item) {
+            name.set_text(item.name);
+            body.set_text(item.text);
+        }
+        actor.add_child(name);
+        const viewport = container(new St.Viewport({layout_manager: new Clutter.BinLayout(), min_width: 0, reactive: true}));
+        viewport.add_child(body);
+        viewport.connect('button-press-event', (_actor, event) => {
+            if (body.can_focus && event.get_button() === Clutter.BUTTON_PRIMARY)
+                body.grab_key_focus();
+            return Clutter.EVENT_PROPAGATE;
+        });
+        const scroll = new St.ScrollView({style_class: 'quick-insert-snippet-field andromeda-card-scroll',
+            overlay_scrollbars: true, hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC, x_expand: true, child: viewport});
+        bindCardScrollbar(scroll);
+        actor.add_child(scroll);
+        const error = container(new St.Label({text: "Couldn't save the snippet", style_class: 'quick-insert-snippet-error'}));
+        error.hide();
+        actor.add_child(error);
+        const buttons = box({style_class: 'quick-insert-snippet-buttons'});
+        actor.add_child(buttons);
+        const action = (label, callback, style = 'quick-insert-snippet-action') => {
+            const button = new St.Button({label, style_class: style, can_focus: true});
+            button.connect('clicked', callback);
+            buttons.add_child(button);
+            return button;
+        };
+        const remove = item ? action('Delete', () => this._deleteSnippet()) : null;
+        buttons.add_child(container(new St.Widget({x_expand: true})));
+        const cancel = action('Cancel', () => this._leaveSnippetEditor(item?.id));
+        const save = action('Save', () => this._writeSnippet(), 'quick-insert-snippet-action quick-insert-snippet-save');
+        const editor = this._editor = {actor, item, name, body, scroll, back, error, remove, cancel, save,
+            confirmId: 0, layoutLater: 0, cursorLater: 0};
+        name.clutter_text.connect('activate', nameText => {
+            if (!nameText.has_preedit())
+                body.grab_key_focus();
+        });
+        text.connect('activate', () => {
+            if (!text.has_preedit()) {
+                text.delete_selection();
+                text.insert_text('\n', text.cursor_position);
+            }
+        });
+        text.connect('text-changed', () => this._syncSnippetButtons(editor));
+        text.connect('key-focus-in', () => scroll.add_style_pseudo_class('focus'));
+        text.connect('key-focus-out', () => scroll.remove_style_pseudo_class('focus'));
+        text.connect('cursor-changed', () => this._queueSnippetCursor(editor));
+        const queueLayout = () => {
+            if (this._editor === editor && !editor.layoutLater) {
+                editor.layoutLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                    editor.layoutLater = 0;
+                    this._layoutSnippetEditor(editor);
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+        };
+        body.connect_after('style-changed', queueLayout);
+        text.connect_after('resource-scale-changed', queueLayout);
+        for (const child of this._sheet.get_children())
+            child.hide();
+        this._sheet.get_accessible().set_description('');
+        if (St.Settings.get().high_contrast)
+            actor.add_style_class_name('high-contrast');
+        St.Settings.get().connectObject('notify::high-contrast', settings => {
+            actor[settings.high_contrast ? 'add_style_class_name' : 'remove_style_class_name']('high-contrast');
+        }, actor);
+        this._sheet.add_child(actor);
+        this._syncSnippetButtons(editor);
+        (name.can_focus ? name : cancel).grab_key_focus();
+        this._layoutSnippetEditor(editor);
+    }
+
+    _layoutSnippetEditor(editor) {
+        const scale = this._scale(), {area} = this._placement;
+        const layout = editor.body.clutter_text.create_pango_layout('M\nM\nM\nM\nM\nM');
+        const node = editor.body.get_theme_node();
+        layout.set_font_description(node.get_font());
+        const [, textHeight] = layout.get_size();
+        const viewportHeight = Math.ceil(textHeight / Pango.SCALE + node.get_vertical_padding());
+        this._sheet.height = -1;
+        editor.scroll.height = 0;
+        const chrome = this._sheet.get_preferred_height(WIDTH * scale)[1];
+        const height = Math.max(0, Math.min(viewportHeight, area.height - 32 * scale - chrome));
+        editor.scroll.height = height;
+        this._positionSheet(chrome + height);
+    }
+
+    _queueSnippetCursor(editor) {
+        if (this._editor !== editor || editor.cursorLater || !editor.body.clutter_text.has_key_focus())
+            return;
+        editor.cursorLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            editor.cursorLater = 0;
+            const text = editor.body.clutter_text;
+            const adjustment = editor.scroll.vadjustment;
+            if (text.has_allocation() && adjustment.upper > adjustment.page_size) {
+                const cursor = text.get_cursor_rect();
+                const y = editor.body.allocation.y1 + text.allocation.y1 + cursor.get_y();
+                adjustment.clamp_page(Math.floor(y), Math.ceil(y + cursor.get_height()));
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _syncSnippetButtons(editor) {
+        const writing = !!this._snippetWrite;
+        const ready = !writing && !!editor.body.get_text().trim();
+        const focus = global.stage.get_key_focus();
+        if ((writing && focus && (editor.name.contains(focus) || editor.body.contains(focus) || focus === editor.remove)) ||
+            (!ready && focus === editor.save))
+            editor.cancel.grab_key_focus();
+        editor.name.can_focus = editor.name.reactive = !writing;
+        editor.body.can_focus = editor.body.reactive = !writing;
+        editor.save.reactive = editor.save.can_focus = ready;
+        if (editor.remove)
+            editor.remove.reactive = editor.remove.can_focus = !writing;
+    }
+
+    _deleteSnippet() {
+        const editor = this._editor;
+        if (editor.confirmId) {
+            GLib.source_remove(editor.confirmId);
+            editor.confirmId = 0;
+            editor.remove.label = 'Delete';
+            this._writeSnippet(true);
+            return;
+        }
+        editor.remove.label = 'Delete?';
+        editor.confirmId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 4000, () => {
+            editor.confirmId = 0;
+            editor.remove.label = 'Delete';
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    async _writeSnippet(remove = false) {
+        if (this._snippetWrite)
+            return;
+        const editor = this._editor;
+        const text = editor.body.get_text();
+        if (!remove && !text.trim())
+            return;
+        const lifetime = this._cancellable;
+        const write = this._snippetWrite = new Gio.Cancellable();
+        editor.error.hide();
+        this._syncSnippetButtons(editor);
+        this._layoutSnippetEditor(editor);
+        let next, selected;
+        try {
+            const id = editor.item?.id;
+            if (remove) {
+                next = this._snippets.filter(item => item.id !== id);
+                selected = next[0]?.id;
+            } else {
+                next = updateSnippet(this._snippets, id, editor.name.get_text(), text);
+                selected = next[0].id;
+            }
+            await saveSnippets(this._snippetFile, next, write);
+        } catch {
+            if (this.isOpen && this._editor === editor) {
+                editor.error.show();
+                this._layoutSnippetEditor(editor);
+            }
+            return;
+        } finally {
+            if (this._snippetWrite === write) {
+                this._snippetWrite = null;
+                if (this.isOpen && this._editor)
+                    this._syncSnippetButtons(this._editor);
+            }
+        }
+        if (lifetime.is_cancelled())
+            return;
+        this._snippets = next;
+        if (this.isOpen && this._editor === editor)
+            this._leaveSnippetEditor(selected, true);
+        else if (this.isOpen)
+            this._updateResults();
+    }
+
+    _leaveSnippetEditor(selected, clearSearch = false) {
+        for (const child of this._sheet.get_children()) {
+            if (child !== this._editor.actor)
+                child.show();
+        }
+        this._entry.grab_key_focus();
+        this._destroySnippetEditor();
+        this._sheet.get_accessible().set_description('↑↓ Move, Enter Insert, Tab Categories');
+        if (clearSearch)
+            this._entry.set_text('');
+        if (this._debounce)
+            GLib.source_remove(this._debounce);
+        this._debounce = 0;
+        this._query = fold(this._entry.get_text().trim());
+        this._setCategory('snippets');
+        if (clearSearch)
+            this._scroll.vadjustment.value = 0;
+        if (selected) {
+            const row = this._navigation.find(([button]) => button._snippetId === selected);
+            if (row)
+                this._selectButton(row[0], false);
+        }
+    }
+
+    _destroySnippetEditor() {
+        const editor = this._editor;
+        if (!editor)
+            return;
+        this._editor = null;
+        this._snippetWrite?.cancel();
+        if (editor.confirmId)
+            GLib.source_remove(editor.confirmId);
+        for (const later of [editor.layoutLater, editor.cursorLater]) {
+            if (later)
+                global.compositor.get_laters().remove(later);
+        }
+        editor.actor.destroy();
+    }
+
     _ranked(items) {
         const context = `${this._query}:${this._state.recent.join(',')}`;
         if (context !== this._rankContext) {
@@ -1169,7 +1469,7 @@ export class QuickInsertFeature {
     }
 
     _updateResults() {
-        if (!this.isOpen)
+        if (!this.isOpen || this._editor)
             return;
         const context = `${this._category}:${this._query}`;
         const changed = context !== this._resultContext;
@@ -1243,6 +1543,8 @@ export class QuickInsertFeature {
                     ]);
                 }
             }
+            if ((all && query) || this._category === 'snippets')
+                this._snippetSection(all, query);
             for (const category of ['emoji', 'symbols']) {
                 if (!data || (!all && this._category !== category))
                     continue;
@@ -1313,8 +1615,36 @@ export class QuickInsertFeature {
             button?.add_style_class_name('selected');
     }
 
+    _snippetEditorKeyPress(key, state) {
+        const editor = this._editor;
+        const focus = global.stage.get_key_focus();
+        if (key === Clutter.KEY_Escape) {
+            this._leaveSnippetEditor(editor.item?.id);
+            return Clutter.EVENT_STOP;
+        }
+        if (key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab) {
+            const actors = [editor.name, editor.body, editor.remove, editor.cancel, editor.save, editor.back]
+                .filter(actor => actor && actor.can_focus);
+            const index = actors.findIndex(actor => focus && actor.contains(focus));
+            const backwards = key === Clutter.KEY_ISO_Left_Tab || state & Clutter.ModifierType.SHIFT_MASK;
+            const next = backwards ? (index < 0 ? actors.length - 1 : index - 1) : index + 1;
+            actors[(next + actors.length) % actors.length].grab_key_focus();
+            return Clutter.EVENT_STOP;
+        }
+        if (state & Clutter.ModifierType.CONTROL_MASK &&
+            [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_ISO_Enter].includes(key)) {
+            if (![editor.name, editor.body].some(entry => focus === entry.clutter_text && focus.has_preedit())) {
+                this._writeSnippet();
+                return Clutter.EVENT_STOP;
+            }
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
     _keyPress(event) {
         const key = event.get_key_symbol(), state = event.get_state();
+        if (this._editor)
+            return this._snippetEditorKeyPress(key, state);
         const unicode = Clutter.keysym_to_unicode(key);
         const editing = (unicode >= 32 && unicode !== 127) ||
             [Clutter.KEY_BackSpace, Clutter.KEY_Delete, Clutter.KEY_Home, Clutter.KEY_End, Clutter.KEY_Multi_key].includes(key) ||
@@ -1352,6 +1682,11 @@ export class QuickInsertFeature {
             }
             return Clutter.EVENT_PROPAGATE;
         }
+        if (this._selected?._editResult &&
+            (key === Clutter.KEY_F2 || key === Clutter.KEY_e && state & Clutter.ModifierType.CONTROL_MASK)) {
+            this._selected._editResult();
+            return Clutter.EVENT_STOP;
+        }
         if (key === Clutter.KEY_BackSpace && !this._entry.get_text() && this._category !== 'all') {
             this._setCategory('all');
             return Clutter.EVENT_STOP;
@@ -1363,7 +1698,7 @@ export class QuickInsertFeature {
         }
         if (key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab) {
             const actors = [this._entry, this._tabButtons[this._activeTab],
-                this._characterList?.tabs?.[this._characterList.tab]].filter(Boolean);
+                this._characterList?.tabs?.[this._characterList.tab], this._selected?._editButton].filter(Boolean);
             const focus = global.stage.get_key_focus();
             const index = actors.findIndex(actor => actor === focus || (focus && actor.contains(focus)));
             const backwards = key === Clutter.KEY_ISO_Left_Tab || state & Clutter.ModifierType.SHIFT_MASK;
@@ -1378,6 +1713,8 @@ export class QuickInsertFeature {
         }
         const list = this._characterList;
         const focus = global.stage.get_key_focus();
+        if (key === Clutter.KEY_space && focus && focus === this._selected?._editButton)
+            return Clutter.EVENT_PROPAGATE;
         const categoryTab = this._tabButtons.indexOf(focus);
         if (categoryTab >= 0 && [Clutter.KEY_Left, Clutter.KEY_Right].includes(key)) {
             const next = (categoryTab + (key === Clutter.KEY_Left ? -1 : 1) + this._tabButtons.length) % this._tabButtons.length;
@@ -1432,6 +1769,8 @@ export class QuickInsertFeature {
         const row = this._navigation.findIndex(buttons => buttons.includes(this._selected));
         const column = this._navigation[row].indexOf(this._selected);
         if (key === Clutter.KEY_Up || key === Clutter.KEY_Down) {
+            if (focus && focus === this._selected._editButton)
+                this._entry.grab_key_focus();
             const next = Math.max(0, Math.min(this._navigation.length - 1, row + (key === Clutter.KEY_Up ? -1 : 1)));
             this._selectButton(this._navigation[next][Math.min(column, this._navigation[next].length - 1)]);
         } else if (this._navigation[row].length > 1) {
@@ -1445,6 +1784,7 @@ export class QuickInsertFeature {
 
     close(animate = true, after = null) {
         this.isOpen = false;
+        this._snippetWrite?.cancel();
         this._search?.cancel();
         this._search = null;
         this._warmup?.cancel();
@@ -1469,15 +1809,12 @@ export class QuickInsertFeature {
             if (this._enabled && after)
                 Promise.resolve().then(after).catch(error => console.warn(`Andromeda Drop-in: ${error.message}`));
         };
-        this._surfaces.remove_all_transitions();
-        if (animate && this._animate())
-            easeActor(this._surfaces, {opacity: 0, duration: 100, onComplete: done}, STANDARD_ACCELERATE);
-        else
-            done();
+        hideSheet(this._surfaces, animate, done);
     }
 
     _destroyPopup() {
         this._dictation = null;
+        this._destroySnippetEditor();
         this._root?.disconnectObject(this);
         this._hideTabTooltip();
         if (this._moreMenu) {
@@ -1508,6 +1845,7 @@ export class QuickInsertFeature {
         this._navigation = null;
         this._resultCache = null;
         this._resultActors = null;
+        this._snippetSearch = null;
     }
 
     disable() {
@@ -1517,6 +1855,10 @@ export class QuickInsertFeature {
         this._dataIdle = 0;
         this.close(false);
         this._cancellable.cancel();
+        this._snippetFile = null;
+        this._snippets = null;
+        this._snippetWrite = null;
+        this._snippetsReadFailed = false;
         this._sourceCache.destroy();
         this._sourceCache = null;
         Main.wm.removeKeybinding('quick-insert-shortcut');

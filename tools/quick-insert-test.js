@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {fold} from '../lib/quickInsertSources.js';
+import {firstSnippetLine, MAX_SNIPPETS, searchSnippets} from '../lib/snippets.js';
 import {markUsed} from '../lib/tipsUsage.js';
 
 let checks = 0;
@@ -129,7 +130,8 @@ class Manager {
     addMenu(menu) { menu.connectObject('open-state-changed', (_menu, open) => open ? this.grab = Main.pushModal(menu.actor) : Main.popModal(this.grab), this); }
     removeMenu(menu) { assert(!menu.isOpen, 'close menu before detaching manager'); menu.disconnectObject(this); }
 }
-const keys = ['Escape', 'Left', 'Right', 'Return', 'KP_Enter', 'BackSpace', 'Delete', 'Home', 'End', 'Multi_key', 'Tab', 'ISO_Left_Tab', 'Page_Up', 'Page_Down', 'Up', 'Down'];
+const keys = ['Escape', 'Left', 'Right', 'Return', 'KP_Enter', 'BackSpace', 'Delete', 'Home', 'End', 'Multi_key',
+    'Tab', 'ISO_Left_Tab', 'Page_Up', 'Page_Down', 'Up', 'Down', 'F2', 'e', 'space'];
 const Clutter = {EventType: {KEY_PRESS: 1, BUTTON_PRESS: 2}, Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 1}, BindCoordinate: {ALL: 1},
     ModifierType: {CONTROL_MASK: 4, SHIFT_MASK: 1}, EVENT_STOP: true, EVENT_PROPAGATE: false,
     BindConstraint: class {}, ...Object.fromEntries(keys.map((key, index) => [`KEY_${key}`, 65000 + index])),
@@ -173,7 +175,9 @@ const source = new TextDecoder().decode(bytes).replace(/^import[\s\S]*?;\n/gm, '
 const display = {focus_window: null};
 let dictationEnabled = false, dictationShortcut = 'Super+D', beforeCaret = '';
 const captured = [], started = [];
-const dependencies = {Atk, Clutter, St, Main, GLib, Gio, bindCardScrollbar, fold, markUsed, global: {stage, display},
+const dependencies = {Atk, Clutter, St, Main, GLib, Gio, bindCardScrollbar, fold, markUsed,
+    firstSnippetLine, MAX_SNIPPETS, searchSnippets, global: {stage, display},
+    showSheet() {}, hideSheet(_surfaces, _animate, done) { done(); },
     QuietFocusWidget: St.Widget,
     PopupMenu: {PopupMenu: Menu, PopupMenuManager: Manager, PopupImageMenuItem: Signals},
     Shell: {ActionMode: {POPUP: 1}}, INSERT_PROVIDERS: providers, Pango: {EllipsizeMode: {END: 1}},
@@ -195,7 +199,7 @@ const Feature = new Function(...Object.keys(dependencies), source)(...Object.val
 let usedTips = [];
 const feature = new Feature({}, {get_strv: () => usedTips, set_strv: (_key, value) => { usedTips = value; }});
 Object.assign(feature, {_enabled: true, _sourceCache: {providers: new Map(providers), recents: [], checkRecents() {}},
-    _scale: () => 1, _place: () => ({}), _animate: () => false, _data: async () => null,
+    _scale: () => 1, _place: () => ({}), _data: async () => null,
     _updateResults() {}, _startSearch() {}, _refreshLocalSource() {}, _stateLoaded: Promise.resolve()});
 feature.open();
 assert(usedTips.join() === 'drop-in', 'opening Drop-in records its tip');
@@ -306,6 +310,45 @@ dictateRow().emit('clicked');
 await Promise.resolve();
 assert(!feature._root && feature._dictation === null && started.length === 2 && started[1] === captured[1],
     'click closes Drop-in and forwards its own open-time context');
+
+const snippet = {id: 'saved', name: 'Mail reply', text: '\n Saved reply\nWith every line'};
+const editRequests = [], insertions = [];
+feature._showSnippetEditor = item => editRequests.push(item);
+feature._insert = text => insertions.push(text);
+feature._snippets = [];
+feature.open();
+assert(!feature._editor, 'opening Drop-in with snippets builds no editor');
+feature._setCategory('snippets');
+assert(feature._activeTab === 7 && feature._moreButton.child.icon_name === 'document-edit-symbolic' &&
+    feature._entry.hint_text === 'Search snippets' && feature._list.get_children().length === 1 &&
+    feature._selected.accessible_name === 'New snippet, Save text you type often', 'Snippets uses More and has one empty-state row');
+feature._selected.emit('clicked');
+assert(editRequests.length === 1 && editRequests[0] === undefined, 'New starts a blank editor');
+feature._snippets = null;
+feature._snippetsReadFailed = true;
+feature._updateResults();
+assert(!feature._navigation.length && feature._list.get_children()[0].accessible_name === "Couldn't read your snippets",
+    'a bad read has no New, Edit or Insert action');
+feature._snippets = Array.from({length: MAX_SNIPPETS}, (_, index) => ({...snippet, id: String(index)}));
+feature._updateResults();
+const newRow = feature._list.get_children()[0];
+assert(!newRow.reactive && !newRow.can_focus && newRow.accessible_name === 'New snippet, You can save up to 100',
+    'New is disabled at the storage limit');
+feature._setCategory('all');
+assert(!feature._navigation.flat().some(row => row._snippetId), 'All omits snippets with no query');
+feature._query = 'saved reply';
+feature._updateResults();
+assert(feature._navigation.length === 3 && feature._list.get_children()[0].text === 'Snippets' &&
+    feature._selected.accessible_name === 'Mail reply, Saved reply', 'All shows only the top three matches with a first-line preview');
+assert(feature._keyPress(enter) === Clutter.EVENT_STOP && insertions[0] === snippet.text,
+    'Enter forwards the complete multiline text to insertion');
+const key = (symbol, state = 0) => feature._keyPress({get_key_symbol: () => symbol, get_state: () => state});
+assert(key(Clutter.KEY_F2) === Clutter.EVENT_STOP && key(Clutter.KEY_e, Clutter.ModifierType.CONTROL_MASK) === Clutter.EVENT_STOP,
+    'F2 and Ctrl+E consume the event and edit the selected snippet');
+feature._selected._editButton.emit('clicked');
+assert(editRequests.length === 4 && editRequests.slice(1).every(item => item.id === '0'),
+    'keyboard and the pencil edit the same selected snippet');
+feature.close(false);
 
 const grid = new Feature({}, {});
 const emojiGroups = Array.from({length: 9}, (_, group) => Array.from({length: 200 + group}, (_, index) =>

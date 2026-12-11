@@ -3,6 +3,7 @@ import GLib from 'gi://GLib';
 
 import {statusBoxGap, visibleStatusLeaves} from '../lib/statusIconGaps.js';
 import {loadStatusIconRenderer, measureStatusSvg, NO_ICON_INK_INSETS} from '../lib/statusIconInk.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 function equal(actual, expected, title) {
     if (JSON.stringify(actual) !== JSON.stringify(expected))
@@ -54,10 +55,10 @@ const Clutter = {BoxLayout: class {}, get_default_text_direction: () => 0, TextD
 const GObject = {registerClass: layout => layout};
 const featureFile = Gio.File.new_for_uri(import.meta.url).get_parent().resolve_relative_path('../features/statusIcons.js');
 const featureSource = new TextDecoder().decode(featureFile.load_contents(null)[1]);
-const StatusIconsFeature = new Function('St', 'Clutter', 'Gio', 'GObject', 'visibleStatusLeaves', 'statusBoxGap',
+const StatusIconsFeature = new Function('isUserSession', 'St', 'Clutter', 'Gio', 'GObject', 'visibleStatusLeaves', 'statusBoxGap',
     'measureStatusSvg', 'NO_ICON_INK_INSETS',
     `${featureSource.replace(/^import[^;]+;\n/gm, '').replace('export class ', 'class ')}\nreturn StatusIconsFeature;`)(
-    St, Clutter, Gio, GObject, visibleStatusLeaves, statusBoxGap, measureStatusSvg, NO_ICON_INK_INSETS);
+    isUserSession, St, Clutter, Gio, GObject, visibleStatusLeaves, statusBoxGap, measureStatusSvg, NO_ICON_INK_INSETS);
 
 function gapFeature(actor) {
     const feature = new StatusIconsFeature({}, {disconnect() {}});

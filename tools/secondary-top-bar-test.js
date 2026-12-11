@@ -1,7 +1,8 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {roundTopBarHeight} from '../lib/topBarHeight.js';
+import {barSizeFor, effectiveBarSetting} from '../lib/barSize.js';
+import {roundTopBarHeight, topBarHighlightHeight} from '../lib/topBarHeight.js';
 
 const assert = (condition, message) => {
     if (!condition)
@@ -17,7 +18,7 @@ const primary = {index: 0, x: 0, y: 0, width: 2560, height: 1600};
 const secondary = {index: 1, x: 2560, y: 300, width: 1152, height: 648};
 const panelBox = {x: 0, y: 0, width: 2560, height: 36};
 const layout = {primaryIndex: 0, monitors: [primary, secondary], panelBox};
-const Main = {layoutManager: layout, panel: {}};
+const Main = {layoutManager: layout, panel: {}, sessionMode: {currentMode: 'user'}};
 const {clearSecondaryBars, secondaryMonitors, setSecondaryBar, topBarActor, topBarRect} =
     new Function('Main', 'isDisposed', `${readModule('topBars')}
     return {clearSecondaryBars, secondaryMonitors, setSecondaryBar, topBarActor, topBarRect};`)(
@@ -141,6 +142,7 @@ class Widget extends Signals {
     insert_child_at_index(child, index) { this.children.splice(index, 0, child); }
     insert_child_below(child, sibling) { this.insert_child_at_index(child, this.children.indexOf(sibling)); }
     contains(actor) { return actor === this || this.children.some(child => child.contains(actor)); }
+    has_style_class_name(name) { return this.style_class.split(' ').includes(name); }
     add_style_pseudo_class(name) { this.pseudos.add(name); }
     remove_style_pseudo_class(name) {
         assert(!this.destroyed, 'never change style on a disposed actor');
@@ -183,7 +185,7 @@ const St = {Side: {TOP: 'top', BOTTOM: 'bottom'}, ThemeContext: {get_for_stage: 
     Widget, Button: Widget, Icon, Label, BoxLayout, ScrollView, Viewport: Widget, PolicyType: {NEVER: 0, AUTOMATIC: 1}};
 const Clutter = {EVENT_PROPAGATE: false, EVENT_STOP: true, BUTTON_PRIMARY: 1, BinLayout: class {},
     LayoutManager: class {}, BindConstraint: class {}, BindCoordinate: {X: 0, Y: 1},
-    EventType: {BUTTON_PRESS: 'button-press'}, PickMode: {REACTIVE: 'reactive'}};
+    EventType: {BUTTON_PRESS: 'button-press'}, PickMode: {REACTIVE: 'reactive'}, TextDirection: {LTR: 0, RTL: 1}};
 const GObject = {registerClass: klass => class extends klass {
     constructor(...args) {
         super();
@@ -202,24 +204,66 @@ const flush = () => {
         get_n_children() { return this.children.length; }
     }
     class InjectionManager {
-        overrideMethod() {}
+        overrideMethod(_target, name, callback) {
+            if (name === 'vfunc_get_preferred_height')
+                panel.preferredHeight = callback(() => [0, 0]);
+        }
         clear() {}
     }
     const leftBox = new Widget();
     const rightBox = new Widget();
+    const classes = new Set();
+    let textScale = 1;
     const panel = {_leftBox: leftBox, _rightBox: rightBox, get_text_direction: () => 0, queue_relayout() {},
-        add_effect() {}, remove_effect() {}, connectObject() {}, disconnectObject() {}, contains: () => false};
+        add_effect() {}, remove_effect() {}, connectObject() {}, disconnectObject() {}, contains: () => false,
+        add_style_class_name: name => classes.add(name), remove_style_class_name: name => classes.delete(name),
+        get_theme_node() {
+            const compact = classes.has('andromeda-compact');
+            return {get_min_height: () => (compact ? 28 : 36) * theme.scale_factor,
+                get_length: property => theme.scale_factor * (property === '-andromeda-highlight-height'
+                    ? (compact ? 19.994 : 23.99) * textScale : compact ? 4 : 6)};
+        }};
+    const layoutManager = Object.assign(new Signals(), {primaryMonitor: primary});
+    const sessionMode = Object.assign(new Signals(), {currentMode: 'user'});
+    const settings = Object.assign(new Signals(), {get_string: () => setting});
+    let setting = 'auto';
     const PanelEdges = new Function('Clutter', 'GLib', 'GObject', 'St', 'InjectionManager', 'Main', 'PanelMenu', 'holdStable',
-        'stable', `${readModule('panelEdges')}\nreturn PanelEdges;`)(
-        {...Clutter, TextDirection: {RTL: 1}, Effect: class { constructor(...args) { this._init(...args); } _init() {} vfunc_pick() {} }},
-        GLib, {registerClass: klass => klass}, St, InjectionManager, {panel, sessionMode: new Signals()},
-        {ButtonBox, Button: class { _onMenuKeyPress() {} }}, () => () => {}, stable);
+        'stable', 'global', 'barSizeFor', 'effectiveBarSetting', 'topBarHighlightHeight', `${readModule('panelEdges')}\nreturn PanelEdges;`)(
+        {...Clutter, Effect: class { constructor(...args) { this._init(...args); } _init() {} vfunc_pick() {} }},
+        GLib, {registerClass: klass => klass}, St, InjectionManager, {panel, sessionMode, layoutManager},
+        {ButtonBox, Button: class { _onMenuKeyPress() {} }}, () => () => {}, stable, {stage: {}},
+        barSizeFor, effectiveBarSetting, topBarHighlightHeight);
     const button = new ButtonBox({reactive: true, child: new Label({text: 'Edge'})});
     const container = new Widget({child: button, opacity: 255, allocation: {x1: 0, x2: 40, get_width: () => 40}});
     rightBox.add_child(container);
-    const edges = new PanelEdges();
+    const edges = new PanelEdges(settings);
     edges.enable();
     try {
+        assert(!classes.size, 'automatic starts with a normal bar on a tall monitor');
+        layoutManager.primaryMonitor = secondary;
+        layoutManager.emit('monitors-changed');
+        assert(classes.has('andromeda-compact'), 'automatic switches to compact on a short primary monitor');
+        for (const scale of [1, 2]) {
+            theme.scale_factor = scale;
+            for (const [text, height] of [[0.75, 28], [1, 28], [1.25, 33], [1.5, 38]]) {
+                textScale = text;
+                assert(panel.preferredHeight()[0] === height * scale, 'compact bar grows with its highlight');
+            }
+        }
+        setting = 'normal';
+        settings.emit('changed::bar-size');
+        assert(!classes.size, 'the key can force normal on a short monitor');
+        sessionMode.currentMode = 'unlock-dialog';
+        sessionMode.emit('updated');
+        assert(!classes.size, 'unlock-dialog follows the key');
+        sessionMode.currentMode = 'gdm';
+        sessionMode.emit('updated');
+        assert(classes.has('andromeda-compact'), 'GDM always follows the monitor height');
+        layoutManager.primaryMonitor = primary;
+        theme.emit('notify::scale-factor');
+        assert(!classes.size, 'a scale change rechecks the logical monitor height');
+        layoutManager.primaryMonitor = secondary;
+        theme.emit('notify::scale-factor');
         const rightArea = edges._edges[1].actor;
         rightBox.remove_child(container);
         leftBox.add_child(container);
@@ -233,7 +277,9 @@ const flush = () => {
     } finally {
         edges.disable();
     }
-    print('panel edges: PASS (right-to-left signal handoff)');
+    assert(!classes.size && !theme.listenerCount && !sessionMode.listenerCount &&
+        !layoutManager.listenerCount && !settings.listenerCount, 'disable clears the class and its observers');
+    print('panel edges: PASS (bar size, text scale, signals and right-to-left signal handoff)');
 }
 
 const manager = Main.panel.menuManager = {activeMenu: null};
@@ -452,10 +498,11 @@ const SecondaryBar = new Function('St', 'Clutter', 'GObject', 'Atk', 'stable', '
     return SecondaryBar;`)(St, Clutter, GObject, {Role: {MENU: 0}}, stable, StatusMirror, shell, roundTopBarHeight);
 const SecondaryTopBarFeature = new Function('Main', 'PopupAnchor', 'secondaryMonitors', 'setSecondaryBar',
     'clearSecondaryBars', 'isDisposed', 'Clutter', 'GLib', 'Meta', 'global', 'removeTopBarTooltip',
+    'St', 'barSizeFor', 'effectiveBarSetting',
     `${featureSource.slice(featureSource.indexOf('export class SecondaryTopBarFeature')).replace('export ', '')}
     return SecondaryTopBarFeature;`)(Main, PopupAnchor, secondaryMonitors, setSecondaryBar, clearSecondaryBars,
-    isDisposed, Clutter, GLib, Meta, shell, () => {});
-const settings = {disconnectObject() {}};
+    isDisposed, Clutter, GLib, Meta, shell, () => {}, St, barSizeFor, effectiveBarSetting);
+const settings = {disconnectObject() {}, get_string: () => 'auto'};
 layout.disconnectObject = () => {};
 
 const teardownFeature = new SecondaryTopBarFeature({_features: new Map()}, settings);
@@ -464,12 +511,13 @@ const teardownIcon = new Icon({icon_name: 'network-offline-symbolic'});
 const volumeIcon = new Icon({icon_name: 'volume-symbolic'});
 teardownIndicators.add_child(teardownIcon);
 teardownIndicators.add_child(volumeIcon);
-const teardownBar = new SecondaryBar(secondary, {box: new Widget()}, teardownIndicators);
+const teardownBar = new SecondaryBar(secondary, {box: new Widget()}, teardownIndicators, barSizeFor('auto', secondary));
+assert(teardownBar.style_class.includes('andromeda-compact'), 'a short secondary monitor gets a compact bar');
 const savedScale = theme.scale_factor;
 for (const scale of [1, 2]) {
     theme.scale_factor = scale;
     for (const [minimum, natural, expectedMinimum, expectedNatural] of [
-        [36, 36, 36, 36], [41.99, 41.99, 42, 42], [47.99, 48.6, 48, 49],
+        [28, 28, 28, 28], [32.99, 32.99, 33, 33], [36, 36, 36, 36], [41.99, 41.99, 42, 42], [47.99, 48.6, 48, 49],
     ]) {
         teardownBar.preferredHeight = [minimum * scale, natural * scale];
         const [actualMinimum, actualNatural] = teardownBar.vfunc_get_preferred_height(-1);
@@ -480,6 +528,31 @@ for (const scale of [1, 2]) {
 theme.scale_factor = savedScale;
 const mirrorActor = teardownBar.statusPill.child;
 teardownFeature._bars.set(secondary, teardownBar);
+let setting = 'auto', sizeRebuilds = 0;
+teardownFeature._settings = {...settings, get_string: () => setting};
+teardownFeature._queueRebuild = () => sizeRebuilds++;
+teardownFeature._syncBarSizes();
+assert(sizeRebuilds === 0, 'the secondary bar stays in place while the automatic size matches');
+setting = 'normal';
+teardownFeature._syncBarSizes();
+assert(sizeRebuilds === 1, 'forcing a different size rebuilds the secondary bar');
+for (const [direction, start, end] of [
+    [Clutter.TextDirection.LTR, 'left', 'right'],
+    [Clutter.TextDirection.RTL, 'right', 'left'],
+]) {
+    teardownBar.surface.get_text_direction = () => direction;
+    for (const scale of [1, 2]) {
+        theme.scale_factor = scale;
+        for (const [edge, padding] of [[start, 80], [end, 76]]) {
+            teardownFeature.syncTaskbarInsets([{monitorIndex: secondary.index, _edgeName: edge, _restingRect: {width: 56 * scale}}]);
+            assert(teardownBar.surface.get_style() === `padding-${edge}: ${padding}px;`,
+                'compact side taskbar preserves the 24px visual inset on each edge');
+        }
+    }
+}
+theme.scale_factor = savedScale;
+teardownFeature.syncTaskbarInsets([]);
+assert(teardownBar.surface.get_style() === null, 'removing the side taskbar restores the surface CSS');
 for (const first of [volumeIcon, teardownIcon]) {
     // Clutter's in-place reorder emits neither child-added nor child-removed.
     teardownIndicators.children.reverse();

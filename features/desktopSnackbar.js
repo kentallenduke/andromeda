@@ -16,13 +16,16 @@ const TIMEOUT = 6000;
 
 export const DesktopSnackbar = GObject.registerClass(
 class DesktopSnackbar extends St.BoxLayout {
-    _init(text, action, onDismiss, {persistent = false} = {}) {
+    _init(text, action, onDismiss, {persistent = false, timeout = TIMEOUT, dismissOutside = true, trackFullscreen = false} = {}) {
         super._init({style_class: 'andromeda-desktop-snackbar', reactive: true,
             opacity: 0});
         this.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._action = action;
         this._onDismiss = onDismiss;
         this._persistent = persistent;
+        this._timeout = timeout;
+        this._dismissOutside = dismissOutside;
+        this._trackFullscreen = trackFullscreen;
         this._timer = 0;
         this._filter = null;
         this._closed = false;
@@ -62,7 +65,10 @@ class DesktopSnackbar extends St.BoxLayout {
     }
 
     open(area, scale) {
-        Main.layoutManager.uiGroup.add_child(this);
+        if (this._trackFullscreen)
+            Main.layoutManager.addTopChrome(this, {trackFullscreen: true});
+        else
+            Main.layoutManager.uiGroup.add_child(this);
         global.focus_manager.add_group(this);
         const {x, y, width, height} = this.reposition(area, scale);
         // Pivot/scale updates can force allocation. Set them only on stage.
@@ -75,15 +81,17 @@ class DesktopSnackbar extends St.BoxLayout {
             return;
         // A null-stage filter also sees presses over Wayland clients. Never consume them
         // (nor a child St.Button's ClickGesture), and never read/force allocation here.
-        this._filter = Clutter.Event.add_filter(null, event => {
-            if (event.type() === Clutter.EventType.BUTTON_PRESS || event.type() === Clutter.EventType.TOUCH_BEGIN) {
-                const [px, py] = event.get_coords();
-                if (px < x || px >= x + width || py < y || py >= y + height)
-                    this.dismiss();
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
-        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TIMEOUT, () => {
+        if (this._dismissOutside) {
+            this._filter = Clutter.Event.add_filter(null, event => {
+                if (event.type() === Clutter.EventType.BUTTON_PRESS || event.type() === Clutter.EventType.TOUCH_BEGIN) {
+                    const [px, py] = event.get_coords();
+                    if (px < x || px >= x + width || py < y || py >= y + height)
+                        this.dismiss();
+                }
+                return Clutter.EVENT_PROPAGATE;
+            });
+        }
+        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeout, () => {
             this._timer = 0;
             this.dismiss();
             return GLib.SOURCE_REMOVE;

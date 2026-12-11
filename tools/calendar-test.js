@@ -4,8 +4,10 @@ import './motion-test-utils.js';
 import GLib from 'gi://GLib';
 import System from 'system';
 import {glanceTexts} from '../lib/glance.js';
+import {glanceJoinTestApi} from './glance-test-utils.js';
 import {sameDay} from '../lib/widgets/calendarData.js';
 import {singleLineText} from '../lib/widgets/text.js';
+import {plain} from './widget-test-utils.js';
 
 // Exercise the sheet's data, focus and teardown without a display or D-Bus.
 export function calendarTests(loadClass, assert) {
@@ -33,11 +35,15 @@ export function calendarTests(loadClass, assert) {
         }
         disconnect(id) { assert(this.signals.delete(id), 'disconnect each calendar signal once'); }
         emit(name, ...args) {
+            const previous = this.emission;
+            const emission = this.emission = {name, stopped: false};
             const signals = [...this.signals.values()].sort((a, b) => Number(!!a.after) - Number(!!b.after));
             for (const signal of signals) {
-                if (signal.name === name)
+                if (signal.name === name && !emission.stopped)
                     signal.callback(this, ...args);
             }
+            this.emission = previous;
+            return emission.stopped;
         }
     }
     const stage = {key_focus: null};
@@ -106,6 +112,7 @@ export function calendarTests(loadClass, assert) {
         destroy_all_children() { for (const child of [...this.children]) child.destroy(); }
         destroy() {
             this.alive();
+            this.emit('destroy');
             assert(!this.fade, 'stop transitions before destroying calendar views');
             this.destroy_all_children();
             this.parent?.remove_child(this);
@@ -145,8 +152,8 @@ export function calendarTests(loadClass, assert) {
         glanceUsers++;
         return {source: glanceSource, release: () => glanceUsers--};
     };
-    const setGlance = state => {
-        glanceSource.current = {state, ...glanceTexts(state, {formatTime: () => '15:00'})};
+    const setGlance = (state, meetingLink = null) => {
+        glanceSource.current = {state, meetingLink, ...glanceTexts(state, {formatTime: () => '15:00'})};
         glanceSource.emit('changed');
     };
     setGlance(null);
@@ -171,8 +178,29 @@ export function calendarTests(loadClass, assert) {
     const box = new Actor({style_class: 'popup-menu-content'});
     box.add_child(content);
     const pointer = {_sourceAlignment: 0.5, setPosition() {}};
+    const openedMeetings = [];
+    let menuCloses = 0;
     const menu = Object.assign(new Signals(), {box, actor: new Actor(), _arrowAlignment: 0.5,
-        _boxPointer: pointer, setSourceAlignment(value) { pointer._sourceAlignment = value; }, close() {}});
+        _boxPointer: pointer, setSourceAlignment(value) { pointer._sourceAlignment = value; }, close() { menuCloses++; }});
+    menu.actor.add_child(box);
+    const quietFocus = new Function('GObject', 'St', `${plain('lib/quietFocus.js')}\nreturn quietFocus;`)({
+        registerClass: klass => klass,
+        signal_stop_emission_by_name(actor, name) {
+            assert(actor.emission.name === name, 'stop the current focus signal');
+            actor.emission.stopped = true;
+        },
+    }, {Widget: Actor, BoxLayout: Actor});
+    let shadeConfigured = false;
+    const configureShadeReveal = (configured, options) => {
+        assert(configured === menu && options.fillBackground && !shadeConfigured,
+            'the calendar opts into background fill once per enable');
+        shadeConfigured = true;
+        return {destroy() {
+            assert(shadeConfigured, 'release the calendar reveal configuration once');
+            shadeConfigured = false;
+        }};
+    };
+    menu.actor.connectObject('notify::mapped', () => {}, menu);
     const info = {
         is_valid: () => true, get_conditions: () => '-', get_sky: () => undefined,
         get_value_temp: () => [false, undefined], get_value_apparent: () => [true, NaN],
@@ -200,11 +228,18 @@ export function calendarTests(loadClass, assert) {
             watchedArea = null;
         };
     };
+    const {glanceJoinButton, syncGlanceJoinButton} = glanceJoinTestApi({
+        Widget: Actor,
+        Button: class extends Actor {
+            constructor(props) { super({...props, child: new Actor({text: props.label})}); }
+        },
+    }, {BinLayout: Layout, ActorAlign: {CENTER: 2}}, {EllipsizeMode: {NONE: 0}});
     const Calendar = loadClass('features/calendar.js',
         ['Atk', 'Clutter', 'Gio', 'GLib', 'GWeather', 'Pango', 'Shell', 'St', 'Main', 'formatTime',
             'deferIconScales', 'addDeviceHairline', 'addSoftShadow', 'removeSoftShadow', 'weatherGicon', 'weatherCondition',
-            'glanceFocusRing', 'retainGlanceSource', 'focusFeature', 'sameDay', 'singleLineText',
-            'global', ...Object.keys(style)],
+            'glanceFocusRing', 'retainGlanceSource', 'glanceJoinButton', 'syncGlanceJoinButton', 'openUri',
+            'focusFeature', 'sameDay', 'singleLineText',
+            'quietFocus', 'configureShadeReveal', 'global', ...Object.keys(style)],
         [{StateType: {HORIZONTAL: 1}}, {Orientation: {VERTICAL: 1, HORIZONTAL: 0}, BoxLayout: Layout,
             BinLayout: Layout, GridLayout: Layout, ActorAlign: {START: 1, CENTER: 2},
             TextDirection: {RTL: 1}, AnimationMode: {EASE_OUT_QUAD: 1}},
@@ -217,10 +252,13 @@ export function calendarTests(loadClass, assert) {
         actor => actor.effects.delete('andromeda-soft-shadow'), () => 'weather-icon',
         info => [info.get_conditions(), info.get_sky()].map(value => value?.trim() ?? '')
             .find(value => value && !['-', '–'].includes(value) && value.toLowerCase() !== 'unknown') ?? '',
-        () => Object.assign(new Actor(), {queue_repaint() {}}), retainGlanceSource,
-        () => ({openSettings() { focusOpens++; }}), sameDay, singleLineText, {stage}, ...Object.values(style)]);
+        () => Object.assign(new Actor(), {queue_repaint() {}}), retainGlanceSource, glanceJoinButton, syncGlanceJoinButton,
+        uri => openedMeetings.push([uri, menuCloses]),
+        () => ({openSettings() { focusOpens++; }}), sameDay, singleLineText,
+        quietFocus, configureShadeReveal, {stage}, ...Object.values(style)]);
     const feature = new Calendar({}, {});
     feature.enable();
+    assert(shadeConfigured && menu.actor.emit('key-focus-in'), 'the calendar root stops St\'s focus handler');
     const finish = () => { for (const view of Object.values(feature._views)) view.finish(); };
     const only = name => Object.entries(feature._views).every(([key, view]) => view.visible === (key === name)) &&
         feature._views[name].opacity === 255;
@@ -252,25 +290,37 @@ export function calendarTests(loadClass, assert) {
     const card = feature._glanceCard;
     assert(feature._views.day.get_children()[2] === card && !card.visible && glanceUsers === 1,
         'the calendar builds one hidden card after its header divider');
-    setGlance({kind: 'event-soon', event, minutes: 6});
+    const soon = {kind: 'event-soon', event, minutes: 6};
+    setGlance(soon);
     assert(card.visible && feature._glanceTitle.text === 'Review' &&
         feature._glanceStatus.text === 'In 6 min · 15:00' && feature._events.get_children().length === 0,
     'the card replaces the winning event list row today by ID');
-    card.emit('clicked');
+    const {_glanceOpen: open, _glanceJoin: join} = feature;
+    assert(!join.visible && !open.contains(join), 'the event action fills the card while Join is hidden');
+    open.emit('clicked');
     assert(eventOpens === 1, 'the card reuses the calendar event action');
+    const url = 'https://meet.google.com/abc-defg-hij';
+    const closedBeforeJoin = menuCloses;
+    setGlance(soon, url);
+    assert(join.visible && join.can_focus && join.accessible_name === 'Join Review' && join.label === 'Join',
+        'a link update reveals an independent, named Join button');
+    join.emit('clicked');
+    assert(openedMeetings.length === 1 && openedMeetings[0][0] === url &&
+        openedMeetings[0][1] === closedBeforeJoin + 1 && eventOpens === 1,
+    'Join closes the menu before launching the URI and leaves the calendar action alone');
     calendar.setDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1));
     assert(card.visible && feature._events.get_children().length === 0,
         "the card's event stays off another day's list too (a just-after-midnight event never shows twice)");
     calendar.setDate(today);
     setGlance({kind: 'focus', phase: 'short', minutes: 5, endTime: +today * 1000, fraction: 0.5});
-    assert(card.visible && feature._glanceRing.visible && !feature._glanceAccent.visible &&
+    assert(card.visible && !join.visible && feature._glanceRing.visible && !feature._glanceAccent.visible &&
         feature._glanceTitle.text === 'Break · 5 min left' && feature._events.get_children().length === 1,
     'a break switches the card to its Focus ring and restores the event row');
     const row = feature._events.get_children()[0];
     setGlance({kind: 'focus', phase: 'short', minutes: 4, endTime: +today * 1000, fraction: 0.4});
     assert(feature._glanceTitle.text === 'Break · 4 min left' && feature._events.get_children()[0] === row,
         'a Focus minute updates the existing card without rebuilding event rows');
-    card.emit('clicked');
+    open.emit('clicked');
     assert(focusOpens === 1, 'the Focus card opens Focus settings');
     setGlance(null);
     assert(!card.visible, 'the card hides when its state ends');
@@ -399,6 +449,9 @@ export function calendarTests(loadClass, assert) {
     const retainedSetDate = calendar.setDate;
     const panel = feature._panel;
     feature.disable();
+    assert(!shadeConfigured && !menu.actor.emit('key-focus-in') &&
+        [...menu.actor.signals.values()].some(signal => signal.owner === menu),
+    'disable restores stock focus handling, preserves stock signals and releases the reveal configuration');
     assert(!watchedArea, 'disable releases the calendar icon watch');
     assert(!glanceUsers && !glanceSource.signals.size, 'disable releases the calendar glance source and its signal');
     abandoned();
@@ -425,10 +478,12 @@ export function calendarTests(loadClass, assert) {
         displays.visible = visible;
         calendar._settings.weekdate = calendar._useWeekdate = false;
         feature.enable();
+        assert(shadeConfigured && menu.actor.emit('key-focus-in'), 're-enable reinstalls quiet focus and background fill');
         assert(!feature._panel.has_style_class_name('chromeos-calendar-weeks'),
             'enable leaves the standard grid unchanged when week numbers are off');
         feature.disable();
-        assert(displays.visible === visible, 'disable restores saved display visibility when settings are allowed');
+        assert(displays.visible === visible && !shadeConfigured && !menu.actor.emit('key-focus-in'),
+            'disable restores visibility and stock focus');
     }
 
     const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();

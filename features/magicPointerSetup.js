@@ -10,7 +10,9 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {stableTree} from '../lib/a11y.js';
-import {ASSISTANTS} from '../lib/assistants.js';
+import {ASSISTANTS, WEB_ASSISTANTS, assistantIcon} from '../lib/assistants.js';
+import {checkLocalModels, parseServerAddress} from '../lib/localModel.js';
+import {isUserSession} from '../lib/sessionMode.js';
 import {magicPointerEngine} from '../lib/chromiumBrowser.js';
 import {canInstallChromiumWithDnf} from '../lib/compatibility.js';
 import {SetupIllustration} from '../lib/setupIllustration.js';
@@ -198,11 +200,12 @@ export class MagicPointerSetup {
         row.add_child(this._label('to use Glint'));
     }
 
-    _providers() {
+    _providers(onSelected) {
         const list = box({orientation: Clutter.Orientation.VERTICAL, style_class: `${PREFIX}-providers`});
         this._content.add_child(list);
         const radios = [];
-        for (const [index, provider] of ASSISTANTS.entries()) {
+        const add = provider => {
+            const index = radios.length;
             const row = box({style_class: `${PREFIX}-provider-content`, x_expand: true});
             const radio = new St.Widget({style_class: `${PREFIX}-radio`, y_align: Clutter.ActorAlign.CENTER,
                 layout_manager: new Clutter.BinLayout()});
@@ -212,6 +215,12 @@ export class MagicPointerSetup {
             dot.add_accessible_state(Atk.StateType.HORIZONTAL);
             radio.add_child(dot);
             row.add_child(radio);
+            const icon = new St.Icon({gicon: Gio.FileIcon.new(Gio.File.new_for_uri(import.meta.url)
+                .get_parent().get_parent().resolve_relative_path(assistantIcon(provider))), icon_size: 20,
+                style: `-st-icon-style: ${provider.id === 'chatgpt' ? 'symbolic' : 'regular'};`,
+                y_align: Clutter.ActorAlign.CENTER});
+            icon.add_accessible_state(Atk.StateType.HORIZONTAL);
+            row.add_child(icon);
             const label = new St.Label({text: provider.name, y_align: Clutter.ActorAlign.CENTER});
             label.add_accessible_state(Atk.StateType.HORIZONTAL);
             row.add_child(label);
@@ -220,15 +229,17 @@ export class MagicPointerSetup {
             button.add_accessible_state(Atk.StateType.HORIZONTAL);
             if (index === 0)
                 button.add_style_class_name('first');
-            if (index === ASSISTANTS.length - 1)
-                button.add_style_class_name('last');
+            if (index > 0)
+                radios[index - 1].button.remove_style_class_name('last');
+            button.add_style_class_name('last');
             radios.push({provider, button, dot});
             button.connect('clicked', () => {
                 this._provider = provider;
                 sync();
+                onSelected();
             });
             list.add_child(button);
-        }
+        };
         const sync = () => {
             for (const {provider, button, dot} of radios) {
                 const checked = provider.id === this._provider.id;
@@ -242,7 +253,27 @@ export class MagicPointerSetup {
                 }
             }
         };
+        for (const provider of WEB_ASSISTANTS)
+            add(provider);
+        const local = ASSISTANTS.at(-1);
+        if (this._provider === local)
+            add(local);
+        if (isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked) {
+            const pending = this._localCheck = new Gio.Cancellable();
+            checkLocalModels(this._settings, pending).then(({models}) => {
+                if (this._localCheck === pending && models.length && !radios.some(row => row.provider === local)) {
+                    add(local);
+                    sync();
+                }
+            }).catch(() => {});
+        }
         sync();
+    }
+
+    _localPrivacy() {
+        const address = parseServerAddress(this._settings.get_string('local-model-server'));
+        return address && !address.loopback ? `Your selections are sent to ${address.host}`
+            : 'Your selections stay on this computer';
     }
 
     _settingsText() {
@@ -319,7 +350,10 @@ export class MagicPointerSetup {
         this._content.destroy_all_children();
         this._scroll.vadjustment.value = 0;
         this._banner = this._slider = this._status = null;
-        const titles = [`Point to ask ${this._provider.name}`, 'Choose your assistant',
+        const local = this._provider.id === 'local';
+        if (local && step === 2)
+            step = this._step = 3;
+        const titles = [`Point to ask ${this._provider.ask ?? this._provider.name}`, 'Choose your assistant',
             `Sign in to ${this._provider.name}`, 'Allow wiggling your cursor to start Glint?',
             'Try wiggling your cursor'];
         const title = step === 'browser' ? 'Glint needs a web browser'
@@ -346,7 +380,7 @@ export class MagicPointerSetup {
         } else if (step === 0) {
             this._illustration('pointer');
             this._gap(24);
-            const description = this._label(`With Glint, point at or drag to select objects on your screen and get help from ${this._provider.name}`);
+            const description = this._label(`With Glint, point at or drag to select objects on your screen and get help from ${this._provider.ask ?? this._provider.name}`);
             description.x_expand = true;
             this._iconRow(new St.Icon({gicon: Gio.FileIcon.new(Gio.File.new_for_uri(import.meta.url)
                 .get_parent().get_parent().resolve_relative_path('icons/magic-pointer-symbolic.svg')), icon_size: 24}))
@@ -354,22 +388,32 @@ export class MagicPointerSetup {
             this._gap(16);
             this._shortcut(this._iconRow(new St.Icon({icon_name: 'input-keyboard-symbolic', icon_size: 24})));
             this._gap(24);
-            this._content.add_child(this._label(`You can turn off Glint at any time in Settings. Your selections are sent to ${this._provider.name} under its terms and privacy policy.`, 'note'));
+            this._content.add_child(this._label(local ? this._localPrivacy()
+                : `You can turn off Glint at any time in Settings. Your selections are sent to ${this._provider.name} under its terms and privacy policy.`, 'note'));
             this._gap(24);
             this._actions([['No thanks', () => this.dismiss(false, false, true)], ['Turn on', () => {
                 const choice = this._settings.get_string('magic-pointer-web-engine');
                 this._engine = magicPointerEngine(choice);
-                this._screen(!this._engine ? 'browser'
-                    : this._engine.engine === 'webkit' && choice === 'auto' ? 'chromium' : 1);
+                this._screen(!local && this._engine?.engine === 'webkit' && choice === 'auto' ? 'chromium' : 1);
             }]]);
         } else if (step === 1) {
-            this._content.add_child(this._label('Glint opens your assistant in its own window and adds what you selected to the message. Sign in there the first time.'));
+            const description = this._label('');
+            const syncDescription = () => {
+                description.text = this._provider.id === 'local' ? this._localPrivacy()
+                    : 'Glint opens your assistant in its own window and adds what you selected to the message. Sign in there the first time.';
+            };
+            syncDescription();
+            this._content.add_child(description);
             this._gap(20);
-            this._providers();
+            this._providers(syncDescription);
             this._gap(24);
             this._actions([['Back', () => this._screen(0)], ['Next', () => {
+                if (this._provider.webUrl && !magicPointerEngine(this._settings.get_string('magic-pointer-web-engine'))) {
+                    this._screen('browser');
+                    return;
+                }
                 this._settings.set_string('magic-pointer-assistant', this._provider.id);
-                this._screen(2);
+                this._screen(this._provider.id === 'local' ? 3 : 2);
             }]]);
         } else if (step === 2) {
             // Setup can come back to this screen without passing "Turn on" (after signing in).
@@ -411,6 +455,8 @@ export class MagicPointerSetup {
     }
 
     _stopWatching() {
+        this._localCheck?.cancel();
+        this._localCheck = null;
         if (this._eventFilter)
             Clutter.Event.remove_filter(this._eventFilter);
         this._eventFilter = 0;

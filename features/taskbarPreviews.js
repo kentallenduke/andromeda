@@ -321,7 +321,8 @@ class TaskbarPreviews extends St.BoxLayout {
         const spacing = SPACING * scale;
         // Include the surface padding in the monitor/1000px width budget.
         const bar = this._button._bar;
-        const maxWidth = Math.min(monitor.width - (bar._side ? bar.width + 16 * scale : 32 * scale),
+        const padding = 2 * bar._sizes.popupGap * scale;
+        const maxWidth = Math.min(monitor.width - (bar._side ? bar.width + padding : 2 * padding),
             1000 * scale) - 2 * PADDING * scale;
         const rows = [];
         let row = [];
@@ -461,7 +462,7 @@ class TaskbarPreviews extends St.BoxLayout {
         }
         const bar = this._button._bar;
         const [x, y] = bar._restingButtonPosition(this._button);
-        const inset = 8 * scale;
+        const inset = bar._sizes.popupGap * scale;
         let left = Math.round(Math.clamp(x + this._button.width / 2 - width / 2,
             monitor.x + inset, monitor.x + monitor.width - width - inset));
         let top = Math.round(Math.clamp(this._button._bar.y - height - inset,

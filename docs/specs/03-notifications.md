@@ -469,3 +469,36 @@ Stock GNOME doesn't count a pop-under as a hover either. This Rev replaces that 
   while `hover` is true and hides within its 5 s budget (by 5.6 s) without the pointer moving. A second banner under a
   resting pointer then pauses after a small motion inside it and hides after the pointer leaves.
 - Nested shell (1280x800): a resting pointer no longer holds a banner; moving over it still holds it.
+
+## *Rev (2026-12-10)* No banners while the screen is shared or recorded (user-approved plan, 2026-12-09)
+Stock GNOME 51 keeps showing banners during a screen share, so a private message lands in everyone's view.
+
+- **Sharing** means Mutter's remote access controller has at least one live handle: a screen share, remote desktop, or a recording
+  (GNOME's own recorder included). Handles that existed before Andromeda turned on count too.
+- **While sharing:** new banners don't show. Notifications still go to the list and light the unread dot. A normal banner that is on
+  screen when sharing starts hides. CRITICAL notifications and stock feedback (`forFeedback`) still show.
+- **When the last handle stops:** nothing replays. If any held notification is still there and unread, one transient banner says how many:
+  - sharing: `1 notification arrived while you were sharing` / `${count} notifications arrived while you were sharing`
+  - only recordings since the hold began: `1 notification arrived while you were recording` / `${count} notifications arrived while you were recording`
+  The banner isn't kept in the list. It doesn't show on the lock screen, and Do Not Disturb still blocks it.
+- Held means "would have shown a banner": notifications that Do Not Disturb or the app's own settings already silenced aren't counted.
+- In memory only. The `show-banners` setting is never written. No new setting.
+
+### Checks
+- Host test: hold and release, a critical notification passing through, a held notification that is dismissed or read isn't counted,
+  overlapping handles release once, the singular, plural and recording sentences, and teardown while holding.
+- Probe `notificationBanners`: with a fake handle active a posted banner doesn't show; after the handle stops, one summary shows.
+
+## *Rev (2026-12-10)* Banner decay resumes after leaving during a grab
+
+A pointer grab on a banner child, such as the grab for a horizontal swipe, can keep the bin from receiving a leave
+event. If the pointer moves outside, the bin can still report hover after the grab ends, leaving decay paused.
+Use the cursor tracker's motion notification to clear a hovered bin when the pointer is outside its transformed
+bounds. This resumes the remaining decay with the usual 500 ms minimum unless reply focus or idle still holds it.
+
+- Host test `notification-banner-timer-test.js` moves the pointer outside without sending a bin leave event and
+  checks that decay resumes. Motion inside still pauses an intentionally hovered banner.
+- Probe `bannerReplay` sends high-priority GTK notifications with category `im.received` over the session bus.
+  It checks the tray returns to `HIDDEN` with the pointer resting on the banner, after three same-ID edits,
+  after an edit during hide, after removal, and after a burst of four. It also checks idle wake-up after a
+  same-ID replacement and leaving a banner during a child grab.

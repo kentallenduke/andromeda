@@ -1,0 +1,194 @@
+# Spec 122: Dev channel and scheduled promotion to the public beta
+
+Status: written 2026-12-09. Phases 1–3 implemented 2026-12-10. First live promotion pending.
+
+## Why
+
+User 2026-12-09: "a Dev channel specifically for me where I make the changes, then every 1-2 weeks it automatically
+updates the public beta." Andromeda is entering its public beta phase. Today every public release is cut by hand by a
+coordinator session following the Beta 10 recipe. The goal is that the user lives on the newest work, and the public
+beta moves on a steady rhythm without a hand-run release each time. The public beta only gets builds that have been
+tested on real hardware and lived on the user's machine first.
+
+## Today
+
+- Spec 95 defines the updater channels. `stable` is the public repo `kentallenduke/andromeda`, branch `stable`. `dev`
+  is obsolete and read as stable. `branch` is any branch of the private `kentallenduke/andromeda-dev`. It shows only
+  with Developer mode on, and it reads through `gh auth git-credential`.
+- The worker (`helper/andromeda-update`) runs as the user through `systemd-run --user` and installs through
+  `pkexec andromeda-admin install-update`.
+- `tools/release-stable.sh` squashes origin master's tree onto public `stable`. It fetches public stable fresh, uses
+  commit-tree and pushes with `--force-with-lease`. The coordinator does the version bump, What's New, tags, the
+  GitHub release and the README/FAQ testing-hours hold-back by hand.
+- The full sweep (`tools/probe/sweep.sh`) needs nested GNOME shells and headless probes on this machine. It runs
+  overnight when the user starts it.
+
+## Channels after this spec
+
+- **Public beta** (the `stable` enum value, unchanged on disk): public repo, branch `stable`. The default for
+  everyone. Label "Public beta" until 1.0, then "Stable".
+- **Dev** (the `branch` enum value, renamed in the UI): the private repo. Branch `master` by default; any other
+  branch stays available for testing a branch. Shown only when `gh auth token --hostname github.com` succeeds and
+  `git ls-remote` can read `andromeda-dev`; Developer mode is no longer required. On a machine without that
+  access the row doesn't exist, so only the user ever sees it.
+- No new GSettings enum values: `update-branch` defaults to `master` when empty and the channel is Dev. The schema
+  default stays `''`.
+
+## Promotion job
+
+A systemd **user** timer on the user's machine: `andromeda-promote.timer`, weekly by default and set by
+`promote-interval-days` (7 or 14). It runs `tools/promote.sh` in a dedicated worktree (`../wt-promote`, detached).
+Never in `andromeda/`.
+
+### Choosing a candidate
+
+The newest commit on `andromeda-dev` master that meets all four gates:
+
+1. **Swept.** A full sweep (`tools/probe/sweep.sh`, every lane) passed on that exact commit. Known flakes count as
+   passed only when they appear in the flake list with a "passes alone" rerun recorded by the sweep. The sweep writes
+   `~/.local/state/andromeda/sweeps/<sha>.json` with the lanes, counts and verdict. The promotion job reads only that
+   file and never reruns the sweep.
+2. **Lived on.** The user's machine installed it through the Dev channel at least `promote-soak-days` (default 3)
+   ago, and hasn't installed an older commit since. The worker appends each install to
+   `~/.local/state/andromeda/installs.jsonl` with the sha, time and channel.
+3. **Not held.** `~/.config/andromeda/promote-hold` doesn't exist. Its first line, if present, is the reason shown in
+   the notification. The prefs Dev section has a "Hold promotion" switch that writes and removes the file.
+4. **New.** Its tree differs from public stable's tree.
+
+If no commit qualifies, the job sends one notification ("No public beta this week: <first failed gate>") and exits.
+
+### Preparing the release
+
+In `../wt-promote`, from the candidate:
+
+1. Bump: `metadata.json` version +1, version-name "1.0 Beta N" (N = the current beta + 1).
+2. Release notes draft from the spec Revs and merge subjects since the last release tag, grouped as Added, Changed
+   and Fixed. Lines come from each Rev's first sentence. Commits marked `tools:`, `docs:` and spec-only commits are
+   left out. The same text becomes the What's New entry (`lib/whatsNew.js`, max 6 lines) and the GitHub release
+   notes, which end with "Log out and log back in after updating."
+3. Version tests updated, then the unit suite and lint under the heavy lock. A failure stops the job with a
+   notification and the log path.
+4. Hold-back: apply the README/FAQ testing-hours patch, as in the Beta 10 recipe.
+
+Nothing is pushed yet.
+
+### Publishing (tap to publish)
+
+The job sends a desktop notification: "1.0 Beta N is ready", with the first 3 note lines and two actions.
+
+- **Review**: opens a small prefs page with the full notes (editable text), the candidate sha, its sweep summary and
+  soak time.
+- **Publish**: runs the push sequence in order:
+  1. push the bump and hold-back commits to `andromeda-dev` master;
+  2. `release-stable.sh --yes`;
+  3. the public tag through `git mktag` with the noreply tagger;
+  4. dev tag `v1.0-betaN`;
+  5. `gh release create`;
+  6. revert the hold-back and push.
+
+  Each step is idempotent and logged. A failure stops the sequence and the notification says which step.
+
+If the notification is dismissed without Publish, the prepared release stays in `../wt-promote` until the next run,
+which rebuilds it from a newer candidate if there is one.
+
+**Later (not this spec's first version):** a `promote-auto` key that publishes without the tap once three cycles
+have gone cleanly. It stays off until the user turns it on.
+
+## Versioning (decided, USER 12-09; build names changed 12-10)
+
+User 2026-12-10: builds are named `nightly-MMDDYYYY` for now, starting with `nightly-12112026` (spec 37 Rev 40), which takes
+the place of 1.0 Beta 12. Read "1.0 Beta 12" and "1.0 Beta N" in this spec as the nightly name. Dev still mirrors Stable.
+
+"Dev will mirror stable for now, both Dev and Stable should be Beta 12."
+- Dev uses stable's scheme: `metadata.json` version + version-name "1.0 Beta N". No separate date or build numbering
+  for Dev for now.
+- When the Dev channel goes live, both Dev and Stable are labeled **1.0 Beta 12**. Each promotion then bumps
+  N as in "Bump" above.
+
+## Safety
+
+- Only the user's machine runs the job. The timer unit installs only when the Dev row is visible (gh access to
+  `andromeda-dev`), so other installs never get it.
+- The job never force-pushes except `release-stable.sh`'s existing `--force-with-lease` on public stable.
+- It never pushes while another git push to the same remote is running. A lock file in `$XDG_RUNTIME_DIR` makes it
+  so.
+- It never runs while the sweep or a probe runs. It takes `andromeda-heavy.lock` for its unit suite and gives up
+  after 2 h of waiting.
+- Uninstall (spec 28) removes the timer, the hold file and the state files. Turning the extension off leaves them.
+
+## Files (expected)
+
+- `helper/andromeda-update`: record installs, Dev default branch, gh-gated visibility.
+- `lib/updatePreferences.js`: Dev row, "Hold promotion" switch, Review page.
+- `tools/promote.sh`, `tools/release-notes.py` (new).
+- `data/systemd/andromeda-promote.{service,timer}.in` (new, user units).
+- `tools/probe/sweep.sh`: write the per-sha verdict file.
+- Spec 28 uninstall list, `packaging/` install rules, schema keys `promote-interval-days`, `promote-soak-days`.
+
+## Testing
+
+- Unit:
+  - candidate selection with fixture sweep and install files (every gate failing alone, soak boundary, rollback
+    within the soak window);
+  - notes generation from fixture logs;
+  - promote.sh with a local bare repo standing in for both remotes (like `publish-dev-test.py`).
+- No live public push in tests. The first real promotion is watched by a coordinator session.
+
+## Order
+
+After Beta 11 ships. Phase 1: Dev channel rename and visibility, plus install records. Phase 2: sweep verdict files.
+Phase 3: promote.sh and the notes draft with tap to publish. Each phase is its own Rev and merge.
+
+## Rev 1 (2026-12-10) — Dev channel and install history
+
+About shows Public beta and, after a successful private-repository access check, Dev. The check runs asynchronously
+when About opens and has five seconds total for the GitHub CLI token check and the read of Dev master. A machine
+without the CLI has no Dev controls. Developer mode has no effect on Dev receipt. An empty branch means master,
+and the old `dev` setting still resolves to Public beta. Successful verified updater installs append their SHA,
+UTC time and channel to `${XDG_STATE_HOME:-~/.local/state}/andromeda/installs.jsonl`. Fetching and building
+an update do not make a history entry.
+
+## Rev 2 (2026-12-10) — Sweep verdicts
+
+Only `tools/probe/sweep.sh` publishes the verdict file at the end of the sweep. The file records all four
+lanes, their pass counts, failures, skips, and any known-flake reruns that passed alone. It records the exact
+commit and the hardware result. An interrupted run, a changed HEAD, and `--no-hw` produce no verdict.
+Dirty or failing full sweeps cannot qualify. An old completion stamp without a verdict does not qualify.
+
+## Rev 3 (2026-12-10) — Weekly nightly preparation and publish
+
+The installer lays down the user timer without enabling it. Extension startup and updates never enable it.
+The Dev switch **Prepare a nightly every week** is off by default and is the only interface that enables the timer.
+Its preparation interval can be one or two weeks. The Hold promotion switch keeps its reason in the hold file.
+The timer prepares a draft. Only pressing **Publish** starts the push, tags, GitHub release, and documentation
+restore. Review opens About with the candidate, the sweep results, the install date, and editable release notes.
+
+The draft's local calendar day supplies `nightly-MMDDYYYY`, for example **nightly-12182026 is ready**.
+The version number advances by one from the newer of Dev master and Public beta, and the RPM Release matches it.
+The full nightly name is the version-name and the tag on both repositories. The channel labels stay **Public beta**
+and **Dev**.
+Draft notifications say “nightly.” The owner controls have no What's New item.
+
+## Rev 4 (2026-12-10) — Implementation deviations
+
+- The timer ships on all packaged installs. Only accounts with private-repository access see its switch in About.
+  A persistent weekly systemd calendar event skips alternate weeks when the interval is set to 14 days.
+- Preparation uses the detached `wt-promote` sibling of the installer's `andromeda-source` checkout.
+  Uninstall removes the timer enrollment, state and hold file. It leaves that checkout for the owner to inspect.
+- Scheduled publishing uses a recorded public squash with an exact lease. It does not call the manual release
+  script, whose options and normal output are unchanged. When the candidate is behind master, Dev receives a
+  version bump that preserves newer commits, with the exact release commit as a second parent. The private tag
+  points to that release commit. Public beta gets only the tested candidate's tree with its release edits.
+- Edits in Review change the GitHub release notes. The prepared release catalog retains at most six generated
+  public changes from the validated draft, and excludes spec 122. Publish rechecks the hold, sweep and install
+  gates before the first push. If a destination moved before publishing, a fresh draft is required.
+- New and updated host tests use temporary local bare repositories and simulate publish transport. The first
+  live notification, timer and publish sequence remain for the coordinator to watch.
+
+## Channels and build names (USER 2026-12-10)
+
+- **Dev** is the user's nightly builds, `nightly-MMDDYYYY`.
+- **One public channel:** the public beta, which later becomes stable. Until Public Beta 1 it gets the same builds as Dev, nightly
+  name included.
+- From Public Beta 1 on, a public build never has a `nightly-` version-name, or it would show the build name and bug icon
+  (spec 01). Until then Prepare and Publish give both repositories the nightly name; **change that before Public Beta 1**.

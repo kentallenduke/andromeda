@@ -29,6 +29,7 @@ import {io} from '../lib/desktopStore.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
 import {pixbufFromImage, streamPixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 const DownloadBar = GObject.registerClass(
 class DownloadBar extends St.Widget {
     _init() {
@@ -349,7 +350,7 @@ export class ToteFeature {
     }
 
     _queueBrowserHosts() {
-        if (Main.sessionMode.currentMode !== 'user')
+        if (!isUserSession(Main.sessionMode))
             return;
         const cancellable = new Gio.Cancellable();
         this._browserHostsCancellable = cancellable;

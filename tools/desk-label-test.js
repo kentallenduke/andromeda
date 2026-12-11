@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
+const {normalizeSessionMode} = require('../lib/sessionMode.js');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const plain = source => source.replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
 const values = names => Object.fromEntries(names.map((name, i) => [name, i]));
@@ -1000,7 +1001,7 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
 }
 
 const extensionSource = read('extension.js');
-const wants = new Function('Main', `return {${extensionSource.match(/^    _wantsFeature\([\s\S]*?\n    \}/m)[0]}}._wantsFeature;`)(Main);
+const wants = new Function('normalizeSessionMode', 'Main', `return {${extensionSource.match(/^    _wantsFeature\([\s\S]*?\n    \}/m)[0]}}._wantsFeature;`)(normalizeSessionMode, Main);
 for (const mode of ['user', 'unlock-dialog', 'gdm']) {
     Main.sessionMode.currentMode = mode;
     for (const label of [false, true]) {
@@ -1077,14 +1078,19 @@ assert.equal(ctrlState, 4, 'modifier state reaches the editor');
 
 // Exercise the open state alongside the stock active state and generic pressed fill.
 const colorTest = read('tools/dynamic-color-test.js');
-// rules(), then matches(), computed() and actor(); the fixture block between them stays out.
+// Read the CSS helpers up to the end of the actor factory.
 const rulesStart = colorTest.indexOf('function rules(css)');
 const helpersStart = colorTest.indexOf('\nfunction matches(');
+const helpersEnd = colorTest.indexOf('\n', colorTest.indexOf('\nconst actor =', helpersStart) + 1);
 const {actor, computed, rules} = new Function(
     colorTest.slice(rulesStart, colorTest.indexOf('\n}\n', rulesStart) + 2) +
-    colorTest.slice(helpersStart, colorTest.indexOf('\nconst seed =', helpersStart)) +
+    colorTest.slice(helpersStart, helpersEnd) +
     '\nreturn {actor, computed, rules};')();
 const css = rules(read('stylesheet.css').replace(/:(active|checked|hover|focus|rtl)\b/g, '.test-$1'));
+for (const bar of [actor('andromeda-compact', null, 'panel'), actor('andromeda-secondary-bar andromeda-compact')]) {
+    const pill = actor('andromeda-desk-label-content', bar);
+    assert.equal(computed(pill, css).padding, '0 2px', 'compact desk pills keep their side padding without adding height');
+}
 for (const light of [false, true]) {
     const panel = actor(`chromeos-status-bar chromeos-pressed-pill ${light ? 'chromeos-status-bar-light' : ''}`, null, 'panel');
     const chip = actor('panel-button andromeda-desk-label', panel, 'andromeda-desk-label');

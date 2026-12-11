@@ -1,6 +1,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {RUNNING_BUILD_PATH, RUNNING_BUILD_XML} from '../lib/updateSession.js';
 import {updateReleasesFile} from '../lib/updateState.js';
 import {removeTempTree} from './temp-dir-test-utils.js';
 import {plain} from './widget-test-utils.js';
@@ -15,9 +16,10 @@ let now = 100;
 let sourceId = 0;
 const timers = new Map();
 const checks = [];
+const reconciles = [];
 const launches = [];
-const addTimer = (_priority, delay, callback) => {
-    timers.set(++sourceId, {delay, callback});
+const addTimer = (priority, delay, callback) => {
+    timers.set(++sourceId, {priority, delay, callback});
     return sourceId;
 };
 const clock = {
@@ -27,39 +29,73 @@ const clock = {
     timeout_add: addTimer,
     source_remove: id => timers.delete(id),
     SOURCE_REMOVE: false,
+    PRIORITY_LOW: GLib.PRIORITY_LOW,
+    PRIORITY_DEFAULT: GLib.PRIORITY_DEFAULT,
 };
-const gio = {Cancellable: Gio.Cancellable, SubprocessFlags: {NONE: 0}, Subprocess: {new(argv) {
-    const launch = {argv};
-    launches.push(launch);
-    return launch;
-}}};
+const signals = {connectObject() {}, disconnectObject() {}};
+const main = {layoutManager: {...signals, panelBox: signals}, overview: signals};
+const monitor = {...signals, cancel() {}};
+const exports = new Map();
+const bus = {};
+const gio = {
+    Cancellable: Gio.Cancellable,
+    File: {new_for_path: () => ({get_child: () => ({monitor_file: () => monitor})})},
+    FileMonitorFlags: Gio.FileMonitorFlags,
+    DBus: {session: bus},
+    DBusExportedObject: {wrapJSObject(xml, methods) {
+        assert(xml === RUNNING_BUILD_XML, 'export the running-build interface');
+        return {
+            export(connection, path) {
+                assert(connection === bus && path === RUNNING_BUILD_PATH && !exports.has(path),
+                    'export the running-build interface on the session bus once');
+                exports.set(path, methods);
+            },
+            unexport() { exports.delete(RUNNING_BUILD_PATH); },
+        };
+    }},
+    SubprocessFlags: {NONE: 0},
+    Subprocess: {new(argv) {
+        const launch = {argv};
+        launches.push(launch);
+        return launch;
+    }},
+};
 const waitForTips = (process, method, finish, cancellable) => new Promise((resolve, reject) => {
     assert(method === 'wait_check_async' && finish === 'wait_check_finish', 'Tips waits asynchronously for exit status');
     Object.assign(process, {cancellable, resolve, reject});
 });
-const signals = {disconnectObject() {}};
-const main = {layoutManager: {...signals, panelBox: signals}, overview: signals};
 const launchTips = new Function('Gio', `${plain('lib/tipsLauncher.js')}\nreturn launchTips;`)(gio);
+let buildCommit = 'a'.repeat(40);
+const errors = [];
 const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', 'Gio', 'io', 'Main', 'global',
-    'logError', 'launchTips', 'updateReleasesFile', `
+    'logError', 'launchTips', 'updateReleasesFile', 'readBuildCommit', 'RUNNING_BUILD_XML', 'RUNNING_BUILD_PATH',
+    'updateWorkerAvailable', 'updateReceiveGate', 'UpdateState', 'St', 'updateChipView', `
     ${plain('features/updater.js')}
     return UpdaterFeature;
 `)(clock, {Orientation: {}, ActorAlign: {}}, (command, {cancellable}) => {
-    assert(command === 'check', 'The timer runs a check');
-    return new Promise(resolve => checks.push({cancellable, resolve}));
-}, gio, waitForTips, main, {display: signals}, () => {}, launchTips, updateReleasesFile);
+    assert(['check', 'reconcile'].includes(command), 'The timers run a check or reconcile');
+    const workers = command === 'check' ? checks : reconciles;
+    return new Promise(resolve => workers.push({cancellable, resolve}));
+}, gio, waitForTips, main, {display: signals}, error => errors.push(error), launchTips, updateReleasesFile,
+() => buildCommit, RUNNING_BUILD_XML, RUNNING_BUILD_PATH, () => true, async () => ({enabled: true}),
+class { read() { return {phase: 'idle'}; } destroy() { this.destroyed = true; } },
+{ThemeContext: {get_for_stage: () => signals}}, () => ({chip: {visible: false}}));
 const session = {firstCheckAt: 160};
 let lastCheck = 0;
 let prefsPage;
 let aboutOpens = 0;
-const settings = {...signals, get_boolean: () => true, get_int64: () => lastCheck, set_string(key, value) {
-    assert(key === 'prefs-initial-page', 'The fallback selects a preferences page');
-    prefsPage = value;
-}};
-const extension = {path: '/extension', openPreferences: () => aboutOpens++};
+const settings = {...signals, get_boolean: () => true, get_int64: () => lastCheck, get_string: () => '',
+    reset(key) { assert(key === 'update-later', 'clear Later on the first initialization'); },
+    set_string(key, value) {
+        assert(key === 'prefs-initial-page', 'The fallback selects a preferences page');
+        prefsPage = value;
+    },
+};
+const extension = {path: '/extension', metadata: {'version-name': '1.0'}, openPreferences: () => aboutOpens++};
 const createFeature = () => Object.assign(new UpdaterFeature(extension, settings), {
     _session: session,
     _cancellable: new Gio.Cancellable(),
+    _state: {destroy() {}},
     _snapshot: {phase: 'idle'},
 });
 
@@ -188,3 +224,55 @@ try {
     removeTempTree(Gio.File.new_for_path(directory));
 }
 print('PASS: Updater passes release notes only for available updates with a file');
+
+feature = new UpdaterFeature(extension, settings);
+const previousErrors = errors.length;
+const runningCommit = buildCommit;
+feature.enable();
+const [cancelledSource] = timers.keys();
+buildCommit = 'b'.repeat(40);
+assert(!reconciles.length && exports.get(RUNNING_BUILD_PATH).GetRunningBuild().join() === `${runningCommit},1.0`,
+    'enable exports the running build immediately and defers the worker');
+feature._refresh();
+feature._scheduleCheck();
+attempt = startTips();
+attempt.launch.resolve(true);
+await attempt.done;
+assert(timers.size === 1 && timers.has(cancelledSource) && !feature._snapshot,
+    'refresh, scheduling and Tips can run before initialization');
+feature.disable();
+assert(!timers.size && !reconciles.length && !exports.size,
+    'disable before the timeout removes the source and export and never starts a worker');
+
+function startInitialize() {
+    feature.enable();
+    assert(timers.size === 1, 'enable schedules only initialization');
+    const [id, timer] = timers.entries().next().value;
+    assert(timer.delay === 3 && timer.priority === clock.PRIORITY_LOW, 'initialize after three seconds at low priority');
+    now += timer.delay;
+    timers.delete(id);
+    const initialize = feature._initialize;
+    let done;
+    feature._initialize = cancellable => (done = initialize.call(feature, cancellable));
+    const count = reconciles.length;
+    const result = timer.callback();
+    delete feature._initialize;
+    assert(result === clock.SOURCE_REMOVE && reconciles.length === count + 1 && !feature._initializeSource,
+        'dispatch starts the reconcile worker and clears the one-shot source');
+    return {...reconciles.at(-1), done};
+}
+
+const interrupted = startInitialize();
+feature.disable();
+assert(interrupted.cancellable.is_cancelled(), 'disable after dispatch cancels the pending initialization');
+const active = startInitialize();
+interrupted.resolve(true);
+active.resolve(true);
+await Promise.all([interrupted.done, active.done]);
+const state = feature._state;
+assert(state && feature._theme === signals && feature._snapshot.phase === 'idle' && timers.size === 1 &&
+    errors.length === previousErrors, 're-enable initializes the state and schedules one check after reconcile');
+feature.disable();
+assert(state.destroyed && !feature._state && !feature._theme && !timers.size && !exports.size,
+    'disable after initialization cleans up state, the theme watch, the check and the export');
+print('PASS: Updater defers startup, exports the running build immediately and cancels initialization on disable');

@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 
 import {deskNumberRoll, DESK_NUMBER_ROLL, draw, MOTIONS} from '../lib/taskbarIconMotion.js';
 import {pngPixels} from './probe/probe-ext/lottiePixels.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const color = {red: 190, green: 190, blue: 190, alpha: 255};
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
@@ -18,7 +19,7 @@ function assert(condition, message) {
 function checkPairingTriggers() {
     const source = new TextDecoder().decode(root.resolve_relative_path('features/taskbar.js').load_contents(null)[1]);
     const method = source.match(/^    syncPhone\(\) \{[\s\S]*?^    }/m)[0];
-    const {syncPhone} = new Function('Main', `return {${method}};`)({sessionMode: {currentMode: 'user'}});
+    const {syncPhone} = new Function('isUserSession', 'Main', `return {${method}};`)(isUserSession, {sessionMode: {currentMode: 'user'}});
     const cases = [
         ['phone', 'connected', 'phone', undefined],
         ['mobile-off', 'disconnected', 'mobile-off', undefined],

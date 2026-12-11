@@ -8,6 +8,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {acquireOutputIcons, outputHeadphoneKind} from '../lib/audioIcons.js';
 import {addCompactButton} from '../lib/compactCircle.js';
 import {deferIconScales} from '../lib/deskIcon.js';
@@ -385,7 +386,7 @@ export class StatusIconsFeature {
             'notify::slow-down-factor', checkMotion, this);
         this._gapContext.connectObject('notify::scale-factor', settle, this);
         desktop.connectObject('changed::text-scaling-factor', settle, this);
-        if (sessionMode.currentMode === 'user')
+        if (isUserSession(sessionMode))
             this._installArrivalLayout(row);
         const ready = () => {
             if (this._arrivalSources === sources)
@@ -396,7 +397,7 @@ export class StatusIconsFeature {
 
     _canAnimateArrivals() {
         const row = this._indicators;
-        return Main.sessionMode.currentMode === 'user' && this._alive(row) && row.mapped &&
+        return isUserSession(Main.sessionMode) && this._alive(row) && row.mapped &&
             row.translation_x === 0 && row.opacity === 255 &&
             canAnimateChip() && St.Settings.get().slow_down_factor > 0;
     }
@@ -421,7 +422,7 @@ export class StatusIconsFeature {
         }, owner);
         const reposition = function (box, ...args) {
             const place = original ?? prototype._reposition;
-            if (!active || this._sourceActor !== qs || Main.sessionMode.currentMode !== 'user' || !qs.has_allocation())
+            if (!active || this._sourceActor !== qs || !isUserSession(Main.sessionMode) || !qs.has_allocation())
                 return place.call(this, box, ...args);
 
             const direction = qs.get_text_direction();
@@ -585,7 +586,7 @@ export class StatusIconsFeature {
             if (!seen.has(container))
                 this._restoreArrivalLayout(container, layouts);
         }
-        if (this._alive(row) && Main.sessionMode.currentMode === 'user')
+        if (this._alive(row) && isUserSession(Main.sessionMode))
             this._installArrivalLayout(row);
         if (animate && previous)
             this._collectStatusArrivals(leaves, shown, previous, batch);
@@ -1017,7 +1018,7 @@ export class StatusIconsFeature {
     }
 
     _watchCompanion() {
-        if (this._companionSession.currentMode !== 'user') {
+        if (!isUserSession(this._companionSession)) {
             this._unwatchCompanion();
             this._syncPowerProfiles();
             return;

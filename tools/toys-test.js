@@ -6,6 +6,7 @@ import {rounded} from '../lib/analogDial.js';
 import {BALL_STEP, clampBall, collideBalls, createBall, stepBall, throwVelocity, updateBallSupports} from '../lib/widgets/ballPhysics.js';
 import {eyesLayout, pupilOffset} from '../lib/widgets/eyesMath.js';
 import {BALL_COLORS, BALL_SIZES, ballColor, ballGravity, ballSize} from '../lib/widgets/ballConfig.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -401,11 +402,11 @@ const clutter = {Timeline, BinLayout: class {}, ActorBox: class {
 const widgetLongPress = new Function('Clutter', 'St', read('lib/widgetDrag.js')
     .replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '; return widgetLongPress;')(
     clutter, {Settings: {get: () => ({drag_threshold: 8})}});
-const {BallWidget, EyesWidget, sphere, seam, getRuntime} = new Function('Atk', 'Cairo', 'Clutter', 'GLib', 'GObject', 'Meta',
+const {BallWidget, EyesWidget, sphere, seam, getRuntime} = new Function('isUserSession', 'Atk', 'Cairo', 'Clutter', 'GLib', 'GObject', 'Meta',
     'St', 'Main', 'global', 'cubicBezier', 'BALL_STEP', 'clampBall', 'collideBalls', 'createBall', 'stepBall',
     'throwVelocity', 'updateBallSupports', 'eyesLayout', 'pupilOffset', 'ballSize', 'ballColor', 'ballGravity', 'widgetLongPress', 'rounded',
     `${source}; return {BallWidget, EyesWidget, sphere, seam, getRuntime: () => shared};`)(
-    {StateType: {HORIZONTAL: 0}}, Cairo, clutter,
+    isUserSession, {StateType: {HORIZONTAL: 0}}, Cairo, clutter,
     {get_monotonic_time: () => milliseconds * 1000, SOURCE_REMOVE: false, PRIORITY_DEFAULT: 0,
         timeout_add: (_priority, delay, callback) => { timers.set(++id, {delay, callback}); return id; },
         source_remove: key => timers.delete(key)},

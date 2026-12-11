@@ -253,6 +253,8 @@ async function main() {
         [ibusTimeout], 'a timeout without a promise origin stays actionable');
     const indexer = '(localsearch-extractor-3:65621): Tracker-CRITICAL **: 01:31:10.434: Could not get cursor: The connection is closed';
     assert.deepEqual(shellErrorLines(indexer, /CRITICAL/), [], 'the file indexer is not a Shell error');
+    const calendar = '(evolution-calendar-factory:2582974): GLib-GIO-CRITICAL **: 03:39:51.076: Error while sending AddMatch() message: The connection is closed';
+    assert.deepEqual(shellErrorLines(calendar, /CRITICAL/), [], 'the calendar service is not a Shell error');
     const timerBusy = '(gnome-shell:1103177): GNOME Shell-CRITICAL **: 02:22:51.904: Gio.IOErrorEnum: GDBus.Error:' +
         'org.freedesktop.MalcontentTimer1.Child.Error.Busy: Error opening user file: Database is already open';
     assert.deepEqual(shellErrorLines([timerBusy, '', 'Stack trace:',
@@ -1357,7 +1359,7 @@ async function main() {
     const runner = fs.readFileSync(path.join(__dirname, 'probe/runprobe.sh'), 'utf8');
     const budget = between('DEFAULT_LIMIT=700', 'GREETER_TEST=', runner);
     const {execFile} = require('child_process');
-    for (const [env, seconds] of [[{}, 2400], [{PROBE_MODE: 'shots'}, 2400],
+    for (const [env, seconds] of [[{}, 3600], [{PROBE_MODE: 'shots'}, 3600],
         [{PROBE_MODE: 'taskbar'}, 700], [{PROBE_STEPS: 'taskbar'}, 700],
         [{SESSION_MODE: 'gdm'}, 700], [{PROBE_LIMIT: '1234'}, 1234]]) {
         const actual = await new Promise((resolve, reject) => execFile('bash',

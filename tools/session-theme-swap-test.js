@@ -2,10 +2,13 @@
 // Run with gjs -m tools/session-theme-swap-test.js. No display or session bus is needed.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
 import St from 'gi://St?version=51';
 import {identitySync, io, writeText} from '../lib/appColors.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION} from '../lib/dynamicColorManifest.js';
+import {roundTopBarHeight, topBarHighlightHeight} from '../lib/topBarHeight.js';
 import {shellStyleTestApi} from './shell-style-test-utils.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const loadContents = Gio.File.prototype.load_contents;
@@ -37,7 +40,7 @@ assert(writers.join() === '_prepareGreeterShell,_createShellTheme,_compileSessio
 const path = GLib.dir_make_tmp('andromeda-theme-swap-XXXXXX');
 const dir = Gio.File.new_for_path(path);
 try {
-    await run();
+    checkBarStyles(await run());
 } finally {
     const files = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
     let info;
@@ -45,6 +48,98 @@ try {
         dir.get_child(info.get_name()).delete(null);
     files.close(null);
     dir.delete(null);
+}
+
+function checkBarStyles(context) {
+    const theme = new St.Theme({default_stylesheet: root.get_child('stylesheet.css')});
+    const baseline = checks;
+    for (const scale of [1, 2]) {
+        context.scale_factor = scale;
+        for (const [textScale, highlight, barHeight] of [[1, 20, 28], [1.25, 25, 33], [1.5, 30, 38]]) {
+            const font = Pango.FontDescription.from_string('Sans');
+            font.set_absolute_size(11 * 4 / 3 * textScale * scale * Pango.SCALE);
+            context.set_font(font);
+            const node = (parent, classes, id = null, pseudo = null, type = St.Widget.$gtype) =>
+                St.ThemeNode.new(context, parent, theme, type, id, classes, pseudo, '');
+            const runtime = node(null, 'andromeda-runtime');
+            const panel = node(runtime, 'andromeda-compact', 'panel');
+            const right = node(panel, '', 'panelRight');
+            const secondary = node(runtime, 'andromeda-secondary-bar andromeda-compact');
+            const secondarySurface = node(secondary, 'andromeda-secondary-bar-surface');
+            for (const [bar, button] of [[panel, node(panel, 'panel-button')],
+                [secondary, node(secondarySurface, 'panel-button andromeda-secondary-status')]]) {
+                const icon = node(button, 'system-status-icon');
+                const battery = node(button, 'andromeda-battery-icon');
+                const clock = node(node(bar, 'panel-button clock-display'), 'clock');
+                assert(bar.get_min_height() === 28 * scale, 'compact bar CSS minimum is 28 dp');
+                assert(Math.abs(bar.get_font().get_size() / Pango.SCALE - 13 * textScale * scale) < 0.01,
+                    'compact panel text starts at 13 dp and follows text scale');
+                assert(roundTopBarHeight(button.get_min_height(), scale) === highlight * scale &&
+                    button.get_border_width(St.Side.TOP) === 4 * scale &&
+                    button.get_border_width(St.Side.BOTTOM) === 4 * scale,
+                `compact highlights reach ${highlight} dp at text scale ${textScale} and UI scale ${scale}`);
+                assert(roundTopBarHeight(icon.get_length('icon-size'), scale) === 16 * textScale * scale,
+                    'compact status icons start at 16 dp and follow text scale');
+                assert(Math.abs(battery.get_length('-andromeda-battery-height') - 13 * textScale * scale) < 0.01,
+                    'compact battery height starts at 13 dp and follows text scale');
+                assert(roundTopBarHeight(clock.get_min_height(), scale) === highlight * scale &&
+                    clock.get_margin(St.Side.TOP) === 4 * scale && clock.get_border_width(St.Side.TOP) === 0,
+                'the compact clock grows between 4 dp margins');
+            }
+            assert(topBarHighlightHeight(panel, scale) + 2 * panel.get_length('-andromeda-highlight-inset') === barHeight * scale,
+                `the compact panel reaches ${barHeight} dp at text scale ${textScale}`);
+            for (const [direction, start, end] of [
+                ['ltr', St.Side.LEFT, St.Side.RIGHT],
+                ['rtl', St.Side.RIGHT, St.Side.LEFT],
+            ]) {
+                const primary = node(runtime, 'andromeda-compact', 'panel', direction);
+                const startBox = node(primary, '', 'panelLeft');
+                const endBox = node(primary, '', 'panelRight');
+                const primaryStatus = node(endBox, 'panel-button');
+                const surface = node(secondary, 'andromeda-secondary-bar-surface', null, direction);
+                const status = node(surface, 'andromeda-secondary-status');
+                assert(startBox.get_padding(start) === 24 * scale &&
+                    endBox.get_padding(end) + primaryStatus.get_border_width(end) === 24 * scale,
+                'primary compact highlights share a 24 dp visual inset');
+                assert(surface.get_padding(start) === 24 * scale &&
+                    surface.get_padding(end) + status.get_border_width(end) === 24 * scale,
+                'secondary compact highlights share a 24 dp visual inset');
+            }
+            for (const bar of [panel, secondarySurface]) {
+                const desk = node(bar, 'andromeda-desk-label-content');
+                assert(desk.get_padding(St.Side.TOP) === 0 && desk.get_padding(St.Side.BOTTOM) === 0 &&
+                    desk.get_padding(St.Side.LEFT) === 2 * scale && desk.get_padding(St.Side.RIGHT) === 2 * scale,
+                'compact desk pills keep their side padding');
+            }
+            const normal = node(runtime, '', 'panel');
+            const recordingIconSize = bar => {
+                const chip = node(bar, 'panel-button andromeda-capture-chip');
+                return node(chip, '', null, null, St.Icon.$gtype).get_length('icon-size');
+            };
+            assert(recordingIconSize(normal) === 20 * scale &&
+                roundTopBarHeight(recordingIconSize(panel), scale) === 16 * textScale * scale,
+            'the recording glyph keeps 20 dp in normal and follows compact status icon sizing');
+            for (const classes of ['andromeda-share-chip-pill', 'andromeda-setup-panel-pill']) {
+                const pill = node(panel, classes);
+                assert(roundTopBarHeight(pill.get_min_height(), scale) === highlight * scale &&
+                    pill.get_margin(St.Side.TOP) === 4 * scale, 'share, update and setup highlights follow the compact bar');
+            }
+            const media = node(panel, 'chromeos-media-pill');
+            const [, mediaWidth] = media.adjust_preferred_width(0, 0);
+            const [, mediaHeight] = media.adjust_preferred_height(0, 0);
+            assert(mediaWidth === 40 * scale && mediaHeight === 20 * scale &&
+                media.get_margin(St.Side.TOP) === 4 * scale,
+            `the compact media chip requests a 40 by 20 dp pill (got ${mediaWidth / scale} by ${mediaHeight / scale})`);
+            for (const classes of ['chromeos-compact-button andromeda-magic-pointer-button',
+                'chromeos-compact-button andromeda-focus-chip', 'chromeos-media-pill-button']) {
+                const button = node(right, `panel-button ${classes}`);
+                assert(button.get_length('-natural-hpadding') === 4 * scale &&
+                    button.get_length('-minimum-hpadding') === 4 * scale && button.get_border_width(St.Side.LEFT) === 4 * scale,
+                'the button lines up its own pill with the compact borders');
+            }
+        }
+    }
+    print(`Compact bar styles: ${checks - baseline} checks PASS (real St 51)`);
 }
 
 async function run() {
@@ -113,7 +208,7 @@ async function run() {
         dynamicColorStats: stats, cancelImage() {}, unwatchStockSlideshow() {},
         colorWrites: {pending: Promise.resolve()}, snapshotWrites: Promise.resolve(),
         async pruneShellFiles() {}, async removeReloadIconTheme() {}};
-    const {Feature, shellSet, stockIdentity} = new Function(...Object.keys(deps), `
+    const {Feature, shellSet, stockIdentity} = new Function('isUserSession', ...Object.keys(deps), `
         const RUNTIME_DIR = ${JSON.stringify(path)};
         const SNAPSHOT_DIR = RUNTIME_DIR;
         ${source.match(/^const GENERATED_SHEET_NAME = .+;/m)[0]}
@@ -122,8 +217,8 @@ async function run() {
         const stockVariantSheets = new Map();
         const stockIdentities = new Map();
         ${methods.replace('export class DynamicColorFeature', 'class DynamicColorFeature')}
-        return {Feature: DynamicColorFeature, shellSet, stockIdentity};`)(...Object.values(deps));
-    const wire = new Function('Main', 'St', wiring);
+        return {Feature: DynamicColorFeature, shellSet, stockIdentity};`)(isUserSession, ...Object.values(deps));
+    const wire = new Function('Main', 'St', 'isUserSession', wiring);
 
     let feature;
     let mainDefault = stock.light;
@@ -244,7 +339,7 @@ async function run() {
         const themeSignal = ctx.connect('changed', () => feature._onThemeChanged());
         ctx.disconnectObject = () => ctx.disconnect(themeSignal);
         setDynamicShell(true);
-        wire.call(feature, main, shell);
+        wire.call(feature, main, shell, isUserSession);
     }
     function makeSet(isLight, changed = {}) {
         const inputs = inputsFor(isLight);
@@ -688,4 +783,5 @@ async function run() {
         for (const [name, original] of themeMethods)
             St.Theme.prototype[name] = original;
     }
+    return ctx;
 }

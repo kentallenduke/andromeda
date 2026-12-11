@@ -5,6 +5,7 @@ import Pango from 'gi://Pango';
 import {noteAttributes} from '../lib/notesRender.js';
 import {quickNotePlacement} from '../lib/quickNotePlacement.js';
 import {widgetDefinition as earlyWidgetDefinition} from '../lib/widgetDefinitions.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -154,10 +155,10 @@ assert(earlyWidgetDefinition('sleepy-cat').maxCopies === 1,
 print('Quick note: greeter static imports and early widget lookup PASS');
 
 const source = new TextDecoder().decode(root.resolve_relative_path('features/qsQuickNote.js').load_contents(null)[1]);
-const {Feature, setShellVariant} = new Function('env', `const {Atk, Clutter, Gio, GLib, GObject, Pango, St, Main,
+const {Feature, setShellVariant} = new Function('isUserSession', 'env', `const {Atk, Clutter, Gio, GLib, GObject, Pango, St, Main,
     QuickToggle, NotesWidget, followInk, desktopStore, widgetDefinition, noteSurface, noteAttributes, quickNotePlacement, addSoftShadow,
     easeActor, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, global} = env;
-    ${shellStyleBindings}\n${source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn {Feature: QSQuickNote, setShellVariant};`)({
+    ${shellStyleBindings}\n${source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn {Feature: QSQuickNote, setShellVariant};`)(isUserSession, {
     Atk: {StateType: {HORIZONTAL: 0}}, Gio, GObject: {registerClass: klass => klass},
     Pango, St: {Bin: Actor, Settings: {get: () => settings},
         ThemeContext: {get_for_stage: () => theme}, ReducedMotion: {REDUCE: 1}},

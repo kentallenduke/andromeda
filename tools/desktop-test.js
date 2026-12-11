@@ -10,7 +10,7 @@ import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPre
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
 import './motion-test-utils.js';
-import {subtractBar, taskbarEdge, barRestingRect} from '../lib/taskbarGeometry.js';
+import {NORMAL, subtractBar, taskbarEdge, barRestingRect} from '../lib/taskbarGeometry.js';
 import {NOTE_COLORS} from '../lib/noteColors.js';
 import {BALL_COLORS, BALL_SIZES, ballColor, ballSize} from '../lib/widgets/ballConfig.js';
 import {pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant} from '../lib/desktopWallpapers.js';
@@ -33,6 +33,7 @@ import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
 import {desktopComputerIcon} from '../lib/desktopComputerIcon.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {shelfOutsideMonitor} from '../lib/screenCapture.js';
+import {isUserSession} from '../lib/sessionMode.js';
 const {motionTime, EMPHASIZED_DECELERATE} = globalThis;
 
 // Shell's environment.js supplies this in the real session.
@@ -110,13 +111,22 @@ class Signals {
     connect(name, callback) { this.signals.push({name, callback}); }
     connectObject(...args) {
         const owner = args.pop();
-        for (let i = 0; i < args.length; i += 2)
-            this.signals.push({name: args[i], callback: args[i + 1], owner});
+        for (let i = 0; i < args.length;) {
+            const name = args[i++], callback = args[i++];
+            const after = args[i] === GObject.ConnectFlags.AFTER;
+            if (after)
+                i++;
+            this.signals.push({name, callback, owner, after});
+        }
     }
     disconnectObject(owner) { this.signals = this.signals.filter(signal => signal.owner !== owner); }
     emit(name, ...args) {
         let result;
-        for (const signal of [...this.signals].filter(entry => entry.name === name))
+        const signals = this.signals.filter(entry => entry.name === name);
+        for (const signal of signals.filter(entry => !entry.after))
+            result = signal.callback(this, ...args);
+        this.classHandlers?.[name]?.();
+        for (const signal of signals.filter(entry => entry.after))
             result = signal.callback(this, ...args);
         return result;
     }
@@ -196,10 +206,7 @@ class Actor extends Signals {
     }
     grab_key_focus() {
         this.alive();
-        if (keyFocus === this) return;
-        keyFocus?.emit?.('key-focus-out');
-        keyFocus = this;
-        this.emit('key-focus-in');
+        shell.stage.set_key_focus(this);
     }
     get_transformed_position() { this.alive(); return this.transformedPosition ?? [20, 52]; }
     get_transformed_size() { this.alive(); return [this.width ?? 48, this.height ?? 48]; }
@@ -267,10 +274,8 @@ class Actor extends Signals {
     }
     destroy() {
         this.alive();
-        if (keyFocus === this || keyFocus === this.clutter_text) {
-            keyFocus?.emit?.('key-focus-out');
-            keyFocus = null;
-        }
+        if (keyFocus === this || keyFocus === this.clutter_text)
+            shell.stage.set_key_focus(null);
         this.destroyed = true;
         for (const child of [...this.children])
             child.destroy();
@@ -305,7 +310,8 @@ const clutter = {
     }, remove_filter(id) { eventFilters.delete(id); }},
     get_current_event: () => currentEvent,
     EVENT_PROPAGATE: false, EVENT_STOP: true, BUTTON_PRIMARY: 1, BUTTON_SECONDARY: 3, KEY_Escape: 27,
-    KEY_Delete: 127, KEY_Return: 13, KEY_KP_Enter: 14, KEY_space: 32, ModifierType: {CONTROL_MASK: 4, SHIFT_MASK: 1, BUTTON1_MASK: 256},
+    KEY_Delete: 127, KEY_Return: 13, KEY_KP_Enter: 14, KEY_space: 32, KEY_Tab: 9, KEY_ISO_Left_Tab: 0xfe20,
+    ModifierType: {CONTROL_MASK: 4, SHIFT_MASK: 1, BUTTON1_MASK: 256},
     EventType: {MOTION: 1, BUTTON_RELEASE: 2, KEY_PRESS: 3, BUTTON_PRESS: 4, TOUCH_BEGIN: 5,
         TOUCH_UPDATE: 6, TOUCH_END: 7, TOUCH_CANCEL: 8, SCROLL: 9, ENTER: 10, LEAVE: 11, KEY_RELEASE: 12},
     AnimationMode: {LINEAR: 0, EASE_IN_OUT_SINE: 1, EASE_OUT_QUART: 2, CUBIC_BEZIER: 3, EASE_OUT_QUAD: 4, EASE_OUT_CUBIC: 5},
@@ -339,10 +345,7 @@ class Entry extends Actor {
     set_secondary_icon(icon) { this.secondaryIcon = icon; this.add_child(icon); }
     grab_key_focus() {
         this.alive();
-        if (keyFocus === this.clutter_text) return;
-        keyFocus?.emit?.('key-focus-out');
-        keyFocus = this.clutter_text;
-        this.clutter_text.emit('key-focus-in');
+        shell.stage.set_key_focus(this.clutter_text);
     }
 }
 const stSettings = new Signals({drag_threshold: 8, enable_animations: true});
@@ -357,7 +360,7 @@ const st = {DrawingArea: class extends Actor {
             this.clutter_text = {set: values => Object.assign(this, values),
                 get_pango_context: () => ({get_metrics: () => ({get_ascent: () => 12 * 1024, get_descent: () => 4 * 1024})})};
         }
-    }, Settings: {get: () => stSettings}};
+    }, DirectionType: {TAB_FORWARD: 0, TAB_BACKWARD: 1}, Settings: {get: () => stSettings}};
 // Shell owns event tracking and animation. Exercise our delegate and signal contract
 // without reimplementing its gesture recognizer or opening a modal in a test shell.
 const dnd = {DragMotionResult: {NO_DROP: 0, MOVE_DROP: 2, CONTINUE: 3},
@@ -397,6 +400,14 @@ const shell = {get_current_time: () => 1, get_pointer: () => mockPointer, create
     focus_manager: {add_group: actor => focusGroups.add(actor), remove_group: actor => focusGroups.delete(actor)},
     stage: {width: 1920, height: 1080, get_context: () => ({get_settings: () => ({double_click_time: 400, double_click_distance: 5})}), peek_stage_views: () => stageViews, get_actor_at_pos: () => pickedActor,
         get_key_focus: () => keyFocus,
+        set_key_focus(actor) {
+            const previous = keyFocus;
+            if (previous === actor)
+                return;
+            keyFocus = actor;
+            previous?.emit?.('key-focus-out');
+            actor?.emit('key-focus-in');
+        },
         grab(actor) { const grab = new Grab(); handleGrabs.push({actor, grab}); return grab; }, disconnectObject() {}},
     display: {get_n_monitors: () => 1, get_monitor_scale: () => 1, get_monitor_in_fullscreen: () => false, disconnectObject() {}}};
 const modalGrabs = new Set();
@@ -590,7 +601,7 @@ class ShortcutChooserStub {
     close() { this.closed = true; }
 }
 let deleteTreeCalls = 0, rejectTargetIo = false;
-const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function('Gio', 'GioUnix', 'GLib', 'GObject', 'arrange', 'enumerate', 'freeCell', 'gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'io',
+const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function('isUserSession', 'Gio', 'GioUnix', 'GLib', 'GObject', 'arrange', 'enumerate', 'freeCell', 'gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'io',
     'keepBothName', 'overlaps', 'placeDrives', 'spans', 'desktopChanged', 'allWidgets', 'widgetDefinition', 'thirdPartyWidgets', 'providerWidgets', 'LoginManager', 'clipboardFiles', 'ATTRIBUTES',
     'Clutter', 'St', 'Main', 'global', 'unit', 'accessible', 'NOTE_COLORS', 'BALL_COLORS', 'BALL_SIZES', 'ballColor', 'ballSize',
     'PopupMenu', 'NoteColourRow', 'ItemSwitch', 'setIconCircles', 'setIconShape', 'setThemedIcons', 'DND', 'setDesktopHost', 'Mtk', 'setTimelineBezier',
@@ -606,7 +617,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function(
     source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0] + '\n' +
     source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'class') +
     '\nreturn {DesktopFeature, PROPERTIES_LAUNCH, setShellVariant};')(
-    hostGio, hostGioUnix, hostGLib, GObject, arrange, hostEnumerate, freeCell, gridSize, legacyGridSize, DESKTOP_PITCH, hostIo, keepBothName, overlaps, placeDrives, spans, () => {}, () => widgets, kind => widgets.find(widget => widget.kind === kind),
+    isUserSession, hostGio, hostGioUnix, hostGLib, GObject, arrange, hostEnumerate, freeCell, gridSize, legacyGridSize, DESKTOP_PITCH, hostIo, keepBothName, overlaps, placeDrives, spans, () => {}, () => widgets, kind => widgets.find(widget => widget.kind === kind),
     {connectObject() {}, disconnectObject() {}, enable() {}, disable() {}, async rescan() {}, refresh() {}, cancelCommands() {}},
     {syncInstances() {}}, {getLoginManager: () => new Signals()},
     async () => clipboardUris, attributes, clutter, st, main, shell, () => themeScale, actor => actor, NOTE_COLORS,
@@ -1080,8 +1091,8 @@ workArea = null;
 {
     const drawerSource = new TextDecoder().decode(root.resolve_relative_path('features/appDrawer.js').load_contents(null)[1]);
     const refreshes = [];
-    const DrawerHost = new Function('GLib', drawerSource.slice(drawerSource.indexOf('export class AppDrawerFeature'))
-        .replace('export class', 'return class'))({PRIORITY_DEFAULT_IDLE: 0, SOURCE_REMOVE: false,
+    const DrawerHost = new Function('isUserSession', 'GLib', drawerSource.slice(drawerSource.indexOf('export class AppDrawerFeature'))
+        .replace('export class', 'return class'))(isUserSession, {PRIORITY_DEFAULT_IDLE: 0, SOURCE_REMOVE: false,
         idle_add(_priority, callback) { refreshes.push(callback); return refreshes.length; }});
     let begins = 0, cancelled = 0, ends = 0, builds = 0;
     const DrawerButton = new Function('GObject', 'St', 'Clutter', 'DND', 'Main', 'guardAppDrag',
@@ -1125,9 +1136,9 @@ workArea = null;
 {
     const taskbarSource = new TextDecoder().decode(root.resolve_relative_path('features/taskbar.js').load_contents(null)[1]);
     let overflowScale = 1, overflowWorkWidth = 2560;
-    const Bar = new Function('GObject', 'St', 'appDragActive', 'Main', 'global', 'overflowLayout',
+    const Bar = new Function('isUserSession', 'GObject', 'St', 'appDragActive', 'Main', 'global', 'overflowLayout',
         taskbarSource.slice(taskbarSource.indexOf('const Taskbar ='), taskbarSource.indexOf('export class TaskbarFeature')) +
-        '\nreturn Taskbar;')({registerClass: klass => klass},
+        '\nreturn Taskbar;')(isUserSession, {registerClass: klass => klass},
         {...st, ThemeContext: {get_for_stage: () => ({scale_factor: overflowScale})}}, appDragActive,
         {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => ({width: overflowWorkWidth * overflowScale})}}, {stage: {}}, overflowLayout);
     for (const overflow of [false, true]) {
@@ -1160,7 +1171,7 @@ workArea = null;
                 const grid = {remove_child() {}, layout_manager: {attach(cell, column, row) {
                     cell.column = column; cell.row = row;
                 }}};
-                const bar = {monitorIndex: 0, _length: 'width', _overflowButtons: buttons, _hiddenApps: apps, _monitor: {width: workWidth * scale},
+                const bar = {_sizes: NORMAL, monitorIndex: 0, _length: 'width', _overflowButtons: buttons, _hiddenApps: apps, _monitor: {width: workWidth * scale},
                     _overflowMenu: {box}, _overflowGrid: grid, feature: {interactive: true}};
                 Bar.prototype._syncOverflowGrid.call(bar);
                 const columns = Math.max(...[...buttons.values()].map(button => button.get_parent().column)) + 1;
@@ -3665,6 +3676,42 @@ for (const kind of ['folder', 'shortcut', 'mixed-folder', 'drive', 'directory'])
     actor.destroy(); keyFocus = null; pickedActor = null;
 }
 
+{
+    const {actor, item, draggable} = fixture(true);
+    item.kind = 'glance';
+    const join = new st.Button();
+    actor._content.add_child(join);
+    actor._content.containsInput = target => join.contains(target);
+    actor._content.blocksWidgetDrag = target => join.contains(target);
+    pickedActor = join;
+    for (const touch of [false, true]) {
+        const press = event(touch ? clutter.EventType.TOUCH_BEGIN : clutter.EventType.BUTTON_PRESS);
+        const click = actor.actions.find(action => action.name === 'andromeda-widget-click');
+        const hold = actor.actions.find(action => action.name === 'andromeda-widget-hold');
+        assert(!click.emit('should-handle-sequence', press) && !hold.emit('should-handle-sequence', press) &&
+            !draggable.startGesture.emit('should-handle-sequence', press),
+        'Join owns its press without starting desktop click, hold or drag gestures');
+    }
+    actor._content.hasTabStops = () => join.visible;
+    actor._content.navigate_focus = (from, direction) => {
+        if (from === actor && direction === st.DirectionType.TAB_FORWARD) {
+            join.grab_key_focus();
+            return true;
+        }
+        return false;
+    };
+    actor.grab_key_focus();
+    const key = symbol => actor.emit('key-press-event', event(clutter.EventType.KEY_PRESS, 0, 0, 0, symbol));
+    assert(key(clutter.KEY_Tab) === clutter.EVENT_STOP && keyFocus === join &&
+        key(clutter.KEY_ISO_Left_Tab) === clutter.EVENT_STOP && keyFocus === actor,
+    'Tab enters the widget controls and Shift-Tab returns to the focused desktop item');
+    join.hide();
+    assert(key(clutter.KEY_Tab) === clutter.EVENT_PROPAGATE, 'a widget without Join keeps normal desktop keyboard behavior');
+    actor.destroy();
+    pickedActor = null;
+    keyFocus = null;
+}
+
 // Native Clutter owns the timer, movement cancellation and mouse/touch tracking;
 // exercise the handoff to DnD without reimplementing that recognizer here.
 for (const touch of [false, true]) {
@@ -3890,6 +3937,8 @@ for (const count of [2, 3, 4]) {
     flushIdles();
     assert(view === feature._folder && view.editing && view.entry.clutter_text.editable && !feature._dialogs.size,
         'item-menu Rename opens the folder and focuses its inline name field');
+    view.entry.clutter_text.classHandlers = {'key-focus-out': () =>
+        assert(view.entry.clutter_text.editable, 'Clutter releases IM focus before the folder name becomes noneditable')};
     view.entry.text = 'Work';
     view.entry.clutter_text.emit('activate');
     assert(item.name === 'Work' && actor.accessible_name === 'Work' &&
@@ -5947,6 +5996,8 @@ try {
         return io(object, method, finish, ...args);
     };
     let menuScale = 1;
+    let slidePath, fadePath, slideshowLoads = 0;
+    const slideRequests = [];
     const slideshow = {BGSlideShow: class {
         constructor(properties) {
             assert(Object.keys(properties).length === 1 && properties.file instanceof Gio.File,
@@ -5954,6 +6005,7 @@ try {
         }
 
         load_async(_cancellable, callback) {
+            slideshowLoads++;
             GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
                 callback(this, {});
                 return GLib.SOURCE_REMOVE;
@@ -5961,7 +6013,11 @@ try {
         }
         load_finish() { return true; }
         get_num_slides() { return 1; }
-        get_current_slide() { return [0, 0, true, original.get_path()]; }
+        get_current_slide(width, height) {
+            slideRequests.push([width, height]);
+            return fadePath ? [0.5, 60, false, original.get_path(), fadePath]
+                : [0, 0, true, slidePath ?? original.get_path(), null];
+        }
     }};
     const focusSource = new TextDecoder().decode(root.resolve_relative_path('lib/desktopMenuFocus.js').load_contents(null)[1]);
     const focusClutter = {...clutter, KEY_Up: 100, KEY_Down: 101, KEY_Tab: 102, KEY_ISO_Left_Tab: 103,
@@ -6226,14 +6282,14 @@ try {
         menuMotionSource.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') +
         '\nreturn {MenuMotion, holdFirstPaint, cancelFirstPaint};')(menuClutter, menuGLib, menuSt,
         {...shell, stage: menuStage}, (transition, ...curve) => { transition.curve = curve; }, motionTime);
-    const Menu = new Function('io', 'Gio', 'GLib', 'GnomeBG', 'St', 'Clutter', 'Atk', 'WallpaperThumbnail',
+    const Menu = new Function('isUserSession', 'io', 'Gio', 'GLib', 'GnomeBG', 'St', 'Clutter', 'Atk', 'WallpaperThumbnail',
         'PopupMenu', 'Main', 'desktopHost', 'CLASSES', 'unit', 'console', 'MENU_WIDTH', 'CAROUSEL',
         'TRAY_ROW_HEIGHT', 'TRAY_WIDTH_INSET', 'TRAY_HEIGHT_INSET', 'HOME_CARD_BOTTOM_PADDING', 'SECTION_VISIBLE_ROWS', 'Pango',
         'WallpaperCarousel', 'popupSpring', 'setDesktopMenuRowShape', 'MenuMotion', 'holdFirstPaint', 'cancelFirstPaint',
         'ExpandRow', 'readTemplates', 'desktopMenuItem', 'clipboardFiles', 'global', 'ensureActorVisibleInScrollView', 'SectionWarmPaint', 'iconsReady', 'SectionReveal', 'DesktopTrayScroll',
         'pushRecentWallpaper', 'readRecentWallpapers', 'wallpaperEntries', 'wallpaperVariant', 'prepareShadowAtlas', 'deferIconScales',
         menuSource.slice(menuSource.indexOf('export class DesktopMenuFeature')).replace('export class', 'return class'))(
-        thumbnailIo, Gio, menuGLib, slideshow, menuSt, menuClutter, atk, Thumbnail,
+        isUserSession, thumbnailIo, Gio, menuGLib, slideshow, menuSt, menuClutter, atk, Thumbnail,
         popup, main, () => menuHost, classes, () => menuScale,
         {warn: message => cleanupErrors.push(message)}, previewValues.MENU_WIDTH, CAROUSEL, previewValues.TRAY_ROW_HEIGHT,
         previewValues.TRAY_WIDTH_INSET, previewValues.TRAY_HEIGHT_INSET, previewValues.HOME_CARD_BOTTOM_PADDING,
@@ -6378,7 +6434,8 @@ try {
         menuSource.slice(menuSource.indexOf(styleStart) + styleStart.length, menuSource.indexOf('        if (state.shadow)')) +
         '\nreturn state;');
     const positionFeature = new Menu({}, {});
-    Object.assign(positionFeature, {_enabled: true, _menus: new Map(), _queueGroups() {}, _refreshClipboard() {}, _refreshTemplates() {}});
+    Object.assign(positionFeature, {_enabled: true, _menus: new Map(), _queueGroups() {}, _wallpaperRow() {},
+        _refreshClipboard() {}, _refreshTemplates() {}});
     const positioner = {_workArea: {x: 1000, y: 20, width: 800, height: 600},
         get_parent: () => ({transform_stage_point: (x, y) => [true, x - 50, y - 10]}),
         _arrowSide: menuSt.Side.TOP, flipCalls: 0,
@@ -6504,7 +6561,8 @@ try {
         untouched.x1 === 0 && untouched.y1 === 0, 'retained positioning and flip hooks delegate to stock after disable');
     menuScale = 1;
     const styled = new Menu({path: root.get_path()}, new Signals({get_boolean: () => true}));
-    Object.assign(styled, {_enabled: true, _menus: new Map(), _queueGroups() {}, _wallpaperRow() {}, _hasIcon: () => true});
+    Object.assign(styled, {_enabled: true, _menus: new Map(), _thumbnailFiles: new Map(), _thumbnailSlides: new Map(),
+        _queueGroups() {}, _wallpaperRow() {}, _hasIcon: () => true});
     const menuState = () => {
         const box = new Actor(), surface = new Actor({reserveHeight() {}, resetHeight() {}}), bin = new Actor();
         surface.add_child(box);
@@ -6870,7 +6928,7 @@ try {
     warmMenu.box.add_child(warmState.templates.actor);
     const warmFeature = new Menu({}, new Signals());
     Object.assign(warmFeature, {_enabled: true, _desktopReady: false, _menus: new Map([[warmMenu, warmState]]),
-        _queueGroups() {}, _cancellable: new Gio.Cancellable()});
+        _thumbnailFiles: new Map(), _thumbnailSlides: new Map(), _queueGroups() {}, _cancellable: new Gio.Cancellable()});
     const qsPopup = {actor: new MenuActor({visible: false}), isOpen: false};
     main.panel.statusArea.quickSettings = {menu: qsPopup};
     warmFeature._watchWarmup();
@@ -6989,7 +7047,8 @@ try {
     let finishLateReady;
     menuHost = {ready: new Promise(resolve => { finishLateReady = resolve; })};
     const lateReadyFeature = new Menu({}, new Signals());
-    Object.assign(lateReadyFeature, {_enabled: true, _menus: new Map(), _cancellable: new Gio.Cancellable()});
+    Object.assign(lateReadyFeature, {_enabled: true, _menus: new Map(), _cancellable: new Gio.Cancellable(),
+        _thumbnailFiles: new Map(), _thumbnailSlides: new Map()});
     lateReadyFeature._awaitDesktop();
     lateReadyFeature.disable();
     finishLateReady();
@@ -7000,7 +7059,7 @@ try {
     manualWarmup = false;
 
     const motionFeature = new Menu({}, {});
-    Object.assign(motionFeature, {_enabled: true, _menus: new Map(), _queueGroups() {}});
+    Object.assign(motionFeature, {_enabled: true, _menus: new Map(), _queueGroups() {}, _wallpaperRow() {}});
     const expandPointer = new Actor({allocation: {y1: 240, y2: 600}, _arrowSide: menuSt.Side.BOTTOM});
     const expanding = {surface: new MenuActor({reserveHeight() {}, resetHeight() {}}),
         menu: new Signals({box: new Actor(), isOpen: true, _boxPointer: expandPointer, _arrowAlignment: 0.5}),
@@ -7142,7 +7201,8 @@ try {
     const teardown = new Menu({}, originalSettings), teardownState = menuState();
     styled._menus.delete(teardownState.menu);
     Object.assign(teardown, {_enabled: true, _menus: new Map([[teardownState.menu, teardownState]]),
-        _cancellable: new Gio.Cancellable(), _queueGroups() {}, _wallpaperRow() {}, _hasIcon: () => true});
+        _cancellable: new Gio.Cancellable(), _thumbnailFiles: new Map([['image', Promise.resolve()]]),
+        _thumbnailSlides: new Map([['show', Promise.resolve()]]), _queueGroups() {}, _wallpaperRow() {}, _hasIcon: () => true});
     teardownState.templates.addMenuItem(new MenuRow('Template'));
     teardownState.menu.box.add_child(teardownState.newRow);
     teardownState.menu.box.add_child(teardownState.templates.actor);
@@ -7161,6 +7221,7 @@ try {
     await flushThumbnails();
     assert(pendingWallpaper && !teardown._wallpaperPending, 'disable removes a pending wallpaper history idle');
     assert(!disabledTimeline.running && teardown._cancellable.is_cancelled() && !teardown._menus.size &&
+        !teardown._thumbnailFiles.size && !teardown._thumbnailSlides.size &&
         teardownState.newRow.destroyed && teardownState.templates.actor.destroyed &&
         teardownState.menu.box.get_parent() === teardownState.menu._boxPointer.bin && cleanupErrors.length === 2,
     'disable cancels template reads and motion, destroys only owned rows, restores the stock box and ignores late results');
@@ -7334,7 +7395,7 @@ try {
     const thumbnail = directory.get_child('.thumbnail');
     await write(thumbnail);
     const menu = new Menu({}, {});
-    Object.assign(menu, {_cancellable: new Gio.Cancellable(), _thumbnailFiles: new Map()});
+    Object.assign(menu, {_cancellable: new Gio.Cancellable(), _thumbnailFiles: new Map(), _thumbnailSlides: new Map()});
     const original = directory.get_child('wallpaper.jxl');
     const info = new Gio.FileInfo();
     info.set_attribute_boolean('thumbnail::is-valid', true);
@@ -7354,9 +7415,11 @@ try {
     assert((await menu._thumbnailFile(original.get_uri())).equal(original), 'metadata failure still permits worker decoding');
     info.set_attribute_boolean('thumbnail::is-valid', true);
     metadata.set(original.get_uri(), info);
-    assert((await menu._thumbnailFile(directory.get_child('slideshow.xml').get_uri())).equal(thumbnail) &&
+    menu._thumbnailFiles.clear();
+    const slideshowUri = directory.get_child('slideshow.xml').get_uri();
+    assert((await menu._thumbnailFile(slideshowUri, [])).equal(thumbnail) && slideRequests.at(-1).join() === '144,108' &&
         queries.at(-1).file === original.get_uri(),
-    'async slideshow resolution queries the current image thumbnail instead of loading the XML as an image');
+    'async slideshow resolution requests a 4:3 tile and queries its image thumbnail');
     menu._cancellable.cancel();
     menu._thumbnailFiles.clear();
     let cancelledLoad = false;
@@ -7583,6 +7646,51 @@ try {
     await settle();
     stSettings.color_scheme = menuSt.SystemColorScheme.DEFAULT;
 
+    const slideMenu = new Menu({}, {});
+    Object.assign(slideMenu, {_enabled: true, _menus: new Map(), _recentWallpapers: [], _wallpapers: [],
+        _thumbnailFiles: new Map(), _thumbnailSlides: new Map(), _cancellable: new Gio.Cancellable(),
+        _background: {get_string: () => slideshowUri}, _queueGroups() {}, _refreshClipboard() {}, _refreshTemplates() {}});
+    const previousLoads = slideshowLoads, previousTextures = thumbnails.length;
+    const slideRows = [1, 2].map(scale => {
+        const state = {menu: new Signals({actor: new Actor()}), wallpaperRow: {box: new Actor()},
+            background: {peek_stage_views: () => [{get_scale: () => scale}]},
+            toggles: {gone: true}, templates: {gone: true}};
+        slideMenu._menus.set(state.menu, state);
+        installPositionSignals.call(slideMenu, state.menu, state);
+        slideMenu._wallpaperRow(state);
+        return state;
+    });
+    await Promise.all(slideMenu._thumbnailSlides.values());
+    await flushThumbnails();
+    const initialRows = slideRows.map(state => state.carousel);
+    const initialQueries = queries.length, initialTextures = thumbnails.length;
+    const reopen = state => state.menu.emit('open-state-changed', true);
+    assert(slideshowLoads === previousLoads + 1 && initialTextures === previousTextures + 2 &&
+        thumbnails.slice(-2).every(({args}) => args[0].equal(thumbnail)),
+    `both monitors share one loaded slideshow and use the same initial slide (${slideshowLoads - previousLoads} loads, ${initialTextures - previousTextures} textures)`);
+    reopen(slideRows[0]);
+    assert(slideRows[0].carousel === initialRows[0] && queries.length === initialQueries,
+        'reopening on the same slide keeps the row and reads no files');
+    const nextImage = directory.get_child('next-slide.jxl');
+    slidePath = nextImage.get_path();
+    metadata.set(nextImage.get_uri(), new Gio.FileInfo());
+    slideRows[0].menu.emit('open-state-changed', false);
+    assert(slideRows[0].carousel === initialRows[0], 'closing the menu leaves the slide refresh for the next opening');
+    for (const [i, state] of slideRows.entries()) {
+        reopen(state);
+        assert(initialRows[i].destroyed && state.carousel !== initialRows[i] &&
+            state.thumbnails[0].button === state.carousel.get_first_child(),
+        'reopening on a changed slide rebuilds the row and gives the opening hold its live thumbnails');
+    }
+    await flushThumbnails();
+    assert(slideshowLoads === previousLoads + 1 && queries.length === initialQueries + 1 &&
+        thumbnails.length === initialTextures + 2 && thumbnails.slice(-2).every(({args}) => args[0].equal(nextImage)),
+    'each monitor picks up the new slide on opening with one shared metadata request and no slideshow reload');
+    fadePath = '/incoming.jxl';
+    assert(slideMenu._thumbnailSlidePath(new slideshow.BGSlideShow({file: nextImage})) === fadePath,
+        'during a fade the tile uses the incoming image');
+    fadePath = null;
+
     let savedWallpapers = [], historyWrites = 0, historyRefreshes = 0;
     const historySettings = new Signals({get_strv: () => savedWallpapers, set_strv(key, values) {
         savedWallpapers = values;
@@ -7593,7 +7701,7 @@ try {
     const historyEntry = name => ({light: `resource:///${name}.jpg`, dark: `resource:///${name}-dark.jpg`});
     const [wallpaperA, wallpaperB, wallpaperC] = ['a', 'b', 'c'].map(historyEntry);
     const backgroundValues = {'picture-uri': wallpaperA.light, 'picture-uri-dark': wallpaperA.dark};
-    Object.assign(historyMenu, {_enabled: true, _wallpaperPending: 0,
+    Object.assign(historyMenu, {_enabled: true, _wallpaperPending: 0, _thumbnailSlides: new Map([['show', null]]),
         _background: new Signals({get_string: key => backgroundValues[key]}),
         _queueAll: () => historyRefreshes++});
     historyMenu._currentWallpaper = historyMenu._wallpaper();
@@ -7608,6 +7716,7 @@ try {
         }
     };
     changeWallpaper(wallpaperB);
+    assert(!historyMenu._thumbnailSlides.size, 'a wallpaper change drops loaded slideshows, so an edited file is read again');
     assert(historyMenu._wallpaperPending && !historyWrites, 'paired background signals defer the history update');
     await flushThumbnails();
     assert(historyWrites === 1 && JSON.stringify(historyMenu._recentWallpapers) === JSON.stringify([wallpaperA]) &&
@@ -7928,9 +8037,9 @@ try {
             finishRead = () => callback(this, {});
             started();
         }, load_contents_finish: () => [true, bytes, null]};
-        const ScanHost = new Function('desktopLauncher', 'enumerate', 'ATTRIBUTES', 'MAX_WIDGET_COPIES',
+        const ScanHost = new Function('isUserSession', 'desktopLauncher', 'enumerate', 'ATTRIBUTES', 'MAX_WIDGET_COPIES',
             source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'return class'))(
-            desktopLauncher, async () => [launcherInfo], attributes, MAX_WIDGET_COPIES);
+            isUserSession, desktopLauncher, async () => [launcherInfo], attributes, MAX_WIDGET_COPIES);
         const guarded = new ScanHost({}, {}), scanCancellable = new Gio.Cancellable();
         const originalItems = [{type: 'file', name: 'keep.txt', col: 2, row: 1}];
         const files = new Map(), launchers = new Map(), places = new Map();
@@ -8301,7 +8410,7 @@ try {
     assert(moreFolder.apps.some(entry => entry?.file === fourRenamed) && !moreItem(fourRenamed),
         'a launcher renamed to another launcher stays grouped');
     const pendingView = {item: moreFolder, editing: true, isOpen: true, sourceGone: true,
-        entry: {text: 'Typed name', clutter_text: {editable: true}}};
+        entry: {text: 'Typed name', clutter_text: {editable: true, has_key_focus: () => false}}, centreEntry() {}};
     const closeFolder = host._closeFolder;
     let closedType = null;
     host._folder = pendingView;
@@ -8316,7 +8425,7 @@ try {
     assert(closedType === 'folder' && moreFolder.type === 'file' && moreFolder.name === fourRenamed && !moreFolder.apps,
         'a folder being renamed closes before a scan settles it, keeping the surviving file name');
     const lateView = {item: moreFolder, editing: true, sourceGone: true,
-        entry: {text: 'Late name', clutter_text: {editable: true}}};
+        entry: {text: 'Late name', clutter_text: {editable: true, has_key_focus: () => false}}};
     host._finishFolderRename(lateView);
     assert(moreFolder.name === fourRenamed && !lateView.entry.clutter_text.editable,
         'a late folder rename never renames the shortcut it became');
@@ -9040,6 +9149,23 @@ try {
             settings.set_string('taskbar-position', 'bottom');
             assert(position.selected === 1, 'external position change updates the ComboRow');
         }
+        const barSize = rows.find(row => row.title === 'Bar size');
+        assert(taskbarRows[2] === barSize && barSize instanceof PrefChoice,
+            'Bar size is a ComboRow immediately after Taskbar position');
+        assert(barSize.model.join() === 'Automatic,Normal,Compact' && barSize.selected === 0 &&
+            settings.get_string('bar-size') === 'auto', 'Bar size lists its choices in order and defaults to Automatic');
+        assert(barSize.subtitle ===
+            'Compact makes the top bar and taskbar shorter. Automatic uses it on screens 800 pixels tall or less.',
+        'Bar size explains Compact and the Automatic threshold');
+        const sizes = ['auto', 'normal', 'compact'];
+        for (const [index, size] of sizes.entries()) {
+            const next = (index + 1) % sizes.length;
+            settings.set_string('bar-size', sizes[next]);
+            assert(barSize.selected === next, `external ${sizes[next]} selection updates the ComboRow`);
+            barSize.selected = index;
+            assert(settings.get_string('bar-size') === size, `${size} ComboRow selection writes the key`);
+        }
+        settings.reset('bar-size');
         const themed = rows.find(row => row.title === 'Themed icons');
         const [alpha, themedSwitch] = themed.children;
         assert(alpha.label === 'Alpha' && alpha.css_classes.includes('andromeda-tag') && providers.length === 1 &&
@@ -10023,13 +10149,13 @@ for (const kind of ['system-monitor', 'disk-space']) {
         signal_handler_block(_wm, id) { if (id === 7) blockedMap = true; },
         signal_handler_unblock(_wm, id) { if (id === 7) blockedMap = false; },
     });
-    const Base = new Function('Clutter', 'Gio', 'GLib', 'Meta', 'St', 'Main', 'global', 'acquireWindowEffects',
+    const Base = new Function('isUserSession', 'Clutter', 'Gio', 'GLib', 'Meta', 'St', 'Main', 'global', 'acquireWindowEffects',
         baseText.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn ToteDragSurface;')(
-        surfaceClutter, surfaceGio, surfaceGLib, {LaterType: {BEFORE_REDRAW: 1}}, surfaceSt, surfaceMain, surfaceShell, acquireWindowEffects);
+        isUserSession, surfaceClutter, surfaceGio, surfaceGLib, {LaterType: {BEFORE_REDRAW: 1}}, surfaceSt, surfaceMain, surfaceShell, acquireWindowEffects);
     const dragText = new TextDecoder().decode(root.resolve_relative_path('lib/desktopDragSurface.js').load_contents(null)[1]);
-    const Surface = new Function('Clutter', 'GLib', 'St', 'Main', 'global', 'ToteDragSurface', 'surfaceToStage', 'Shell', 'isHiddenPlayerWindow',
+    const Surface = new Function('isUserSession', 'Clutter', 'GLib', 'St', 'Main', 'global', 'ToteDragSurface', 'surfaceToStage', 'Shell', 'isHiddenPlayerWindow',
         dragText.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn DesktopDragSurface;')(
-        surfaceClutter, surfaceGLib, surfaceSt, surfaceMain, surfaceShell, Base, surfaceToStage,
+        isUserSession, surfaceClutter, surfaceGLib, surfaceSt, surfaceMain, surfaceShell, Base, surfaceToStage,
         {util_set_hidden_from_pick: (view, hidden) => { view.hiddenFromPick = hidden; }}, isHiddenPlayerWindow);
     const {feature, actor, item} = fixture();
     Object.assign(item, {type: 'file', name: 'first.txt'});
@@ -10370,9 +10496,9 @@ for (const kind of ['system-monitor', 'disk-space']) {
     assert(transferred.length === 3 && transferred.every(value => value.directory.equal(feature.directory.get_child('directory'))),
         'a native group dropped on a desktop directory transfers every member into it');
     const targetSource = new TextDecoder().decode(root.resolve_relative_path('lib/desktopDrop.js').load_contents(null)[1]);
-    const Target = new Function('Gio', 'GLib', 'Meta', 'Main', 'global', 'surfaceToStage',
+    const Target = new Function('isUserSession', 'Gio', 'GLib', 'Meta', 'Main', 'global', 'surfaceToStage',
         targetSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn DesktopDropTarget;')(
-        Gio, GLib, {}, main, shell, surfaceToStage);
+        isUserSession, Gio, GLib, {}, main, shell, surfaceToStage);
     const target = new Target(feature);
     target._syncInput = () => {};
     target._setActive(true); feature._exportDrag = exported; target.exportStarted(exported);

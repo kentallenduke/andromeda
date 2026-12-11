@@ -26,6 +26,7 @@ import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg
 import {holdReducedMotion, releaseReducedMotion} from '../lib/reducedMotionHold.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
 
+import {isUserSession} from '../lib/sessionMode.js';
 import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {TonalPalette} from '../lib/material-color-utilities/palettes/tonal_palette.js';
@@ -56,7 +57,8 @@ const GENERATOR_FILES = [
     'features/dynamicColor.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js', 'lib/appColorIcons.js', 'lib/appColors.js',
     'lib/appWindowShape.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
-    'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/shellStyle.js', 'lib/wallpaper.js', 'lib/wallpaperSlides.js',
+    'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/retiredWallpapers.js', 'lib/sessionMode.js', 'lib/shellStyle.js',
+    'lib/wallpaper.js', 'lib/wallpaperSlides.js',
     'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePalette.js', 'lib/widgets/imagePixbuf.js',
     'lib/widgets/imageSizing.js',
     ...[
@@ -663,6 +665,7 @@ function shellRoleRules(c, scheme, style, dotFiles = new Map()) {
         '.quick-toggle-has-menu .quick-toggle-menu-button:active:hover, ' +
         '.quick-toggle-has-menu .quick-toggle-menu-button:active:focus', {'color': ink.text});
     css += menuRule('.quick-toggle .quick-toggle-subtitle', {'color': ink.textVariant});
+    css += menuRule('.andromeda-qs-build', {'color': ink.textVariant});
     css += menuRule('.quick-toggle:checked .quick-toggle-subtitle', {'color': hex(c.onPrimary)});
     // A checked tile made insensitive (Dark theme in Power Saver) loses its fill; keep its subtitle readable.
     css += menuRule('.quick-toggle:checked:insensitive .quick-toggle-subtitle', {'color': ink.textVariant});
@@ -1196,9 +1199,11 @@ function widgetRules(c, scheme) {
     const glancePill = strong('glance-pill');
     css += rule(`${glancePill}, ${strong('glance-circle')}`,
         {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
-    css += rule(`${glancePill}:hover, ${glancePill}:focus`,
-        {'background-color': hex(layer(c.secondaryContainer, c.onSecondaryContainer, 0.08))});
-    css += rule(`${glancePill}:active`, {'background-color': hex(layer(c.secondaryContainer, c.onSecondaryContainer, 0.12))});
+    const glanceOpen = strong('glance-open');
+    css += rule(`${glanceOpen}:hover, ${glanceOpen}:focus`,
+        {'background-color': `st-transparentize(${hex(c.onSecondaryContainer)}, 0.92)`});
+    css += rule(`${glanceOpen}:active`,
+        {'background-color': `st-transparentize(${hex(c.onSecondaryContainer)}, 0.88)`});
     css += rule(`${strong('glance-ring')}, ${strong('glance-ring-large')}`, {'color': hex(c.primary)});
     css += rule(`${strong('glance-accent')}, ${strong('glance-next-accent')}`, {'background-color': hex(c.primary)});
     css += rule(strong('toggle-circle'),
@@ -1332,6 +1337,10 @@ function desksRules(c, scheme) {
     css += rule(chipSelector, {'background-color': hex(chip), 'color': hex(c.onSurface)});
     css += rule(`${chipSelector}:hover`, {'background-color': layer(chip, c.onSurface, 0.08)});
     css += rule(`${chipSelector}:active`, {'background-color': layer(chip, c.onSurface, 0.12)});
+    const suggest = `${prefix}-suggest`;
+    css += rule(suggest, {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
+    css += rule(`${suggest}:hover`, {'background-color': layer(c.surfaceContainerHigh, c.onSurface, 0.08)});
+    css += rule(`${suggest}:active`, {'background-color': layer(c.surfaceContainerHigh, c.onSurface, 0.12)});
     const arrow = `${prefix}-strip-arrow${prefix}-strip-arrow`;
     css += rule(arrow, {'background-color': tile, 'color': ink.text, 'border-color': ink.divider});
     css += rule(`${arrow}:hover`, {'background-color': tileLayer(tile, ink.text, scheme, 0.08)});
@@ -1828,7 +1837,7 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += rule(drawer(selector), {'color': hex(c.onSurfaceVariant)});
     css += rule(drawer('.andromeda-drawer-dictionary-pos') + ', ' + drawer('.andromeda-drawer-dictionary-more'),
         {'color': hex(c.primary)});
-    css += rule(drawer('.andromeda-drawer-dictionary-copy'),
+    css += rule(drawer('.andromeda-drawer-dictionary-copy') + ', ' + drawer('.andromeda-drawer-window-desk'),
         {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
     for (const [state, alpha] of [['hover', 0.08], ['focus', 0.08], ['active', 0.12]])
         css += rule(drawer(`.andromeda-drawer-dictionary-copy:${state}`),
@@ -2006,13 +2015,19 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         `${calendarPanel} .chromeos-calendar-row:active:focus`, {
         'background-color': rgba(c.onSurface, 0.12),
     });
-    const glanceCard = `${calendarPanel} .chromeos-calendar-row.chromeos-calendar-glance`;
+    const glanceCard = `${calendarPanel} .chromeos-calendar-glance.chromeos-calendar-glance`;
+    const glanceOpen = `${calendarPanel} .chromeos-calendar-row.chromeos-calendar-glance-open`;
     css += rule(glanceCard, {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
-    css += rule(`${glanceCard}:hover, ${glanceCard}:focus, ${glanceCard}:focus:hover`,
-        {'background-color': hex(layer(c.secondaryContainer, c.onSecondaryContainer, 0.08))});
-    css += rule(`${glanceCard}:active, ${glanceCard}:active:hover, ${glanceCard}:active:focus`,
-        {'background-color': hex(layer(c.secondaryContainer, c.onSecondaryContainer, 0.12))});
+    css += rule(`${glanceOpen}:hover, ${glanceOpen}:focus, ${glanceOpen}:focus:hover`,
+        {'background-color': rgba(c.onSecondaryContainer, 0.08)});
+    css += rule(`${glanceOpen}:active, ${glanceOpen}:active:hover, ${glanceOpen}:active:focus`,
+        {'background-color': rgba(c.onSecondaryContainer, 0.12)});
     css += rule(`${calendarPanel} .chromeos-calendar-glance-ring`, {'color': hex(c.primary)});
+    const glanceJoin = '.chromeos-glance-join.chromeos-glance-join.chromeos-glance-join';
+    css += rule(glanceJoin, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${glanceJoin}:hover, ${glanceJoin}:focus`,
+        {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
+    css += rule(`${glanceJoin}:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
     css += rule(`${calendarPanel} .chromeos-calendar-secondary, ${calendarPanel} .calendar .calendar-day-heading`, {
         'color': ink.textVariant,
     });
@@ -2070,6 +2085,8 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += rule(`${pill}:focus`, {'box-shadow': `0 0 0 2px ${hex(c.primary)} !important`});
     }
     const uninstallDialog = `${dialog}.andromeda-app-uninstall`;
+    css += rule(`${dialog} .andromeda-tidy-origin`, {'color': hex(c.onSurfaceVariant)});
+    css += rule(`${dialog} .andromeda-tidy-scroll:focus`, {'border-color': hex(c.primary)});
     const uninstallCheck = `${uninstallDialog} .check-box`;
     css += rule(`${uninstallCheck} StIcon`, {'border-color': hex(c.outline)});
     css += rule(`${uninstallCheck}:focus`, {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
@@ -2606,14 +2623,39 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     {'color': ink.textVariant});
     css += rule('.quick-insert-field .quick-insert-entry, .quick-insert-field .quick-insert-entry:hover, ' +
         '.quick-insert-field .quick-insert-entry:focus', {'color': ink.text});
+    const snippetEditor = '.quick-insert-snippet-editor';
+    const snippetField = `${snippetEditor} .quick-insert-snippet-field`;
+    const snippetEntry = `${snippetEditor} .quick-insert-snippet-entry`;
+    const snippetName = `${snippetEntry}.quick-insert-snippet-field`;
+    const snippetAction = `${snippetEditor} .quick-insert-snippet-action`;
+    const snippetSave = `${snippetAction}.quick-insert-snippet-save`;
+    const snippetEdit = '.quick-insert-sheet .quick-insert-row.selected .quick-insert-snippet-edit';
+    css += rule(`${snippetField}, ${snippetName}:hover, ${snippetName}:focus`,
+        {'background-color': rgba(argbOf(tile), 0.72)});
+    css += rule(`${snippetEntry}, ${snippetEntry}:hover, ${snippetEntry}:focus`, {
+        'color': ink.text, 'caret-color': ink.text,
+        'selection-background-color': hex(c.primary), 'selected-color': hex(c.onPrimary),
+    });
+    css += rule(`${snippetEntry} StLabel, ${snippetEditor} .quick-insert-snippet-error`, {'color': ink.textVariant});
+    css += rule(`${snippetField}:focus, ${snippetName}:focus`,
+        {'box-shadow': `inset 0 0 0 2px ${rgba(c.primary, 0.65)}`});
     css += rule('.quick-insert-hairline', {'background-color': ink.divider});
     for (const selector of ['.quick-insert-end', '.quick-insert-category-tab', '.quick-insert-tab',
-        '.quick-insert-row', '.quick-insert-cell', '.quick-insert-open']) {
+        '.quick-insert-row', '.quick-insert-cell', '.quick-insert-open',
+        '.quick-insert-row .quick-insert-snippet-edit', snippetAction]) {
         css += rule(selector, {'background-color': 'transparent'});
         css += rule(`${selector}:hover`, {'background-color': rgba(c.onSurface, 0.08)});
         css += rule(`${selector}:active`, {'background-color': rgba(c.onSurface, 0.12)});
         css += rule(`${selector}:focus`, {'box-shadow': `inset 0 0 0 2px ${rgba(c.primary, 0.5)}`});
     }
+    css += rule(snippetSave, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${snippetSave}:hover`, {'background-color': hover(c.primary, c.onPrimary)});
+    css += rule(`${snippetSave}:active`, {'background-color': pressed(c.primary, c.onPrimary)});
+    css += rule(`${snippetSave}:insensitive`, {'background-color': rgba(argbOf(tile), 0.72), 'color': ink.textVariant});
+    css += rule(`${snippetEdit}:hover`, {'background-color': rgba(c.onPrimary, 0.18)});
+    css += rule(`${snippetEdit}:active`, {'background-color': rgba(c.onPrimary, 0.26)});
+    css += rule(`${snippetSave}:focus, ${snippetEdit}:focus`,
+        {'box-shadow': `inset 0 0 0 2px ${rgba(c.onPrimary, 0.85)}`});
     for (const selector of ['.quick-insert-category-tab.selected', '.quick-insert-category-tab:checked',
         '.quick-insert-row.selected', '.quick-insert-cell.selected']) {
         css += rule(selector, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
@@ -2819,7 +2861,7 @@ export class DynamicColorFeature {
             this._exportMode = Main.sessionMode.currentMode;
             this._background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
             this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
-            if (this._exportMode === 'user')
+            if (isUserSession(Main.sessionMode))
                 this._prepareReloadIconTheme();
         }
         this._installedTheme = null;
@@ -2901,7 +2943,7 @@ export class DynamicColorFeature {
                 this._exportMode = Main.sessionMode.currentMode;
                 this._liveGreeter.disable();
                 this._liveGreeter = new LiveGreeterExport();
-                if (this._exportMode === 'user') {
+                if (isUserSession(Main.sessionMode)) {
                     this._prepareReloadIconTheme();
                     this._resumeAppReload();
                     this._queueApply();
@@ -3341,7 +3383,7 @@ export class DynamicColorFeature {
     }
 
     async _exportGreeterPalette(dark, light, inputs) {
-        if (this._greeter || Main.sessionMode.currentMode !== 'user')
+        if (this._greeter || !isUserSession(Main.sessionMode))
             return;
         const theme = {seed: inputs.seed, style: inputs.shellStyle, contrast: inputs.contrast, light: inputs.isLight};
         const blurAtExport = this._settings.get_boolean('popup-blur-enabled');
@@ -3359,7 +3401,7 @@ export class DynamicColorFeature {
         } catch (e) {
             console.warn(`andromeda: can't export the greeter palette: ${e.message}`);
         }
-        if (!this._current(inputs) || Main.sessionMode.currentMode !== 'user')
+        if (!this._current(inputs) || !isUserSession(Main.sessionMode))
             return;
         // Resolve slideshows after theming, at idle priority along with the image
         // export. Coalesce palette changes while a previous export is in flight.
@@ -4376,7 +4418,7 @@ export class DynamicColorFeature {
     _prepareReloadIconTheme() {
         const settings = this._interface;
         const canPrepare = () => this._enabled && this._interface === settings &&
-            Main.sessionMode.currentMode === 'user' && !this._appReload?.iconTheme?.active;
+            isUserSession(Main.sessionMode) && !this._appReload?.iconTheme?.active;
         if (!canPrepare())
             return;
         // Serialize with the previous instance's alias write and cleanup.
@@ -4402,7 +4444,7 @@ export class DynamicColorFeature {
         if (!this._enabled)
             return;
         // Coalesce requests until the user session can start a fresh reload.
-        if (this._appReload || Main.sessionMode.currentMode !== 'user') {
+        if (this._appReload || !isUserSession(Main.sessionMode)) {
             this._appReloadPending = {
                 gtk4Changed: gtk4Changed || (this._appReloadPending?.gtk4Changed ?? false),
                 iconsChanged: iconsChanged || (this._appReloadPending?.iconsChanged ?? false),
@@ -4505,7 +4547,7 @@ export class DynamicColorFeature {
             if (!this._enabled || this._extension._shuttingDown || this._appReload !== reload ||
                 (reload.schemeOnly && !this._settings.get_boolean('dynamic-color-apps')))
                 return false;
-            if (Main.sessionMode.currentMode !== 'user') {
+            if (!isUserSession(Main.sessionMode)) {
                 const owed = this._iconReloadOwed;
                 reload.schemeOnly &&= owed?.schemeOnly ?? true;
                 reload.iconsChanged ||= owed?.iconsChanged ?? false;
@@ -4533,7 +4575,7 @@ export class DynamicColorFeature {
     }
 
     _resumeAppReload() {
-        if (!this._enabled || this._appReload || Main.sessionMode.currentMode !== 'user')
+        if (!this._enabled || this._appReload || !isUserSession(Main.sessionMode))
             return;
         const owed = this._iconReloadOwed;
         if (this._appReloadPending) {

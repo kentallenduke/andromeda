@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import {batteryTooltipLine} from '../lib/batteryModel.js';
 import {cubicBezier} from '../lib/easing.js';
 import {peripheralTooltipLines} from '../lib/peripheralBattery.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 // Load the tooltip and clock definitions without importing the Shell in this
 // display-free suite.
@@ -11,8 +12,8 @@ const lib = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_
 function load(file, name, bindings = {}) {
     const source = new TextDecoder().decode(lib.get_child(file).load_contents(null)[1]);
     const definitions = source.replace(/^import[^;]+;\n/gm, '').replace(/^export /gm, '');
-    return new Function('GLib', ...Object.keys(bindings), `${definitions}\nreturn ${name};`)(
-        GLib, ...Object.values(bindings));
+    return new Function('isUserSession', 'GLib', ...Object.keys(bindings), `${definitions}\nreturn ${name};`)(
+        isUserSession, GLib, ...Object.values(bindings));
 }
 
 class SignalEmitter {

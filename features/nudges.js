@@ -8,6 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {NudgeCard} from '../lib/nudgeCard.js';
 import {deskNudgeTriggered, localNudgeDay, nudgeBlocker, nudgeContent, NudgeTriggers,
     parseNudgeState, serializeNudgeShown} from '../lib/nudges.js';
+import {normalizeSessionMode} from '../lib/sessionMode.js';
 import {ANDROMEDA, MUTTER_KEYS, QUARTER_TILING_KEY, WM_KEYS} from '../lib/shortcutCatalog.js';
 import {taskbarEdge} from '../lib/taskbarGeometry.js';
 import {launchTips} from '../lib/tipsLauncher.js';
@@ -166,7 +167,7 @@ export class NudgesFeature {
         const content = nudgeContent(id, (schema, key) => this._shortcutSettings.get(schema).get_strv(key));
         const blocker = nudgeBlocker(id, state, day, {
             enabled: this._settings.get_boolean('tips-nudges'), used: this._settings.get_strv('tips-used'),
-            sessionMode: Main.sessionMode.currentMode, fullscreen: monitor.inFullscreen, dnd: this._dnd,
+            sessionMode: normalizeSessionMode(Main.sessionMode), fullscreen: monitor.inFullscreen, dnd: this._dnd,
             modal: this._modal, overview: Main.overview.visible || Main.overview.visibleTarget,
             shortcutSet: !!content,
         });

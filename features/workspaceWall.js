@@ -26,6 +26,7 @@ const CONTINUOUS_ANIMATION_DURATION = 300;
 const FAST_OUT_SLOW_IN = [new Graphene.Point({x: 0.4, y: 0}), new Graphene.Point({x: 0.2, y: 1})];
 // SwipeTracker's State.SCROLLING.
 const SCROLLING = 1;
+const TouchpadState = {IGNORED: 3};
 // A workspace shortcut that has nowhere to go bumps the workspace into the black edge and back.
 // The bump goes half the swipe padding out, quickly, then springs back like a swipe.
 const BUMP_RATIO = EDGE_PADDING_RATIO / 2;
@@ -81,6 +82,10 @@ export class WorkspaceWallFeature {
             'begin', () => {
                 if (tracker._state !== SCROLLING)
                     return;
+                // With animations off, stock destroys every group when the primary's ease ends inside its loop.
+                const {primaryIndex} = Main.layoutManager;
+                this._animation._switchData.monitors.sort((a, b) =>
+                    Number(a.index === primaryIndex) - Number(b.index === primaryIndex));
                 this._restoreSwipeInput();
                 this._settle = null;
                 this._resetGesture();
@@ -172,7 +177,34 @@ export class WorkspaceWallFeature {
             'begin', () => this._resetGridGesture(),
             'end', () => this._resetGridGesture(), this);
 
+        global.stage.connectObject('notify::key-focus', () => this._endBlockedSwipes(), this);
         this._overrideDeskSpacing();
+    }
+
+    _endBlockedSwipes() {
+        const grabActor = global.stage.get_grab_actor();
+        if (!grabActor)
+            return;
+        for (const tracker of [this._tracker, this._overviewTracker, this._viewTracker, this._gridTracker]) {
+            if (tracker._state !== SCROLLING || grabActor.contains(tracker._panGesture.actor))
+                continue;
+            // Stock interrupts with an instant jump if the new grab's action mode (which can be NONE) isn't allowed.
+            tracker._touchpadGesture._state = TouchpadState.IGNORED;
+            if (tracker._scrollGesture)
+                tracker._scrollGesture._began = false;
+            tracker._cancelled = true;
+            tracker._interrupt = () => {
+                const progress = tracker._cancelProgress;
+                tracker._reset();
+                tracker.emit('end', CONTINUOUS_ANIMATION_DURATION, progress);
+            };
+            try {
+                tracker._endGesture(0, tracker.distance, true);
+            } finally {
+                delete tracker._interrupt;
+            }
+            tracker._panGesture.cancel();
+        }
     }
 
     _overrideDeskSpacing() {
@@ -689,7 +721,7 @@ export class WorkspaceWallFeature {
     // keeping them on screen meanwhile. Returns false to leave the end to GNOME.
     _releaseEdge(tracker, velocity, distance, isTouchpad, actors) {
         if (tracker._state !== SCROLLING || !tracker.enabled ||
-            (tracker._allowedModes & Main.actionMode) === 0)
+            (!tracker._cancelled && (tracker._allowedModes & Main.actionMode) === 0))
             return false;
         const endProgress = tracker._getEndProgress(velocity, distance, isTouchpad);
         for (const actor of actors)
@@ -751,6 +783,7 @@ export class WorkspaceWallFeature {
     }
 
     disable() {
+        global.stage.disconnectObject(this);
         if (this._baseDistanceDescriptor) {
             Object.defineProperty(MonitorGroup.prototype, 'baseDistance', this._baseDistanceDescriptor);
             this._baseDistanceDescriptor = null;

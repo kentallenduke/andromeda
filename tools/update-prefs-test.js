@@ -79,7 +79,7 @@ exit 1
         assert(prefs.rendered === head && prefs.pending === null && prefs.error, 'Refusal refreshes the target for review');
     }
 
-    for (const [channel, developerMode, expected] of [
+    for (const [channel, devAccess, expected] of [
         ['stable', false, 'check\n--channel=stable\n'],
         ['dev', false, 'check\n--channel=stable\n'],
         ['dev', true, 'check\n--channel=stable\n'],
@@ -87,12 +87,13 @@ exit 1
         ['branch', true, 'check\n--channel=branch\n--branch=release/new\n'],
     ]) {
         const storedSettings = {'update-channel': channel, 'update-branch': 'release/new'};
-        prefs.settings = {get_boolean: () => developerMode, get_string: key => storedSettings[key]};
+        prefs.devAccess = devAccess;
+        prefs.settings = {get_string: key => storedSettings[key]};
         prefs.error = null;
         await UpdatesPreferences.prototype._activate.call(prefs, 'check');
-        assert(!prefs.error, `Check Now succeeds for ${channel} with Developer mode ${developerMode}`);
+        assert(!prefs.error, `Check Now succeeds for ${channel} with Dev access ${devAccess}`);
         assert(new TextDecoder().decode(GLib.file_get_contents(argv)[1]) === expected,
-            `Check Now sends the effective channel for ${channel} with Developer mode ${developerMode}`);
+            `Check Now sends the effective channel for ${channel} with Dev access ${devAccess}`);
     }
 
     GLib.file_set_contents(`${root}/build-info.json`, JSON.stringify({commit: head}));
@@ -149,6 +150,6 @@ exit 1
     GLib.rmdir(root);
 }
 print('PASS: preferences validate branches, parse publishing output, and dispatch the reviewed update');
-print('PASS: Check Now dispatches Stable or Branch according to channel and Developer mode');
+    print('PASS: Check Now dispatches Public beta or Dev according to channel and repository access');
 print('PASS: preferences show the distinct running and installed versions on open');
 print('PASS: preferences refresh the installed version name when metadata arrives after the commit');

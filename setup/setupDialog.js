@@ -23,7 +23,7 @@ import {animationElapsed, easeActor, EMPHASIZED_DECELERATE, motionTime} from '..
 import {setLabelLayoutAttributes} from '../lib/textLayout.js';
 import {DURATIONS, ILLUSTRATIONS, SIZE as ILLUSTRATION_SIZE} from './illustrations.js';
 
-export const RELEASE_TAG = 'Beta';
+export const RELEASE_TAG = 'Nightly';
 
 const CHOICE_KEYS = {
     glint: 'magic-pointer-enabled',
@@ -588,7 +588,8 @@ class SetupDialog extends ModalDialog.ModalDialog {
 
     _choiceAvailable(page) {
         if (page === 'glint')
-            return this._checks.magicAvailable || this._checks.chromiumAvailable || this._checks.flatpakChromiumAvailable;
+            return this._checks.magicAvailable || this._checks.chromiumAvailable || this._checks.flatpakChromiumAvailable ||
+                this._settings.get_string('magic-pointer-assistant') === 'local';
         if (page === 'quickShare' || page === 'phone')
             return this._checks.phone.available;
         if (page === 'dictation')
@@ -1129,7 +1130,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
 
     _chromiumInstallable() {
         return (this._checks.chromiumAvailable || this._checks.flatpakChromiumAvailable) &&
-            !findInstalledChromium(this._pretend);
+            !findInstalledChromium(this._pretend) && this._settings.get_string('magic-pointer-assistant') !== 'local';
     }
 
     _chromiumChosen() {
@@ -1220,6 +1221,8 @@ class SetupDialog extends ModalDialog.ModalDialog {
         let note = 'Nothing restarts.';
         if (this._wifiDirectStep())
             note = `You'll enter your password once to set up Andromeda and grant Swoop Share Wi-Fi Direct access. ${note}`;
+        else if (this._checks.layered && this._loginScreen())
+            note = "You'll enter your password once to set up the login screen. Nothing restarts.";
         else if (this._needsPassword())
             note = `You'll enter your password once, to set up the login screen, boot animation and the apps Andromeda needs. ${note}`;
         this._body.add_child(label(note, 'andromeda-setup-note'));

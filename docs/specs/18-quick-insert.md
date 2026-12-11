@@ -370,3 +370,42 @@ Update `quickInsert`/`quickInsertEmoji` steps in `tools/probe/probe-ext/extensio
 
 ## *Rev (2026-11-08)* Sheet drop shadow (user choice)
 The sheet gets the mockup's shadow back: `0 10px 50px rgba(0,0,0,0.25)`, chosen over two stronger variants. Spec 30 Rev 5 has how blurred surfaces draw it, as a ring outside the rounded sheet.
+
+## *Rev (2026-12-10)* Snippets: your own saved texts (user-approved plan, 2026-12-09)
+Saved texts (an address, a signature, a reply) you can insert anywhere. Everything happens inside Quick Insert; there is no preferences page or setting.
+
+### Data
+- `~/.local/share/andromeda/snippets.json`: `{"schema": 1, "snippets": [{"id", "name", "text"}]}`, mode 0600, replaced atomically, read once
+  asynchronously when the feature turns on. A missing file is an empty list. A file that can't be parsed is kept as it is, logged once, and Snippets shows
+  "Couldn't read your snippets" with no way to overwrite it. Uninstall (spec 28) treats it like the other user data in that folder.
+- Order: newest edit first. Limits: 100 snippets, 60 characters in a name, 4,000 in a text. The New row is disabled at 100 with the subtitle "You can save up to 100".
+- `lib/snippets.js` owns parsing, validation, saving and ranking and imports no Shell modules, so a host test runs it under plain gjs.
+
+### Finding and inserting
+- **More menu:** "Snippets" comes first, always shown, above the providers. Choosing it selects the category; the More tab shows the Snippets icon
+  (`document-edit-symbolic` unless a better bundled symbolic exists), as providers do today. The hint is "Search snippets".
+- **Snippets category:** a "New snippet" row (`list-add-symbolic`), then one row per snippet: its name over the text's first non-empty line.
+  Enter or click inserts the text through the existing insert path (terminal handling included). Each snippet row ends with a 32 px pencil button, "Edit <name>",
+  shown while the row is hovered, selected or the button has focus; `F2` or `Ctrl+E` on the selected row edits it too.
+- **All tab with a query:** a "Snippets" section before Emoji, up to 3 matches, ranked by name first and then by text. With no query it doesn't show.
+- No snippets yet: the category shows only New snippet, with the subtitle "Save text you type often".
+
+### Editor
+- The editor replaces the tabs, list and footer inside the same sheet (same width and placement, height from its content). The modal stays. The search field is
+  replaced by a header: a back button and the title "New snippet" or "Edit snippet".
+- **Name**: one line, hint "Name". **Text**: several lines, wraps, hint "Text to insert", 6 lines tall and scrolling past that. Both use the field fill and radius 16.
+- Buttons, right to left: **Save** (filled), **Cancel**; when editing, **Delete** on the left. Delete asks once: it changes to "Delete?" and a second press within
+  4 s deletes. Save is disabled while the text is blank. An empty name becomes the text's first non-empty line, cut to 60 characters.
+- Keys: Tab moves through name, text and buttons; Enter in the name moves to the text; Enter in the text is a new line; `Ctrl+Enter` saves; Escape or Back returns to
+  the Snippets category without saving. The shortcut or a click outside closes Quick Insert without saving.
+- After saving or deleting, Quick Insert returns to the Snippets category with the saved row selected. If the file can't be written, the editor stays open with
+  "Couldn't save the snippet" above the buttons.
+
+### Holds at
+Scale 1, 1.667 and 2; Large Text (heights from preferred sizes); right-to-left; light, dark and High Contrast, with colors from the same roles as the sheet's
+existing fields and buttons. The entries follow docs/st-gjs-gotchas.md: not editable until focused, through `editWhileFocused()`.
+
+### Checks
+- Host test for lib/snippets.js: parse, bad file, limits, name fallback, ranking, save failure, order.
+- Probe `quickInsertSnippets`: create, search in All, insert into the test window, edit, delete with the second press, Escape keeps the old text, the sheet stays in
+  the work area at Large Text. Its snippets file lives in the probe's own data dir.

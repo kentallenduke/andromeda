@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
+const {isUserSession} = require('../lib/sessionMode.js');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
 const source = read('features/appDrawer.js');
@@ -120,7 +121,7 @@ return {folderPreview, FOLDER_ICON_SIZE};`)();
         '_gridButton', '_addGridButton', '_buildMissingGridButtons',
         '_shouldShowApp', '_visibleApps', '_refreshAppData', '_syncAppButton', '_attachGridButton', '_updateGridLayout', '_updateScrollSections',
         '_syncKeyboardLayout', '_moveFocusedGridEntry', '_adjacentSlot', '_moveGridEntry',
-        '_changeFolderLayout', '_putInFolder', '_syncFolderDrop',
+        '_changeFolderLayout', '_putInFolder', '_syncFolderDrop', '_finishFolderRename',
         '_providerKey', '_reloadProviders'].map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
     const idles = new Map();
     let idleId = 0;
@@ -132,6 +133,32 @@ return {folderPreview, FOLDER_ICON_SIZE};`)();
     const RefreshDrawer = new Function('GLib', 'global', 'Clutter', 'compareApps', 'ROW_HEIGHT', 'loadRemoteSearchProviders', 'SETTINGS_ID',
         'gridColumn', 'adjacentSlot', `${layoutSource}\nreturn class {${methods.join('\n')}};`)(glib, {stage: {}}, clutter,
         (a, b) => a.get_name().localeCompare(b.get_name()), 108, () => providers, undefined, gridColumn, adjacentSlot);
+    for (const cancel of [false, true]) {
+        const rename = new RefreshDrawer();
+        rename._gridEntries = [{folder: 'folder-1', name: 'Original', apps: ['one.desktop', 'two.desktop']}];
+        rename._folderButtons = new Map();
+        rename._fastScroller = {queueSync() {}};
+        let focused = true, writes = 0;
+        const text = {editable: true, has_key_focus: () => focused};
+        const entry = {clutter_text: text, get text() { return this.name ?? '  New   name '; },
+            set text(name) {
+                assert(!text.editable, 'normalize the drawer name only after disabling editing');
+                this.name = name;
+            }};
+        const panel = {grab_key_focus() {
+            assert(focused && text.editable, 'the drawer name stays editable until Clutter releases focus');
+            focused = false;
+            rename._finishFolderRename(view);
+        }};
+        const view = {id: 'folder-1', editing: true, entry, panel};
+        rename._changeFolderLayout = change => { writes++; return change(rename._gridEntries); };
+        rename._updateGridLayout = entries => { rename._gridEntries = entries; };
+        rename._finishFolderRename(view, cancel);
+        assert(!focused && !text.editable && !view.editing);
+        assert.equal(writes, cancel ? 0 : 1, 'synchronous blur never commits a second or canceled rename');
+        assert.equal(entry.text, cancel ? 'Original' : 'New name');
+    }
+    console.log('app drawer: inline rename releases focus before normalization and commits once PASS');
     const app = (id, name, iconName) => {
         const icon = {name: iconName, equal(other) { return this.name === other.name; }};
         return {get_id: () => id, get_name: () => name, get_icon: () => icon, should_show: () => true};
@@ -565,10 +592,10 @@ const shellGlobal = {stage, compositor, display: {disconnectObject},
 const tokens = {STANDARD: [0.2, 0, 0, 1], EMPHASIZED_ACCELERATE: [0.3, 0, 0.8, 0.15]};
 const atk = {StateType: {HORIZONTAL: 1}};
 const gobject = {BindingFlags: {SYNC_CREATE: 2}};
-const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', 'motionTime', 'adjustAnimationTime',
+const Drawer = new Function('isUserSession', 'St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', 'motionTime', 'adjustAnimationTime',
     'cubicBezier', 'STANDARD', 'EMPHASIZED_ACCELERATE', 'setTimelineBezier', 'EMPHASIZED_DECELERATE', 'Shell', 'topBarActor',
     'disconnectShellStyle', 'flushPendingMenus', 'BoxPointer', 'PanelMenu', 'GObject', 'cancelQuickSettingsOpen',
-    `${curves}\nreturn class {${methods}};`)(st, cl, {LaterType: {BEFORE_REDRAW: 0}}, {
+    `${curves}\nreturn class {${methods}};`)(isUserSession, st, cl, {LaterType: {BEFORE_REDRAW: 0}}, {
         timeout_add(_priority, delay, callback) {
             assert.equal(delay, 250);
             const id = nextId++; timers.set(id, callback); return id;
@@ -671,7 +698,7 @@ function drawer(progress = 1) {
             remove() { assert(d._actor, 'remove style warm-up before destroying the drawer'); }},
         _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _browse: {remove_transition() {}},
         _cancelHandleDrag() {}, _closeMenu() {}, _closeFolder() {}, _destroyClosingFolder() {}, _cancelSearch() {},
-        _cancelResultsRender() {}, _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
+        _clearWindowSearch() {}, _cancelResultsRender() {}, _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
         _prepareOpen() { this.isOpen = true; this._actor.visible = true; return true; }});
     return d;
 }
@@ -1122,7 +1149,7 @@ for (const [from, open, expected] of [[0.6, false, 150], [0.25, true, 225]]) {
     assert.equal(d._timeline.duration, expected, 'gesture settling uses the source duration');
     d._stopAnimation();
 }
-const {barRestingRect, sideDrawerGeometry} = new Function(`${read('lib/taskbarGeometry.js').replace(/^export /gm, '')}\nreturn {barRestingRect, sideDrawerGeometry};`)();
+const {barRestingRect, sideDrawerGeometry} = new Function(`${read('lib/taskbarGeometry.js').replace(/^import .*;\n|^export /gm, '')}\nreturn {barRestingRect, sideDrawerGeometry};`)();
 for (const edge of ['left', 'right']) {
     for (const scale of [1, 2]) {
         const monitor = {x: -1920 * scale, y: 100 * scale, width: 1920 * scale, height: 1080 * scale};

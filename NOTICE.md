@@ -35,6 +35,7 @@ Quick Share is a trademark of its respective owners; Swoop Share is not affiliat
 | Google Nearby protocol buffers | Five unmodified `.proto` files in `connect/quickshare/proto/`: `device_to_device_messages.proto`, `offline_wire_formats.proto`, `securegcm.proto`, `securemessage.proto` and `ukey.proto`. Generated prost bindings in `connect/quickshare/src/proto/`: `location_nearby_connections.rs`, `securegcm.rs` and `securemessage.rs` | Apache-2.0, Copyright 2020 Google LLC, [license text](lib/material-color-utilities/LICENSE) |
 | Chromium Nearby Sharing protocol buffer | Unmodified `connect/quickshare/proto/wire_format.proto` and its generated prost bindings in `connect/quickshare/src/proto/sharing_nearby.rs` | BSD-3-Clause, Copyright 2020 The Chromium Authors, [license text](#chromium-license) |
 | Chromium holding space icon | `icons/tote-symbolic.svg` (from `ash/resources/vector_icons/holding_space.icon`) | BSD-3-Clause, below |
+| Chromium beta channel icon | `icons/andromeda-bug-symbolic.svg` (from `ash/resources/vector_icons/channel_beta.icon`) | BSD-3-Clause, Copyright 2022 The Chromium Authors, [license text](#chromium-license) |
 | Chromium Focus mode lamp icon | `icons/andromeda-focus-symbolic.svg` (from `ash/resources/vector_icons/focus_mode_lamp.icon`) | BSD-3-Clause, Copyright 2023 The Chromium Authors, [license text](#chromium-license) |
 | Chromium desk preview packing | `lib/deskLayout.js` adapts [`ash/wm/overview/overview_grid.cc`](https://chromium.googlesource.com/chromium/src/+/8146efb2e33a99921ee3c7c744f081acb785626f/ash/wm/overview/overview_grid.cc) at `8146efb2`. | BSD-3-Clause, Copyright 2014 The Chromium Authors, [license text](#chromium-license) |
 | GSConnect | `features/phone/notifications.js` adapts [`src/shell/notification.js`](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/src/shell/notification.js). `schemas/org.gnome.shell.extensions.andromeda.phone.gschema.xml` adapts [`data/org.gnome.Shell.Extensions.GSConnect.gschema.xml`](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/data/org.gnome.Shell.Extensions.GSConnect.gschema.xml). | GPL-2.0-or-later, Copyright GSConnect Developers, [upstream license text](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/LICENSES/GPL-2.0-or-later.txt) |
@@ -63,6 +64,10 @@ in this extension. OpenVINO is an optional, separately installed Apache-2.0 depe
 Glint's Chromium helper (`magic-pointer-chromium.js`, `lib/chromiumBrowser.js`,
 `lib/handoffScript.js` and `lib/webPopupRules.js`) controls a separately installed browser.
 No Chromium browser or engine is bundled with Andromeda.
+
+Gemini, ChatGPT and Claude logos are trademarks of Google, OpenAI and Anthropic,
+respectively. The Local model icon is Andromeda's own. The SVGs for the three
+trademarks in `icons/assistants/` come from [Lobe Icons](https://github.com/lobehub/lobe-icons).
 
 ### Speech models (downloaded at runtime, not shipped)
 

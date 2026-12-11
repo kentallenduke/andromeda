@@ -143,10 +143,7 @@ class Actor extends Signals {
     set_child(child) { this.child = child; this.add_child(child); }
     set_cursor_type(cursor) { this.cursor = cursor; }
     grab_key_focus() {
-        const previous = global.stage.focus;
-        global.stage.focus = this.clutter_text?.editable !== undefined ? this.clutter_text : this;
-        previous?.emit('key-focus-out');
-        global.stage.focus.emit('key-focus-in');
+        global.stage.set_key_focus(this.clutter_text?.editable !== undefined ? this.clutter_text : this);
     }
     has_key_focus() { return global.stage.focus === this; }
     get reactive() { return this._reactive; }
@@ -434,6 +431,14 @@ setCount(4);
 let actors = [];
 const grabs = new Set();
 const global = {stage: {get_key_focus() { return this.focus; },
+    set_key_focus(actor) {
+        const previous = this.focus;
+        if (previous === actor)
+            return;
+        this.focus = actor;
+        previous?.emit('key-focus-out');
+        actor?.emit('key-focus-in');
+    },
     get_event_actor: event => event.actor,
     grab(actor) {
         const grab = {actor, dismiss() { assert(grabs.delete(grab)); }};
@@ -546,7 +551,8 @@ const {deskName, DESK_NAME_MAX_LENGTH, limitDeskName} = new Function('Gio',
 const {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime} = new Function('Clutter', 'St', 'setTimelineBezier',
     `${plain(read('lib/motion.js'))}\nreturn {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime};`)(Clutter, St,
     (transition, ...curve) => { transition.curve = curve; });
-const geometryHelpers = new Function(`${plain(read('lib/taskbarGeometry.js'))}\nreturn {BAR_HEIGHT, subtractBar, taskbarEdge};`)();
+const geometryHelpers = new Function(`${plain(read('lib/barSize.js'))}
+    ${plain(read('lib/taskbarGeometry.js'))}\nreturn {taskbarTable, subtractBar, taskbarEdge};`)();
 const nameGeometry = plain(read('lib/deskNameGeometry.js'));
 const nameContents = new Function('Atk', 'Clutter', 'GObject', 'St', 'global',
     `${nameGeometry}\n${plain(read('lib/deskNameContents.js'))}\nreturn {DeskNameContents, watchDeskName, DESK_NAME_PENCIL_SIZE};`)(
@@ -555,13 +561,13 @@ const {DeskSwitcherFeature, DeskSheet, sheetGeometry, deskScrollArrows, deskPage
     deskPhysicalScrollOffset} = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'Graphene', 'Pango', 'St',
     'InjectionManager', 'Background', 'Main', 'WorkspaceSwitcherPopup', 'WindowClone', 'WorkspaceThumbnail', 'deskName',
     'easeActor', 'easeAdjustment', 'EMPHASIZED_DECELERATE', 'motionTime', 'RevealBounds', 'RoundedBoxClip', 'addSoftShadow',
-    'BAR_HEIGHT', 'subtractBar', 'taskbarEdge', 'global', 'DESK_NAME_MAX_LENGTH', 'limitDeskName', 'DeskIcon', 'isDisposed', ...Object.keys(nameContents),
+    'taskbarTable', 'subtractBar', 'taskbarEdge', 'global', 'DESK_NAME_MAX_LENGTH', 'limitDeskName', 'DeskIcon', 'isDisposed', ...Object.keys(nameContents),
     `${plain(read('lib/hiddenWindows.js'))}\n${plain(read('features/deskSwitcher.js'))}
     return {DeskSwitcherFeature, DeskSheet, sheetGeometry, deskScrollArrows, deskPageTarget, deskScrollReveal, deskPhysicalScrollOffset};`)(
     Atk, Clutter, Gio, GLib, GObject, {Point3D: class { constructor(point) { Object.assign(this, point); } }},
     Pango, St, InjectionManager, Background, Main, WorkspaceSwitcherPopup, WindowClone,
     WorkspaceThumbnail, deskName, easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime, class {}, class {},
-    (actor, params) => { actor.shadow = params; }, geometryHelpers.BAR_HEIGHT, geometryHelpers.subtractBar,
+    (actor, params) => { actor.shadow = params; }, geometryHelpers.taskbarTable, geometryHelpers.subtractBar,
     geometryHelpers.taskbarEdge, global, DESK_NAME_MAX_LENGTH, limitDeskName, Actor, actor => !actor || actor.destroyed, ...Object.values(nameContents));
 
 const pageGeometry = {width: 136, spacing: 12, inset: 9, count: 12};
@@ -1265,18 +1271,22 @@ assert(A.entry.clutter_text.editable && A.entry.cursorAtEnd);
 assert.equal(A.entry.y, A.nameButton.y, 'the rename entry starts on the name row');
 assert.equal(A.entry.height, A.nameButton.height, 'the rename entry fills the name row');
 A.entry.text = 'Bee';
+const beforeRename = renames.length;
 assert(editor.editKey(Clutter.KEY_Return));
 assert.equal(deskNames[A.workspace.index()], 'Bee');
+assert.equal(renames.length, beforeRename + 1, 'Enter commits once even when dropping focus emits blur');
 assert(!editor._editing && !A.entry.clutter_text.editable && menuOpen);
 editor._startRename(A);
 A.entry.text = 'discard';
 assert(editor.editKey(Clutter.KEY_Escape));
 assert.equal(deskNames[A.workspace.index()], 'Bee');
+assert.equal(renames.length, beforeRename + 1, 'Escape does not commit through the blur handler');
 editor._startRename(A);
 A.entry.text = 'focus loss';
 B.column.grab_key_focus();
 assert.equal(deskNames[A.workspace.index()], 'Bee', 'focus loss leaves actors alone until after unmap');
-assert(A.entry.visible && editor._renameIdle);
+assert(A.entry.visible && editor._renameIdle && !A.entry.clutter_text.editable,
+    'blur disables editing right away while deferring the commit');
 flushIdles();
 assert.equal(deskNames[A.workspace.index()], 'focus loss');
 assert(!A.entry.visible && !editor._renameIdle);

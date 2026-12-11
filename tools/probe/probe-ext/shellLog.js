@@ -16,8 +16,8 @@ const nextLogEntry = /^(?:\([\w.-]+:\d+\): |\*\* |dbus-daemon\[\d+\]: |[\w.-]+(?
 const stockFrame = /^\s*[^@]*@resource:\/\/\/org\/gnome\/(?:shell|gjs)\/[^\s]+:\d+:\d+\s*$/;
 const stockShutdownPop = /^\(gnome-shell:\d+\): Gjs-CRITICAL \*\*: \d{2}:\d{2}:\d{2}\.\d+: JS ERROR: Error: incorrect pop$/;
 const stockPasswordMode = /^(?:\(gnome-shell:\d+\): )?Gjs-WARNING \*\*: .*AccountsService\.User::password-mode does not match return type\b/;
-// The session's file indexer logs into the same stderr; its connection errors aren't Shell errors.
-const indexerMessage = /^\((?:localsearch|tracker)[\w.-]*:\d+\): Tracker-(?:CRITICAL|WARNING) \*\*: /;
+// The session's file indexer and calendar service log into the same stderr; their connection errors aren't Shell errors.
+const serviceMessage = /^\((?:localsearch|tracker|evolution-)[\w.-]*:\d+\): (?:Tracker|GLib-GIO)-(?:CRITICAL|WARNING) \*\*: /;
 const probeWarning = /^(?:\(gnome-shell:\d+\): )?GNOME Shell-WARNING \*\*: \d{2}:\d{2}:\d{2}\.\d+: probe:/;
 const interleavedDiagnostic = /^(?:MajorGC: (?:PID\s+Runtime\s+Timestamp|\d+\s+0x[\da-f]+\s)|\*\* Message: \d{2}:\d{2}:\d{2}\.\d+: \[WINSYS\] |[ \t]+GL_(?:VENDOR|RENDERER|VERSION|EXTENSIONS): )/;
 
@@ -61,9 +61,9 @@ export function shellLogLines(contents, {ignoreStockShutdown = false} = {}) {
     return result;
 }
 
-// Lines that are never Andromeda's: probe output, a stock GJS type warning and the file indexer.
+// Lines that are never Andromeda's: probe output, a stock GJS type warning, the file indexer and the calendar service.
 export function shellLogNoise(line) {
-    return probeWarning.test(line) || stockPasswordMode.test(line) || indexerMessage.test(line);
+    return probeWarning.test(line) || stockPasswordMode.test(line) || serviceMessage.test(line);
 }
 
 export function shellErrorLines(contents, pattern, options) {

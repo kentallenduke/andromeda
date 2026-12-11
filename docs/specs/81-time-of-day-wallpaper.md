@@ -281,3 +281,43 @@ fade-start rule.
 - Probe `wallpaperBlurProbe`: add a 120 s light→dark transition that is in progress at enable; the blur reports
   both files and a progress within one step of `slideAt`, and a later step reports a larger progress with no new
   preparation; no JS ERROR or CRITICAL. Scale 1 and 1.667.
+
+## Rev (2026-12-10) — The picker tiles show the whole day
+User, on the desktop menu's wallpaper tile: "is there any way we can fix this where time of day is obvious", then picked day
+slices and "this should probably be in the wallpaper picker in gnome control center as well". Two causes: the tile kept the
+image from the first time the menu loaded it, for the whole session (at 21:23 it still showed the evening), and one image never
+says that the wallpaper changes.
+
+**The tile.** `data/backgrounds/andromeda/andromeda-outline-day.jxl` (1024x768, already in the tree): morning, afternoon, evening and
+night as four diagonal slices of the same composition. Drawn by AndromedaOS `generated-source/outline_day_tile.py`.
+
+**How both pickers get it.** A GNOME slideshow may list several `<size width height>` images in one `<file>`. GnomeBG takes
+the closest aspect ratio among those at least as large as the request. GNOME Settings' tile asks for 4:3, 144x108 times the GTK scale.
+In `andromeda-outline.xml` every `<static>` has:
+
+```xml
+<file><size width="32000" height="20000">…/prism-beta-outline-dark.jxl</size><size width="288" height="216">…/andromeda-outline-day.jxl</size></file>
+```
+
+- The numbers only steer the choice. 32000x20000 is larger than any monitor, so the desktop, lock and login screens always get
+  the full image, portrait and 8K included. 288x216 covers tiles up to 2x. Settings' Style previews ask for 256x192 times the
+  scale, so at 1x they show the slices too; accepted.
+- The full image is listed first: `parseSlideshow()` reads the first size, so accent, theme, lock and blur don't change.
+- Transitions keep plain paths; during a one-minute fade a tile may show a full image. This keeps the calendar smaller (0.9 to
+  about 1.5 MB, about 10 ms more to load).
+- `packaging/wallpaper-calendar.py` accepts a `<file>`, `<from>` or `<to>` that holds sizes: every size needs an absolute path.
+- The tile is installed and packaged next to the four images.
+
+**Desktop menu** (`features/desktopMenu.js`): a slideshow's thumbnail is asked for at the tile's own size
+(`CAROUSEL.large` by three quarters of it), not the monitor's, so Outline gives its slices with no special case. A slideshow
+without sizes shows its current image, and each opening of the menu checks that image again: when it has changed since the tile
+was drawn, the row is rebuilt. The loaded slideshow is kept, so a check reads no file;
+a wallpaper change drops it, as GNOME does. During a fade the image is the incoming one.
+
+**The check.** On the current wallpaper's tile the check covered the middle of the picture. It becomes 24 dp (icon 16 dp) in the tile's top end
+corner, 8 dp from both edges, mirrored in RTL. Colors and the fade on narrow items stay.
+
+Tests: `tools/wallpaper-slides-test.js` (the compiled Outline gives the tile at 144x108 and 288x216 and the phase's image at
+1920x1080, 2560x1600, 1080x1920, 2160x3840 and 7680x4320; `parseSlideshow()` gives the phase's image), `tools/package-test.sh`
+(the tile is installed, every size path exists), `tools/desktop-test.js` (the size asked for; a changed slide rebuilds the row
+on the next opening; an unchanged one doesn't), and the desktop menu probe (the check's place).

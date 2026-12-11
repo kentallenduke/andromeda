@@ -96,6 +96,10 @@ await check(async () => ({canceled: true, failures: []}), {output: canceled, sta
 
 const restartable = async () => ({failures: [], restart: true});
 await check(async () => ({failures: [], restart: false}), {output: finished, status: 0});
+await check(async () => ({failures: [], removeCommand: 'rpm-ostree'}), {
+    output: 'Finish uninstalling Andromeda\n\nYour GNOME settings have been restored.\n\nRun sudo rpm-ostree uninstall andromeda, then restart your computer.\n',
+    status: 0,
+});
 await check(restartable, {terminal: false, output: finishedWithRestart, status: 0});
 for (const restartAnswer of ['y', 'yes', 'YES', 'Y']) {
     await check(restartable, {restartAnswer, prompts: 1, restarts: 1,

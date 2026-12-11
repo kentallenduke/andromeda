@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 
 import {PHONE_APP_ID, alertSoundName, callNotificationDeviceId, dialogSound, notificationSound, powerBatteryNotification, systemNotificationSound} from '../lib/alertSounds.js';
 import {DISABLED} from '../lib/soundTheme.js';
+import {isUserSession} from '../lib/sessionMode.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -486,11 +487,11 @@ shellSystemSource.icon = new Gio.ThemedIcon({name: 'cog-wheel-symbolic'});
 let systemLookups = 0;
 const getSystemSource = () => { systemLookups++; return shellSystemSource; };
 tray._addSource(shellSystemSource);
-const Feature = new Function('Gio', 'GLib', 'Main', 'MessageTray', 'ModalDialog', 'CloseDialog', 'InjectionManager',
+const Feature = new Function('isUserSession', 'Gio', 'GLib', 'Main', 'MessageTray', 'ModalDialog', 'CloseDialog', 'InjectionManager',
     'notificationSound', 'dialogSound', 'alertSoundName', 'callNotificationDeviceId', 'themeSound', 'disposeSoundTheme', 'global',
     'themeSoundPath', 'DISABLED', 'InhibitShortcutsDialog', 'PHONE_APP_ID',
     `${source}; return AlertSoundsFeature;`)(
-    gio, glib, main, {Sound: AppSound, Action, Source, getSystemSource, NotificationApplicationPolicy,
+    isUserSession, gio, glib, main, {Sound: AppSound, Action, Source, getSystemSource, NotificationApplicationPolicy,
         NotificationDestroyedReason: destroyed}, {ModalDialog: Modal}, Close, Injections,
     notificationSound, dialogSound, alertSoundName, callNotificationDeviceId,
     (name, fallback) => { resolved++; return missingSounds.has(name) ? fallback : name; }, () => disposed++,

@@ -195,25 +195,27 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 
 Glint works best with a Chromium-based browser installed as a system package or Flatpak, such as
 Chromium, Google Chrome, Brave, Microsoft Edge or Vivaldi. Snap versions can't be used,
-and neither can Firefox. Without one, Glint falls back to a basic WebKit window, and some assistant
-sites may not work well in it.
-
-On atomic systems such as Silverblue and Bazzite, the login screen, boot animation and sound theme
-options aren't available, because `/usr` is read-only. Ubuntu isn't fully supported.
+and neither can Firefox. On Ubuntu, use Google Chrome or Chromium from Flathub for Glint. Where
+WebKit is available as a fallback, Glint uses a basic window that may have trouble with some sites.
 
 ## Install
+
+Fedora 45 is the tested system. You can also install Andromeda on Ubuntu 26.04 or later and on
+Arch-based systems like CachyOS. These are in testing and haven't been verified yet.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash
 ```
 
-The installer uses `dnf` to install the build packages and tries to install OpenVINO for on-device
-vision. It checks out the `stable` branch in `~/.local/share/andromeda-source`, builds Andromeda
-and installs it to `/usr` with `sudo`.
+For source installs, the installer uses `dnf`, `pacman` or `apt-get` to install the build packages. On Fedora it also
+tries to install OpenVINO for on-device vision. It checks out the `stable` branch in
+`~/.local/share/andromeda-source`, builds Andromeda and installs it to `/usr` with `sudo`.
 The installer ends by asking you to log out and back in. After a first install, Andromeda's
 setup walks you through the rest and offers a restart at the end.
 Run the same command again to update. To undo it, see [Uninstall](#uninstall).
-It stops on atomic systems, where `/usr` is read-only.
+
+On atomic Fedora systems such as Silverblue and Bazzite, the same command layers a matching release RPM and asks you to restart.
+Atomic Fedora support is in testing and hasn't been verified yet, and the boot animation is unavailable.
 
 ### From a checkout
 
@@ -239,7 +241,7 @@ Andromeda's preferences, opened from the Extensions app.
 Andromeda sets a system default of minimize, maximize and close on window title bars.
 Each account's own button layout takes precedence.
 
-Andromeda Outline is the beta's default wallpaper, and Andromeda Prism & Ember is also available in the wallpaper picker.
+Andromeda Outline is the default wallpaper and appears in the wallpaper picker.
 
 An RPM spec is in `packaging/andromeda.spec`.
 
@@ -260,20 +262,20 @@ system files. On a direct install with a manifest, **Uninstall** also removes th
 including the Andromeda OS sound theme. Setup packages stay installed, and the finish dialog
 lists any packages setup recorded.
 
-For the RPM package, run `sudo dnf remove andromeda` after using **Uninstall**. For other packages,
+On atomic Fedora, follow **Uninstall** with `sudo rpm-ostree uninstall andromeda` and restart.
+For the RPM package on regular Fedora, run `sudo dnf remove andromeda` after using **Uninstall**. For other packages,
 use the package manager that installed them. If a Meson install has no manifest or automatic
 cleanup fails, run `sudo ninja -C build uninstall` in the folder you installed from. The one-line install uses
 `~/.local/share/andromeda-source/build` as its Meson build folder. After Ninja removes the
 window button and wallpaper defaults, rebuild the system schema cache with
 `sudo glib-compile-schemas /usr/share/glib-2.0/schemas`. Then remove
 `/etc/firefox/policies/policies.json` if it only holds Andromeda Stash's entry. Also remove
-`/usr/share/backgrounds/andromeda/andromeda-outline.xml`,
-`/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml`, and the rest of
+`/usr/share/backgrounds/andromeda/andromeda-outline.xml` and the rest of
 `/usr/share/gnome-shell/extensions/andromeda@kent` and `/usr/share/icons/Andromeda`.
 The install scripts create these files.
 
 If you delete the installed files without using **Uninstall**, each account keeps its Andromeda
-settings and files. RPM removal also restores the login screen and boot animation. Reinstalling
+settings and files. RPM removal through DNF also restores the login screen and boot animation. Reinstalling
 Andromeda brings back the **Uninstall** button.
 
 ## Privacy
@@ -282,7 +284,7 @@ Andromeda has no accounts, analytics or telemetry, and there's no Andromeda serv
 anything about you. It goes online or talks to other devices only for the things below.
 
 - **Update checks** ask GitHub, at `github.com/kentallenduke/andromeda`, for a newer Andromeda
-  every hour and when you sign in, on installs made with the one-line installer. The check doesn't
+  every hour and when you sign in, on installs built from source by the one-line installer. The check doesn't
   include anything about you, though GitHub sees your IP address, as with any website you visit.
   You can turn it off with **Check for updates automatically** in
   Andromeda Settings > About.
@@ -331,6 +333,10 @@ appear in `journalctl -f -o cat /usr/bin/gnome-shell`.
 
 Some internal names, such as settings keys, file names and CSS classes, still use older names for
 features (`magic-pointer`, `tote`, `quick-insert`, `chromeos-`).
+
+## Credits
+
+UX/UI feedback: Kent Duke, Justin W, Shane C, Brynn N, Kevin D and Kaden.
 
 ## License
 
