@@ -12,6 +12,7 @@ import {run, restoreUser, removeExtension, removeBundledOcean, removeBundledSoun
 import {readInstalledFlatpaks, recordInstalledFlatpaks, recordInstalledPackages} from '../lib/setupPackages.js';
 import {main as uninstallCli} from '../uninstall-cli.js';
 import {RELOAD_ICON_THEME, syncAppReach, writeReloadIconTheme} from '../lib/appColors.js';
+import {getAppMotionSettings} from '../lib/motionJournal.js';
 import {syncBrowserHosts} from '../lib/browserHost.js';
 import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
 import {WINDOW_FILE, RESTORE_FILE} from '../lib/appWindowShape.js';
@@ -618,9 +619,12 @@ settings.set_int('magic-pointer-sensitivity', 3);
 shell.set_strv('enabled-extensions', ['before@example', UUID, 'after@example']);
 shell.set_strv('disabled-extensions', ['disabled@example']);
 notifications.set_boolean('show-banners', false);
-const motionSchema = Gio.SettingsSchemaSource.get_default().lookup('org.gnome.desktop.a11y.interface', true);
-const motion = motionSchema?.has_key('reduced-motion') ? new Gio.Settings({settings_schema: motionSchema}) : null;
-const reducedMotion = motion?.get_value('reduced-motion').print(true);
+const motion = getAppMotionSettings();
+const reducedMotion = new GLib.Variant('s', 'reduce').print(true);
+if (motion) {
+    motion.set_string('reduced-motion', 'no-preference');
+    settings.set_string('app-reload-motion', JSON.stringify({before: reducedMotion, temporary: 'no-preference'}));
+}
 
 const stateBeforeStop = [`${data}/andromeda/clipboard/pins.json`, `${stateDir}/andromeda/session.json`,
     `${config}/gtk-4.0/gtk.css`, `${reloadTheme}/index.theme`, scriptPath('Unpin from Tote'), extension];
@@ -728,7 +732,8 @@ for (const key of settings.settings_schema.list_keys())
 assert(shell.get_strv('enabled-extensions').join() === 'before@example,after@example' &&
     shell.get_strv('disabled-extensions').join() === 'disabled@example', 'Other extensions were touched');
 assert(!notifications.get_boolean('show-banners'), 'Do Not Disturb was changed');
-assert(!motion || motion.get_value('reduced-motion').print(true) === reducedMotion, 'Reduced motion was changed');
+assert(!motion || motion.get_user_value('reduced-motion')?.print(true) === reducedMotion,
+    'Uninstall restores the saved motion preference before clearing settings');
 assert(iface.get_string('color-scheme') === 'prefer-dark' && iface.get_double('text-scaling-factor') === 1.25 &&
     !iface.get_boolean('enable-animations'), 'First-run appearance preferences were changed');
 assert(!ops.calls.some(call => Array.isArray(call) && call[0] === 'pkexec'), 'Empty system state prompted for privileges');
@@ -741,6 +746,28 @@ print('PASS: best-effort daemon stop precedes deletion; state, window shapes, re
 const second = await run({settings, path: worktree}, stubs());
 assert(!second.failures.length && !second.packageOwned && second.restart === false,
     `Second run must not ask for a restart after account cleanup alone: ${second.failures}`);
+if (motion) {
+    const journal = JSON.stringify({before: reducedMotion, temporary: 'no-preference'});
+    motion.set_string('reduced-motion', 'no-preference');
+    settings.set_string('app-reload-motion', journal);
+    settings.set_int('magic-pointer-sensitivity', 3);
+    const {set_value} = Gio.Settings.prototype;
+    Gio.Settings.prototype.set_value = function (key, value) {
+        return key !== 'reduced-motion' && set_value.call(this, key, value);
+    };
+    try {
+        const failures = await restoreFixture();
+        assert(failures.length === 1 && failures[0].startsWith('Reduced motion:'),
+            'Uninstall reports a blocked motion restore as a partial failure');
+        assert(settings.get_string('app-reload-motion') === journal && settings.get_int('magic-pointer-sensitivity') === 3,
+            'A blocked motion restore preserves the journal and Andromeda settings');
+    } finally {
+        Gio.Settings.prototype.set_value = set_value;
+    }
+    assert(!(await restoreFixture()).length && motion.get_user_value('reduced-motion')?.print(true) === reducedMotion &&
+        !settings.get_user_value('app-reload-motion') && !settings.get_user_value('magic-pointer-sensitivity'),
+    'A retry restores reduced motion and resets Andromeda settings');
+}
 const neighboringIcon = `${appIconsDir}/other.svg`;
 seedAppIconTints();
 write(neighboringIcon, userSvg);

@@ -200,29 +200,31 @@ class ProbeRunnerTest(unittest.TestCase):
     def test_mode_guard_edits_select_the_modes_from_both_sides(self):
         self.changed = [probe_plan.PROBE]
         source = (probe_plan.ROOT / probe_plan.PROBE).read_text()
-        old_file, new_file = self.out / 'before.js', self.out / 'after.js'
-        new_file.write_text(source)
         contents = probe_plan.contents
         screen_capture = "    if (mode === 'screen-capture') {\n"
         cases = [
-            (source.replace("    if (mode === 'phone-link')", "    if (\n        mode === 'phone-link-legacy'\n    )"),
+            ('', "    if (mode === 'phone-link') {\n", "    if (\n        mode === 'phone-link-legacy'\n    ) {\n",
              ['PROBE_STEPS=phoneLink PROBE_MODE=phone-link ',
               'PROBE_STEPS=phoneLink PROBE_MODE=phone-link-legacy ']),
-            (source.replace(screen_capture, screen_capture + '        await wait(10);\n'),
+            (screen_capture, '', '        await wait(10);\n',
              ['PROBE_STEPS=screenCapture PROBE_MODE=screen-capture ']),
-            (source.replace(screen_capture + '        await featureReady(ext);\n', screen_capture),
+            (screen_capture, '        await featureReady(ext);\n', '',
              ['PROBE_STEPS=screenCapture PROBE_MODE=screen-capture ']),
-            (source.replace('        await appsProbe();', '        await appsProbe(ext);'),
+            ('', '        await appsProbe();\n', '        await appsProbe(ext);\n',
              ['PROBE_STEPS= PROBE_MODE=apps ']),
         ]
-        for before, expected in cases:
+        for anchor, current, previous, expected in cases:
             with self.subTest(expected=expected):
-                # difflib can skip repeated lines as the driver grows, shifting hunks into a different mode.
-                old_file.write_text(before)
-                diff = subprocess.run(['git', 'diff', '--no-index', '--no-ext-diff', '--no-textconv',
-                                       '-U0', '--', old_file, new_file], capture_output=True, text=True)
-                self.assertEqual(diff.returncode, 1, diff.stderr)
-                self.patches[probe_plan.PROBE] = diff.stdout
+                prefix, match, suffix = source.partition(anchor + current)
+                self.assertTrue(match)
+                before = prefix + anchor + previous + suffix
+                # Keep the hunk on the intended edit even when nearby modes repeat the same lines.
+                line = prefix.count('\n') + anchor.count('\n') + 1
+                old_count = previous.count('\n')
+                new_count = current.count('\n')
+                old_start = line if old_count else line - 1
+                new_start = line if new_count else line - 1
+                self.patches[probe_plan.PROBE] = f'@@ -{old_start},{old_count} +{new_start},{new_count} @@\n'
                 with patch.object(probe_plan, 'contents', side_effect=lambda path, rev:
                                   before if path == probe_plan.PROBE and rev == 'base' else contents(path, rev)):
                     status, output = self.cli('select', 'base')

@@ -502,3 +502,36 @@ bounds. This resumes the remaining decay with the usual 500 ms minimum unless re
   It checks the tray returns to `HIDDEN` with the pointer resting on the banner, after three same-ID edits,
   after an edit during hide, after removal, and after a burst of four. It also checks idle wake-up after a
   same-ID replacement and leaving a banner during a child grab.
+
+## *Rev (2026-12-11)* Banners on the lock and login screens sit at the top right too (user report)
+User report: on the login screen a notification banner shows at the top center instead of at the top right like in
+the session. Cause: the `notifications` feature, which places banners at the screen's end edge (Rev 2026-12-06), runs
+in `user` mode only. In `unlock-dialog` and `gdm` modes stock `Panel._updatePanel()` sets
+`Main.messageTray.bannerAlignment` from the session mode's panel layout; both modes list `dateMenu` in the center, so
+banners are centered (Andromeda's left clock moves the actor, not the mode's layout).
+
+- New small feature `banner-edge` (`features/bannerEdge.js`, `BannerEdgeFeature`), modes `['unlock-dialog', 'gdm']`,
+  always on (no schema key, no prefs row; register it the way other always-on features are, see "Simpler
+  preferences" in `docs/specs/README.md` and `_featureKey`/`_wantsFeature` in `extension.js`).
+- Placement matches the session's banner. Stock mirrors `bannerAlignment` END for RTL. The banner's end edge sits
+  **24 px** (`24 * scale_factor`) in from the work area's end edge while the panel is visible and the primary monitor's
+  end edge while it is hidden. Both `features/notifications.js` and the new feature use the shared `notificationEdge`
+  helper with the narrow-area inset `min(24 * scale, max(0, area.width - bannerWidth))`.
+  Vertical position, size, look, motion and timeout stay stock in these modes.
+- Stock `_updatePanel()` runs again on every session-mode `updated`; re-apply END after it (connect after Panel, or
+  patch-free: re-assert on `Main.sessionMode` `updated` and on `messageTray` banner `child-added`). `disable()` restores
+  the alignment stock would choose (`CENTER` when the mode's `panel.center` has `dateMenu`, START/END by the same rule
+  as stock) and clears any translation.
+- Mode switches: on unlock the `user`-mode `notifications` feature takes over; the new feature's disable must not undo
+  what `notifications` set if it already enabled (order the restore so the last writer wins, or only restore values
+  this feature set and that are still current).
+- Must hold at scale 1, 1.667 (2560x1600) and 2, Large Text, and RTL (mirrored to the top left).
+- Login screen: the system copy needs `sudo ./gdm-install.sh configure` (GDM hold, memory), so the user sees it on
+  the greeter only after that; the lock screen gets it with the next logout/login.
+
+### Tests
+- Unit tests cover the shared edge helper (normal, narrow area, RTL) and the feature's enable/re-assert/disable with
+  stubbed `Main.messageTray` and `Main.sessionMode`. A right strut keeps the banner's right edge at
+  `workArea.x + workArea.width - 24 * scale`.
+- In the GDM and lock screen probe steps, show a test banner and check `bannerRect.right` in LTR or `bannerRect.x` in
+  RTL. The measured edge sits within 1 px of `area.x + area.width - 24 * scale` in LTR or `area.x + 24 * scale` in RTL.

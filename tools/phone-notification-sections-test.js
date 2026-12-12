@@ -3,6 +3,7 @@ import {findPhoneNotificationLink, splitPhoneNotifications, phoneNotificationApp
     phoneNotificationStack} from '../lib/phoneNotificationSections.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import {notificationEdge} from '../lib/notificationEdge.js';
 import {spring} from '../lib/spring.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
@@ -134,14 +135,14 @@ const animation = {enabled: true, reduced: false};
 const theme = {scale_factor: 1};
 const Feature = new Function('MessageList', 'Clutter', 'notificationDuration', 'Gio', 'GLib', 'Pango', 'popupHeightDuration',
     'formatPhoneNotificationBody', 'syncNotificationPill', 'reserveNotificationPill', 'Main', 'updateNotificationStack',
-    'MessageTray', 'BANNER_SHADOW', 'addSoftShadow', 'St', 'global', source.slice(source.indexOf('export class NotificationsFeature'))
+    'MessageTray', 'BANNER_SHADOW', 'addSoftShadow', 'St', 'global', 'notificationEdge', source.slice(source.indexOf('export class NotificationsFeature'))
         .replace('export class NotificationsFeature', 'return class NotificationsFeature'))(messageList,
     {AnimationMode: {EASE_OUT_QUAD: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
         TextDirection: {LTR: 0, RTL: 1}, ActorAlign: {START: 0, CENTER: 1, END: 2}},
     () => 0, Gio, GLib, {EllipsizeMode: {END: 1, NONE: 0}, WrapMode: {WORD_CHAR: 2}},
     (actor, open) => actor?.mapped && open && animation.enabled && !animation.reduced ? 400 : 0,
     formatPhoneNotificationBody, syncPill, (content, _expand, thumbnail) => { content.thumbnail = thumbnail; },
-    main, () => {}, {Urgency: {CRITICAL: 3}}, [], () => {}, {ThemeContext: {get_for_stage: () => theme}}, {});
+    main, () => {}, {Urgency: {CRITICAL: 3}}, [], () => {}, {ThemeContext: {get_for_stage: () => theme}}, {}, notificationEdge);
 const feature = new Feature({}, {});
 feature._messages = new Map();
 feature._clearingItems = new WeakSet();

@@ -12,7 +12,8 @@ import {hardRequirementsMet, parsePretend, runChecks} from './lib/compatibility.
 import {AnimationScale} from './lib/animationScale.js';
 import {UiGroupStop} from './lib/uiGroupStop.js';
 import {shouldDisableCursorShake} from './lib/cursorShake.js';
-import {enableReducedMotionHold, disableReducedMotionHold} from './lib/reducedMotionHold.js';
+import {enableReducedMotionHold, disableReducedMotionHold, holdReducedMotion, releaseReducedMotion} from './lib/reducedMotionHold.js';
+import {repairMotionJournal} from './lib/motionJournal.js';
 import {releaseGreeterSoundTheme, soundThemeWrapper} from './lib/soundThemeWrapper.js';
 import {moveRetiredWallpapers} from './lib/retiredWallpapers.js';
 
@@ -117,6 +118,7 @@ const FEATURES = [
     ['keyboard-menu', ['keyboardMenu.js', 'KeyboardMenuFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['accessibility-menu', ['accessibilityMenu.js', 'AccessibilityMenuFeature'], ['user', 'unlock-dialog']],
     ['notifications', ['notifications.js', 'NotificationsFeature'], ['user']],
+    ['banner-edge', ['bannerEdge.js', 'BannerEdgeFeature'], ['unlock-dialog', 'gdm']],
     ['notification-copy-code', ['copyCode.js', 'CopyCodeFeature'], ['user']],
     ['drive-health-notifications', ['driveHealth.js', 'DriveHealthFeature'], ['user']],
     ['peripheral-battery', ['peripheralBattery.js', 'PeripheralBatteryFeature'], ['user', 'unlock-dialog']],
@@ -150,7 +152,7 @@ const FEATURES = [
     ['desk-switcher', ['deskSwitcher.js', 'DeskSwitcherFeature'], ['user']],
     ['session-restore', ['sessionRestore.js', 'SessionRestoreFeature'], ['user']],
     ['osd', ['osd.js', 'OsdFeature'], ['user', 'unlock-dialog', 'gdm']],
-    ['osd-top-right', ['osdPosition.js', 'OsdPositionFeature'], ['user', 'unlock-dialog']],
+    ['osd-top-right', ['osdPosition.js', 'OsdPositionFeature'], ['user']],
     ['screen-keyboard', ['screenKeyboard.js', 'ScreenKeyboardFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['screen-capture', ['screenCapture.js', 'ScreenCaptureFeature'], ['user']],
     ['quick-settings', ['quickSettings.js', 'QuickSettingsFeature'], ['user', 'unlock-dialog', 'gdm']],
@@ -204,6 +206,24 @@ export default class Andromeda extends Extension {
         this._soundThemeIdle = 0;
         this._soundThemeStartupId = 0;
         this._soundThemeModeId = 0;
+        // A warm startup may enable Dynamic Color and repair the journal synchronously.
+        const started = this._enableSession(startup);
+        this._repairAppMotionFallback();
+        return started;
+    }
+
+    _repairAppMotionFallback() {
+        if (!isUserSession(Main.sessionMode) || this._features.has('dynamic-color'))
+            return;
+        holdReducedMotion();
+        try {
+            repairMotionJournal(this._settings);
+        } finally {
+            releaseReducedMotion();
+        }
+    }
+
+    _enableSession(startup) {
         const mode = Main.sessionMode.currentMode;
         this._compatibility = startup && startup.mode === mode ? startup.result : checks(mode);
         if (!hardRequirementsMet(this._compatibility) || runtimeError) {
@@ -618,21 +638,24 @@ export default class Andromeda extends Extension {
         this._syncFeatures();
         Main.sessionMode.connectObject('updated', () => {
             const mode = Main.sessionMode.currentMode;
+            const userSession = isUserSession(Main.sessionMode);
+            const enteredUserSession = !wasUserSession && userSession;
             if (previousMode !== mode) {
                 // Lock can defer registry work past the next mode change.
                 const pending = this._featureTimingBatch;
                 if (pending && !pending.depth)
                     this._finishFeatureTimings(pending);
-                const userSession = isUserSession(Main.sessionMode);
                 const reason = wasUserSession && mode === 'unlock-dialog' ? 'lock'
                     : previousMode === 'unlock-dialog' && userSession ? 'unlock'
                     : `mode ${previousMode} to ${mode}`;
                 previousMode = mode;
-                wasUserSession = userSession;
                 this._startFeatureTimings(reason);
                 restoreStockAppColorIcons();
             }
+            wasUserSession = userSession;
             this._syncFeatures();
+            if (enteredUserSession)
+                this._repairAppMotionFallback();
             this._setupGate?.syncSessionMode();
             this._resumeSetupQuickShareVisibility();
             if (Main.sessionMode.currentMode !== 'gdm')
@@ -681,7 +704,7 @@ export default class Andromeda extends Extension {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
             'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater', 'update-notice',
             'screen-keyboard', 'hot-corners', 'desk-label', 'settings-app', 'tips', 'nudges', 'keyboard-menu',
-            'accessibility-menu', 'rewrite-text'].includes(name) ? null
+            'accessibility-menu', 'rewrite-text', 'banner-edge'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'

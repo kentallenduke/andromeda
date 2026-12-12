@@ -23,8 +23,8 @@ const KEPT = [
     // Preferences cleanup 116: rows removed, saved values kept.
     'app-window-shape', 'desktop-menu-enabled', 'files-computer-on-launch',
     // Stock values that Uninstall and disable() restore from.
-    'bold-text-original', 'charging-sound-theme-original', 'cursor-theme-original', 'dark-theme-power-saver-restore',
-    'power-saver-animations-restore',
+    'app-reload-motion', 'bold-text-original', 'charging-sound-theme-original', 'cursor-theme-original',
+    'dark-theme-power-saver-restore', 'power-saver-animations-restore',
     // User data.
     'desks-saved-count', 'desks-saved-dynamic', 'desktop-recent-wallpapers', 'drawer-layout', 'drawer-layout-custom',
     'drawer-renames-applied',
@@ -86,6 +86,8 @@ try {
     settings.set_string('setup-stage', 'finished');
     settings.set_strv('tote-pinned', ['file:///tmp/pinned']);
     settings.set_string('cursor-theme-original', 'Adwaita');
+    const motionJournal = JSON.stringify({before: null, temporary: 'reduce'});
+    settings.set_string('app-reload-motion', motionJournal);
     changed.clear();
 
     resetAndromedaSettings(settings);
@@ -98,6 +100,7 @@ try {
     assert(settings.get_string('setup-stage') === 'finished', 'setup-stage stays');
     assert(settings.get_strv('tote-pinned').join() === 'file:///tmp/pinned', 'Stash pins stay');
     assert(settings.get_string('cursor-theme-original') === 'Adwaita', 'saved stock cursor theme stays');
+    assert(settings.get_string('app-reload-motion') === motionJournal, 'the app reload motion journal stays available for recovery');
     assert(changed.has('dynamic-color-enabled') && changed.has('clipboard-shortcut') && !changed.has('setup-stage'),
         `the original settings object sees the reset keys change: ${[...changed]}`);
 } finally {

@@ -981,6 +981,10 @@
       <default>true</default>
       <summary>Also theme GTK 4 (libadwaita) and GTK 3 apps through gtk.css</summary>
     </key>
+    <key name="app-reload-motion" type="s">
+      <default>''</default>
+      <summary>Journal for restoring reduced motion after an interrupted GTK app reload</summary>
+    </key>
     <key name="app-window-shape" type="b">
       <default>true</default>
       <summary>Give GTK apps Googlebook window corners, title bar and window buttons (needs dynamic-color-apps)</summary>

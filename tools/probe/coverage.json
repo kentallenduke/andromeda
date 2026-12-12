@@ -31,7 +31,7 @@
       "secs": {"extensionSelfGuard": 1}
     },
     "uninstall-progress": {
-      "globs": ["prefsPages.js", "lib/uninstall.js", "lib/uninstallProgress.js", "lib/squiggle.js",
+      "globs": ["prefsPages.js", "lib/uninstall.js", "lib/uninstallProgress.js", "lib/motionJournal.js", "lib/squiggle.js",
         "tools/uninstall-progress-shot.js", "tools/uninstall-progress-nested.sh", "docs/specs/28-uninstall.md"],
       "css": [],
       "steps": ["uninstallProgress"],
@@ -385,7 +385,7 @@
       "secs": {"app-override": 35}
     },
     "app-icons": {
-      "globs": ["features/dynamicColor.js", "lib/adwaitaTint.js", "lib/adwaitaTintMarker.js", "lib/appColors.js"],
+      "globs": ["features/dynamicColor.js", "lib/adwaitaTint.js", "lib/adwaitaTintMarker.js", "lib/appColors.js", "lib/motionJournal.js"],
       "css": ["andromeda-themed-icon", "andromeda-app-themed"],
       "steps": ["appThemingReach"],
       "modes": [],
@@ -707,13 +707,31 @@
     },
     "notification-banners": {
       "globs": ["features/notificationBanner.js", "features/notifications.js", "lib/softShadow.js",
-        "lib/screenSharing.js", "tools/screen-sharing-test.js"],
+        "lib/notificationEdge.js", "lib/screenSharing.js", "tools/screen-sharing-test.js"],
       "css": ["andromeda-notification-banner"],
       "steps": ["notificationBanners"],
       "modes": [],
       "needs": [],
       "scaled": true,
       "secs": {"notificationBanners": 35}
+    },
+    "lock-banner-edge": {
+      "globs": ["features/bannerEdge.js", "lib/notificationEdge.js", "tools/banner-edge-test.js"],
+      "css": [],
+      "steps": ["lockBannerEdge"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"lockBannerEdge": 8}
+    },
+    "gdm-banner-edge": {
+      "globs": ["features/bannerEdge.js", "lib/notificationEdge.js", "tools/banner-edge-test.js"],
+      "css": [],
+      "steps": ["gdmBannerEdge"],
+      "modes": ["gdm"],
+      "needs": [],
+      "scaled": true,
+      "secs": {"gdmBannerEdge": 4}
     },
     "banner-replay": {
       "globs": ["features/notificationBanner.js", "features/notificationSwipe.js",

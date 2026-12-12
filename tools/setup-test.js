@@ -2653,13 +2653,14 @@ export async function setupTests() {
         'resource:///org/gnome/shell/extensions/extension.js', 'resource:///org/gnome/shell/ui/main.js',
         'resource:///org/gnome/shell/misc/extensionUtils.js', 'resource:///org/gnome/shell/misc/config.js',
         './lib/compatibility.js', './lib/animationScale.js', './lib/uiGroupStop.js', './lib/cursorShake.js', './lib/reducedMotionHold.js',
-        './lib/soundThemeWrapper.js', './lib/sessionMode.js', './lib/retiredWallpapers.js'];
+        './lib/soundThemeWrapper.js', './lib/sessionMode.js', './lib/retiredWallpapers.js', './lib/motionJournal.js'];
     assert(staticImports.length === stableImports.length && staticImports.every(path => stableImports.includes(path)),
         'extension static imports must stay inside the stable gate boundary');
     const evaluate = new AsyncFunction('Extension', 'Main', 'Gio', 'GLib', 'St', 'Config', 'ExtensionState',
         'hardRequirementsMet', 'parsePretend', 'runChecks', 'importModule', 'moduleUrl', 'logError', 'AnimationScale', 'UiGroupStop',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'shouldDisableCursorShake',
-        'enableReducedMotionHold', 'disableReducedMotionHold', 'isUserSession', 'normalizeSessionMode', 'moveRetiredWallpapers',
+        'enableReducedMotionHold', 'disableReducedMotionHold', 'holdReducedMotion', 'releaseReducedMotion', 'repairMotionJournal',
+        'isUserSession', 'normalizeSessionMode', 'moveRetiredWallpapers',
         extensionSource.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', 'moduleUrl')
             .replaceAll('import(', 'importModule(').replace('export default class Andromeda', 'class Andromeda') +
             '\nreturn Andromeda;');
@@ -2783,7 +2784,7 @@ export async function setupTests() {
             }, AnimationScale, RuntimeFeature, () => soundCalls.push('releaseGreeterSoundTheme'),
             {enable: () => soundCalls.push('wrapper.enable'), sync: () => soundCalls.push('wrapper.sync'),
                 disable: () => soundCalls.push('wrapper.disable')}, shouldDisableCursorShake, () => {}, () => {},
-            isUserSession, normalizeSessionMode, moveRetiredWallpapers);
+            () => {}, () => {}, () => {}, isUserSession, normalizeSessionMode, moveRetiredWallpapers);
         const extension = new Andromeda();
         if (inPlace)
             extension._syncFeatures = () => {};

@@ -12631,6 +12631,42 @@ function notificationRect(actor) {
     return {x, y, width, height, right: x + width, bottom: y + height};
 }
 
+async function checkSessionBannerEdge(check) {
+    const tray = Main.messageTray;
+    const session = Main.sessionMode;
+    const hasNotifications = session.hasNotifications;
+    const mode = session.currentMode;
+    const source = new MessageTray.Source({title: 'Banner placement probe', iconName: 'mail-unread-symbolic'});
+    Object.defineProperty(source.policy, 'showBanners', {value: true});
+    const notification = new MessageTray.Notification({source, title: 'Banner placement probe', forFeedback: true});
+    try {
+        // Stock suppresses banners in unlock-dialog. Allow the fixture through
+        // the normal tray path without changing the lock screen's policy.
+        session.hasNotifications = true;
+        tray.add(source);
+        source.addNotification(notification);
+        const shown = await poll(() => tray._notificationState === MessageTray.State.SHOWN &&
+            tray._banner?.notification === notification && tray._banner.mapped, 3000);
+        check(`${mode}: test banner is shown`, shown);
+        if (!shown)
+            return;
+        await paintFrame();
+        const bannerRect = notificationRect(tray._banner);
+        const layout = Main.layoutManager;
+        const area = layout.panelBox.visible ? layout.getWorkAreaForMonitor(layout.primaryIndex) : layout.primaryMonitor;
+        const rtl = tray._bannerBin.text_direction === Clutter.TextDirection.RTL;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const expectedEdge = rtl ? area.x + 24 * scale : area.x + area.width - 24 * scale;
+        const actualEdge = rtl ? bannerRect.x : bannerRect.right;
+        check(`${mode}: banner sits 24 px from the ${rtl ? 'left' : 'right'} edge of the tray's area`,
+            tray.bannerAlignment === Clutter.ActorAlign.END && Math.abs(actualEdge - expectedEdge) <= 1,
+            {bannerRect, area, expectedEdge, scale, alignment: tray.bannerAlignment});
+    } finally {
+        session.hasNotifications = hasNotifications;
+        source.destroy();
+    }
+}
+
 function readingStartX(actor, rtl) {
     const [x] = actor.get_transformed_position();
     return rtl ? -x - actor.get_transformed_size()[0] : x;
@@ -16415,6 +16451,35 @@ async function lockTopBar(ext, check) {
         else
             settings.reset('app-drawer-enabled');
         await wait(1000);
+    }
+}
+
+async function lockBannerEdge(ext, check) {
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = await probeScale(check, requested, true);
+    const shield = Main.screenShield;
+    try {
+        check(`lock banner: monitor configured at requested scale ${requested}`,
+            !!restoreScale && Math.abs(restoreScale.scale - requested) < 0.01);
+        if (!restoreScale)
+            return;
+        shield.lock(false);
+        const locked = await poll(() => shield.locked && Main.sessionMode.currentMode === 'unlock-dialog', 5000);
+        check('lock banner: enters unlock-dialog', locked);
+        if (locked) {
+            await featureReady(ext, 'banner-edge');
+            await checkSessionBannerEdge(check);
+        }
+    } finally {
+        try {
+            if (shield.locked) {
+                shield.deactivate(false);
+                await poll(() => !shield.locked && Main.sessionMode.currentMode === 'user', 5000);
+                await featureReady(ext);
+            }
+        } finally {
+            await restoreScale?.();
+        }
     }
 }
 
@@ -55479,6 +55544,10 @@ async function run() {
         return;
     }
     if (Main.sessionMode.currentMode === 'gdm') {
+        await step('gdmBannerEdge', async () => {
+            await featureReady(ext, 'banner-edge');
+            await checkSessionBannerEdge(check);
+        });
         await step('spec121Greeter', () => spec121Greeter(ext, check));
         await step('greeterCoverProbe', () => greeterCoverProbe(ext, check));
         await step('wallpaperBlurProbe', () => wallpaperBlurProbe(ext, check));
@@ -56104,6 +56173,7 @@ async function run() {
         }
     });
     await step('lockNotifications', () => lockNotifications(ext));
+    await step('lockBannerEdge', () => lockBannerEdge(ext, check));
     await step('lockTopBar', () => lockTopBar(ext, check));
     await step('lockClockFaces', async () => {
         await motionPreferenceSettled(ext);

@@ -592,3 +592,60 @@ preference when the hold ends.
 `tools/performance-test.js` checks timeout and disable with an unset preference, an intervening
 change, a reset that leaves the effective value unchanged, and edits that return to the temporary
 value. It also checks that the watcher is disconnected on timeout, disable, and a failed flip.
+
+## Rev 14 (2026-12-11): a crash or logout mid-flip no longer leaves Reduce Motion on
+
+User report: Quick Settings and the other top bar menus stopped animating. The user's real
+`org.gnome.desktop.a11y.interface reduced-motion` was `reduce`, and Andromeda has no control that sets it.
+`_reloadRunningApps()` flips the key for 150 ms (Live reload, Rev 13); the restore runs only in that timeout or in
+`disable()`. A Shell that exits, crashes or is killed inside the window keeps the flipped value for good, and every
+motion check in Andromeda and in GTK4 apps then sees Reduce Motion. The icon-theme alias (Rev 2) already has a
+stale repair; reduced-motion gets the same.
+
+- **Journal key.** New string key `app-reload-motion` in `org.gnome.shell.extensions.andromeda`, default `''`, no
+  prefs row (internal state, like other unlisted keys). It holds JSON `{"before": <serialized user value or null>,
+  "temporary": "<the flipped string>"}`, where `before` is `motion.before` printed with `GLib.Variant.print(true)`
+  (null when the key had no user value).
+- **Write before the flip.** In `_reloadRunningApps()`, write the journal before `set_string(key, motion.temporary)`.
+  Both writes go to the same dconf service in order, so a flip that reached disk always has its journal. If the
+  flip fails (`flipped` false), clear the journal.
+- **Clear after the restore.** `_restoreAppMotion()` clears the journal (`reset`) after a successful restore or
+  when the user value has changed. Disable's restore goes through the same function.
+- **Stale repair on start.** Where the stale icon alias is repaired (enable in user mode, and entry into user mode:
+  the `_prepareReloadIconTheme()` call sites), also repair a stale journal when no reload of this instance is active
+  (`!this._appReload?.motion`): if the journal parses and the user value of `reduced-motion` is still exactly
+  `temporary`, restore `before` (`set_value` of the parsed Variant, or `reset` when null). A journal that doesn't
+  parse is cleared. A value other than `temporary` means the user changed it since, so it is kept. Log one
+  `console.warn` line when a stale value is restored.
+- Lock, unlock and the login screen: the greeter never flips (user mode only) and reads its own dconf; nothing new
+  there. The lock screen keeps the extension enabled, so no repair runs at lock.
+
+### Tests (Rev 14)
+- `tools/performance-test.js` (the existing reload doubles): the journal is written before the flip and cleared by
+  the timeout restore, by disable mid-flip, by a diverged change and by a failed flip; a stale journal with the key
+  still at `temporary` restores a set `before` and resets an unset one; a stale journal with the key changed keeps
+  the value and clears the journal; an unparsable journal is cleared; a repair never touches the key while this
+  instance's own flip is active.
+- `glib-compile-schemas --strict --dry-run schemas/`.
+- Probe: the reload steps in `tools/probe/` that flip reduced-motion (run by the manager via `select.sh`).
+
+**Review fixes.** `Gio.Settings.sync()` flushes the journal before the flip and flushes the restored preference
+before the journal is cleared, including during stale repair. The first user edit during the flip clears and
+flushes the journal immediately, so a later crash preserves the user's choice even if it matches the temporary
+value. User-session startup repairs a pending journal even when Theme colors is off. Uninstall uses the same
+repair before resetting Andromeda settings.
+
+**Review fixes, round 2.** After syncing the journal, the reload reads it back and flips reduced motion only
+when the saved text matches the journal it just wrote. A failed check skips the motion step and lets any pending
+icon refresh continue. Both the live restore and stale repair read the user value after syncing a restore.
+If it still holds `temporary`, they log one warning and retain the journal. Later app reloads skip their motion
+step while that journal is pending. `repairMotionJournal()` returns `false` for a blocked restore and `true` when
+recovery is complete. Uninstall reports a blocked restore as a partial failure and preserves the Andromeda settings
+for a retry. The Theme colors fallback also repairs on entry into user mode when the feature is inactive.
+A GTK4-only update still runs Chromium's icon-theme alias round trip when the reduced-motion flip is skipped.
+
+**Known limit.** If Shell crashes after the journal lands and before the flip, and the user chooses `temporary`
+in that same window, repair restores `before`. dconf has no cross-schema atomic write, so this case is accepted.
+
+The round 2 tests cover a journal lost at sync, blocked live and stale restores, an uninstall retry, and fallback
+repair when returning to user mode with Theme colors off.

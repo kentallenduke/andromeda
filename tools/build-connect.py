@@ -10,6 +10,9 @@ source, build = Path(source).resolve(), Path(build).resolve()
 env = os.environ.copy()
 env['CARGO_HOME'] = str(build / 'cargo-home')
 env['CARGO_TARGET_DIR'] = str(build / 'cargo-target')
+# Panic messages and debug info name source files. Keep the builder's home folder out of them.
+env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join([*env.get('RUSTFLAGS', '').split(),
+                                              f'--remap-path-prefix={source}=connect', f'--remap-path-prefix={build}=build'])
 subprocess.run([cargo, 'build', '--release', '--offline', '--locked',
                 '--manifest-path', str(source / 'Cargo.toml')],
                cwd=source, env=env, check=True)

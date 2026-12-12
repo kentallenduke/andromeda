@@ -24,6 +24,8 @@ What keeps it from going off the rails:
 
 - Every feature has a written spec, and every change runs through unit tests, ESLint and a headless
   GNOME Shell that loads the extension, uses the feature and takes screenshots.
+- I've spent hundreds of hours using and testing it on my laptop and my desktop, at different
+  display scales and with an external monitor.
 - [`AGENTS.md`](AGENTS.md) and [`docs/st-gjs-gotchas.md`](docs/st-gjs-gotchas.md) list every GNOME
   Shell pitfall the project has hit, so the agents don't walk into the same one twice.
 

@@ -28,6 +28,7 @@ import {PullDownMenu} from '../lib/pullDownMenu.js';
 import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {PopupHeightMotion, popupHeightDuration} from '../lib/popupResize.js';
 import {addSoftShadow, removeSoftShadow, BANNER_SHADOW} from '../lib/softShadow.js';
+import {notificationEdge} from '../lib/notificationEdge.js';
 import {NotificationTitleLayout} from '../lib/notificationTitle.js';
 import {clearTextAlignment, syncTextAlignment} from '../lib/textDirection.js';
 import {NotificationCompletion, NotificationHeightMotion, NotificationRemovalMotion, notificationDuration, notificationPill,
@@ -1954,8 +1955,7 @@ export class NotificationsFeature {
 
     _notificationEdge(area, rtl, width) {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const inset = Math.min(24 * scale, Math.max(0, area.width - width));
-        return Math.round(area.x + (rtl ? inset : area.width - inset));
+        return notificationEdge(area, rtl, width, scale);
     }
 
     _anchorTray(pointer) {

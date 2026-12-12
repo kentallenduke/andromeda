@@ -827,3 +827,9 @@ release after it goes into this one build.
 - The subtitle wraps, so Large Text grows the row. No settings search entry, like the Author row.
 - The README has the same credit in a Credits section before License.
 - **Test:** `tools/settings-index-test.js` expects the Credits group after Details, with that row and subtitle.
+
+## *Rev 42* nightly-12122026 (user request 2026-12-11)
+A follow-up public build after nightly-12112026, named for the next day. **metadata.json:** `"version": 37` (and `Release: 37` in `packaging/andromeda.spec`),
+`"version-name": "nightly-12122026"`. **lib/whatsNew.js:** a `nightly-12122026` release with two items: banners at the
+top right on the lock and sign-in screens (spec 03 Rev 2026-12-11) and Reduce Motion recovered after an interrupted app
+reload (spec 20 Rev 14). Pushed as a plain public stable update (no tag, GitHub release or RPM, user decision).

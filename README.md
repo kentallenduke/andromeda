@@ -20,8 +20,8 @@ preferences.
 </picture>
 
 > [!NOTE]
-> **Early release (v1.0 beta).** Andromeda has been developed and tested mostly on one laptop running
-> Fedora 45 and GNOME 51. It patches GNOME Shell internals, so expect rough edges, and expect each
+> **Early release (v1.0 beta).** Andromeda has been tested only on Fedora 45 and GNOME 51, on my own
+> laptop and desktop. It patches GNOME Shell internals, so expect rough edges, and expect each
 > new GNOME release to need a new version.
 
 **Contents:** [How this was built](#how-this-was-built) · [Features](#features) ·
@@ -32,9 +32,10 @@ preferences.
 
 Andromeda was built with AI coding agents, and I want that to be clear before you install it.
 
-- **What I did:** I chose every feature, wrote or approved the spec for each one, set its design, and
-  tested it on my own laptop. I decided what ships and when. I read a lot of the code, and I also
-  judge changes by testing them.
+- **What I did:** I chose every feature, wrote or approved the spec for each one, and set its design.
+  I decided what ships and when. I read a lot of the code, and I also judge changes by testing them.
+  I've spent hundreds of hours testing it myself on my laptop and my desktop, at different
+  display scales and with an external monitor, to make it as stable as I can.
 - **What the AI did:** Anthropic's Claude Code turned my requests into specs, planned the work and
   checked each change. OpenAI's Codex wrote most of the code and reviewed changes. Together they
   wrote nearly all of the code and most of the documentation.
@@ -328,6 +329,7 @@ appear in `journalctl -f -o cat /usr/bin/gnome-shell`.
 
 - [`AGENTS.md`](AGENTS.md): engineering rules, including the GNOME Shell pitfalls this project has hit
 - [`docs/specs/`](docs/specs/README.md): one spec per feature, and the workflow for changing them
+- [VM testing](docs/vm-testing.md) on Ubuntu, CachyOS, and Silverblue
 - [`docs/branding/`](docs/branding): the logo and README art, built by `tools/branding/make.py` from
   the galaxy on the About page
 

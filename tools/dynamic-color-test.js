@@ -19,6 +19,7 @@ const {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, colorWrites, 
     readText, readTextWithEtag, stripAppBlocks, syncAdwaitaTint, writeText} = await import('../lib/appColors.js');
 const {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss} = await import('../lib/appWindowShape.js');
 const {parseShellManifest, SHELL_SNAPSHOT_VERSION} = await import('../lib/dynamicColorManifest.js');
+const {getAppMotionSettings, repairMotionJournal} = await import('../lib/motionJournal.js');
 const {hueDiff} = await import('../lib/widgets/imagePalette.js');
 const {imageByteLimit, sampleDimensions} = await import('../lib/widgets/imageSizing.js');
 const {pixbufFromImage} = await import('../lib/widgets/imagePixbuf.js');
@@ -50,6 +51,7 @@ const deps = {Gio, GLib, isUserSession, colorWrites, identitySync, io, parseShel
     Config: {PACKAGE_VERSION: '51'}, global: {}, LoginManager: {}, LiveGreeterExport: class { disable() {} },
     readGreeterTheme: () => ({}), cancelImage: cancellable => cancellable?.cancel(),
     watchStockSlideshow() {}, unwatchStockSlideshow() {}, removeReloadIconTheme() {}, setDynamicShell() {},
+    holdReducedMotion() {}, releaseReducedMotion() {}, getAppMotionSettings, repairMotionJournal,
     wantsLightShell: () => false,
     setShellVariant(light) { installedLight = light; }};
 for (const [, names, path] of source.matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/g)) {

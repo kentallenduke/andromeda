@@ -2,7 +2,7 @@
 Name:           andromeda
 Version:        1
 # Keep this in sync with metadata.json's version.
-Release:        36%{?dist}
+Release:        37%{?dist}
 Summary:        Andromeda desktop extension
 License:        GPL-3.0-only AND Apache-2.0 AND MIT AND BSD-3-Clause AND CC-BY-4.0 AND ISC AND LGPL-2.1-or-later AND Unicode-3.0
 Source0:        %{name}-%{version}.tar.gz

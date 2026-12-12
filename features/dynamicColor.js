@@ -24,6 +24,7 @@ import {syncAppColorIcons} from '../lib/appColorIcons.js';
 import {rescanAppIconTheme} from '../lib/shellIconTheme.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
 import {holdReducedMotion, releaseReducedMotion} from '../lib/reducedMotionHold.js';
+import {getAppMotionSettings, repairMotionJournal} from '../lib/motionJournal.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
 
 import {isUserSession} from '../lib/sessionMode.js';
@@ -55,7 +56,7 @@ const SHELL_SETTINGS = [
 // Kept in sync with the local import graph by tools/performance-test.js.
 const GENERATOR_FILES = [
     'features/dynamicColor.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js', 'lib/appColorIcons.js', 'lib/appColors.js',
-    'lib/appWindowShape.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
+    'lib/appWindowShape.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/motionJournal.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/retiredWallpapers.js', 'lib/sessionMode.js', 'lib/shellStyle.js',
     'lib/wallpaper.js', 'lib/wallpaperSlides.js',
@@ -2861,8 +2862,10 @@ export class DynamicColorFeature {
             this._exportMode = Main.sessionMode.currentMode;
             this._background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
             this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
-            if (isUserSession(Main.sessionMode))
+            if (isUserSession(Main.sessionMode)) {
+                this._repairAppMotion();
                 this._prepareReloadIconTheme();
+            }
         }
         this._installedTheme = null;
         this._installedSet = null;
@@ -2944,6 +2947,7 @@ export class DynamicColorFeature {
                 this._liveGreeter.disable();
                 this._liveGreeter = new LiveGreeterExport();
                 if (isUserSession(Main.sessionMode)) {
+                    this._repairAppMotion();
                     this._prepareReloadIconTheme();
                     this._resumeAppReload();
                     this._queueApply();
@@ -4438,6 +4442,17 @@ export class DynamicColorFeature {
         }).catch(e => console.warn(`andromeda: can't prepare the reload icon theme: ${e.message}`)));
     }
 
+    _repairAppMotion() {
+        if (this._appReload?.motion)
+            return;
+        holdReducedMotion();
+        try {
+            repairMotionJournal(this._settings, this._motionSettings);
+        } finally {
+            releaseReducedMotion();
+        }
+    }
+
     // GTK4's maybe_rerender_style_sheet() re-reads @imports when reduced motion
     // changes, including via the portal in Flatpaks. GTK3 has no such reload path.
     _reloadRunningApps({gtk4Changed = true, iconsChanged = false} = {}) {
@@ -4451,38 +4466,50 @@ export class DynamicColorFeature {
             };
             return;
         }
-        if (!this._motionSettings) {
-            const schema = Gio.SettingsSchemaSource.get_default()?.lookup('org.gnome.desktop.a11y.interface', true);
-            if (schema?.has_key('reduced-motion'))
-                this._motionSettings = new Gio.Settings({settings_schema: schema});
-        }
-        const settings = this._motionSettings;
+        const settings = this._motionSettings ??= getAppMotionSettings();
         const key = 'reduced-motion';
-        const motion = settings && {diverged: false};
+        // Keep a journal from a blocked restore available for the next repair.
+        const motion = settings && !this._settings.get_string('app-reload-motion') ? {diverged: false} : null;
         const reload = this._appReload = {motion, schemeOnly: false, iconsChanged};
         let ownChange = false;
+        let flipped = false;
+        let journalWritten = false;
         if (motion) {
             settings.connectObject('changed::reduced-motion', () => {
                 if (ownChange)
                     ownChange = false;
-                else
+                else if (!motion.diverged) {
                     motion.diverged = true;
+                    this._settings.reset('app-reload-motion');
+                    Gio.Settings.sync();
+                }
             }, this);
             // Read the key with the handler connected so Gio emits changes.
             motion.temporary = settings.get_string(key) === 'reduce' ? 'no-preference' : 'reduce';
             motion.before = settings.get_user_value(key);
+            // Finish writing the journal before changing the user's preference.
+            const journal = JSON.stringify({before: motion.before?.print(true) ?? null, temporary: motion.temporary});
+            if (this._settings.set_string('app-reload-motion', journal)) {
+                Gio.Settings.sync();
+                journalWritten = this._settings.get_string('app-reload-motion') === journal;
+            }
+            if (journalWritten && this._appReload === reload && !motion.diverged) {
+                holdReducedMotion();
+                ownChange = true;
+                flipped = settings.set_string(key, motion.temporary);
+                ownChange = false;
+            }
         }
-        holdReducedMotion();
-        ownChange = true;
-        const flipped = settings?.set_string(key, motion.temporary);
-        ownChange = false;
         if (this._appReload !== reload)
             return;
         if (!flipped) {
-            settings?.disconnectObject(this);
+            if (motion)
+                settings.disconnectObject(this);
             reload.motion = null;
+            if (journalWritten && !motion.diverged)
+                this._settings.reset('app-reload-motion');
             releaseReducedMotion();
-            if (iconsChanged)
+            if (gtk4Changed || iconsChanged)
                 this._reloadIconTheme(reload);
             else
                 this._finishAppReload(reload);
@@ -4508,13 +4535,24 @@ export class DynamicColorFeature {
         const settings = this._motionSettings;
         const key = 'reduced-motion';
         settings.disconnectObject(this);
-        if (!motion.diverged && settings.get_user_value(key)?.deep_unpack() === motion.temporary) {
-            if (motion.before)
-                settings.set_value(key, motion.before);
-            else
-                settings.reset(key);
+        try {
+            if (motion.diverged)
+                return;
+            if (settings.get_user_value(key)?.deep_unpack() === motion.temporary) {
+                if (motion.before)
+                    settings.set_value(key, motion.before);
+                else
+                    settings.reset(key);
+                Gio.Settings.sync();
+                if (settings.get_user_value(key)?.deep_unpack() === motion.temporary) {
+                    console.warn('andromeda: could not restore reduced motion after an app reload');
+                    return;
+                }
+            }
+            this._settings.reset('app-reload-motion');
+        } finally {
+            releaseReducedMotion();
         }
-        releaseReducedMotion();
     }
 
     _queueChromiumReload() {

@@ -29,6 +29,7 @@ import {watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '.
 import {cancelImage} from '../lib/widgets/imageData.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {shouldDisableCursorShake} from '../lib/cursorShake.js';
+import {getAppMotionSettings, repairMotionJournal} from '../lib/motionJournal.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
 import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
 
@@ -142,6 +143,8 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     let monotonicTime = 0;
     const appLifecycle = [];
     const filesComputerSyncs = [];
+    const motionRepairs = [];
+    let motionHeld = false;
     const off = new Set(['debug-motion-trace', 'setup-rerun-requested']);
     const iconReloads = [];
     const themeHandlers = new Map();
@@ -189,6 +192,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale', 'UiGroupStop',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
         'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold',
+        'holdReducedMotion', 'releaseReducedMotion', 'repairMotionJournal',
         'moveRetiredWallpapers', 'console',
         loaderSource)(isUserSession, normalizeSessionMode, Gio, glib, St, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
@@ -196,7 +200,14 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         class { enable() {} disable() {} }, class { enable() {} disable() {} }, () => {},
         {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
         shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
-        (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {}, () => {}, {log: line => logs.push(line)});
+        (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {},
+        () => {
+            assert(!motionHeld, 'the previous fallback released reduced motion');
+            motionHeld = true;
+        }, () => { motionHeld = false; }, owner => {
+            assert(motionHeld, 'the fallback repairs with reduced motion held');
+            motionRepairs.push(owner === settings);
+        }, () => {}, {log: line => logs.push(line)});
     const extension = new ExtensionClass();
     const resolve = request => {
         const entry = registry.find(item => item.path === request.path);
@@ -221,7 +232,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         request.resolve(module);
     };
     return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, filesComputerSyncs,
-        iconReloads, themeHandlers, setBoolean(key, value) {
+        iconReloads, themeHandlers, motionRepairs, setBoolean(key, value) {
             if (value)
                 off.delete(key);
             else
@@ -250,6 +261,7 @@ await wait(0);
 assert(!gdm.errors.length, `GDM runtime initialization failed: ${gdm.errors.map(error => error.message).join(', ')}`);
 assert(gdm.extension._panelEdges, 'GDM enables the shared panel edges');
 assert(!gdm.appLifecycle.length, 'GDM must never manage the app animation preference');
+assert(!gdm.motionRepairs.length, 'GDM leaves the motion journal alone');
 assert(!quickSettingsReady, 'readiness must wait for cold imports');
 assert(gdm.requests.length === gdmModuleCount && gdm.requests.every(request =>
     registry.find(entry => entry.path === request.path).modes.includes("'gdm'")),
@@ -288,6 +300,7 @@ assert(!gdm.filesComputerSyncs.length, 'GDM must never sync the Files Computer p
 const cancelled = loaderFixture('user');
 cancelled.off.add('magic-pointer-enabled');
 cancelled.extension.enable();
+assert(cancelled.motionRepairs.join() === 'true', 'a cold user enable hands the journal to the fallback before Theme colors loads');
 const cancelledReady = cancelled.extension.featureReady('taskbar').then(() => {
     throw new Error('a canceled enable must not report readiness');
 }, error => assert(error.message.includes('disabled'), 'a canceled readiness request must reject'));
@@ -306,6 +319,22 @@ assert(!cancelled.enabled.length && !cancelled.extension._features,
 cancelled.extension.enable();
 assert(cancelled.extension._features.has('taskbar') && cancelled.extension._features.has('app-drawer'),
     'warm enable must preserve synchronous feature lookup');
+assert(cancelled.extension._features.has('dynamic-color') && cancelled.motionRepairs.length === 1,
+    'a running Theme colors feature owns the startup repair');
+cancelled.setMode('unlock-dialog');
+cancelled.setMode('user');
+assert(cancelled.motionRepairs.length === 1, 'a running Theme colors feature also owns the unlock repair');
+cancelled.extension.disable();
+cancelled.off.add('dynamic-color-enabled');
+cancelled.extension.enable();
+assert(!cancelled.extension._features.has('dynamic-color') && cancelled.motionRepairs.join() === 'true,true',
+    'the user startup fallback repairs the journal once with Theme colors off');
+cancelled.setMode('unlock-dialog');
+assert(cancelled.motionRepairs.length === 2, 'locking with Theme colors off leaves the journal alone');
+cancelled.setMode('user');
+cancelled.setMode('user');
+assert(cancelled.motionRepairs.join() === 'true,true,true',
+    'the fallback repairs once on entry to user mode with Theme colors off');
 cancelled.extension.disable();
 assert(!cancelled.errors.length, 'loader lifecycle must not log errors');
 
@@ -327,6 +356,7 @@ const dictation = coldLock.requests.find(request => request.path === 'rambler.js
 coldLock.setMode('unlock-dialog');
 assert(coldLock.extension._featureTimingBatch?.reason === 'lock' && loading.has(dictation.path),
     'a lock-relevant import keeps the lock batch open');
+coldLock.resolve(coldLock.requests.find(request => request.path === 'bannerEdge.js'));
 coldLock.setBoolean('phone-enabled', false);
 coldLock.setBoolean('peripheral-battery-enabled', true);
 assert(!coldLock.extension._features.has('phone'), 'the settings signal disables Phone Link while locked');
@@ -362,18 +392,22 @@ assert(toggled.extension._features.has('app-drawer'), 'a completed import must s
 assert(await toggled.extension.featureReady('app-drawer') === toggled.extension._features.get('app-drawer'),
     'warm key toggles must expose the new enabled instance');
 const restoreBeforeLock = toggled.extension._features.get('session-restore');
-const expectedUnlockNames = toggled.extension._unlockFeatureNames().join(',');
+const userFeatures = toggled.extension._unlockFeatureNames();
+toggled.off.add('banner-edge-enabled');
 toggled.off.delete('debug-motion-trace');
 toggled.setMode('unlock-dialog');
+toggled.resolve(toggled.requests.find(request => request.path === 'bannerEdge.js'));
 await toggled.extension.featureReady();
-assert(!toggled.extension._features.has('app-drawer'), 'lock must remove the user-only feature');
+assert(!toggled.extension._features.has('app-drawer') && toggled.extension._features.has('banner-edge'),
+    'lock removes user-only features and enables banner placement without a settings key');
 assert(toggled.extension._features.get('session-restore') === restoreBeforeLock,
     'locking keeps the session recorder and its watchers alive');
 const lockTimings = toggled.extension._lastFeatureTimings;
-assert(lockTimings.reason === 'lock' && lockTimings.items.every(item => item.action === 'disable') &&
-    lockTimings.items.map(item => item.name).join(',') === expectedUnlockNames &&
-    toggled.logs.join('\n') === `andromeda: lock disable ${lockTimings.total} ms: calendar 8, app-drawer 5`,
-'lock times every removed feature and logs only calls over 2 ms in descending order');
+assert(lockTimings.reason === 'lock' &&
+    lockTimings.items.map(({name, action}) => `${action} ${name}`).join(',') ===
+        [...userFeatures.map(name => `disable ${name}`), 'enable banner-edge'].join(',') &&
+    toggled.logs.join('\n') === `andromeda: lock enable/disable ${lockTimings.total} ms: calendar disable 8, app-drawer disable 5`,
+'lock times the mode handoff and logs only calls over 2 ms in descending order');
 toggled.setMode('user');
 assert((await toggled.extension.featureReady('app-drawer')).enabled,
     'readiness after a session pop must return the recreated feature');
@@ -384,10 +418,11 @@ assert(toggled.extension._features.get('session-restore') === restoreBeforeLock,
 const unlockTimings = toggled.extension._lastFeatureTimings;
 toggled.setMode('user');
 assert(toggled.extension._lastFeatureTimings === unlockTimings && unlockTimings.reason === 'unlock' &&
-    unlockTimings.total === lockTimings.total && unlockTimings.items.every(item => item.action === 'enable') &&
-    unlockTimings.items.map(item => item.name).join(',') === expectedUnlockNames && toggled.logs.length === 2 &&
-    toggled.logs[1] === `andromeda: unlock enable ${unlockTimings.total} ms: calendar 8, app-drawer 5`,
-'unlock records one complete enable batch that survives an unchanged mode update');
+    unlockTimings.total === lockTimings.total &&
+    unlockTimings.items.map(({name, action}) => `${action} ${name}`).join(',') ===
+        ['disable banner-edge', ...userFeatures.map(name => `enable ${name}`)].join(',') && toggled.logs.length === 2 &&
+    toggled.logs[1] === `andromeda: unlock enable/disable ${unlockTimings.total} ms: calendar enable 8, app-drawer enable 5`,
+'unlock tears down lock banner placement before enabling user features and preserves the timings on a mode update');
 // Lock animation can defer the lock sync until after the session has already unlocked.
 const drawerBeforeQuickLock = toggled.extension._features.get('app-drawer');
 const syncFeatures = toggled.extension._syncFeatures;
@@ -442,6 +477,7 @@ for (const request of [...ubuntu.requests].reverse())
 await ubuntu.extension.featureReady();
 assert(ubuntu.extension._features.has('app-drawer'), 'the user feature loads in Ubuntu');
 ubuntu.setMode('unlock-dialog');
+ubuntu.resolve(ubuntu.requests.find(request => request.path === 'bannerEdge.js'));
 await ubuntu.extension.featureReady();
 assert(!ubuntu.extension._features.has('app-drawer') && ubuntu.extension._lastFeatureTimings.reason === 'lock',
     'Ubuntu lock removes the user feature and records a lock transition');
@@ -570,8 +606,9 @@ function colorFixture(holdWrites = false) {
     const requests = [];
     const writeRequests = [];
     const settingWrites = [];
+    const settingSyncs = [];
     const reloadTimers = new Map();
-    const reloadIo = {holdRead: false, reads: []};
+    const reloadIo = {holdRead: false, reads: [], onSettingsSync: null};
     const windows = [];
     const appIconRescans = [];
     let nextReloadTimer = -1;
@@ -611,7 +648,7 @@ function colorFixture(holdWrites = false) {
     const settingsDouble = (entries, defaults = new Map()) => {
         const keys = new Set([...entries.keys(), ...defaults.keys()]);
         const get = key => entries.get(key) ?? defaults.get(key);
-        const valueOf = value => ({deep_unpack: () => value});
+        const valueOf = value => typeof value === 'string' ? new GLib.Variant('s', value) : {deep_unpack: () => value};
         return signals({get_boolean: get, get_string: get, get_int: get, get_value: key => valueOf(get(key) ?? null),
             get_user_value: key => entries.has(key) ? valueOf(entries.get(key)) : null,
             set_string(key, value) {
@@ -632,10 +669,11 @@ function colorFixture(holdWrites = false) {
                     this.emit(`changed::${key}`);
             }}, name => name.startsWith('changed::') && keys.has(name.slice('changed::'.length)));
     };
-    const settings = settingsDouble(values, new Map([['icon-theme', 'Adwaita']]));
+    const settings = settingsDouble(values, new Map([['icon-theme', 'Adwaita'], ['app-reload-motion', '']]));
     const motionSettings = settingsDouble(new Map([['reduced-motion', 'no-preference']]),
         new Map([['reduced-motion', 'no-preference']]));
-    const motionSchema = {has_key: key => key === 'reduced-motion'};
+    const motionSchema = {get_key: () => ({range_check: value => ['reduce', 'no-preference'].includes(value.deep_unpack())})};
+    Object.assign(motionSettings, {settings_schema: motionSchema, is_writable: () => true});
     const login = signals({});
     const system = signals(Object.assign(new GObject.Object(), {
         high_contrast: false, notify(name) { this.emit(`notify::${name}`); },
@@ -679,10 +717,15 @@ function colorFixture(holdWrites = false) {
         return target[name];
     }});
     const deps = {isUserSession, Gio: new Proxy(Gio, {get(target, name) {
-        if (name === 'Settings')
-            return class { constructor({settings_schema: schema}) { return schema === motionSchema ? motionSettings : settings; } };
-        if (name === 'SettingsSchemaSource')
-            return {get_default: () => ({lookup: schema => schema === 'org.gnome.desktop.a11y.interface' ? motionSchema : null})};
+        if (name === 'Settings') {
+            return class {
+                static sync() {
+                    settingSyncs.push(settingWrites.length);
+                    reloadIo.onSettingsSync?.();
+                }
+                constructor() { return settings; }
+            };
+        }
         return name === 'File' ? testFile : target[name];
     }}), GLib: new Proxy(GLib, {get(target, name) {
         if (name === 'get_user_runtime_dir')
@@ -715,6 +758,8 @@ function colorFixture(holdWrites = false) {
         parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME,
         watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri,
         holdReducedMotion() {}, releaseReducedMotion() {},
+        getAppMotionSettings: () => motionSettings,
+        repairMotionJournal: (andromeda, motion) => repairMotionJournal(andromeda, motion ?? motionSettings),
         RELOAD_ICON_THEME, isChromiumWindowClass, writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme,
         async rescanAppIconTheme(fileIconsChanged, canRescan) {
             if (canRescan())
@@ -818,7 +863,7 @@ function colorFixture(holdWrites = false) {
             request.resolve();
     };
     return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings, themeParses, sliceParses,
-        settingWrites, reloadTimers, reloadIo, windows, appIconRescans, runReloadTimer, resumeReads, motionSettings, timerGLib: deps.GLib,
+        settingWrites, settingSyncs, reloadTimers, reloadIo, windows, appIconRescans, runReloadTimer, resumeReads, motionSettings, timerGLib: deps.GLib,
         apps, ctx, stock, stockFiles, config, main, system, signals, extension, put, directory, runtime, cache,
         wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
         generatorIdentity: () => generatorIdentity(extension)};
@@ -2027,11 +2072,19 @@ if (icons.query_exists(null))
     removeTree(icons);
 const aliasDir = icons.get_child(RELOAD_ICON_THEME);
 const aliasFile = aliasDir.get_child('index.theme');
-const motionFlip = [['reduced-motion', 'reduce'], ['reduced-motion', 'no-preference']];
+const motionKey = 'reduced-motion';
+const journalKey = 'app-reload-motion';
+const motionJournal = (before, temporary) => JSON.stringify({
+    before: before === null ? null : new GLib.Variant('s', before).print(true), temporary,
+});
+const motionFlip = [[motionKey, 'reduce'], [motionKey, 'no-preference']];
 const iconFlip = [['icon-theme', RELOAD_ICON_THEME], ['icon-theme', 'MoreWaita']];
 const chromiumFlip = [...motionFlip, ...iconFlip];
-const expectReloadWrites = (expected, message) => assert(JSON.stringify(reload.settingWrites) === JSON.stringify(expected),
-    `${message}. Writes: ${JSON.stringify(reload.settingWrites)}`);
+const expectWrites = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected),
+    `${message}. Writes: ${JSON.stringify(actual)}`);
+const expectSettingWrites = (expected, message) => expectWrites(reload.settingWrites, expected, message);
+const expectReloadWrites = (expected, message) =>
+    expectWrites(reload.settingWrites.filter(([key]) => key !== journalKey), expected, message);
 const setReloadMode = mode => {
     reload.main.sessionMode.currentMode = mode;
     reload.main.sessionMode.emit('updated');
@@ -2042,15 +2095,18 @@ reloader.enable();
 await colorDeadline(reload, 'prepare the Chromium alias at enable', reloader.whenIdle(), reloader);
 assert(icons.query_exists(null) && fileText(aliasFile) === moreWaitaAlias,
     'enable prepares the icons directory and alias for future Flatpak launches');
-expectReloadWrites([], 'enable with an ordinary theme leaves the setting alone');
+expectSettingWrites([], 'enable with an ordinary theme and an empty motion journal leaves settings alone');
 reload.windows.push('org.gnome.Nautilus', 'firefox');
 reloader._reloadRunningApps();
+const journalWrite = [journalKey, motionJournal('no-preference', 'reduce')];
+expectSettingWrites([journalWrite, motionFlip[0]], 'the journal is written before the GTK flip');
 reload.runReloadTimer();
-expectReloadWrites(motionFlip, 'ordinary GTK reload with no Chromium window');
+expectSettingWrites([journalWrite, ...motionFlip, [journalKey, null]], 'the GTK timeout restores motion and clears the journal');
+expectWrites(reload.settingSyncs, [1, 3], 'the journal write and the restored motion setting sync before the next write');
 assert(!reload.reloadTimers.size, 'ordinary GTK reload schedules no extra timer');
 
 for (const end of ['timeout', 'disable']) {
-    const key = 'reduced-motion';
+    const key = motionKey;
     for (const [before, edits, duringWrite] of [
         [null, []],
         ['reduce', ['reduce']],
@@ -2091,8 +2147,10 @@ for (const end of ['timeout', 'disable']) {
             reload.runReloadTimer();
         const temporary = before === 'reduce' ? 'no-preference' : 'reduce';
         const expected = edits.length ? edits : [before];
-        expectReloadWrites([[key, temporary], ...expected.map(value => [key, value])],
-            `${end}: the GTK flip honors edits ${JSON.stringify(edits)} to ${before}`);
+        const followUp = expected.map(value => [key, value]);
+        followUp.splice(1, 0, [journalKey, null]);
+        expectSettingWrites([[journalKey, motionJournal(before, temporary)], [key, temporary], ...followUp],
+            `${end}: the GTK flip honors edits ${JSON.stringify(edits)} to ${before} and clears the journal`);
         assert((reload.motionSettings.get_user_value(key)?.deep_unpack() ?? null) === expected.at(-1),
             `${end}: the expected user value survives the GTK flip`);
         assert(!reload.motionSettings.hasSignalOwner(reloader), `${end}: the GTK flip disconnects its watcher`);
@@ -2120,7 +2178,7 @@ for (const end of ['timeout', 'disable']) {
     const [{priority}] = reload.reloadTimers.values();
     // The timer is already due when the settings backend queues the two changes.
     queue(priority, reload.runReloadTimer);
-    const key = 'reduced-motion';
+    const key = motionKey;
     const settings = reload.motionSettings;
     const {emit} = settings;
     settings.emit = name => queue(GLib.PRIORITY_DEFAULT, () => emit.call(settings, name));
@@ -2130,10 +2188,102 @@ for (const end of ['timeout', 'disable']) {
     while (context.iteration(false)) {
         // Dispatch the ready timer and both notifications.
     }
-    expectReloadWrites([[key, 'reduce'], [key, 'no-preference'], [key, 'reduce']],
-        'queued settings changes preserve the user value when it matches the temporary value');
+    expectSettingWrites([journalWrite, [key, 'reduce'], [key, 'no-preference'], [key, 'reduce'], [journalKey, null]],
+        'queued settings changes preserve the user value when it matches the temporary value and clear the journal');
     reload.motionSettings.set_string(key, 'no-preference');
 }
+
+reload.settingWrites.length = 0;
+reload.settingSyncs.length = 0;
+reloader._reloadRunningApps();
+reload.motionSettings.set_string(motionKey, 'no-preference');
+reload.motionSettings.set_string(motionKey, 'reduce');
+const editedFlip = [journalWrite, motionFlip[0], motionFlip[1], [journalKey, null], motionFlip[0]];
+expectSettingWrites(editedFlip, 'the first user edit clears the journal during the flip');
+expectWrites(reload.settingSyncs, [1, 4], 'a user edit flushes the journal reset before the next edit');
+reload.newFeature()._repairAppMotion();
+assert(reload.motionSettings.get_user_value(motionKey).deep_unpack() === 'reduce',
+    'repair after a crash preserves a user choice that returned to the temporary value');
+reload.runReloadTimer();
+expectSettingWrites(editedFlip, 'startup repair and the old timer leave the user choice and cleared journal alone');
+reload.motionSettings.set_string(motionKey, 'no-preference');
+
+reload.settingWrites.length = 0;
+reloader._reloadRunningApps();
+setReloadMode('unlock-dialog');
+setReloadMode('user');
+expectSettingWrites([journalWrite, motionFlip[0]], 'lock and unlock leave this instance’s active motion flip and journal alone');
+reload.runReloadTimer();
+expectSettingWrites([journalWrite, ...motionFlip, [journalKey, null]], 'the active flip still restores on its own timeout');
+
+let blockedMotionWarnings = 0;
+GLib.log_set_writer_func((level, fields) => {
+    if ((level & GLib.LogLevelFlags.LEVEL_WARNING) &&
+        new TextDecoder().decode(fields.MESSAGE).startsWith('andromeda: could not restore reduced motion'))
+        blockedMotionWarnings++;
+    return GLib.LogWriterOutput.UNHANDLED;
+});
+for (const [end, before, restoreMethod] of [['timeout', 'no-preference', 'set_value'], ['disable', null, 'reset']]) {
+    const motion = reload.motionSettings;
+    if (before === null)
+        motion.reset(motionKey);
+    reload.settingWrites.length = 0;
+    reload.settingSyncs.length = 0;
+    reloader._reloadRunningApps();
+    const pending = motionJournal(before, 'reduce');
+    const restore = motion[restoreMethod];
+    const warningsBefore = blockedMotionWarnings;
+    motion[restoreMethod] = () => true;
+    try {
+        if (end === 'timeout')
+            reload.runReloadTimer();
+        else
+            reloader.disable();
+    } finally {
+        motion[restoreMethod] = restore;
+    }
+    assert(motion.get_user_value(motionKey)?.deep_unpack() === 'reduce' && reload.settings.get_string(journalKey) === pending,
+        `${end}: an unconfirmed restore leaves the temporary value and its journal`);
+    assert(blockedMotionWarnings === warningsBefore + 1, `${end}: a blocked restore reports one warning`);
+    expectWrites(reload.settingSyncs, [1, 2], `${end}: the restore syncs before checking whether it landed`);
+    assert(!motion.hasSignalOwner(reloader) && !reload.reloadTimers.size, `${end}: a blocked restore cleans up the watcher and timer`);
+    if (end === 'timeout') {
+        reloader._reloadRunningApps();
+        expectSettingWrites([[journalKey, pending], motionFlip[0]], 'a later reload preserves the pending journal');
+        reloader._repairAppMotion();
+    } else {
+        await colorDeadline(reload, 'disable with a pending motion journal', reloader.whenIdle(), reloader);
+        reloader.enable();
+        await colorDeadline(reload, 'enable and repair the pending motion journal', reloader.whenIdle(), reloader);
+    }
+    assert((motion.get_user_value(motionKey)?.deep_unpack() ?? null) === before && !reload.settings.get_string(journalKey),
+        `${end}: a later repair restores the original preference and clears the journal`);
+}
+
+for (const [description, journal, current, restored] of [
+    ['an explicit preference', motionJournal('reduce', 'no-preference'), 'no-preference', 'reduce'],
+    ['a changed preference', motionJournal('no-preference', 'reduce'), 'no-preference', undefined],
+    ['an unset key with the temporary default', motionJournal('reduce', 'no-preference'), null, undefined],
+    ['invalid JSON', '{', 'reduce', undefined],
+    ['invalid Variant text', JSON.stringify({before: '@i 0', temporary: 'reduce'}), 'reduce', undefined],
+    ['a value outside the schema range', motionJournal('invalid', 'reduce'), 'reduce', undefined],
+]) {
+    reloader.disable();
+    await colorDeadline(reload, 'disable before motion journal repair', reloader.whenIdle(), reloader);
+    if (current === null)
+        reload.motionSettings.reset(motionKey);
+    else
+        reload.motionSettings.set_string(motionKey, current);
+    reload.values.set(journalKey, journal);
+    reload.settingWrites.length = 0;
+    reloader = reload.newFeature();
+    reloader.enable();
+    await colorDeadline(reload, `repair the motion journal with ${description}`, reloader.whenIdle(), reloader);
+    const writes = restored === undefined ? [] : [[motionKey, restored]];
+    expectSettingWrites([...writes, [journalKey, null]], `enable clears the stale journal with ${description}`);
+    assert(!reload.reloadTimers.size, 'motion journal repair schedules no flip');
+}
+reload.motionSettings.set_string(motionKey, 'no-preference');
 
 reload.settingWrites.length = 0;
 reload.windows.push('brave-abcdef-Default');
@@ -2192,22 +2342,65 @@ expectReloadWrites(chromiumFlip, 'unlock completes the icon refresh without Chro
 
 reload.settingWrites.length = 0;
 const setMotion = reload.motionSettings.set_string;
-reload.motionSettings.set_string = () => false;
+reload.motionSettings.set_string = () => {
+    expectSettingWrites([journalWrite], 'the journal is written before a denied reduced-motion write');
+    return false;
+};
 reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
 assert(!reload.motionSettings.hasSignalOwner(reloader), 'a denied reduced-motion write disconnects its watcher');
 reload.motionSettings.set_string = setMotion;
 await colorDeadline(reload, 'refresh icons after a denied reduced-motion write', reloader.whenIdle(), reloader);
 reload.runReloadTimer();
-expectReloadWrites(iconFlip, 'an unavailable reduced-motion flip still allows the icon refresh');
+expectSettingWrites([journalWrite, [journalKey, null], ...iconFlip],
+    'a denied reduced-motion write clears the journal and still allows the icon refresh');
+
+reload.settingWrites.length = 0;
+const setReloadString = reload.settings.set_string;
+reload.settings.set_string = function (key, value) {
+    return key !== journalKey && setReloadString.call(this, key, value);
+};
+reloader._reloadRunningApps();
+reload.settings.set_string = setReloadString;
+expectReloadWrites([], 'a denied journal write prevents an unjournaled motion flip');
+assert(!reload.reloadTimers.size && !reload.motionSettings.hasSignalOwner(reloader),
+    'a denied journal write leaves no timer or motion watcher');
+
+reload.settingWrites.length = 0;
+reload.settingSyncs.length = 0;
+reload.reloadIo.onSettingsSync = () => reload.values.delete(journalKey);
+try {
+    reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
+} finally {
+    reload.reloadIo.onSettingsSync = null;
+}
+expectWrites(reload.settingSyncs, [1], 'an accepted journal write syncs before deciding whether to flip');
+assert(!reload.reloadTimers.size && !reload.motionSettings.hasSignalOwner(reloader),
+    'a lost journal write leaves no motion timer or watcher');
+await colorDeadline(reload, 'refresh icons after a lost journal write', reloader.whenIdle(), reloader);
+reload.runReloadTimer();
+expectSettingWrites([journalWrite, ...iconFlip], 'a lost journal write skips motion and still refreshes icons');
 reload.windows.push(brave);
 
 reload.settingWrites.length = 0;
-const setIconTheme = reload.settings.set_string;
-reload.settings.set_string = () => false;
+reload.reloadIo.onSettingsSync = () => reload.values.delete(journalKey);
+try {
+    reloader._reloadRunningApps({gtk4Changed: true, iconsChanged: false});
+} finally {
+    reload.reloadIo.onSettingsSync = null;
+}
+await colorDeadline(reload, 'select the Chromium alias after failed journal readback', reloader.whenIdle(), reloader);
+expectSettingWrites([journalWrite, iconFlip[0]], 'a GTK4-only update with a lost journal still selects the alias for Chromium');
+reload.runReloadTimer();
+expectSettingWrites([journalWrite, ...iconFlip], 'the Chromium round trip after failed journal readback leaves reduced motion untouched');
+
+reload.settingWrites.length = 0;
+reload.settings.set_string = function (key, value) {
+    return key !== 'icon-theme' && setReloadString.call(this, key, value);
+};
 reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
 reload.runReloadTimer();
 await colorDeadline(reload, 'complete the reload after a denied alias selection', reloader.whenIdle(), reloader);
-reload.settings.set_string = setIconTheme;
+reload.settings.set_string = setReloadString;
 expectReloadWrites(motionFlip, 'a denied icon theme write still completes the app reload');
 assert(!reload.appIconRescans.length && !reload.reloadTimers.size && !reloader._appReload,
     'a denied alias write clears the reload without a duplicate rescan');
@@ -2341,6 +2534,8 @@ for (const [theme, restored] of [['MoreWaita', 'MoreWaita'], [RELOAD_ICON_THEME,
 }
 
 await colorDeadline(reload, 'write the saved alias before locked startup', writeReloadIconTheme('MoreWaita'));
+reload.motionSettings.set_string(motionKey, 'reduce');
+reload.values.set(journalKey, motionJournal(null, 'reduce'));
 reload.settingWrites.length = 0;
 reload.values.set('icon-theme', RELOAD_ICON_THEME);
 setReloadMode('unlock-dialog');
@@ -2348,15 +2543,17 @@ reloader = reload.newFeature();
 reloader.enable();
 reloader._reloadRunningApps();
 await colorDeadline(reload, 'enable while locked with a stale alias', reloader.whenIdle(), reloader);
-expectReloadWrites([], 'the lock screen does not flip or repair app reload settings');
+expectSettingWrites([], 'the lock screen leaves the stale app reload settings alone');
 reloader.disable();
 await colorDeadline(reload, 'disable while locked with a stale alias', reloader.whenIdle(), reloader);
 assert(!reload.reloadTimers.size && aliasFile.query_exists(null), 'disable retains the active alias for later recovery');
 reloader.enable();
 setReloadMode('user');
 await colorDeadline(reload, 'repair the stale alias on unlock', reloader.whenIdle(), reloader);
-expectReloadWrites([['icon-theme', 'MoreWaita']], 'unlock repairs a stale alias without flipping');
+expectSettingWrites([[motionKey, null], [journalKey, null], ['icon-theme', 'MoreWaita']],
+    'unlock restores an originally unset motion preference, clears the journal and repairs the stale alias');
 assert(!reload.reloadTimers.size, 'unlock repair schedules no flip');
+reload.motionSettings.set_string(motionKey, 'no-preference');
 
 for (const changeDuringRead of ['lock', 'theme']) {
     setReloadMode('unlock-dialog');
@@ -2606,7 +2803,8 @@ const reachStSettings = new TestIconSettings();
 const {ReachFeature, ReachIconThemeReload} = new Function('isUserSession', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
     'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
-    'holdReducedMotion', 'releaseReducedMotion', 'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME',
+    'holdReducedMotion', 'releaseReducedMotion', 'getAppMotionSettings', 'repairMotionJournal',
+    'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME',
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
     shellIconThemeSource + '\n' +
@@ -2623,7 +2821,7 @@ const {ReachFeature, ReachIconThemeReload} = new Function('isUserSession', 'Gio'
         assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
     }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow,
-    () => {}, () => {}, parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME);
+    () => {}, () => {}, getAppMotionSettings, repairMotionJournal, parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME);
 const deferred = () => {
     let resolve;
     const promise = new Promise(done => (resolve = done));

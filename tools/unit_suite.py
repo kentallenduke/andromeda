@@ -27,7 +27,7 @@ PYTHON_TESTS = (
     'motion/analyze-test.py', 'probe/runner-test.py', 'probe-sweep-test.py', 'stash-sandbox-host-test.py',
     'update-worker-test.py', 'admin-install-update-test.py', 'publish-dev-test.py',
     'release-stable-test.py', 'promote-test.py',
-    'rambler-cleanup-test.py', 'rambler-helper-test.py', 'install-test.py',
+    'rambler-cleanup-test.py', 'rambler-helper-test.py', 'install-test.py', 'vm-kit-test.py',
 )
 # The helper and packaging tests stage installs without root. They ran only by hand and rotted twice
 # (11-23, 12-08) before they joined the suite.

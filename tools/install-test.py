@@ -37,7 +37,7 @@ PACKAGE_COMMANDS = {
     ],
     'apt-get': [
         'apt-get update',
-        'apt-get install -y meson libglib2.0-bin python3 gjs cargo rustc gcc python3-cairo python3-gi gir1.2-rsvg-2.0 '
+        'apt-get install -y meson libglib2.0-bin python3 gjs cargo rustc gcc python3-cairo python3-gi python3-gi-cairo gir1.2-rsvg-2.0 '
         'python3-numpy python3-pil gstreamer1.0-plugins-good gstreamer1.0-pipewire git curl iw nftables',
     ],
 }
