@@ -336,10 +336,6 @@ appear in `journalctl -f -o cat /usr/bin/gnome-shell`.
 Some internal names, such as settings keys, file names and CSS classes, still use older names for
 features (`magic-pointer`, `tote`, `quick-insert`, `chromeos-`).
 
-## Credits
-
-UX/UI feedback: Kent Duke, Justin W, Shane C, Brynn N, Kevin D and Kaden.
-
 ## License
 
 Andromeda's own code is GPL-3.0-or-later. The combined distribution with the Quick Share protocol
@@ -349,3 +345,5 @@ port is GPL-3.0-only, as required by the port's license. See [`LICENSE`](LICENSE
 Andromeda is an independent project. It is not affiliated with or endorsed by Google, OpenAI,
 Anthropic, or the GNOME Foundation. Android, ChromeOS, Gemini, ChatGPT, Claude and GNOME are
 trademarks of their respective owners.
+
+Shout-out to Justin W, Shane C, Brynn N, Kevin D and Kaden B for their UX/UI feedback. Thank you!
