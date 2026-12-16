@@ -4,6 +4,9 @@ Status: final (Rev 9, 2026-11-10: blur only where the Googlebook blurs: lock, lo
 the taskbar and the drawer are opaque). Probed by `PROBE_MODE=blur`,
 `blur-motion`, `blur-perf` and `popup-ink` (nested shell, `tools/nested.sh --probe <mode>`).
 
+Since 2026-12-15 menus and panels can be glass again as an option that is off by default: spec 136. This spec's opaque look is what
+everyone gets with it off.
+
 ## Why
 Our grouped menus are "fragmented": each item is its own card with a 2 px gap and 4 px inner
 corners (Android 16 / Material 3 Expressive). On screen the cards overlap and the corner

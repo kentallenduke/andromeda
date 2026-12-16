@@ -3,7 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {DESKTOP_PITCH, arrange, toDisplay, fromDisplay, defaultLayout, placeDrives, DesktopStore, enumerate, freeCell, gridSize, legacyGridSize, io, keepBothName, overlaps,
-    desktopHost, setDesktopHost, watchDesktop} from '../lib/desktopStore.js';
+    desktopHost, setDesktopHost, watchDesktop, isRegularFile, REGULAR_FILE_TIMEOUT} from '../lib/desktopStore.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -603,5 +603,44 @@ try {
     file.delete(null);
     file.get_parent().delete(null);
     fixture.delete(null);
+}
+{
+    // A file on a stalled mount never answers: the check gives up after REGULAR_FILE_TIMEOUT, and a cancel ends the
+    // wait at once (spec 16, v45).
+    const tokens = [];
+    const stalled = {query_info_async(...args) { tokens.push(args[3]); }};
+    const elapsed = async promise => {
+        const start = GLib.get_monotonic_time();
+        const value = await promise;
+        return [value, (GLib.get_monotonic_time() - start) / 1000];
+    };
+    const [late, waited] = await elapsed(isRegularFile(stalled, null));
+    assert(late === false && waited >= REGULAR_FILE_TIMEOUT - 50 && waited < REGULAR_FILE_TIMEOUT + 1500,
+        'a stalled wallpaper file counts as missing after the timeout');
+    assert(tokens.length === 1 && tokens[0].is_cancelled(), 'the deadline cancels the stalled query itself');
+    const cancellable = new Gio.Cancellable();
+    const pending = elapsed(isRegularFile(stalled, cancellable));
+    const other = isRegularFile(stalled, cancellable);
+    assert(tokens.length === 3 && tokens[1] !== cancellable && tokens[1] !== tokens[2] &&
+        !tokens[1].is_cancelled() && !tokens[2].is_cancelled(), 'each query has its own live token');
+    cancellable.cancel();
+    assert(tokens[1].is_cancelled() && tokens[2].is_cancelled(), "the caller's cancel reaches every pending query");
+    const [canceled, quick] = await pending;
+    assert(canceled === false && await other === false && quick < 500,
+        'a canceled load stops waiting for a stalled file at once');
+    const spent = new Gio.Cancellable();
+    spent.cancel();
+    assert(await isRegularFile(stalled, spent) === false && tokens[3].is_cancelled(),
+        'a query started after the cancel is canceled from the start');
+    let answered = null;
+    const prompt = {query_info_async(...args) { answered = args; args[4](null, 'result'); },
+        query_info_finish: () => ({get_file_type: () => Gio.FileType.REGULAR})};
+    const deadline = new Gio.Cancellable();
+    assert(await isRegularFile(prompt, deadline) === true && !answered[3].is_cancelled(),
+        'an answered query keeps its token and its answer');
+    deadline.cancel();
+    assert(!answered[3].is_cancelled(), "a later cancel no longer reaches a finished query's token");
+    assert(await isRegularFile(Gio.File.new_for_path('/etc/os-release'), null) &&
+        !await isRegularFile(Gio.File.new_for_path('/etc'), null), 'a regular file passes and a directory does not');
 }
 print(`desktop-store: ${checks} checks passed`);

@@ -1,5 +1,12 @@
 # 32 Desktop widgets and the widget picker
 
+## Rev 31 (2026-12-12): a finished timer shows full-size digits
+
+Running digits are small because +1m sits beside them. When the timer reached zero, the card kept painting "00:00"
+at that small size, although +1m was gone: the face was painted before the new allocation and nothing painted it
+again. A new allocation that moves or resizes the digits or the label now repaints the face. A finished timer's
+digits are as large as a paused one's.
+
 ## Rev 30 (2026-11-13): timer and alarm sounds follow the sound theme (Ocean)
 
 User: "Use Ocean theme for the timer/widgets/clock/alarms as well." The user's sound theme is KDE's Ocean

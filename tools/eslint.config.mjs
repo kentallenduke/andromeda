@@ -18,4 +18,16 @@ export default [{
         'no-dupe-else-if': 'error', 'no-duplicate-case': 'error', 'no-empty-pattern': 'error', 'no-unused-private-class-members': 'warn',
         'no-restricted-globals': ['error', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'fetch'],
     },
+}, {
+    // Shell code never waits for dconf: a sign-out can stop dconf-service first, and systemd then kills the frozen Shell.
+    // dconf stores one process's writes in order without it. These files run in their own processes.
+    files: ['**/*.js'],
+    ignores: ['tools/**', 'tips/**', 'lib/uninstall.js', 'lib/updatePreferences.js'],
+    rules: {
+        'no-restricted-syntax': ['error', {
+            selector: 'MemberExpression:matches([property.name="sync"], [property.value="sync"])' +
+                ':matches([object.name="Settings"], [object.property.name="Settings"], [object.property.value="Settings"])',
+            message: 'Gio.Settings.sync() blocks Shell until dconf answers.',
+        }],
+    },
 }];

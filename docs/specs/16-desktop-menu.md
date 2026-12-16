@@ -398,9 +398,18 @@ Rev 6's 140 / 58 × 70 dp previews with 20 dp corners.
   reduced to a pill on narrow items. Each item is a **mask**: the image keeps the large item's
   centered cover crop, so the medium and small items show the middle of the picture, never a
   squeezed one. The rounded clip follows the mask (`min(28, w/2, h/2)`).
-- The current wallpaper is the large first item with the check badge; **every** other distinct
-  wallpaper from `gnome-background-properties` follows in list order (33 here). Only the visible
-  items and one on either side are decoded, as they come into reach.
+- The current wallpaper is the large first item with the check badge. Other distinct wallpapers
+  from `gnome-background-properties` follow in list order. The picker adds an entry only when its
+  light file and any specified dark file are regular files (a symlink counts by its target; a
+  directory or a missing file doesn't), and drops the others one by one. It asks with
+  `isRegularFile()` from `lib/desktopStore.js`, which queries `standard::type` asynchronously, so a path on a
+  stalled mount can't block Shell. Each query has its own cancellable. An answer slower than
+  `REGULAR_FILE_TIMEOUT` (2 s) counts as missing and cancels that query, so one stalled file can't hold back the
+  list; canceling the feature's cancellable cancels every pending query and ends the wait at once. The list can
+  arrive while the menu is open: that opening keeps the carousel it started with, so the focused item survives,
+  and the close applies the new list. An entry with only a
+  light file uses it in both schemes. Only the visible items and one on either side are decoded, as they come
+  into reach.
 - Keylines: zero-width anchors just outside both ends, so items shrink against the row's edges
   as they leave. Items between keylines interpolate x and width; blends keep every 8 dp gap. Once
   the last three wallpapers fill the row it stops sliding and the large keyline moves instead:

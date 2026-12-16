@@ -5,7 +5,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
-import St from 'gi://St';
+import St from '../lib/st.js';
 import Gettext from 'gettext';
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -25,6 +25,7 @@ import {supportsDarkText, wallpaperRegion} from './statusBar.js';
 import {makeSwipeDismissable} from './swipeDismiss.js';
 import {removeWallpaperBlur} from '../lib/wallpaperBlur.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
+import {sessionExit} from '../lib/sessionExit.js';
 import {WeatherBadge} from '../lib/weather.js';
 import {GlanceBadge} from '../lib/clockFormat.js';
 import {retainGlanceSource} from '../lib/glanceSource.js';
@@ -147,16 +148,17 @@ class LockScreenLayout extends Clutter.LayoutManager {
         // Back at the bottom start, then background authentication methods as in GNOME.
         let start = 0;
         for (const actor of [dialog._authIndicatorButton]) {
-            if (!actor.visible)
+            if (!actor?.visible)
                 continue;
             const [, , w, h] = actor.get_preferred_size();
             place(actor, rtl ? width - start - w : start, height - h, w, h);
             start += w;
         }
         // Login options and Switch User at the bottom end.
-        if (dialog._bottomButtonGroup.visible) {
-            const [, , w, h] = dialog._bottomButtonGroup.get_preferred_size();
-            place(dialog._bottomButtonGroup, rtl ? 0 : width - w, height - h, w, h);
+        const buttons = dialog._bottomButtonGroup ?? dialog._menuButtons;
+        if (buttons.visible) {
+            const [, , w, h] = buttons.get_preferred_size();
+            place(buttons, rtl ? 0 : width - w, height - h, w, h);
         }
 
         lock.queueSample();
@@ -277,7 +279,7 @@ class LockScreen {
         this._glanceSource = glanceSource;
         this._glance = new GlanceBadge('chromeos-lock-date chromeos-lock-weather');
         this.date.get_parent().add_child(this._glance.actor);
-        glanceSource.connectObject('changed', () => this._syncClock(), this);
+        glanceSource.connectObject('changed', () => this._syncGlance(), this);
         dialog._clock._hint.hide();
 
         for (const actor of [this.large, this.lockIcon, this.charging])
@@ -408,7 +410,7 @@ class LockScreen {
             this._watchBackgroundChild(child);
         this._queueLiveBackground();
         this._syncLargeSize();
-        this._syncClock();
+        this._syncGlance();
         this._stopWallpaper = watchLockWallpaper(wallpaper => this._loadWallpaper(wallpaper));
         this.syncProgress(dialog._adjustment.value);
         this.syncBlur();
@@ -419,7 +421,7 @@ class LockScreen {
         // Keep the card, wallpaper, scrim and veil out of the outgoing UI stage.
         const clock = [this.large];
         const chips = [this.dialog._notificationsBox, this.lockIcon, this.charging,
-            this.dialog._bottomButtonGroup, this.dialog._authIndicatorButton];
+            this.dialog._bottomButtonGroup ?? this.dialog._menuButtons, this.dialog._authIndicatorButton].filter(Boolean);
         return {clock, chips, backdrop: [this.dialog._backgroundGroup, this._scrim, this._veil, this._card],
             content: [this.dialog._promptBox, this.backButton, this.signInButton, ...clock, ...chips]};
     }
@@ -776,13 +778,17 @@ class LockScreen {
         this.charging.visible = charging;
     }
 
+    _syncGlance() {
+        const texts = this._glanceSource.current;
+        this._glance.sync(texts.lockTitle, texts.lockStatus, texts.lockIcon);
+        this._weather.setSuppressed(!!texts.lock);
+        this._syncClock();
+    }
+
     _syncClock() {
         if (!this._alive || !this.dialog.get_stage())
             return;
-        const texts = this._glanceSource.current;
-        const glance = texts.lock;
-        this._glance.sync(texts.lockTitle, texts.lockStatus);
-        this._weather.setSuppressed(!!glance);
+        const glance = this._glanceSource.current.lock;
         const now = syncCurtainClock(this._curtain, this._interface, this._weather, glance);
         for (const state of this._rows.values())
             this._syncRowTimes(state, now);
@@ -806,6 +812,9 @@ class LockScreen {
             actor.set_size(global.screen_width, global.screen_height);
         sizeCurtain(this._curtain, Main.layoutManager.primaryMonitor, this._themeContext.scale_factor);
         syncBouncerCard(this._card, Main.layoutManager.primaryMonitor, this._noBlur);
+        // Hide the card when its geometry disappears while the exit owns opacity and scale.
+        if (!this._card._geometry)
+            this._card.visible = false;
         syncCurtainVeil(this._veil, this._palette, this._card._geometry);
         for (const prompt of this.dialog._promptBox.get_children()) {
             if (prompt instanceof AuthPrompt && prompt._chromeosTitle)
@@ -839,7 +848,7 @@ class LockScreen {
     // The clock moves aside while anything (notifications or media) shows on the lock screen.
     // The notifications themselves hide while the password prompt is up.
     _syncNotifications() {
-        if (!this._alive || !this.dialog.get_stage())
+        if (!this._alive || !this.dialog.get_stage() || sessionExit.holdsLockPage(this.dialog))
             return;
         const notifications = this.dialog._notificationsBox;
         const visible = this._notificationList.visible && this._root > 0;
@@ -859,7 +868,7 @@ class LockScreen {
     // progress runs from the lock screen (0) to the bouncer (1). Which way the transition
     // started picks Android's to- or from-bouncer choreography.
     syncProgress(progress) {
-        if (!this._alive || !this.dialog.get_stage())
+        if (!this._alive || !this.dialog.get_stage() || sessionExit.holdsLockPage(this.dialog))
             return;
         const p = this._progress = clamp(progress);
         const dialog = this.dialog;
@@ -875,8 +884,9 @@ class LockScreen {
             scale_y: 1,
             translation_y: state.translation,
         });
-        for (const actor of [dialog._bottomButtonGroup, dialog._authIndicatorButton, this.backButton, this.signInButton, this._card])
-            actor.set({opacity, scale_x: 1, scale_y: 1});
+        for (const actor of [dialog._bottomButtonGroup ?? dialog._menuButtons, dialog._authIndicatorButton,
+            this.backButton, this.signInButton, this._card])
+            actor?.set({opacity, scale_x: 1, scale_y: 1});
         this.backButton.translation_y = this.signInButton.translation_y = dialog._promptBox.translation_y;
         this._card.visible = !!this._card._geometry && p > 0;
         this.backButton.reactive = this.backButton.can_focus = p > 0;
@@ -1068,9 +1078,11 @@ class LockScreen {
         dialog._activePage = dialog._clock;
         this._fromBouncer = true;
         // Paint the incoming clock/notification surfaces before starting the timer.
-        this.large.opacity = this.lockIcon.opacity = 1;
-        if (this._notificationList.visible)
-            dialog._notificationsBox.set({visible: true, opacity: 1});
+        if (!sessionExit.holdsLockPage(dialog)) {
+            this.large.opacity = this.lockIcon.opacity = 1;
+            if (this._notificationList.visible)
+                dialog._notificationsBox.set({visible: true, opacity: 1});
+        }
         this._afterPromptPaint(() => this._ease(0, FROM_BOUNCER_TIME,
             () => dialog._maybeDestroyAuthPrompt()));
     }
@@ -1390,12 +1402,14 @@ export class LockScreenFeature {
             if (!notificationPrototype) {
                 notificationPrototype = Object.getPrototypeOf(box);
                 for (const method of ['_addPlayer', '_removePlayer']) {
+                    // stock: ui/unlockDialog.js NotificationsBox
                     this._injections.overrideMethod(notificationPrototype, method,
                         original => function (...args) {
                             if (!creatingDialog && !notificationLocks.has(this))
                                 return original.call(this, ...args);
                         });
                 }
+                // stock: ui/unlockDialog.js NotificationsBox
                 this._injections.overrideMethod(notificationPrototype, '_showSource',
                     original => function (source, ...args) {
                         notificationLocks.get(this)?.prepareRowRebuild(source);
@@ -1439,7 +1453,7 @@ export class LockScreenFeature {
                 const lock = feature._enabled && locks.get(this);
                 if (!lock)
                     return original.call(this, progress);
-                if (!this.get_stage())
+                if (!this.get_stage() || sessionExit.holdsLockPage(this))
                     return;
                 // A late page transition must not repaint the outgoing bouncer
                 // over the desktop. User input during lock entry ends its stages.

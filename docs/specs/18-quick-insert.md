@@ -172,15 +172,24 @@ recent use breaks ties.
 `insertText(text, {window, files})` runs after the popup has closed and the modal is popped:
 1. Wait (up to 300 ms, polling each frame) until `global.display.focus_window` is the
    remembered window again. If focus went to another window, don't insert anything.
-2. If `Main.inputMethod.currentFocus` is set: `Main.inputMethod.commit(text)` (what the
-   on-screen keyboard does for Wayland clients with text-input).
-3. Otherwise (X11 clients, Chromium without its IME flag, Qt without text-input): paste.
+2. Wait up to 300 ms for `Main.inputMethod.currentFocus` to be the client's, then
+   `Main.inputMethod.commit(text)` (what the on-screen keyboard does for Wayland clients with
+   text-input). Shell's own focus (`ClutterTextInputFocus`) doesn't count: it stays behind when the
+   popup's entry closes, and a commit to it is lost (2026-12-14). It counts only while a Shell actor has
+   key focus, so dictation into Andromeda's own fields keeps working. Quick Insert drops the insertion
+   when `Main.modalCount` is non-zero at any point of the wait: a popup opened meanwhile (Drop-in
+   reopened, the launcher) has key focus and its entry would get the commit.
+3. Otherwise (X11 clients, Chromium without its IME flag, Qt without text-input, GTK apps with
+   `GTK_IM_MODULE=ibus`): paste, unless focus moved or a popup opened during the wait.
    Save the current text clipboard (`get_text`), set ours, press Ctrl+V with the clipboard
    feature's virtual keyboard approach (Ctrl+Shift+V for terminals: wm_class matching
    ptyxis, gnome-terminal, kgx, console, kitty, alacritty, foot, wezterm, konsole, xterm,
    tilix, terminator, blackbox), then 500 ms later restore the saved text if the clipboard
    still holds ours. Tell the clipboard feature to ignore this copy (a module-level
    "ignore next owner change carrying this text" token), so it doesn't enter the history.
+   A clipboard with no text is put back too (2026-12-14) when it offers `image/png` (kept as PNG) or
+   a single format (kept as it is, so a JPEG-only copy stays JPEG), up to 32 MB. A copy with text and
+   other formats comes back as its text only, and other multi-format copies aren't put back.
 4. Files: put `text/uri-list` (`file:///…\r\n`) on the clipboard and paste (no restore).
    Images from the clipboard history: re-set their original mime + bytes and paste.
 Record the inserted emoji/symbol in the recents (max 24) in
@@ -409,3 +418,11 @@ existing fields and buttons. The entries follow docs/st-gjs-gotchas.md: not edit
 - Host test for lib/snippets.js: parse, bad file, limits, name fallback, ranking, save failure, order.
 - Probe `quickInsertSnippets`: create, search in All, insert into the test window, edit, delete with the second press, Escape keeps the old text, the sheet stays in
   the work area at Large Text. Its snippets file lives in the probe's own data dir.
+
+## *Rev 2026-12-12* A held shortcut opens once
+Holding the shortcut sent key repeats, and each repeat opened or closed the panel again, so it could end up closed. The
+shortcut now ignores key repeat (`Meta.KeyBindingFlags.IGNORE_AUTOREPEAT`), like dictation and rewriting. Same change for
+the Magic Pointer shortcut (spec 13) and the clipboard shortcut (spec 128).
+
+## *Rev 2026-12-14* Rewrite selected text (user decision)
+Quick Insert offers to rewrite the text you just selected, when a local model is ready. Rows, page and behavior: [spec 126 Rev 1](126-rewrite-selected-text.md). Without a fresh selection nothing here changes.

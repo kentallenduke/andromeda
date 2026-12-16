@@ -1,4 +1,5 @@
 // Headless, offline checks: gjs -m tools/web-suggestions-test.js
+import {glassFor, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {settingsIconFixture, cleanSettingsIconFixture} from './settings-icon-test-utils.js';
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
@@ -8,6 +9,7 @@ import Soup from 'gi://Soup?version=3.0';
 import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
 import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
+import {DrawerRowPool} from '../lib/drawerRowPool.js';
 import {compareNames} from '../lib/drawerLayout.js';
 import {Dictionary, parseDictionaryQuery} from '../lib/dictionary.js';
 import {parseRequirements, requirementsMet, SETTINGS_INDEX, settingsSearchItems} from '../lib/settingsIndex.js';
@@ -145,6 +147,7 @@ const idle = () => new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_ID
     return GLib.SOURCE_REMOVE;
 }));
 const stageSignals = new Map();
+let frameKicks = 0;
 let signalId = 0;
 const stage = {key_focus: null, queue_redraw() {},
     connect(signal, callback) { stageSignals.set(++signalId, {signal, callback}); return signalId; },
@@ -164,15 +167,24 @@ class Actor {
         this.signalOwners = new Map();
         this.destroyCallbacks = [];
         this.accessibleStates = new Set();
+        this.visible = true;
         this.can_focus = false;
         this.allocation = {y1: 0, y2: 0};
         Object.assign(this, params);
+        if (this.layout_manager)
+            this.layout_manager.container = this;
         if (params.child)
             this.add_child(params.child);
     }
     add_child(child) { this.children.push(child); child.parent = this; }
     insert_child_at_index(child, index) { this.children.splice(index, 0, child); child.parent = this; }
     get_child_at_index(index) { return this.children[index]; }
+    ensure_style() {
+        assert(!this.destroyed && (this === drawer._results || drawer._results.contains(this)) &&
+            !drawer._results.visible && !drawer.isOpen, 'style only the hidden, attached results');
+        this.styledParent = this.get_parent();
+        this.styledClasses = this.style_class;
+    }
     get first_child() { return this.children[0] ?? null; }
     set_child_at_index(child, index) {
         this.children.splice(this.children.indexOf(child), 1);
@@ -193,6 +205,7 @@ class Actor {
             stage.key_focus = null;
         this.children.splice(this.children.indexOf(child), 1);
         child.parent = null;
+        child.styledParent = null;
     }
     contains(child) { return this.children.some(item => item === child || item.contains(child)); }
     destroy_all_children() { for (const child of [...this.children]) child.destroy(); }
@@ -232,6 +245,9 @@ class Actor {
         }
     }
     emit(name, ...args) { return this.signals.get(name)?.(this, ...args); }
+}
+class IconPlate extends Actor {
+    setParked(parked) { this.parked = parked; }
 }
 class Menu extends Actor {
     constructor(sourceActor, alignment, side) {
@@ -311,18 +327,37 @@ const activatedWindows = [];
 let searchWindows = [], windowListReads = 0;
 let lightShell = false;
 let loadedProviders = [];
+let defaultBrowser = null;
 const pendingMenuDestruction = [];
 const drawerSt = {Button: Actor, BoxLayout: Actor, Widget: Actor, Icon: Actor, Bin: Actor, Label, Side: {TOP: 0},
     Settings: {get: () => ({enable_animations: false})}};
-const drawerClutter = {ActorAlign: {CENTER: 1, FILL: 2, END: 3, START: 4}, Orientation: {VERTICAL: 1}, BUTTON_PRIMARY: 1,
+const warmStyleSlice = new Function('St', 'GLib', `${plain('lib/styleWarmup.js')}\nreturn warmStyleSlice;`)(drawerSt, GLib);
+const drawerClutter = {Actor, ActorAlign: {CENTER: 1, FILL: 2, END: 3, START: 4}, Orientation: {VERTICAL: 1}, BUTTON_PRIMARY: 1,
     RequestMode: {HEIGHT_FOR_WIDTH: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
-    GridLayout: class { attach() {} },
+    GridLayout: class {
+        constructor() { this.cells = new WeakMap(); }
+        attach(actor, left, top, width, height) {
+            Object.assign(this.get_child_meta(this.container, actor), {left_attach: left, top_attach: top, width, height});
+            this.container.add_child(actor);
+        }
+        get_child_meta(_group, actor) {
+            if (!this.cells.has(actor))
+                this.cells.set(actor, {left_attach: -1, top_attach: -1, width: 1, height: 1,
+                    set_property(name, value) { this[name.replace('-', '_')] = value; }});
+            return this.cells.get(actor);
+        }
+    },
     EventType: {KEY_PRESS: 1}, EventFlags: eventFlags, KEY_Down: 2, KEY_Up: 3, KEY_Return: 4, KEY_space: 5, KEY_KP_Enter: 6,
     keysym_to_unicode: key => key === 5 ? 32 : 0,
     ModifierType: {SHIFT_MASK: 1, CONTROL_MASK: 4, MOD1_MASK: 8, SUPER_MASK: 1 << 26},
     EVENT_STOP: true, EVENT_PROPAGATE: false, TextDirection: {RTL: 1}};
 const pango = {EllipsizeMode: {NONE: 0}, WrapMode: {WORD_CHAR: 1}};
 const copies = [];
+const drawerAtk = {Role: {TOGGLE_BUTTON: 2, COMBO_BOX: 3, REDUNDANT_OBJECT: 84},
+    StateType: {HORIZONTAL: 1, CHECKED: 2}};
+const resultHelpers = source.slice(source.indexOf('function childStop('), source.indexOf('const DrawerRoot'));
+const settledRows = new WeakSet();
+const settledDeskPillVisibility = new WeakMap();
 class DictionaryButton extends Actor {
     constructor(...args) { super(); this._init(...args); }
     _init(properties) {
@@ -339,26 +374,26 @@ const [DrawerDictionary, DrawerDictionaryCard] = new Function('Clutter', 'Gio', 
     drawerClutter, Gio, GLib, {registerClass: klass => klass}, pango, {...drawerSt, Button: DictionaryButton,
         ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({set_text: (_type, text) => copies.push(text)})}},
     actor => actor, Dictionary, parseDictionaryQuery);
-const AppDrawerFeature = new Function('isUserSession', 'Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
+const [AppDrawerFeature, addResultStops] = new Function('isUserSession', 'Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
     'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'settingsSearchItems', 'parseRequirements',
     'requirementsMet', 'hasNautilusPythonAsync',
     'appIcon', 'settingsIcon', 'PopupMenu', 'stableTree',
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
     'wantsLightClass', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
     'DrawerDictionaryCard', 'parseDictionaryQuery', 'fold', 'indexText', 'indexItem', 'matchIndex', 'markUsed',
-    'isSearchWindow', 'matchWindows', 'windowDeskLabel',
+    'isSearchWindow', 'matchWindows', 'windowDeskLabel', 'IconPlate', 'kickFrame', 'warmStyleSlice', 'settleChildStyles',
+    'glassFor', 'unregisterGlassProvider',
     `${plain('lib/quickSettingsOpen.js')}\n${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
     source.match(/^export (function compareApps[\s\S]*?^})/m)[1] + '\n' +
-    source.match(/^function resultSubtitle[\s\S]*?^}/m)[0] + '\n' +
-    source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'return class'))(
+    resultHelpers + source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'class') +
+    '\nreturn [AppDrawerFeature, addResultStops];')(
     isUserSession, {Cancellable: Gio.Cancellable, Settings: ForeignSettings, File: Gio.File, FileIcon: Gio.FileIcon,
         AppInfo: {async get_default_for_uri_scheme_async(scheme, cancellable) {
             assert(scheme === 'https' && cancellable instanceof Gio.Cancellable, 'browser prewarm uses cancellable I/O');
-            return null;
+            return defaultBrowser;
         },
         launch_default_for_uri: uri => webSearches.push(uri)}, icon_new_for_string: path => path},
-    GLib, drawerSt, drawerClutter,
-    {Role: {TOGGLE_BUTTON: 2, COMBO_BOX: 3}, StateType: {HORIZONTAL: 1, CHECKED: 2}}, text => new Actor({text}), class {},
+    GLib, drawerSt, drawerClutter, drawerAtk, text => new Actor({text}), class {},
     {stage, window_group: windowGroup, top_window_group: topWindowGroup, workspace_manager: workspaceManager,
         display: {get_current_monitor: () => 0, get_tab_list(type, workspace) {
             assert(type === 1 && workspace === null, 'read MRU windows on every desk');
@@ -384,7 +419,12 @@ const AppDrawerFeature = new Function('isUserSession', 'Gio', 'GLib', 'St', 'Clu
     pango, {LaterType: {BEFORE_REDRAW: 0}, TabList: {NORMAL_ALL_MRU: 1}, WindowType: {NORMAL: 0}},
     {ActionMode: actionModes, util_set_hidden_from_pick() {}, WindowTracker: {get_default: () => ({get_window_app: window => window.app})}},
     compareNames, DrawerDictionaryCard, parseDictionaryQuery, fold, indexText, indexItem, matchIndex, markUsed,
-    isSearchWindow, matchWindows, windowDeskLabel);
+    isSearchWindow, matchWindows, windowDeskLabel, IconPlate, () => { frameKicks++; }, warmStyleSlice, row => {
+        assert(!row.get_parent() && !settledRows.has(row), 'only new detached rows settle their child styles');
+        settledRows.add(row);
+        if (row._drawerDeskPill)
+            settledDeskPillVisibility.set(row, row._drawerDeskPill.visible);
+    }, glassFor, unregisterGlassProvider);
 const settings = new Settings([['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
     ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset'],
     ['tips-used', []]]);
@@ -407,27 +447,38 @@ Object.assign(drawer, {
     _queryText: 'ca', _terms: ['ca'], _providers: [], _providerResults: new Map(), _apps: [],
     _resultRows: new Map(), _resultSections: new Map(), _foreignSettings: new Map(), _resultButtons: [],
     _windowSearch: {windows: new Set(), watched: new Set(), matches: []}, _windowSearchNames: workspaceNames,
-    _pressedResultButtons: new Set(),
+    _pressedResultButtons: new Set(), _parkedRows: new DrawerRowPool(), _parkedSections: new Map(),
     _results: new Actor(), _content: new Actor(), _webSuggestions: [], _searching: false,
     _dictionary: {cancel() {}, trim() {}, resultFor: () => null},
     _tileIndex: [], _panelKeywords: new Map(), _themeContext: {scale_factor: 1},
-    _searchDataCancellable: new Gio.Cancellable(),
+    _searchDataCancellable: new Gio.Cancellable(), _rowWarmup: {queue() {}, cancel() {}},
     _entry: new Actor(), _previous: new Map(), _panel: new Actor(), _actor: new Actor(), _clearIcon: {}, _micIcon: {},
     _menuManager: {menus: new Set(), addMenu(menu) { this.menus.add(menu); }, removeMenu(menu) { this.menus.delete(menu); }},
     _fastScroller: {stop() {}, queueSync() {}}, _scroll: {vadjustment: {}}, _wheelScroll: {stop() {}},
     _appSystem: {lookup_app: () => null, get_installed: () => []}, _parentalControls: {shouldShowApp: () => true},
     _grid: {get_text_direction: () => 0}, _recentSection: {visible: false},
     _browse: {remove_transition() {}}, _syncRecentRow() {},
-    _resultIcon: (icon, app) => icon ?? new Actor({app}), _iconApp: () => null,
+    _resultIcon: (icon, app) => icon ?? new IconPlate({app}), _iconApp: () => null,
     _applySearchProgress() {}, _queueLayout() {}, _animateSearchState() {},
     close() { throw new Error('in-place controls must not close the drawer'); },
 });
+addResultStops(drawer._results);
+const resultStops = [...drawer._results.get_children()];
 drawer._content.add_child(drawer._results);
 drawer._entry.get_text = () => query;
 drawer._entry.set_text = text => { query = text; drawer._queryChanged(); };
 drawer._entry.clutter_text = {set_cursor_position: value => { cursor = value; },
     insert_text: text => drawer._entry.set_text(query + text)};
+drawer.isOpen = false;
+assert(drawer._warmResultRow() && drawer._parkedRows.size === 1 &&
+    drawer._warmResultRow() && drawer._parkedRows.size === 2, 'each warmup slice builds just one detached row');
+const warmHeader = drawer._parkedRows.get('web-header');
+const warmQuery = drawer._parkedRows.get('web-query');
+drawer.isOpen = true;
 drawer._flushResults();
+assert(drawer._resultRows.get('web-header') === warmHeader && drawer._resultRows.get('web-query') === warmQuery &&
+    warmQuery._drawerTitleLabel.text === query && !drawer._parkedRows.size,
+    'typing during construction takes the prepared rows and completes the rest once');
 const prewarm = drawer._prewarmSearch();
 let prompt = drawer._resultRows.get('web-prompt');
 assert(prompt.children[0].children[1].text === 'What you type is sent to DuckDuckGo' &&
@@ -597,6 +648,7 @@ Object.assign(adjustment, {lower: 0, upper: 400, value: 20, page_size: 100});
 focusedWebRow.allocation = {y1: 10, y2: 50};
 webGroup.allocation = {y1: 50, y2: 120};
 focusedWebRow.grab_key_focus();
+const kicksBefore = frameKicks;
 finishProviders(['fixture']);
 await enter;
 assert(lateActivations[0]?.join() === 'fixture,fixture,focus' && webSearches.length === webSearchCount,
@@ -604,6 +656,7 @@ assert(lateActivations[0]?.join() === 'fixture,fixture,focus' && webSearches.len
 assert(drawer._resultRows.has(`${provider.id}:fixture`) && stage.key_focus === focusedWebRow &&
     stageSignals.get(drawer._resultRevealPaintId)?.signal === 'after-paint' && adjustment.value === 20,
     'a late Settings insert keeps focus and waits for paint before revealing the web row');
+assert(frameKicks > kicksBefore, 'the focused row reveal requests a frame');
 webGroup.allocation = {y1: 150, y2: 220};
 paint();
 assert(adjustment.value === 20 && !drawer._resultRevealPaintId && drawer._resultRevealIdleId,
@@ -676,7 +729,7 @@ print('Drawer search: synchronous edits, deferred Enter, web fallback and focus 
     }
     const copyCount = copies.length;
     const firstHeaderClass = 'andromeda-drawer-section-first';
-    assert(drawer._results.first_child === card &&
+    assert(drawer._results.get_child_at_index(1) === card && drawer._searchLayout[0].actor === card &&
         !drawer._resultSections.get('web').header.has_style_class_name(firstHeaderClass),
         'a section header following the card keeps its normal spacing');
     for (const scale of [1, 2]) {
@@ -909,7 +962,8 @@ drawer._providers = [...providerLaunchers].reverse();
 drawer._providerResults.clear();
 drawer._renderResults();
 let settingsLauncher = drawer._resultRows.get(launcherKey);
-const launcherNames = () => drawer._resultRows.get(launcherKey).get_parent().get_children().map(row => row.accessible_name);
+const launcherNames = () => drawer._resultRows.get(launcherKey).get_parent().get_children().slice(1, -1)
+    .map(row => row.accessible_name);
 assert(JSON.stringify(launcherNames()) === JSON.stringify(['Search on DuckDuckGo', 'Search on Files',
     'Search on Settings', 'Search on Andromeda Settings', 'Search on Other D', 'Search on Other C', 'Search on Other B']) &&
     [...drawer._resultRows.keys()].filter(key => key.startsWith('launch:') && key !== launcherKey).length === 5,
@@ -1084,8 +1138,8 @@ const search = text => {
     drawer._flushResults();
 };
 search('dark theme');
-assert(corners.destroyed && ![...settings.connections].some(connection => connection.owner === corners),
-    'removing a result disconnects its settings signals');
+assert(drawer._parkedRows.get(cornersKey) === corners && !corners.get_parent(),
+    'removing a switch parks it outside the results');
 let dark = drawer._resultRows.get('andromeda-settings:dark-theme');
 dark._drawerToggle();
 assert(foreignSettings[0].get_string('color-scheme') === 'prefer-dark' && dark._drawerSwitch.state,
@@ -1101,11 +1155,14 @@ search('animations');
 const animations = drawer._resultRows.get('andromeda-settings:animations');
 animations._drawerToggle();
 assert(foreignSettings.length === 1 && !foreignSettings[0].get_boolean('enable-animations') &&
-    !animations._drawerSwitch.state && foreignSettings[0].connections.size === 1,
-    'foreign boolean switches share one schema instance and destroyed rows disconnect');
+    !animations._drawerSwitch.state && foreignSettings[0].connections.size === 2,
+    'parked and live switches share one schema instance');
+foreignSettings[0].set_string('color-scheme', 'default');
+assert(dark._drawerSwitch.state, 'a parked switch ignores signals without touching the widget');
 search('dark theme');
-dark = drawer._resultRows.get('andromeda-settings:dark-theme');
-assert(foreignSettings.length === 1 && dark._drawerSwitch.state, 'new foreign rows reuse the cached settings');
+assert(drawer._resultRows.get('andromeda-settings:dark-theme') === dark && !dark._drawerSwitch.state &&
+    !dark.accessibleStates.has(2), 'a returning switch reads the current state and updates accessibility');
+foreignSettings[0].set_string('color-scheme', 'prefer-dark');
 settings.set_boolean('themed-icons', true);
 search('themed icons');
 const themed = drawer._resultRows.get('andromeda-settings:themed-icons');
@@ -1217,7 +1274,7 @@ assert(stage.key_focus === drawer._entry && drawer._resultRows.get('andromeda-se
 dark.grab_key_focus();
 drawer._entry.set_text('animations');
 drawer._flushResults();
-assert(stage.key_focus === drawer._entry && dark.destroyed,
+assert(stage.key_focus === drawer._entry && drawer._parkedRows.get('andromeda-settings:dark-theme') === dark,
     'a changed query moves focus to the entry before removing the old switch row');
 drawer._cancelSearch();
 print('Settings search: offline rows, subtitles, reuse, arrows/Enter, activation ordering, merged ranking and three-row limit PASS');
@@ -1612,6 +1669,18 @@ try {
 }
 search('wifi');
 wifiRow = drawer._resultRows.get('quick-settings:wifi');
+search('no matching tile');
+const parkedIcon = wifiRow.child.first_child;
+const oldState = wifiRow._drawerSwitch.state;
+wifi.checked = !oldState;
+wifi.emit('notify::checked');
+wifi.iconName = 'network-offline-symbolic';
+wifi.emit('notify::icon-name');
+assert(wifiRow._drawerSwitch.state === oldState && parkedIcon.icon_name !== wifi.iconName,
+    'tile signals leave the parked switch and icon alone');
+search('wifi');
+assert(drawer._resultRows.get('quick-settings:wifi') === wifiRow && parkedIcon.icon_name === wifi.iconName &&
+    wifiRow._drawerSwitch.state === wifi.checked, 'unparking refreshes both tile state and artwork');
 const replacementTile = tile('wifi', wifi.title, {subtitle: wifi.subtitle});
 systemActors = [replacementTile];
 tileChanged();
@@ -1658,7 +1727,8 @@ const displayApp = {get_id: () => 'display-fixture.desktop', get_name: () => 'Di
     should_show: () => true, get_app_info: () => ({get_keywords: () => [], get_generic_name: () => ''})};
 Object.assign(drawer, {_apps: [], _appIndex: null, _settingsIndex: null,
     _appSystem: {get_installed: () => [displayApp], lookup_app: id => id === displayApp.get_id() ? displayApp : null},
-    _createAppButton: app => new Actor({app, can_focus: true, accessible_name: app.get_name()})});
+    _createAppButton: app => new Actor({app, can_focus: true, accessible_name: app.get_name(),
+        _iconPlate: new IconPlate(), child: new Actor({get_last_child() { return this; }})})});
 overview.visible = overview.visibleTarget = true;
 assert(drawer.openWithQuery('display') && drawer._actor.visible && drawer._openProgress === 1 &&
     overview.visible && drawer._grab.actionMode === actionModes.OVERVIEW, 'type-to-search opens immediately over the overview');
@@ -1666,10 +1736,87 @@ assert(query === 'display' && cursor === -1 && stage.key_focus === drawer._entry
     drawer._resultRows.has('andromeda-settings:pixel-shift') && drawer._results.visible && !drawer._grid.visible &&
     drawer._searchProgress === 0 && !drawer._resultsRenderId && drawer._searchTimeoutId,
     'the opening frame has the seed, cursor and local Settings results while remote search stays debounced');
-assert(drawer._results.get_child_at_index(0)._drawerSectionTitle === 'Apps' &&
+assert(drawer._results.get_child_at_index(1)._drawerSectionTitle === 'Apps' &&
     drawer._resultButtons[0].app === displayApp, 'a seeded open with no app data shows Apps in its first render');
+{
+    const appRow = drawer._resultButtons[0];
+    const section = drawer._resultSections.get('applications');
+    const web = drawer._resultSections.get('web');
+    const appStops = [section.group.children[0], section.group.children.at(-1)];
+    const webStops = [web.group.children[0], web.group.children.at(-1)];
+    const rows = new Map(drawer._resultRows);
+    const checkStops = (parent, stops) => {
+        const children = parent.get_children();
+        assert(children[0] === stops[0] && children.at(-1) === stops[1] &&
+            stops.every(stop => stop.visible && !stop.reactive && !stop.can_focus && !stop.width && !stop.height &&
+                stop.accessible_role === drawerAtk.Role.REDUNDANT_OBJECT),
+        'the original zero-size stops bracket the real actors');
+    };
+    const checkLayout = () => {
+        checkStops(drawer._results, resultStops);
+        checkStops(section.group, appStops);
+        checkStops(web.group, webStops);
+        for (const actor of [appRow, ...appStops]) {
+            const cell = section.group.layout_manager.get_child_meta(section.group, actor);
+            assert(cell.left_attach === 0 && cell.top_attach === 0 && cell.width === 1 && cell.height === 1,
+                'app stops share the only occupied cell');
+        }
+        const animations = drawer._searchLayout;
+        assert(animations.length === drawer._results.get_n_children() - 2 &&
+            animations.every(({actor}, index) => actor === drawer._results.get_child_at_index(index + 1)),
+        'search animation indexes only real result sections');
+        const webRows = animations.find(({actor}) => actor === web.group).rows;
+        assert(webRows.length === web.group.get_n_children() - 2 &&
+            webRows.every(({actor}, index) => actor === web.group.get_child_at_index(index + 1)),
+        'row animation indexes only real rows');
+    };
+    checkLayout();
+    appRow.grab_key_focus();
+    let cancelled = false;
+    appRow.cancelDrag = () => {
+        assert(stage.key_focus === drawer._entry && appRow.get_parent(), 'focus leaves the result before parking');
+        cancelled = true;
+    };
+    drawer._pressedResultButtons.add(appRow);
+    drawer._dragSource = appRow;
+    drawer._clearResults();
+    assert(drawer._resultsPending && appRow.get_parent() && !cancelled, 'hold the source until drag-end');
+    drawer._dragSource = null;
+    drawer._clearResults();
+    assert(cancelled && !drawer._pressedResultButtons.size && appRow._iconPlate.parked &&
+        drawer._results.get_n_children() === 2 && section.group.get_n_children() === 2 && web.group.get_n_children() === 2 &&
+        !drawer._searchLayout.length, 'clearing results leaves only the stops in each container');
+    delete appRow.cancelDrag;
+    const originalName = displayApp.get_name;
+    displayApp.get_name = () => 'Display Renamed';
+    drawer._renderResults();
+    assert([...rows].every(([key, row]) => drawer._resultRows.get(key) === row) &&
+        drawer._resultSections.get('applications') === section && drawer._resultSections.get('web') === web &&
+        appRow.child.text === displayApp.get_name() && appRow.accessible_name === appRow.child.text &&
+        !appRow._iconPlate.parked, 'a warm search reuses the rows and section pairs and refreshes the app name');
+    checkLayout();
+    displayApp.get_name = originalName;
+
+    appRow.grab_key_focus();
+    drawer._invalidateResultStyles();
+    drawer._renderResults();
+    assert(stage.key_focus === appRow && rows.size === drawer._resultRows.size &&
+        [...rows].every(([key, row]) => drawer._resultRows.get(key) === row && row.get_parent()) &&
+        drawer._resultSections.get('applications') === section && drawer._resultSections.get('web') === web,
+    'style invalidation leaves the visible rows, sections and focus in place');
+    const webHeader = web.header;
+    drawer._entry.set_text('');
+    assert([...rows].every(([key, row]) => row.destroyed && !drawer._parkedRows.has(key)) &&
+        section.header.destroyed && section.group.destroyed && webHeader.destroyed && web.group.destroyed &&
+        [...appStops, ...webStops].every(stop => stop.destroyed) && !drawer._parkedSections.size,
+    'stale result rows and sections are destroyed with their stops when they leave');
+    drawer._entry.set_text('display');
+    assert([...rows].every(([key, row]) => drawer._resultRows.has(key) && drawer._resultRows.get(key) !== row) &&
+        drawer._resultSections.get('applications') !== section && drawer._resultSections.get('web') !== web,
+    'returning results build new rows and section pairs');
+}
 drawer.close(false);
-print('Drawer search: overview seed shows local results on the opening frame PASS');
+print('Drawer search: overview seed, row reuse and deferred style invalidation PASS');
 
 {
     const makeWindow = (sequence, title, index) => new Actor({app: displayApp, title,
@@ -1686,9 +1833,10 @@ print('Drawer search: overview seed shows local results on the opening frame PAS
     const row = drawer._resultRows.get('windows:9');
     assert(windowListReads === reads + 1 && drawer._firstSearchResult() === row &&
         row._drawerDeskPill.text === 'Research' && row._drawerDeskPill.visible &&
+        settledDeskPillVisibility.get(row) === true &&
         row.accessible_name === 'Archive: Map Draft, Display Fixture, Research', 'window result shows its name, app and desk');
     const section = drawer._resultSections.get('windows');
-    assert(drawer._results.first_child === section.header &&
+    assert(drawer._results.get_child_at_index(1) === section.header &&
         drawer._searchLayout.some(item => item.actor === section.group && item.rows[0].actor === row),
     'the Windows section leads search and participates in reveal layout');
     drawer._renderResults();
@@ -1734,6 +1882,7 @@ print('Drawer search: overview seed shows local results on the opening frame PAS
 
     row.pressed = true;
     row.emit('notify::pressed');
+    mapWindow.get_workspace = () => null;
     mapWindow.emit('unmanaged');
     drawer._flushResults();
     row._drawerActivate();
@@ -1741,7 +1890,7 @@ print('Drawer search: overview seed shows local results on the opening frame PAS
     row.pressed = false;
     row.emit('notify::pressed');
     drawer._flushResults();
-    assert(row.destroyed && stage.key_focus === drawer._entry && !drawer._resultSections.has('windows') &&
+    assert(drawer._parkedRows.get('windows:9') === row && stage.key_focus === drawer._entry && !drawer._resultSections.has('windows') &&
         !mapWindow.signals.size && !notesWindow.signals.size && !workspaceManager.signals.size && !workspaceNames.signals.size,
     'the last window row disappears, focus returns to the entry and all search signals disconnect');
 
@@ -1749,12 +1898,17 @@ print('Drawer search: overview seed shows local results on the opening frame PAS
     drawer._entry.set_text('display');
     const notes = drawer._resultRows.get('windows:10');
     const app = drawer._resultRows.get(`applications:${displayApp.get_id()}`);
+    assert(settledDeskPillVisibility.get(notes) === false && !notes._drawerDeskPill.visible,
+        'a new single-desk window row hides the pill before settling its child styles');
     assert(drawer._resultButtons[0] === notes && drawer._firstSearchResult() === app,
         'app name prefixes win Enter even with Windows visually first');
     drawer._entry.set_text('');
-    assert(!notesWindow.signals.size && !workspaceManager.signals.size && !workspaceNames.signals.size,
+    assert(row.destroyed && !drawer._parkedRows.has('windows:9') && !notesWindow.signals.size && !workspaceManager.signals.size && !workspaceNames.signals.size,
         'clearing the query disconnects window, workspace and desk-name signals');
+    notesWindow.title = 'Notes renamed';
     drawer._entry.set_text('notes');
+    assert(drawer._resultRows.get('windows:10') === notes && notes._drawerTitleLabel.text === notesWindow.title,
+        'a returning window takes its new title without a parked window handler');
     await drawer._activateFirst();
     assert(!drawer.isOpen && activatedWindows[0] === notesWindow && !notesWindow.signals.size &&
         !workspaceManager.signals.size && !workspaceNames.signals.size, 'Enter activates the window and closes the drawer');
@@ -1764,6 +1918,166 @@ print('Drawer search: overview seed shows local results on the opening frame PAS
     drawer.open();
     assert(!drawer.isOpen && windowListReads === closedReads, 'closed and non-user drawers do not enumerate windows');
     sessionMode.currentMode = 'user';
+    drawer._destroyParkedResults();
+    assert(dark.destroyed && ![...foreignSettings[0].connections].some(connection => connection.owner === dark) &&
+        !drawer._parkedRows.size && !drawer._parkedSections.size, 'invalidating parked rows disconnects foreign settings');
     print('Drawer search: window rows, live updates, pressed-row protection, Enter and signal cleanup PASS');
+}
+
+{
+    let queued = false;
+    drawer._rowWarmup = {queue() { queued = true; }, cancel() { queued = false; }};
+    const warm = () => {
+        assert(queued && !drawer.isOpen, 'the data change queues warm-up while the drawer is closed');
+        queued = false;
+        let slices = 0;
+        while (drawer._warmResultRow(() => true))
+            assert(++slices < 40, 'launcher warm-up finishes');
+    };
+    const launcher = {id: 'launcher.desktop', canLaunchSearch: true, appInfo: {get_name: () => 'Launcher'}};
+    const removed = {...launcher, id: 'removed.desktop'};
+    const launcherKey = `launch:${launcher.id}`;
+    loadedProviders = [launcher, removed];
+    drawer._reloadProviders();
+    warm();
+    const header = drawer._parkedRows.get('web-header');
+    const oldWeb = drawer._parkedRows.get('web');
+    const oldLauncher = drawer._parkedRows.get(launcherKey);
+    const oldRemoved = drawer._parkedRows.get(`launch:${removed.id}`);
+
+    defaultBrowser = {get_id: () => 'browser.desktop'};
+    await drawer._refreshBrowser();
+    warm();
+    const web = drawer._parkedRows.get('web');
+    assert(oldWeb.destroyed && web !== oldWeb && drawer._parkedRows.get('web-header') === header,
+        'browser warm-up replaces the changed action and keeps matching rows');
+
+    loadedProviders = [{...launcher, appInfo: {get_name: () => 'Renamed'}}];
+    drawer._reloadProviders(false);
+    warm();
+    const renamed = drawer._parkedRows.get(launcherKey);
+    assert(oldLauncher.destroyed && oldRemoved.destroyed && renamed._drawerIdentity === launcher &&
+        renamed.accessible_name === 'Search on Renamed', 'warm-up drops changed metadata and removed providers');
+
+    loadedProviders = [];
+    drawer._reloadProviders(false);
+    const replacement = {...launcher};
+    loadedProviders = [replacement];
+    drawer._reloadProviders(false);
+    warm();
+    const current = drawer._parkedRows.get(launcherKey);
+    assert(renamed.destroyed && current._drawerSignature === renamed._drawerSignature &&
+        current._drawerIdentity === replacement, 'warm-up replaces a same-signature launcher with a new provider');
+    drawer.openWithQuery('display');
+    assert(drawer._resultRows.get('web') === web && drawer._resultRows.get(launcherKey) === current,
+        'the first key uses the updated launchers from idle');
+    drawer.close(false);
+    print('Drawer search: launcher warm-up follows browser metadata, provider metadata and provider identity PASS');
+}
+
+{
+    searchWindows = [];
+    overview.hide();
+    drawer._apps = Array.from({length: 6}, (_, i) => ({...displayApp,
+        get_id: () => `spark-${i}.desktop`, get_name: () => `Spark ${i}`}));
+    drawer._indexApps();
+    const signal = tile('wifi', 'Signal');
+    systemActors = [signal];
+    drawer._indexTiles();
+    const focus = stage.key_focus = new Actor();
+    const reads = windowListReads, searches = webSearches.length, text = query, generation = drawer._generation;
+    let pendingRows = false, builds = 0;
+    drawer._rowWarmup = {queue() { pendingRows = true; }, cancel() { pendingRows = false; }};
+    const build = drawer._buildResultRow;
+    drawer._buildResultRow = function (...args) {
+        builds++;
+        return build.apply(this, args);
+    };
+    const slice = (allowed = true) => {
+        const before = builds;
+        assert(pendingRows && !drawer.isOpen, 'only dispatch queued work while closed');
+        pendingRows = drawer._warmResultRow(() => allowed);
+        assert(builds - before <= 1 && drawer._parkedRows.size <= 64, 'one build per slice, including at the pool limit');
+        return pendingRows;
+    };
+    const drain = () => {
+        let slices = 0;
+        while (slice())
+            assert(++slices < 100, 'the idle walk finishes');
+    };
+    const checkStyle = actor => {
+        assert(actor.styledParent === actor.get_parent() && actor.styledClasses === actor.style_class,
+            'every widget retains its styled parent and classes');
+        actor.children.forEach(checkStyle);
+    };
+    drawer._invalidateResultStyles();
+    for (let i = 0; i < 64; i++)
+        drawer._parkResultRow(`applications:old-${i}`, new Actor());
+    drain();
+    const warmed = new Map([...drawer._parkedRows].filter(([, row]) => row.get_parent()));
+    assert(warmed.size === builds && drawer._parkedRows.size === 64 &&
+        drawer._resultChildren(drawer._resultSections.get('applications').group).length === 5 &&
+        drawer._resultChildren(drawer._resultSections.get('org.gnome.Settings.desktop').group).length === 3 &&
+        warmed.has('web-header') && warmed.has('web-query') && warmed.has('web') && warmed.has('quick-settings:wifi') &&
+        [...warmed.values()].every(row => row._drawerParked),
+    'the hidden sections hold five apps, three settings and the fixed rows within the same pool');
+    assert(stage.key_focus === focus && query === text && drawer._generation === generation &&
+        !drawer._results.visible && !drawer._resultButtons.length && !drawer._resultRows.size &&
+        !drawer._searchTimeoutId && !drawer._searchPromise && !drawer._webCancellable &&
+        windowListReads === reads && webSearches.length === searches, 'idle styling has no input or search side effects');
+    checkStyle(drawer._results);
+    signal.checked = true;
+    signal.emit('notify::checked');
+    signal.subtitle = 'Office';
+    drawer._indexTiles();
+    assert(!pendingRows && !warmed.get('quick-settings:wifi')._drawerSwitch.state,
+        'a subtitle or switch update leaves the hidden walk and parked control alone');
+    drawer._queryChanged();
+    assert(!drawer._results.visible, 'a closed requery cannot expose the sample during a swipe');
+    drawer.open();
+    assert(!drawer._results.visible && !drawer._resultButtons.length && !drawer._resultRows.size,
+        'opening on the grid keeps the sample hidden and out of navigation');
+    builds = 0;
+    drawer._entry.set_text('s');
+    assert(builds === 0 && drawer._searchTimeoutId && drawer._results.visible &&
+        drawer._resultRows.size === warmed.size && [...warmed].every(([key, row]) =>
+            drawer._resultRows.get(key) === row && !row._drawerParked) &&
+        drawer._firstSearchResult() === warmed.get('applications:spark-0.desktop') &&
+        warmed.get('quick-settings:wifi')._drawerSwitch.state &&
+        warmed.get('quick-settings:wifi').accessible_name === 'Signal, Quick Settings · Office' &&
+        warmed.get('web-query')._drawerTitleLabel.text === 's', 'the first input reuses the idle rows and starts the debounce');
+    checkStyle(drawer._results);
+    drawer.close(false);
+
+    const pauseWalk = () => {
+        let slices = 0;
+        while (!drawer._rowBuild?.stylePath)
+            assert(slice() && ++slices < 40, 'the sample is placed before the walk');
+        assert(slice(false) && drawer._rowBuild.stylePath.length === 1, 'the shared gate pauses after the root');
+    };
+    pauseWalk();
+    assert(!drawer._parkedRows.get('web-query')._drawerTitleLabel.text, 'the sample omits the previous query');
+    const group = drawer._resultSections.get('applications').group;
+    drawer._invalidateResultStyles();
+    assert(group.destroyed && [...warmed.values()].every(row => row.destroyed) &&
+        !drawer._rowBuild && !drawer._parkedRows.size && drawer._results.get_n_children() === 2 && pendingRows,
+    'invalidation mid-walk discards the old tree and traversal and queues a rebuild');
+    pauseWalk();
+    const rebuiltWeb = drawer._parkedRows.get('web-query');
+    drawer.openWithQuery('zzzzzz');
+    assert(!pendingRows && !drawer._rowBuild && drawer._resultRows.get('web-query') === rebuiltWeb &&
+        rebuiltWeb._drawerTitleLabel.text === 'zzzzzz' && drawer._resultSections.size === 2 &&
+        !drawer._resultSections.has('applications') && drawer._results.get_n_children() === 6 &&
+        [...drawer._parkedRows.values()].every(row => !row.get_parent()),
+    'opening during a style slice cancels the walk and removes every nonmatch before the first frame');
+    drawer.close(false);
+    pauseWalk();
+    const hidden = [...drawer._parkedRows.values(), ...drawer._resultChildren(drawer._results)];
+    drawer._destroyParkedResults();
+    assert(hidden.every(actor => actor.destroyed) && !drawer._rowBuild && !drawer._warmResultKeys &&
+        !drawer._resultSections.size && !drawer._parkedSections.size && drawer._results.get_n_children() === 2,
+    'teardown during a style walk releases the rows, headers and groups');
+    delete drawer._buildResultRow;
+    print('Drawer search: hidden style walk, first key, cancellation, invalidation and teardown PASS');
 }
 cleanSettingsIconFixture();

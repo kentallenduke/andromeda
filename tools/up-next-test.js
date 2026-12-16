@@ -2,7 +2,9 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import {countdown, isAllDay, nextTask, upNextEvent, upNextLayout} from '../lib/widgets/upNextData.js';
+import {flightInfo} from '../lib/flightEvent.js';
 import {NotesModel} from '../lib/notesModel.js';
+import {singleLineText} from '../lib/widgets/text.js';
 
 GLib.setenv('TZ', 'America/New_York', true);
 let checks = 0;
@@ -122,6 +124,32 @@ for (const [width, height] of [[392, 496], [408, 512]]) {
 // Test launch selection and argv handling without launching any application.
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.resolve_relative_path('lib/widgets/dashboard.js').load_contents(null)[1]);
+const renderUpNext = new Function('upNextEvent', 'flightInfo', 'countdown', 'singleLineText', 'isAllDay', 'dateTime', 'timeFormat', 'nextTask',
+    `return ({${source.match(/^    _render\(\) \{[\s\S]*?^    \}/mu)[0]}})._render;`)(
+    upNextEvent, flightInfo, countdown, singleLineText, isAllDay,
+    value => GLib.DateTime.new_from_unix_local(value / 1000), () => '%H:%M', nextTask);
+const widget = {_alive: true, mapped: true, visible: true, _context: {}, _badge: {queue_repaint() {}}, _badgeIcon: {},
+    _recent: {}, _fileButtons: [], _visibleFileRows: 0, _eventTitle: {}, _eventTime: {}, _eventButton: {},
+    _taskText: {}, _taskButton: {}, queue_relayout() {}};
+const flight = {...shellEvent('2026-11-14T22:00:00', '2026-11-15T00:45:00'), summary: 'Flight to Denver (UA 1234)'};
+for (const [instant, number, unit, line] of [
+    ['2026-11-14T21:55:20', '5', 'min', '22:00'],
+    ['2026-11-14T22:00:00', '2', 'hrs', 'Until landing'],
+    ['2026-11-14T23:00:00', '1', 'hr', 'Until landing'],
+    ['2026-11-14T23:59:20', '46', 'min', 'Until landing'],
+    ['2026-11-15T00:30:20', '15', 'min', 'Until landing'],
+    ['2026-11-15T00:44:59', '1', 'min', 'Until landing'],
+    ['2026-11-15T00:45:00', null, null, ''],
+]) {
+    const now = new Date(instant);
+    widget._state = {events: [flight].filter(event => event.end > now), now, available: true};
+    renderUpNext.call(widget);
+    const expected = number ? {number, unit} : null;
+    assert(equal(widget._countdown, expected) && widget._eventTime.text === line && widget._eventTime.visible === !!line,
+        `Up next flight at ${instant} shows ${JSON.stringify(expected)} and ${JSON.stringify(line)}`);
+}
+assert(countdown(flight, flight.end, true) === null, 'the landing countdown expires at the arrival instant');
+
 const launches = [];
 const documentApp = new Function('Gio', 'GLib', 'global',
     source.match(/export function newDocumentApp[\s\S]*?\n\}/u)[0].replace('export ', '') + '; return newDocumentApp;')({

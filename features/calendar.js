@@ -18,11 +18,13 @@ import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {weatherGicon} from '../lib/weather.js';
 import {focusFeature} from '../lib/focusAvailability.js';
-import {glanceFocusRing, glanceJoinButton, retainGlanceSource, syncGlanceJoinButton} from '../lib/glanceSource.js';
+import {glanceFocusRing, glanceJoinButton, retainGlanceSource, syncGlanceFlightIcon, syncGlanceJoinButton} from '../lib/glanceSource.js';
 import {openUri} from '../lib/widgets/localWidget.js';
 import {singleLineText} from '../lib/widgets/text.js';
 import {weatherCondition} from '../lib/widgets/weather.js';
 import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
+import {addStyleWarmup, WarmupOrder} from '../lib/styleWarmup.js';
+import {TextRow} from '../lib/textLayout.js';
 
 export class CalendarFeature {
     constructor(extension, settings) {
@@ -35,6 +37,7 @@ export class CalendarFeature {
         this._signals = [];
         this._fadeSerial = 0;
         this._glanceEventId = null;
+        this._eventRows = [];
         this._dateMenu = Main.panel.statusArea.dateMenu;
         const menu = this._dateMenu;
         this._calendar = menu._calendar;
@@ -96,16 +99,44 @@ export class CalendarFeature {
         this._buildClocks();
         this._showView('day', false);
 
+        this._styleWarmup = addStyleWarmup(menu.menu.actor, () => !menu.menu.isOpen, WarmupOrder.CALENDAR);
+        const queueStyles = () => this._styleWarmup.queue();
+        this._watch(menu.menu, 'menu-closed', queueStyles);
+        this._watch(this._calendar, 'child-added', queueStyles);
+        for (const actor of [this._glanceCard, this._glanceAccent, this._glanceRing, this._glanceFlight, this._glanceJoin])
+            this._watch(actor, 'notify::visible', queueStyles);
+
+        const messageList = menu._messageList;
+        const queueMessageStyles = () => {
+            if (menu.menu.actor.contains(messageList))
+                queueStyles();
+        };
+        this._watch(messageList, 'parent-set', queueMessageStyles);
+        // Losing the last message shows the placeholder and hides Clear.
+        for (const signal of ['child-added', 'child-removed', 'notify::empty'])
+            this._watch(messageList._messageView, signal, queueMessageStyles);
+        // An existing group can gain messages without adding a child to the view.
+        const watchSource = source => source.connectObject('notification-added', queueMessageStyles, this);
+        this._watch(Main.messageTray, 'source-added', (_tray, source) => watchSource(source));
+        this._watch(Main.messageTray, 'source-removed', (_tray, source) => source.disconnectObject(this));
+        for (const source of Main.messageTray.getSources())
+            watchSource(source);
+
         this._weatherClient = menu._weatherItem._weatherClient;
         this._interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         this._watch(this._interfaceSettings, 'changed::clock-format', () => {
             this._syncWeather();
             this._updateClocks();
+            this._syncEvents();
         });
         this._watch(this._weatherClient, 'changed', () => this._syncWeather());
-        this._watch(this._calendar, 'selected-date-changed', () => this._syncDate());
+        this._watch(this._calendar, 'selected-date-changed', () => {
+            this._syncDate();
+            queueStyles();
+        });
         const calendar = this._calendar;
         const setDate = Object.getPrototypeOf(calendar).setDate;
+        // stock: ui/calendar.js Calendar
         calendar.setDate = (...args) => {
             const result = setDate.apply(calendar, args);
             if (this._enabled)
@@ -146,6 +177,7 @@ export class CalendarFeature {
         this._watch(this._glance.source, 'changed', () => this._syncGlance());
         this._syncGlance();
         this._syncDate();
+        queueStyles();
     }
 
     _stable(actor) {
@@ -253,8 +285,12 @@ export class CalendarFeature {
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
         this._glanceRing = glanceFocusRing('chromeos-calendar-glance-ring', () => this._glance.source.current.state?.fraction ?? 0);
         this._glanceRing.hide();
+        this._glanceFlight = this._stable(new St.Icon({style_class: 'chromeos-calendar-glance-flight',
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+        this._glanceFlight.hide();
         lead.add_child(this._glanceAccent);
         lead.add_child(this._glanceRing);
+        lead.add_child(this._glanceFlight);
         row.add_child(lead);
         const text = this._box('');
         text.x_expand = true;
@@ -291,7 +327,7 @@ export class CalendarFeature {
     }
 
     _syncGlance() {
-        const {state, calendarTitle, calendarStatus, meetingLink} = this._glance.source.current;
+        const {state, calendarTitle, calendarStatus, flightIcon, meetingLink} = this._glance.source.current;
         this._glanceCard.visible = !!state;
         syncGlanceJoinButton(this._glanceJoin, state, meetingLink);
         if (state) {
@@ -305,8 +341,11 @@ export class CalendarFeature {
                 : `${title}, ${calendarStatus}`;
             if (this._glanceOpen.accessible_name !== name)
                 this._glanceOpen.accessible_name = name;
-            this._glanceAccent.visible = !focus;
+            this._glanceAccent.visible = !focus && !flightIcon;
             this._glanceRing.visible = focus;
+            this._glanceFlight.visible = !!flightIcon;
+            if (flightIcon)
+                syncGlanceFlightIcon(this._glanceFlight, flightIcon);
             if (focus)
                 this._glanceRing.queue_repaint();
         }
@@ -339,7 +378,8 @@ export class CalendarFeature {
         const view = this._box('chromeos-calendar-weather-body');
         this._weatherCity = this._label('chromeos-calendar-view-title');
         this._weatherBack = this._backRow('weather', this._weatherCity);
-        const current = this._box('chromeos-calendar-current-weather', Clutter.Orientation.HORIZONTAL);
+        const current = this._stable(new TextRow({style_class: 'chromeos-calendar-current-weather',
+            orientation: Clutter.Orientation.HORIZONTAL}));
         this._currentIcon = this._icon('chromeos-calendar-current-icon');
         current.add_child(this._currentIcon);
         const text = this._box('');
@@ -472,6 +512,7 @@ export class CalendarFeature {
             else
                 this._panel.remove_style_class_name(styleClass);
         }
+        this._styleWarmup.queue();
     }
 
     _syncWeekdate() {
@@ -479,6 +520,7 @@ export class CalendarFeature {
             this._panel.add_style_class_name('chromeos-calendar-weeks');
         else
             this._panel.remove_style_class_name('chromeos-calendar-weeks');
+        this._styleWarmup.queue();
     }
 
     _syncSession() {
@@ -511,33 +553,40 @@ export class CalendarFeature {
     }
 
     _syncEvents() {
-        this._eventsScroll.visible = Main.sessionMode.allowSettings;
-        this._events.destroy_all_children();
-        if (!this._eventsScroll.visible)
-            return;
+        const visible = this._eventsScroll.visible = Main.sessionMode.allowSettings;
         const clickable = this._dateMenu._eventsItem.reactive;
         const date = this._calendar._selectedDate;
         const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
         const end = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
         // Clear the previous day even while the new day's source is loading.
-        const events = this._source && !this._source.isLoading ? this._source.getEvents(start, end) : [];
-        const glanceId = this._glanceEventId;
-        for (const event of events) {
-            if (glanceId !== null && glanceId === event.id)
+        const events = visible && !this._source.isLoading ? this._source.getEvents(start, end) : [];
+        const rows = events.filter(event => this._glanceEventId === null || event.id !== this._glanceEventId)
+            .map(event => [event.summary || '', this._eventTime(event, start, end)]);
+        if (visible && events.length === 0)
+            rows.push(['No events', null]);
+        // Opening the stock menu selects today again. Keep the styled rows when their content matches.
+        if (clickable === this._eventRowsClickable && rows.length === this._eventRows.length &&
+            rows.every(([title, time], i) => title === this._eventRows[i][0] && time === this._eventRows[i][1]))
+            return;
+        this._eventRows = rows;
+        this._eventRowsClickable = clickable;
+        this._events.destroy_all_children();
+        for (const [title, time] of rows) {
+            if (time === null) {
+                this._addEventRow(this._label('chromeos-calendar-event-title', title), clickable);
                 continue;
+            }
             const row = this._box('chromeos-calendar-event-box', Clutter.Orientation.HORIZONTAL);
             row.add_child(this._stable(new St.Widget({style_class: 'chromeos-calendar-event-accent',
                 y_align: Clutter.ActorAlign.CENTER})));
             const text = this._box('');
             text.x_expand = true;
-            text.add_child(this._label('chromeos-calendar-event-title', event.summary || ''));
-            text.add_child(this._label('chromeos-calendar-secondary chromeos-calendar-event-time',
-                this._eventTime(event, start, end)));
+            text.add_child(this._label('chromeos-calendar-event-title', title));
+            text.add_child(this._label('chromeos-calendar-secondary chromeos-calendar-event-time', time));
             row.add_child(text);
             this._addEventRow(row, clickable);
         }
-        if (events.length === 0)
-            this._addEventRow(this._label('chromeos-calendar-event-title', 'No events'), clickable);
+        this._styleWarmup.queue();
     }
 
     _eventTime(event, start, end) {
@@ -573,6 +622,7 @@ export class CalendarFeature {
         const info = client.info;
         this._weather.visible = Main.sessionMode.allowSettings && client.available &&
             client.hasLocation && !!info?.is_valid();
+        this._styleWarmup.queue();
         if (!this._weather.visible) {
             if (this._view === 'weather')
                 this._showView('day', false);
@@ -691,6 +741,7 @@ export class CalendarFeature {
             this._clockLabels.push({location, time, offset, previewTime, day});
         }
         this._updateClocks();
+        this._styleWarmup.queue();
     }
 
     _updateClocks() {
@@ -711,6 +762,7 @@ export class CalendarFeature {
     }
 
     disable() {
+        this._styleWarmup.remove();
         disconnectShellStyle(this);
         this._enabled = false;
         this._releaseIconScales();
@@ -719,6 +771,8 @@ export class CalendarFeature {
             view.remove_transition('opacity');
         for (const [object, id] of this._signals)
             object.disconnect(id);
+        for (const source of Main.messageTray.getSources())
+            source.disconnectObject(this);
         this._glance.release();
         this._source.disconnect(this._sourceSignal);
         delete this._calendar.setDate;

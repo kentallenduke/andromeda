@@ -151,8 +151,10 @@ class LocalPromotionTest(unittest.TestCase):
                   for name in ('dev', 'public')}
         result = self.script('prepare')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('is ready', result.stdout)
         plan = json.loads((self.state / 'promotion.json').read_text())
+        self.assertIn(f'{plan["version"]} is ready', result.stdout)
+        self.assertIn(f'Draft: {self.state / "promotion.json"}', result.stdout)
+        self.assertIn(f'Token: {plan["token"]}', result.stdout)
         self.assertEqual(plan['version'], PROMOTE['nightly_name'](datetime.now(timezone.utc).astimezone(
             ZoneInfo('America/New_York'))))
         self.assertEqual((plan['candidate'], plan['master'], plan['stable']), (self.candidate, self.master, self.base))
@@ -186,6 +188,35 @@ class LocalPromotionTest(unittest.TestCase):
         self.assertEqual(self.git('status', '--porcelain'), '')
         self.assertEqual({name: self.git('--git-dir', self.root / f'{name}.git', 'show-ref', cwd=self.root)
                           for name in before}, before)
+
+    def test_prepare_tree_keeps_three_previous_releases(self):
+        path = 'lib/whatsNew.js'
+        header = 'export const RELEASES = [\n'
+        entries = [f"""    {{
+        version: 'nightly-{day}2026',
+        items: [
+            {{
+                title: 'A brace }} in the title',
+                subtitle: 'A change',
+                icon: 'andromeda-settings-symbolic',
+            }},
+        ],
+    }},
+""" for day in ('1211', '1210', '1209', '1208')]
+        (self.checkout / path).write_text(header + ''.join(entries) + '];\n', encoding='utf-8')
+        base = self.commit('Add four release entries')
+        with patch.dict(os.environ, self.env, clear=True):
+            promotion = Promotion(test=self.root)
+        version = 'nightly-12122026'
+        notes = dict(version=version, items=[dict(title='New clock')])
+        with promotion.log_path.open('a') as promotion.log:
+            tree = promotion.prepare_tree(base, version, 37, notes)
+        catalog = promotion.text_at(tree, path)
+        self.assertTrue(catalog.startswith(header))
+        body = catalog[len(header):].lstrip()
+        entry, end = json.JSONDecoder().raw_decode(body)
+        self.assertEqual(entry, notes)
+        self.assertEqual(body[end:], ',\n' + ''.join(entries[:3]) + '];\n')
 
     def test_publish_ref_check_is_idempotent_and_never_overwrites(self):
         with patch.dict(os.environ, self.env, clear=True):

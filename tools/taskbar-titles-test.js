@@ -111,7 +111,12 @@ const clicked = new Function('global', 'Clutter', 'Main', `return {${method(wind
 const window = {minimized: false, desk: 1, showing_on_its_workspace: () => true,
     located_on_workspace(desk) { return desk === this.desk; }, minimize() { calls.push('minimize'); }};
 const transient = {find_root_ancestor: () => window};
-const button = {_window: window, _bar: {feature: {interactive: true, hideTooltip() {}}},
+const feedback = [];
+const button = {_window: window, _bar: {feature: {interactive: true, hideTooltip() {},
+    _activateWithFeedback(app, action, source, activate) {
+        feedback.push([app, action, source]);
+        activate();
+    }}},
     app: {can_open_new_window: () => true, open_new_window: desk => calls.push(desk)}};
 clicked.call(button, 1);
 global.display.focus_window = transient;
@@ -125,6 +130,7 @@ clicked.call(button, 2);
 button._dragging = true;
 clicked.call(button, 1);
 assert.deepEqual(calls, [window, 'minimize', window, window, -1]);
+assert.deepEqual(feedback, ['click', 'click', 'click', 'new-window'].map(action => [button.app, action, button]));
 
 const queued = new Map();
 let nextId = 0;
@@ -134,7 +140,7 @@ global.compositor = {get_laters: () => ({add(type, callback) {
     return nextId;
 }, remove(id) { queued.delete(id); }})};
 const feature = new Function('global', 'Meta', 'GLib', `return {
-    ${method(source, '_queueWindowTitle')}, ${method(source, '_stopWindowTitleUpdates')},
+    ${method(source, '_queueWindowTitle')}, ${method(source, '_flushWindowTitles')}, ${method(source, '_stopWindowTitleUpdates')},
 };`)(global, {LaterType: {BEFORE_REDRAW: 'BEFORE_REDRAW'}}, {SOURCE_REMOVE: false});
 const bar = {_rowOffsets: () => 'offsets', _queueOverflow() { calls.push('fit'); }};
 const titleButton = {_bar: bar, _window: {title: 'old'}, _titleLabel: {text: 'old'}, hover: true, appName: 'App',
@@ -165,10 +171,18 @@ assert.equal(bar._titleOffsets, 'offsets');
 feature._queueWindowTitle(titleButton);
 feature._stopWindowTitleUpdates();
 assert(!queued.size && !feature._pendingWindowTitles.size);
+// The minimize flush applies a pending title ahead of its later and cancels it.
+calls.length = 0;
+titleButton._window.title = 'four';
+feature._queueWindowTitle(titleButton);
+feature._flushWindowTitles();
+assert(!queued.size && !feature._windowTitleLater && !feature._pendingWindowTitles.size);
+assert.equal(titleButton._titleLabel.text, 'four');
+assert.deepEqual(calls, ['preview', 'four', 'fit', 'geometry']);
 
 const idles = [];
 const dragFeature = new Function('global', 'GLib', `return {
-    ${method(source, 'queueApps')}, ${method(source, 'clearDropTargets')},
+    ${method(source, 'queueApps')}, ${method(source, '_runQueuedApps')}, ${method(source, 'clearDropTargets')},
 };`)(global, {idle_add(_priority, next) { return idles.push(next); }});
 const dragBar = {_showTitles: true, _titlesDesk: 1, _dropSource: {},
     clearDrop(immediate) {

@@ -7,7 +7,7 @@ import Gdm from 'gi://Gdm';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
-import St from 'gi://St';
+import St from '../lib/st.js';
 import Gettext from 'gettext';
 
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
@@ -86,6 +86,15 @@ function horizontalPan(pan) {
 
 function allocateRect(actor, {x, y, width, height}) {
     allocate(actor, x, y, width, height);
+}
+
+function setLoginDialogUser(dialog, user) {
+    // Shell 51.2 resolves the selected user from its name through a getter.
+    const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(dialog), '_user');
+    if (descriptor?.get && !descriptor.set)
+        dialog._userName = user ? user.get_user_name() : null;
+    else
+        dialog._user = user;
 }
 
 function setStyle(actor, style) {
@@ -274,6 +283,7 @@ export class LoginScreen {
         this._syncPromptInk();
         prompt.add_style_class_name('andromeda-login-prompt');
         prompt._inputWell.set_child_above_sibling(prompt._message, prompt._mainBox);
+        // stock: gdm/authPrompt.js AuthPrompt
         this._patch(prompt, 'setQuestion', original => function (question) {
             original.call(this, question);
             if (!login._enabled)
@@ -289,9 +299,13 @@ export class LoginScreen {
                 login._startUsernameFade();
             }
         });
+        // stock: gdm/authPrompt.js AuthPrompt
         this._patch(prompt, 'setUser', original => function (...args) {
             original.apply(this, args);
             if (login._enabled) {
+                // Retries pass the user. Without one this is a fresh question, or a smartcard or remote sign-in.
+                if (!args[0])
+                    login._forgetTypedName();
                 login._warmedPromptStyles = null;
                 login._primedPromptWidget = null;
                 // A hidden prompt can change accounts while the grid is paging.
@@ -299,17 +313,21 @@ export class LoginScreen {
                     login.queueSync(); // setUser also runs inside AuthPrompt.vfunc_hide().
             }
         });
+        // stock: gdm/authPrompt.js AuthPrompt
         this._patch(prompt, '_onVerificationComplete', original => function (...args) {
             const result = original.apply(this, args);
             if (login._enabled) {
                 // Keep stock's status/signals, but let _startSession own the content fade.
                 for (const actor of [this._mainBox, this._webLoginDialog]) {
+                    if (!actor?.remove_transition)
+                        continue;
                     actor.remove_transition('opacity');
                     actor.opacity = 255;
                 }
             }
             return result;
         });
+        // stock: gdm/authPrompt.js AuthPrompt
         this._patch(prompt, '_activateNext', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
@@ -318,7 +336,8 @@ export class LoginScreen {
             const submitting = this._entry.reactive && this._entry.text.length > 0;
             const secret = this._entry === this._passwordEntry;
             let fade;
-            if (submitting && !secret && login._otherUser && !login._otherUsername) {
+            // LoginDialog holds its 'next' handler only while its own username question waits. Any other answer is PAM's.
+            if (submitting && !secret && login._otherUser && !login._otherUsername && login.dialog._nextSignalId) {
                 login._otherUsername = this._entry.text;
                 try {
                     login._captureUsernameQuestion();
@@ -341,6 +360,7 @@ export class LoginScreen {
             }
             return result;
         });
+        // stock: gdm/authPrompt.js AuthPrompt
         this._patch(prompt, '_fadeInElement', original => function (actor) {
             const result = original.call(this, actor);
             if (login._enabled && actor === this._entryArea && login._pickField && actor.visible) {
@@ -352,7 +372,7 @@ export class LoginScreen {
             return result;
         });
         for (const actor of [prompt._authButton, prompt._authList, prompt._webLoginDialog]) {
-            actor.connectObject('notify::visible', () => {
+            actor?.connectObject('notify::visible', () => {
                 if (!this._enabled || !actor.visible)
                     return;
                 this._clearPickField();
@@ -385,6 +405,7 @@ export class LoginScreen {
         sessionBox.add_child(this._sessionLabel);
         sessionBox.add_child(new St.Icon({icon_name: 'pan-down-symbolic', icon_size: 12}));
         session.child = sessionBox;
+        // stock: gdm/authMenuButton.js AuthMenuButton
         this._patch(session, 'updateVisibility', original => function (...args) {
             const result = original.apply(this, args);
             if (login._enabled)
@@ -415,7 +436,7 @@ export class LoginScreen {
             [prompt.cancelButton, ['notify::visible']],
         ]) {
             for (const signal of signals)
-                actor.connectObject(signal, () => this.queueSync(), this);
+                actor?.connectObject(signal, () => this.queueSync(), this);
         }
         prompt.connectObject('reset', () => {
             this._clearPickField();
@@ -510,6 +531,7 @@ export class LoginScreen {
         list._box = this._grid;
         const login = this;
         for (const method of ['scrollToItem', 'jumpToItem']) {
+            // stock: gdm/loginDialog.js UserList
             this._patch(list, method, original => function (item) {
                 if (!login._enabled)
                     return original.call(this, item);
@@ -1382,6 +1404,7 @@ export class LoginScreen {
 
         for (const name of ['_showUserList', '_hideUserListAskForUsernameAndBeginVerification',
             '_hideUserListAndBeginVerification', '_askForUsernameAndBeginVerification']) {
+            // stock: gdm/loginDialog.js LoginDialog
             this._patch(dialog, name, original => function (...args) {
                 if (!login._enabled)
                     return original.apply(this, args);
@@ -1413,18 +1436,21 @@ export class LoginScreen {
                 return original.apply(this, args);
             });
         }
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, '_hideUserList', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
             if (login.page !== 'users')
                 this._setUserListExpanded(false);
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, '_loadUserList', original => function (...args) {
             const result = original.apply(this, args);
             if (login._enabled)
                 login.queueSync();
             return result;
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, '_onUserListActivated', original => function (item) {
             if (!login._enabled)
                 return original.call(this, item);
@@ -1435,7 +1461,7 @@ export class LoginScreen {
             login._otherUser = false;
             login._otherUsername = '';
             // Preserve stock authentication and session selection; the grid owns its animation.
-            this._user = item.user;
+            setLoginDialogUser(this, item.user);
             this._updateSessions();
             this._updateCancelButton();
             this._conflictingSessionNotification?.destroy();
@@ -1456,12 +1482,14 @@ export class LoginScreen {
                     login._showBouncerFromUsers(item);
                 else
                     login.page = 'bouncer';
-                prompt.begin({userName, hold: new Batch.Hold()});
+                const params = {userName, hold: new Batch.Hold()};
+                prompt.begin(params);
             } finally {
                 if (primeFocus && !prompt.has_key_focus())
                     prompt.remove_style_pseudo_class('focus');
             }
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, '_showPrompt', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
@@ -1486,6 +1514,7 @@ export class LoginScreen {
             }
             return result;
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, '_fadeInBannerView', original => function (...args) {
             // The sheet owns the banner until it can fade after the first paint.
             if (!login._enabled || login.page !== 'bouncer' ||
@@ -1493,16 +1522,19 @@ export class LoginScreen {
                 return original.apply(this, args);
             login._syncBackdrop();
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, 'cancel', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
             login.goBack();
         });
+        // stock: gdm/authPrompt.js AuthPrompt
         this._patch(dialog._authPrompt, '_handleCancel', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
             login.goBack();
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, 'activate', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
@@ -1510,11 +1542,13 @@ export class LoginScreen {
             if (login.page === 'curtain')
                 this.grab_key_focus();
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, '_startSession', original => function (serviceName) {
             if (!login._enabled)
                 return original.call(this, serviceName);
             login.startSession(serviceName);
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, '_findConflictingSession', original => function (sessionId) {
             if (login._enabled) {
                 // Timed login and some authentication services have no AccountsService user on the prompt.
@@ -1525,6 +1559,7 @@ export class LoginScreen {
             }
             return original.call(this, sessionId);
         });
+        // stock: gdm/loginDialog.js LoginDialog
         this._patch(dialog, '_loginScreenSessionActivated', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
@@ -1653,10 +1688,12 @@ export class LoginScreen {
                 text.editable = false;
         }
         try {
-            this.dialog._user = null;
+            setLoginDialogUser(this.dialog, null);
             this._otherUser = false;
-            this._otherUsername = '';
+            // Stock reset keeps a queued password while verifying.
+            prompt._clearPreemptiveState?.();
             prompt.reset();
+            this._forgetTypedName();
             prompt.hide();
             if (this._returningUsers) {
                 this.dialog._userSelectionBox.hide();
@@ -1803,7 +1840,8 @@ export class LoginScreen {
 
     _showPickField() {
         const prompt = this.dialog._authPrompt;
-        if ([prompt._entryArea, prompt._authButton, prompt._authList, prompt._webLoginDialog].some(actor => actor.visible)) {
+        if ([prompt._entryArea, prompt._authButton, prompt._authList, prompt._webLoginDialog]
+            .some(actor => actor.visible)) {
             this._clearPickField();
             return;
         }
@@ -2804,6 +2842,10 @@ export class LoginScreen {
     }
 
     _patch(target, name, create) {
+        if (typeof target[name] !== 'function') {
+            console.warn(`Andromeda login screen: missing ${name}, skipping override`);
+            return;
+        }
         this._savedMethods.push([target, name, Object.getOwnPropertyDescriptor(target, name)]);
         this._injections.overrideMethod(target, name, create);
     }
@@ -2958,6 +3000,14 @@ export class LoginScreen {
         }
     }
 
+    _forgetTypedName() {
+        this._otherUsername = '';
+        // A prompt without a user keeps its widget through a reset, so the label would keep the name.
+        const widget = this.dialog._authPrompt._userWell.child;
+        if (widget && !widget._user)
+            Object.assign(widget._label, {text: '', opacity: 0});
+    }
+
     _syncOtherUser() {
         if (!this._otherUser)
             return;
@@ -3031,7 +3081,7 @@ export class LoginScreen {
             name.text = this._otherUsername;
             fade.name = name;
         }
-        const incoming = [prompt._chromeosTitle.clutter_text, prompt._entry.clutter_text,
+        const incoming = [prompt._chromeosTitle.clutter_text, prompt._textEntry.clutter_text, prompt._passwordEntry.clutter_text,
             this.signInButton.child, name].filter(child => !isDisposed(child));
         for (const child of incoming) {
             child.opacity = 0;
@@ -3204,6 +3254,7 @@ export class LoginScreen {
         session.reactive = !this._returning && !this._userTransition && !succeeded && !this._loading &&
             session.getItems().length > 1;
         session.can_focus = session.reactive;
+
         if (!this._userTransition?.running)
             this.backButton.reactive = this.backButton.can_focus = !this._returning && !succeeded && !this._signingIn;
         if (!this._signingIn)
@@ -3254,7 +3305,6 @@ export class LoginScreen {
             this.queueSync();
         }
         allocateBouncer(dialog._authPrompt, this.backButton, width, height, s, allocate, this.signInButton, this._card);
-        // Stock still fades this empty group; keep it allocated without a footer box.
         if (dialog._bottomButtonGroup.visible)
             allocate(dialog._bottomButtonGroup, 0, 0, 0, 0);
         if (dialog._bannerView.visible) {
@@ -3306,13 +3356,14 @@ export class LoginScreen {
             else
                 delete target[name];
         }
+        const session = dialog._authMenuButton;
         for (const actor of [dialog, dialog._bannerView, this._grid, prompt, prompt._entryArea, prompt._mainBox, prompt._message,
             prompt._authButton, prompt._authList, prompt._webLoginDialog,
-            prompt._nextButton, prompt.cancelButton, dialog._authMenuButton, dialog._authMenuButton._menu.actor,
+            prompt._nextButton, prompt.cancelButton, session, session._menu.actor,
             ...this._items.keys(),
             ...[...this._items.keys()].map(item => item.user),
             ...this._avatars, ...this._promptUsers.keys()]) {
-            if (!isDisposed(actor))
+            if (actor && !isDisposed(actor))
                 actor.disconnectObject(this);
         }
         for (const avatar of this._avatars)
@@ -3322,7 +3373,6 @@ export class LoginScreen {
             this._sessionChild?.destroy();
             return; // Children are disposed with the dialog; never restore them afterwards.
         }
-        const session = dialog._authMenuButton;
         session._menu.close({animate: false});
         const child = session.child;
         session.child = this._sessionChild;
@@ -3333,6 +3383,7 @@ export class LoginScreen {
         session.animateVisibility = this._sessionAnimate;
         session.get_parent().remove_child(session);
         this._sessionParent.insert_child_at_index(session, this._sessionIndex);
+
         this._restoreA11y(false);
         session._targetVisibility = undefined;
         session.reactive = !this._loading;

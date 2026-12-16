@@ -18,7 +18,7 @@ const transient = {...titled, isTransient: true};
 assert(countsForTaskbarDot(titled), 'Title alone counts');
 assert(countsForTaskbarDot(bodyOnly), 'Body alone counts');
 assert(countsForTaskbarDot({...titled, acknowledged: true}), 'Acknowledged notifications still count');
-assert(!countsForTaskbarDot(transient), 'Transient notifications do not count');
+assert(countsForTaskbarDot(transient), 'Transient app notifications count');
 assert(!countsForTaskbarDot(empty) && !countsForTaskbarDot({}), 'Empty notifications do not count');
 
 const app = id => ({get_id: () => id});
@@ -42,9 +42,9 @@ const sources = [
     {notifications: [titled]},
 ];
 const counts = taskbarNotificationCounts(sources, lookup, value => value === aliasedMail ? mail : value);
-assert(counts.size === 2 && counts.get('mail.desktop') === 2 && counts.get('chat.desktop') === 1,
+assert(counts.size === 2 && counts.get('mail.desktop') === 3 && counts.get('chat.desktop') === 1,
     'Aggregate listed notifications by the current taskbar app identity');
-const cleared = taskbarNotificationCounts([{app: mail, notifications: [transient]}], lookup);
+const cleared = taskbarNotificationCounts([{app: mail, notifications: [empty]}], lookup);
 assert(!cleared.has('mail.desktop'), 'Removing the last qualifying notification clears the count');
 
 assert(taskbarDotShown(1, true, true, 0), 'Eligible counts are shown');
@@ -58,7 +58,7 @@ assert(taskbarNotificationArrived(titled, arrival), 'A new counted notification 
 assert(!taskbarNotificationArrived(titled, {...arrival, added: false}), 'Initial sync and updates are not arrivals');
 assert(!taskbarNotificationArrived(titled, {...arrival, seen: true}), 'Replacing the same object is not an arrival');
 assert(!taskbarNotificationArrived(titled, {...arrival, notifications: []}), 'An unlisted notification cannot raise the count');
-assert(!taskbarNotificationArrived(transient, arrival), 'A transient notification is not a counted arrival');
+assert(taskbarNotificationArrived(transient, arrival), 'A transient app notification is a counted arrival');
 assert(!taskbarNotificationArrived(empty, arrival), 'An empty notification is not a counted arrival');
 
 const original = {...titled, id: 'progress'};

@@ -9,18 +9,21 @@ import Pango from 'gi://Pango';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
+import {Avatar} from 'resource:///org/gnome/shell/ui/userWidget.js';
 import {CloseDialog} from 'resource:///org/gnome/shell/ui/closeDialog.js';
 import {currentApp, liveAppIcon, watchAppIdentity} from '../lib/appIdentity.js';
 import {addDialogShadow, removeDialogShadow} from '../lib/softShadow.js';
 import {EndSessionDialog} from 'resource:///org/gnome/shell/ui/endSessionDialog.js';
 
 import {sessionExit, sessionExitWindowAllowed} from '../lib/sessionExit.js';
+import {otherSessions} from '../lib/otherSessions.js';
 import {wifiDialogEnabled} from '../lib/wifiDialogBridge.js';
 import {setLabelLineHeight} from '../lib/textLayout.js';
 import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 
 const TITLES = ['Sign out?', 'Power off?', 'Restart?', 'Restart and install updates?'];
 const CONFIRM = ['Sign out', 'Power off', 'Restart', 'Restart and install'];
+const MAX_PEOPLE = 5;
 
 export class EndSessionDialogFeature {
     constructor() {
@@ -71,12 +74,14 @@ export class EndSessionDialogFeature {
             return result;
         };
         // GNOME 51 calls its content updater _sync (not _updateContent).
-        for (const name of ['_sync', '_updateButtons', '_startTimer', '_loadSessions']) {
+        for (const name of ['_sync', '_updateButtons', '_startTimer']) {
             const original = EndSessionDialog.prototype[name];
             this._originals.set(name, original);
             EndSessionDialog.prototype[name] = function (...args) {
                 if (feature._enabled && name === '_startTimer') {
-                    if (this._andromedaBlocked || feature._dialogs.get(this)?.continueId) {
+                    const state = feature._dialogs.get(this);
+                    if (this._andromedaBlocked || this._sessions.length ||
+                        state?.peoplePending === this._sessions || state?.continueId) {
                         this._stopTimer();
                         return;
                     }
@@ -87,10 +92,14 @@ export class EndSessionDialogFeature {
                 const result = original.apply(this, args);
                 if (feature._enabled)
                     feature._decorate(this);
-                // _loadSessions also calls _sync after its asynchronous row creation.
                 return result;
             };
         }
+        const loadSessions = EndSessionDialog.prototype._loadSessions;
+        this._originals.set('_loadSessions', loadSessions);
+        EndSessionDialog.prototype._loadSessions = function () {
+            return feature._enabled ? feature._loadPeople(this) : loadSessions.call(this);
+        };
         const inhibitorLoaded = EndSessionDialog.prototype._onInhibitorLoaded;
         this._originals.set('_onInhibitorLoaded', inhibitorLoaded);
         EndSessionDialog.prototype._onInhibitorLoaded = function (inhibitor) {
@@ -116,8 +125,19 @@ export class EndSessionDialogFeature {
             for (const dialog of this._dialogs.keys())
                 this._decorate(dialog);
         }, this);
-        if (Main.endSessionDialog)
-            this._decorate(Main.endSessionDialog);
+        const dialog = Main.endSessionDialog;
+        if (dialog) {
+            this._decorate(dialog);
+            // GNOME turns extensions off and on when another one is disabled. Build the list again,
+            // because it may be stock's or still loading. Every type but Sign out has one.
+            if (dialog._type > 0 &&
+                [ModalDialog.State.OPENED, ModalDialog.State.OPENING].includes(dialog.state)) {
+                dialog._sessions = [];
+                dialog._sessionSection.list.destroy_all_children();
+                this._loadPeople(dialog);
+                dialog._sync();
+            }
+        }
     }
 
     _set(actor, property, value, owner = actor) {
@@ -251,9 +271,24 @@ export class EndSessionDialogFeature {
             const section = dialog._applicationSection;
             const state = {icon, powerProxy: null, decorate: null, windows: new Map(),
                 rows: new Map(), inhibitors: new Map(), accessibleActors: new Set(), later: 0, rendering: false,
+                people: new Map(), peoplePending: null,
                 continueUntil: 0, continueId: 0,
                 sectionParent: section.get_parent(), sectionIndex: section.get_parent().get_children().indexOf(section)};
             this._dialogs.set(dialog, state);
+            const list = dialog._sessionSection.list;
+            const addChild = list.add_child;
+            state.addChildDescriptor = Object.getOwnPropertyDescriptor(list, 'add_child');
+            const feature = this;
+            list.add_child = function (row) {
+                if (!feature._enabled || state.people.has(row)) {
+                    addChild.call(this, row);
+                } else {
+                    // Stock may resume after we took over. It pushes the session immediately
+                    // before appending its row, using the current request's array for both.
+                    dialog._sessions.pop();
+                    row.destroy();
+                }
+            };
             this._keepAccessible(state, section);
             this._keepAccessible(state, section.list);
             section.get_parent().remove_child(section);
@@ -300,21 +335,24 @@ export class EndSessionDialogFeature {
         }
         const wasBlocked = dialog._andromedaBlocked;
         const busy = this._syncBlockers(dialog, state);
+        const others = dialog._sessions.length > 0;
         dialog._andromedaBlocked = busy;
         dialog._applicationSection.visible = busy;
-        if (busy)
+        // Nobody's work may be lost to a countdown: not this user's, not anyone else's.
+        if (busy || others)
             dialog._stopTimer();
-        else if (wasBlocked && !sessionExit.ending &&
+        if (!busy && wasBlocked && !sessionExit.ending &&
             [ModalDialog.State.OPENED, ModalDialog.State.OPENING].includes(dialog.state))
             this._continueOrStartTimer(dialog, state);
         const type = dialog._type;
         const content = dialog._messageDialogContent;
+        const firmware = sessionExit.firmware && type >= 2;
         // The startup singleton has no type until its first OpenAsync call.
         if (TITLES[type]) {
             icon.icon_name = ['system-log-out-symbolic', 'system-shutdown-symbolic',
                 'system-reboot-symbolic', 'system-reboot-symbolic'][type];
             icon.visible = !busy;
-            let seconds = Math.ceil(dialog._secondsLeft);
+            let seconds = Math.ceil(state.peoplePending === dialog._sessions ? dialog._totalSecondsToStayOpen : dialog._secondsLeft);
             if (seconds > 10)
                 seconds = Math.min(Math.ceil(dialog._totalSecondsToStayOpen), Math.ceil(seconds / 10) * 10);
             const time = `${seconds} second${seconds === 1 ? '' : 's'}`;
@@ -325,11 +363,19 @@ export class EndSessionDialogFeature {
                 `This device will restart automatically in ${time}.`,
                 `This device will restart and install updates in ${time}.`,
             ];
+            const everyone = [
+                '',
+                'Powering off signs everyone out. Unsaved work may be lost.',
+                'Restarting signs everyone out. Unsaved work may be lost.',
+                'Restarting to install updates signs everyone out. Unsaved work may be lost.',
+            ];
             const action = ['sign out', 'power off', 'restart', 'restart'][type];
-            this._set(content, 'title', busy ? `Apps are blocking ${action}` : TITLES[type]);
+            this._set(content, 'title', busy ? `Apps are blocking ${action}`
+                : firmware ? 'Restart to firmware settings?' : TITLES[type]);
             this._set(content, 'description', busy
                 ? `Cancel to save your work in these apps, or ${action} anyway. Unsaved work will be lost.`
-                : descriptions[type]);
+                : others ? everyone[type]
+                    : firmware ? `This device will restart and open its firmware settings in ${time}.` : descriptions[type]);
         }
         // Keep the usual 16px content gaps.
         // Apply them as CSS margins so theme restyles preserve each gap.
@@ -364,6 +410,45 @@ export class EndSessionDialogFeature {
                     image.update();
             }
         }
+    }
+
+    // Stock's list stops at five sessions, counting this user's own SSH and console ones, shows
+    // login names, and can add a late reply to the next request. Build it here instead.
+    async _loadPeople(dialog, load = otherSessions) {
+        const state = this._dialogs.get(dialog);
+        const sessions = dialog._sessions; // OpenAsync makes a new array for each request.
+        state.peoplePending = sessions;
+        dialog._stopTimer();
+        let others = [];
+        try {
+            others = await load();
+        } catch (error) {
+            // logind is also what powers off, so there is nothing to protect without it.
+            logError(error);
+        }
+        if (!this._enabled || state.peoplePending !== sessions || dialog._sessions !== sessions)
+            return;
+        state.peoplePending = null;
+        for (const {username, type, remote} of others.slice(0, MAX_PEOPLE)) {
+            const user = dialog._userManager.get_user(username);
+            const avatar = new Avatar(user, {iconSize: 64});
+            avatar.update();
+            const row = new Dialog.ListSectionItem({icon_actor: avatar});
+            const syncName = () => {
+                const name = user.get_real_name() || username;
+                row.title = remote ? `${name} (remote)` : type === 'tty' ? `${name} (console)` : name;
+            };
+            syncName();
+            // Account details can load after the row appears.
+            user.connectObject('notify::is-loaded', syncName, 'changed', syncName, row);
+            state.people.set(row, user);
+            row.connectObject('destroy', () => state.people.delete(row), this);
+            sessions.push({user, username, type, remote});
+            dialog._sessionSection.list.add_child(row);
+        }
+        if (!sessionExit.ending && [ModalDialog.State.OPENED, ModalDialog.State.OPENING].includes(dialog.state))
+            dialog._startTimer();
+        dialog._sync();
     }
 
     _inhibitorApp(inhibitor) {
@@ -579,7 +664,19 @@ export class EndSessionDialogFeature {
             EndSessionDialog.prototype[name] = original;
         this._originals.clear();
         for (const [dialog, state] of this._dialogs) {
-            state.restartTimer = dialog._andromedaBlocked || !!state.continueId;
+            const list = dialog._sessionSection.list;
+            if (state.addChildDescriptor)
+                Object.defineProperty(list, 'add_child', state.addChildDescriptor);
+            else
+                delete list.add_child;
+            state.restartTimer = dialog._andromedaBlocked || dialog._sessions.length > 0 ||
+                state.peoplePending === dialog._sessions || !!state.continueId;
+            state.peoplePending = null;
+            for (const [row, user] of state.people) {
+                user.disconnectObject(row);
+                row.disconnectObject(this);
+            }
+            state.people.clear();
             this._clearBlockingWindows(state);
             this._clearContinue(dialog, state);
             dialog._applicationSection.list.disconnectObject(this);

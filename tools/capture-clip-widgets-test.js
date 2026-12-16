@@ -2,7 +2,10 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GdkPixbuf from 'gi://GdkPixbuf';
+import PangoGI from 'gi://Pango';
+import PangoCairo from 'gi://PangoCairo';
 
+import {clipboardNumberKey, clipboardRowText} from '../lib/clipboardRows.js';
 import {deleteTree} from '../lib/desktopActions.js';
 import {LocalFilesSource} from '../lib/widgets/localFiles.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
@@ -60,19 +63,21 @@ const extras = {...local, ...drawing, Pango,
 const opened = [], notifications = [];
 bindings.Main.notify = (...args) => notifications.push(args);
 // Native Gio/GLib for clipboard snapshots; monitoring below has its own controlled fakes.
-let decodePreview;
+let decodePreview, previewInfo, previewStream;
 const clipboard = e.load('features/clipboard.js', 'ClipboardFeature,getClipboardEntries,watchClipboardEntries,unwatchClipboardEntries,' +
     'copyClipboardEntry,clipboardHistoryEnabled,clipboardItems,clipboardPins,entriesChanged,entryWatchers,' +
     'activate: value => { activeClipboard = value; entriesChanged(); }', {
     Gio, GLib, ...extras, withImageFallback, pixbufFromImage: image => image,
     decodeImage: (...args) => decodePreview(...args),
+    imageInfoFallback: (...args) => previewInfo(...args), streamPixbufFallback: (...args) => previewStream(...args),
 });
 const loadCard = (path, names, extra) => {
     const args = {...bindings, ...extras, ...extra};
     const source = plain(path).replaceAll('import.meta.url', JSON.stringify(`file:///extension/${path}`));
     return new Function('isUserSession', ...Object.keys(args), `${source}; return {${names}};`)(isUserSession, ...Object.values(args));
 };
-const cards = loadCard('lib/widgets/clipboard.js', 'ClipboardWidget,clipboardRows,clipboardText', {...clipboard, Gio});
+class TextRow extends Actor {}
+const cards = loadCard('lib/widgets/clipboard.js', 'ClipboardWidget,clipboardRows,clipboardText', {...clipboard, Gio, TextRow});
 const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,ScreenshotsSource,newestCaptures,captureGrid,captureFolders', {
     LocalFilesSource, Gio, GLib: {...bindings.GLib, UserDirectory: GLib.UserDirectory,
         get_user_special_dir: kind => kind === GLib.UserDirectory.DIRECTORY_PICTURES ? '/Pictures' : '/Videos',
@@ -84,15 +89,16 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
     const reads = [];
     const clipboardType = 1;
     const code = '482913';
-    let copiedText;
+    let copiedText, mimes = ['text/plain'];
     let suppressions = 0;
     selection.set_owner = (type, owner) => {
-        copiedText = owner.text;
+        copiedText = owner?.text;
         selection.emit('owner-changed', type, owner);
     };
     const systemClipboard = {
-        get_mimetypes: () => ['text/plain'],
+        get_mimetypes: () => mimes,
         get_text(_type, callback) { reads.push(callback); },
+        get_content(_type, _mime, callback) { reads.push(callback); },
         set_text(_type, text) {
             selection.set_owner(clipboardType, {text});
         },
@@ -107,8 +113,9 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
         }},
     };
     const {ClipboardFeature, getClipboardEntries, clipboardItems, clipboardPins,
-        copyPrivateText, ignoreNextCopy, clipboardHistoryEnabled, activate} = e.load('features/clipboard.js',
-        'ClipboardFeature,getClipboardEntries,clipboardItems,clipboardPins,copyPrivateText,ignoreNextCopy,clipboardHistoryEnabled,' +
+        copyPrivateText, setPrivateClipboardOwner, ignoreNextCopy, clipboardHistoryEnabled, activate} = e.load('features/clipboard.js',
+        'ClipboardFeature,getClipboardEntries,clipboardItems,clipboardPins,copyPrivateText,setPrivateClipboardOwner,' +
+        'ignoreNextCopy,clipboardHistoryEnabled,' +
         'activate: feature => { activeClipboard = feature; }', {Gio, GLib: glib, St, Meta, global});
     const history = new ClipboardFeature(null, null);
     const {CopyCodeFeature} = e.load('features/copyCode.js', 'CopyCodeFeature', {
@@ -124,8 +131,12 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
     copy._copy(code);
     assert(copiedText === code && !suppressions, 'copy with history off does not submit a suppression token');
 
-    Object.assign(history, {_enabled: true, _readSerial: 0, _clipboard: systemClipboard,
-        _items: clipboardItems, _pins: clipboardPins, _chip: {play() {}}, _refresh() {}});
+    let chips = 0, nudges = 0;
+    const rendered = [];
+    Object.assign(history, {_enabled: true, _readSerial: 0, _newestHash: null, _clipboard: systemClipboard,
+        _items: clipboardItems, _pins: clipboardPins, _chip: {play() { chips++; }},
+        _extension: {_features: new Map([['nudges', {recordClipboardCopy() { nudges++; }}]])},
+        _refresh() { this._refreshMenus(); }, _refreshMenus() { rendered.push(this._newestHash); }});
     const owner = selection.connect('owner-changed', (_selection, _type, source) => history._readClipboard(source));
     activate(history);
     copy._copy(code);
@@ -141,9 +152,11 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
     systemClipboard.set_text(0, 'different entry');
     reads.shift()(systemClipboard, copiedText);
     systemClipboard.set_text(0, ordinary);
+    assert(rendered.at(-1) === 'text:different entry', 'a pending normal copy keeps the current keycap');
     reads.shift()(systemClipboard, copiedText);
     assert(getClipboardEntries().recent.map(item => item.text).join('|') === `${ordinary}|different entry`,
         'an unmatched token is consumed without hiding this or later copies');
+    assert(rendered.slice(-2).join('|') === `text:different entry|text:${ordinary}`, 'a normal copy replaces the keycap in one refresh');
 
     const expired = 'ordinary copy after expiry';
     ignoreNextCopy(expired, null, {ownerChange: true});
@@ -159,15 +172,70 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
     const superseded = reads.shift();
     copyPrivateText(transcript);
     assert(copiedText === transcript, 'private text reaches the clipboard');
+    assert(history._newestHash === null && rendered.at(-1) === null, 'a private owner clears the Ctrl+V keycap');
     const privateRead = reads.shift();
     e.tick(2100);
     privateRead?.(systemClipboard, transcript);
     superseded(systemClipboard, 'superseded copy');
     assert(JSON.stringify(getClipboardEntries()) === recentBefore, 'a delayed read keeps private text out of history');
     assert(!privateRead, 'the private owner is skipped before history reads it');
+    assert(history._newestHash === null, 'a superseded read cannot restore the keycap');
     systemClipboard.set_text(0, transcript);
     reads.shift()(systemClipboard, copiedText);
     assert(getClipboardEntries().recent[0].text === transcript, 'an ordinary copy of the same text goes into history');
+
+    const saved = clipboardItems[0];
+    const recentTexts = () => getClipboardEntries().recent.map(item => item.text).join('|');
+    const before = recentTexts();
+    copy._copy(code);
+    reads.shift()(systemClipboard, code);
+    assert(history._newestHash === null, 'an ignored one-time code clears the keycap');
+    copyPrivateText('temporary private paste');
+    setPrivateClipboardOwner({text: saved.text});
+    reads.shift()(systemClipboard, copiedText);
+    assert(history._newestHash === saved.hash && recentTexts() === before,
+        'a restored snapshot can mark a known copy without touching history');
+    setPrivateClipboardOwner({text: 'untracked original'});
+    reads.shift()(systemClipboard, copiedText);
+    assert(history._newestHash === null && recentTexts() === before, 'restoring an unknown snapshot leaves history alone');
+
+    const copySaved = () => {
+        history._copyEntry(saved);
+        reads.shift()(systemClipboard, copiedText);
+        assert(history._newestHash === saved.hash, 'copying an entry keeps it newest through the owner callback');
+    };
+    copySaved();
+    ignoreNextCopy(ordinary);
+    systemClipboard.set_text(0, ordinary);
+    reads.shift()(systemClipboard, copiedText);
+    assert(history._newestHash === clipboardItems.find(item => item.text === ordinary).hash && recentTexts() === before,
+        'an insertion of text in history marks that item, since Ctrl+V pastes it');
+    ignoreNextCopy('inserted text');
+    systemClipboard.set_text(0, 'inserted text');
+    const insertion = reads.shift();
+    ignoreNextCopy(saved.text);
+    systemClipboard.set_text(0, saved.text);
+    reads.shift()(systemClipboard, copiedText);
+    insertion(systemClipboard, 'inserted text');
+    assert(history._newestHash === saved.hash && recentTexts() === before,
+        'restoring a known text marks it even when the insertion was never read');
+    mimes = ['application/x-unsupported'];
+    selection.set_owner(clipboardType, {});
+    reads.shift()(systemClipboard, null);
+    assert(history._newestHash === null, 'an unsupported clipboard owner clears the keycap');
+    mimes = ['text/plain'];
+    ignoreNextCopy(saved.text);
+    copySaved();
+    mimes = ['image/png'];
+    selection.set_owner(clipboardType, {});
+    reads.shift()(systemClipboard, {get_size: () => 21 * 1024 * 1024});
+    assert(history._newestHash === null, 'an oversized clipboard image clears the keycap');
+    mimes = ['text/plain'];
+    copySaved();
+    selection.set_owner(clipboardType, null);
+    assert(history._newestHash === null && reads.length === 0 && recentTexts() === before,
+        'losing the owner clears the keycap immediately and keeps history');
+    assert(chips === 6 && nudges === 4, 'only ordinary copies and unsuppressed history copies count toward chips and nudges');
 
     selection.disconnect(owner);
     copy._cancelClear();
@@ -188,10 +256,14 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
         const item = feature._image(sourceBytes, 'image/png');
         assert(item.bytes.equal(sourceBytes), 'clipboard callback takes an owned byte reference');
         item.bytes.get_data = item.bytes.toArray = forbidRead;
+        item.imageSize = {width: 1600, height: 1000};
         clipboardPins.push(item);
         feature._pins = clipboardPins;
         assert(getClipboardEntries().pinned[0].bytes === item.bytes, 'history snapshots share immutable bytes');
         await feature._savePins();
+        const [manifest] = await temp.resolve_relative_path('andromeda/clipboard/pins.json').load_bytes_async(null);
+        const [pin] = JSON.parse(new TextDecoder().decode(manifest.get_data()));
+        assert(!Object.hasOwn(pin, 'imageSize'), 'pin persistence leaves decoded dimensions in memory');
         const [saved] = await temp.resolve_relative_path(`andromeda/clipboard/${item.hash}.png`).load_bytes_async(null);
         assert(saved.equal(sourceBytes), 'pin persistence writes the original bytes without a JS copy');
     } finally {
@@ -201,32 +273,207 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
 
 {
     let uploaded;
+    class PopupActor extends Actor {
+        _init(props) {
+            super._init(props);
+            this.clutter_text.set = values => Object.assign(this.clutter_text, values);
+        }
+        add_action() {}
+        set_child(child) { this.child = child; super.set_child(child); }
+        remove_style_class_name(name) {
+            this.style_class = this.style_class.split(' ').filter(value => value !== name).join(' ');
+        }
+    }
+    class Gesture extends Signals {
+        cancel() {}
+    }
+    const Clutter = {...bindings.Clutter, ContentGravity: {RESIZE_FILL: 1}, ClickGesture: Gesture, LongPressGesture: Gesture};
     const {ClipboardFeature} = e.load('features/clipboard.js', 'ClipboardFeature', {
-        Gio, GLib, GdkPixbuf, Cogl: {PixelFormat: {RGBA_8888: 1}},
-        global: {stage: {context: {get_backend: () => ({get_cogl_context: () => ({})})}}},
-        St: {...bindings.St, ImageContent: {new_with_preferred_size: () => ({
-            set_bytes(_context, bytes, format, width, height, stride) {
-                uploaded = {bytes, format, width, height, stride};
-            },
-        })}},
+        Gio, GLib, GdkPixbuf, Clutter, Pango: PangoGI, Cogl: {PixelFormat: {RGBA_8888: 1}}, clipboardRowText,
+        TextRow: PopupActor, panelFileIcon: name => name,
+        setLabelLayoutAttributes: (label, update) => {
+            const attrs = new PangoGI.AttrList();
+            update(attrs);
+            label.clutter_text.attributes = attrs;
+        },
+        global: {...bindings.global, stage: {context: {get_backend: () => ({get_cogl_context: () => ({})})}}},
+        St: {...bindings.St, Button: PopupActor, Widget: PopupActor, Label: PopupActor, Bin: PopupActor,
+            ImageContent: {new_with_preferred_size: () => ({
+                set_bytes(_context, bytes, format, width, height, stride) {
+                    uploaded = {bytes, format, width, height, stride};
+                },
+            })}},
     });
-    const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, true, 8, 640, 200);
+    const feature = new ClipboardFeature(null, null);
+    feature._pins = [];
+    feature._newestHash = 'image';
+    const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, true, 8, 136, 92);
     pixbuf.fill(0x397041ff);
     const getPixels = GdkPixbuf.Pixbuf.prototype.get_pixels;
     GdkPixbuf.Pixbuf.prototype.get_pixels = function () {
-        assert(this.get_byte_length() < 256 * 1024, 'clipboard preview materializes only the corner strips');
+        assert(this.get_byte_length() <= 136 * 56 * 4, 'clipboard preview materializes only the corner strips');
         return getPixels.call(this);
     };
+    let image;
     try {
-        new ClipboardFeature(null, null)._cover(pixbuf, 320, 96);
+        image = feature._cover(pixbuf, 68, 44);
     } finally {
         GdkPixbuf.Pixbuf.prototype.get_pixels = getPixels;
     }
-    assert(uploaded.bytes.get_size() > 256 * 1024 && uploaded.format === 1 &&
-        uploaded.width === 640 && uploaded.height === 192, 'a large clipboard preview uploads a native RGBA buffer');
+    assert(uploaded.bytes.get_size() === 136 * 88 * 4 && uploaded.format === 1 &&
+        uploaded.width === 136 && uploaded.height === 88, 'the 2x clipboard preview uploads a native RGBA buffer');
     const alphaAt = (x, y) => GLib.Bytes.new_from_bytes(uploaded.bytes, y * uploaded.stride + x * 4 + 3, 1).get_data()[0];
-    assert(alphaAt(0, 0) === 0 && alphaAt(639, 191) === 0 && alphaAt(320, 96) === 255,
+    assert(alphaAt(0, 0) === 0 && alphaAt(135, 87) === 0 && alphaAt(6, 6) === 0 && alphaAt(68, 44) === 255,
         'clipboard preview retains its transparent corners and opaque center');
+
+    feature._preview = () => ({info: null, thumbnail: Promise.resolve(image)});
+    const item = {type: 'image', mime: 'image/png', hash: 'image'};
+    const row = feature._buildRow({}, {}, item, false, 'only', null);
+    const body = row.buttons[0].child;
+    assert(body.x_expand, 'the popup copy button gives its body the full row width');
+    const [lead, text] = body.get_children();
+    const placeholder = lead.child;
+    row.paintPreview(2);
+    await settle();
+    assert(lead.child === placeholder && lead.x_expand === false && lead.y_expand === false &&
+        lead.child.get_parent() === lead && lead.child.content === image && !lead.content &&
+        lead.child.x_expand && lead.child.y_expand && lead.child.content_gravity === Clutter.ContentGravity.RESIZE_FILL &&
+        !lead.child.style_class,
+        'the image fills a background-free child above the fixed-size lead placeholder');
+
+    const [title] = text.get_children();
+    title.text = 'supercalifragilistic'.repeat(10);
+    const font = PangoGI.FontDescription.from_string('Adwaita Sans');
+    font.set_absolute_size(10.5 * 96 / 72 * 1.5 * PangoGI.SCALE);
+    const themeNode = {adjust_for_width: width => width, get_font: () => font,
+        adjust_preferred_height: (minimum, natural) => [minimum, natural]};
+    title.get_theme_node = () => themeNode;
+    const context = PangoCairo.FontMap.get_default().create_context();
+    let measured;
+    title.clutter_text.create_pango_layout = value => {
+        measured = PangoGI.Layout.new(context);
+        measured.set_text(value, -1);
+        return measured;
+    };
+    for (const scale of [1, 1.667, 2]) {
+        title.clutter_text.get_resource_scale = () => scale;
+        const [height] = title.vfunc_get_preferred_height(130);
+        const attrs = new PangoGI.AttrList();
+        attrs.insert(PangoGI.attr_insert_hyphens_new(false));
+        attrs.insert(PangoGI.attr_scale_new(scale));
+        assert(measured.get_attributes().equal(attrs) && measured.get_line_count() === 2,
+            `the title measures two lines without inserted hyphens at resource scale ${scale}`);
+        const painted = measured.copy();
+        painted.set_height(Math.round(height * scale) * PangoGI.SCALE);
+        const [ink, logical] = painted.get_extents();
+        assert(painted.get_line_count() === 2 && painted.is_ellipsized() &&
+            Math.max(ink.y + ink.height, logical.y + logical.height) <= painted.get_height(),
+            `the two painted title lines fit at resource scale ${scale} with Large Text`);
+    }
+    row.actor.destroy();
+
+    const address = 'https://user:secret@[broken]/100%/x';
+    const link = feature._buildRow({}, {}, feature._text(address), false, 'only', '2');
+    const [linkTitle] = link.buttons[0].child.get_children()[1].get_children();
+    assert(linkTitle.text === 'https://[broken]/100%/x' && link.buttons[0].accessible_name === 'https://[broken]/100%/x. press 2' &&
+        link.item.text === address && link.item.hash === `text:${address}`, 'invalid URL credentials stay out of the row and accessible name');
+    link.actor.destroy();
+
+    const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-clipboard-preview-rows-XXXXXX'));
+    try {
+        const folder = directory.get_child('folder.png');
+        folder.make_directory(null);
+        const broken = directory.get_child('broken.png');
+        GLib.file_set_contents(broken.get_path(), 'Not an image');
+        const query = feature._fileStatus.bind(feature);
+        let checked, decodes = 0;
+        feature._fileStatus = (...args) => (checked = query(...args));
+        feature._preview = () => {
+            decodes++;
+            return {info: null, thumbnail: Promise.resolve(null)};
+        };
+        for (const [item, icon, expected] of [
+            [{type: 'files', uris: [folder.get_uri()]}, 'text-x-generic-symbolic', 0],
+            [{type: 'files', uris: [broken.get_uri()]}, 'text-x-generic-symbolic', 1],
+            [{type: 'image', bytes: new GLib.Bytes(Uint8Array.of(1))}, 'image-x-generic-symbolic', 2],
+        ]) {
+            const {actor, buttons, paintPreview} = feature._buildRow({}, {}, {...item, mime: 'image/png', hash: 'broken'}, false, 'only');
+            paintPreview(2);
+            await checked;
+            await settle();
+            assert(buttons[0].child.get_children()[0].child.icon_name === icon && decodes === expected,
+                'non-regular files skip decoding and failed previews show the type glyph');
+            actor.destroy();
+        }
+    } finally {
+        await deleteTree(directory, null);
+    }
+
+    let missing = true;
+    feature._fileStatus = async () => ({missing, regular: !missing});
+    feature._preview = () => ({info: null, thumbnail: Promise.resolve(image)});
+    const file = feature._buildRow({isOpen: false}, {}, {type: 'files', hash: 'file', uris: ['file:///picture.png']},
+        true, 'only', null);
+    const [fileLead] = file.buttons[0].child.get_children();
+    const originalPreview = fileLead.child;
+    await settle();
+    assert(originalPreview.destroyed && fileLead.child.icon_name === 'text-x-generic-symbolic',
+        'a missing picture file replaces its preview with the file icon');
+    missing = false;
+    await file.select();
+    file.paintPreview(2);
+    await settle();
+    assert(fileLead.child.get_parent() === fileLead && fileLead.child.content === image,
+        'a restored picture file gets a new preview child');
+    file.actor.destroy();
+}
+
+{
+    const Clutter = {...bindings.Clutter, KEY_Down: 0xff54, KEY_Tab: 0xff09, KEY_Return: 0xff0d, EventFlags: {FLAG_REPEATED: 1 << 2}};
+    const stage = new Signals({get_key_focus: () => focus});
+    const global = {stage};
+    const {ClipboardFeature} = e.load('features/clipboard.js', 'ClipboardFeature', {Gio, Clutter, global, clipboardNumberKey});
+    const feature = new ClipboardFeature(null, null);
+    const menu = {isOpen: true, actor: {visible: true}, box: {mapped: true}};
+    const header = {visible: true};
+    const content = {selected: null, stops: new Map(), clear: {visible: false}, settings: header};
+    feature._scrollViews = new Map([[menu, content]]);
+    feature._queueMenuLayout = () => {};
+    let focus = header, restyles = 0;
+    const focusHandler = read('features/clipboard.js').split("global.stage.connectObject('notify::key-focus', ")[1].split(', this);')[0];
+    stage.connect('notify::key-focus', new Function('global', `return ${focusHandler}`).call(feature, global));
+    const button = can_focus => ({can_focus, grab_key_focus() {
+        focus = this;
+        stage.emit('notify::key-focus');
+    }});
+    const row = {buttons: [button(true), button(false), button(false)], pinEnabled: true, syncActions() {
+        restyles++;
+        this.buttons[1].can_focus = content.selected === this && content.keyboardActions;
+    }};
+    row.buttons.forEach(stop => content.stops.set(stop, row));
+    content.rows = [row];
+    content.initial = row;
+    const press = (key, flags = 0) => feature._menuKeyPress(menu, content, {
+        get_key_symbol: () => key, get_state: () => 0, get_key_code: () => 0, get_flags: () => flags,
+    });
+    let pastes = 0;
+    row.select = () => pastes++;
+    Object.assign(content, {opening: true, keyboardOpen: true});
+    assert(press(Clutter.KEY_Return, Clutter.EventFlags.FLAG_REPEATED) === Clutter.EVENT_STOP && pastes === 0,
+        'holding Enter on the top bar button neither clears nor pastes');
+    assert(press(Clutter.KEY_Return) === Clutter.EVENT_STOP && pastes === 1,
+        'a second Enter before the first layout pastes the newest copy instead of reaching Clear');
+    content.opening = false;
+    assert(press(Clutter.KEY_Return) === Clutter.EVENT_PROPAGATE && pastes === 1, 'afterwards Enter goes to the focused control');
+    press(Clutter.KEY_Down);
+    assert(focus === row.buttons[0] && row.buttons[1].can_focus, 'Down reveals clipboard row actions immediately');
+    press(Clutter.KEY_Tab);
+    assert(focus === row.buttons[1], 'Tab immediately reaches the revealed action');
+    const beforeUnmap = restyles;
+    menu.actor.visible = menu.box.mapped = false;
+    focus = null;
+    stage.emit('notify::key-focus');
+    assert(restyles === beforeUnmap && row.buttons[1].can_focus, 'focus loss during unmap leaves row styles and reactivity alone');
 }
 
 {
@@ -323,36 +570,52 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
     const feature = new clipboard.ClipboardFeature(null, null);
     const bytes = new GLib.Bytes(Uint8Array.of(1));
     const localUri = 'file:///preview.png';
-    const image = {width: 320, height: 180};
     const pending = [];
     const cancellable = new Gio.Cancellable();
-    const items = [{bytes}, {uris: [localUri]}, {bytes}];
-    Object.assign(feature, {_enabled: true, _cancellable: cancellable, _items: items, _pins: []});
+    const image = {type: 'image', bytes};
+    const files = {type: 'files', uris: [localUri]};
+    Object.assign(feature, {_cancellable: cancellable, _previewLoads: new WeakMap()});
+    feature._cover = (pixbuf, width, height) => ({pixbuf, width, height});
     decodePreview = (source, width, token, options) => new Promise((resolve, reject) => {
-        assert(width === 320 && token === cancellable && options.mode === 'box' && options.height === -1 &&
-            !options.orient, 'Clipboard previews retain their original width and encoded orientation');
-        pending.push({source, resolve, reject});
+        assert(token === cancellable, 'Clipboard preview uses the feature cancellable');
+        pending.push({source, width, options, resolve, reject});
     });
-    for (const item of items)
-        feature._preview(item, {connect() {}});
-    assert(pending[0].source === bytes && pending[1].source.get_uri() === localUri,
-        'Clipboard passes image bytes and file URIs to the helper');
-    pending[0].resolve(image);
-    pending[1].resolve(image);
-    await settle();
-    assert(items.slice(0, 2).every(item => item.pixbuf === image && !item.previewPending),
-        'successful helper decodes populate both previews');
+    const normal = feature._preview(image, 1);
+    const fractional = feature._preview(image, 1.6666667);
+    const scaleTwo = feature._preview(files, 2);
+    assert(normal === feature._preview(image, 1), 'same-size previews share a decode');
+    assert(pending[0].source === bytes && pending[0].options.mode === 'info' &&
+        pending[3].source.get_uri() === localUri, 'Clipboard sends image bytes and file URIs to the helper');
+    assert(pending.slice(1).every(job => job.options.mode === 'cover-crop' && !job.options.orient) &&
+        pending.slice(1).map(job => `${job.width}x${job.options.height}`).join() === '68x44,114x74,136x88',
+    'Clipboard crops previews at the actual monitor resolution');
+    pending[0].resolve({width: 1600, height: 1000});
+    pending[1].resolve({width: 68, height: 44});
+    pending[2].resolve({width: 114, height: 74});
+    assert((await normal.thumbnail).width === 68 && (await fractional.thumbnail).height === 44,
+        'decoded textures are painted at the same logical size');
+    assert(fractional.info === normal.info && (await normal.info) === image.imageSize &&
+        image.imageSize.width === 1600 && image.imageSize.height === 1000, 'encoded size is cached once per image');
     cancellable.cancel();
-    pending[2].reject(new Error('Image canceled'));
-    await settle();
-    assert(!items[2].pixbuf && !items[2].previewFailed,
-        'canceling a preview leaves its pixels and failure state unset');
+    pending[3].reject(new Error('Image canceled'));
+    assert(await scaleTwo.thumbnail === null, 'canceling a preview leaves its pixels unset');
+
+    feature._cancellable = new Gio.Cancellable();
+    decodePreview = async () => { throw new Error('Image helper unavailable in fallback test'); };
+    previewInfo = previewStream = () => { throw new Error('copied bytes are not decoded in the Shell'); };
+    const fallback = feature._preview({type: 'image', bytes}, 2);
+    assert(await fallback.info === false && await fallback.thumbnail === null,
+        'without the image helper a copied picture keeps its icon');
+    previewInfo = async () => ({width: 1600, height: 200});
+    previewStream = async (_source, width, height) => ({width, height});
+    const {pixbuf: decoded} = await feature._preview({type: 'files', uris: ['file:///tmp/wide.png']}, 2).thumbnail;
+    assert(decoded.width === 704 && decoded.height === 88, 'fallback decoding preserves enough of a wide image for a 136×88 crop');
 }
 
 {
     const feature = new clipboard.ClipboardFeature(null, null);
     Object.assign(feature, {_enabled: true, _items: clipboard.clipboardItems, _pins: clipboard.clipboardPins,
-        _pinsLoaded: Promise.resolve(), _render: () => {}, _panel: {menu: {}}, _popup: {isOpen: false},
+        _pinsLoaded: Promise.resolve(), _emptyPaste: {setHistoryAvailable() {}}, _scrollViews: new Map(),
         _savePins: async () => {}});
     const copies = [];
     feature._clipboard = {set_text: (type, text) => copies.push(text), set_content: (type, mime, bytes) => copies.push({mime, bytes})};
@@ -405,6 +668,10 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
     assert(textIn(preview).includes('Sample copied text') && !textIn(preview).includes('third') && clipboard.entryWatchers.size === watchers,
         'picker preview contains only the three sample rows and has no live watcher');
     const [pinned, link, textRow] = preview._body.children.map(item => item.children[0]);
+    const rowRule = read('stylesheet.css').match(/\.andromeda-widget-clipboard-row\s*\{([^}]*)\}/u)[1];
+    assert([pinned, link, textRow].every(row => row instanceof TextRow && row.children[1].maxLines === 2) &&
+        rowRule.includes('-andromeda-row-min-height: 40px;') && !/(?:^|;)\s*min-height:/u.test(rowRule),
+    'the 40 px floor lets clipboard rows grow for two lines of text');
     const linkFile = link.children[0].gicon?.get_file?.();
     assert([pinned, link, textRow].every(row => row.x_expand) &&
         pinned.children[0].icon_name === 'text-x-generic-symbolic' && linkFile?.get_uri() === 'file:///extension/icons/andromeda-link-symbolic.svg' &&
@@ -527,4 +794,6 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
 
 assert(!read('lib/widgets/screenshots.js').includes('timeout_add') && !read('lib/widgets/clipboard.js').includes('timeout_add'), 'both widgets have no polling');
 assert(!/GdkPixbuf/u.test(read('lib/widgets/screenshots.js') + read('lib/widgets/clipboard.js')), 'widget thumbnails never import or decode with GdkPixbuf');
+assert(!read('stylesheet.css').includes('.andromeda-menu-panel .andromeda-panel-title:rtl'),
+    'the shared panel title uses its start alignment in both directions');
 print(`capture/clipboard widgets: ${checks} checks passed`);

@@ -38,6 +38,7 @@ class Actor extends Signals {
         this.width = width; this.height = height; this.opacity = 255;
         this.style = 'margin: 13px; width: 350px;'; this.mapped = true; this.visible = true;
         this.scale_x = this.scale_y = 1; this.effects = new Map(); this.constraints = new Set();
+        this.redraws = 0;
         this.pivot_point = {x: 0.2, y: 0.7};
         this.background = {red: 30, green: 40, blue: 50, alpha: 255};
     }
@@ -55,14 +56,23 @@ class Actor extends Signals {
         get_box_shadow: () => null, get_border_width: () => 0}; }
     get_resource_scale() { return 1; }
     get_effect(name) { return this.effects.get(name); }
-    add_effect_with_name(name, effect) { effect.actor = this; this.effects.set(name, effect); }
-    remove_effect(effect) { for (const [name, candidate] of this.effects) if (candidate === effect) this.effects.delete(name); }
-    remove_effect_by_name(name) { this.effects.delete(name); }
+    get_effects() { return [...this.effects.values()]; }
+    add_effect_with_name(name, effect) { effect.vfunc_set_actor(this); this.effects.set(name, effect); }
+    remove_effect(effect) {
+        for (const [name, candidate] of this.effects) {
+            if (candidate === effect) {
+                effect.vfunc_set_actor(null);
+                this.effects.delete(name);
+            }
+        }
+    }
+    remove_effect_by_name(name) { if (this.effects.has(name)) this.remove_effect(this.effects.get(name)); }
     remove_all_transitions() {}
     set_pivot_point(x, y) { this.pivot_point = {x, y}; }
     apply_relative_transform_to_point() { return {x: 13, y: 9}; }
     get_allocation_box() { throw Error('must not force layout'); }
-    queue_redraw() {}
+    queue_redraw() { if (this.mapped) this.redraws++; }
+    invalidate_paint_volume() { this.invalidated = true; }
     open(animation) { this.lastAnimation = animation; this.visible = true; }
     close(animation) { this.lastAnimation = animation; this.visible = false; }
     destroy() { this.emit('destroy'); this.destroyed = true; this.effects.clear(); this.constraints.clear(); for (const child of this.children ?? []) child.destroy(); }
@@ -77,6 +87,7 @@ class Menu extends Signals {
         this.isOpen = false;
     }
     open(params = {}) {
+        this.openArgs = [...arguments];
         this.openCalls = (this.openCalls ?? 0) + 1;
         if (this.isOpen) return false;
         this.isOpen = true; this.emit('open-state-changed', true);
@@ -84,6 +95,7 @@ class Menu extends Signals {
         return true;
     }
     close(params = {}) {
+        this.closeArgs = [...arguments];
         this.closeCalls = (this.closeCalls ?? 0) + 1;
         this._boxPointer.close(params.animate === false ? 0 : params.fadeOnly ? 2 : 3);
         this.isOpen = false; this.emit('open-state-changed', false);
@@ -102,19 +114,24 @@ class Timeline extends Signals {
 class Effect {
     constructor({fillBackground = false} = {}) { this.enabled = true; this.fillBackground = fillBackground; }
     get_actor() { return this.actor; }
-    setRect(...rect) { assert(rect.every(Number.isFinite), 'finite shader geometry'); this.rect = rect; this.revealWarm = 0; this.opacity = rect[7] ?? 1; }
-    setFades(fades) { this.fades = fades; }
-    setBackground(background) { this.background = background; }
-    setFillBackground(fillBackground) { this.fillBackground = fillBackground; }
-    warm(progress) { this.revealWarm = 1; this.opacity = progress; }
+    vfunc_set_actor(actor) { this.actor = actor; }
+    vfunc_set_enabled(enabled) { this.enabled = enabled; this.actor.queue_redraw(); }
     setReveal(rect) { this.reveal = rect; }
 }
+class ShaderEffect extends Effect {
+    _init() {}
+    vfunc_set_enabled(enabled) { this.texture = null; super.vfunc_set_enabled(enabled); }
+}
+const live = actor => [...actor.effects.values()].filter(effect => effect.enabled);
 const stage = actor();
+const redrawClips = [];
+stage.queue_redraw_with_clip = clip => redrawClips.push(clip);
 const timeouts = new Map();
 const settings = Object.assign(new Signals(), {enable_animations: true, reducedMotion: 0, slow_down_factor: 1});
 const theme = Object.assign(new Signals(), {scale_factor: 1});
 const Main = {panel: {contains: source => source.inPanel !== false}, layoutManager: new Signals(),
     overview: {visible: false}, modalCount: 0};
+Main.layoutManager.monitors = [{x: 0, y: 95}, {x: 1600, y: 0}];
 const St = {Widget: Actor, BoxLayout: Actor, Corner: {TOPLEFT: 0}, Settings: {get: () => settings},
     GradientType: {NONE: 0}, Side: {TOP: 0, RIGHT: 1, BOTTOM: 2, LEFT: 3},
     ReducedMotion: {REDUCE: 1}, ThemeContext: {get_for_stage: () => theme}};
@@ -124,16 +141,32 @@ const GLib = {PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
     timeout_add(_p, delay, call) { const id = nextId++; timeouts.set(id, {delay, call}); return id; },
     source_remove(id) { idles.delete(id); timeouts.delete(id); }};
 const GObject = {registerClass: klass => klass};
-const Clutter = {Constraint: class {}, Timeline, Effect, OffscreenEffect: Effect, ShaderEffect: Effect,
+const Clutter = {Constraint: class {}, Timeline, Effect, OffscreenEffect: Effect, ShaderEffect,
     EVENT_PROPAGATE: false, EVENT_STOP: true, EventType: {TOUCHPAD_SWIPE: 1},
     TouchpadGesturePhase: {BEGIN: 0, UPDATE: 1, END: 2, CANCEL: 3}};
 const globals = {stage};
 const errors = [];
 const strip = source => source.replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
+const kickFrame = new Function('Mtk', 'Main', 'global', `${strip(read('lib/frameKick.js'))}\nreturn kickFrame;`)(
+    {Rectangle: function (rect) { return rect; }}, Main, globals);
 const clips = new Function('Clutter', 'GObject', 'Cogl',
-    `${strip(read('lib/roundedClip.js'))}\nreturn {RevealBounds, RevealClip};`)(Clutter, GObject, {});
+    `${strip(read('lib/shaderEffect.js'))}
+${strip(read('lib/roundedClip.js'))}\nreturn {RevealBounds, RevealClip};`)(Clutter, GObject, {});
+class TestClip extends clips.RevealClip {
+    constructor(params) { super(params); this._init(params); }
+    texture = {};
+    get_texture() { return this.texture; }
+    get_target_size() { return [!!this.texture, 10, 10]; }
+    setRect(...rect) { assert(rect.every(Number.isFinite), 'finite shader geometry'); this.rect = rect; this.revealWarm = 0; this.opacity = rect[7] ?? 1; }
+    setFades(fades) { this.fades = fades; }
+    setBackground(background) { this.background = background; }
+    setFillBackground(fillBackground) { this.fillBackground = fillBackground; }
+    warm(progress) { this.revealWarm = 1; this.opacity = progress; }
+}
 const ShadowEffect = new Function('Clutter', 'GObject', 'St', 'global',
     `${strip(read('lib/softShadow.js'))}\nreturn SoftShadowEffect;`)(Clutter, GObject, St, globals);
+for (const name of ['paint', 'pre_paint', 'post_paint', 'paint_node', 'paint_target'])
+    assert(!Object.hasOwn(clips.RevealClip.prototype, `vfunc_${name}`));
 // Both paths replace overflowing child/shadow bounds; the shader is excluded from
 // its own pre-paint volume, which is why it also needs an earlier RevealBounds.
 for (const Clip of [clips.RevealBounds, clips.RevealClip]) {
@@ -145,19 +178,57 @@ for (const Clip of [clips.RevealBounds, clips.RevealClip]) {
     assert.equal(effect.vfunc_modify_paint_volume(volume), true);
     assert.deepEqual([volume.origin, volume.width, volume.height, volume.depth],
         [{x: 0, y: 0, z: 0}, 376, 500, 0]);
+    for (const [width, height, expected] of [[0, 500, [1, 500]], [376, 0, [376, 1]], [0.5, 0, [1, 1]]]) {
+        Object.assign(effect.actor, {width, height});
+        assert.equal(effect.vfunc_modify_paint_volume(volume), true);
+        assert.deepEqual([volume.width, volume.height], expected);
+    }
+    effect.enabled = false;
+    assert.equal(effect.vfunc_modify_paint_volume({}), true, 'disabled effects leave the volume untouched');
+}
+
+for (const action of ['map', 'park', 'detach']) {
+    const content = new Actor();
+    content.mapped = false;
+    const clip = new TestClip();
+    content.add_effect_with_name('clip', clip);
+    const texture = clip.get_texture();
+    clip.setParked(true);
+    clip.setParked(false);
+    clip.setParked(false);
+    content.emit('notify::mapped');
+    assert.equal(content.signals.size, 1, 'one pending handler survives notifications while unmapped');
+    assert.equal(content.redraws, 0);
+    assert.equal(clip.get_texture(), texture, 'parking keeps the offscreen');
+    if (action === 'park')
+        clip.setParked(true);
+    else if (action === 'detach')
+        content.remove_effect(clip);
+    if (action !== 'map')
+        assert.equal(content.signals.size, 0, 'cancelling drops the handler immediately');
+    for (const mapped of [true, false, true]) {
+        content.mapped = mapped;
+        content.emit('notify::mapped');
+    }
+    assert.equal(content.redraws, action === 'map' ? 1 : 0);
+    assert.equal(content.signals.size, 0);
 }
 const math = new Function(`${strip(read('lib/easing.js'))}\n${strip(read('lib/spring.js'))}\nreturn {cubicBezier, spring};`)();
 const {motionTime, scaleStiffness, animationElapsed} = new Function('St', `${strip(read('lib/motion.js'))}\nreturn {motionTime, scaleStiffness, animationElapsed};`)(St);
+const glass = new Function(`${strip(read('lib/glassRegistration.js'))}\nreturn {GLASS_CLASS, glassFor};`)();
 const bindings = {motionTime, scaleStiffness, animationElapsed, Clutter, GLib, GObject, Graphene: {Point3D: class {}}, St,
     adjustAnimationTime: duration => settings.enable_animations ? duration * settings.slow_down_factor : 0,
-    PopupAnimation: {NONE: 0, FADE: 2}, ...math, RevealClip: Effect, RevealBounds: clips.RevealBounds,
+    PopupMenu: {PopupMenu: Menu, PopupMenuBase: class { open() {} }},
+    PopupAnimation: {NONE: 0, FADE: 2, FULL: -1}, ...math, RevealClip: TestClip, RevealBounds: clips.RevealBounds,
     addSoftShadow: a => a.add_effect_with_name('andromeda-soft-shadow', new Effect()),
     removeSoftShadow: a => a.remove_effect_by_name('andromeda-soft-shadow'),
-    global: globals, logError: error => errors.push(error)};
-const shade = new Function(...Object.keys(bindings), `${strip(read('lib/shadeReveal.js'))}\nreturn {ShadeReveal, getShadeReveal, configureShadeReveal, setPullProvider, pullReveal};`)(...Object.values(bindings));
+    global: globals, kickFrame, ...glass, logError: error => errors.push(error)};
+const shade = new Function(...Object.keys(bindings), `${strip(read('lib/shadeReveal.js'))}\nreturn {ShadeReveal, getShadeReveal, configureShadeReveal, setPullProvider, pullReveal, parked, withPopupAnimation};`)(...Object.values(bindings));
 class PowerSaverWatch { constructor() { this.active = false; } destroy() {} }
 const featureBindings = {...bindings, ...shade, PowerSaverWatch, Main, retainShadowCache: () => () => {},
-    PopupMenu: {PopupMenu: Menu}, isForeignMenu: menu => !!menu.foreign};
+    POPUP_SHADOW: [{blur: 50}], ShadowPreparation: class { destroy() {} },
+    hasMenuSource: menu => menu.sourceActor && !menu._sourceActorDestroyed,
+    isForeignMenu: menu => !!menu.foreign};
 const PanelFeature = new Function(...Object.keys(featureBindings), `${strip(read('features/panelMenuReveal.js'))}\nreturn PanelMenuRevealFeature;`)(...Object.values(featureBindings));
 const pullBindings = {...bindings, ...shade, Main};
 const {PullDownMenu, routeSwipe} = new Function(...Object.keys(pullBindings),
@@ -235,35 +306,90 @@ function paintOnly(menu, call) {
 }
 const originalOpen = Menu.prototype.open, originalClose = Menu.prototype.close;
 assert.equal(shade.pullReveal(new Menu()), null, 'no provider before feature enable');
-const deskLabel = {taskbarAnchored: false};
-const feature = new PanelFeature({_features: new Map([['desk-label', deskLabel]])}); feature.enable();
+const feature = new PanelFeature(); feature.enable();
 {
     const deskMenu = new Menu();
-    Main.panel.statusArea = {'andromeda-desk-label': {menu: deskMenu}};
-    deskMenu.sourceActor.inPanel = false; // A secondary top-bar label also uses this menu.
+    deskMenu.sourceActor.inPanel = false;
     deskMenu.open();
-    assert(shade.getShadeReveal(deskMenu)?.running);
-    paint(); settle(deskMenu);
-    deskMenu.close({animate: false});
-    assert(shade.getShadeReveal(deskMenu), 'closing keeps the cached controller');
-    deskLabel.taskbarAnchored = true;
-    deskMenu.open();
-    assert.equal(deskMenu._boxPointer.lastAnimation, 3, 'the reanchored menu runs the full stock open');
+    assert.equal(deskMenu._boxPointer.lastAnimation, 3, 'a taskbar source gets the full open animation');
     assert(!shade.getShadeReveal(deskMenu) && !deskMenu.box.effects.size && !deskMenu.box.constraints.size);
     deskMenu.close();
-    assert.equal(deskMenu._boxPointer.lastAnimation, 3, 'the taskbar anchor also gets the full stock close');
+    assert.equal(deskMenu._boxPointer.lastAnimation, 3, 'a taskbar source gets the full close animation');
     deskMenu.open();
     deskMenu.close({animate: false});
     assert.equal(deskMenu._boxPointer.lastAnimation, 0, 'the taskbar menu also closes immediately when requested');
-    deskLabel.taskbarAnchored = false;
-    deskMenu.open();
-    assert(shade.getShadeReveal(deskMenu)?.running, 'the top bar uses the reveal again');
-    deskMenu.close({animate: false});
     deskMenu.actor.destroy();
-    delete Main.panel.statusArea;
+}
+{
+    const a = new Menu(), b = new Menu(), c = new Menu();
+    const names = ['andromeda-shade-reveal-bounds', 'andromeda-shade-reveal'];
+    const parkedMenus = () => [...shade.parked.keys()].map(controller => controller._menu);
+    a.open(); paint();
+    const controller = shade.getShadeReveal(a);
+    const {_effect: clip, _bounds: bounds} = controller;
+    settle(a);
+    assert(!live(a.box).length && a.box.invalidated);
+    for (const effect of [bounds, clip])
+        assert(effect.vfunc_modify_paint_volume({}), 'parked effects leave the volume untouched');
+    b.open(); paint(); settle(b);
+    const evicted = b.box.get_effect(names[1]);
+    assert.deepEqual(parkedMenus(), [a, b]);
+
+    const redraws = a.box.redraws;
+    a.close();
+    assert.deepEqual(parkedMenus(), [b], 'running reveals cannot be evicted');
+    assert.equal(controller._effect, clip);
+    assert.equal(controller._bounds, bounds);
+    assert.deepEqual([...a.box.effects.keys()], names);
+    assert.deepEqual(live(a.box), [bounds, clip]);
+    assert.equal(a.box.redraws, redraws + 1, 'Clutter queues one redraw on unpark while mapped');
+    assert(![...a.box.signals.values()].some(signal => signal.name === 'notify::mapped'));
+    c.open(); paint(); settle(c);
+    controller._timeline.frame(0.5);
+    const visible = {...controller.visible};
+    a.open();
+    assert.deepEqual(controller.visible, visible, 'a reused close reverses in place');
+    assert.equal(controller._effect, clip);
+    settle(a);
+    assert.deepEqual(parkedMenus(), [c, a], 'the last two settlements win');
+    assert(!b.box.effects.size && !live(a.box).length && !controller.closing);
+
+    c.box.destroy();
+    assert.deepEqual(parkedMenus(), [a], 'forget destroyed content before deferred teardown');
+    b.close();
+    const replacement = b.box.get_effect(names[1]);
+    assert.notEqual(replacement, evicted);
+    assert.deepEqual([...b.box.effects.keys()], names);
+    paint(); settle(b);
+    assert.deepEqual(parkedMenus(), [a, b]);
+    b.open();
+    assert.equal(shade.getShadeReveal(b)._effect, replacement, 'reopening reuses the closing clip');
+    paint(); settle(b);
+    b.actor.destroy();
+    assert.deepEqual(parkedMenus(), [a]);
+    // Nothing painted (a refused or interrupted open): no buffer worth keeping.
+    const unpainted = new Menu();
+    unpainted.open();
+    shade.getShadeReveal(unpainted)._effect.texture = null;
+    paint(); settle(unpainted);
+    assert.deepEqual(parkedMenus(), [a]);
+    assert(!unpainted.box.effects.size);
+    const shadow = new Effect();
+    a.box.add_effect_with_name('andromeda-soft-shadow', shadow);
+    a.close();
+    assert.deepEqual([...a.box.effects.keys()], ['andromeda-soft-shadow', ...names],
+        'a new shadow stays ahead of the reveal');
+    paint(); settle(a);
+    assert.deepEqual(live(a.box), [shadow]);
+    a.box.remove_effect(shadow);
+    controller.destroy();
+    assert(!a.box.effects.size && !shade.parked.size);
 }
 const menu = new Menu(); const style = menu.box.style;
+redrawClips.length = 0;
 assert(menu.open({triggerEvent: 'keyboard'}));
+assert.deepEqual(redrawClips.splice(0), [{x: 0, y: 95, width: 1, height: 1},
+    {x: 1600, y: 0, width: 1, height: 1}], 'shade warm-up damages one pixel in every view');
 let reveal = shade.getShadeReveal(menu);
 assert(reveal.running && !reveal._timeline, 'first clock waits for after-paint');
 paint(); assert.equal(reveal._timeline.duration, 300);
@@ -276,7 +402,7 @@ reveal._timeline.frame(0.5); menu.toggle();
 assert.equal(reveal.target, 1, 'toggle reverses closing');
 assert(!reveal.closing, 'reversed close is no longer closing');
 settle(menu);
-assert(menu.isOpen && !reveal.running && !menu.box.effects.size && !reveal.closing);
+assert(menu.isOpen && !reveal.running && !live(menu.box).length && !reveal.closing);
 assert.equal(menu.box.style, style, 'restore custom sizes/margins');
 for (const painted of [false, true]) {
     const stalled = new Menu();
@@ -293,7 +419,7 @@ for (const painted of [false, true]) {
     call();
     assert(!stalled.isOpen && !stalled.actor.visible && !controller.running,
         'release the popup even when after-paint or timeline completion never arrives');
-    assert(!controller._closeTimeoutId && !stalled.box.effects.size);
+    assert(!controller._closeTimeoutId && !live(stalled.box).length);
 }
 const reversed = new Menu();
 reversed.open({animate: false});
@@ -343,7 +469,8 @@ for (const alpha of [255, 192]) {
     const panel = new Menu();
     const originalStyle = panel.box.style;
     panel.box.background.alpha = alpha;
-    const configuration = shade.configureShadeReveal(panel, {fillBackground: true});
+    const fade = actor();
+    const configuration = shade.configureShadeReveal(panel, {fillBackground: true, fades: () => [[fade, 0, 1]]});
     panel.open();
     const controller = shade.getShadeReveal(panel);
     paint();
@@ -355,6 +482,11 @@ for (const alpha of [255, 192]) {
     paint();
     settle(panel);
     assert.equal(panel.box.style, originalStyle);
+    panel.box.background.alpha = alpha === 255 ? 192 : 255;
+    panel.open();
+    assert.equal(controller._effect.fillBackground, alpha !== 255, 'refresh background fill on reuse');
+    assert.deepEqual(controller._effect.fades, [], 'warm up without the previous fades');
+    paint(); settle(panel);
     configuration.destroy();
 }
 
@@ -436,6 +568,7 @@ for (const [floating, panelHeight] of [[true, 500], [false, 500], [true, 40], [f
     const configuration = shade.configureShadeReveal(prepared, {floating, overlay});
     prepared.open();
     const controller = shade.getShadeReveal(prepared);
+    const effects = [...prepared.box.effects.values()];
     assert.deepEqual([...prepared.box.effects.keys()],
         ['andromeda-soft-shadow', 'andromeda-shade-reveal-bounds', 'andromeda-shade-reveal']);
     assert.equal(contentShadow.enabled, false);
@@ -481,7 +614,7 @@ for (const [floating, panelHeight] of [[true, 500], [false, 500], [true, 40], [f
             'reported paint volume contains every painted shadow position');
     }
     settle(prepared);
-    assert.deepEqual([...prepared.box.effects.keys()], ['andromeda-soft-shadow']);
+    assert.deepEqual(live(prepared.box), [contentShadow]);
     assert.equal(contentShadow.enabled, true);
     assert.equal(overlay.effects.size, 0, 'overlay bounds and reveal removed on finish');
     assert.equal(controller._bounds, null); assert.equal(controller._overlayBounds, null);
@@ -491,6 +624,7 @@ for (const [floating, panelHeight] of [[true, 500], [false, 500], [true, 40], [f
     prepared.box.allocate(width + 26, height + 18);
     overlay.allocate(overlay.width + 26, overlay.height + 18);
     prepared.close();
+    assert.deepEqual([...prepared.box.effects.values()], effects, 'reuse preserves shadow, bounds and clip order');
     assert(controller._paintId && !controller._timeline, 'closing clock still waits for after-paint');
     assert.equal(controller._effect.revealWarm, 0, 'closing uses rounded coverage before after-paint');
     assert.deepEqual(controller._effect.rect, [0, 0, width, height, radius, width, height, 1]);
@@ -510,7 +644,16 @@ for (const [floating, panelHeight] of [[true, 500], [false, 500], [true, 40], [f
         'frame callback measures stored actor size without forcing layout');
     settle(prepared);
     assert.equal(overlay.effects.size, 0);
+    const overlayClip = controller._overlayClip;
+    overlayClip.setFades([{x: 1, y: 2, width: 3, height: 4, opacity: 0.5}]);
+    prepared.open();
+    assert.equal(controller._overlayEffect, overlayClip, 'the next reveal reuses the overlay clip');
+    assert.deepEqual([overlayClip.fades, overlayClip.rect.slice(0, 5)], [[], [0, 0, 0, 0, 28]],
+        'nothing of the last reveal shows through');
+    paint();
+    settle(prepared);
     configuration.destroy();
+    assert.equal(controller._overlayClip, null, 'teardown lets go of the overlay clip');
     prepared.box.remove_effect(contentShadow);
 }
 
@@ -595,11 +738,13 @@ bad.box.add_effect_with_name = function (name, effect) {
 const badStyle = bad.box.style; bad.open();
 assert(bad.isOpen && bad.actor.visible && bad.box.style === badStyle, 'failure falls back visibly');
 assert(!shade.getShadeReveal(bad));
-// Explicit no-animation requests and preference changes remove every effect/clock.
+assert(!bad.box.effects.size);
+// Explicit no-animation requests and preference changes stop every effect/clock.
 menu.open(); paint(); settings.reducedMotion = 1; settings.emit('notify::reduced-motion');
-assert(!shade.getShadeReveal(menu).running && menu.isOpen); menu.close(); assert(!menu.isOpen);
+assert(!shade.getShadeReveal(menu).running && !live(menu.box).length && menu.isOpen); menu.close(); assert(!menu.isOpen);
 settings.reducedMotion = 0;
-menu.open(); paint(); menu.close({animate: false}); assert(!shade.getShadeReveal(menu).running);
+menu.open(); paint(); menu.close({animate: false});
+assert(!shade.getShadeReveal(menu).running && !live(menu.box).length);
 menu.open(); paint(); feature._power.active = true; feature._checkMotion();
 assert(!shade.getShadeReveal(menu).running); feature._power.active = false;
 const dead = new Menu(); dead.open(); dead.actor.destroy(); flush();
@@ -766,14 +911,14 @@ fourSwipe('UPDATE', 110);
 assert.equal(fourController.progress, 118 / 220, 'routed delta is counted once');
 fourSwipe('UPDATE', 160);
 assert.equal(fourController.progress, 1);
-assert(four.actor.scale_y > 1 && four.box.effects.size, 'overpull keeps the effect and stretches the pointer');
+assert(four.actor.scale_y > 1 && live(four.box).length, 'overpull keeps the effect and stretches the pointer');
 const fourEnd = fourSwipe('END');
 assert(fourEnd.stopped && fourEnd.result === Clutter.EVENT_PROPAGATE);
 assert(!fourController.pulling && fourController._timeline);
 settle(four); assert.equal(four.actor.scale_y, 1);
 // An open menu waits for vertical travel, leaving horizontal desk swipes alone.
 fourSwipe('BEGIN'); fourSwipe('UPDATE', 0, 20); fourSwipe('END');
-assert(!fourController.running && !four.box.effects.size);
+assert(!fourController.running && !live(four.box).length);
 fourSwipe('BEGIN'); fourSwipe('UPDATE', -8); fourSwipe('UPDATE', -100); paint();
 assert(fourController.pulling && fourController.progress < 1);
 assert(fourSwipe('END').stopped); settle(four); assert(!four.isOpen);
@@ -906,7 +1051,11 @@ foreign.close(); paint();
 const disabling = new Menu(); const disablingController = shade.pullReveal(disabling);
 disablingController.beginPull(); paint(); disablingController.pull(0.8); disablingController.stretch(120);
 const retainedPointerOpen = disabling.actor.open;
+const parkedMenu = new Menu();
+parkedMenu.open(); paint(); settle(parkedMenu);
+assert(shade.parked.size && parkedMenu.box.effects.size);
 feature.disable();
+assert(!shade.parked.size && !parkedMenu.box.effects.size, 'disable drops parked effects');
 assert.equal(shade.pullReveal(disabling), null, 'disable clears the lazy provider');
 assert(!disablingController.pulling && !disablingController.pull(0.5));
 assert.equal(disabling.actor.scale_y, 1); assert.deepEqual(disabling.actor.pivot_point, {x: 0.2, y: 0.7});

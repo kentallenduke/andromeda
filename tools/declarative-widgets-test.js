@@ -477,7 +477,7 @@ const pickerClutter = {ActorAlign: {START: 0, CENTER: 1, END: 2, FILL: 3}, Orien
 const pickerMain = {layoutManager: {primaryMonitor: {}}, sessionMode: {currentMode: 'user'}};
 const {WidgetPicker, PreviewViewport, INSTALL} = new Function('isUserSession', 'St', 'GObject', 'Atk', 'Clutter', 'Gio', 'GLib', 'Pango', 'Main', 'Switch',
     'thirdPartyWidgets', 'allWidgets', 'parseManifest', 'parseLayout', 'installLabel', 'DeclarativeWidget',
-    'packageProcess', 'userWidgetRoot', 'widgetCache', 'deleteTree', 'console', 'global',
+    'packageProcess', 'userWidgetRoot', 'widgetCache', 'deleteTree', 'console', 'global', 'TextRow',
     `${plain('features/widgetPicker.js')}; return {WidgetPicker, PreviewViewport, INSTALL};`)(
     isUserSession, {...st, Bin: Actor}, {registerClass}, {StateType: {HORIZONTAL: 1, CHECKED: 2}, Role: {SWITCH: 1}},
     pickerClutter, Gio, fakeGLib, Pango, pickerMain,
@@ -487,7 +487,7 @@ const {WidgetPicker, PreviewViewport, INSTALL} = new Function('isUserSession', '
     parseManifest, parseLayout, installLabel, DeclarativeWidget, registryIO, userWidgetRoot, widgetCache,
     async file => { cleaned.push(file.get_path()); }, {warn: message => pickerWarnings.push(message)},
     // The picker takes its Contacts subscription after its first painted frame.
-    {stage: {connect: () => 1, disconnect() {}}});
+    {stage: {connect: () => 1, disconnect() {}}}, Actor);
 const picker = Object.create(WidgetPicker.prototype), refreshes = [];
 const installRow = new Actor({checked: false, add_style_pseudo_class() { this.checked = true; },
     remove_style_pseudo_class() { this.checked = false; }});

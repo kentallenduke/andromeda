@@ -76,11 +76,13 @@ export class KeyboardMenuFeature {
 
         const addSourceIndicators = indicator._addSourceIndicators;
         const buildPropSection = indicator._buildPropSection;
+        // stock: ui/status/keyboard.js InputSourceIndicator
         indicator._addSourceIndicators = () => {
             addSourceIndicators.call(indicator);
             if (this._indicator === indicator)
                 this._styleSources();
         };
+        // stock: ui/status/keyboard.js InputSourceIndicator
         indicator._buildPropSection = props => {
             buildPropSection.call(indicator, props);
             if (this._indicator === indicator) {
@@ -161,6 +163,7 @@ export class KeyboardMenuFeature {
         item.add_child(content);
 
         const setOrnament = item.setOrnament;
+        // stock: ui/popupMenu.js PopupBaseMenuItem
         item.setOrnament = ornament => {
             // Keep the stock accessible checked state on the selected row.
             setOrnament.call(item, ornament);

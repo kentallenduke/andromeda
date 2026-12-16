@@ -26,6 +26,7 @@ import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/setti
 import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {IconPlate, IconPlateBackground, setIconCircles, setIconShape, setThemedIcons} from '../lib/iconPlate.js';
+import {addIconGrow} from '../lib/iconGrow.js';
 import {physicalPixelNudge} from '../lib/pixelGrid.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {watchAppIdentity} from '../lib/appIdentity.js';
@@ -56,6 +57,7 @@ import {showClockFaces, showWidgetPicker} from './widgetPicker.js';
 import {motionTime, easeActor, STANDARD, STANDARD_ACCELERATE, EMPHASIZED_DECELERATE} from '../lib/motion.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 import {quickShareAvailable, shareWithQuickShare} from '../lib/quickShareEntry.js';
+import {PendingLaunches} from '../lib/pendingLaunches.js';
 import {acquireWindowEffects, isIconMotionWindow, monitorForIconRect, WindowIconMotion} from '../lib/windowEffects.js';
 
 const unit = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -422,6 +424,8 @@ class DesktopItem extends St.Widget {
         }
         this._content = feature.content(item);
         this.add_child(this._content);
+        this._iconGrow = item.type === 'widget' ? null : addIconGrow(this, () => this._content._desktopIcon);
+        this._dragStartScale = 1;
         this._focusRing = accessible(new St.Widget({style_class: 'andromeda-desktop-focus-ring',
             x_expand: true, y_expand: true}));
         this.add_child(this._focusRing);
@@ -492,6 +496,11 @@ class DesktopItem extends St.Widget {
                 shouldHandle(gesture, event) && !(event.get_state() &
                     (Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.SHIFT_MASK)),
             'recognize', () => this.doubleClick(), this);
+            // After one click the gesture waits for the second. Clutter 51 aborts the Shell when that
+            // timer fires on a gesture whose actor is gone, as when a file is deleted right after a click.
+            // Connect before add_action: the gesture detaches in its own 'destroy' handler, and
+            // cancelling it after that aborts too.
+            this.connect('destroy', () => doubleClick.cancel());
             this.add_action(doubleClick);
         }
         const secondary = new Clutter.ClickGesture({required_button: Clutter.BUTTON_SECONDARY,
@@ -545,6 +554,8 @@ class DesktopItem extends St.Widget {
             }, startGesture);
         }
         this._draggable.connectObject('drag-begin', () => {
+            if (this._iconGrow)
+                this._dragStartScale = this._iconGrow.setHeld(true);
             this._dragging = this._dragStarted = true;
             feature.beginDrag(this);
         }, 'drag-cancelled', () => feature.dragCancelled(this),
@@ -552,6 +563,8 @@ class DesktopItem extends St.Widget {
             this._dragging = false;
             this._lifted = false;
             feature.endDrag(this);
+            if (this._iconGrow)
+                this._iconGrow.setHeld(false);
         }, this);
         this.connect('destroy', () => {
             feature._dragSurface?.itemDestroyed(this);
@@ -708,7 +721,20 @@ class DesktopItem extends St.Widget {
     getDragActor() {
         const actor = accessible(new St.Widget({layout_manager: new Clutter.BinLayout(),
             width: this.width, height: this.height}));
-        actor.add_child(this.feature.content(this.item));
+        const content = this.feature.content(this.item);
+        actor.add_child(content);
+        if (this._dragging && this._dragStartScale !== 1) {
+            const icon = content._desktopIcon;
+            icon.set_pivot_point(0.5, 0.5);
+            icon.set_scale(this._dragStartScale, this._dragStartScale);
+            const mappedId = icon.connect('notify::mapped', () => {
+                if (!icon.mapped)
+                    return;
+                icon.disconnect(mappedId);
+                easeActor(icon, {scale_x: 1, scale_y: 1,
+                    duration: St.Settings.get().enable_animations ? 200 : 0}, STANDARD);
+            });
+        }
         if (this._lifted) {
             actor.set_pivot_point(0.5, 0.5);
             actor.connectObject('notify::mapped', () => {
@@ -757,6 +783,7 @@ export class DesktopFeature {
         this._pixelSnapItems = new Set();
         this._pixelSnapLayers = new Set();
         this._pixelSnapView = null;
+        this._pendingLaunches = new PendingLaunches(LAUNCH_TIMEOUT);
     }
 
     enable() {
@@ -766,12 +793,11 @@ export class DesktopFeature {
         this._cancellable = new Gio.Cancellable();
         this._computerIcon = null;
         this._actors = new Map();
-        this._pendingLaunches = new Map();
         this._iconReturnWindows = new Map();
-        this._launchContexts = new Set();
         this._windowIconMotion = new WindowIconMotion();
         this._windowEffects = acquireWindowEffects({
             map: (wm, actor, stock) => this._mapLaunch(wm, actor, stock),
+            mapClaimed: actor => this._matchLaunch(actor.meta_window),
             destroy: (wm, actor, stock) => this._destroyToIcon(wm, actor, stock),
             kill: actor => this._windowIconMotion.finish(actor),
         });
@@ -1013,6 +1039,7 @@ export class DesktopFeature {
             const previous = content._desktopIcon;
             const icon = content._desktopIcon = this._placeIcon(item);
             content.insert_child_below(icon, previous);
+            actor._iconGrow.sync();
             previous.destroy();
             icon.connectObject('notify::allocation', () => this._queuePixelSnapItem(actor), this);
             this._queuePixelSnapItem(actor);
@@ -1893,7 +1920,7 @@ export class DesktopFeature {
             actor.set({reactive: interactive, can_focus: interactive});
         if (!interactive) {
             this._clearBandFocus();
-            this._clearLaunches();
+            this._pendingLaunches.clear();
             this._windowIconMotion?.finishAll();
             this.endWidgetPreviewDrag(true, true);
             this._dismissSnackbar();
@@ -2879,13 +2906,20 @@ export class DesktopFeature {
         return ids?.map(id => this._appSystem.lookup_app(id)).find(Boolean) ?? null;
     }
 
+    _restingIconRect(icon) {
+        const [x, y] = icon.get_transformed_position();
+        const [width, height] = icon.get_transformed_size();
+        const restWidth = width / icon.scale_x;
+        const restHeight = height / icon.scale_y;
+        return {x: Math.round(x + (width - restWidth) / 2), y: Math.round(y + (height - restHeight) / 2),
+            width: Math.round(restWidth), height: Math.round(restHeight)};
+    }
+
     _launchIconRect(actor) {
         const icon = actor?._content?._desktopIcon;
         if (!icon?.mapped)
             return null;
-        const [x, y] = icon.get_transformed_position();
-        const [width, height] = icon.get_transformed_size();
-        const rect = {x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height)};
+        const rect = this._restingIconRect(icon);
         return monitorForIconRect(rect) ? rect : null;
     }
 
@@ -2900,62 +2934,30 @@ export class DesktopFeature {
         if (!key || !origin || !this._enabled || origin.generation !== this._generation ||
             !isUserSession(Main.sessionMode))
             return null;
-        this._forgetLaunch(this._pendingLaunches.get(key));
-        const record = {key, rect: origin.rect, returnItem: origin.returnItem,
-            deadline: GLib.get_monotonic_time() + LAUNCH_TIMEOUT * 1000};
-        record.timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LAUNCH_TIMEOUT, () => {
-            this._pendingLaunches.delete(key);
-            return GLib.SOURCE_REMOVE;
+        return this._pendingLaunches.record(key, {rect: origin.rect, returnItem: origin.returnItem});
+    }
+
+    _matchLaunch(window) {
+        if (!this._enabled || !isUserSession(Main.sessionMode) || !this._pendingLaunches.size ||
+            !isIconMotionWindow(window))
+            return null;
+        return this._pendingLaunches.match(window, {
+            // Nautilus main windows export a GTK window object path. Properties windows have none.
+            keyFor: id => id === FILES_DESKTOP_ID && !window.get_gtk_window_object_path() ? PROPERTIES_LAUNCH : id,
+            fallbackKey: id => {
+                if (id !== FILES_DESKTOP_ID && this._pendingLaunches.has(ABOUT_COMPUTER_DESKTOP_ID) &&
+                    this._isAboutComputer(window, id))
+                    return ABOUT_COMPUTER_DESKTOP_ID;
+                return undefined;
+            },
+            canMatchPid: (id, pending) => id !== FILES_DESKTOP_ID && pending.key !== PROPERTIES_LAUNCH,
         });
-        this._pendingLaunches.set(key, record);
-        return record;
-    }
-
-    _forgetLaunch(record) {
-        if (!record || this._pendingLaunches.get(record.key) !== record)
-            return;
-        this._pendingLaunches.delete(record.key);
-        GLib.source_remove(record.timeout);
-    }
-
-    _rememberLaunchPid(record, platformData) {
-        const pid = platformData?.lookup_value('pid', null)?.unpack();
-        if (record && pid > 0)
-            record.pid = pid;
-    }
-
-    _clearLaunches() {
-        for (const record of this._pendingLaunches?.values() ?? [])
-            this._forgetLaunch(record);
-        for (const context of this._launchContexts ?? [])
-            context.disconnectObject(this);
-        this._launchContexts?.clear();
     }
 
     _mapLaunch(wm, actor, stock) {
         const window = actor.meta_window;
-        if (!this._enabled || !isUserSession(Main.sessionMode) || !this._pendingLaunches.size ||
-            !isIconMotionWindow(window))
-            return false;
-        const id = Shell.WindowTracker.get_default().get_window_app(window)?.get_id();
-        // Nautilus main windows export a GTK window object path. Properties windows have none.
-        const key = id === FILES_DESKTOP_ID && !window.get_gtk_window_object_path() ? PROPERTIES_LAUNCH : id;
-        let record = this._pendingLaunches.get(key);
-        if (!record && id !== FILES_DESKTOP_ID) {
-            const about = this._pendingLaunches.get(ABOUT_COMPUTER_DESKTOP_ID);
-            if (about && this._isAboutComputer(window, id)) {
-                record = about;
-            } else {
-                const pid = window.get_pid();
-                if (pid > 0)
-                    record = [...this._pendingLaunches.values()].find(pending =>
-                        pending.key !== PROPERTIES_LAUNCH && pending.pid === pid);
-            }
-        }
+        const record = this._matchLaunch(window);
         if (!record)
-            return false;
-        this._forgetLaunch(record);
-        if (record.deadline <= GLib.get_monotonic_time())
             return false;
         if (record.returnItem && !this._iconReturnWindows.has(window)) {
             this._iconReturnWindows.set(window, record.returnItem);
@@ -2990,19 +2992,17 @@ export class DesktopFeature {
 
     _launchAppInfo(appInfo, context, origin, id) {
         const pending = this._recordLaunch(id, origin);
+        let disconnect;
         let launched;
         try {
-            if (pending) {
-                context.connectObject('launched', (_context, _info, platformData) =>
-                    this._rememberLaunchPid(pending, platformData), this);
-            }
+            if (pending)
+                disconnect = this._pendingLaunches.watchContext(context, () => pending);
             launched = appInfo.launch([], context);
             return launched;
         } finally {
-            if (pending)
-                context.disconnectObject(this);
+            disconnect?.();
             if (!launched)
-                this._forgetLaunch(pending);
+                this._pendingLaunches.forget(pending);
         }
     }
 
@@ -3158,41 +3158,38 @@ export class DesktopFeature {
 
     async _openUri(uri, context, cancellable, isLocation, origin) {
         let pending = null;
-        const launchContexts = this._launchContexts;
+        let disconnect;
         try {
             if (isLocation) {
                 pending = this._recordLaunch(FILES_DESKTOP_ID, origin);
                 if (await openLocationInNewWindow(uri, context, cancellable))
                     return;
-                this._forgetLaunch(pending);
+                this._pendingLaunches.forget(pending);
                 pending = null;
             }
             cancellable?.set_error_if_cancelled();
             if (origin && this._enabled && origin.generation === this._generation) {
                 // Gio resolves the URI's handler. Register its desktop ID before
                 // activation, with launched covering handlers without launch-started.
-                const remember = (_context, info, platformData) => {
+                disconnect = this._pendingLaunches.watchContext(context, info => {
                     const id = info.get_id();
                     if (id && id !== pending?.key) {
-                        this._forgetLaunch(pending);
+                        this._pendingLaunches.forget(pending);
                         pending = this._recordLaunch(id, origin);
                     }
-                    this._rememberLaunchPid(pending, platformData);
-                };
-                context.connectObject('launch-started', remember, 'launched', remember, this);
-                launchContexts.add(context);
+                    return pending;
+                }, {launchStarted: true});
             }
             const launched = await io(Gio.AppInfo, 'launch_default_for_uri_async', 'launch_default_for_uri_finish',
                 uri, context, cancellable);
             if (!launched)
-                this._forgetLaunch(pending);
+                this._pendingLaunches.forget(pending);
             return launched;
         } catch (error) {
-            this._forgetLaunch(pending);
+            this._pendingLaunches.forget(pending);
             throw error;
         } finally {
-            if (launchContexts?.delete(context))
-                context.disconnectObject(this);
+            disconnect?.();
         }
     }
 
@@ -3220,6 +3217,7 @@ export class DesktopFeature {
         // right-column item's menu flush to the screen edge. The menu is ours, so its own
         // instance method is overridden and goes with it.
         const reposition = menu._boxPointer._reposition;
+        // stock: ui/boxpointer.js BoxPointer
         menu._boxPointer._reposition = function (box, ...args) {
             const result = reposition.call(this, box, ...args);
             const area = this._workArea, parent = this.get_parent();
@@ -3590,9 +3588,7 @@ export class DesktopFeature {
         const [cellX, cellY] = actor.get_transformed_position();
         const x = Math.max(g.area.x, Math.min(cellX, g.area.x + g.area.width - width));
         const y = Math.max(g.area.y, Math.min(cellY, g.area.y + g.area.height - height));
-        const icon = actor._content.get_first_child();
-        const [iconX, iconY] = icon.get_transformed_position();
-        const [iconWidth, iconHeight] = icon.get_transformed_size();
+        const icon = this._restingIconRect(actor._content._desktopIcon);
         const root = new QuietFocusWidget({reactive: true, can_focus: true,
             width: global.stage.width, height: global.stage.height, layout_manager: new Clutter.FixedLayout()});
         const panel = new QuietFocusWidget({style_class: 'andromeda-desktop-app-folder', reactive: true,
@@ -3633,11 +3629,11 @@ export class DesktopFeature {
             event.type() === Clutter.EventType.TOUCH_BEGIN ? focusEntry(actor, event) : Clutter.EVENT_PROPAGATE, root);
         const view = {root, panel, entry, item, source: actor, layout, centreEntry, isOpen: true, editing: false,
             geometry: JSON.stringify([g.area, g.scale]),
-            origin: {translation_x: iconX - x, translation_y: iconY - y,
-                scale_x: iconWidth / width, scale_y: iconHeight / height, opacity: 0}};
+            origin: {translation_x: icon.x - x, translation_y: icon.y - y,
+                scale_x: icon.width / width, scale_y: icon.height / height, opacity: 0}};
         this._folder = view;
         this._folderViews.add(view);
-        // The panel opens over its own cell: the cell's 16 dp hover/selection fill would show
+        // The panel opens over its own cell: the cell's 16 dp selection fill would show
         // past the panel's 28 dp corner, so it is cleared until the panel is gone.
         let sourceAlive = true;
         actor.connectObject('destroy', () => { sourceAlive = false; }, root);
@@ -4018,7 +4014,7 @@ export class DesktopFeature {
             return await desktopCall('org.freedesktop.FileManager1', '/org/freedesktop/FileManager1',
                 'org.freedesktop.FileManager1', 'ShowItemProperties', parameters, this._cancellable);
         } catch (error) {
-            this._forgetLaunch(pending);
+            this._pendingLaunches.forget(pending);
             throw error;
         }
     }
@@ -6012,7 +6008,7 @@ export class DesktopFeature {
         disconnectShellStyle(this);
         this._enabled = false;
         this._cancelPixelSnap();
-        this._clearLaunches();
+        this._pendingLaunches.clear();
         for (const window of this._iconReturnWindows?.keys() ?? [])
             this._forgetIconReturn(window);
         this._windowIconMotion?.finishAll();

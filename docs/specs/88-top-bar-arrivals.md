@@ -51,7 +51,9 @@ tray previews drop in (`ToteFeature._bounce`, from Chromium's
    show within the same frame never interrupted it, so the arrival carries on). If its
    natural width changes mid-arrival (a media title), the slot keeps opening toward the new
    width. A monitor, scale or text-direction change, the panel becoming unanimatable (the
-   conditions in 6), or disable() finishes every arrival at once in its final place.
+   conditions in 6), or disable() finishes every arrival at once in its final place. Opening Stash or
+   its button's menu finishes every leave, and the arrivals of its button and of the items on the screen-edge side (of
+   every item if Stash is in overflow once the leaves are gone), so the popup opens in its final place (2026-12-13).
 8. **Leaving** (replaced by Rev 1) is unchanged: an item that hides disappears in one frame, and the items beside it
    close the gap at once. The Swoop Share chips keep their own fade and close.
 9. **RTL** mirrors it: slots open toward the left box's side (the right in RTL), items on the

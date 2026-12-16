@@ -125,25 +125,53 @@ class Group {
     get_parent() { return this.wrapper; }
 }
 class Banner {
-    constructor(notification) { this.notification = notification; this.classes = new Set(); this.style = null; }
+    constructor(notification) {
+        this.notification = notification;
+        this.classes = new Set();
+        this.style = null;
+        this._actionBin = {get_children: () => []};
+    }
     get_offscreen_redirect() { return 0; }
     set_offscreen_redirect() {}
+}
+class Button {
+    constructor() {
+        Object.assign(this, {visible: true, hover: false, pressed: false, active: false, x_expand: true, y_align: 0});
+        this.signals = new Map();
+    }
+
+    has_style_pseudo_class(name) { return name === 'active' && this.active; }
+
+    connectObject(...connections) {
+        assert(!this.signals.size, 'each action is connected only once');
+        for (let i = 0; i < connections.length - 1; i += 2)
+            this.signals.set(connections[i], connections[i + 1]);
+    }
 }
 const messageList = {NotificationMessageGroup: Group, NotificationMessage: Banner};
 const main = {messageTray: {}};
 const animation = {enabled: true, reduced: false};
 const theme = {scale_factor: 1};
+const shell = {};
+const buttonPress = 1;
 const Feature = new Function('MessageList', 'Clutter', 'notificationDuration', 'Gio', 'GLib', 'Pango', 'popupHeightDuration',
     'formatPhoneNotificationBody', 'syncNotificationPill', 'reserveNotificationPill', 'Main', 'updateNotificationStack',
-    'MessageTray', 'BANNER_SHADOW', 'addSoftShadow', 'St', 'global', 'notificationEdge', source.slice(source.indexOf('export class NotificationsFeature'))
+    'MessageTray', 'BANNER_SHADOW', 'addSoftShadow', 'St', 'global', 'notificationEdge', 'ensureActorVisibleInScrollView',
+    source.slice(source.indexOf('export class NotificationsFeature'))
         .replace('export class NotificationsFeature', 'return class NotificationsFeature'))(messageList,
     {AnimationMode: {EASE_OUT_QUAD: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
-        TextDirection: {LTR: 0, RTL: 1}, ActorAlign: {START: 0, CENTER: 1, END: 2}},
+        TextDirection: {LTR: 0, RTL: 1}, ActorAlign: {START: 0, CENTER: 1, END: 2},
+        EventType: {BUTTON_PRESS: buttonPress}, get_current_event: () => shell.event},
     () => 0, Gio, GLib, {EllipsizeMode: {END: 1, NONE: 0}, WrapMode: {WORD_CHAR: 2}},
     (actor, open) => actor?.mapped && open && animation.enabled && !animation.reduced ? 400 : 0,
     formatPhoneNotificationBody, syncPill, (content, _expand, thumbnail) => { content.thumbnail = thumbnail; },
-    main, () => {}, {Urgency: {CRITICAL: 3}}, [], () => {}, {ThemeContext: {get_for_stage: () => theme}}, {}, notificationEdge);
+    main, () => {}, {Urgency: {CRITICAL: 3}}, [], () => {}, {Button, ThemeContext: {get_for_stage: () => theme}},
+    shell, notificationEdge, (scroll, actor) => shell.scrollTo(scroll, actor));
+const messageConnect = source.indexOf("        message.connectObject('expanded'");
+const connectMessage = new Function('message', 'group', 'state', source.slice(messageConnect,
+    source.indexOf('        message._icon.connectObject', messageConnect)));
 const feature = new Feature({}, {});
+feature._glass = {update: null};
 feature._messages = new Map();
 feature._clearingItems = new WeakSet();
 let separated = new Set(['mirror']);
@@ -185,6 +213,163 @@ delete group.expanded;
 retainedClose();
 assert(group.stockCloses === 3 && !group.expanded && !state.expandedProperty, 'retained method and restored property use stock behavior after disable');
 print('Phone tray groups: mixed-source clicks, scoped dismissal, Clear all and disable fallback PASS');
+
+{
+    const expanded = 'andromeda-notification-group-expanded';
+    const hover = 'andromeda-notification-hover';
+    const active = 'andromeda-notification-active';
+    const styled = () => ({
+        visible: true, hover: false, pressed: false, classes: new Set(), restyles: 0,
+        has_style_class_name(name) { return this.classes.has(name); },
+        add_style_class_name(name) { this.restyles++; this.classes.add(name); },
+        remove_style_class_name(name) { this.restyles++; this.classes.delete(name); },
+    });
+    const trayGroup = styled();
+    const box = (...children) => ({visible: true, get_children: () => children});
+    const makeRow = () => {
+        const wrapper = {visible: true};
+        const action = new Button(), overflowAction = new Button();
+        const _buttonBox = box(action), overflowRow = box(overflowAction);
+        return Object.assign(styled(), {notification: {}, get_parent: () => wrapper, action, overflowAction, overflowRow,
+            _actionBin: box(box(_buttonBox, overflowRow)), _buttonBox});
+    };
+    const first = makeRow(), second = makeRow();
+    const expand = Object.assign(new Button(), {hover: true, active: true});
+    const dismiss = new Button();
+    const interaction = new Feature({}, {});
+    const groupState = {};
+    const secondState = {group: trayGroup, dismiss: {button: dismiss}, actionButtons: new Map()};
+    interaction._groups = new Map([[trayGroup, groupState]]);
+    interaction._messages = new Map([[first, {expand}], [second, secondState]]);
+    trayGroup._notificationToMessage = new Map([[first.notification, first], [second.notification, second]]);
+    const sync = () => interaction._syncGroupInteraction(trayGroup);
+    interaction._dirtyInteractions = new Set();
+    interaction._scheduleSync = () => {};
+    interaction._syncActionButtons(second, secondState);
+    interaction._syncActionButtons(second, secondState);
+    assert(secondState.actionButtons.size === 2 && !second.action.x_expand && second.overflowAction.x_expand,
+        'both action rows are watched and only the stock row gets its alignment adjusted');
+
+    second.get_parent().visible = false;
+    sync();
+    assert(trayGroup.classes.has(hover) && trayGroup.classes.has(active) && !first.restyles && !second.restyles,
+        'collapsed group paints hover and press from its visible controls');
+    trayGroup.classes.add(expanded);
+    trayGroup.hover = true;
+    trayGroup._unexpandButton = {visible: true, hover: true, pressed: true};
+    expand.visible = false;
+    first.hover = true;
+    second.get_parent().visible = true;
+    second.action.pressed = second.action.active = true;
+    sync();
+    assert(!trayGroup.classes.has(hover) && !trayGroup.classes.has(active) && !first.restyles && second.classes.has(active),
+        'the expanded surface clears group state and only presses the row with the active control');
+    sync();
+    assert(!first.restyles && second.restyles === 1, 'unchanged rows are never restyled');
+
+    second.action.pressed = second.action.active = false;
+    second.overflowAction.pressed = second.overflowAction.active = true;
+    second.overflowAction.signals.get('notify::pseudo-class')();
+    assert(interaction._dirtyInteractions.delete(trayGroup), 'an overflow action press queues its group');
+    sync();
+    assert(second.classes.has(active) && !first.restyles, 'a pointer press in the overflow action row tints only its card');
+    second.overflowRow.visible = false;
+    sync();
+    assert(!second.classes.has(active), 'a hidden action row cannot tint the card');
+    second.overflowAction.pressed = second.overflowAction.active = false;
+    second.overflowRow.visible = true;
+    second.overflowAction.active = true;
+    second.overflowAction.signals.get('notify::pseudo-class')();
+    assert(interaction._dirtyInteractions.delete(trayGroup), 'an overflow action key press queues its group');
+    sync();
+    assert(second.classes.has(active), 'a child action with keyboard active and no pressed flag tints its card');
+    second.overflowAction.active = false;
+    second.overflowAction.signals.get('notify::pseudo-class')();
+    sync();
+    assert(!second.classes.has(active), 'releasing the key clears the card tint');
+
+    second._actionBin.visible = false;
+    second.overflowAction.active = true;
+    sync();
+    assert(!second.classes.has(active), 'the hidden action bin cannot tint the card');
+    dismiss.active = true;
+    sync();
+    assert(second.classes.has(active), 'the visible dismiss control presses its row');
+    dismiss.visible = false;
+    first.pressed = true;
+    interaction._hoverHeld = true;
+    sync();
+    assert(groupState.interactionHeld && second.classes.has(active) && !first.restyles, 'a swipe defers row class changes');
+    interaction._hoverHeld = false;
+    sync();
+    assert(first.classes.has(active) && !second.classes.has(active), 'the pressed row wins and hidden controls are ignored');
+
+    trayGroup.classes.delete(expanded);
+    sync();
+    assert(trayGroup.classes.has(hover) && trayGroup.classes.has(active) && !first.classes.has(active) && !second.classes.has(active),
+        'collapsing clears row press and restores the group states');
+    second.overflowAction.signals.get('destroy')();
+    assert(!secondState.actionButtons.has(second.overflowAction) && secondState.actionButtons.has(second.action),
+        'destroyed overflow actions are removed from the restore bookkeeping');
+}
+print('Notification group interaction: action rows, keyboard presses, visibility, swipe deferral and minimal restyles PASS');
+
+{
+    const tray = new Feature({}, {});
+    const actor = (parent, height) => ({get_parent: () => parent, allocation: {get_height: () => height}});
+    const view = actor(null, 300);
+    view.contains = child => {
+        while (child && child !== view)
+            child = child.get_parent();
+        return child === view;
+    };
+    let easing = false;
+    const scrollView = {vadjustment: {page_size: 100, remove_transition(name) {
+        assert(name === 'value', 'the old scroll ease is interrupted');
+        easing = false;
+    }}};
+    const group = actor(actor(view, 250), 250);
+    const header = actor(group, 30);
+    const row = actor(actor(group, 80), 80);
+    const dismiss = actor(row, 20);
+    const action = actor(actor(row, 40), 30);
+    const menu = {isOpen: true};
+    Object.assign(tray, {_panel: {menu}, _list: {_scrollView: scrollView}, _view: view, _messages: new Map([[row, {}]])});
+    const targets = [];
+    shell.scrollTo = (scroll, target) => {
+        assert(scroll === scrollView && !easing, 'focus scrolls the tray, without an earlier scroll still running');
+        easing = true;
+        targets.push(target);
+    };
+    let focus;
+    shell.stage = {get_key_focus: () => focus};
+    const expectFocus = (next, target, message) => {
+        focus = next;
+        targets.length = 0;
+        tray._scrollToFocus();
+        assert(targets.length === (target ? 1 : 0) && targets[0] === (target ?? undefined), message);
+    };
+    expectFocus(row, row, 'a focused row scrolls into view');
+    expectFocus(null, null, 'losing focus does not scroll');
+    expectFocus(actor(null, 20), null, 'focus outside the message view does not scroll');
+    expectFocus(row, row, 'the same row scrolls again when refocused');
+    expectFocus(dismiss, row, 'the dismiss button scrolls its row');
+    expectFocus(action, row, 'a nested action button scrolls its row');
+    expectFocus(header, null, 'focus outside the cards does not scroll');
+    row.allocation.get_height = () => 160;
+    expectFocus(action, action, 'a row taller than the tray scrolls to the focused control');
+    row.allocation.get_height = () => 80;
+    shell.event = {type: () => buttonPress};
+    expectFocus(action, null, 'a pointer press never scrolls');
+    delete shell.event;
+    menu.isOpen = false;
+    expectFocus(row, null, 'focus does not scroll the closed tray');
+    delete shell.stage;
+    delete shell.scrollTo;
+    assert(/global\.stage\.connectObject\('notify::key-focus', \(\) => this\._scrollToFocus\(\), this\)/u.test(source) &&
+        source.includes('global.stage.disconnectObject(this);'), 'the stage handler is removed on disable');
+}
+print('Notification tray focus: rows, their controls, tall rows, pointer presses and the closed tray PASS');
 
 // Run the actual signal hookup and banner sync with Shell's actor rendering stubbed.
 const bannerFeature = new Feature({}, {});
@@ -229,6 +414,7 @@ Object.assign(bannerFeature, {
     _syncGroupInteraction(target) { groupUpdates.push(target); },
     _syncNotifications() { throw new Error('banner placement and hover reflowed the tray'); },
 });
+bannerFeature._glass = {update: null};
 const bannerConnect = source.indexOf("        this._bannerBin.connectObject('child-added'");
 new Function('Main', 'MessageList', source.slice(bannerConnect,
     source.indexOf('        this._bannerBehavior =', bannerConnect))).call(bannerFeature, main, messageList);
@@ -356,6 +542,64 @@ function removalSlot(child, natural = () => 96) {
     }
     scale = 1;
 }
+
+{
+    // A card that has just arrived has no allocation yet; Clutter reports an infinite box for it.
+    const unallocated = {x1: Infinity, x2: -Infinity, y1: Infinity, y2: -Infinity};
+    const [placed, leaving, arrived] = [removalSlot({}), removalSlot({}), removalSlot({})];
+    arrived.box = unallocated;
+    const group = {...removalSlot({}), get_parent: () => removalSlot(null),
+        layout_manager: {_rows: () => [arrived, leaving, placed]}};
+    const motion = new RemovalMotion();
+    motion.run(leaving, () => leaving.ease({onComplete() {}}), 250, group);
+    motion.sync();
+    assert([arrived, leaving, placed].every(row => Number.isFinite(row.translation_y) && Number.isFinite(row.height)) &&
+        arrived.height === -1 && motion.has(leaving), 'clearing a card beside one without a position stays finite');
+    let completed = false;
+    motion.run(arrived, () => arrived.ease({onComplete: () => { completed = true; }}), 250, group);
+    assert(Number.isFinite(arrived.height) && completed && !motion.has(arrived),
+        'a card cleared before it has a position leaves at once');
+}
+
+{
+    const requests = [[72, 126.6], [0, 126.6], [72, 72.4]];
+    const makeRow = ([minimum, natural]) => Object.assign(removalSlot({}), {
+        layout_manager: {scalingEnabled: false},
+        get_preferred_height() {
+            return this.layout_manager.scalingEnabled
+                ? [minimum, natural].map(height => Math.floor(height * this.scale_y)) : [minimum, natural];
+        },
+    });
+    const checkHeight = (layout, container, last, height, label) => {
+        const [minimum, natural] = layout.vfunc_get_preferred_height(container, 384);
+        layout.vfunc_allocate(container, {x1: 0, x2: 384, y1: 0, y2: height});
+        assert(minimum === height && natural === height && last.box.y2 === height,
+            `${label} should request [${height}, ${height}] and allocate through that height`);
+    };
+    const listLayout = new ListLayout(16);
+    for (const count of [2, 50]) {
+        const sizes = Array.from({length: count}, (_, i) => requests[i % requests.length]);
+        const rows = sizes.map(makeRow);
+        const view = {messages: rows.map(row => ({visible: true, get_parent: () => row})),
+            get_children: () => rows, get_text_direction: () => 0};
+        const height = sizes.reduce((sum, [, natural]) => sum + Math.round(natural), 0);
+        checkHeight(listLayout, view, rows.at(-1), height, `${count} tray rows`);
+    }
+
+    const [first, last] = requests.slice(0, 2).map(makeRow);
+    const header = makeRow([0, 32.6]);
+    const entries = [last, first].map(row => [{}, {get_parent: () => row}]);
+    const group = {_notificationToMessage: new Map(entries), _headerBox: header,
+        source: {notifications: entries.map(([notification]) => notification)},
+        get_children: () => [last, first, header], get_text_direction: () => 0};
+    const groupLayout = new GroupLayout({has: () => false});
+    checkHeight(groupLayout, group, last, 287, 'group header and two rows');
+    assert(header.box.y1 === 0 && header.box.y2 === first.box.y1, 'the group header takes the first slot');
+    first.layout_manager.scalingEnabled = true;
+    first.scale_y = 0.5;
+    checkHeight(groupLayout, group, last, 223, 'group with a partially scaled stock wrapper');
+}
+print('Notification layout: short and long tray heights, group header and stock scaling PASS');
 
 function removalFixture({twoFollowing = false} = {}) {
     const feature = new Feature({}, {});
@@ -859,9 +1103,7 @@ card.connectObject = (...connections) => {
     for (let i = 0; i < connections.length - 1; i += 2)
         messageSignals.set(connections[i], connections[i + 1]);
 };
-const messageConnect = source.indexOf("        message.connectObject('expanded'");
-new Function('message', 'group', 'state', source.slice(messageConnect,
-    source.indexOf('        message._icon.connectObject', messageConnect))).call(cards, card, null, cardState);
+connectMessage.call(cards, card, null, cardState);
 const updateBody = body => {
     card.notification.body = body;
     card.body = Array.from(new Intl.Segmenter().segment(body), ({segment}) => segment).slice(0, 850).join('');
@@ -921,7 +1163,7 @@ assert(card._bodyLabel.text === 'Stock computer body', 'computer cards never rew
 // Later action/body syncs must preserve that expansion and its visible actions.
 card.expanded = true;
 cardState.targetExpanded = true;
-card._actionBin = {visible: true};
+card._actionBin.visible = true;
 card.unexpand = () => { throw new Error('styling collapsed an expanded consent banner'); };
 for (let i = 0; i < 2; i++) {
     cards._syncMessage(card, cardState);

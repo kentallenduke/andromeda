@@ -239,11 +239,14 @@ const actorGroups = new Function(`return ({${lockSource.match(/    animationActo
         syncProgress() { progressUpdates++; }}]]);
     const hooks = {};
     const destroyedDialogs = new WeakSet();
+    let heldPage = null;
+    const sessionExit = {holdsLockPage: page => page === heldPage};
     for (const name of ['_setTransitionProgress', '_showPrompt', '_showClock']) {
         const start = lockSource.indexOf(`overrideMethod(UnlockDialog.prototype, '${name}',`);
         const wrapper = lockSource.slice(start).match(/(original => function [\s\S]*?\n            \})\);/)[1];
-        hooks[name] = new Function('feature', 'locks', 'destroyedDialogs', 'original', `return (${wrapper})(original);`)(
-            feature, locks, destroyedDialogs, () => { stockCalls++; return 'stock'; });
+        hooks[name] = new Function('feature', 'locks', 'destroyedDialogs', 'sessionExit', 'original',
+            `return (${wrapper})(original);`)(
+            feature, locks, destroyedDialogs, sessionExit, () => { stockCalls++; return 'stock'; });
         hooks[name].call(dialog, 0.5);
     }
     assert(!stockCalls && !finishes && !prompts && !clocks && !progressUpdates,
@@ -259,6 +262,10 @@ const actorGroups = new Function(`return ({${lockSource.match(/    animationActo
     assert(!stockCalls && !finishes && !prompts && !clocks && !progressUpdates,
         'detached dialog callbacks cannot change layout, style or authentication');
     dialog.get_stage = () => ({});
+    heldPage = dialog;
+    hooks._setTransitionProgress.call(dialog, 0.5);
+    assert(!stockCalls && !finishes && !progressUpdates, 'an exit-held page keeps its animated state');
+    heldPage = null;
     hooks._showPrompt.call(dialog);
     hooks._showClock.call(dialog);
     hooks._setTransitionProgress.call(dialog, 0.5);

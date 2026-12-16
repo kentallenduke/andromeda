@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {URL} from 'node:url';
+import {launchState, LINE_DELAY, LINE_GROW, RING_FADE} from '../lib/launchFeedback.js';
 import {isUserSession} from '../lib/sessionMode.js';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -45,6 +46,7 @@ class Transition extends Signals {
         Object.assign(this, props);
     }
     set_from(from) { this.from = from; }
+    connect_after(name, callback) { return this.connect(name, callback); }
     set_to(to) { this.to = to; }
     set_cubic_bezier_progress({x: x1, y: y1}, {x: x2, y: y2}) {
         this.progress = cubicBezier(x1, y1, x2, y2);
@@ -73,7 +75,7 @@ class Actor extends Signals {
         this.work = [];
         this.stock = [];
         this.workspace = launch.workspace ?? activeWorkspace;
-        this.meta_window = {
+        this.meta_window = Object.assign(new Signals(['size-changed', 'position-changed']), {
             get_frame_rect: () => frame,
             get_buffer_rect: () => buffer,
             get_monitor: () => 0,
@@ -82,7 +84,7 @@ class Actor extends Signals {
             is_fullscreen: () => false,
             is_override_redirect: () => launch.overrideRedirect ?? false,
             located_on_workspace: workspace => workspace === this.workspace,
-        };
+        });
     }
     set_scale(x, y) { this.scale_x = x; this.scale_y = y; }
     set_pivot_point(x, y) { this.pivot = [x, y]; }
@@ -147,6 +149,7 @@ function fixture(missing = []) {
     }};
     const blocked = [], unblocked = [], warnings = [];
     const GObject = {
+        signal_lookup: () => 1,
         signal_handler_find(wm, {signalId}) { assert.equal(wm, animation); return stockIds.get(signalId) ?? 0; },
         signal_handler_block(wm, id) { wm.handlers.get(id).blocked = true; blocked.push(id); },
         signal_handler_unblock(wm, id) { wm.handlers.get(id).blocked = false; unblocked.push(id); },
@@ -158,7 +161,7 @@ function fixture(missing = []) {
         {Actor, PropertyTransition: Transition, Interval: class {}, AnimationMode: {CUBIC_BEZIER: 0}},
         {SOURCE_REMOVE: false}, GObject, {WindowType, LaterType: {BEFORE_REDRAW: 'before-redraw'}},
         {Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}}, Main, shell,
-        {warn: message => warnings.push(message)}, ms => 2 * ms, setTimelineBezier,
+        {warn: message => warnings.push(message), error: error => warnings.push(error.message)}, ms => 2 * ms, setTimelineBezier,
         window => window.hidden ?? false, motionTime, EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE);
     return {...effects, animation, stage, laters, flushLaters, Main, settings, monitors, blocked, unblocked, counts, warnings};
 }
@@ -189,6 +192,76 @@ function fixture(missing = []) {
     second.release();
     assert.deepEqual(unblocked, [1, 2]);
     assert.equal(animation.handlers.size, 2, 'only stock handlers remain');
+}
+
+// The skipped client consumes the match without taking ownership of the animation.
+for (const desktopFirst of [true, false]) {
+    const {animation, acquireWindowEffects, isIconMotionWindow, Main} = fixture();
+    Main.sessionMode = {currentMode: 'user'};
+    const desktopSource = read('features/desktop.js');
+    const taskbarSource = read('features/taskbar.js').split('export class TaskbarFeature')[1];
+    const method = (source, name) => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
+    const client = (source, field) => new Function('acquireWindowEffects',
+        `return function () { ${source.match(new RegExp(`this\\.${field} = acquireWindowEffects\\([\\s\\S]*?^        }\\);`, 'm'))[0]} };`)(
+        acquireWindowEffects);
+    const appId = 'fixture.desktop';
+    let id = 0;
+    const timers = new Map();
+    const GLib = {PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, get_monotonic_time: () => 1_000_000,
+        timeout_add(_priority, delay, callback) { timers.set(++id, {delay, callback}); return id; },
+        source_remove(timer) { assert(timers.delete(timer)); }};
+    const Shell = {WindowTracker: {get_default: () => ({get_window_app: window => ({get_id: () => window.appId})})}};
+    const PendingLaunches = new Function('GLib', 'Shell', plain('lib/pendingLaunches.js') +
+        '\nreturn PendingLaunches;')(GLib, Shell);
+    const order = [];
+    const motion = name => ({start() { order.push(name); return true; }});
+    const desktop = Object.assign(new Function('Main', 'isUserSession', 'isIconMotionWindow',
+        'ABOUT_COMPUTER_DESKTOP_ID',
+        `${desktopSource.match(/^const FILES_DESKTOP_ID[\s\S]*?^const LAUNCH_TIMEOUT = [^\n]+/m)[0]}
+        return {${['_mapLaunch', '_matchLaunch'].map(name => method(desktopSource, name)).join(',')}};`)(
+        Main, isUserSession, isIconMotionWindow, 'about.desktop'), {
+        _enabled: true, _pendingLaunches: new PendingLaunches(8000), _windowIconMotion: motion('desktop'),
+    });
+    const bar = {monitorIndex: 0, syncVisibility() {}, _launchTarget: () => ({}), iconGeometry: () => icon,
+        _slideOffset: () => 0};
+    const taskbar = Object.assign(new Function('Main', 'isIconMotionWindow', 'launchState', 'launchAnimationsEnabled',
+        'GLib', 'LINE_DELAY', 'LINE_GROW', 'RING_FADE',
+        `return {${['_mapLaunch', '_launchPlate', '_endLaunch', '_releaseLaunchSlot', '_syncLaunchLines', 'syncVisibility'].map(name => method(taskbarSource, name)).join(',')}};`)(
+        Main, isIconMotionWindow, launchState, () => true, GLib, LINE_DELAY, LINE_GROW, RING_FADE), {
+        _enabled: true, _canShowLaunchFeedback: () => true, _pendingLaunches: new PendingLaunches(15000),
+        _launchFeedback: new Map(), _launchLineButtons: new Set(), _bars: [bar], queueIconGeometry() {}, queueApps() {},
+        _extension: {_features: new Map()}, _launchWindowMotion: motion('taskbar'),
+    });
+    const desktopBinding = client(desktopSource, '_windowEffects').bind(desktop);
+    const taskbarBinding = client(taskbarSource, '_launchWindowEffects').bind(taskbar);
+    for (const bind of desktopFirst ? [desktopBinding, taskbarBinding] : [taskbarBinding, desktopBinding])
+        bind();
+    desktop._pendingLaunches.record(appId, {rect: icon});
+    const launch = taskbar._pendingLaunches.record(appId, {state: 'waiting', monitor: 0,
+        anchorWindow: null, ringSince: 500_000, ringRate: 1});
+    taskbar._launchFeedback.set(appId, launch);
+    taskbar.syncVisibility();
+    assert(bar._launchForced);
+
+    const actor = new Actor();
+    actor.meta_window.appId = appId;
+    animation.emit('map', actor);
+    assert.deepEqual(order, [desktopFirst ? 'desktop' : 'taskbar'], 'first client owns the map animation');
+    assert(!desktop._pendingLaunches.size && !taskbar._pendingLaunches.size, 'both pending records are consumed');
+    assert.equal(launch.state, 'closing', 'the taskbar ring exits even when the desktop claims the map');
+    const timer = timers.get(launch.delayId);
+    assert.equal(timer.delay, LINE_DELAY + LINE_GROW, 'only the ring exit holds autohide');
+    timers.delete(launch.delayId);
+    timer.callback();
+    assert(!bar._launchForced && !taskbar._launchFeedback.size, 'autohide is released when the exit finishes');
+
+    const next = new Actor();
+    next.meta_window.appId = appId;
+    animation.emit('map', next);
+    assert.deepEqual(next.stock, [['map', false]], 'a later window cannot animate from a stale record');
+    assert.equal(order.length, 1);
+    desktop._windowEffects.release();
+    taskbar._launchWindowEffects.release();
 }
 
 {
@@ -382,6 +455,121 @@ function fixture(missing = []) {
     hiddenPlayer.meta_window.hidden = true;
     expectStock(hiddenPlayer);
     client.release();
+}
+
+{
+    const {acquireWindowEffects, WindowIconMotion, animation, stage, flushLaters, counts, monitors, warnings} = fixture();
+    const motion = new WindowIconMotion();
+    const source = {x: 41, y: 53, width: 720, height: 180};
+    let rect, elapsed, failFrame = false;
+    const exits = [];
+    const glide = {source, onFrame(box, ms) {
+        if (failFrame)
+            throw new Error('throw');
+        rect = box;
+        elapsed = ms;
+    }, onFinish: reason => exits.push(reason)};
+    const client = acquireWindowEffects({
+        map: (wm, actor, stock) => motion.start(wm, actor, 'map', icon, stock, glide),
+        kill: actor => motion.finish(actor, false, 'killed'),
+    });
+    const settled = actor => {
+        assert.deepEqual(actor.work, ['map']);
+        assert.deepEqual(counts, {work: 0, unredirect: 0});
+        assert.equal(motion._running.size + actor.handlers.size + actor.meta_window.handlers.size + stage.handlers.size, 0);
+    };
+    const actor = new Actor();
+    const win = actor.meta_window;
+    const aligned = () => {
+        const target = win.get_frame_rect(), margins = win.get_buffer_rect();
+        assert.equal(actor.scale_x, rect.width / target.width);
+        assert.equal(actor.scale_y, rect.height / target.height);
+        assert.deepEqual(actor.position, [Math.round(rect.x - (target.x - margins.x) * actor.scale_x),
+            Math.round(rect.y - (target.y - margins.y) * actor.scale_y)]);
+    };
+    animation.emit('map', actor);
+    assert.deepEqual(rect, source);
+    assert.deepEqual([actor.scale_x, actor.scale_y, elapsed, actor.opacity], [1.5, 0.5, 0, 0]);
+    aligned();
+    const resized = {x: 42, y: 80, width: 500, height: 610};
+    win.get_frame_rect = () => resized;
+    win.get_buffer_rect = () => ({x: 31, y: 67});
+    stage.emit('after-paint');
+    flushLaters();
+    aligned();
+    const [transition] = actor.transitions.values();
+    assert.equal(transition.duration, 800);
+    transition.sample(0.125);
+    aligned();
+    assert.equal(elapsed, 50);
+    assert.equal(actor.opacity, 128);
+    const midway = {...rect};
+    win.get_frame_rect = () => ({...resized, width: 900});
+    win.emit('size-changed');
+    aligned();
+    const final = {x: 1910, y: 100, width: 900, height: 700};
+    win.get_frame_rect = () => final;
+    win.get_buffer_rect = () => ({x: 1890, y: 93});
+    win.emit('position-changed');
+    aligned();
+    assert.deepEqual(rect, midway, 'a new target never jumps or restarts the transition');
+    transition.sample(0.25);
+    aligned();
+    assert.equal(actor.opacity, 255);
+    transition.sample(1);
+    aligned();
+    assert.deepEqual(rect, final);
+    transition.emit('stopped', true);
+    settled(actor);
+    assert.deepEqual(exits.splice(0), ['done']);
+
+    for (const event of ['kill', 'destroy', 'fullscreen', 'clear', 'throw', 'install failure']) {
+        const next = new Actor();
+        animation.emit('map', next);
+        if (event === 'install failure')
+            next.add_transition = () => { throw new Error(event); };
+        stage.emit('after-paint');
+        flushLaters();
+        const [running] = next.transitions.values();
+        if (event === 'throw') {
+            failFrame = true;
+            running.sample(0.2);
+            failFrame = false;
+        } else if (event === 'destroy') {
+            const window = next.meta_window;
+            next.meta_window = null;
+            next.emit('destroy');
+            next.meta_window = window;
+        } else if (event === 'fullscreen') {
+            monitors[0].inFullscreen = true;
+            motion.finishFullscreen();
+            monitors[0].inFullscreen = false;
+        } else if (event === 'clear') {
+            motion.finishAll();
+        } else if (event === 'kill') {
+            running.sample(0.2);
+            animation.emit('kill-window-effects', next);
+        }
+        running?.emit('stopped', false);
+        animation.emit('kill-window-effects', next);
+        settled(next);
+        assert.deepEqual(exits.splice(0), [event === 'kill' ? 'killed' : 'done']);
+    }
+    const failed = new Actor();
+    glide.onFrame = () => { throw new Error('setup'); };
+    animation.emit('map', failed);
+    settled(failed);
+    assert.deepEqual(failed.stock, [['map', false]], 'a failed setup lets the real stock handler complete');
+    assert.deepEqual(warnings, ['throw', 'install failure', 'setup']);
+    client.release();
+}
+
+{
+    const pointer = {get_role: () => 0}, touch = {get_role: () => 2};
+    const source = read('features/windowTiling.js').match(/function isPointerGrab\([\s\S]*?\n}/)[0];
+    const isPointerGrab = new Function('Clutter', `${source}\nreturn isPointerGrab;`)({SpriteRole: {POINTER: 0}});
+    assert(isPointerGrab(pointer) && !isPointerGrab(touch) && !isPointerGrab(null) && !isPointerGrab(),
+        'tiling uses only the supplied grab sprite');
 }
 
 console.log('Window effects: refcounted hooks, Stash, frame geometry, stock fallbacks and completion PASS');

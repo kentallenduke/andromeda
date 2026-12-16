@@ -237,9 +237,10 @@ export class PanelOverflowFeature {
         addCompactButton(this._dots, Main.panel, St.ThemeContext.get_for_stage(global.stage));
         const center = new St.Widget({layout_manager: new Clutter.BinLayout()});
         center.add_accessible_state(Atk.StateType.HORIZONTAL);
-        center.add_child(new St.Icon({gicon: new Gio.FileIcon({file: Gio.File.new_for_path(
+        this._dotsIcon = new St.Icon({gicon: new Gio.FileIcon({file: Gio.File.new_for_path(
             `${this._extension.path}/icons/andromeda-more-horiz-symbolic.svg`)}),
-        style_class: 'system-status-icon', x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+        style_class: 'system-status-icon', x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+        center.add_child(this._dotsIcon);
         this._dots.add_child(center);
         this._dots.menu.box.add_style_class_name('andromeda-panel-overflow');
         addSoftShadow(this._dots.menu.box, {radius: 24});
@@ -421,6 +422,12 @@ export class PanelOverflowFeature {
         const box = this._rightBox;
         const settleAll = this._settleArrivals || !this._canAnimateArrivals();
         this._settleArrivals = false;
+        // Hidden dots keep the icon size and padding of the last display scale until they are mapped, one frame
+        // after the layout already placed them by it.
+        if (settleAll) {
+            this._dots.ensure_style();
+            this._dotsIcon.ensure_style();
+        }
         const candidates = new Map();
         for (const record of this._arrivalItems.values()) {
             const {item} = record;
@@ -552,6 +559,37 @@ export class PanelOverflowFeature {
         this._rightBox.queue_relayout();
     }
 
+    // A popup points at its button. Land that button, and the ones that still push it from the screen edge.
+    landArrivals(item) {
+        const items = this._rightBox.get_children();
+        const index = items.indexOf(item);
+        const moving = this._leaves.size || [...this._arrivalItems.values()].some(record =>
+            record.arrival || record.candidate || record.departure);
+        if (index < 0 || !moving)
+            return;
+        for (const leaving of [...this._leaves.keys()])
+            this._finishLeave(leaving);
+        for (const record of this._arrivalItems.values())
+            record.departure = null;
+        this._queueArrivals();
+        const land = children => {
+            for (const child of children) {
+                const record = this._arrivalItems.get(child);
+                if (!record)
+                    continue;
+                record.candidate = false;
+                this._finishArrival(record);
+            }
+            // The popup may be laid out before the bar, so don't leave the bar for the next layout.
+            this._rightBox.queue_relayout();
+            this._rightBox.get_allocation_box();
+        };
+        land(items.slice(index));
+        // That layout decided the overflow. A hidden item's popup points at the dots, which every slot can move.
+        if (index > 0 && this._pendingHidden.includes(item))
+            land(items.slice(0, index));
+    }
+
     _startLeave({item, button, attached, departure}) {
         const leave = departure;
         this._leaves.set(item, leave);
@@ -679,7 +717,9 @@ export class PanelOverflowFeature {
     }
 
     _syncHidden() {
-        const items = this._pendingHidden;
+        // An item can be removed after the layout that hid it, also by a handler that runs in the loops below.
+        const isPresent = item => this._rightBox.get_children().includes(item);
+        let items = this._pendingHidden.filter(isPresent);
         const focus = global.stage.key_focus;
         const hiddenFocus = focus && items.some(item => item === focus || item.contains(focus));
         for (const [item, record] of this._records) {
@@ -689,11 +729,14 @@ export class PanelOverflowFeature {
             }
         }
         for (const item of items) {
+            if (!isPresent(item))
+                continue;
             this._finishArrival(this._arrivalItems.get(item));
             if (!this._records.has(item))
                 this._records.set(item, {nodes: new Map()});
             this._suppress(item, this._records.get(item));
         }
+        items = items.filter(isPresent);
         const changed = items.length !== this._hidden.length || items.some((item, i) => item !== this._hidden[i]);
         this._hidden = items;
         this._dots.accessible_name = `${items.length} hidden top bar items`;
@@ -734,7 +777,15 @@ export class PanelOverflowFeature {
                 }
             }
             record.nodes.set(actor, values);
+            // Keep owner sensitivity changes suppressed until the actor returns to the bar.
+            const suppressInput = key => () => {
+                if (actor[key]) {
+                    values.set(key, {original: true, value: false});
+                    actor[key] = false;
+                }
+            };
             actor.connectObject('child-added', () => this._queueSync(), 'child-removed', () => this._queueSync(),
+                'notify::reactive', suppressInput('reactive'), 'notify::can-focus', suppressInput('can_focus'),
                 'destroy', () => {
                     record.nodes.delete(actor);
                     if (actor === item)
@@ -821,7 +872,8 @@ export class PanelOverflowFeature {
             global.compositor.get_laters().remove(this._activateLater);
         this._activateLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._activateLater = 0;
-            if (!this._hidden.includes(item) || !this._pendingHidden.includes(item))
+            if (!this._hidden.includes(item) || !this._pendingHidden.includes(item) ||
+                !this._rightBox.get_children().includes(item))
                 return GLib.SOURCE_REMOVE;
             const indicator = this._indicator(item);
             const menu = indicator.menu;
@@ -897,6 +949,7 @@ export class PanelOverflowFeature {
         removeSoftShadow(this._dots.menu.box);
         this._dots.destroy();
         this._dots = null;
+        this._dotsIcon = null;
         this._tooltip = null;
         this._row = null;
         this._hidden = this._pendingHidden = this._targets = [];

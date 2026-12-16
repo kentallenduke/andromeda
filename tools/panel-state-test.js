@@ -63,6 +63,7 @@ const laters = new Map();
 let laterId = 0;
 const stageSignals = new Map();
 let stageSignalId = 0;
+let frameKicks = 0;
 const stage = {
     connect(name, callback) {
         const id = ++stageSignalId;
@@ -121,6 +122,7 @@ const shellGlobal = {stage,
     })}};
 const QSDetails = loadClass('features/qsDetails.js', 'QSDetails', {
     GLib, GObject, St: {Widget: FocusTraceActor}, detailsDuration: () => animationDuration,
+    kickFrame: () => { frameKicks++; },
     Meta: {LaterType: {BEFORE_REDRAW: 0}},
     Clutter: {Actor: FocusTraceActor, BindConstraint: class {}, BindCoordinate: {HEIGHT: 0},
         Event: {add_filter() { return 1; }, remove_filter() {}}, get_current_event: () => null,
@@ -528,8 +530,10 @@ for (const enabled of [true, false]) {
     placeholderConstraint.sourceRelayout();
     assert(placeholder.relayouts === relayouts,
         'the placeholder must detach its stock binding, which forwards relayout even when disabled');
+    const kicksBefore = frameKicks;
     paint();
     assert(!placeholderConstraint.actor, 'after-paint must only schedule the placeholder rebind');
+    assert(frameKicks === kicksBefore + 1, 'the placeholder rebind requests its own frame');
     redraw();
     assert(placeholderConstraint.actor === placeholder && placeholderConstraint.enabled,
         'restore the stock placeholder binding before the next redraw');
@@ -632,7 +636,9 @@ animationDuration = 0;
         redraw();
         naturalHeight += 80; // A new tile or Large Text changes the covered grid.
         animationDuration = 500;
+        const kicksBefore = frameKicks;
         p.menu.close();
+        assert(frameKicks === kicksBefore + 1, 'the details warm-up requests its first frame');
         assert(!placeholderConstraint.actor, 'animated close must also detach the placeholder binding');
         assert(styles === 0, 'page open/close must not invalidate the entire popup style tree');
         assert(grid.opacity === 1 && !grid.reactive && clocks.length === 0,
@@ -646,6 +652,7 @@ animationDuration = 0;
                 context.iteration(false);
             assert(clocks.length === 1 && heightTarget === naturalHeight,
                 'the fade starts after warmup even without another redraw to dispatch it');
+            assert(frameKicks === kicksBefore + 2, 'arming the details clocks requests the next frame');
             const clock = clocks.pop();
             clock.frame(0);
             assert(grid.opacity === 1, 'the first tick keeps the warmed tiles paintable');
@@ -754,7 +761,7 @@ const QuickSettingsFeature = loadClass('features/quickSettings.js', 'QuickSettin
     addSoftShadow() {}, resetPopupAnchor() {},
     runningBuildLabel: () => null,
     QSDetails: class { constructor() { return details; } },
-    SliderFill: class {}, SliderOverlayLayout: class {},
+    SliderFill: class {}, SliderOverlayLayout: class {}, setSliderMuted() {},
     configureShadeReveal(_menu, callbacks) {
         revealCallbacks = callbacks;
         return {running: false, refresh() {}};

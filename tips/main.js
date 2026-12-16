@@ -44,7 +44,7 @@ function readReleases(commandLine, path) {
         const json = new TextDecoder('utf-8', {fatal: true}).decode(bytes.subarray(0, size));
         const releases = updateReleases(JSON.parse(json));
         if (!releases)
-            throw new Error('Update release notes are invalid or contain no newer release');
+            throw new Error('Update release notes are invalid or contain no new items');
         return releases;
     } catch (error) {
         console.warn(`Andromeda Explore could not read update release notes: ${error.message}`);

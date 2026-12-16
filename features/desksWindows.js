@@ -1,5 +1,6 @@
 import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
@@ -11,12 +12,13 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {liveAppIcon} from '../lib/appIdentity.js';
-import {destroyFromStockParent} from '../lib/a11y.js';
+import {holdStable} from '../lib/a11y.js';
 import {ControlsState} from 'resource:///org/gnome/shell/ui/overviewControls.js';
 import {WorkspaceLayout} from 'resource:///org/gnome/shell/ui/workspace.js';
 import {WindowPreview} from 'resource:///org/gnome/shell/ui/windowPreview.js';
 
 import {RoundedClip} from '../lib/roundedClip.js';
+import {buttonSide} from '../lib/buttonLayout.js';
 import {DeskIcon} from '../lib/deskIcon.js';
 import {fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
 import {setReactiveQuiet} from '../lib/quietReactive.js';
@@ -41,10 +43,11 @@ const boxAt = (x, y, width, height) => new Clutter.ActorBox({x1: x, y1: y, x2: x
 // Keep the packing stable during transitions even if the text or preview allocation changes.
 const PreviewHeader = GObject.registerClass(
 class PreviewHeader extends St.Widget {
-    _init(preview) {
+    _init(preview, closeSide) {
         super._init({style_class: `${PREFIX}-header`, reactive: false, accessible_role: Atk.Role.PANEL});
         this.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._metaWindow = preview.metaWindow;
+        this._closeSide = closeSide;
         const app = Shell.WindowTracker.get_default().get_window_app(preview.metaWindow);
         this._icon = liveAppIcon(app, 14);
         this._icon.add_style_class_name(`${PREFIX}-header-icon`);
@@ -58,6 +61,11 @@ class PreviewHeader extends St.Widget {
         this.add_child(this._icon);
         this.add_child(this.title);
         this.add_child(this.close);
+    }
+
+    setCloseSide(side) {
+        this._closeSide = side;
+        this.queue_relayout();
     }
 
     vfunc_get_preferred_width() {
@@ -90,20 +98,37 @@ class PreviewHeader extends St.Widget {
         const cloneScale = frameWidth > 0 ? width / frameWidth : 0;
         const minInset = Math.max(CLOSE_MIN_INSET * scale, closeRadius);
         const inset = Math.max(minInset, LIBADWAITA_CLOSE_INSET * scale * cloneScale);
-        let closeX = Math.round(cloneScale > 0 ? width - inset : content.x2 - closeRadius);
-        if (closeX > width - minInset)
-            closeX = Math.floor(width - minInset);
+        let closeX;
+        if (this._closeSide === 'left') {
+            closeX = Math.max(Math.round(cloneScale > 0 ? inset : content.x1 + closeRadius), Math.ceil(minInset));
+            // Keep the inset based on the visible circle, and pack after the full hit target.
+            const iconLimit = content.x2 - iconWidth - gap;
+            if (closeX + closeRadius > iconLimit)
+                closeX = Math.max(Math.floor(iconLimit - closeRadius), Math.ceil(closeRadius));
+            const closeRight = closeX + closeRadius;
+            const iconX = Math.ceil(Math.max(closeX + targetWidth / 2, closeRight + gap));
+            const iconFits = iconX + iconWidth <= content.x2;
+            const titleX = iconFits ? Math.round(iconX + iconWidth + gap) : iconX;
+            this._icon.allocate(iconFits
+                ? boxAt(iconX, centerY - iconHeight / 2, iconWidth, iconHeight)
+                : boxAt(iconX, content.y1, 0, 0));
+            this.title.allocate(boxAt(titleX, content.y1, Math.max(0, content.x2 - titleX), content.get_height()));
+        } else {
+            closeX = Math.round(cloneScale > 0 ? width - inset : content.x2 - closeRadius);
+            if (closeX > width - minInset)
+                closeX = Math.floor(width - minInset);
 
-        // Move the circle toward the edge as needed to keep a gap after the app icon.
-        const titleX = content.x1 + iconWidth + gap;
-        if (closeX - closeRadius < titleX)
-            closeX = Math.min(Math.ceil(titleX + closeRadius), Math.floor(width - closeRadius));
-        const closeLeft = closeX - closeRadius;
-        this._icon.allocate(closeLeft < titleX
-            ? boxAt(content.x1, content.y1, 0, 0)
-            : boxAt(content.x1, centerY - iconHeight / 2, iconWidth, iconHeight));
-        this.title.allocate(boxAt(titleX, content.y1,
-            Math.max(0, closeLeft - gap - titleX), content.get_height()));
+            // Move the circle toward the edge as needed to keep a gap after the app icon.
+            const titleX = content.x1 + iconWidth + gap;
+            if (closeX - closeRadius < titleX)
+                closeX = Math.min(Math.ceil(titleX + closeRadius), Math.floor(width - closeRadius));
+            const closeLeft = closeX - closeRadius;
+            this._icon.allocate(closeLeft < titleX
+                ? boxAt(content.x1, content.y1, 0, 0)
+                : boxAt(content.x1, centerY - iconHeight / 2, iconWidth, iconHeight));
+            this.title.allocate(boxAt(titleX, content.y1,
+                Math.max(0, closeLeft - gap - titleX), content.get_height()));
+        }
         this.close.allocate(boxAt(closeX - targetWidth / 2, centerY - targetHeight / 2, targetWidth, targetHeight));
     }
 });
@@ -192,6 +217,19 @@ export class DesksWindows {
         this._layouts = new Set();
         this._lookups = new Map();
         this._previews = new Map();
+        this._wmPreferences = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+        const updateCloseSide = () => {
+            const logicalSide = buttonSide(this._wmPreferences.get_string('button-layout'));
+            const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
+            const side = rtl ? (logicalSide === 'left' ? 'right' : 'left') : logicalSide;
+            if (side === this._closeSide)
+                return;
+            this._closeSide = side;
+            for (const {header} of this._previews.values())
+                header?.setCloseSide(side);
+        };
+        this._wmPreferences.connectObject('changed::button-layout', updateCloseSide, this);
+        updateCloseSide();
         this._pendingHeaders = new Set();
         this._headerPaintId = this._headerIdle = 0;
         this._deferHeaders = false;
@@ -508,7 +546,8 @@ export class DesksWindows {
         // Stop tracking before the workspace destroys its container and previews.
         const workspace = layout._container.get_parent();
         workspace.connectObject('destroy', () => {
-            this._layouts.delete(layout);
+            if (!this._layouts.delete(layout))
+                return;
             this._lookups.delete(layout);
             this._cancelSync();
             if (this._layouts.size)
@@ -517,6 +556,26 @@ export class DesksWindows {
         if (invalidate)
             this._invalidate(layout);
         this._queueSync();
+    }
+
+    retireLayout(layout) {
+        // A queued full sync would otherwise reattach every retired header.
+        this._layouts.delete(layout);
+        this._lookups.delete(layout);
+        for (const preview of layout._windows.keys())
+            this._forgetPreview(preview);
+    }
+
+    _forgetPreview(preview) {
+        const data = this._previews.get(preview);
+        if (!data)
+            return false;
+        this._feature._overview._untrackClip(data.clip);
+        this._pendingHeaders.delete(preview);
+        this._dirtyPreviews.delete(preview);
+        this._opacityPreviews.delete(preview);
+        this._previews.delete(preview);
+        return true;
     }
 
     _invalidate(layout) {
@@ -596,11 +655,8 @@ export class DesksWindows {
             'key-focus-in', interact, 'key-focus-out', interact,
             'drag-begin', interact, 'drag-end', interact,
             'destroy', () => {
-                this._feature._overview._untrackClip(data.clip);
-                this._pendingHeaders.delete(preview);
-                this._dirtyPreviews.delete(preview);
-                this._opacityPreviews.delete(preview);
-                this._previews.delete(preview);
+                if (!this._forgetPreview(preview))
+                    return;
                 this._lookups.delete(data.layout);
                 this._cancelSync();
                 if (this._layouts.size)
@@ -619,7 +675,7 @@ export class DesksWindows {
         if (!data || data.header)
             return;
         this._pendingHeaders.delete(preview);
-        const header = data.header = new PreviewHeader(preview);
+        const header = data.header = new PreviewHeader(preview, this._closeSide);
         const ring = data.ring = new St.Widget({style_class: `${PREFIX}-window-ring`, reactive: false, opacity: 0});
         preview.add_child(ring);
         preview.add_child(header);
@@ -932,6 +988,8 @@ export class DesksWindows {
 
     disable() {
         this._enabled = false;
+        this._wmPreferences.disconnectObject(this);
+        this._wmPreferences = null;
         this._feature._overview._stopClips();
         this._cancelSync();
         this._cancelHeaders();
@@ -991,8 +1049,13 @@ export class DesksWindows {
             this._feature._overview._untrackClip(data.clip);
             preview.window_container.remove_effect_by_name(`${PREFIX}-window-clip`);
             if (data.header) {
-                destroyFromStockParent(data.header);
-                destroyFromStockParent(data.ring);
+                // Destroying them in place lays out a visible overview, which measures the half-destroyed header.
+                const release = holdStable(preview);
+                for (const actor of [data.header, data.ring]) {
+                    preview.remove_child(actor);
+                    actor.destroy();
+                }
+                release();
             }
         }
         this._previews.clear();

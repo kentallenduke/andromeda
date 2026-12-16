@@ -7,20 +7,11 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {WorkspaceGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
+import {deskSwitchIndices, resumedProgress} from '../lib/deskSwitch.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {DECELERATE, SWITCH_TIME} from './workspaceWall.js';
 
 const loggedMissing = new Set();
-
-// Where a replaced switch continues from. Desks added or removed since the remembered frame
-// move that place with its desk, and it stays inside the strip: past the last desk there is no
-// workspace, and stock's progress -> adjustment binding sets NaN on every frame up there.
-function resumedProgress(position, start, points) {
-    if (!position)
-        return start;
-    const progress = position.progress + (start - position.anchor);
-    return Number.isFinite(progress) ? Math.max(Math.min(...points), Math.min(Math.max(...points), progress)) : start;
-}
 
 export class DesksAnimation {
     constructor() {
@@ -49,6 +40,7 @@ export class DesksAnimation {
         this._injections.overrideMethod(WorkspaceGroup.prototype, '_shouldShowWindow', original => function (window) {
             return (!feature._enabled || !isHiddenPlayerWindow(window)) && original.call(this, window);
         });
+        // stock: ui/workspaceAnimation.js WorkspaceAnimationController
         this._injections.overrideMethod(prototype, 'animateSwitch', original => function (...args) {
             if (!feature._enabled || this !== feature._controller)
                 return original.apply(this, args);
@@ -56,11 +48,13 @@ export class DesksAnimation {
         });
         // Mutter cancels before starting a replacement switch. Remember the visible
         // position before stock destroys the groups; a lone kill expires at idle.
+        // stock: ui/workspaceAnimation.js WorkspaceAnimationController
         this._injections.overrideMethod(prototype, 'cancelSwitchAnimation', original => function (...args) {
             if (feature._enabled && this === feature._controller)
                 feature._rememberProgress();
             return original.apply(this, args);
         });
+        // stock: ui/workspaceAnimation.js WorkspaceAnimationController
         this._injections.overrideMethod(prototype, '_finishWorkspaceSwitch', original => function (data) {
             const ours = feature._enabled && this === feature._controller && feature._run?.data === data;
             if (ours)
@@ -116,9 +110,9 @@ export class DesksAnimation {
             return;
         }
         controller._swipeTracker.enabled = false;
-        // Like a gesture, lay out every desk. Stock keeps movingWindow in its
-        // stationary sticky group while the workspace groups slide underneath.
-        controller._prepareWorkspaceSwitch();
+        const positions = resume?.from === fromWorkspace ? resume.monitors : null;
+        const indices = deskSwitchIndices(from, to, global.workspace_manager.n_workspaces, positions?.values() ?? []);
+        controller._prepareWorkspaceSwitch(indices);
         const data = controller._switchData;
         const groups = data?.monitors ?? [];
         const primary = groups.find(group => group.index === Main.layoutManager.primaryIndex);
@@ -134,8 +128,8 @@ export class DesksAnimation {
         data._andromedaDesksAnimation = true;
         const run = this._run = {data, onComplete, to: toWorkspace};
         for (const group of groups) {
-            const position = resume?.from === fromWorkspace ? resume.monitors.get(group.index) : null;
-            group.progress = resumedProgress(position, group.getWorkspaceProgress(fromWorkspace), group.getSnapPoints());
+            const position = positions?.get(group.index);
+            group.progress = resumedProgress(position, group.getWorkspaceProgress(fromWorkspace), indices.length);
             // Keep any unfinished WorkspaceWall carry alongside the desk motion.
             if (position?.offset) {
                 const container = group._container;

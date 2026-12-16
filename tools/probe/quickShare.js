@@ -52,6 +52,19 @@ function checkLabelFits(check, name, label) {
     {text: label.text, width, height, clipWidth, clipHeight, textWidth, naturalHeight, wrapped, ellipsized});
 }
 
+function checkReceiveChipLabel(check, phase, panel, settings) {
+    const {_chip: chip, _chipLabel: label} = panel;
+    const pill = label.get_parent().get_parent();
+    const icon = bounds(pill.get_first_child());
+    const text = bounds(label);
+    const rtl = pill.get_text_direction() === Clutter.TextDirection.RTL;
+    const gap = rtl ? icon.x - text.right : text.x - icon.right;
+    const spacing = pill.get_theme_node().get_length('spacing');
+    check(`Quick Share: ${phase} label sits next to the icon`, Math.abs(gap - spacing) <= 1, {gap, spacing});
+    checkLabelFits(check, `Quick Share: ${phase} chip label fits`, label);
+    checkPillFillsBar(check, `Quick Share: ${phase} pill fills the bar`, chip, settings);
+}
+
 function hasButtonFocus(actor) {
     return actor instanceof St.Button && actor.has_style_pseudo_class('focus') ||
         actor.get_children().some(hasButtonFocus);
@@ -554,6 +567,59 @@ export async function quickShareNearbyShots(ext, check, {paintFrame, poll, shot}
     }
 }
 
+// A full bar hides the chip behind the dots; its text can still change there.
+async function checkOverflowedChipWidth(ext, check, panel, {paintFrame, poll, chipSettled}) {
+    const overflow = await ext.stateObj.featureReady('panel-overflow');
+    const {_chip: chip} = panel;
+    const {container} = chip;
+    const {dateMenu, quickSettings} = Main.panel.statusArea;
+    const fillers = [];
+    const isHidden = () => overflow._hidden.includes(container);
+    const clockX = () => dateMenu.container.get_transformed_position()[0];
+    const setPercent = percent => panel._setChipLabel(percent, 'Swoop Share, probe', 'Swoop Share');
+    try {
+        for (let i = 0; i < 40 && !isHidden(); i++) {
+            const filler = new PanelMenu.Button(0, 'Share chip probe filler', true);
+            filler.container._andromedaOwnArrival = true;
+            filler.add_child(new St.Icon({icon_name: 'folder-symbolic', icon_size: 48}));
+            Main.panel.addToStatusArea(`andromeda-probe-share-filler-${i}`, filler,
+                Main.panel._rightBox.get_children().indexOf(quickSettings.container), 'right');
+            fillers.push(filler);
+            await paintFrame();
+            await paintFrame();
+        }
+        const startHidden = isHidden();
+        const x = clockX();
+        const frames = [];
+        const id = global.stage.connect('after-paint', () => {
+            frames.push([clockX(), isHidden(), overflow._dots.container.visible, chip.reactive, chip.opacity]);
+        });
+        let settled = true;
+        try {
+            for (const percent of [5, null]) {
+                setPercent(percent);
+                await paintFrame();
+                settled = await poll(chipSettled, 1500) && settled;
+            }
+        } finally {
+            global.stage.disconnect(id);
+        }
+        check('Quick Share: a chip behind the overflow dots stays there and insensitive while its width changes',
+            startHidden && settled && frames.length > 0 && frames.every(([clock, hidden, dots, reactive, opacity]) =>
+                clock === x && hidden && dots && !reactive && opacity === 255), {fillers: fillers.length, startHidden, settled, x, frames});
+        // As at the end of an arrival behind the dots.
+        chip.setSensitive(true);
+        await paintFrame();
+        check('Quick Share: a chip behind the overflow dots stays insensitive when its owner enables it',
+            isHidden() && !chip.reactive && !chip.can_focus);
+    } finally {
+        for (const filler of fillers)
+            filler.destroy();
+    }
+    check('Quick Share: the chip leaves the overflow with its input restored',
+        await poll(() => !isHidden() && chip.reactive && chip.can_focus && chipSettled(), 2000));
+}
+
 async function quickShareReceiveProbe(ext, feature, check, {
     paintFrame, poll, shot, windowMotionDone, keyboard, pointer, soundCalls, shellLogOffset, shellErrorsSince,
 }) {
@@ -642,10 +708,15 @@ async function quickShareReceiveProbe(ext, feature, check, {
             chip.accessible_name === 'Swoop Share, Pixel phone wants to share' && appKeepsFocus() && count() === priorCount);
         if (!panel)
             return;
-        const chipReady = await poll(() => chip.mapped && chip.has_allocation() && chip.opacity === 255);
-        const chipWidth = chipReady ? chip.width : 0;
+        const {container} = chip;
+        const width = () => container.allocation.get_width();
+        const chipSettled = () => container.has_allocation() && !container.get_transition('width') &&
+            !container.clip_to_allocation && !container.min_width_set && !container.natural_width_set;
+        const chipReady = await poll(() => chip.mapped && chipSettled() && chip.opacity === 255);
+        const askWidth = chipReady ? width() : 0;
         checkLabelFits(check, 'Quick Share: receive chip label fits', panel._chipLabel);
         checkPillFillsBar(check, 'Quick Share: receive pill fills the bar', chip, ext.stateObj._settings);
+        await checkOverflowedChipWidth(ext, check, panel, {paintFrame, poll, chipSettled});
 
         window.make_fullscreen();
         if (!await poll(() => Main.layoutManager.primaryMonitor.inFullscreen)) {
@@ -709,7 +780,23 @@ async function quickShareReceiveProbe(ext, feature, check, {
         check('Quick Share: receiving shows the squiggle, Bluetooth and no notification', waving &&
             squiggle instanceof St.DrawingArea && squiggle._progress === 0.45 &&
             block.content.progressLabel.text.endsWith('Bluetooth') && count() === priorCount && !block.dismiss);
-        check('Quick Share: ask and progress use the same chip width', chipReady && chip.width === chipWidth);
+        const progressSettled = await poll(chipSettled, 1500);
+        const receivingWidth = width();
+        check('Quick Share: the progress chip is wider than the ask',
+            chipReady && progressSettled && receivingWidth > askWidth, {askWidth, receivingWidth});
+        const progressWidths = [];
+        for (const percent of [9, 10, 100]) {
+            service.emit('transfer', id, 'transferring', {done: percent * 100000, total: 10000000});
+            await paintFrame();
+            const settled = await poll(chipSettled, 1500);
+            progressWidths.push(settled && panel._chipLabel.text === `Receiving ${percent}%` ? width() : null);
+        }
+        check('Quick Share: receiving has the same settled width at 9%, 10% and 100%',
+            progressSettled && progressWidths.every(value => value === receivingWidth), {receivingWidth, progressWidths});
+        service.emit('transfer', id, 'transferring', {done: 4500000, total: 10000000});
+        await paintFrame();
+        checkReceiveChipLabel(check, 'receiving', panel, ext.stateObj._settings);
+        await capture('receive-chip-receiving', chip);
         const summary = block.content.bodyParts;
         check(`Quick Share: file size fits at text scale ${textScale}`, panel.actor.width === 376 * scale &&
             summary.get_first_child().clutter_text.get_layout().is_ellipsized() &&
@@ -736,11 +823,30 @@ async function quickShareReceiveProbe(ext, feature, check, {
         service.emit('transfer', trusted, 'declined', {});
         panel.actor.grab_key_focus();
         moveTo(chip);
-        const soundStart = soundCalls.length;
-        service.emit('transfer', id, 'done', {paths: ['/tmp/probe-quick-share.mp4']});
-        const played = soundCalls.slice(soundStart);
-        check('Quick Share: finished receive sounds once', played.length === 1 &&
-            played[0].event === 'quick-share-received' && played[0].uncancellable, {played}, true);
+        const clock = Main.panel.statusArea.dateMenu.container;
+        const clockX = () => clock.get_transformed_position()[0];
+        const frames = [[receivingWidth, clockX()]];
+        const paintId = global.stage.connect('after-paint', () => {
+            if (container.has_allocation())
+                frames.push([width(), clockX()]);
+        });
+        let receivedSettled;
+        try {
+            const soundStart = soundCalls.length;
+            service.emit('transfer', id, 'done', {paths: ['/tmp/probe-quick-share.mp4']});
+            const played = soundCalls.slice(soundStart);
+            check('Quick Share: finished receive sounds once', played.length === 1 &&
+                played[0].event === 'quick-share-received' && played[0].uncancellable, {played}, true);
+            receivedSettled = await poll(chipSettled, 1500);
+        } finally {
+            global.stage.disconnect(paintId);
+        }
+        const receivedWidth = width();
+        check('Quick Share: the chip shrinks through a partial width while the clock stays still',
+            frames.some(([value]) => value > receivedWidth && value < receivingWidth) &&
+            frames.every(([value, x], i) => x === frames[0][1] && (!i || value <= frames[i - 1][0])), {frames});
+        check('Quick Share: the narrower result chip releases its width and clip',
+            receivedSettled && receivedWidth < receivingWidth, {receivedWidth, receivingWidth});
         notification = feature._transfers.get(id).notification;
         const group = () => history?._view._notificationSourceToGroup.get(notification.source);
         const message = () => group()?._notificationToMessage.get(notification);
@@ -753,6 +859,8 @@ async function quickShareReceiveProbe(ext, feature, check, {
             block.buttons.has('show') && block.buttons.has('open') && !block.buttons.has('cancel') &&
             block.dismiss?.accessible_name === 'Dismiss');
         await paintFrame();
+        checkReceiveChipLabel(check, 'received', panel, ext.stateObj._settings);
+        await capture('receive-chip-received', chip);
         if (block.dismiss)
             await checkResultDismiss(ext, check, panel, block, moveTo, capture, {paintFrame, poll});
         checkReceiveCardIcon(check, 'result', block, scale);

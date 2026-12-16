@@ -156,15 +156,34 @@ const energy = new Function('motionTime', 'cubicBezier', 'STANDARD_DECELERATE', 
     motion.EMPHASIZED_DECELERATE);
 assert.equal(energy.ENERGY_FIRST_DELAY_MS, 180);
 assert.equal(energy.ENERGY_EXIT_MS, 240);
-for (const [kind, duration] of [['aoi', 560], ['hover', 320], ['chip', 280], ['button', 180]]) {
+for (const [kind, duration] of [['aoi', 560], ['hover', 320], ['selected', 850], ['chip', 280], ['button', 180]]) {
     const state = new energy.EnergyState(kind);
     assert.equal(state._entryMs, duration);
     state.enter(0, energy.ENERGY_FIRST_DELAY_MS);
     assert.equal(state.sample(179), 0);
     assert.equal(state.sample(180 + duration), 1);
+    assert.equal(state.motion[0], 1);
     state.exit(180 + duration);
+    const fading = state.sample(180 + duration + 120);
+    assert(fading > 0 && fading < 1);
     assert.equal(state.sample(180 + duration + 240), 0);
 }
+for (const [kind, style, speed, near, far] of [
+    ['hover', [2, 0.95, 22, 0.35], 0, 14, [36, 0.40]],
+    ['selected', [2.4, 0.95, 24, 0.50], 0.16, 12, [34, 0.70]],
+]) {
+    const state = new energy.EnergyState(kind);
+    assert.deepEqual(state.style, style);
+    assert.deepEqual(state.far, far);
+    state.enter(0);
+    assert.equal(state.sample(0), 0);
+    assert.deepEqual(state.motion, [0, 0, speed, near]);
+    assert.equal(state.sample(0, false), 1);
+    assert.deepEqual(state.motion, [1, 0, 0, near]);
+    assert.deepEqual(state.far, far);
+}
+for (const kind of ['aoi', 'chip', 'button'])
+    assert.deepEqual(new energy.EnergyState(kind).far, [0, 0]);
 const popupSpringSource = read('features/desktopMenu.js').match(/function popupSpring\([\s\S]*?\n\}/)[0];
 const popupSpring = new Function('scaleStiffness', `${popupSpringSource}\nreturn popupSpring;`)(motion.scaleStiffness);
 for (const damping of [0.7, 0.9, 1]) {
@@ -187,7 +206,68 @@ for (const factor of [0.5, 1, 4, 10]) {
     }
 }
 animationSettings.slow_down_factor = 1;
-const completionSource = read('lib/notificationMotion.js').match(/export class NotificationCompletion[\s\S]*?\n\}/)[0];
+const notificationMotion = read('lib/notificationMotion.js');
+const layoutSource = notificationMotion.match(/export const NotificationActionLayout[\s\S]*?\n\}\);/)[0];
+class ActorBox {
+    constructor(box) { Object.assign(this, box); }
+    get_width() { return this.x2 - this.x1; }
+}
+class BinLayout {
+    vfunc_get_preferred_width(_container, height) {
+        assert.equal(height, -1);
+        return [83, 160];
+    }
+
+    vfunc_get_preferred_height(_container, width) {
+        assert.equal(width, 160);
+        return [41, 54];
+    }
+
+    layout_changed() { this.relayouts = (this.relayouts || 0) + 1; }
+}
+const ActionLayout = new Function('Clutter', 'GObject', layoutSource.replace('export const NotificationActionLayout =', 'return'))(
+    {BinLayout, ActorBox}, {registerClass: type => type});
+const actionLayout = new ActionLayout();
+const actionRow = {visible: true, get_preferred_height(width) {
+    assert.equal(width, 160);
+    return [41, 54];
+}, allocate(box) { this.allocation = box; }};
+const hiddenRow = {visible: false};
+const actionBin = {scale_x: 0.5, get_children: () => [actionRow, hiddenRow]};
+assert.deepEqual(actionLayout.vfunc_get_preferred_width(actionBin, -1), [41, 80]);
+for (const scale of [0, 0.1, 1]) {
+    actionBin.scale_y = scale;
+    const preferred = actionLayout.vfunc_get_preferred_height(actionBin, 160);
+    assert.deepEqual(preferred, [Math.floor(41 * scale), Math.floor(54 * scale)]);
+    actionLayout.vfunc_allocate(actionBin, new ActorBox({x1: 4, x2: 164, y1: 8, y2: 8 + preferred[1]}));
+    assert.deepEqual(actionRow.allocation, new ActorBox({x1: 4, x2: 164, y1: 8, y2: 62}));
+}
+const scaleSignals = () => ({
+    handlers: new Map(),
+    connectObject(x, onX, y, onY, owner) {
+        assert.equal(owner, actionLayout);
+        assert.equal(this.handlers.size, 0);
+        this.handlers.set(x, onX).set(y, onY);
+    },
+    disconnectObject(owner) {
+        assert.equal(owner, actionLayout);
+        this.handlers.clear();
+    },
+});
+const firstBin = scaleSignals(), nextBin = scaleSignals();
+actionLayout.vfunc_set_container(firstBin);
+actionLayout.vfunc_set_container(firstBin);
+firstBin.handlers.get('notify::scale-x')();
+firstBin.handlers.get('notify::scale-y')();
+assert.equal(actionLayout.relayouts, 2);
+actionLayout.vfunc_set_container(nextBin);
+assert.equal(firstBin.handlers.size, 0);
+assert.equal(nextBin.handlers.size, 2);
+actionLayout.vfunc_set_container(null);
+assert.equal(nextBin.handlers.size, 0);
+console.log('notification action layout: scaled requests, full-height allocation and scale signal lifetime PASS');
+
+const completionSource = notificationMotion.match(/export class NotificationCompletion[\s\S]*?\n\}/)[0];
 let fallback;
 const Completion = new Function('GLib', 'motionTime', 'adjustAnimationTime',
     completionSource.replace('export class', 'return class'))(
@@ -197,9 +277,9 @@ new Completion(() => false, [], () => {}).wait();
 assert.equal(fallback, 5000);
 assert(fallback > motion.motionTime(400) * 5, 'guard outlasts scaled popup even with Shell slowdown');
 const osdSource = read('features/osd.js');
-const Osd = new Function('motionTime', 'setTimelineBezier', 'STANDARD',
+const Osd = new Function('motionTime', 'setTimelineBezier', 'STANDARD', 'osdMotionTime',
     `return class {${osdSource.slice(osdSource.indexOf('    _progress('), osdSource.indexOf('    _buildSlider('))}};`)(
-    motion.motionTime, (transition, ...curve) => { transition.curve = curve; }, motion.STANDARD);
+    motion.motionTime, (transition, ...curve) => { transition.curve = curve; }, motion.STANDARD, motion.motionTime);
 const osd = new Osd();
 let queried = 0;
 osd.slider = {value: 0.6, maximum_value: 1};

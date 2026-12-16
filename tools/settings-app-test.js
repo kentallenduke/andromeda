@@ -3,6 +3,13 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 
+import {checkEmptySystemBus, isolateSystemBus, startEmptySystemBus} from './isolate-system-bus.js';
+
+if (ARGV[0] === '--window')
+    checkEmptySystemBus(ARGV[1]);
+else
+    isolateSystemBus(import.meta.url);
+
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 
@@ -19,10 +26,7 @@ async function waitFor(predicate) {
 
 async function testApplicationLoop() {
     const application = new Gio.Application({flags: Gio.ApplicationFlags.NON_UNIQUE});
-    if (typeof application.runAsync !== 'function') {
-        print('SKIP: Settings application loop test needs Gio.Application.runAsync');
-        return;
-    }
+    assert(typeof application.runAsync === 'function', 'Settings application loop test needs Gio.Application.runAsync');
     let resolved = false;
     application.connect('activate', () => {
         application.hold();
@@ -92,6 +96,13 @@ async function testWindow(schemaDir) {
             sidebar.push(row._pageName);
         assert(pageNames.length && sidebar.join() === [...pageNames, 'about'].join(),
             'the sidebar lists the preference pages in order, then About');
+
+        const gtkSettings = Gtk.Settings.get_default();
+        gtkSettings.gtk_decoration_layout = 'close,minimize,maximize:appmenu';
+        assert(window._split.sidebar.title === 'Settings' && window.title === 'Andromeda Settings',
+            'window buttons on the left shorten the sidebar title only');
+        gtkSettings.gtk_decoration_layout = 'appmenu:minimize,maximize,close';
+        assert(window._split.sidebar.title === 'Andromeda Settings', 'the full sidebar title returns with the buttons on the right');
 
         settings.set_string('prefs-initial-search', 'dark');
         assert(await waitFor(() => window._sidebarStack.visible_child_name === 'results'), 'dark shows search results');
@@ -178,8 +189,13 @@ async function testWindow(schemaDir) {
             settings.get_string('prefs-initial-page') === '' && window._sidebarStack.visible_child_name === 'pages',
         'the page request switches to Home Screen, closes search and resets the key');
 
-        window._pageList.select_row(window._pageRows.get('about'));
-        assert(window._contentStack.visible_child_name === 'about', 'selecting About creates and shows its page');
+        settings.set_string('prefs-initial-page', 'about/firmware-updates');
+        assert(window._contentStack.visible_child_name === 'about' &&
+            window._contentNavigation.get_visible_page() === window._contentPage && window._contentPage.title === 'About',
+        'selecting Firmware updates opens About in the content navigation');
+        assert(!await pages.whenAboutReady('firmware') && !pages._aboutFirmware.group.visible &&
+            window._contentNavigation.get_visible_page() === window._contentPage,
+        'without fwupd the firmware row and nested page both stay hidden');
         window._pageList.select_row(window._pageRows.get('top-bar'));
         assert(aboutClosed === 1 && !window._contentStack.get_child_by_name('about'),
             'leaving About closes its workers and removes the page');
@@ -194,21 +210,24 @@ async function testWindow(schemaDir) {
 
 async function runBroadway() {
     const broadway = GLib.find_program_in_path('gtk4-broadwayd');
-    if (!broadway) {
-        print('SKIP: Settings window test needs gtk4-broadwayd');
-        return;
-    }
+    assert(broadway, 'gtk4-broadwayd is required for the Settings window test');
     const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-settings-app-XXXXXX'));
     const runtime = directory.get_path();
     const http = directory.get_child('http.socket');
-    const launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_SILENCE);
+    const launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
     launcher.setenv('XDG_RUNTIME_DIR', runtime, true);
     let daemon = null;
+    let systemBus = null;
     try {
         daemon = launcher.spawnv([broadway, `--unixsocket=${http.get_path()}`, ':22']);
         if (!await waitFor(() => http.query_exists(null))) {
-            print('SKIP: Settings window test could not start a private gtk4-broadwayd display');
-            return;
+            daemon.force_exit();
+            const [, , failure] = daemon.communicate_utf8(null, null);
+            if (/bind|listen/i.test(failure) && /Operation not permitted|Permission denied/.test(failure)) {
+                print('SKIP: Settings window test cannot bind its private Broadway display');
+                return;
+            }
+            throw new Error(failure.trim() || 'Private Broadway display did not start');
         }
         Gio.Subprocess.new(['glib-compile-schemas', `--targetdir=${runtime}`,
             root.get_child('schemas').get_path()], Gio.SubprocessFlags.NONE).wait_check(null);
@@ -217,11 +236,14 @@ async function runBroadway() {
         launcher.setenv('BROADWAY_DISPLAY', ':22', true);
         launcher.setenv('GSETTINGS_BACKEND', 'memory', true);
         launcher.setenv('GTK_A11Y', 'none', true);
+        systemBus = startEmptySystemBus(directory, launcher);
         const script = Gio.File.new_for_uri(import.meta.url).get_path();
         launcher.spawnv(['timeout', '30s', 'gjs', '-m', script, '--window', runtime]).wait_check(null);
     } finally {
-        daemon?.force_exit();
-        daemon?.wait(null);
+        for (const process of [daemon, systemBus]) {
+            process?.force_exit();
+            process?.wait(null);
+        }
         const files = directory.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
         let info;
         while ((info = files.next_file(null)))

@@ -55,8 +55,26 @@ frame still equals the quarter rect, restore the remembered floating **size** as
 pointer moves more than 8 px, keeping the pointer at the same relative x along the title
 bar (clamped so the title bar stays under the pointer). Forget the quarter when the window
 is resized by the user, maximized, fullscreened, moved to another monitor, or destroyed.
-Keep the floating size through a later stock half tile or maximize; dragging it out or
-unmaximizing restores that size even if Mutter saved the quarter as its restore rect.
+A work-area change doesn't forget it: the window moves to its new quarter (spec 12 Rev 77).
+When a drag ends in a stock half tile or maximize, a later drag-out or unmaximize restores
+the floating size even if Mutter saved the quarter as its restore rect.
+
+Escape during a drag-out restores the half (ours or stock) or quarter and its floating size (Rev
+2026-12-13). A maximized window stays on the monitor it reached, as in stock GNOME, and keeps its
+floating size, moved inside that work area. For halves and quarters, two late updates can look like
+a new state, so they are ignored for at most 1 s:
+- the window is back in place, but Mutter still reports the monitor it was dragged to;
+- the client commits the drag's size after the grab has ended.
+Any other frame or mode, a new grab or a new tile ends the wait at once. If the window still
+doesn't match its tile when the second is over, it becomes a floating window.
+
+Unmaximizing a quarter or Andromeda half returns it to its floating position and size when it
+was maximized outside a drag. This applies to the keyboard, the window's own maximize button,
+a title-bar double-click, and the window menu. If the floating frame's center is outside the
+monitor where the window was maximized, unmaximizing moves the frame into that monitor's
+current work area as far as its size allows. Untiling a stock GNOME half entered from a
+remembered tile outside a drag also restores the floating frame. The restored window moves
+clear of bars that now cover an edge that was inside the work area before (Rev 2026-12-13).
 
 ## enable()/disable()
 Everything per AGENTS.md: disconnect display/cursor signals, remove laters, close the
@@ -72,7 +90,8 @@ running resize animation leaving windows at their final rect.
   quarter's frame rect; preview visible during the hover, gone after; dragging it out
   restores the original size. A drag to the middle of the left edge still half-tiles (stock).
 - Quarter → stock half tile → drag-out and quarter → Super+Up maximize → unmaximize or
-  drag-out restore the original floating size.
+  drag-out restore the original floating size. Quarter → `window.maximize()` →
+  `window.unmaximize()` restores the original floating frame within 2 px.
 - Disable mid-drag leaves no preview, laters or patched methods. Wait for the native grab
   to end before re-enabling; a new drag still tiles, including a floating window already
   the size of a quarter. A missing resize timeline reports a failure without throwing.

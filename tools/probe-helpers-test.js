@@ -5,6 +5,7 @@ const path = require('path');
 const assert = require('assert/strict');
 const source = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/extension.js'), 'utf8');
 const shellLogSource = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/shellLog.js'), 'utf8');
+const interactionSource = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/interactionPerf.js'), 'utf8');
 const between = (start, end, text = source) => {
     const a = text.indexOf(start), b = text.indexOf(end, a);
     assert(a >= 0 && b > a, start);
@@ -12,6 +13,29 @@ const between = (start, end, text = source) => {
 };
 
 async function main() {
+    const gcIdle = new Function('mode', 'GLib', 'System', 'Main', 'wait', 'out', 'log', 'finishMutterProfile',
+        `return (async () => { ${between("    if (mode === 'gc-idle')", '    const andromeda =')} })();`);
+    for (const state of [1, undefined]) {
+        const events = [];
+        const glib = {
+            getenv: name => name === 'PERF_IDLE_SECS' ? '30' : null,
+            file_get_contents(file) {
+                assert.equal(file, '/proc/self/status');
+                const afterGc = events.includes('gc');
+                events.push('read memory');
+                return [true, new TextEncoder().encode(`Name:\tgnome-shell\nVmHWM:\t  409600 kB\n` +
+                    `VmRSS:\t  ${afterGc ? 297984 : 320000} kB\nRssAnon:\t  ${afterGc ? 153600 : 184832} kB\n`)];
+            },
+        };
+        await gcIdle('gc-idle', glib, {gc: () => events.push('gc'), dumpHeap: file => events.push(file)},
+            {extensionManager: {lookup: () => state === undefined ? null : {state}}, sessionMode: {currentMode: 'user'}},
+            ms => events.push(ms), '/out', message => events.push(message), () => {});
+        assert.deepEqual(events, [`extension: state=${state ?? 'absent'} error= mode=user`,
+            `gc-idle: START 30s andromeda=${state ?? 'absent'}`, 30000, 'read memory', 'gc',
+            1000, 'read memory', 'gc-idle: memory peak=400.0 rest rss=312.5 anon=180.5 | gc rss=291.0 anon=150.0',
+            '/out/heap.dump', 'gc-idle: END', 'DONE']);
+    }
+
     const allocatedBounds = new Function(`${between('function allocatedBounds(', '\nfunction shellLogOffset')}
         return allocatedBounds;`)();
     const pendingLayout = (x, y, width, height) => ({
@@ -20,8 +44,6 @@ async function main() {
     });
     assert.equal(allocatedBounds(pendingLayout(440, 574, 456, 126)).bottom, 712 - 12,
         'switcher bounds exclude the 68 px bottom margin');
-    assert.equal(allocatedBounds(pendingLayout(159, 0, 66, 36)).height, 36,
-        'desk label bounds include the full hit target');
     const tile = allocatedBounds(pendingLayout(1088, 102, 80, 56));
     const icon = allocatedBounds(pendingLayout(1118, 120, 20, 20));
     assert.deepEqual([tile.x + tile.width / 2, tile.y + tile.height / 2],
@@ -266,6 +288,53 @@ async function main() {
     assert.deepEqual(shellErrorLines('(gnome-shell:1): Tracker-CRITICAL **: 01:31:10.434: x', /CRITICAL/).length, 1,
         'Tracker messages from the Shell itself stay actionable');
 
+    const powerToggle = `(gnome-shell:1607086): Gjs-CRITICAL **: 20:37:43.220: Object Gjs_status_system_PowerToggle (0x555b11ea9e80), has been already disposed — impossible to access it. This might be caused by the object having been destroyed from C code using something such as destroy(), dispose(), or remove() vfuncs.
+== Stack trace for context 0x555b0ec5cb20 ==
+#0   7ffc8a826160 b   resource:///org/gnome/gjs/modules/core/_common.js:41 (2bdb650b2a60 @ 70)
+#1   7ffc8a826a20 b   resource:///org/gnome/gjs/modules/core/overrides/GObject.js:655 (2bdb650c77e0 @ 25)
+#2   555b0ed364e8 i   resource:///org/gnome/shell/ui/status/system.js:101 (3aa2f92b19c0 @ 618)
+#3   555b0ed36468 i   resource:///org/gnome/shell/ui/status/system.js:45 (3aa2f92b1880 @ 12)
+#4   555b0ed363c8 i   resource:///org/gnome/shell/ui/main.js:277 (2bdb650ff470 @ 119)`;
+    const [powerToggleError, ...powerToggleStack] = powerToggle.split('\n');
+    const shutdown = {ignoreStockShutdown: true}, mainFrame = powerToggleStack.at(-1);
+    const shutdownPass = '(gnome-shell:1607086): GNOME Shell-WARNING **: 20:37:43.180: probe: shutdown: all features stopped before stock panel destroy: PASS';
+    const shutdownPowerToggle = `${shutdownPass}\n${powerToggle}`;
+    const directPowerToggle = (action, line, offset) => [
+        powerToggleError.replace('43.220', '43.219').replace('access it', action), powerToggleStack[0],
+        powerToggleStack.at(-3).replace('#2', '#0').replace(':101', `:${line}`).replace('@ 618', `@ ${offset}`),
+        powerToggleStack.at(-2).replace('#3', '#1'), mainFrame.replace('#4', '#2'),
+    ].join('\n');
+    const powerToggleSample = [shutdownPass, directPowerToggle('set any property on it', 71, 50),
+        directPowerToggle('get any property from it', 72, 60), powerToggle].join('\n\n');
+    assert.deepEqual(shellLogLines(powerToggleSample, shutdown), [shutdownPass, ''],
+        'all three stock PowerToggle errors and their frames are dropped after the shutdown PASS');
+    assert.deepEqual(shellErrorLines(`${powerToggle}\n${shutdownPass}`, /CRITICAL/, shutdown), [powerToggleError],
+        'the PowerToggle error before the shutdown PASS stays actionable');
+    assert.deepEqual(shellErrorLines(powerToggle, /CRITICAL/, shutdown), [powerToggleError],
+        'the PowerToggle error stays actionable when the shutdown marker is absent');
+    assert.deepEqual(shellErrorLines(shutdownPowerToggle.replace('destroy: PASS', 'destroy: ERROR'), /CRITICAL/, shutdown),
+        [powerToggleError], 'a failed shutdown check keeps the PowerToggle error actionable');
+    assert.deepEqual(shellErrorLines(shutdownPowerToggle, /CRITICAL/), [powerToggleError], 'the PowerToggle filter is opt-in');
+
+    const rendererDiagnostic = '** Message: 20:37:43.220: [WINSYS] renderer diagnostic';
+    const interleaved = shutdownPowerToggle.replace(mainFrame, `${rendererDiagnostic}\n${mainFrame}`);
+    assert.deepEqual(shellLogLines(interleaved, shutdown), [shutdownPass, rendererDiagnostic], 'interleaved diagnostics stay in the log');
+    const extensionShutdownFrame = '#4   555b0ed363c8 i   file:///usr/share/gnome-shell/extensions/andromeda@kent/extension.js:42 (2bdb650ff470 @ 119)';
+    const extensionShutdown = interleaved.replace(mainFrame, `${extensionShutdownFrame}\n${mainFrame.replace('#4', '#5')}`);
+    assert.deepEqual(shellErrorLines(extensionShutdown, /CRITICAL/, shutdown), [powerToggleError],
+        'an extension frame after an interleaved diagnostic keeps the error actionable');
+    const otherObject = powerToggle.replace('Gjs_status_system_PowerToggle', 'Gjs_status_system_OtherToggle');
+    assert.deepEqual(shellErrorLines(`${shutdownPass}\n${otherObject}`, /CRITICAL/, shutdown), [otherObject.split('\n')[0]],
+        'the filter keeps disposal errors for other objects');
+    const extraStockFrame = `${mainFrame.replace('/main.js:', '/layout.js:')}\n${mainFrame.replace('#4', '#5')}`;
+    for (const contents of [powerToggleError, powerToggle.replaceAll('ui/status/system.js', 'ui/quickSettings.js'),
+        powerToggle.replace(`${powerToggleStack.at(-2)}\n`, '').replace('#4', '#3'), powerToggle.replace(':277', ':278'),
+        powerToggle.replace(mainFrame, extraStockFrame), powerToggle.replace(`${powerToggleStack[1]}\n`, ''),
+        `${powerToggle}\n${powerToggleStack.at(-2).replace('#3', '#5')}`, powerToggle.replace(' b   ', ' x   ')]) {
+        assert.deepEqual(shellErrorLines(`${shutdownPass}\n${contents}`, /CRITICAL/, shutdown), [powerToggleError],
+            'the error needs a valid numbered stack through system.js ending in main.js');
+    }
+
     const topBarStageViewWarning = new Function(`${between('function topBarStageViewWarning(', '\nasync function topBarIconMotion(')}
         return topBarStageViewWarning;`)();
     const panel = '/stage/uiGroup/panel';
@@ -301,10 +370,12 @@ async function main() {
         log_set_handler(domain, level, handler) { handlers.set(1, handler); return 1; },
         log_remove_handler(domain, id) { handlers.delete(id); },
         log_default_handler() { defaults++; }};
-    const watch = new Function('Gio', 'GLib', 'log', 'errorDetails',
-        `${between('function watchProxyCalls(', '// Saves the stage area')} return watchProxyCalls;`)(
-        {DBusProxy: Proxy}, GLib, message => messages.push(message), error => error.message);
-    const probe = {_enabled: true}, cleanup = watch(probe), proxy = new Proxy();
+    const ioErrors = {CANCELLED: 19};
+    const makeWatch = new Function('Gio', 'GLib', 'log', 'errorDetails', 'mode',
+        `${between('function watchProxyCalls(', '// Saves the stage area')} return watchProxyCalls;`);
+    const watch = mode => makeWatch({DBusProxy: Proxy, IOErrorEnum: ioErrors}, GLib,
+        message => messages.push(message), error => error.message, mode);
+    const probe = {_enabled: true}, cleanup = watch('shots')(probe), proxy = new Proxy();
     assert.equal(proxy.call_with_unix_fd_list('ListEvents', (object, result) => {
         assert.equal(object.call_with_unix_fd_list_finish(result), 42);
     }), 'ListEvents');
@@ -335,6 +406,51 @@ async function main() {
     assert(!probe._pendingProxyCalls, 'teardown releases the readiness tracker');
     assert.equal(handlers.size, 0);
     assert.deepEqual(Object.getOwnPropertyDescriptors(Proxy.prototype), originals);
+
+    const cancelled = Object.assign(new Error('Operation was cancelled'), {
+        matches: (domain, code) => domain === ioErrors && code === ioErrors.CANCELLED,
+    });
+    for (const mode of ['interaction-perf', 'shots']) {
+        probe._enabled = true;
+        const restore = watch(mode)(probe);
+        try {
+            const target = new Proxy();
+            target.run_dispose();
+            for (const error of [cancelled, failure]) {
+                const before = messages.length;
+                target.call_with_unix_fd_list('GetInitialResultSet', (object, result) =>
+                    object.call_with_unix_fd_list_finish(result));
+                assert.throws(() => callback(target, {error}), caught => caught === error);
+                assert.equal(probe._pendingProxyCalls.get(target), 0);
+                assert.equal(messages.length - before, mode === 'interaction-perf' && error === cancelled ? 0 : 1,
+                    'only interaction-perf cancellations skip the finish diagnostic');
+            }
+        } finally {
+            restore();
+        }
+    }
+
+    const frames = [], events = [];
+    let textChanged, entryValue = '', time = 100;
+    const text = {
+        connect(signal, handler) { assert.equal(signal, 'text-changed'); textChanged = handler; return 1; },
+        disconnect(id) { assert.equal(id, 1); textChanged = null; },
+    };
+    const measure = new Function('now', 'wait', 'requireSoon', 'frames', 'events', 'scenario', 'rep',
+        `${between('                const measure =', '\n                try {\n                    await exercise', interactionSource)}
+        return measure;`)(() => time, async () => { time = 160; }, predicate => assert(predicate()),
+        frames, events, 'drawer-type-text-paint', 0);
+    await measure('key:1', () => {
+        frames.push({t_us: 110});
+        entryValue = 's';
+        textChanged?.();
+        frames.push({t_us: 130}, {t_us: 145});
+    }, 170, () => entryValue === 's', text);
+    assert.equal(events[0].text_paint_us, 130, 'typing measures the first paint following the text signal');
+    assert.equal(textChanged, null, 'typing disconnects its text signal after measurement');
+    await assert.rejects(measure('key:2', () => { throw failure; }, 170, () => false, text),
+        error => error === failure);
+    assert.equal(textChanged, null, 'failed typing input disconnects its text signal');
 
     // The product registers its timeline during WM signal dispatch, then starts
     // it on a later frame. Observe it during dispatch, before awaiting the signal.
@@ -887,21 +1003,18 @@ async function main() {
         assert.equal(callbacks.size + deadlines.size, 0, 'all diagnostic hooks are removed');
     }
 
-    // A failed prerequisite stops the desk-label step even when check() only
-    // records failures. Await the recreated chip's allocation before injecting
-    // motion; a fresh pick alone still cannot prove pointer delivery.
+    // A failed prerequisite stops the desk menu step even when check() only
+    // records failures. Wait for card allocation and pointer delivery.
     const deskLabel = between('async function deskLabel(', '\nasync function deskSwitcher(');
-    const labelHelpers = between('    const until =', '    const actorExists =', deskLabel);
+    const labelHelpers = between('    const until =', '    const click =', deskLabel);
     for (const scale of [1, 1.6666667, 2]) {
         const checks = [], motions = [];
         let allocated = false;
-        const panel = {get mapped() { return allocated; }, has_allocation: () => allocated,
-            get_transformed_size: () => [100 * scale, 24 * scale],
-            contains: actor => actor === picked, menu: {isOpen: false}};
         const picked = {has_pointer: false};
-        const label = {get mapped() { return allocated; }, has_allocation: () => allocated,
+        const card = {get mapped() { return allocated; }, has_allocation: () => allocated,
+            contains: actor => actor === picked,
             get_transformed_position() {
-                assert(allocated, 'never read the unallocated chip center (NaN in Shell)');
+                assert(allocated, 'never read the unallocated card center (NaN in Shell)');
                 return [10 * scale, 0];
             }, get_transformed_size: () => [40 * scale, 24 * scale]};
         let position = [-2147483648, -2147483648], polls = 0, deliver = true, ignoredMotions = 2;
@@ -921,24 +1034,23 @@ async function main() {
             }
             return false;
         }, {get_pointer: () => position, stage: {get_actor_at_pos: () => picked}}, main,
-        (name, passed) => checks.push({name, passed}), {stateObj: {_features: new Map([['desk-label', {
-            _panel: panel, _content: {contains: actor => actor === label, label: {text: 'B'}},
-        }]])}}, async () => {}, {notify_absolute_motion(_time, x, y) {
+        (name, passed) => checks.push({name, passed}), {stateObj: {_features: new Map()}}, async () => {},
+        {notify_absolute_motion(_time, x, y) {
             assert(allocated && [x, y].every(Number.isFinite));
             motions.push([x, y]);
             if (ignoredMotions-- <= 0) position = [x, y];
         }},
         {get_monotonic_time: () => 0}, {PickMode: {REACTIVE: 0}}, async () => {}, {get_active_workspace_index: () => 1});
-        await helpers.aim(label, true);
+        await helpers.aim(card);
         assert(polls > 0, 'wait for the actual sprite even when a fresh pick already sees the target');
-        assert.deepEqual(motions.at(-1), [Math.round(30 * scale), 0], 'top-edge targeting holds at every scale');
+        assert.deepEqual(motions.at(-1), [Math.round(30 * scale), Math.round(12 * scale)], 'the card center is targeted at every scale');
         assert(motions.length >= 3, 'reassert motion while the virtual pointer is still unpositioned');
         const beforeInvalid = motions.length;
         await assert.rejects(helpers.move(NaN, 0), /invalid pointer target/);
         assert.equal(motions.length, beforeInvalid, 'invalid coordinates never reach the native pointer');
         picked.has_pointer = false;
         deliver = false;
-        await assert.rejects(helpers.aim(label), /abort after failed prerequisite/);
+        await assert.rejects(helpers.aim(card), /abort after failed prerequisite/);
         assert.equal(checks.at(-1).passed, false, 'an intercepted pointer remains a failed check');
         await assert.rejects(helpers.until('menu and live sheet open', () => false), /menu and live sheet open/);
     }

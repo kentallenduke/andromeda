@@ -60,6 +60,7 @@ export class FullscreenFrontFeature {
             return true;
         });
         const original = this._original;
+        // stock: gi://Meta Display
         display.get_monitor_in_fullscreen = index => original(index) && (this._fullscreen[index] ?? true);
         const queue = () => this._queueRecompute();
         display.connectObject('restacked', queue, 'notify::focus-window', () => {

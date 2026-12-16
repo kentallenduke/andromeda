@@ -91,7 +91,7 @@ class Widget {
         this.parent.children = this.parent.children.filter(actor => actor !== this);
     }
 }
-const main = {layoutManager: {uiGroup: group, panelBox}, panel: {statusArea: {dateMenu: {_eventSource: calendarSource},
+const main = {layoutManager: {uiGroup: group, panelBox}, panel: {contains: () => false, statusArea: {dateMenu: {_eventSource: calendarSource},
     quickSettings: {_bluetooth: {_client: btClient}}}},
     overview: {_modal: true, _grab: {}, _syncGrab() { this._modal = true; }},
     popModal(grab) { assert(!!grab, 'only pop an owned grab'); },
@@ -127,6 +127,7 @@ cleanup.enable();
 assert(!cleanup.coverShutdown() && !stage.children.length, 'a shutdown without an exit has no cover');
 const wrapper = exit.play;
 const promise = exit.play();
+exit.ending = true; // The coordinator's own state, from the confirmation until the exit ends.
 assert(!open && resets === 1, 'sound-only exit must release input at the start');
 assert(!deskOpen && !powerOpen, 'desk and nested power menus must release their grabs too');
 assert(promise === exit.play(), 'repeated exit must retain promise identity');
@@ -139,11 +140,17 @@ await handoff;
 assert(!main.overview._modal, 'handoff must drop the overview stage grab');
 const handedOffCover = cleanup.coverShutdown();
 assert(handedOffCover && cleanup.coverShutdown() === handedOffCover && stage.children.length === 1,
-    'a completed handoff covers shutdown even after the active exit ends, exactly once');
+    'a completed handoff covers shutdown, exactly once');
 handedOffCover.destroy();
 cleanup._shutdownCover = null;
+// After a rebase a new instance has seen no play(): the coordinator's state alone decides.
+const rebasedCover = new SessionCleanup(extension).coverShutdown();
+assert(rebasedCover?.name === 'andromeda-exit-cover' && stage.children.length === 1,
+    'a handed-off exit covers shutdown after a rebase too');
+rebasedCover.destroy();
+exit.ending = false;
 exitSignal(exit, false);
-assert(!cleanup.coverShutdown(), 'cancellation forgets the previous handoff');
+assert(!cleanup.coverShutdown() && !stage.children.length, 'a canceled exit has no shutdown cover');
 assert(main.overview._modal, 'canceled exit must restore overview input');
 assert(!errors.length, 'normal cleanup should not log errors');
 

@@ -1,13 +1,14 @@
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
-import {TextRow} from '../lib/textLayout.js';
 
 import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -17,34 +18,87 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {ClipboardEmptyPaste} from './clipboardEmptyPaste.js';
 import {IconChip} from './iconChip.js';
 import {bindCardScrollbar} from '../lib/cardScrollbar.js';
+import {settleChildStyles} from '../lib/childStyles.js';
+import {clipboardInitialItem, clipboardNumberKey, clipboardNumbers,
+    clipboardRowText, clipboardSelectionAfter} from '../lib/clipboardRows.js';
 import {addCompactButton} from '../lib/compactCircle.js';
-import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
+import {HoverTooltip} from '../lib/hoverTooltip.js';
 import {isTerminal, pressKey} from '../lib/insertText.js';
+import {addMenuPanel, panelFileIcon} from '../lib/menuPanel.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
-import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
+import {setLabelLayoutAttributes, TextRow} from '../lib/textLayout.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
-import {pixbufFromImage, streamPixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
+import {imageInfoFallback, pixbufFromImage, streamPixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
 
 const MAX_ITEMS = 5;
 const MAX_PINS = 25;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-// Decode width covering the widest preview; previews are cropped to fit their row.
-const PREVIEW_WIDTH = 320;
-const PREVIEW_HEIGHT = 96;
-const PREVIEW_RADIUS = 16;
+const PREVIEW_WIDTH = 68;
+const PREVIEW_HEIGHT = 44;
+const PREVIEW_RADIUS = 14;
+const PREVIEW_DECODE_EDGE = 8192;
+const LEAD_ICONS = {text: 'format-justify-left-symbolic', link: 'andromeda-link-symbolic.svg',
+    file: 'text-x-generic-symbolic', files: 'edit-copy-symbolic', image: 'image-x-generic-symbolic'};
 const CLIPBOARD = St.ClipboardType.CLIPBOARD;
+const ACTIVATE_KEYS = [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_ISO_Enter, Clutter.KEY_space];
 const OWNER_COPY_TIMEOUT = 10000;
 // Keep history across session-mode changes, without keeping its UI or monitoring alive.
 const clipboardItems = [];
 const clipboardPins = [];
+let newestClipboardHash = null;
 let pinWrites = Promise.resolve();
 let pinsLogged = false;
 const ignoredCopies = [];
 const privateOwners = new WeakSet();
+const restoredOwners = new WeakSet();
 const entryWatchers = new Map();
 let entryWatchId = 0;
 let activeClipboard = null;
+
+const ClipboardTitle = GObject.registerClass(
+class ClipboardTitle extends St.Label {
+    vfunc_get_preferred_height(width) {
+        const node = this.get_theme_node();
+        const text = this.clutter_text;
+        const scale = text.get_resource_scale();
+        const layout = text.create_pango_layout(this.text);
+        layout.set_font_description(node.get_font());
+        // Keep the painted wrap attributes and measure on ClutterText's render grid.
+        const attrs = text.attributes?.copy() ?? new Pango.AttrList();
+        attrs.insert(Pango.attr_scale_new(scale));
+        layout.set_attributes(attrs);
+        const innerWidth = node.adjust_for_width(width);
+        layout.set_width(innerWidth < 0 ? -1 : Math.round(innerWidth * scale) * Pango.SCALE);
+        layout.set_wrap(text.line_wrap_mode);
+        layout.set_ellipsize(text.ellipsize);
+        layout.set_height(-2);
+        const [ink, logical] = layout.get_extents();
+        let bottom = Math.max(ink.y + ink.height, logical.y + logical.height);
+        const lines = layout.get_line_count();
+        if (lines === 2) {
+            const iter = layout.get_iter();
+            const [, firstBottom] = iter.get_line_yrange();
+            iter.next_line();
+            const [, secondBottom] = iter.get_line_yrange();
+            const empty = layout.copy();
+            empty.set_text('', -1);
+            const [, fontHeight] = empty.get_size();
+            // Pango uses the base font and first line to estimate how many lines fit.
+            bottom = Math.max(bottom, secondBottom, 2 * fontHeight, 2 * firstBottom);
+        } else if (lines > 2) {
+            // The negative height limits each paragraph. File names can contain line breaks.
+            const iter = layout.get_iter();
+            const [firstInk] = iter.get_line_extents();
+            iter.next_line();
+            const [secondInk] = iter.get_line_extents();
+            const [, secondBottom] = iter.get_line_yrange();
+            bottom = Math.max(firstInk.y + firstInk.height, secondInk.y + secondInk.height, secondBottom);
+        }
+        const height = Math.ceil(bottom / (Pango.SCALE * scale));
+        return node.adjust_preferred_height(height, height);
+    }
+});
 
 export function watchClipboardEntries(callback) {
     const id = ++entryWatchId;
@@ -115,12 +169,12 @@ export function ignoreNextCopy(textOrMime, bytes = null, {ownerChange = false} =
 export function copyPrivateText(text) {
     const bytes = new GLib.Bytes(new TextEncoder().encode(text));
     const owner = Meta.SelectionSourceMemory.new('text/plain;charset=utf-8', bytes);
-    setPrivateClipboardOwner(owner);
+    setPrivateClipboardOwner(owner, {restored: false});
     return owner;
 }
 
-export function setPrivateClipboardOwner(owner) {
-    privateOwners.add(owner);
+export function setPrivateClipboardOwner(owner, {restored = true} = {}) {
+    (restored ? restoredOwners : privateOwners).add(owner);
     global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, owner);
 }
 
@@ -165,6 +219,7 @@ export class ClipboardFeature {
         this._extension = extension;
         this._settings = settings;
         this._ignoredOwnerCopy = null;
+        this._copyingHash = null;
     }
 
     enable() {
@@ -173,7 +228,9 @@ export class ClipboardFeature {
         this._readSerial = 0;
         this._items = clipboardItems;
         this._pins = clipboardPins;
+        this._newestHash = newestClipboardHash;
         this._scrollViews = new Map();
+        this._previewLoads = new WeakMap();
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._cancellable = new Gio.Cancellable();
         this._clipboard = St.Clipboard.get_default();
@@ -181,7 +238,7 @@ export class ClipboardFeature {
             .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         this._panel = new PanelMenu.Button(0.5, 'Clipboard');
         this._panel.accessible_name = 'Clipboard';
-        this._panel.add_style_class_name('chromeos-clipboard-button');
+        this._panel.add_style_class_name('andromeda-clipboard-button');
         addCompactButton(this._panel, Main.panel, this._themeContext);
         const icon = new St.Icon({
             icon_name: 'edit-paste-symbolic',
@@ -199,35 +256,35 @@ export class ClipboardFeature {
         };
         this._iconId = this._settings.connect('changed::clipboard-show-icon', syncIcon);
         syncIcon();
-        this._anchor = new St.Widget({width: 1, height: 1, opacity: 0});
+        this._anchor = new St.Widget({style_class: 'andromeda-clipboard-anchor', opacity: 0});
         Main.layoutManager.uiGroup.add_child(this._anchor);
         this._popup = new PopupMenu.PopupMenu(this._anchor, 0, St.Side.TOP);
         Main.uiGroup.add_child(this._popup.actor);
         this._popup.actor.hide();
+        this._tooltip = new HoverTooltip({allow: () => this._popup.isOpen || this._panel.menu.isOpen, warm: false});
+        this._tooltip.enable();
+        this._setupMenu(this._panel.menu);
+        this._setupMenu(this._popup);
         this._manager = new PopupMenu.PopupMenuManager(this._anchor);
         this._manager.addMenu(this._popup);
-        for (const menu of [this._panel.menu, this._popup]) {
-            menu.box.add_style_class_name('chromeos-popup');
-            menu.box.add_style_class_name('chromeos-clipboard-card');
-            addSoftShadow(menu.box);
-            menu.connectObject('open-state-changed', (_menu, open) => {
-                if (!open)
-                    return;
-                if (menu === this._panel.menu)
-                    this._popup.close();
-                this._syncScrollHeight(menu);
-            }, this);
-        }
         const syncScrollHeights = () => {
-            for (const menu of this._scrollViews.keys())
-                this._syncScrollHeight(menu);
+            for (const [menu, content] of this._scrollViews)
+                this._queueMenuLayout(menu, content);
         };
         Main.layoutManager.connectObject('monitors-changed', syncScrollHeights, this);
         global.display.connectObject('workareas-changed', syncScrollHeights, this);
-        this._themeContext.connectObject('notify::scale-factor', syncScrollHeights, this);
-        this._shortcutId = this._settings.connect('changed::clipboard-shortcut', () => this._refresh());
+        global.display.connectObject('in-fullscreen-changed', syncScrollHeights, this);
+        global.stage.connectObject('notify::key-focus', () => {
+            const focus = global.stage.get_key_focus();
+            for (const [menu, content] of this._scrollViews) {
+                if (menu.isOpen && menu.actor.visible && menu.box.mapped)
+                    this._syncSelection(menu, content, content.stops.get(focus));
+            }
+        }, this);
+        this._themeContext.connectObject('changed', syncScrollHeights, this);
+        // A held shortcut would open and close the popup on every repeat.
         Main.wm.addKeybinding('clipboard-shortcut', this._settings,
-            Meta.KeyBindingFlags.NONE,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
             Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP,
             () => this._togglePopup());
         this._selection = global.display.get_selection();
@@ -237,8 +294,6 @@ export class ClipboardFeature {
         });
         this._emptyPaste = new ClipboardEmptyPaste(() => this._togglePopup());
         this._emptyPaste.enable();
-        // PopupMenu.open() ignores empty menus, so the panel menu is kept
-        // rendered rather than built lazily on open.
         this._refresh();
         this._pinsLoaded = this._loadPins();
     }
@@ -398,16 +453,18 @@ export class ClipboardFeature {
         };
     }
 
-    async _filesMissing(uris, cancellable) {
+    async _fileStatus(uris, cancellable) {
+        let regular = true;
         for (const uri of uris) {
             try {
-                await Gio.File.new_for_uri(uri).query_info_async('standard::type',
+                const info = await Gio.File.new_for_uri(uri).query_info_async('standard::type',
                     Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
+                regular = regular && info.get_file_type() === Gio.FileType.REGULAR;
             } catch {
-                return true;
+                return {missing: true, regular: false};
             }
         }
-        return false;
+        return {missing: false, regular};
     }
 
     _ignoreNextOwnerCopy(text) {
@@ -434,30 +491,35 @@ export class ClipboardFeature {
         // Claim the token before starting the async read. Its timeout only
         // bounds the wait for an owner change, and later owners get a new read.
         const ignoredTextHash = this._takeIgnoredOwnerCopy();
-        if (privateOwners.has(owner))
+        const copiedHash = this._copyingHash;
+        if (!owner || privateOwners.has(owner)) {
+            this._setNewestHash(null);
             return;
+        }
+        const restored = restoredOwners.has(owner);
         const valid = () => this._enabled && serial === this._readSerial;
         const remember = item => {
-            if (ignoreCopy(item))
+            if (!item || restored || ignoreCopy(item)) {
+                // Not a new copy, but Ctrl+V still pastes it, so mark its item when history has one.
+                const known = [...this._pins, ...this._items].find(entry => entry.hash === item?.hash);
+                this._setNewestHash(known?.hash ?? copiedHash);
                 return;
+            }
             this._chip.play();
             if (this._remember(item))
                 this._extension?._features?.get('nudges')?.recordClipboardCopy();
         };
         const readText = () => this._clipboard.get_text(CLIPBOARD, (_clipboard, text) => {
-            if (valid() && text?.trim() && (!ignoredTextHash || textChecksum(text) !== ignoredTextHash))
-                remember(this._text(text));
+            if (valid())
+                remember(text?.trim() && (!ignoredTextHash || textChecksum(text) !== ignoredTextHash) ? this._text(text) : null);
         });
         const mimes = this._clipboard.get_mimetypes(CLIPBOARD) ?? [];
         const image = mimes.includes('image/png') ? 'image/png'
             : mimes.find(mime => mime.startsWith('image/'));
         if (image) {
             this._clipboard.get_content(CLIPBOARD, image, (_clipboard, bytes) => {
-                if (!valid())
-                    return;
-                const item = this._image(bytes, image);
-                if (item)
-                    remember(item);
+                if (valid())
+                    remember(this._image(bytes, image));
             });
             return;
         }
@@ -473,8 +535,17 @@ export class ClipboardFeature {
                 else
                     readText();
             });
-        } else {
+        } else if (mimes.length) {
             readText();
+        } else {
+            remember(null);
+        }
+    }
+
+    _setNewestHash(hash) {
+        if (this._newestHash !== hash) {
+            this._newestHash = hash;
+            this._refreshMenus();
         }
     }
 
@@ -501,14 +572,14 @@ export class ClipboardFeature {
     }
 
     _select(item) {
-        this._copyEntry(item);
+        const target = global.display.focus_window;
         this._panel.menu.close();
         this._popup.close();
+        this._copyEntry(item);
         if (this._pasteId)
             GLib.source_remove(this._pasteId);
         // Paste only into the window that had focus when the item was chosen: switching
         // windows within the delay must not paste (possibly private) text elsewhere.
-        const target = global.display.focus_window;
         this._pasteId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
             if (!this._enabled)
                 return GLib.SOURCE_REMOVE;
@@ -522,13 +593,19 @@ export class ClipboardFeature {
 
     _copyEntry(item) {
         this._remember(item, false);
-        if (item.type === 'text') {
-            this._clipboard.set_text(CLIPBOARD, item.text);
-        } else {
-            const text = item.uris &&
-                `${item.mime === 'x-special/gnome-copied-files' ? 'copy\n' : ''}${item.uris.join('\r\n')}\r\n`;
-            this._clipboard.set_content(CLIPBOARD, item.mime,
-                item.bytes ?? new GLib.Bytes(new TextEncoder().encode(text)));
+        // St announces the owner during the write, before its async read finishes.
+        this._copyingHash = item.hash;
+        try {
+            if (item.type === 'text') {
+                this._clipboard.set_text(CLIPBOARD, item.text);
+            } else {
+                const text = item.uris &&
+                    `${item.mime === 'x-special/gnome-copied-files' ? 'copy\n' : ''}${item.uris.join('\r\n')}\r\n`;
+                this._clipboard.set_content(CLIPBOARD, item.mime,
+                    item.bytes ?? new GLib.Bytes(new TextEncoder().encode(text)));
+            }
+        } finally {
+            this._copyingHash = null;
         }
         this._refresh();
     }
@@ -544,67 +621,57 @@ export class ClipboardFeature {
         // Empty the system clipboard too, so an owner re-announcement cannot restore it.
         this._clipboard.set_text(CLIPBOARD, '');
         this._items.length = 0;
+        this._newestHash = null;
         this._refresh();
     }
 
-    _preview(item, actor) {
-        // Crop to cover the row width once the actor is allocated, like ChromeOS.
-        let size = '';
-        let paintId = 0;
-        const paint = () => {
-            if (paintId)
-                return;
-            // Replacing content can affect preferred size; wait until allocation finishes.
-            paintId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                paintId = 0;
-                const {width, height} = actor;
-                if (item.pixbuf && width > 0 && height > 0 && size !== `${width}x${height}`) {
-                    size = `${width}x${height}`;
-                    actor.content = this._cover(item.pixbuf, width, height);
-                }
-                return GLib.SOURCE_REMOVE;
-            });
-        };
-        actor.connect('notify::allocation', paint);
-        actor.connect('destroy', () => {
-            if (paintId)
-                GLib.source_remove(paintId);
-            paintId = 0;
-            item.previewPainters?.delete(paint);
-        });
-        if (item.pixbuf) {
-            paint();
-            return;
+    _preview(item, scale) {
+        const width = Math.ceil(PREVIEW_WIDTH * scale);
+        const height = Math.ceil(PREVIEW_HEIGHT * scale);
+        const key = `${width}x${height}`;
+        let load = this._previewLoads.get(item);
+        if (!load) {
+            load = {sizes: new Map(), info: null};
+            this._previewLoads.set(item, load);
         }
-        item.previewPainters ??= new Set();
-        item.previewPainters.add(paint);
-        if (item.previewPending || item.previewFailed)
-            return;
-        item.previewPending = true;
+        if (load.sizes.has(key))
+            return load.sizes.get(key);
+
         const cancellable = this._cancellable;
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const finish = pixbuf => {
-            if (!this._enabled || cancellable.is_cancelled())
-                return;
-            item.previewPending = false;
-            if (!this._items.includes(item) && !this._pins.includes(item))
-                return;
-            item.pixbuf = pixbuf;
-            for (const painter of item.previewPainters)
-                painter();
-            item.previewPainters.clear();
-        };
         const source = item.bytes ?? Gio.File.new_for_uri(item.uris[0]);
-        const width = PREVIEW_WIDTH * scale;
-        withImageFallback('clipboard thumbnail decode', cancellable, async () => {
-            const image = await decodeImage(source, width, cancellable, {mode: 'box', height: -1, orient: false});
-            return pixbufFromImage(image);
-        }, () => streamPixbufFallback(source, width, -1, cancellable)).then(finish).catch(() => {
-            if (this._enabled && !cancellable.is_cancelled()) {
-                item.previewPending = false;
-                item.previewFailed = true;
-            }
+        // Without the image helper, copied bytes keep the image icon: the Shell can only learn their size by
+        // decoding the whole picture, and a temporary file would put the clipboard on disk.
+        const infoFallback = async () => (item.bytes ? false : imageInfoFallback(source, cancellable));
+        if (item.type === 'image' && !load.info) {
+            const info = () => decodeImage(source, 1, cancellable, {mode: 'info'});
+            const dimensions = item.imageSize === undefined
+                ? withImageFallback('clipboard image size', cancellable, info, infoFallback)
+                : Promise.resolve(item.imageSize);
+            load.info = dimensions.then(size => size && size.width > 0 && size.height > 0
+                ? {width: size.width, height: size.height} : false, () => false).then(size => {
+                if (!cancellable.is_cancelled())
+                    item.imageSize = size;
+                return size;
+            });
+        }
+        const thumbnail = withImageFallback('clipboard thumbnail decode', cancellable,
+            async () => pixbufFromImage(await decodeImage(source, width, cancellable, {mode: 'cover-crop', height, orient: false})),
+            async () => {
+                const size = await (load.info ?? infoFallback());
+                if (!size.width || !size.height)
+                    return null;
+                const ratio = Math.min(1, Math.max(width / size.width, height / size.height),
+                    PREVIEW_DECODE_EDGE / Math.max(size.width, size.height));
+                const [fitWidth, fitHeight] = [Math.ceil(size.width * ratio), Math.ceil(size.height * ratio)];
+                return streamPixbufFallback(source, fitWidth, fitHeight, cancellable);
+            }).then(pixbuf => {
+            if (!pixbuf || cancellable.is_cancelled())
+                return null;
+            return this._cover(pixbuf, PREVIEW_WIDTH, PREVIEW_HEIGHT);
         });
+        const preview = {info: load.info, thumbnail: thumbnail.catch(() => null)};
+        load.sizes.set(key, preview);
+        return preview;
     }
 
     _cover(pixbuf, width, height) {
@@ -647,39 +714,104 @@ export class ClipboardFeature {
         return content;
     }
 
+    _setupMenu(menu) {
+        const panel = addMenuPanel(menu, {
+            styleClass: 'andromeda-clipboard-panel',
+            title: 'Clipboard',
+            actions: [
+                {icon: 'andromeda-clear-list-symbolic.svg', name: 'Clear recent items',
+                    visible: () => this._recentItems().length > 0, activate: () => this._clearRecent()},
+                {icon: 'andromeda-settings-symbolic.svg', name: 'Clipboard settings', activate: () => {
+                    menu.close();
+                    this._extension.openPreferences();
+                }},
+            ],
+        });
+        const [clear, settings] = panel.buttons;
+        for (const button of panel.buttons)
+            this._tooltip.add(button, button.accessible_name);
+        const list = new PopupMenu.PopupMenuSection();
+        list.box.remove_style_class_name('popup-menu-section');
+        list.box.add_style_class_name('andromeda-clipboard-list');
+        list.box.add_accessible_state(Atk.StateType.VERTICAL);
+        const scrollView = new St.ScrollView({
+            style_class: 'andromeda-clipboard-scroll andromeda-card-scroll andromeda-panel-card-scroll vfade',
+            overlay_scrollbars: true,
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            clip_to_allocation: true,
+            child: list.box,
+        });
+        bindCardScrollbar(scrollView);
+        list.actor = scrollView;
+        scrollView._delegate = list;
+        menu.addMenuItem(list);
+        const content = {panel, clear, settings, list: list.box, scrollView, rows: [], stops: new Map(),
+            numbers: [], initial: null, selected: null, contextRow: null, keyboardActions: false,
+            opening: false, keyboardOpen: false, layoutId: 0, reveal: null, generation: 0};
+        this._scrollViews.set(menu, content);
+
+        const keys = new Clutter.KeyController();
+        keys.connect('key-press', () => this._menuKeyPress(menu, content, Clutter.get_current_event()));
+        menu.actor.add_action_full('andromeda-clipboard-keys', Clutter.EventPhase.CAPTURE, keys);
+        menu.connectObject('open-state-changed', (_menu, open) => {
+            content.generation++;
+            this._tooltip.hide();
+            if (!open) {
+                content.opening = false;
+                content.keyboardActions = false;
+                content.contextRow = null;
+                this._syncSelection(menu, content, null);
+                content.reveal = null;
+                return;
+            }
+            if (menu === this._panel.menu)
+                this._popup.close();
+            const eventType = Clutter.get_current_event()?.type();
+            content.keyboardOpen = menu === this._popup ||
+                eventType === Clutter.EventType.KEY_PRESS || eventType === Clutter.EventType.KEY_RELEASE;
+            content.opening = true;
+            scrollView.vadjustment.value = 0;
+            this._render(menu, content);
+        }, this);
+    }
+
     _refresh() {
-        this._emptyPaste?.setHistoryAvailable(this._pins.length > 0 || this._items.length > 0);
+        this._emptyPaste.setHistoryAvailable(this._pins.length > 0 || this._items.length > 0);
         entriesChanged();
-        this._render(this._panel.menu);
-        if (this._popup.isOpen)
-            this._render(this._popup);
+        this._refreshMenus();
     }
 
-    _shortcut() {
-        const accelerator = this._settings.get_strv('clipboard-shortcut')[0];
-        if (!accelerator)
-            return 'Super+C';
-        const modifiers = [...accelerator.matchAll(/<([^>]+)>/gu)].map(match => match[1]);
-        const key = accelerator.replace(/<[^>]+>/gu, '');
-        if (!key)
-            return 'Super+C';
-        return [...modifiers, key.length === 1 ? key.toUpperCase() : key].join('+');
+    _refreshMenus() {
+        for (const [menu, content] of this._scrollViews) {
+            if (menu.isOpen) {
+                if (global.stage.get_key_focus() === content.clear && !this._recentItems().length)
+                    content.panel.header.grab_key_focus();
+                this._render(menu, content);
+            }
+            content.panel.sync();
+        }
     }
 
-    _syncScrollHeight(menu) {
-        const content = this._scrollViews.get(menu);
-        if (!menu.isOpen || !content)
-            return;
+    _recentItems() {
+        return this._items.filter(item => !this._pins.some(pin => pin.hash === item.hash));
+    }
+
+    _monitorIndex(menu) {
+        if (menu === this._popup) {
+            const [x, y] = this._popupPosition;
+            return Main.layoutManager.findMonitorForPoint(x, y)?.index ?? Main.layoutManager.primaryIndex;
+        }
+        return Main.layoutManager.findIndexForActor(menu.sourceActor);
+    }
+
+    _syncScrollHeight(menu, content, monitor) {
         const popup = menu === this._popup;
         // The shortcut anchor may not be allocated at its new pointer position yet.
-        const [x, y] = popup ? this._popupPosition : menu.sourceActor.get_transformed_position();
-        const monitor = popup
-            ? Main.layoutManager.findMonitorForPoint(x, y)?.index ?? Main.layoutManager.primaryIndex
-            : Main.layoutManager.findIndexForActor(menu.sourceActor);
-        if (monitor < 0)
-            return;
+        const y = popup ? this._popupPosition[1] : menu.sourceActor.get_transformed_position()[1];
         const workArea = Main.layoutManager.getWorkAreaForMonitor(monitor);
-        const sourceBottom = popup ? y + this._anchor.height
+        const scale = this._themeContext.scale_factor;
+        const sourceBottom = popup ? y + scale
             : menu.sourceActor.get_transformed_extents().get_bottom_right().y;
         const bottom = workArea.y + workArea.height;
         const below = Math.max(0, bottom - Math.max(workArea.y, sourceBottom));
@@ -693,262 +825,463 @@ export class ClipboardFeature {
         const menuMaxHeight = node.get_max_height();
         if (menuMaxHeight >= 0)
             height = Math.min(height, menuMaxHeight);
-        height -= gap + node.get_length('-arrow-rise') +
-            2 * node.get_length('-arrow-border-width') + boxNode.get_vertical_padding();
-        height -= content.heading.get_preferred_height(-1)[1] +
-            content.footer.get_preferred_height(-1)[1] + 2 * boxNode.get_length('spacing');
-        const scale = this._themeContext.scale_factor;
-        height = Math.min(height, 420 * scale);
-        content.scrollView.style = `max-height: ${Math.max(0, Math.floor(height / scale))}px;`;
+        const frame = node.get_vertical_padding() + node.get_length('-arrow-rise') +
+            2 * node.get_length('-arrow-border-width');
+        height -= gap + frame + boxNode.get_vertical_padding() + content.panel.header.get_preferred_height(-1)[1];
+        const maximum = Math.min(420, Math.max(0, Math.floor(height / scale)));
+        if (!Number.isFinite(maximum))
+            return;
+        const style = `max-height: ${maximum}px;`;
+        if (content.scrollView.style !== style)
+            content.scrollView.style = style;
         if (popup) {
             // Include the gap when choosing a side: BoxPointer's automatic flip omits it.
-            const [, naturalHeight] = menu.actor.get_preferred_height(-1);
-            menu._boxPointer.updateArrowSide(above > below && naturalHeight + gap > below
-                ? St.Side.BOTTOM : St.Side.TOP);
+            const [, naturalHeight] = menu.box.get_preferred_height(-1);
+            const side = above > below && naturalHeight + frame + gap > below ? St.Side.BOTTOM : St.Side.TOP;
+            if (menu._boxPointer._userArrowSide !== side)
+                menu._boxPointer.updateArrowSide(side);
         }
     }
 
-    _render(menu) {
-        this._scrollViews.delete(menu);
-        menu.removeAll();
-        // Sections rather than non-reactive items, which the theme dims as insensitive.
-        const heading = new PopupMenu.PopupMenuSection();
-        const headingBox = new St.BoxLayout({style_class: 'chromeos-popup-header'});
-        headingBox.add_child(new St.Widget({style_class: 'chromeos-popup-header-spacer'}));
-        headingBox.add_child(new St.Label({
-            text: 'Clipboard', style_class: 'chromeos-popup-title',
-            x_expand: true, y_align: Clutter.ActorAlign.CENTER,
-        }));
-        const settings = new St.Button({
-            can_focus: true, y_align: Clutter.ActorAlign.CENTER,
-            style_class: 'chromeos-popup-header-button',
-            accessible_name: 'Clipboard settings',
-            child: new St.Icon({icon_name: 'emblem-system-symbolic', icon_size: 20}),
+    _queueMenuLayout(menu, content) {
+        if (!menu.isOpen || content.layoutId)
+            return;
+        content.layoutId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            if (!menu.isOpen) {
+                content.layoutId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            const monitor = this._monitorIndex(menu);
+            if (Main.layoutManager.monitors[monitor]?.inFullscreen) {
+                content.layoutId = 0;
+                menu.close({animate: false});
+                return GLib.SOURCE_REMOVE;
+            }
+            if (monitor >= 0) {
+                this._syncScrollHeight(menu, content, monitor);
+                const scale = global.display.get_monitor_scale(monitor);
+                for (const row of content.rows)
+                    row.paintPreview?.(scale);
+            }
+            if (content.opening) {
+                content.opening = false;
+                if (content.keyboardOpen && content.initial)
+                    this._focusRow(menu, content, content.initial);
+                else
+                    content.panel.header.grab_key_focus();
+            }
+            if (content.reveal) {
+                const row = content.reveal.actor;
+                if (!row.has_allocation() || !row.get_parent().has_allocation() ||
+                    !content.list.has_allocation() || !content.scrollView.has_allocation())
+                    return GLib.SOURCE_CONTINUE;
+                content.reveal = null;
+                ensureActorVisibleInScrollView(content.scrollView, row);
+            }
+            content.layoutId = 0;
+            return GLib.SOURCE_REMOVE;
         });
-        settings.connect('clicked', () => {
-            this._panel.menu.close();
-            this._popup.close();
-            this._extension.openPreferences();
-        });
-        headingBox.add_child(settings);
-        heading.box.add_child(headingBox);
-        heading.box.add_child(new St.Label({
-            text: `Select an item to paste it · ${this._shortcut()}`,
-            style_class: 'chromeos-clipboard-subtitle', x_expand: true,
-        }));
-        menu.addMenuItem(heading);
-        const list = new PopupMenu.PopupMenuSection();
-        list.box.add_style_class_name('chromeos-clipboard-list');
-        const scrollView = new St.ScrollView({
-            style_class: 'chromeos-clipboard-scroll andromeda-card-scroll',
-            overlay_scrollbars: true,
-            hscrollbar_policy: St.PolicyType.NEVER,
-            vscrollbar_policy: St.PolicyType.AUTOMATIC,
-            child: list.box,
-        });
-        bindCardScrollbar(scrollView);
-        // Keep the section discoverable by removeAll(), which owns its scroll view too.
-        list.actor = scrollView;
-        scrollView._delegate = list;
-        const recent = this._items.filter(item => !this._pins.some(pin => pin.hash === item.hash));
-        const items = [...this._pins, ...recent];
-        if (!items.length) {
-            list.box.add_child(new St.Label({
-                text: 'Nothing copied yet', style_class: 'chromeos-clipboard-empty', x_expand: true,
-            }));
+    }
+
+    _syncSelection(menu, content, row) {
+        row = row ?? null;
+        const previous = content.selected;
+        if (previous === row)
+            return;
+        content.selected = row;
+        if (content.contextRow !== row)
+            content.contextRow = null;
+        previous?.syncActions();
+        row?.syncActions();
+        content.reveal = row;
+        if (row)
+            this._queueMenuLayout(menu, content);
+    }
+
+    _focusRow(menu, content, row, stop = 0) {
+        if (content.selected === row)
+            row.syncActions();
+        else
+            this._syncSelection(menu, content, row);
+        const button = row.buttons[stop];
+        (button.can_focus ? button : row.buttons[0]).grab_key_focus();
+    }
+
+    _menuKeyPress(menu, content, event) {
+        const key = event.get_key_symbol();
+        const state = event.get_state();
+        const number = clipboardNumberKey(key, event.get_key_code(), state);
+        if (number) {
+            content.numbers[number - 1]?.select();
+            return Clutter.EVENT_STOP;
         }
-        const selections = [];
-        items.forEach((item, index) => {
-            const pinned = this._pins.includes(item);
-            const group = pinned ? this._pins : recent;
-            const groupIndex = group.indexOf(item);
-            if (this._pins.length && recent.length && groupIndex === 0) {
-                list.box.add_child(new St.Label({text: pinned ? 'Pinned' : 'Recent',
-                    style_class: 'chromeos-tote-title'}));
+        if (state & (Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK |
+            Clutter.ModifierType.MOD4_MASK | Clutter.ModifierType.SUPER_MASK))
+            return Clutter.EVENT_PROPAGATE;
+        // Until the first layout moves focus to the newest item, the stock menu has it on Clear.
+        if (content.opening && ACTIVATE_KEYS.includes(key)) {
+            if (content.keyboardOpen && !(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
+                content.initial?.select();
+            return Clutter.EVENT_STOP;
+        }
+
+        const focus = global.stage.get_key_focus();
+        const row = content.stops.get(focus);
+        const {rows} = content;
+        if (key === Clutter.KEY_Delete && row) {
+            row.remove();
+            return Clutter.EVENT_STOP;
+        }
+        const tab = key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab;
+        const vertical = key === Clutter.KEY_Up || key === Clutter.KEY_Down;
+        const horizontal = row && (key === Clutter.KEY_Left || key === Clutter.KEY_Right);
+        if (!tab && !vertical && !horizontal)
+            return Clutter.EVENT_PROPAGATE;
+
+        content.opening = false;
+        content.keyboardActions = true;
+        if (vertical) {
+            const next = row ? rows[(rows.indexOf(row) + (key === Clutter.KEY_Up ? -1 : 1) + rows.length) % rows.length]
+                : content.initial;
+            if (next)
+                this._focusRow(menu, content, next);
+        } else if (horizontal) {
+            row.syncActions();
+            const buttons = row.buttons.filter(button => button.can_focus);
+            const rtl = menu.actor.get_text_direction() === Clutter.TextDirection.RTL;
+            buttons[buttons.indexOf(focus) + ((key === Clutter.KEY_Right) !== rtl ? 1 : -1)]?.grab_key_focus();
+        } else {
+            const headers = [content.clear, content.settings].filter(button => button.visible);
+            const stops = [...headers, ...rows.flatMap(view => view.pinEnabled ? view.buttons : view.buttons.slice(0, 2))];
+            if (stops.length) {
+                const back = key === Clutter.KEY_ISO_Left_Tab || (state & Clutter.ModifierType.SHIFT_MASK);
+                const index = stops.indexOf(focus);
+                const next = stops[(index + (back ? (index < 0 ? 0 : -1) : 1) + stops.length) % stops.length];
+                const target = content.stops.get(next);
+                if (target)
+                    this._focusRow(menu, content, target, target.buttons.indexOf(next));
+                else
+                    next.grab_key_focus();
             }
-            const row = new TextRow({
-                style_class: 'chromeos-clipboard-row', reactive: true, track_hover: true,
+        }
+        return Clutter.EVENT_STOP;
+    }
+
+    _clipboardEmpty() {
+        const tile = new St.BoxLayout({style_class: 'andromeda-clipboard-empty',
+            orientation: Clutter.Orientation.VERTICAL});
+        tile.add_accessible_state(Atk.StateType.VERTICAL);
+        tile.add_child(new St.Icon({gicon: panelFileIcon('andromeda-paste-symbolic.svg'), style_class: 'andromeda-clipboard-empty-icon',
+            x_align: Clutter.ActorAlign.CENTER}));
+        tile.add_child(new St.Label({text: 'Nothing copied yet', style_class: 'andromeda-clipboard-empty-title'}));
+        const detail = new St.Label({text: 'Text, links, images and files you copy show up here.',
+            style_class: 'andromeda-clipboard-empty-detail'});
+        detail.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+            ellipsize: Pango.EllipsizeMode.NONE});
+        tile.add_child(detail);
+        return tile;
+    }
+
+    _render(menu, content) {
+        const focus = global.stage.get_key_focus();
+        const focused = content.stops.get(focus);
+        const carryActions = focused?.actor.has_style_pseudo_class('actions');
+        const previous = content.rows.map(row => row.item.hash);
+        const oldChildren = content.list.get_children();
+        const recent = this._recentItems();
+        const {order, labels} = clipboardNumbers(this._pins, recent, this._newestHash);
+        const initial = clipboardInitialItem(this._pins, recent, this._newestHash);
+        content.rows = [];
+        content.stops.clear();
+        content.selected = content.contextRow = content.reveal = null;
+        const showHeadings = this._pins.length > 0 && recent.length > 0;
+        for (const [items, pinned, name] of [[this._pins, true, 'Pinned'], [recent, false, 'Recent']]) {
+            if (!items.length)
+                continue;
+            const group = new St.BoxLayout({style_class: 'andromeda-clipboard-group',
+                orientation: Clutter.Orientation.VERTICAL, accessible_name: name});
+            group.add_accessible_state(Atk.StateType.VERTICAL);
+            if (showHeadings) {
+                const heading = new St.Label({text: name, style_class: 'andromeda-clipboard-group-title',
+                    accessible_role: Atk.Role.HEADING});
+                group.label_actor = heading;
+                content.list.add_child(heading);
+            }
+            items.forEach((item, index) => {
+                const corners = items.length === 1 ? 'only' : index === 0 ? 'first'
+                    : index === items.length - 1 ? 'last' : '';
+                const row = this._buildRow(menu, content, item, pinned, corners, labels.get(item));
+                group.add_child(row.actor);
+                content.rows.push(row);
+                for (const button of row.buttons)
+                    content.stops.set(button, row);
             });
-            if (item.hash === (this._newestHash ?? this._items[0]?.hash))
-                row.add_style_class_name('chromeos-clipboard-newest');
-            if (groupIndex === 0)
-                row.add_style_class_name('chromeos-clipboard-first');
-            if (groupIndex === group.length - 1)
-                row.add_style_class_name('chromeos-clipboard-last');
-            if (group.length === 1)
-                row.add_style_class_name('chromeos-clipboard-only');
-            const image = item.type === 'image' || item.uris?.every(uri => {
-                const [type] = Gio.content_type_guess(Gio.File.new_for_uri(uri).get_basename(), null);
-                return Gio.content_type_get_mime_type(type)?.startsWith('image/');
-            });
-            if (image)
-                row.add_style_class_name('chromeos-clipboard-image');
-            const body = new St.BoxLayout({
-                orientation: Clutter.Orientation.VERTICAL, x_expand: true,
-                y_align: Clutter.ActorAlign.CENTER,
-                style_class: 'chromeos-clipboard-body',
-            });
-            // Cap the string so huge copies stay cheap to lay out; CSS max-height limits it to two lines.
-            const label = item.type === 'text'
-                ? (item.preview ??= this._textPreview(item.text))
-                : item.uris ? item.uris.map(uri => Gio.File.new_for_uri(uri).get_basename()).join(', ')
-                : 'Copied image';
-            const textLabel = () => {
-                const text = new St.Label({
-                    text: label, x_expand: true, style_class: 'chromeos-clipboard-text',
-                });
-                // ClutterText only ellipsizes wrapped text against its allocated height.
-                text.clutter_text.line_wrap = true;
-                text.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
-                text.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-                return text;
-            };
-            let preview = null;
-            if (item.type === 'text' || !image) {
-                body.add_child(textLabel());
+            settleChildStyles(group);
+            content.list.add_child(group);
+        }
+        if (!content.rows.length)
+            content.list.add_child(this._clipboardEmpty());
+        const byItem = new Map(content.rows.map(row => [row.item, row]));
+        content.numbers = order.map(item => byItem.get(item));
+        content.initial = byItem.get(initial);
+        if (focused) {
+            const hash = clipboardSelectionAfter(previous, content.rows.map(row => row.item.hash), focused.item.hash);
+            const replacement = content.rows.find(row => row.item.hash === hash);
+            if (replacement) {
+                if (carryActions)
+                    content.contextRow = replacement;
+                this._focusRow(menu, content, replacement, hash === focused.item.hash ? focused.buttons.indexOf(focus) : 0);
             } else {
-                preview = new St.Widget({
-                    height: PREVIEW_HEIGHT, x_expand: true,
-                    style_class: 'chromeos-clipboard-preview',
-                    content_gravity: Clutter.ContentGravity.RESIZE_FILL,
-                });
-                body.add_child(preview);
-                if (!item.uris)
-                    this._preview(item, preview);
+                content.panel.header.grab_key_focus();
             }
-            if (item.hash === (this._newestHash ?? this._items[0]?.hash)) {
-                body.add_child(new St.Label({text: 'Ctrl+V', style_class: 'chromeos-clipboard-hint',
-                    x_align: Clutter.ActorAlign.START}));
+        }
+        // Transfer focus while both trees are still attached to the modal menu.
+        for (const child of oldChildren)
+            child.destroy();
+        this._queueMenuLayout(menu, content);
+    }
+
+    _buildRow(menu, content, item, pinned, corners, number) {
+        const newest = item.hash === this._newestHash;
+        const numberHint = newest ? 'Ctrl+V pastes this' : number ? `press ${number}` : '';
+        const row = new St.Widget({
+            style_class: 'andromeda-clipboard-row',
+            layout_manager: new Clutter.BinLayout(), reactive: true, track_hover: true,
+        });
+        if (corners)
+            row.add_style_class_name(`andromeda-clipboard-${corners}`);
+        row.add_accessible_state(Atk.StateType.HORIZONTAL);
+        const text = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        text.add_accessible_state(Atk.StateType.VERTICAL);
+        const title = new ClipboardTitle({style_class: 'andromeda-clipboard-title', x_expand: true});
+        title.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+            ellipsize: Pango.EllipsizeMode.END});
+        setLabelLayoutAttributes(title, attrs => attrs.change(Pango.attr_insert_hyphens_new(false)));
+        const detail = new St.Label({style_class: 'andromeda-clipboard-detail'});
+        text.add_child(title);
+        text.add_child(detail);
+        if (newest)
+            text.add_child(new St.Label({text: 'Ctrl+V', style_class: 'andromeda-clipboard-newest',
+                x_align: Clutter.ActorAlign.START}));
+        const body = new TextRow({style_class: 'andromeda-clipboard-copy-content', x_expand: true});
+        body.add_accessible_state(Atk.StateType.HORIZONTAL);
+        if (pinned || number)
+            body.add_style_class_name('andromeda-clipboard-numbered');
+        const copy = new St.Button({style_class: 'andromeda-clipboard-copy', child: body,
+            x_expand: true, y_expand: true, can_focus: true, reactive: true});
+        row.add_child(copy);
+
+        const picture = item.type === 'image' || !!item.uris?.every(uri => {
+            const [type] = Gio.content_type_guess(Gio.File.new_for_uri(uri).get_parse_name(), null);
+            return Gio.content_type_get_mime_type(type).startsWith('image/');
+        });
+        const lead = new St.Bin({style_class: 'andromeda-clipboard-lead', x_expand: false, y_expand: false,
+            y_align: Clutter.ActorAlign.CENTER});
+        lead.add_accessible_state(Atk.StateType.HORIZONTAL);
+        body.add_child(lead);
+        body.add_child(text);
+        let size = item.imageSize ?? null;
+        let missing = false;
+        const syncText = () => {
+            const description = clipboardRowText(item, {size, missing, textPreview: text => this._textPreview(text)});
+            title.text = description.title;
+            // A size or address may have no letter to set its direction, so a right-to-left label could reorder it.
+            const mark = ['image', 'link'].includes(description.kind) ? '\u200e' : '';
+            detail.text = description.detail ? `${mark}${description.detail}` : ' ';
+            detail.visible = !!description.detail || item.type === 'image';
+            copy.accessible_name = [description.title, description.detail, numberHint].filter(Boolean).join('. ');
+            return description.kind;
+        };
+        const kind = syncText();
+        let previewActor = null;
+        const iconLead = () => {
+            previewActor?.destroy();
+            previewActor = null;
+            body.remove_style_class_name('andromeda-clipboard-picture-row');
+            lead.remove_style_class_name('andromeda-clipboard-picture');
+            const icon = LEAD_ICONS[kind];
+            lead.set_child(new St.Icon({icon_size: 16, ...(icon.endsWith('.svg')
+                ? {gicon: panelFileIcon(icon)} : {icon_name: icon})}));
+        };
+        const pictureLead = () => {
+            lead.child?.destroy();
+            lead.add_style_class_name('andromeda-clipboard-picture');
+            body.add_style_class_name('andromeda-clipboard-picture-row');
+            previewActor = new St.Widget({x_expand: true, y_expand: true,
+                content_gravity: Clutter.ContentGravity.RESIZE_FILL});
+            lead.set_child(previewActor);
+        };
+        if (picture)
+            pictureLead();
+        else
+            iconLead();
+
+        // The strip overlays the copy target. Its inactive children stay unpickable.
+        const strip = new St.BoxLayout({style_class: 'andromeda-clipboard-strip',
+            x_expand: true, x_align: Clutter.ActorAlign.END, y_expand: true});
+        strip.add_accessible_state(Atk.StateType.HORIZONTAL);
+        const fade = new St.Widget({style_class: 'andromeda-clipboard-fade', opacity: 0});
+        const actions = new St.BoxLayout({style_class: pinned
+            ? 'andromeda-clipboard-actions andromeda-clipboard-pinned-actions' : 'andromeda-clipboard-actions'});
+        actions.add_accessible_state(Atk.StateType.HORIZONTAL);
+        const remove = new St.Button({style_class: 'andromeda-clipboard-action', reactive: false, opacity: 0,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Remove item',
+            child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 16})});
+        const pin = new St.Button({style_class: pinned ? 'andromeda-clipboard-pin andromeda-round-pin'
+            : 'andromeda-clipboard-action', reactive: false, opacity: pinned ? 255 : 0,
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+            accessible_name: pinned ? 'Unpin' : 'Pin',
+            child: new St.Icon({gicon: panelFileIcon(pinned ? 'andromeda-pin-filled-symbolic.svg'
+                : 'andromeda-pin-symbolic.svg'), icon_size: 16})});
+        const pinEnabled = pinned || this._pins.length < MAX_PINS;
+        if (!pinEnabled)
+            pin.get_accessible().set_description('25 pins at most');
+        const end = new St.Widget({style_class: 'andromeda-clipboard-end',
+            layout_manager: new Clutter.BinLayout(), y_align: Clutter.ActorAlign.CENTER});
+        end.add_accessible_state(Atk.StateType.HORIZONTAL);
+        const keycap = number ? new St.Bin({style_class: 'andromeda-clipboard-number',
+            child: new St.Label({text: number, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}),
+            x_expand: true, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}) : null;
+        if (keycap)
+            end.add_child(keycap);
+        end.add_child(pin);
+        actions.add_child(remove);
+        actions.add_child(end);
+        strip.add_child(fade);
+        strip.add_child(actions);
+        row.add_child(strip);
+
+        const view = {actor: row, item, buttons: [copy, remove, pin], strip, pinEnabled, paintPreview: null};
+        view.syncActions = () => {
+            const selected = content.selected === view;
+            const tint = selected && (content.keyboardActions || content.contextRow === view);
+            const show = row.hover || tint;
+            for (const [name, active] of [['selected', selected], ['highlighted', tint], ['actions', show]]) {
+                if (active)
+                    row.add_style_pseudo_class(name);
+                else
+                    row.remove_style_pseudo_class(name);
             }
-            const copy = new St.Button({
-                child: body, x_expand: true, can_focus: true, reactive: true,
-                style_class: 'chromeos-clipboard-copy', accessible_name: label,
-            });
-            row.add_child(copy);
-            selections.push(copy);
-            let missing = false;
-            let checking = null;
-            const cancellable = item.uris ? new Gio.Cancellable() : null;
-            if (cancellable) {
-                row.connect('destroy', () => cancellable.cancel());
-                checking = this._filesMissing(item.uris, cancellable).then(value => {
+            fade.opacity = remove.opacity = show ? 255 : 0;
+            remove.can_focus = remove.reactive = show;
+            pin.can_focus = pin.reactive = show && pinEnabled;
+            pin.opacity = pinned || show ? (pinEnabled ? 255 : 102) : 0;
+            if (keycap)
+                keycap.opacity = show ? 0 : 255;
+        };
+        row.connect('notify::hover', view.syncActions);
+        copy.connect('notify::pseudo-class', () => {
+            if (copy.has_style_pseudo_class('active'))
+                row.add_style_pseudo_class('active');
+            else
+                row.remove_style_pseudo_class('active');
+        });
+
+        const cancellable = new Gio.Cancellable();
+        row.connect('destroy', () => cancellable.cancel());
+        let scaleLoaded = 0;
+        let checking = null;
+        let canPreview = picture;
+        const checkFiles = () => {
+            if (!checking) {
+                checking = this._fileStatus(item.uris, cancellable).then(status => {
                     checking = null;
                     if (cancellable.is_cancelled())
-                        return;
-                    missing = value;
-                    if (!missing) {
-                        if (preview)
-                            this._preview(item, preview);
-                        return;
+                        return true;
+                    const previewable = picture && status.regular;
+                    if (canPreview !== previewable) {
+                        canPreview = previewable;
+                        if (canPreview) {
+                            this._queueMenuLayout(menu, content);
+                        } else {
+                            scaleLoaded = 0;
+                            if (previewActor)
+                                iconLead();
+                        }
                     }
-                    if (preview) {
-                        preview.destroy();
-                        body.insert_child_at_index(textLabel(), 0);
+                    if (missing !== status.missing) {
+                        missing = status.missing;
+                        title.opacity = missing ? 128 : 255;
+                        syncText();
                     }
-                    body.opacity = 128;
-                    body.insert_child_at_index(new St.Label({text: 'Missing'}), 1);
-                    copy.can_focus = copy.reactive = false;
-                    this._syncScrollHeight(menu);
+                    return missing;
                 });
             }
-            const select = async () => {
-                if (checking) {
-                    const target = global.display.focus_window;
-                    await checking;
-                    if (cancellable.is_cancelled() || !menu.isOpen || global.display.focus_window !== target)
-                        return;
-                }
-                if (!missing)
-                    this._select(item);
-            };
-            copy.connect('clicked', select);
-            row.connect('button-release-event', (_actor, event) => {
-                if (event.get_button() !== 1 || global.stage.get_event_actor(event) !== row)
-                    return Clutter.EVENT_PROPAGATE;
-                select();
-                return Clutter.EVENT_STOP;
-            });
-            row.connect('key-press-event', (_actor, event) => {
-                const key = event.get_key_symbol();
-                if (key !== Clutter.KEY_Up && key !== Clutter.KEY_Down)
-                    return Clutter.EVENT_PROPAGATE;
-                const next = index + (key === Clutter.KEY_Up ? -1 : 1);
-                selections[(next + selections.length) % selections.length].grab_key_focus();
-                return Clutter.EVENT_STOP;
-            });
-            const remove = new St.Button({
-                can_focus: true, y_align: Clutter.ActorAlign.CENTER,
-                style_class: 'chromeos-clipboard-action chromeos-clipboard-remove',
-                accessible_name: 'Remove item',
-                child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 18}),
-            });
-            const full = !pinned && this._pins.length >= MAX_PINS;
-            const pin = new St.Button({
-                can_focus: !full, reactive: !full, y_align: Clutter.ActorAlign.CENTER,
-                style_class: `chromeos-tote-pin${pinned ? ' chromeos-tote-pinned' : ''}`,
-                accessible_name: pinned ? 'Unpin' : 'Pin',
-                child: new St.Icon({icon_size: 20, gicon: new Gio.FileIcon({file:
-                    Gio.File.new_for_path(`${this._extension.path}/icons/pin${pinned ? '-filled' : ''}-symbolic.svg`)})}),
-            });
-            if (full) {
-                pin.get_accessible().set_description('25 pins at most');
-                pin.opacity = 102;
-            }
-            pin.connect('clicked', () => this._togglePin(item));
-            row.add_child(pin);
-            // A rebuild destroys the row while × may hold focus; its focus-out must not
-            // then read the already-disposed copy button.
-            let destroying = false;
-            row.connect('destroy', () => (destroying = true));
-            const sync = () => {
-                if (destroying)
+            return checking;
+        };
+        if (item.uris)
+            checkFiles();
+        if (picture) {
+            view.paintPreview = scale => {
+                if (!canPreview || scale === scaleLoaded)
                     return;
-                const focused = global.stage.get_key_focus();
-                if (focused && row.contains(focused))
-                    row.add_style_pseudo_class('focus');
+                scaleLoaded = scale;
+                const install = () => {
+                    if (cancellable.is_cancelled() || !canPreview || scale !== scaleLoaded)
+                        return;
+                    const {info, thumbnail} = this._preview(item, scale);
+                    info?.then(dimensions => {
+                        if (!cancellable.is_cancelled()) {
+                            size = dimensions;
+                            syncText();
+                        }
+                    });
+                    thumbnail.then(image => {
+                        if (cancellable.is_cancelled() || !canPreview || scale !== scaleLoaded)
+                            return;
+                        if (image) {
+                            if (!previewActor)
+                                pictureLead();
+                            previewActor.content = image;
+                        } else if (previewActor) {
+                            iconLead();
+                        }
+                    });
+                };
+                if (checking)
+                    checking.then(install);
                 else
-                    row.remove_style_pseudo_class('focus');
-                if (copy.pressed)
-                    row.add_style_pseudo_class('active');
-                else
-                    row.remove_style_pseudo_class('active');
+                    install();
             };
-            copy.connect('notify::pressed', sync);
-            for (const button of [copy, pin, remove]) {
-                button.connect('key-focus-in', () => {
-                    sync();
-                    ensureActorVisibleInScrollView(scrollView, row);
-                });
-                button.connect('key-focus-out', sync);
-            }
-            remove.connect('clicked', () => {
-                if (pinned) {
-                    this._togglePin(item, true);
-                } else {
-                    this._removeEntry(item);
-                }
-            });
-            row.add_child(remove);
-            list.box.add_child(row);
+        }
+
+        view.select = async () => {
+            const target = global.display.focus_window;
+            const generation = content.generation;
+            if (item.uris && await checkFiles())
+                return;
+            if (!cancellable.is_cancelled() && menu.isOpen && generation === content.generation &&
+                global.display.focus_window === target)
+                this._select(item);
+        };
+        view.remove = () => pinned ? this._togglePin(item, true) : this._removeEntry(item);
+
+        const showActions = stop => {
+            content.contextRow = view;
+            view.syncActions();
+            this._focusRow(menu, content, view, stop);
+        };
+        copy.connect('clicked', view.select);
+        remove.connect('clicked', async () => {
+            showActions(1);
+            await Promise.resolve();
+            if (!cancellable.is_cancelled())
+                view.remove();
         });
-        menu.addMenuItem(list);
-        const footer = new PopupMenu.PopupMenuSection();
-        footer.box.add_style_class_name('chromeos-clipboard-footer');
-        const clear = new St.Button({
-            label: 'Clear all', style_class: 'chromeos-clipboard-clear', x_expand: true,
-            reactive: this._items.length > 0, can_focus: this._items.length > 0,
+        pin.connect('clicked', () => {
+            showActions(2);
+            this._togglePin(item);
         });
-        if (!clear.reactive)
-            clear.add_style_pseudo_class('insensitive');
-        dimWhenInsensitive(clear, 0.4);
-        clear.connect('clicked', () => {
-            this._clearRecent();
-        });
-        footer.box.add_child(clear);
-        menu.addMenuItem(footer);
-        this._scrollViews.set(menu, {scrollView, heading: heading.actor, footer: footer.actor});
-        this._syncScrollHeight(menu);
-        return selections[0] ?? null;
+        const rightClick = new Clutter.ClickGesture({required_button: Clutter.BUTTON_SECONDARY, recognize_on_press: true});
+        const longPress = new Clutter.LongPressGesture({required_button: Clutter.BUTTON_PRIMARY,
+            cancel_threshold: St.Settings.get().drag_threshold});
+        for (const [actor, gesture] of [[row, rightClick], [copy, longPress]]) {
+            gesture.connect('recognize', () => showActions(0));
+            actor.connect('destroy', () => gesture.cancel());
+            actor.add_action(gesture);
+        }
+        return view;
     }
 
     openForTips() {
@@ -969,15 +1302,11 @@ export class ClipboardFeature {
         this._panel.menu.close();
         const [x, y] = global.get_pointer();
         this._popupPosition = [x, y];
+        if (Main.layoutManager.monitors[this._monitorIndex(this._popup)]?.inFullscreen)
+            return;
         this._anchor.set_position(x, y);
-        // Focus the newest item rather than the header action that comes first in tab order.
-        const first = this._render(this._popup);
         this._popup.open();
         markUsed(this._settings, 'clipboard');
-        if (first)
-            first.grab_key_focus();
-        else
-            this._popup.actor.navigate_focus(null, St.DirectionType.TAB_FORWARD, false);
     }
 
     disable() {
@@ -1000,6 +1329,7 @@ export class ClipboardFeature {
         this._pasteId = 0;
         Main.layoutManager.disconnectObject(this);
         global.display.disconnectObject(this);
+        global.stage.disconnectObject(this);
         this._themeContext.disconnectObject(this);
         this._themeContext = null;
         this._panel.menu.disconnectObject(this);
@@ -1012,11 +1342,14 @@ export class ClipboardFeature {
         this._selection = null;
         this._settings.disconnect(this._iconId);
         this._iconId = 0;
-        this._settings.disconnect(this._shortcutId);
-        this._shortcutId = 0;
-        this._popup.close({animate: false});
-        for (const menu of [this._panel.menu, this._popup])
-            removeSoftShadow(menu.box);
+        this._tooltip.disable();
+        this._tooltip = null;
+        for (const [menu, content] of this._scrollViews) {
+            menu.close({animate: false});
+            if (content.layoutId)
+                global.compositor.get_laters().remove(content.layoutId);
+            content.panel.destroy();
+        }
         // Removing the last menu releases the manager's grabs and connections.
         this._manager.removeMenu(this._popup);
         this._popup.destroy();
@@ -1030,13 +1363,13 @@ export class ClipboardFeature {
         this._scrollViews = null;
         this._popupPosition = null;
         this._keyboard = null;
-        // Canceled previews must be allowed to load again in the next instance.
-        for (const item of [...this._items, ...this._pins]) {
-            delete item.previewPending;
-            delete item.previewPainters;
-        }
-        if (!this._settings.get_boolean('clipboard-enabled') || this._extension.disablingExtension)
+        this._previewLoads = null;
+        if (!this._settings.get_boolean('clipboard-enabled') || this._extension.disablingExtension) {
             clipboardItems.length = 0;
+            newestClipboardHash = null;
+        } else {
+            newestClipboardHash = this._newestHash;
+        }
         this._items = null;
         this._clipboard = null;
         this._settings = null;

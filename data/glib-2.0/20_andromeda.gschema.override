@@ -8,3 +8,8 @@ picture-uri-dark='file:///usr/share/backgrounds/andromeda/andromeda-outline.xml'
 
 [org.gnome.desktop.screensaver]
 picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-outline.xml'
+
+# Ubuntu's installer blanks both, because its tiling assistant binds Super+Up and Super+Down. Andromeda turns that off.
+[org.gnome.desktop.wm.keybindings:ubuntu]
+maximize=['<Super>Up']
+unmaximize=['<Super>Down', '<Alt>F5']

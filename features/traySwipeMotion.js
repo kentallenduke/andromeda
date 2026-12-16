@@ -1,5 +1,5 @@
 import Clutter from 'gi://Clutter';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 

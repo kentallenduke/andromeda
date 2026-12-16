@@ -67,10 +67,12 @@ export class WorkspaceWallFeature {
         // Instance properties shadow SwipeTracker's methods, which it looks up on every event.
         const update = tracker._updateGesture;
         const end = tracker._endGesture;
+        // stock: ui/swipeTracker.js SwipeTracker
         tracker._updateGesture = (delta, distance) => {
             if (!this._update(delta / distance))
                 update.call(tracker, delta, distance);
         };
+        // stock: ui/swipeTracker.js SwipeTracker
         tracker._endGesture = (velocity, distance, isTouchpad) => {
             if (!this._end(velocity, distance, isTouchpad))
                 end.call(tracker, velocity, distance, isTouchpad);
@@ -103,6 +105,7 @@ export class WorkspaceWallFeature {
                 this._resetGesture();
             }, this);
         const animation = this._animation;
+        // stock: ui/workspaceAnimation.js WorkspaceAnimationController
         animation.animateSwitch = (...args) => {
             // Desks overrides the prototype while enabled. Resolve it at call time
             // so toggling desks also restores the slide under this wrapper.
@@ -123,6 +126,7 @@ export class WorkspaceWallFeature {
         this._overviewStretch = 0;
         this._overviewOvershoot = 0;
         const overviewUpdate = overviewTracker._updateGesture;
+        // stock: ui/swipeTracker.js SwipeTracker
         overviewTracker._updateGesture = (delta, distance) => {
             if (!this._updateOverview(delta / distance))
                 overviewUpdate.call(overviewTracker, delta, distance);
@@ -136,10 +140,12 @@ export class WorkspaceWallFeature {
         this._resetViewGesture();
         const viewUpdate = viewTracker._updateGesture;
         const viewEnd = viewTracker._endGesture;
+        // stock: ui/swipeTracker.js SwipeTracker
         viewTracker._updateGesture = (delta, distance) => {
             if (!this._updateView(delta / distance))
                 viewUpdate.call(viewTracker, delta, distance);
         };
+        // stock: ui/swipeTracker.js SwipeTracker
         viewTracker._endGesture = (velocity, distance, isTouchpad) => {
             if (!this._endView(velocity, distance, isTouchpad))
                 viewEnd.call(viewTracker, velocity, distance, isTouchpad);
@@ -165,10 +171,12 @@ export class WorkspaceWallFeature {
         this._gridStretch = 0;
         const gridUpdate = gridTracker._updateGesture;
         const gridEnd = gridTracker._endGesture;
+        // stock: ui/swipeTracker.js SwipeTracker
         gridTracker._updateGesture = (delta, distance) => {
             if (!this._updateGrid(delta / distance))
                 gridUpdate.call(gridTracker, delta, distance);
         };
+        // stock: ui/swipeTracker.js SwipeTracker
         gridTracker._endGesture = (velocity, distance, isTouchpad) => {
             if (!this._endGrid(velocity, distance, isTouchpad))
                 gridEnd.call(gridTracker, velocity, distance, isTouchpad);
@@ -193,6 +201,7 @@ export class WorkspaceWallFeature {
             if (tracker._scrollGesture)
                 tracker._scrollGesture._began = false;
             tracker._cancelled = true;
+            // stock: ui/swipeTracker.js SwipeTracker
             tracker._interrupt = () => {
                 const progress = tracker._cancelProgress;
                 tracker._reset();

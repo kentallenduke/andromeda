@@ -100,14 +100,17 @@ export class HotCornersFeature {
                     barriers: []};
                 this._corners.push(corner);
                 pressureBarrier.connectObject('trigger', () => this._fire(corner), this);
+                // A barrier stops a diagonal motion unless every direction in it is allowed, so each
+                // one also allows both directions along itself: the pointer never sticks on its way out.
+                const {POSITIVE_X, NEGATIVE_X, POSITIVE_Y, NEGATIVE_Y} = Meta.BarrierDirection;
                 const vertical = new Meta.Barrier({backend: global.backend,
                     x1: cx, x2: cx, y1: bottom ? cy - size : cy, y2: bottom ? cy : cy + size,
-                    directions: right ? Meta.BarrierDirection.NEGATIVE_X : Meta.BarrierDirection.POSITIVE_X});
+                    directions: (right ? NEGATIVE_X : POSITIVE_X) | POSITIVE_Y | NEGATIVE_Y});
                 corner.barriers.push(vertical);
                 pressureBarrier.addBarrier(vertical);
                 const horizontal = new Meta.Barrier({backend: global.backend,
                     x1: right ? cx - size : cx, x2: right ? cx : cx + size, y1: cy, y2: cy,
-                    directions: bottom ? Meta.BarrierDirection.NEGATIVE_Y : Meta.BarrierDirection.POSITIVE_Y});
+                    directions: (bottom ? NEGATIVE_Y : POSITIVE_Y) | POSITIVE_X | NEGATIVE_X});
                 corner.barriers.push(horizontal);
                 pressureBarrier.addBarrier(horizontal);
             }

@@ -89,7 +89,7 @@ unit tests can run it with a fake spawner.
 
 ### Not in this spec
 - Brightness keys (`screen-brightness-up/down`). Stock binds them at construction to
-  `Main.brightnessManager`, and desktop keyboards rarely have them. That can come in a later rev.
+  `Main.brightnessManager`, and desktop keyboards rarely have them. Added in Rev 2.
 - Laptop with a DDC monitor plugged in, where stock `BrightnessItem` is visible: the DDC slider stays hidden.
   Adding DDC rows to the stock menu can come in a later rev.
 - Idle dimming of DDC monitors.
@@ -155,3 +155,39 @@ the slider shows without the expand arrow; the arrow appears only with two or mo
   - each row has the slider fill/thumb/rest actors;
   - the fill's width follows the value at s1, s1667 and s2 and with Large Text;
   - no JS ERROR or CRITICAL.
+
+## Rev 2 (2026-12-15): brightness keys, and a monitor that answers late
+
+**User request:** the brightness keys on a NuPhy Air75 V3 do nothing on the desktop. They send the standard codes
+(consumer 0x6f and 0x70), but stock has no backlight to step. The AW2725Q had also stopped answering DDC/CI from
+2026-12-14 until DDC/CI was switched off and on, and the slider would have stayed away until the next sign-in.
+
+### 1. Brightness keys
+- `screen-brightness-up` / `-down` step every available DDC display; `screen-brightness-up-monitor` / `-down-monitor`
+  (Shift) step only the display on the current monitor.
+- A step is 1/20 of the range, like stock `SCALE_VALUE_N_STEPS`. The brightest display moves by the step and the
+  others keep their ratio to it, like the main slider. Values stop at 0 and 1.
+- The level shows in the OSD (`display-brightness-symbolic`) on each changed monitor, also at either end of the range.
+- When stock has a backlight (`Main.brightnessManager.globalScale`), the keys run the stock handler.
+- With no available display to step, a key press looks for one again and changes nothing. Displays that are no longer
+  connected don't count.
+- `disable()` binds the stock handlers again. Clearing ours with `null` isn't safe: Mutter frees a JS handler
+  when it is replaced.
+
+### 2. Look again when Quick Settings opens
+`DdcBrightness.rescan()` reads the known displays, or runs a new detect when there are none. Only one rescan runs at a
+time, and none while the sign-in or hotplug detect is on its way, so a held key can't pile up processes. It runs when Quick Settings opens and stock has no backlight. Still no polling.
+
+### Known limits
+- After a change with the monitor's own buttons, the first key press steps from the last level read, until Quick
+  Settings is opened.
+- With several monitors, one that starts answering late appears after a monitor change or the next sign-in.
+- The brightness cycle key and the lock screen are stock.
+- Opening Quick Settings while a hotplug detect is on its way, with another monitor already known, can overlap two reads of that
+  monitor. Its level may then be stale until the next read.
+- The keys skip a connected monitor that is turned off in GNOME Displays.
+
+### Checks
+- Unit tests: step math (ratio, both ends, from zero) and rescan (late monitor, one run at a time, nothing after destroy).
+- Probe `ddcBrightness`: real key events step a fake display by 5% and show the OSD; after disable the key reaches stock.
+- Live (user, after logout and login): the keys change the AW2725Q and show the OSD.

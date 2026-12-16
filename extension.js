@@ -10,6 +10,7 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {isUserSession, normalizeSessionMode} from './lib/sessionMode.js';
 import {hardRequirementsMet, parsePretend, runChecks} from './lib/compatibility.js';
 import {AnimationScale} from './lib/animationScale.js';
+import {StockSessionFixes} from './lib/stockSessionFixes.js';
 import {UiGroupStop} from './lib/uiGroupStop.js';
 import {shouldDisableCursorShake} from './lib/cursorShake.js';
 import {enableReducedMotionHold, disableReducedMotionHold, holdReducedMotion, releaseReducedMotion} from './lib/reducedMotionHold.js';
@@ -105,7 +106,6 @@ const FEATURES = [
     ['system-tray', ['systemTray.js', 'SystemTrayFeature'], ['user']],
     ['panel-overflow', ['panelOverflow.js', 'PanelOverflowFeature'], ['user']],
     ['quick-insert', ['quickInsert.js', 'QuickInsertFeature'], ['user']],
-    ['rewrite-text', ['rewriteText.js', 'RewriteTextFeature'], ['user']],
     ['rambler', ['rambler.js', 'RamblerFeature'], ['user']],
     ['magic-pointer', ['magicPointer.js', 'MagicPointerFeature'], ['user']],
     ['cursor-shake', ['cursorShake.js', 'CursorShakeFeature'], ['user', 'unlock-dialog']],
@@ -117,11 +117,14 @@ const FEATURES = [
     ['status-icons', ['statusIcons.js', 'StatusIconsFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['keyboard-menu', ['keyboardMenu.js', 'KeyboardMenuFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['accessibility-menu', ['accessibilityMenu.js', 'AccessibilityMenuFeature'], ['user', 'unlock-dialog']],
+    ['notification-retention', ['notificationRetention.js', 'NotificationRetentionFeature'], ['user', 'unlock-dialog']],
     ['notifications', ['notifications.js', 'NotificationsFeature'], ['user']],
     ['banner-edge', ['bannerEdge.js', 'BannerEdgeFeature'], ['unlock-dialog', 'gdm']],
     ['notification-copy-code', ['copyCode.js', 'CopyCodeFeature'], ['user']],
     ['drive-health-notifications', ['driveHealth.js', 'DriveHealthFeature'], ['user']],
+    ['battery-care', ['batteryCare.js', 'BatteryCareFeature'], ['user', 'unlock-dialog']],
     ['peripheral-battery', ['peripheralBattery.js', 'PeripheralBatteryFeature'], ['user', 'unlock-dialog']],
+    ['firmware-updates', ['firmwareUpdates.js', 'FirmwareUpdatesFeature'], ['user', 'unlock-dialog']],
     ['low-space-action', ['lowSpaceAction.js', 'LowSpaceActionFeature'], ['user']],
     ['eject-help', ['ejectHelp.js', 'EjectHelpFeature'], ['user']],
     ['alert-sounds', ['alertSounds.js', 'AlertSoundsFeature'], ['user', 'unlock-dialog']],
@@ -150,8 +153,9 @@ const FEATURES = [
     ['window-menu', ['windowMenu.js', 'WindowMenuFeature'], ['user']],
     ['desks', ['desks.js', 'DesksFeature'], ['user']],
     ['desk-switcher', ['deskSwitcher.js', 'DeskSwitcherFeature'], ['user']],
-    ['session-restore', ['sessionRestore.js', 'SessionRestoreFeature'], ['user']],
+    ['session-restore', ['sessionRestore.js', 'SessionRestoreFeature'], ['user', 'unlock-dialog']],
     ['osd', ['osd.js', 'OsdFeature'], ['user', 'unlock-dialog', 'gdm']],
+    ['frosted-glass', ['frostedGlass.js', 'FrostedGlassFeature'], ['user']],
     ['osd-top-right', ['osdPosition.js', 'OsdPositionFeature'], ['user']],
     ['screen-keyboard', ['screenKeyboard.js', 'ScreenKeyboardFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['screen-capture', ['screenCapture.js', 'ScreenCaptureFeature'], ['user']],
@@ -187,6 +191,12 @@ const featureModules = new Map();
 
 export default class Andromeda extends Extension {
     enable() {
+        // glibc read these at process startup. Keep them out of launched apps.
+        // We unset them once at login. glibc 2.41+ makes getenv safe against setenv and unsetenv in other threads.
+        for (const name of ['MALLOC_TRIM_THRESHOLD_', 'MALLOC_MMAP_THRESHOLD_']) {
+            if (GLib.getenv(name) === '131072')
+                GLib.unsetenv(name);
+        }
         const startup = startupCompatibility;
         startupCompatibility = null;
         enableReducedMotionHold();
@@ -228,7 +238,7 @@ export default class Andromeda extends Extension {
         this._compatibility = startup && startup.mode === mode ? startup.result : checks(mode);
         if (!hardRequirementsMet(this._compatibility) || runtimeError) {
             this._showTurnedOff(runtimeError ? "Andromeda couldn't start. See the system log for details."
-                : [this._compatibility.blocked.gnome ? 'Andromeda needs GNOME 50 or 51.' : '',
+                : [this._compatibility.blocked.gnome ? 'Andromeda needs GNOME 51 or later.' : '',
                     this._compatibility.blocked.packages
                         ? `Andromeda needs these packages: ${this._compatibility.missing.join(', ')}.` : '',
                     this._compatibility.blocked.displayManager
@@ -254,6 +264,8 @@ export default class Andromeda extends Extension {
         // Global Shell preference in user, unlock-dialog and gdm, including setup.
         this._animationScale = new AnimationScale(this._settings, St.Settings.get());
         this._animationScale.enable();
+        this._stockSessionFixes = new StockSessionFixes();
+        this._stockSessionFixes.enable();
         this._uiGroupStop = new UiGroupStop();
         this._uiGroupStop.enable();
         if (mode !== 'gdm') {
@@ -571,7 +583,7 @@ export default class Andromeda extends Extension {
                     if (changed || this._restoredAppIconsPending) {
                         const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
                         await this._reloadRestoredAppIcons(iface, generation);
-                        await runtime.removeReloadIconTheme(iface);
+                        await runtime.removeReloadIconTheme(iface, settings);
                     }
                 }).catch(logError);
             } else if (isUserSession(Main.sessionMode)) {
@@ -649,6 +661,8 @@ export default class Andromeda extends Extension {
                     : previousMode === 'unlock-dialog' && userSession ? 'unlock'
                     : `mode ${previousMode} to ${mode}`;
                 previousMode = mode;
+                if (reason === 'lock')
+                    this._features.get('session-restore')?.flush();
                 this._startFeatureTimings(reason);
                 restoreStockAppColorIcons();
             }
@@ -704,7 +718,7 @@ export default class Andromeda extends Extension {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
             'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater', 'update-notice',
             'screen-keyboard', 'hot-corners', 'desk-label', 'settings-app', 'tips', 'nudges', 'keyboard-menu',
-            'accessibility-menu', 'rewrite-text', 'banner-edge'].includes(name) ? null
+            'accessibility-menu', 'banner-edge', 'notification-retention', 'battery-care'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'
@@ -723,9 +737,9 @@ export default class Andromeda extends Extension {
         return (name !== 'magic-pointer' || this._compatibility.magicAvailable ||
             this._settings.get_string('magic-pointer-assistant') === 'local') &&
             (!key || this._settings.get_boolean(key) || snapAssist) && (modes.includes(mode) ||
-                // Keep user-session watchers across a lock; they suppress their UI.
+                // Keep the user-session Quick Share watchers across a lock; they suppress their UI.
                 // Stock's unlock-dialog has no parentMode, so keep the instance the user session made.
-                ['session-restore', 'quick-share'].includes(name) && mode === 'unlock-dialog' && this._features.has(name)) &&
+                name === 'quick-share' && mode === 'unlock-dialog' && this._features.has(name)) &&
             (name !== 'app-drawer' || this._settings.get_boolean('taskbar-enabled')) &&
             (name !== 'desk-label' || this._settings.get_boolean('desks-enabled'));
     }
@@ -862,10 +876,10 @@ export default class Andromeda extends Extension {
             const pending = import(`./features/${path}`).then(module => {
                 featureModules.set(path, module);
             }, error => {
-                if (this._loadGeneration !== generation || !this._setupGate)
-                    throw error;
+                if (this._loadGeneration !== generation)
+                    return;
                 this._featureErrors.add(path);
-                logError(error);
+                logError(error, `Andromeda feature ${name} didn't start`);
             }).then(() => {
                 if (this._loadGeneration !== generation)
                     return;
@@ -877,7 +891,7 @@ export default class Andromeda extends Extension {
                 this._loadingFeatures.delete(path);
                 if (this._setupGate) {
                     this._featureErrors.add(path);
-                    logError(error);
+                    logError(error, `Andromeda feature ${name} didn't start`);
                 } else {
                     this._runtimeFailure(error);
                 }
@@ -911,7 +925,7 @@ export default class Andromeda extends Extension {
                 } catch (disableError) {
                     logError(disableError);
                 }
-                logError(error);
+                logError(error, `Andromeda feature ${name} didn't start`);
             }
         }
     }
@@ -998,6 +1012,8 @@ export default class Andromeda extends Extension {
         this._animationScale = null;
         this._uiGroupStop?.disable();
         this._uiGroupStop = null;
+        this._stockSessionFixes?.disable();
+        this._stockSessionFixes = null;
         this.disablingExtension = false;
         this._features = null;
         this._settingsSignals = null;
@@ -1007,6 +1023,12 @@ export default class Andromeda extends Extension {
     }
 
     _disableRuntime() {
+        // After unlock, tiling can have been enabled after the recorder.
+        try {
+            this._features.get('session-restore')?.flush();
+        } catch (error) {
+            logError(error);
+        }
         this._restoredAppIconsReload?.cancel();
         this._restoredAppIconsReload = null;
         this._restoredAppIconsPending = false;

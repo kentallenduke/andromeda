@@ -45,6 +45,7 @@ The launcher workspace on desktop is a single grid over the wallpaper, under win
 - App icons: `lib/iconPlate.js` exactly as the drawer draws them (follows `app-icon-circles`).
   File icons: the file's thumbnail if `thumbnail::path` exists, else its themed `standard::icon`,
   48 px, no plate. Directory icon: `folder` themed icon.
+- _Hover and pressed fills are superseded by spec 130: the icon grows to 1.1 instead._
 - Hover: a rounded rect (radius 16) behind the whole cell content, `onSurface` at 8% on dark
   wallpaper is invisible, so use white at 12%. Pressed 16%. Keyboard focus: 2 px `primary` ring.
 - Selected (after a click on a file, or while its menu is open): white 20% rounded rect.
@@ -383,7 +384,7 @@ and [clipped preview layout](https://android.googlesource.com/platform/packages/
 | Dropped app | **400 ms** with `EASE_OUT_QUART` (`1 − (1 − t)^4`) for position, scale on both axes and opacity. |
 | Existing preview items | **400 ms** with `EASE_IN_OUT_SINE` to their new slots. |
 | Full preview | Slots **0–3** end at full opacity. Items at index **4** and above move to the center at the four-item scale and fade to **0**. |
-| Pointer hover without a drop | Scale **1.1** over **300 ms** with emphasized deceleration **(0.05, 0.7, 0.1, 1)**. |
+| Pointer hover without a drop | Scale **1.1** over **300 ms** with emphasized deceleration **(0.05, 0.7, 0.1, 1)**. Not built in Rev 6; now spec 130. |
 
 - Only valid `_canDrop` app→app / app→app-folder cases arm accept feedback. Moving inside
   the same target does not restart it. Leaving, changing targets or leaving the desktop
@@ -2145,3 +2146,26 @@ D-Bus.
 null → `IconName` when full-color and present, else `computer`; a symbolic `IconName` and a missing one → `computer`;
 laptop chassis with the bundled file missing → step 2/3. Extend `tools/desktop-test.js` where it already covers place
 icons, if it does, so a laptop chassis gives the computer item a `Gio.FileIcon` and other places keep theirs.
+
+## Rev 45 — A small Wayland surface for desktop drops (2026-12-12)
+
+Rev 9's transparent window stays at 120 × 120 logical px, even during a drag. Move it to the desktop area's
+top left and scale its actor by the area size divided by Mutter's buffer rect size in stage units.
+Mutter picks the scaled surface and inverts the transform for drag coordinates. Map GTK's points back through the area
+using the logical size reported by `ready` or `size`. At 3840 px wide, rounding to Wayland's nearest
+1/256 surface px costs at most 0.0625 stage px. 120 px, because Wayland expresses fractional scales in
+steps of 1/120: at 1.667 a 64 px window needs 106.7 buffer px, Mutter rounds that up, and drops near the right
+edge landed 5 px off. The empty clip still lets clicks reach icons outside a drag.
+
+Cancel an icon's double-click gesture when the icon is destroyed, from a `destroy` handler connected before
+`add_action()`. After one click the gesture waits for the second, and Clutter 51 aborts the Shell (`clutter-gesture.c:647`) if that timer fires after the icon is gone, for example when a file is
+deleted or the desktop is turned off within about 400 ms of a click.
+
+## Rev 46 — Arming waits for the compositor (2026-12-12)
+
+The drag helper reported its input region as ready when it asked for it, but GDK sends the region with the next drawn
+frame, and Mutter doesn't re-pick the pointer when a region changes. Shell's one re-pick (Rev 30) then ran too early when
+the pointer went straight from one file to the next and stopped: the press went to the icon, not the helper, so the drag couldn't
+leave the desktop. With two monitors that failed most runs of the drag probe. `inputEnabled` is now reported when the frame
+callback for the region's frame arrives (reason `input`). A display round trip isn't enough: Mutter can answer it while the
+commit still waits for the GPU. An in-place re-arm keeps its open region and is ready at once.

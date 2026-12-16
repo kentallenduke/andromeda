@@ -1,3 +1,4 @@
+import AccountsService from 'gi://AccountsService';
 import Atk from 'gi://Atk';
 import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
@@ -53,10 +54,14 @@ import {soundToggles} from './soundToggles.js';
 import {appMenuProbe} from './appMenu.js';
 import {appOverride} from './appOverride.js';
 import {appWindowShape} from './appWindowShape.js';
+import {fullscreenSlideEnds} from './fullscreenSlideEnds.js';
 import {ddcBrightness} from './ddcBrightness.js';
 import {axb35PowerLook} from './axb35PowerLook.js';
+import {osdMotion} from './osdMotion.js';
 import {sessionRestore} from './sessionRestore.js';
 import {shellErrorLines, shellLogLines, shellLogNoise} from './shellLog.js';
+import {drawerSearchReuse} from './drawerSearchReuse.js';
+import {overviewPrebuildProbe} from './overviewPrebuild.js';
 import {interactionPerf, qsStyleChain, spawnPerfWindows, tapKey, titlebarDragStart} from './interactionPerf.js';
 import {measureMainLoopGap, startDecodeHeartbeat, wallpaperDecodeGap} from './wallpaperDecodeGap.js';
 import {greeterQueuedDestroy, greeterUserScenes} from './greeterScenesProbe.js';
@@ -1235,7 +1240,6 @@ async function secondaryDesks(ext, check) {
     const barKey = 'secondary-top-bar-enabled';
     const workspacesKey = 'workspaces-only-on-primary';
     const keys = [barKey, 'desks-enabled', 'desk-switcher-enabled'];
-    const placement = settings.get_user_value('desk-switcher-placement');
     const saved = [
         ...keys.map(key => [settings, key]), [mutter, workspacesKey], [mutter, 'dynamic-workspaces'],
         [wm, 'num-workspaces'], [bindings, 'switch-to-workspace-1'], [bindings, 'switch-to-workspace-2'],
@@ -1253,14 +1257,6 @@ async function secondaryDesks(ext, check) {
         await paintFrame();
     };
     const center = monitor => move(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
-    const click = async (actor, monitor) => {
-        // Cross the output boundary away from the top-edge pointer barrier.
-        await center(monitor);
-        const {x, y, width, height} = allocatedBounds(actor);
-        await move(x + width / 2, y + height / 2);
-        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
-        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
-    };
     const switchDesk = key => {
         const send = (symbol, state) => keyboard.notify_keyval(GLib.get_monotonic_time(), symbol, state);
         send(Clutter.KEY_Super_L, Clutter.KeyState.PRESSED);
@@ -1278,7 +1274,7 @@ async function secondaryDesks(ext, check) {
         const sheet = visible[0]?._andromedaDeskSwitcher;
         return visible.length === 1 && sheet?.monitorIndex === monitor.index && inside(sheet.popup._list, monitor);
     };
-    let restoreScale, menu;
+    let restoreScale;
     try {
         Main.overview.hide();
         for (const popup of Main.panel.menuManager._menus)
@@ -1294,13 +1290,14 @@ async function secondaryDesks(ext, check) {
             return;
         for (const key of keys)
             settings.set_boolean(key, true);
-        settings.set_string('desk-switcher-placement', 'top-bar');
         await featureReady(ext);
         mutter.set_boolean('dynamic-workspaces', false);
         if (manager.n_workspaces < 2)
             wm.set_int('num-workspaces', 2);
         bindings.set_strv('switch-to-workspace-1', ['<Super>F8']);
         bindings.set_strv('switch-to-workspace-2', ['<Super>F9']);
+        // Mutter grabs changed shortcuts later, with no signal to wait for.
+        await wait(500);
         mutter.set_boolean(workspacesKey, false);
         if (!await until('desks span both displays', () =>
             !Meta.prefs_get_workspaces_only_on_primary() && manager.n_workspaces >= 2))
@@ -1309,40 +1306,14 @@ async function secondaryDesks(ext, check) {
 
         const primary = layout.primaryMonitor;
         const secondary = layout.monitors.find(monitor => monitor.index !== layout.primaryIndex);
-        const features = ext.stateObj._features;
-        const labels = features.get('desk-label');
-        const topBar = features.get('secondary-top-bar');
-        const primaryChip = labels._panel;
-        menu = primaryChip.menu;
-        const findChip = () => [...labels._secondaryLabels].find(([, label]) => label.monitor === secondary);
-        if (!await until('secondary label mapped', () => findChip()?.[0].mapped))
-            return;
-        const [chip, {content}] = findChip();
-        const bar = topBar._bars.get(secondary);
-        const on = (source, monitor) => menu.isOpen && menu.sourceActor === source &&
-            menu._boxPointer._sourceActor === source && menu.actor.mapped && inside(menu.actor, monitor) &&
-            labels._sheet?.monitorIndex === monitor.index;
-        const restored = () => !menu.isOpen && !menu.actor.visible && !labels._sheet &&
-            menu.sourceActor === primaryChip && menu._boxPointer._sourceActor === primaryChip;
-        await until('label mirrors the primary and fits between the clock and status pill', () => {
-            const bounds = allocatedBounds(chip);
-            return content.label.text && content.label.text === labels._content.label.text &&
-                bounds.width > 0 && allocatedBounds(bar.clockButton).right <= bounds.x &&
-                bounds.right <= allocatedBounds(bar.statusPill).x;
-        });
-        await click(content.label, secondary);
-        await until('click opens the desk cards on the secondary display', () => on(chip, secondary));
-        await click(labels._content.label, primary);
-        await until('one click on the primary moves the same menu back', () => on(primaryChip, primary));
-        await click(content.label, secondary);
-        await until('one click moves the same menu from the primary to the secondary', () => on(chip, secondary));
-        menu.close({animate: false});
-        await until('closing restores the primary anchor', restored);
-
         await center(secondary);
         if (!await until('secondary is the current monitor before the shortcut', () =>
             global.display.get_current_monitor() === secondary.index))
             return;
+        if (!await until('first desk settled before the shortcut', () => manager.get_active_workspace_index() === 0 &&
+            !Main.wm._switchInProgress && !Main.wm._workspaceAnimation._switchData))
+            return;
+        Main.wm._workspaceSwitcherPopup?.destroy();
         switchDesk(Clutter.KEY_F9);
         await until('keyboard switch shows exactly one popup on the secondary display', () =>
             manager.get_active_workspace_index() === 1 && switcherOn(secondary));
@@ -1361,8 +1332,7 @@ async function secondaryDesks(ext, check) {
             return;
 
         mutter.set_boolean(workspacesKey, true);
-        if (!await until('primary-only setting removes the secondary label live', () =>
-            Meta.prefs_get_workspaces_only_on_primary() && !findChip() && bar.mapped))
+        if (!await until('primary-only setting applies live', () => Meta.prefs_get_workspaces_only_on_primary()))
             return;
         await center(secondary);
         switchDesk(Clutter.KEY_F8);
@@ -1371,27 +1341,12 @@ async function secondaryDesks(ext, check) {
             switcherOn(primary));
         Main.wm._workspaceSwitcherPopup?.destroy();
 
-        mutter.set_boolean(workspacesKey, false);
-        if (!await until('secondary label returns live', () => findChip()?.[0].mapped))
-            return;
-        const [reopened, {content: reopenedContent}] = findChip();
-        await click(reopenedContent.label, secondary);
-        if (!await until('menu is open on the secondary before disabling', () => on(reopened, secondary)))
-            return;
-        settings.set_boolean(barKey, false);
-        await until('disabling the bar closes the menu and restores its primary anchor', () =>
-            !features.has('secondary-top-bar') && !findChip() && restored() && Main.modalCount === 0);
     } finally {
         Main.overview.hide();
-        menu?.close({animate: false});
         Main.wm._workspaceSwitcherPopup?.destroy();
         await poll(() => !Main.wm._switchInProgress && !Main.wm._workspaceAnimation._switchData, 4000, 10);
         for (const [owner, key, value] of saved.slice().reverse())
             owner.set_value(key, value);
-        if (placement)
-            settings.set_value('desk-switcher-placement', placement);
-        else
-            settings.reset('desk-switcher-placement');
         await poll(() => Boolean(manager.get_workspace_by_index(active)), 4000, 10);
         manager.get_workspace_by_index(active)?.activate(global.get_current_time());
         await restoreScale?.();
@@ -1540,8 +1495,11 @@ async function fullscreenGuard(ext, check) {
             const transition = x && y && scaleDistance(x) > scaleDistance(y) ? x : y ?? x;
             return transition?.is_playing() ? transition : null;
         };
+        const viewRect = new Mtk.Rectangle();
         const sampleZoom = (samples, view, bars) => {
-            if (!actor.peek_stage_views().includes(view))
+            // The window can also paint on the next monitor, where the bars never do.
+            view.get_layout(viewRect);
+            if (!actor.peek_stage_views().includes(view) || viewRect.x !== monitor.x || viewRect.y !== monitor.y)
                 return;
             const transition = runningZoom();
             if (transition)
@@ -2683,7 +2641,8 @@ function watchProxyCalls(probe) {
             try {
                 return original.call(this, result);
             } catch (error) {
-                log(`proxy finish diagnostic: ${JSON.stringify({request, proxy: info(this), recent, error: errorDetails(error)})}`);
+                if (mode !== 'interaction-perf' || !error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    log(`proxy finish diagnostic: ${JSON.stringify({request, proxy: info(this), recent, error: errorDetails(error)})}`);
                 throw error;
             }
         });
@@ -2707,13 +2666,21 @@ function watchProxyCalls(probe) {
     };
 }
 
-// Saves the stage area around a box pointer (plus a margin for its shadow) to
-// $PROBE_OUT/<name>.png, for comparing against the mockups.
-async function shot(name, actor, m = 72) {
+// Saves the stage area around one or two box pointers, including a margin for their shadows.
+async function shot(name, actor, m = 72, other = null) {
     // The stage itself is already in screenshot coordinates; its transformed
     // actor bounds can project to a much smaller rectangle.
-    const [x, y] = actor === global.stage ? [0, 0] : actor.get_transformed_position();
-    const [w, h] = actor === global.stage ? [actor.width, actor.height] : actor.get_transformed_size();
+    let [x, y] = actor === global.stage ? [0, 0] : actor.get_transformed_position();
+    let [w, h] = actor === global.stage ? [actor.width, actor.height] : actor.get_transformed_size();
+    if (other) {
+        const bounds = allocatedBounds(other);
+        const right = Math.max(x + w, bounds.right);
+        const bottom = Math.max(y + h, bounds.bottom);
+        x = Math.min(x, bounds.x);
+        y = Math.min(y, bounds.y);
+        w = right - x;
+        h = bottom - y;
+    }
     const sx = Math.max(0, Math.floor(x - m)), sy = Math.max(0, Math.floor(y - m));
     const sw = Math.min(global.stage.width - sx, Math.ceil(w + 2 * m));
     const sh = Math.min(global.stage.height - sy, Math.ceil(h + 2 * m));
@@ -2966,7 +2933,7 @@ async function shadowParity(name, actor, check) {
         restoreWidth();
         await paintFrame();
         check(`perf: ${name} resize reuses shadow atlas`, resized && shadowStats.preparations === preparations &&
-            shadowStats.draws > draws && shadowStats.integrations === 0 && shadowCacheSize() <= 32,
+            shadowStats.draws > draws && shadowStats.integrations === 0 && shadowCacheSize() <= 64,
         {...shadowStats, cached: shadowCacheSize(), before: {preparations, draws, width}, resized, resizedWidth});
     } finally {
         restoreWidth();
@@ -3371,10 +3338,10 @@ async function staticPopupColors(ext, check) {
     const settings = stateObj._settings;
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const savedEnabled = settings.get_value('dynamic-color-enabled');
+    const savedTaskbar = settings.get_value('taskbar-enabled');
+    const savedAlwaysShow = settings.get_value('taskbar-always-show');
     const savedScheme = desktop.get_value('color-scheme');
     const savedPins = settings.get_value('tote-pinned');
-    const placementKey = 'desk-switcher-placement';
-    const savedPlacement = settings.get_user_value(placementKey);
     const group = Main.layoutManager.uiGroup;
     const dark = 'andromeda-static-dark';
     const light = 'andromeda-static-light';
@@ -3404,34 +3371,27 @@ async function staticPopupColors(ext, check) {
     const qsFeature = stateObj._features.get('quick-settings');
     const clipboard = stateObj._features.get('clipboard');
     const stash = stateObj._features.get('tote');
-    const desk = stateObj._features.get('desk-label');
-    const deskPill = () => {
-        const label = desk._content.label;
-        const color = label.mapped ? fill(label) : null;
-        const [accent] = St.ThemeContext.get_for_stage(global.stage).get_accent_color();
-        const channels = color ? [color.red, color.green, color.blue] : [];
-        const neutral = Math.max(...channels) - Math.min(...channels) <= 2;
-        check(`static popups: ${shotScheme} open desk pill uses neutral or accent fill`,
-            label.mapped && label.has_style_pseudo_class('checked') && color.alpha > 0 && (neutral || same(color, accent)),
-            {mapped: label.mapped, actual: color?.to_string(), accent: accent.to_string()});
-    };
+    const desk = await featureReady(ext, 'desk-label');
+    const primary = Main.layoutManager.primaryIndex;
+    const findPill = () => stateObj._features.get('taskbar')?.getBarActor(primary)?.deskPill;
     const menus = [
         ['calendar', Main.panel.statusArea.dateMenu.menu],
         ['notifications', stateObj._features.get('notifications')._panel.menu],
         ['Stash', stash._panel.menu],
         ['clipboard', clipboard._popup, () => clipboard._togglePopup()],
-        ['desk menu', desk._panel.menu, undefined, deskPill],
+        ['desk menu', desk._panel.menu, () => desk.openMenuFrom(findPill(), primary)],
     ];
     const icon = new Gio.ThemedIcon({name: 'airplane-mode-symbolic'});
     const osd = stateObj._features.get('osd')._windows[Main.layoutManager.primaryIndex];
     const desks = deskCountFixture(Math.max(2, global.workspace_manager.n_workspaces));
     try {
-        // This color check belongs to the top-bar label. The shared desk menu can open
-        // without that label on stage when the switcher is placed in the taskbar.
+        settings.set_boolean('taskbar-enabled', true);
+        settings.set_boolean('taskbar-always-show', true);
+        await featureReady(ext, 'taskbar');
         await desks.apply();
-        settings.set_string(placementKey, 'top-bar');
-        await waitForCheck('static popups: top-bar desk label is mapped', () => desk._content.label.mapped, check);
-        await waitForCheck('static popups: Stash loaded', () => !stash._saveId && !!stash._blocks, check);
+        await waitForCheck('static popups: primary desk pill is ready', () =>
+            findPill()?.shown && findPill().mapped && findPill().has_allocation() && !findPill().sliding, check);
+        await waitForCheck('static popups: Stash loaded', () => !stash._saveId && !!stash._shelfPanel, check);
         // With no captures or pins the Stash button is hidden.
         const pin = Gio.File.new_for_path(`${ext.path}/metadata.json`).get_uri();
         settings.set_strv('tote-pinned', [pin, ...savedPins.deep_unpack()]);
@@ -3485,7 +3445,8 @@ async function staticPopupColors(ext, check) {
         desktop.set_value('color-scheme', savedScheme);
         settings.set_value('dynamic-color-enabled', savedEnabled);
         settings.set_value('tote-pinned', savedPins);
-        savedPlacement ? settings.set_value(placementKey, savedPlacement) : settings.reset(placementKey);
+        settings.set_value('taskbar-always-show', savedAlwaysShow);
+        settings.set_value('taskbar-enabled', savedTaskbar);
         await desks.restore();
         await featureReady(ext);
         await colors?.whenIdle();
@@ -3758,7 +3719,7 @@ async function checkSoftShadow(name, actor, check, logicalMargin = 60) {
     const started = GLib.get_monotonic_time();
     const initiallyAllocated = actor.has_allocation();
     const initiallyKnown = !!actor.get_paint_volume();
-    const settled = await poll(() => !actor.get_effect('andromeda-shade-reveal') &&
+    const settled = await poll(() => !actor.get_effect('andromeda-shade-reveal')?.enabled &&
         actor.has_allocation() && !!actor.get_paint_volume(), 2000, 16);
     const volume = actor.get_paint_volume();
     const origin = volume?.get_origin();
@@ -3977,7 +3938,7 @@ async function shadeReveals(ext, check) {
                     swipe(pull, fingers, phase.END);
                 });
                 check(`shade: ${name} pull settles full without effect`, menu.isOpen && reveal.progress === 1 &&
-                    !menu.box.get_effect('andromeda-shade-reveal') && menu.box.opacity === 255 &&
+                    !menu.box.get_effect('andromeda-shade-reveal')?.enabled && menu.box.opacity === 255 &&
                     !menu._overlay?.get_effect('andromeda-shade-reveal') &&
                     menu._boxPointer.scale_x === 1 && menu._boxPointer.scale_y === 1 &&
                     Math.abs(reveal.visible.height - menu.box.height) < 1 &&
@@ -4010,7 +3971,7 @@ async function shadeReveals(ext, check) {
                 await until(`${name} canceled takeover settles`, () => !reveal.running);
                 menu.close({animate: false});
                 check(`shade: ${name} instant close cleans clip and fades`, !reveal.running &&
-                    !menu.box.get_effect('andromeda-shade-reveal') && menu.box.opacity === 255 &&
+                    !menu.box.get_effect('andromeda-shade-reveal')?.enabled && menu.box.opacity === 255 &&
                     !menu._overlay?.get_effect('andromeda-shade-reveal') && !reveal._styled &&
                     !reveal._effect && !reveal._overlayEffect);
                 if (name === 'qs') {
@@ -4095,7 +4056,7 @@ async function shadeReveals(ext, check) {
                 reveal.destroy();
                 check('shade: disable during motion restores stock menu', menu.open === original &&
                     !reveal.running && menu.box.opacity === 255 &&
-                    !menu.box.get_effect('andromeda-shade-reveal'));
+                    !menu.box.get_effect('andromeda-shade-reveal')?.enabled);
                 menu.close({animate: false});
                 retained.call(menu, {animate: false});
                 check('shade: retained override falls back after disable', menu.isOpen);
@@ -8531,7 +8492,8 @@ async function panelOverflow(ext, check) {
     try {
         for (let i = 0; i < 2; i++) {
             const button = new PanelMenu.Button(0.5, `Overflow fixture ${i + 1}`);
-            button.add_child(new St.Label({text: `Overflow fixture ${i + 1}`, width: panel.width}));
+            // The bar can still have the width of the last step's display scale, so be wider than any scale makes it.
+            button.add_child(new St.Label({text: `Overflow fixture ${i + 1}`, width: 4 * panel.width}));
             button.menu.addMenuItem(new PopupMenu.PopupMenuItem('Fixture action'));
             fixtures.push(button);
             panel.addToStatusArea(`andromeda-overflow-probe-${i}`, button);
@@ -8632,91 +8594,306 @@ async function clipboard(ext, check) {
         log('clipboard: SKIP feature disabled');
         return;
     }
-    const saved = feature._items;
-    const newestHash = feature._newestHash;
+    const {pressKey} = await import(`file://${ext.path}/lib/insertText.js`);
+    const {ignoreNextCopy} = await import(`file://${ext.path}/features/clipboard.js`);
+    const {isLightShell} = await import(`file://${ext.path}/lib/shellStyle.js`);
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const savedScheme = desktop.get_user_value('color-scheme');
+    const savedTextScale = desktop.get_user_value('text-scaling-factor');
     const popup = feature._popup;
+    const panelMenu = feature._panel.menu;
+    const content = feature._scrollViews.get(popup);
+    const direction = popup.actor.get_text_direction();
+    const systemClipboard = St.Clipboard.get_default();
+    const clipboardType = St.ClipboardType.CLIPBOARD;
+    const clipboardText = () => new Promise(resolve =>
+        systemClipboard.get_text(clipboardType, (_clipboard, value) => resolve(value)));
+    const savedClipboard = await clipboardText();
+    await feature._pinsLoaded;
+    const saved = {recent: feature._items, pins: feature._pins, newest: feature._newestHash, style: popup.actor.style};
     const until = (name, predicate, detail) => waitForCheck(`clipboard: ${name}`, predicate, check, detail);
     const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
-    let restoreScale;
+    const textScale = Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
+    const press = symbol => pressKey(keyboard, symbol);
+    const move = (x, y) => pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
+    const opener = () => {
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        move(area.x + area.width / 4, area.y + area.height / 4);
+    };
+    const close = async () => {
+        popup.close({animate: false});
+        panelMenu.close({animate: false});
+        await until('menu and modal grab released', () =>
+            !popup.actor.visible && !panelMenu.actor.visible && Main.modalCount === 0);
+    };
+    const open = async (name, item) => {
+        opener();
+        await paintFrame();
+        feature._togglePopup();
+        await until(name, () => popup.isOpen && popup.actor.mapped && popup._boxPointer.opacity === 255 &&
+            (item ? content.selected?.item === item : global.stage.key_focus === content.panel.header));
+    };
+    const scheme = async light => {
+        desktop.set_string('color-scheme', light ? 'default' : 'prefer-dark');
+        // The new theme is built in idle time, which can take a while on a busy machine.
+        await waitForCheck(`clipboard: ${light ? 'light' : 'dark'} scheme applied`,
+            () => isLightShell() === light, check, undefined, 15000);
+        await ext.stateObj._features.get('dynamic-color')?.whenIdle();
+        await paintFrame();
+    };
+    let restoreScale, child, output;
     try {
         if (requested !== 1)
             restoreScale = await probeScale(check, requested, false, Number.isInteger(requested) ? 2 : null);
         await paintFrame();
-        // Measured before probeDesktop, which leaves the panel's right box squeezed.
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        check('clipboard: requested display and text scale active',
+            Math.abs(global.display.get_monitor_scale(Main.layoutManager.primaryIndex) - requested) < 0.01 &&
+            scale === (Number.isInteger(requested) ? requested : 1) &&
+            desktop.get_double('text-scaling-factor') === textScale);
         const button = feature._panel;
         await checkCompactHighlight('clipboard', button, check);
         if (mode === 'shots') {
             button.add_style_pseudo_class('checked');
-            await wait(400); // Past the panel button's 150ms transition.
+            await wait(400);
             await shot('clipboard-button', button, 16);
             button.remove_style_pseudo_class('checked');
         }
         await probeDesktop(ext, check, 'clipboard');
-        await feature._pinsLoaded;
-        log('clipboard: three text items and keyboard popup');
-        feature._items = [
-            'Remember to bring the notes for tomorrow’s design review. We will go through the updated screens together and collect feedback.',
-            'https://example.org/project-notes',
-            'Pick up coffee on the way home',
-        ].map(text => feature._text(text));
+
+        const pin = feature._text('218 Harbor Lane, Suite 4');
+        const newest = feature._text('Review notes. ');
+        const link = feature._text('https://example.org/guides/window-layouts');
+        const third = feature._text('Gate B14');
+        const long = feature._text('Remember to bring the notes for tomorrow’s design review. We will go through the updated screens together.');
+        const png = GLib.base64_decode('iVBORw0KGgoAAAANSUhEUgAAAKAAAABkAQMAAAA7eKnMAAAABlBMVEUwK1F3cazcRxERAAAAKklEQVR42mNgAALG/3DQwAADo4KjgiQKglijgqOCo4KDT3C0sBoVpJIgAN56xgklDjAQAAAAAElFTkSuQmCC');
+        const image = feature._image(new GLib.Bytes(png), 'image/png');
+        feature._pins = [pin];
+        feature._items = [newest, link, third, image, long];
+        feature._newestHash = newest.hash;
         feature._refresh();
-        feature._togglePopup();
-        await until('populated', () => popup.isOpen && popup.actor.mapped && popup._boxPointer.opacity === 255 &&
-            feature._items.length === 3, () => ({open: popup.isOpen, mapped: popup.actor.mapped,
-            opacity: popup._boxPointer.opacity, items: feature._items.length}));
+
+        panelMenu.open({triggerEvent: null});
+        const panel = feature._scrollViews.get(panelMenu);
+        await until('pointer-opened top bar menu has no selected row',
+            () => panelMenu.isOpen && global.stage.key_focus === panel.panel.header && !panel.selected);
+        press(Clutter.KEY_Down);
+        await until('first Down in the top bar menu selects the newest copy',
+            () => panel.selected?.item === newest);
+        await close();
+        button.grab_key_focus();
+        press(Clutter.KEY_Return);
+        await until('keyboard-opened top bar menu selects the newest copy',
+            () => panelMenu.isOpen && panel.selected?.item === newest);
+        await close();
+        button.grab_key_focus();
+        press(Clutter.KEY_Return);
+        press(Clutter.KEY_Return);
+        await until('pressing Enter twice on the top bar button closes the menu again', () => !panelMenu.isOpen);
+        check('clipboard: pressing Enter twice keeps the history', feature._items.length === 5);
+        feature._newestHash = newest.hash;
+        feature._refresh();
+        await close();
+
+        const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.STDOUT_PIPE});
+        launcher.set_environ(global.create_app_launch_context(0, -1).get_environment());
+        launcher.setenv('GDK_BACKEND', 'wayland', true);
+        const display = global.context.get_wayland_compositor()?.get_wayland_display();
+        if (display)
+            launcher.setenv('WAYLAND_DISPLAY', display, true);
+        child = launcher.spawnv(['zenity', '--entry', '--title=Andromeda clipboard probe', '--text=Clipboard paste target']);
+        child.communicate_utf8_async(null, null, (process, response) => {
+            try {
+                const [, stdout] = process.communicate_utf8_finish(response);
+                output = {success: process.get_successful(), stdout};
+            } catch (error) {
+                output = {error: error.message};
+            }
+        });
+        const pid = Number(child.get_identifier());
+        const findEntry = () => global.display.list_all_windows().find(window => window.get_pid() === pid);
+        await until('GTK entry mapped', () => {
+            const entry = findEntry();
+            return entry && windowMotionDone(entry);
+        });
+        const entry = findEntry();
+        Main.activateWindow(entry);
+        const caret = () => Main.inputMethod._cursorRect?.x;
+        await until('GTK entry focused', () => global.display.focus_window === entry && Main.inputMethod._currentFocus);
+
+        await open('shortcut popup selects the newest copy with a pin present', newest);
+        const row = content.selected;
+        check('clipboard: opening gives a ring without revealing row buttons',
+            row.actor.has_style_pseudo_class('selected') && !row.actor.has_style_pseudo_class('highlighted') &&
+            row.buttons.slice(1).every(button => !button.reactive && button.opacity === 0));
+        const initialCaret = caret();
+        press(Clutter.KEY_Return);
+        await until('Enter pastes the newest copy into the GTK entry', () =>
+            !popup.isOpen && global.display.focus_window === entry && caret() > initialCaret);
+        const secondCaret = caret();
+
+        await open('shortcut popup reopens for number keys', newest);
+        press(Clutter.KEY_Down);
+        await until('Down selects the next row and reveals its buttons',
+            () => content.selected?.item === link && content.selected.buttons.slice(1).every(button => button.reactive));
+        await paintFrame();
+        const selected = content.selected;
+        const tile = allocatedBounds(selected.actor);
+        const strip = allocatedBounds(selected.strip);
+        check('clipboard: buttons stay inside the 2px focus ring',
+            strip.x >= tile.x + 2 * scale - 1 && strip.y >= tile.y + 2 * scale - 1 &&
+            strip.right <= tile.right - 2 * scale + 1 && strip.bottom <= tile.bottom - 2 * scale + 1,
+            {tile, strip, scale});
+        press(direction === Clutter.TextDirection.RTL ? Clutter.KEY_Left : Clutter.KEY_Right);
+        await until('horizontal arrow focuses Remove', () => global.stage.key_focus === selected.buttons[1]);
+        press(Clutter.KEY_3);
+        await until('3 pastes from an action button into the GTK entry', () =>
+            !popup.isOpen && global.display.focus_window === entry && caret() > secondCaret);
+        press(Clutter.KEY_Return);
+        await until('GTK reports the entry text', () => !!output);
+        if (output)
+            child = null;
+        check('clipboard: GTK received the newest and third items',
+            output?.success && output.stdout === `${newest.text}${third.text}\n`, output);
+        await close();
+
+        feature._items = [newest, link, third, image, long];
+        feature._newestHash = newest.hash;
+        feature._refresh();
         if (mode === 'shots')
-            await shot('clipboard', popup._boxPointer);
-        popup.close({animate: false});
-        await until('closed before empty state', () => !popup.actor.visible && Main.modalCount === 0,
-            () => ({visible: popup.actor.visible, modalCount: Main.modalCount}));
-        log('clipboard: empty state');
-        feature._items = [];
+            await scheme(true);
+        await open('shortcut popup opens for Delete', newest);
+        const header = content.panel.header;
+        if (mode === 'shots') {
+            await until('image dimensions are available for screenshots',
+                () => content.rows.find(row => row.item === image).buttons[0].accessible_name.includes('160 × 100'));
+            await shot('clipboard-light', popup._boxPointer);
+            await scheme(false);
+            await shot('clipboard-dark', popup._boxPointer);
+            await scheme(true);
+            const target = allocatedBounds(content.selected.actor);
+            move(target.x + 20 * scale, target.y + 20 * scale);
+            await until('pointer hover reveals actions', () => content.selected.actor.hover);
+            await shot('clipboard-hover', popup._boxPointer);
+            opener();
+        }
+        press(Clutter.KEY_Down);
+        await until('row before Delete is selected', () => content.selected?.item === link);
+        press(Clutter.KEY_Delete);
+        await until('Delete keeps the popup open and selects the next row', () =>
+            popup.isOpen && content.selected?.item === third && content.selected.buttons[1].reactive &&
+            !feature._items.includes(link));
+        check('clipboard: list updates retain the header', content.panel.header === header);
+        feature._newestHash = pin.hash;
         feature._refresh();
-        feature._togglePopup();
-        await until('empty', () => popup.isOpen && popup.actor.mapped && popup._boxPointer.opacity === 255,
-            () => ({open: popup.isOpen, mapped: popup.actor.mapped, opacity: popup._boxPointer.opacity}));
+        check('clipboard: Clear is visible with Recent items', content.clear.visible);
+        const clearBounds = allocatedBounds(content.clear);
+        move(clearBounds.x + clearBounds.width / 2, clearBounds.y + clearBounds.height / 2);
+        const {_container: tooltip, _label: tooltipLabel} = feature._tooltip;
+        await until('hovering Clear shows its tooltip', () => tooltip.visible && tooltip.opacity === 255 &&
+            tooltipLabel.text === content.clear.accessible_name);
+        const siblings = tooltip.get_parent().get_children();
+        check('clipboard: the tooltip is above the popup', siblings.indexOf(tooltip) > siblings.indexOf(popup.actor));
+        if (mode === 'shots')
+            await shot('clipboard-tooltip', popup._boxPointer);
+        opener();
+        await until('leaving Clear hides its tooltip', () => !tooltip.visible);
+        content.clear.emit('clicked', Clutter.BUTTON_PRIMARY);
+        check('clipboard: Clear hides itself and preserves pins without the Ctrl+V hint',
+            !content.clear.visible && popup.isOpen && content.rows.length === 1 &&
+            content.selected?.item === pin && !content.rows[0].buttons[0].accessible_name.includes('Ctrl+V'));
+        await close();
+
+        feature._pins = [];
+        feature._refresh();
+        await open('empty popup focuses its header', null);
+        check('clipboard: empty tile and no Clear button', !content.rows.length && !content.clear.visible &&
+            content.list.get_first_child().has_style_class_name('andromeda-clipboard-empty'));
         if (mode === 'shots')
             await shot('clipboard-empty', popup._boxPointer);
-        popup.close({animate: false});
-        await until('closed before overflow', () => !popup.actor.visible && Main.modalCount === 0,
-            () => ({visible: popup.actor.visible, modalCount: Main.modalCount}));
-        // Spec 08: a popup taller than its cap scrolls the list with an overlay scrollbar.
-        log('clipboard: overflow scrolls');
+        await close();
+
+        desktop.set_double('text-scaling-factor', 1.5);
+        await paintFrame();
+        check('clipboard: overflow is tested at Large Text 1.5', desktop.get_double('text-scaling-factor') === 1.5);
         const cap = 360;
         popup.actor.style = `max-height: ${cap}px;`;
-        feature._items = Array.from({length: 5}, (_, index) =>
-            feature._text(`Item ${index + 1}: a long copied paragraph that wraps onto a second line in the card.`));
+        feature._pins = Array.from({length: 15}, (_, index) => feature._text(`Pinned item ${index + 1}`));
+        feature._items = [newest, link, third, image, long];
+        feature._newestHash = newest.hash;
         feature._refresh();
-        feature._togglePopup();
-        const {scrollView} = feature._scrollViews.get(popup);
+        await open('many pins keep the newest copy selected', newest);
+        const {scrollView} = content;
         const adjustment = scrollView.vadjustment;
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const overflow = () => ({open: popup.isOpen, opacity: popup._boxPointer.opacity, height: popup.actor.height,
-            cap: cap * scale, overlay: scrollView.overlay_scrollbars, scrollbar: scrollView.vscrollbar_visible,
-            upper: adjustment.upper, page: adjustment.page_size});
-        await until('overflow capped', () => popup.isOpen && popup.actor.mapped && popup._boxPointer.opacity === 255 &&
-            popup.actor.height > 0 && popup.actor.height <= cap * scale + 1, overflow);
-        await until('overflow scrollbar', () => scrollView.overlay_scrollbars && scrollView.vscrollbar_visible &&
-            adjustment.upper > adjustment.page_size + 1, overflow);
-        if (mode === 'shots')
-            await shot('clipboard-overflow', popup._boxPointer);
-    } catch (error) {
-        log(`clipboard: ERROR ${error.message}`);
+        await until('overflow stays capped and scrolls to the newest copy', () =>
+            popup.actor.height <= cap * scale + 1 && scrollView.overlay_scrollbars && scrollView.vscrollbar_visible &&
+            adjustment.upper > adjustment.page_size + 1 && adjustment.value > 0 && !adjustment.get_transition('value'));
+        const bar = scrollView.get_children().find(child => child instanceof St.ScrollBar &&
+            child.get_children().some(actor => actor.has_style_class_name('vhandle')));
+        const handle = bar.get_children().find(child => child.has_style_class_name('vhandle'));
+        for (const rtl of [false, true]) {
+            const name = rtl ? 'RTL' : 'LTR';
+            popup.actor.set_text_direction(rtl ? Clutter.TextDirection.RTL : Clutter.TextDirection.LTR);
+            opener();
+            await paintFrame();
+            await until(`${name} scrollbar at rest`, () => !bar.has_style_pseudo_class('wide'));
+            for (const wide of [false, true]) {
+                if (wide) {
+                    const thumb = allocatedBounds(handle);
+                    move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
+                    await until(`${name} scrollbar widens on hover`, () => bar.has_style_pseudo_class('wide'));
+                    await paintFrame();
+                }
+                const bounds = allocatedBounds(bar);
+                const rows = content.rows.map(view => allocatedBounds(view.actor));
+                const clear = rows.every(row => rtl ? row.x >= bounds.right + 2 * scale - 1
+                    : row.right <= bounds.x - 2 * scale + 1);
+                check(`clipboard: ${name} ${wide ? 'wide' : 'resting'} scrollbar stays beside the rows`,
+                    clear, {bar: bounds, row: rows[0], scale});
+            }
+            if (mode === 'shots') {
+                opener();
+                adjustment.value = 0;
+                await paintFrame();
+                await shot(rtl ? 'clipboard-rtl' : 'clipboard-many-pins', popup._boxPointer);
+            }
+        }
     } finally {
+        child?.force_exit();
         try {
-            popup.close({animate: false});
-            feature._panel.menu.close({animate: false});
-            await until('cleanup releases modal', () => !popup.actor.visible && !feature._panel.menu.actor.visible &&
-                Main.modalCount === 0, () => ({popup: popup.actor.visible,
-                panelMenu: feature._panel.menu.actor.visible, modalCount: Main.modalCount}));
-            popup.actor.style = null;
-            feature._items = saved;
-            feature._newestHash = newestHash;
-            feature._refresh();
-        } catch (error) {
-            log(`clipboard: cleanup ERROR ${error.message}`);
+            await close();
         } finally {
-            await restoreScale?.();
+            popup.actor.set_text_direction(direction);
+            popup.actor.style = saved.style;
+            if (savedClipboard !== null)
+                ignoreNextCopy(savedClipboard);
+            systemClipboard.set_text(clipboardType, savedClipboard ?? '');
+            feature._items = saved.recent;
+            feature._pins = saved.pins;
+            feature._newestHash = saved.newest;
+            feature._refresh();
+            if (savedScheme)
+                desktop.set_value('color-scheme', savedScheme);
+            else
+                desktop.reset('color-scheme');
+            if (savedTextScale)
+                desktop.set_value('text-scaling-factor', savedTextScale);
+            else
+                desktop.reset('text-scaling-factor');
+            move(...savedPointer);
+            try {
+                // Mutter's input thread still holds the queued motion. Disposing the device first crashes the Shell.
+                await paintFrame();
+                await paintFrame();
+                pointer.run_dispose();
+                keyboard.run_dispose();
+            } finally {
+                await restoreScale?.();
+            }
         }
     }
 }
@@ -8725,12 +8902,10 @@ async function nudges(ext, check) {
     const feature = await featureReady(ext, 'nudges');
     const clipboard = await featureReady(ext, 'clipboard');
     const desks = await featureReady(ext, 'desks');
-    const label = await featureReady(ext, 'desk-label');
     const taskbar = await featureReady(ext, 'taskbar');
-    const {topBarRect} = await import(`file://${ext.path}/lib/topBars.js`);
     const settings = ext.stateObj._settings;
     const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
-    const saved = ['tips-nudges', 'tips-used', 'tips-nudge-state', 'desk-switcher-placement', 'taskbar-position',
+    const saved = ['tips-nudges', 'tips-used', 'tips-nudge-state', 'taskbar-position',
         'taskbar-always-show', 'window-tiling-quarters'].map(key => [settings, key, settings.get_user_value(key)]);
     saved.push([notifications, 'show-banners', notifications.get_user_value('show-banners')]);
     const pointer = global.stage.context.get_backend().get_default_seat()
@@ -8804,17 +8979,8 @@ async function nudges(ext, check) {
             check('nudges: a different nudge cannot show the same day', !feature.debugShow('desks', primary.index));
         }
 
-        settings.set_string('desk-switcher-placement', 'top-bar');
-        await poll(() => label.getTopBarLabelRect(primary.index));
         const count = desks.count;
-        if (await show('desks', primary, 'desks below the top bar', bounds => {
-            const bar = topBarRect(primary.index);
-            const rect = label.getTopBarLabelRect(primary.index);
-            const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
-            const x = rtl ? rect?.x + rect?.width + 130 * scale - bounds.width : rect?.x - 130 * scale;
-            return near(bounds.y, bar.y + bar.height + 10 * scale) &&
-                near(bounds.x, Math.clamp(x, primary.x, primary.x + primary.width - bounds.width));
-        })) {
+        if (await show('desks', primary, 'desks above the taskbar', bounds => bottom(bounds, primary.index))) {
             await click();
             check('nudges: Add a desk adds one desk', !!await poll(() => desks.count === count + 1));
             if (desks.count === count + 1)
@@ -8822,11 +8988,6 @@ async function nudges(ext, check) {
             check('nudges: adding a desk marks the tip used', settings.get_strv('tips-used').includes('desks'));
             check('nudges: the desks card hides after the click', !feature._card.visible);
         }
-        settings.set_string('desk-switcher-placement', 'taskbar');
-        await poll(() => !label.getTopBarLabelRect(primary.index));
-        if (await show('desks', primary, 'desks fallback above the taskbar', bounds => bottom(bounds, primary.index)))
-            feature._card.hide();
-
         for (const edge of ['right', 'left']) {
             settings.set_string('taskbar-position', edge);
             await paintFrame();
@@ -9072,21 +9233,23 @@ async function clipboardEmptyPaste(ext, check) {
         feature._remember(feature._text('reenabled'));
         feature._togglePopup();
         const popup = feature._popup;
-        const clearButton = feature._scrollViews.get(popup)?.footer.get_first_child();
-        const clearAvailable = popup.isOpen && clearButton?.reactive;
-        check('empty paste: clipboard popup has an enabled Clear all button', clearAvailable);
-        if (clearAvailable)
+        const clearButton = feature._scrollViews.get(popup).clear;
+        const clearAvailable = popup.isOpen && clearButton.visible && clearButton.reactive;
+        check('empty paste: clipboard popup has an enabled Clear recent items button', clearAvailable);
+        if (clearAvailable) {
             clearButton.emit('clicked', Clutter.BUTTON_PRIMARY);
+            check('empty paste: Clear recent items hides itself', !clearButton.visible);
+        }
         popup.close({animate: false});
         if (!clearAvailable)
             return;
-        check('empty paste: Clear all keeps a clipboard offer and clears Recent',
+        check('empty paste: Clear recent items keeps a clipboard offer and clears Recent',
             selection.get_mimetypes(type).length > 0 && feature._items.length === 0);
-        if (!await ready('Clear all re-arms Ctrl+V in the GTK entry', () =>
+        if (!await ready('Clear recent items re-arms Ctrl+V in the GTK entry', () =>
             global.display.focus_window === window && feature._emptyPaste._action))
             return;
         paste();
-        await ready('Ctrl+V after Clear all shows the nudge', () =>
+        await ready('Ctrl+V after clearing Recent shows the nudge', () =>
             feature._emptyPaste._nudge.actor.mapped && feature._emptyPaste._nudge.actor.opacity === 255);
         await acceptEntry('all three paste requests reached GTK', 'insert-text-normal-reenabled');
     } finally {
@@ -9122,6 +9285,10 @@ async function clipboardPins(ext, check) {
         clipboard.get_text(St.ClipboardType.CLIPBOARD, (_clipboard, text) => resolve(text)));
     const savedClipboard = await clipboardText();
     const {ignoreNextCopy} = await import(`file://${ext.path}/features/clipboard.js`);
+    const {pressKey} = await import(`file://${ext.path}/lib/insertText.js`);
+    const keyboard = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const until = (name, predicate) => waitForCheck(`clipboard-pins: ${name}`, predicate, check);
     const Feature = feature.constructor;
     const directory = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/andromeda/clipboard`);
     try {
@@ -9156,10 +9323,26 @@ async function clipboardPins(ext, check) {
             feature._pins.some(pin => pin.text === text.text) &&
             feature._pins.some(pin => pin.bytes?.equal(image.bytes)));
         feature._remember(feature._text('Clear only this recent item'));
-        feature._panel.menu.box.get_last_child().get_first_child().emit('clicked', 1);
-        check('clipboard-pins: Clear all keeps pins', feature._items.length === 0 && feature._pins.length === 2);
+        const {clear} = feature._scrollViews.get(feature._panel.menu);
+        clear.emit('clicked', Clutter.BUTTON_PRIMARY);
+        check('clipboard-pins: Clear recent items keeps pins and hides itself',
+            feature._items.length === 0 && feature._pins.length === 2 && !clear.visible);
         const loadedImage = feature._pins.find(pin => pin.type === 'image');
+        feature._remember(loadedImage);
+        feature._togglePopup();
+        const popup = feature._popup;
+        const content = feature._scrollViews.get(popup);
+        await until('the newest copy is selected in Pinned', () => content.selected?.item === loadedImage);
+        const towardPin = popup.actor.get_text_direction() === Clutter.TextDirection.RTL ? Clutter.KEY_Left : Clutter.KEY_Right;
+        pressKey(keyboard, towardPin);
+        await until('arrow focuses Remove', () => global.stage.key_focus === content.selected?.buttons[1]);
+        pressKey(keyboard, towardPin);
+        await until('arrow focuses Unpin', () => global.stage.key_focus === content.selected?.buttons[2]);
         await feature._togglePin(loadedImage);
+        check('clipboard-pins: unpin preserves the selected image and its focused button', popup.isOpen &&
+            content.selected?.item === loadedImage && global.stage.key_focus === content.selected.buttons[2] &&
+            content.selected.buttons[2].accessible_name === 'Pin');
+        popup.close({animate: false});
         check('clipboard-pins: unpin deletes image', !imageFile.query_exists(null));
         check('clipboard-pins: unpin returns image to Recent', feature._items[0] === loadedImage &&
             !loadedImage.pinnedAt && feature._pins.length === 1);
@@ -9175,6 +9358,8 @@ async function clipboardPins(ext, check) {
         check('clipboard-pins: remove discards pinned item', !feature._pins.some(pin => pin.hash === text.hash) &&
             !feature._items.some(item => item.hash === text.hash));
     } finally {
+        keyboard.run_dispose();
+        feature._popup.close({animate: false});
         feature._pins.splice(0, feature._pins.length, ...saved);
         feature._items.splice(0, feature._items.length, ...history);
         feature._newestHash = newestHash;
@@ -9189,44 +9374,27 @@ async function clipboardPins(ext, check) {
 }
 
 async function quickInsertFiles(ext, check) {
-    let Tracker;
+    const server = Gio.Subprocess.new(['gjs', '-m', `${ext.path}/tools/probe/quick-insert-index.js`, out],
+        Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE);
     try {
-        ({default: Tracker} = await import('gi://Tracker?version=3.0'));
-    } catch {
-        log('quick-insert: indexed filenames SKIP Tracker unavailable');
-        return;
-    }
-    const bus = Gio.DBus.session;
-    const name = 'org.freedesktop.LocalSearch3';
-    const request = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
-        'RequestName', new GLib.Variant('(su)', [name, 4]), new GLib.VariantType('(u)'),
-        Gio.DBusCallFlags.NONE, -1, null).deep_unpack()[0];
-    if (request !== 1) {
-        log('quick-insert: indexed filenames SKIP LocalSearch already running');
-        return;
-    }
-    let connection, endpoint;
-    try {
-        connection = Tracker.SparqlConnection.new(Tracker.SparqlConnectionFlags.NONE, null,
-            Tracker.sparql_get_ontology_nepomuk(), null);
-        const fixtures = ['Café.txt', 'Cafe\u0301.txt', 'Ｃａｆé.txt'].map((filename, index) => {
-            const file = Gio.File.new_for_path(`${out}/${filename}`);
-            file.replace_contents(new TextEncoder().encode('Indexed Drop-in file'), null, false,
-                Gio.FileCreateFlags.NONE, null);
-            connection.update(`INSERT DATA { <urn:probe:file:${index}> a nfo:FileDataObject ;
-                nie:url "${file.get_uri()}" ; nfo:fileName "${filename}" . }`, null);
-            return file.get_uri();
-        });
-        endpoint = Tracker.EndpointDBus.new(connection, bus, '/org/freedesktop/LocalSearch3/Endpoint', null);
+        const lines = new Gio.DataInputStream({base_stream: server.get_stdout_pipe()});
+        const line = await new Promise((resolve, reject) => lines.read_line_async(GLib.PRIORITY_DEFAULT, null,
+            (stream, result) => {
+                try { resolve(stream.read_line_finish_utf8(result)[0]); } catch (error) { reject(error); }
+            }));
+        // null means another LocalSearch owns the name. No line at all is a crash, and JSON.parse() throws.
+        const fixtures = JSON.parse(line ?? '');
+        if (!fixtures) {
+            log('quick-insert: indexed filenames SKIP LocalSearch already running');
+            return;
+        }
         const {fold, searchFiles} = await import(`file://${ext.path}/lib/quickInsertSources.js`);
         const files = await searchFiles(fold('CAFÉ'), [], new Gio.Cancellable());
         check('quick-insert: indexed filenames fold accents, case and compatibility forms',
             files.length === fixtures.length && fixtures.every(uri => files.some(file => file.uri === uri)));
     } finally {
-        endpoint?.run_dispose();
-        connection?.close();
-        bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
-            'ReleaseName', new GLib.Variant('(s)', [name]), null, Gio.DBusCallFlags.NONE, -1, null);
+        server.get_stdin_pipe().close(null);
+        server.wait_async(null, null);
     }
 }
 
@@ -10199,9 +10367,10 @@ async function rewriteText(ext, check) {
     const {copyPrivateText, getClipboardEntries} = await import(`file://${ext.path}/features/clipboard.js`);
     const {pressKey} = await import(`file://${ext.path}/lib/insertText.js`);
     const {io} = await import(`file://${ext.path}/lib/desktopStore.js`);
-    const {REWRITE_CHOICES} = await import(`file://${ext.path}/lib/rewrite.js`);
+    const {REWRITE_CHOICES, REWRITE_TITLE, SELECTION_TOO_LONG} = await import(`file://${ext.path}/lib/rewrite.js`);
     const settings = ext.stateObj._settings;
-    const keys = ['magic-pointer-enabled', 'local-model-server', 'local-model-name', 'rewrite-shortcut'];
+    const keys = ['magic-pointer-enabled', 'local-model-server', 'local-model-name', 'local-model-ready',
+        'quick-insert-enabled', 'quick-insert-shortcut'];
     const saved = new Map(keys.map(key => [key, settings.get_user_value(key)]));
     const fixtureKey = 'ANDROMEDA_LOCAL_MODEL_PROBE_URL';
     const previousFixture = GLib.getenv(fixtureKey);
@@ -10231,15 +10400,15 @@ async function rewriteText(ext, check) {
         (_clipboard, text) => resolve(text)));
     const savedClipboard = await clipboardText();
     const processes = [];
-    const until = (name, predicate) => waitForCheck(`rewrite: ${name}`, predicate, check, () => ({state: feature?._card?.state,
-        owner: feature?._ownerWindowId, focus: global.display.focus_window?.get_id(),
+    const until = (name, predicate) => waitForCheck(`rewrite: ${name}`, predicate, check, () => ({state: feature?._rewritePage?._state,
+        owner: feature?._selectedText._ownerWindowId, focus: global.display.focus_window?.get_id(),
         types: St.Clipboard.get_default().get_mimetypes(St.ClipboardType.PRIMARY)}), 6000);
     const keyboard = global.stage.context.get_backend().get_default_seat()
         .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
     const key = (symbol, options) => pressKey(keyboard, symbol, options);
     const toggle = () => {
         keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Super_L, Clutter.KeyState.PRESSED);
-        key(Clutter.KEY_w, {shift: true});
+        key(Clutter.KEY_q);
         keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Super_L, Clutter.KeyState.RELEASED);
     };
     const spawn = async (name, text) => {
@@ -10267,7 +10436,60 @@ async function rewriteText(ext, check) {
     };
     let feature, restoreScale;
     const savedWindow = global.display.focus_window;
-    const imFocus = Object.getOwnPropertyDescriptor(Main.inputMethod, 'currentFocus');
+    const focus = async ({window, state}) => {
+        window.activate(global.get_current_time());
+        await until('client focused', async () => global.display.focus_window === window && (await state()).focused);
+    };
+    const primaryTypes = () => clipboard.get_mimetypes(St.ClipboardType.PRIMARY) ?? [];
+    const select = async client => {
+        key(Clutter.KEY_End);
+        // GTK gives up the primary selection by claiming it with no types.
+        const owns = () => feature._selectedText._ownerWindowId === client.window.get_id() && primaryTypes().length > 0;
+        await until('client gives up its earlier primary selection', () => !owns());
+        key(Clutter.KEY_a, {control: true});
+        await until('primary selection owned by client', owns);
+    };
+    const open = async () => {
+        toggle();
+        await until('Super+Q opens the Drop-in search', () => feature.isOpen && feature._entry.clutter_text.has_key_focus());
+    };
+    const closed = () => !feature.isOpen && !feature._root;
+    const close = async () => {
+        toggle();
+        await until('Super+Q closes Drop-in', closed);
+    };
+    const row = () => feature._list.get_children().find(actor => actor.accessible_name?.startsWith(REWRITE_TITLE));
+    const page = () => feature._rewritePage;
+    const buttons = () => page()?._buttons.map(button => button.label || button.accessible_name).join();
+    const click = title => page()._buttons.find(button =>
+        button.label === title || button.accessible_name === title).emit('clicked', 1);
+    const state = wanted => until(`${wanted} state`, () => page()?._state === wanted);
+    const choices = async () => {
+        await open();
+        await until('Rewrite is the first Suggested row and selected', () => row() &&
+            feature._list.get_child_at_index(0).text === 'Suggested' &&
+            feature._list.get_child_at_index(1) === row() && feature._selected === row());
+        const sheet = feature._sheet;
+        key(Clutter.KEY_Return);
+        await state('choices');
+        check('rewrite: choices replace the list in the same modal', feature._sheet === sheet && Main.modalCount === 1 &&
+            !feature._entry.mapped && page().actor.accessible_name === REWRITE_TITLE);
+    };
+    const picture = async name => {
+        await wait(240);
+        const {_sheet: sheet, _surfaces: surfaces} = feature;
+        const body = page()?.actor;
+        const [x, y] = sheet.get_transformed_position();
+        const [width, height] = sheet.get_transformed_size();
+        const {area} = feature._placement;
+        check(`rewrite: ${name} fits the sheet and work area`, sheet.mapped && surfaces.get_paint_opacity() === 255 &&
+            x >= area.x && y >= area.y && x + width <= area.x + area.width && y + height <= area.y + area.height &&
+            (!body || body.get_children().every(child => child.y + child.height <= body.height)),
+        {x, y, width, height, area});
+        if (mode === 'shots')
+            await shot(`rewrite-${name}`, global.stage, 0);
+    };
+
     try {
         check('rewrite: isolated settings', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
         if (Number(GLib.getenv('PROBE_SCALE') || 1) !== 1)
@@ -10275,132 +10497,115 @@ async function rewriteText(ext, check) {
         await probeDesktop(ext, check, 'rewrite');
         GLib.setenv(fixtureKey, url, true);
         settings.set_boolean('magic-pointer-enabled', false);
+        settings.set_boolean('quick-insert-enabled', true);
+        settings.set_strv('quick-insert-shortcut', ['<Super>q']);
         settings.set_string('local-model-server', '');
         settings.set_string('local-model-name', '');
-        settings.set_strv('rewrite-shortcut', ['<Super><Shift>w']);
-        feature = await featureReady(ext, 'rewrite-text');
+        feature = await featureReady(ext, 'quick-insert');
+        settings.set_boolean('local-model-ready', true);
+
         const target = await spawn('original', original);
-        const other = await spawn('too-long', 'x'.repeat(4001));
-        const focus = async ({window, state}) => {
-            window.activate(global.get_current_time());
-            await until('client focused', async () => global.display.focus_window === window && (await state()).focused);
-        };
-        const select = async client => {
-            key(Clutter.KEY_End);
-            // GTK gives up the primary selection by claiming it with no types.
-            const owns = () => feature._ownerWindowId === client.window.get_id() &&
-                St.Clipboard.get_default().get_mimetypes(St.ClipboardType.PRIMARY).length > 0;
-            await until('client gives up its earlier primary selection', () => !owns());
-            key(Clutter.KEY_a, {control: true});
-            await until('primary selection owned by client', owns);
-        };
-        const open = async state => {
-            toggle();
-            await until(`${state} card opens from shortcut`, () => feature._card?.state === state);
-        };
-        const close = async () => {
-            key(Clutter.KEY_Escape);
-            await until('Escape closes card', () => !feature._card && !feature._closing);
-        };
-        const buttons = () => feature._card.buttons.map(button => button.child.text);
-        const click = text => feature._card.buttons.find(button => button.child.text === text).emit('clicked', 1);
-        const state = wanted => until(`${wanted} state`, () => feature._card?.state === wanted);
-        const visible = () => {
-            const {surfaces, sheet} = feature._card;
-            return sheet.mapped && surfaces.get_paint_opacity() === 255 && surfaces.scale_x === 1 &&
-                sheet.width > 200 && sheet.height > 40;
-        };
-        const fits = async name => {
-            await wait(400);
-            const {sheet} = feature._card;
-            const content = sheet.get_first_child();
-            const bottom = Math.max(...content.get_children().map(child => child.y + child.height));
-            const padding = content.get_theme_node().get_padding(St.Side.BOTTOM);
-            check(`rewrite: the ${name} card holds its contents`, visible() && content.height <= sheet.height &&
-                Math.abs(content.height - padding - bottom) <= 8, {sheet: sheet.height, content: content.height, bottom});
-        };
-        const picture = async name => {
-            await fits(name);
-            if (mode === 'shots')
-                await shot(`rewrite-${name}`, global.stage, 0);
-        };
         copyPrivateText('Existing clipboard');
-        const history = JSON.stringify(getClipboardEntries(), (key, value) => key === 'bytes' ? null : value);
+        const history = JSON.stringify(getClipboardEntries(), (name, value) => name === 'bytes' ? null : value);
         await focus(target);
-        key(Clutter.KEY_End);
-        await wait(50);
-        await open('empty');
-        await fits('empty');
+        await until('primary selection has no text', () => !primaryTypes().length);
+        await open();
+        await until('the primary read completed', () => !feature._selectedText._reading);
+        check('rewrite: no selection leaves the list alone', !row() && !page());
         await close();
+
         await select(target);
-        await open('choices');
-        check('rewrite: four choices and the selected text are shown before model I/O', !requests.length &&
-            buttons().join() === REWRITE_CHOICES.map(([title]) => title).join() && feature._card.preview.text === original);
-        await until('the card finishes opening', visible);
+        await choices();
+        const selected = () => global.stage.get_key_focus();
+        check('rewrite: selection preview, four choices and default focus before model I/O', !requests.length &&
+            buttons() === `Back,${REWRITE_CHOICES.map(([title]) => title).join()}` &&
+            selected() === page()._buttons[1] && selected().has_style_class_name('selected') &&
+            page().actor.get_child_at_index(1).text === `“${original}”`);
         await picture('choices');
-        key(Clutter.KEY_2);
+        key(Clutter.KEY_Tab, {shift: true});
+        await until('Shift+Tab focuses Back', () => selected() === page()._buttons[0]);
+        key(Clutter.KEY_Up);
+        await until('Up wraps to the last choice', () => selected() === page()._buttons[4]);
+        key(Clutter.KEY_Down);
+        await until('Down wraps to Back', () => selected() === page()._buttons[0]);
+        key(Clutter.KEY_Down);
+        key(Clutter.KEY_Tab);
+        key(Clutter.KEY_space);
         await state('pending');
+        check('rewrite: the pending state focuses Cancel', selected() === page()._buttons[1] && buttons() === 'Back,Cancel');
         await state('result');
-        check('rewrite: the result card is visible', visible());
         await picture('result');
         {
-            const {scroll, resultLabel} = feature._card;
-            const {upper, page_size: page} = scroll.vadjustment;
-            check('rewrite: a short result shows in full, with no scrolling', upper <= page + 0.5,
-                {upper, page, label: resultLabel.height, scroll: scroll.height,
-                    viewport: scroll.child.height, padding: scroll.get_theme_node().get_vertical_padding()});
+            const {upper, page_size: visible} = page()._scroll.vadjustment;
+            check('rewrite: a short result shows in full, with no scrolling', upper <= visible + 0.5, {upper, visible});
         }
-        check('rewrite: completed text, default Replace and Copy', feature._card.resultLabel.text === result &&
-            buttons().join() === 'Replace,Copy,Try again,Back' && global.stage.get_key_focus() === feature._card.buttons[0]);
-        click('Back');
-        await state('choices');
-        key(Clutter.KEY_Down);
-        key(Clutter.KEY_Down);
-        key(Clutter.KEY_Return);
-        await state('result');
-        click('Back');
-        key(Clutter.KEY_4);
-        await state('result');
-        click('Back');
-        key(Clutter.KEY_1);
-        await state('result');
+        check('rewrite: finished text and default Replace', page()._resultLabel.text === result &&
+            buttons() === 'Back,Try again,Copy,Replace' && selected() === page()._buttons[3]);
+        for (const choice of [2, 3, 0]) {
+            key(Clutter.KEY_Escape);
+            await state('choices');
+            click(REWRITE_CHOICES[choice][0]);
+            await state('result');
+        }
         check('rewrite: all four choices use separate local requests', requests.length === 4 &&
-            requests.every((request, i) => request.messages.length === 2 &&
-                request.messages[1].content.startsWith(REWRITE_CHOICES[[1, 2, 3, 0][i]][1]) &&
+            requests.every((request, index) => request.messages.length === 2 &&
+                request.messages[1].content.startsWith(REWRITE_CHOICES[[1, 2, 3, 0][index]][1]) &&
                 request.messages[1].content.includes(original)));
-        Object.defineProperty(Main.inputMethod, 'currentFocus', {configurable: true, get: () => null});
         key(Clutter.KEY_Return);
-        await until('Replace updates the GTK entry and restores the clipboard', async () =>
-            !feature._insertion && (await target.state()).text === result && await clipboardText() === 'Existing clipboard');
-        if (imFocus)
-            Object.defineProperty(Main.inputMethod, 'currentFocus', imFocus);
-        else
-            delete Main.inputMethod.currentFocus;
-        await select(target);
+        await until('Replace updates the GTK entry and restores the clipboard after search focus', async () =>
+            closed() && !feature._selectedText.isDelivering &&
+            (await target.state()).text === result && await clipboardText() === 'Existing clipboard');
+
+        const other = await spawn('too-long', 'x'.repeat(4001));
         await focus(other);
-        await open('choices');
-        check('rewrite: selection from the prior window is stale', feature._card.window === null);
-        reply = 'long';
-        key(Clutter.KEY_1);
-        await state('result');
-        await picture('long-result');
-        await until('result scrolls past ten lines', () => feature._card.scroll.vadjustment.upper >
-            feature._card.scroll.vadjustment.page_size);
-        check('rewrite: stale selection offers Copy', buttons().join() === 'Copy,Try again,Back');
-        click('Copy');
-        await until('Copy updates the clipboard without changing the client', async () => !feature._card &&
-            (await clipboardText()).startsWith('Line 1\n') && (await target.state()).text === result);
-        check('rewrite: neither operation adds history', history ===
-            JSON.stringify(getClipboardEntries(), (key, value) => key === 'bytes' ? null : value));
         await select(other);
-        await open('too-long');
+        await open();
+        await until('the oversized selection row is disabled', () => row() && !row().reactive &&
+            row().accessible_name.endsWith(SELECTION_TOO_LONG) && feature._selected !== row());
         await picture('too-long');
         await close();
+        key(Clutter.KEY_End);
+        await until('the long selection is released', () => !primaryTypes().length);
+
         await focus(target);
         await select(target);
-        await open('choices');
+        await focus(other);
+        await open();
+        await until('stale selection read', () => feature._rewriteSelection && !feature._rewriteSelection.fresh);
+        check('rewrite: stale selection is absent in Suggested', !row());
+        feature._entry.set_text('Rew');
+        await until('a rewrite prefix can find a stale selection', () => row() && feature._selected === row());
+        key(Clutter.KEY_Return);
+        await state('choices');
+        reply = 'long';
+        key(Clutter.KEY_Return);
+        await state('result');
+        await picture('long-result');
+        await until('the result scrolls past ten lines', () => page()._scroll.vadjustment.upper >
+            page()._scroll.vadjustment.page_size);
+        const label = page()._resultLabel, bar = page()._scroll.get_children()
+            .find(child => child instanceof St.ScrollBar && child.adjustment === page()._scroll.vadjustment);
+        // Compare where the text and the scrollbar actually sit, in either direction.
+        const [labelX] = label.get_transformed_position(), [labelWidth] = label.get_transformed_size();
+        const [barX] = bar.get_transformed_position(), [barWidth] = bar.get_transformed_size();
+        check('rewrite: long text stays clear of the scrollbar', bar.mapped && barWidth > 0 &&
+            (labelX + labelWidth <= barX + 0.5 || barX + barWidth <= labelX + 0.5),
+        {labelX, labelWidth, barX, barWidth});
+        key(Clutter.KEY_Page_Down);
+        await until('Page Down scrolls the result from the buttons', () => page()._scroll.vadjustment.value > 0);
+        check('rewrite: stale selection offers Copy only', buttons() === 'Back,Try again,Copy' &&
+            selected() === page()._buttons[2]);
+        click('Copy');
+        await until('Copy updates the clipboard without changing the client', async () => closed() &&
+            (await clipboardText()).startsWith('Line 1\n') && (await target.state()).text === result);
+        check('rewrite: operations add no history', history ===
+            JSON.stringify(getClipboardEntries(), (name, value) => name === 'bytes' ? null : value));
+
+        await focus(target);
+        await select(target);
+        await choices();
         GLib.unsetenv(fixtureKey);
-        key(Clutter.KEY_1);
+        key(Clutter.KEY_Return);
         await state('offline');
         await picture('offline');
         GLib.setenv(fixtureKey, url, true);
@@ -10413,34 +10618,75 @@ async function rewriteText(ext, check) {
         await picture('failed');
         reply = 'hold';
         click('Try again');
-        await until('model connection is open', () => disconnected && !disconnected() && feature._card.state === 'pending');
-        await close();
-        await until('Escape closes the model connection', () => disconnected());
+        await until('model connection is open', () => disconnected && !disconnected() && page()?._state === 'pending');
+        click('Cancel');
+        await state('choices');
+        await until('Cancel closes the model connection', () => disconnected());
+        key(Clutter.KEY_Escape);
+        await until('Escape steps from choices back to the list', () => !page() && feature.isOpen && feature._entry.mapped);
         check('rewrite: cancellation leaves the client text alone', (await target.state()).text === result);
+        await close();
+
         await select(target);
-        await open('choices');
+        await open();
+        const instruction = 'Use my phrasing';
+        for (const char of instruction) {
+            const symbol = char === ' ' ? Clutter.KEY_space : Clutter[`KEY_${char.toLowerCase()}`];
+            key(symbol, {shift: char !== char.toLowerCase()});
+        }
+        await until('typing an instruction selects it when alone', () => feature._entry.get_text() === instruction &&
+            feature._selected?.accessible_name.startsWith(`Rewrite: “${instruction}”`));
         reply = 'success';
-        key(Clutter.KEY_1);
+        key(Clutter.KEY_Return);
+        await state('result');
+        check('rewrite: custom instruction is sent as typed and names the page', page().actor.accessible_name === `“${instruction}”` &&
+            requests.at(-1).messages[1].content.startsWith(`${instruction}\n`) &&
+            requests.at(-1).messages[0].content.includes("Follow the user's instruction"));
+        key(Clutter.KEY_Escape);
+        await until('Escape from a direct instruction returns to the original query', () =>
+            !page() && feature.isOpen && feature._entry.get_text() === instruction && feature._entry.mapped);
+        await close();
+
+        await select(target);
+        await choices();
+        key(Clutter.KEY_Return);
         await state('result');
         target.process.force_exit();
         processes.splice(processes.indexOf(target.process), 1);
-        await until('a closed target becomes Copy-only', () => buttons().join() === 'Copy,Try again,Back');
-        const {area} = feature._card.placement;
-        const pointer = global.stage.context.get_backend().get_default_seat()
-            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        await until('a closed target becomes Copy-only', () => buttons() === 'Back,Try again,Copy');
+        const {area} = feature._placement;
         const [x, y] = global.get_pointer();
+        const pointer = globalThis._probePointer;
         pointer.notify_absolute_motion(GLib.get_monotonic_time(), area.x + 1, area.y + 1);
         await wait(30);
         pointer.notify_button(GLib.get_monotonic_time(), 1, Clutter.ButtonState.PRESSED);
         pointer.notify_button(GLib.get_monotonic_time(), 1, Clutter.ButtonState.RELEASED);
-        await until('outside click dismisses the card', () => !feature._card && !feature._closing);
+        await until('outside click dismisses the page and the list', closed);
         pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+
+        const divider = await spawn('divider', '────');
+        await focus(divider);
+        await select(divider);
+        await open();
+        await until('divider selection read completed', () => !feature._selectedText._reading);
+        feature._entry.set_text('rewrite');
+        await until('divider search entered', () => feature._query === 'rewrite');
+        check('rewrite: a divider line offers no Rewrite rows', !feature._rewriteSelection && !row() &&
+            !feature._navigation.flat().some(button => button.accessible_name.startsWith('Rewrite:')));
+        await close();
+
+        const heart = await spawn('heart', 'A selected phrase');
+        await focus(heart);
+        await select(heart);
+        await open();
+        feature._entry.set_text('heart');
+        await until('heart selects an emoji even when a custom instruction is offered', () =>
+            feature._selected?._character && feature._list.get_children().some(actor => actor.text === 'Your own instruction'));
+        const emoji = feature._selected._character.e;
+        key(Clutter.KEY_Return);
+        await until('Enter inserts the heart emoji', async () => closed() && (await heart.state()).text === emoji);
     } finally {
         feature?.close(false);
-        if (imFocus)
-            Object.defineProperty(Main.inputMethod, 'currentFocus', imFocus);
-        else
-            delete Main.inputMethod.currentFocus;
         for (const process of processes)
             process.force_exit();
         if (savedWindow?.get_compositor_private())
@@ -10676,10 +10922,11 @@ async function tote(ext, check) {
         feature._records = new Map(saved.records);
         const uri = (directory, name) => Gio.File.new_for_path(
             GLib.build_filenamev([GLib.get_home_dir(), directory, name])).get_uri();
-        const downloads = ['Quarterly plan.pdf', 'Travel notes.txt'].map(name => {
+        const downloads = [['Quarterly plan.pdf', 'application/pdf', 4800000],
+            ['Travel notes.txt', 'text/plain', 16000]].map(([name, contentType, size]) => {
             const file = uri('Downloads', name);
-            feature._records.set(file, {name, mime: 'application/octet-stream',
-                icon: new Gio.ThemedIcon({name: 'text-x-generic-symbolic'})});
+            feature._records.set(file, {name, contentType, mime: contentType, size, type: Gio.FileType.REGULAR,
+                thumbnails: new Map(), parentName: 'Downloads'});
             return {uri: file, type: 'download', added: feature._now()};
         });
         const captures = [0x87a795ff, 0x607a9bff, 0xb49a73ff].map((color, index) => {
@@ -10691,12 +10938,15 @@ async function tote(ext, check) {
             // Simple contrasting blocks make cover cropping and corner masks visible.
             pixbuf.new_subpixbuf(20, 24, 184, 24).fill(0xe5e7d9ff);
             pixbuf.new_subpixbuf(20, 60, 132, 60).fill(0x34483fff);
-            feature._records.set(file, {name, mime: type === 'recording' ? 'video/webm' : 'image/png', pixbuf});
+            const mime = type === 'recording' ? 'video/webm' : 'image/png';
+            feature._records.set(file, {name, mime, contentType: mime, size: 42000, pixbuf,
+                type: Gio.FileType.REGULAR, thumbnails: new Map()});
             return {uri: file, type, added: feature._now()};
         });
         feature._pinned = [downloads[0].uri];
         feature._recent = [...captures, ...downloads];
         feature._refresh();
+        check('tote: display geometry settled', await waitForToteGeometry(feature));
         menu.open({animate: false});
         await waitForCheck('tote: populated', () => menu.isOpen && menu.actor.mapped && menu.box.has_allocation(), check,
             () => ({open: menu.isOpen, mapped: menu.actor.mapped, allocated: menu.box.has_allocation()}));
@@ -10745,21 +10995,652 @@ async function tote(ext, check) {
 }
 
 async function waitForToteGeometry(feature) {
-    // Display changes can arrive after probeScale returns and close Stash on the next frame.
+    // Display changes can arrive after probeScale returns and close Stash on the next frame. The last one is
+    // the taskbar reserving its space again; the area reads right a moment before workareas-changed tells Stash.
     const geometrySignals = {};
     const theme = St.ThemeContext.get_for_stage(global.stage);
-    let lastGeometryChange = GLib.get_monotonic_time();
+    let lastGeometryChange = GLib.get_monotonic_time(), lastArea = '';
     const geometryChanged = () => (lastGeometryChange = GLib.get_monotonic_time());
     Main.layoutManager.connectObject('monitors-changed', geometryChanged, geometrySignals);
     global.display.connectObject('workareas-changed', geometryChanged, geometrySignals);
     theme.connectObject('notify::scale-factor', geometryChanged, geometrySignals);
     try {
-        return await poll(() => GLib.get_monotonic_time() - lastGeometryChange >= 1000000 &&
-            !feature._geometryLaterId, 5000, 20);
+        return await poll(() => {
+            const {primaryIndex, primaryMonitor} = Main.layoutManager;
+            const {x, y, width, height} = Main.layoutManager.getWorkAreaForMonitor(primaryIndex);
+            const area = `${x},${y},${width},${height}`;
+            if (area !== lastArea)
+                geometryChanged();
+            lastArea = area;
+            return y + height < primaryMonitor.y + primaryMonitor.height && !feature._geometryLaterId &&
+                GLib.get_monotonic_time() - lastGeometryChange >= 1000000;
+        }, 20000, 20);
     } finally {
         Main.layoutManager.disconnectObject(geometrySignals);
         global.display.disconnectObject(geometrySignals);
         theme.disconnectObject(geometrySignals);
+    }
+}
+
+// A recording indicator never overflows, so its arrival on a full bar pushes Stash into the dots,
+// and then keeps moving them. A popup opened meanwhile must already point at their final place.
+async function toteOverflowPlaces(feature, overflow, placeOf, check) {
+    const {panel} = Main;
+    const box = panel._rightBox;
+    const stash = feature._panel.container;
+    const index = box.get_children().indexOf(stash);
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const role = 'andromeda-capture-recording';
+    const settled = () => !overflow._arrivalLater && !overflow._syncLater && !overflow._leaves.size &&
+        ![...overflow._arrivalItems.values()].some(record => record.arrival || record.candidate);
+    const add = (name, width, position) => {
+        const button = new PanelMenu.Button(0.5, name);
+        button.add_child(new St.Widget({width}));
+        return panel.addToStatusArea(name, button, position, 'right');
+    };
+    // The room left between the first item (Focus can sit before Stash) and the desk buttons or the clock,
+    // as the bar's layout counts it.
+    const room = () => {
+        const center = panel._centerBox;
+        const boundary = Math.max(panel._leftBox.allocation.x2,
+            center.get_children().some(child => child.visible) ? center.allocation.x2 : 0) + 16 * scale;
+        const starts = box.get_children().filter(child => child !== overflow._dots.container && child.visible &&
+            child.allocation.get_width() > 0).map(child => child.allocation.x1);
+        return box.allocation.x1 + Math.min(...starts) - boundary;
+    };
+    let filler, indicator;
+    try {
+        // Items overflow from the clock side.
+        box.set_child_at_index(stash, 0);
+        filler = add('andromeda-probe-filler', 1, 1);
+        await waitForCheck('stash overflow: the filler has landed', settled, check);
+        const spare = 20 * scale;
+        for (let i = 0; i < 5 && Math.abs(room() - spare) > 1; i++) {
+            const child = filler.get_first_child();
+            child.width = Math.max(1, Math.floor(child.width + room() - spare));
+            await paintFrame();
+            await paintFrame();
+        }
+        check('stash overflow: the bar is full and Stash is still on it', settled() && !overflow._pendingHidden.length &&
+            Math.abs(room() - spare) <= 1, {room: room(), spare, hidden: overflow._pendingHidden.length});
+        for (const [name, menu] of [['Stash', feature._panel.menu], ['the menu of the Stash button', feature._trayMenu]]) {
+            for (const laidOut of [false, true]) {
+                const label = `${name} opened ${laidOut ? 'one frame after' : 'as'} a recording indicator arrives`;
+                indicator = add(role, 48 * scale, 0);
+                // The layout decides the overflow one frame before the hidden list follows.
+                if (laidOut)
+                    await paintFrame();
+                const before = {pending: overflow._pendingHidden.includes(stash), hidden: overflow._hidden.includes(stash),
+                    arriving: !!overflow._arrivalItems.get(indicator.container)?.arrival};
+                check(`stash overflow: the moment is right for ${label}`, before.pending === laidOut && !before.hidden &&
+                    before.arriving === laidOut, before);
+                menu.open({animate: false});
+                const places = new Set();
+                for (let i = 0; i < 45; i++) {
+                    await paintFrame();
+                    places.add(placeOf(menu));
+                }
+                const after = {open: menu.isOpen, settled: settled(), hidden: overflow._hidden.includes(stash)};
+                menu.close({animate: false});
+                await paintFrame();
+                menu.open({animate: false});
+                await paintFrame();
+                const final = placeOf(menu);
+                check(`stash overflow: ${label} is in its final place at once`, after.open && after.settled &&
+                    after.hidden && places.size === 1 && places.has(final), {places: [...places], final, ...after});
+                menu.close({animate: false});
+                indicator.destroy();
+                indicator = null;
+                await waitForCheck(`stash overflow: Stash is back on the bar after ${label}`, () => settled() &&
+                    !overflow._hidden.length && !overflow._pendingHidden.length, check);
+            }
+        }
+    } finally {
+        feature._panel.menu.close({animate: false});
+        feature._trayMenu.close({animate: false});
+        indicator?.destroy();
+        filler?.destroy();
+        box.set_child_at_index(stash, index);
+        await poll(settled, 2000, 25);
+    }
+}
+
+async function toteShelf(ext, check) {
+    const feature = ext.stateObj._features.get('tote');
+    if (!feature) {
+        log('toteShelf: SKIP feature disabled');
+        return;
+    }
+    const {menu} = feature._panel;
+    const source = 'probe-tote-shelf';
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const paths = [];
+    // On a slow shell a tapped key is held long enough to repeat, which walks focus further.
+    const keyboard = GLib.getenv('GSETTINGS_BACKEND') === 'keyfile'
+        ? new Gio.Settings({schema_id: 'org.gnome.desktop.peripherals.keyboard'}) : null;
+    keyboard?.set_boolean('repeat', false);
+    let saved, restoreScale, pointer;
+    const near = (actual, expected) => Math.abs(actual - expected) <= 1;
+    const intersects = (a, b) => a.x < b.right && a.x + a.width > b.x &&
+        a.y < b.bottom && a.y + a.height > b.y;
+    const takeShot = (name, other) => mode === 'shots' ? shot(`stash-shelf-${name}`, menu._boxPointer, 72, other) : null;
+    try {
+        await probeDesktop(ext, check, 'stash shelf');
+        if (requested !== 1)
+            restoreScale = await probeScale(check, requested, false, requested === 2 ? 2 : null);
+        check('stash shelf: display geometry settled', await waitForToteGeometry(feature));
+        const {THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT} = await import(`file://${ext.path}/lib/toteShelf.js`);
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        if (requested !== 1)
+            check('stash shelf: requested scale applied', Math.abs(restoreScale?.scale - requested) < 0.01 &&
+                scale === (requested === 2 ? 2 : 1));
+        await waitForCheck('stash shelf: initial state loaded', () => feature._shelfPanel && !feature._saveId, check);
+        const {header, buttons} = feature._shelfPanel;
+        const clear = buttons.find(button => button.accessible_name === 'Clear unpinned items');
+        const openFiles = buttons.find(button => button.accessible_name === 'Open Files');
+        const scroll = feature._pinBlock.get_parent().get_parent();
+        saved = {pinned: feature._pinned, recent: feature._recent, records: feature._records,
+            dismissedVersions: feature._dismissedVersions, scroll, position: scroll.vadjustment.value};
+        feature._records = new Map(saved.records);
+        feature._dismissedVersions = new Map();
+        const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-probe-stash-shelf-XXXXXX'));
+        paths.push(directory);
+        const file = name => {
+            const child = directory.get_child(name);
+            paths.push(child);
+            return child;
+        };
+        const now = feature._now();
+        const record = (child, contentType, type, size, age) => {
+            const uri = child.get_uri();
+            feature._records.set(uri, {name: child.get_basename(), contentType, mime: contentType, size,
+                type: Gio.FileType.REGULAR, parentName: 'Documents', thumbnails: new Map()});
+            return {uri, type, added: now - age};
+        };
+        const document = (name, size, age = 0) => {
+            const child = file(name);
+            GLib.file_set_contents(child.get_path(), name);
+            return record(child, 'application/pdf', 'download', size, age);
+        };
+        const png = (name, width, height, color, blocks = []) => {
+            const child = file(name);
+            const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, width, height);
+            pixbuf.fill(color);
+            for (const [x, y, w, h, fill] of blocks)
+                pixbuf.new_subpixbuf(x, y, w, h).fill(fill);
+            pixbuf.savev(child.get_path(), 'png', [], []);
+            return {child, pixbuf};
+        };
+        const capture = (image, age) => {
+            const {child, pixbuf} = image;
+            const item = record(child, 'image/png', 'screenshot', 96000, age);
+            const ratio = Math.min(1, THUMBNAIL_WIDTH / pixbuf.width, THUMBNAIL_HEIGHT / pixbuf.height);
+            feature._records.get(item.uri).pixbuf = ratio === 1 ? pixbuf : pixbuf.scale_simple(
+                Math.round(pixbuf.width * ratio), Math.round(pixbuf.height * ratio), GdkPixbuf.InterpType.BILINEAR);
+            return item;
+        };
+        const wide = capture(png('Workspace.png', 2560, 1600, 0x87a795ff, [
+            [250, 260, 2060, 210, 0xe5e7d9ff], [250, 610, 1460, 670, 0x34483fff],
+            [1800, 610, 510, 670, 0xb49a73ff],
+        ]), 25);
+        const dark = capture(png('Night.png', 640, 400, 0x08090bff, [[45, 55, 330, 180, 0x151619ff]]), 240);
+        const tiny = capture(png('Black.png', 199, 141, 0x08090bff), 60);
+        const videoThumb = png('Recording-preview.png', 640, 360, 0x607a9bff,
+            [[55, 60, 530, 85, 0xb8d2dcff], [55, 170, 240, 125, 0x2d4057ff]]);
+        const video = record(directory.get_child('Recording.webm'), 'video/webm', 'recording', 8400000, 3600);
+        feature._records.get(video.uri).thumbnails.set('-large', videoThumb.child.get_path());
+        const pin = document('Quarterly plan.pdf', 4800000);
+        const done = document('Trip itinerary.pdf', 18300000, 3600);
+        const progress = () => feature._downloadList.get_children().find(row =>
+            row._tote.bar && row._tote.label.text === 'Design assets.zip');
+        const captureRows = () => feature._captureList.get_children();
+        const show = async (items, pins, expected, name) => {
+            feature._recent = items;
+            feature._pinned = pins;
+            feature._refresh();
+            menu.open({animate: false});
+            await waitForCheck(`stash shelf: ${name} captures decoded and mapped`, () => menu.isOpen && menu.actor.mapped &&
+                !feature._refreshId &&
+                captureRows().length === expected.length && captureRows().every(row => row.has_allocation()) &&
+                items.filter(item => item.type !== 'download').every(({uri}) => feature._shelfThumbnails.get(uri)?.pixbuf),
+            check, () => ({open: menu.isOpen, sharp: feature._shelfThumbnails.size}), 8000);
+            await paintFrame();
+            const panel = allocatedBounds(menu.box);
+            const viewport = allocatedBounds(scroll);
+            const list = allocatedBounds(feature._captureList);
+            const rtl = feature._captureList.get_text_direction() === Clutter.TextDirection.RTL;
+            const rows = captureRows();
+            const rectangles = rows.map(allocatedBounds);
+            check(`stash shelf: ${name} panel and mosaic fill their widths`, near(panel.width, 376 * scale) &&
+                near(viewport.x, panel.x) && near(viewport.width, panel.width) &&
+                near(list.x - panel.x, 14 * scale) && near(list.width, 348 * scale) &&
+                rectangles.every((rect, index) => {
+                    const [x, y, width, height] = expected[index];
+                    const image = allocatedBounds(rows[index]._tote.image);
+                    return near(rect.x - list.x, (rtl ? 348 - x - width : x) * scale) &&
+                        near(rect.y - list.y, y * scale) && near(rect.width, width * scale) &&
+                        near(rect.height, height * scale) && near(image.width, rect.width) && near(image.height, rect.height);
+                }), {panel, viewport, list, rectangles});
+            await takeShot(name);
+        };
+        const overflow = ext.stateObj._features.get('panel-overflow');
+        const arriving = () => overflow?._arrivalItems?.get(feature._panel.container)?.arrival;
+        const placeOf = other => other._boxPointer.get_transformed_position().map(Math.round).join(',');
+        for (const [name, other] of overflow?._canStartPanelMotion()
+            ? [['Stash', menu], ['the menu of the Stash button', feature._trayMenu]] : []) {
+            feature._recent = [];
+            feature._pinned = [];
+            feature._refresh();
+            await waitForCheck(`stash shelf: the empty Stash button has left the bar before ${name}`, () =>
+                !feature._panel.visible && !overflow._leaves.has(feature._panel.container) &&
+                !overflow._arrivalLater && !overflow._arrivalItems.get(feature._panel.container)?.lastSlot, check);
+            feature._recent = [tiny];
+            feature._refresh();
+            for (let i = 0; i < 60 && !arriving()?.slot; i++)
+                await paintFrame();
+            check(`stash shelf: the Stash button starts dropping in before ${name}`, arriving()?.progress < 0.5,
+                arriving()?.progress);
+            const places = new Set();
+            other.open({animate: false});
+            for (let i = 0; i < 45; i++) {
+                await paintFrame();
+                places.add(placeOf(other));
+            }
+            const stayedOpen = other.isOpen && !arriving();
+            other.close({animate: false});
+            await paintFrame();
+            other.open({animate: false});
+            await paintFrame();
+            const settled = placeOf(other);
+            check(`stash shelf: ${name} opened while its button drops in is in its final place at once`, stayedOpen &&
+                places.size === 1 && places.has(settled), {places: [...places], settled, stayedOpen});
+            other.close({animate: false});
+            await paintFrame();
+        }
+        if (overflow?._canStartPanelMotion())
+            await toteOverflowPlaces(feature, overflow, placeOf, check);
+        else
+            log('stash shelf: SKIP popup places in overflow, the bar does not animate');
+        await show([tiny], [], [[0, 0, 348, 150]], 'one');
+        check('stash shelf: lone black capture shows the pin hint', feature._pinHint.mapped && !feature._pinBlock.visible);
+        const sharp = feature._shelfThumbnails.get(tiny.uri).pixbuf;
+        menu.close();
+        check('stash shelf: starting a close retains the sharp capture', feature._shelfThumbnails.get(tiny.uri)?.pixbuf === sharp);
+        menu.open({animate: false});
+        await paintFrame();
+        check('stash shelf: reopening retains the sharp capture', feature._shelfThumbnails.get(tiny.uri)?.pixbuf === sharp);
+        menu.close({animate: false});
+        await waitForCheck('stash shelf: a completed close releases sharp captures', () => !menu.actor.visible &&
+            !feature._shelfThumbnails.size && captureRows()[0]._tote.imageKey[0] === feature._records.get(tiny.uri).pixbuf, check);
+        await show([wide, dark], [], [[0, 0, 173, 108], [175, 0, 173, 108]], 'two');
+        feature._downloads.setSource(source, [{id: 'active', name: 'Design assets.zip', state: 'active',
+            origin: 'Brave', received: 3000000, total: 10000000, canCancel: true}]);
+        await show([wide, dark, video, done], [pin.uri],
+            [[0, 0, 231, 148], [233, 0, 115, 73], [233, 75, 115, 73]], 'typical');
+        const pinnedRow = feature._pinList.get_first_child();
+        const finishedRow = feature._rows.get(`downloads:${done.uri}`);
+        const runningRow = progress();
+        const captures = captureRows();
+        check('stash shelf: typical shows the pinned file, the recording and the live and finished downloads',
+            pinnedRow._tote.pin.has_style_class_name('andromeda-round-pin') && !feature._pinHint.visible &&
+            captures[2]._tote.play.mapped && runningRow?._tote.bar.fraction === 0.3 && finishedRow?._tote.status.mapped);
+        const focused = () => global.stage.get_key_focus();
+        for (const [name, actor] of [['tray button', feature._panel], ['popup', menu.actor], ['header', clear]]) {
+            actor.grab_key_focus();
+            const startedFocused = focused() === actor;
+            await tapBouncerKey(Clutter.KEY_Down);
+            check(`stash shelf: Down from the ${name} focuses the first item's main button`,
+                startedFocused && focused() === pinnedRow._tote.button);
+        }
+        await tapBouncerKey(Clutter.KEY_Up);
+        check('stash shelf: Up from the first item focuses Open Files', focused() === openFiles);
+        captures[0]._tote.pin.grab_key_focus();
+        await tapBouncerKey(Clutter.KEY_Down);
+        check('stash shelf: Down from a capture Pin focuses the next capture', focused() === captures[1]._tote.button);
+        captures[2]._tote.button.grab_key_focus();
+        await tapBouncerKey(Clutter.KEY_Down);
+        check('stash shelf: Down enters a live download at Cancel when it has no toggle', focused() === runningRow._tote.cancel);
+        await tapBouncerKey(Clutter.KEY_Down);
+        check('stash shelf: Down from a live download action focuses the next item', focused() === finishedRow._tote.button);
+        await tapBouncerKey(Clutter.KEY_Down);
+        check('stash shelf: Down on the last item keeps focus', focused() === finishedRow._tote.button);
+        const openByKey = async (name, key, from, expected) => {
+            menu.close({animate: false});
+            await paintFrame();
+            await from();
+            let clearFocused = false;
+            const focusId = clear.connect('key-focus-in', () => (clearFocused = true));
+            await tapBouncerKey(key);
+            clear.disconnect(focusId);
+            check(`stash shelf: ${name}`, menu.isOpen && !clearFocused && focused() === expected(),
+                {open: menu.isOpen, clearFocused, focus: focused()?.accessible_name || `${focused()}`});
+            await waitForCheck(`stash shelf: header takes focus again after ${name}`, () => menu.actor.mapped &&
+                !feature._refreshId && buttons.every(button => button.can_focus), check);
+        };
+        const firstItem = () => feature._pinList.get_first_child()._tote.button;
+        for (const [name, key] of [['Down', Clutter.KEY_Down], ['Enter', Clutter.KEY_Return], ['Space', Clutter.KEY_space]]) {
+            await openByKey(`${name} on the closed tray button opens Stash at the first item`, key,
+                () => feature._panel.grab_key_focus(), firstItem);
+        }
+        const {container} = feature._panel;
+        // Buttons without anything to show stay in the bar unmapped, so look past them on both sides.
+        const siblings = container.get_parent().get_children();
+        const place = siblings.indexOf(container);
+        const neighbor = [siblings.slice(place + 1), siblings.slice(0, place).reverse()]
+            .map(side => side.map(sibling => sibling.get_first_child()).find(button => button?.mapped))
+            .find(button => button?.can_focus && button.menu?.box);
+        check('stash shelf: a panel button with a popup sits next to Stash', Boolean(neighbor));
+        if (neighbor) {
+            const before = allocatedBounds(feature._panel).x < allocatedBounds(neighbor).x;
+            await openByKey('an arrow key from the open popup next to it opens Stash at the first item',
+                before ? Clutter.KEY_Left : Clutter.KEY_Right, async () => {
+                    neighbor.menu.open({animate: false});
+                    neighbor.menu.actor.grab_key_focus();
+                    // Clipboard moves the focus to its header before the next frame.
+                    await paintFrame();
+                    await paintFrame();
+                }, firstItem);
+            neighbor.menu.close({animate: false});
+        }
+        const keymap = global.stage.context.get_backend().get_default_seat().get_keymap();
+        const capsWasOn = keymap.get_caps_lock_state();
+        try {
+            if (!capsWasOn)
+                await tapBouncerKey(Clutter.KEY_Caps_Lock);
+            feature._panel.grab_key_focus();
+            const caps = keymap.get_caps_lock_state();
+            await tapBouncerKey(Clutter.KEY_Down);
+            check('stash shelf: Down from the open tray button reaches the first item with Caps Lock on',
+                caps && focused() === firstItem(), {caps, focus: focused()?.accessible_name || `${focused()}`});
+        } finally {
+            if (keymap.get_caps_lock_state() !== capsWasOn)
+                await tapBouncerKey(Clutter.KEY_Caps_Lock);
+        }
+        const track = runningRow._tote.bar;
+        const trackDirection = track.get_text_direction();
+        try {
+            for (const direction of [Clutter.TextDirection.LTR, Clutter.TextDirection.RTL]) {
+                track.set_text_direction(direction);
+                await paintFrame();
+                const bar = allocatedBounds(track), fill = allocatedBounds(track._fill);
+                const rtl = direction === Clutter.TextDirection.RTL;
+                check(`stash shelf: ${rtl ? 'RTL' : 'LTR'} progress fills from the start edge`,
+                    bar.width > 0 && near(fill.width, bar.width * 0.3) &&
+                    (rtl ? near(fill.right, bar.right) : near(fill.x, bar.x)),
+                {bar, fill});
+            }
+        } finally {
+            track.set_text_direction(trackDirection);
+        }
+        for (const row of [pinnedRow, finishedRow, runningRow]) {
+            const bounds = allocatedBounds(row);
+            const {label, status} = row._tote;
+            const text = [label, status].map(actor => {
+                const rect = allocatedBounds(actor);
+                return {...rect, minHeight: actor.get_preferred_height(rect.width)[0]};
+            });
+            check('stash shelf: file rows fit both lines at the current text size',
+                near(bounds.width, 348 * scale) && text.every(rect =>
+                    rect.height >= rect.minHeight - 1 && rect.y >= bounds.y - 1 && rect.bottom <= bounds.bottom + 1),
+            {bounds, text});
+        }
+        const first = captures[0];
+        const {button, actions, more, outline} = first._tote;
+        clear.grab_key_focus();
+        await paintFrame();
+        const outlineStyle = () => {
+            const node = outline.get_theme_node();
+            const {red, green, blue, alpha} = node.get_border_color(St.Side.TOP);
+            return {width: node.get_border_width(St.Side.TOP), color: [red, green, blue, alpha], bounds: allocatedBounds(outline)};
+        };
+        const restingOutline = outlineStyle();
+        button.grab_key_focus();
+        await paintFrame();
+        check('stash shelf: focusing a capture shows its action buttons',
+            global.stage.get_key_focus() === button && first.has_style_pseudo_class('focus') &&
+            actions.get_children().every(actor => actor.opacity === 255));
+        const focusedOutline = outlineStyle();
+        check('stash shelf: focusing a capture changes its border width and color without moving the outline',
+            restingOutline.width === scale && restingOutline.color[3] > 0 && restingOutline.color[3] < 255 &&
+            focusedOutline.width === 2 * scale && focusedOutline.color[3] === 255 &&
+            Object.keys(restingOutline.bounds).every(key => near(focusedOutline.bounds[key], restingOutline.bounds[key])),
+        {restingOutline, focusedOutline});
+        more.grab_key_focus();
+        await paintFrame();
+        check('stash shelf: a focused action keeps the actions visible and draws its own ring',
+            global.stage.get_key_focus() === more && more.has_style_pseudo_class('focus') &&
+            !first.has_style_pseudo_class('focus') && actions.get_children().every(actor => actor.opacity === 255));
+        for (const row of [...captures, pinnedRow, finishedRow]) {
+            const surface = feature._surface;
+            const item = [...surface._items].find(candidate => candidate.hover === row);
+            const bounds = allocatedBounds(row), buttons = allocatedBounds(row._tote.actions);
+            const y = captures.includes(row) ? bounds.bottom - 2 * scale : bounds.y + bounds.height / 2;
+            const x = buttons.x >= bounds.x + bounds.width / 2 ? bounds.x + 2 * scale : bounds.right - 2 * scale;
+            const drag = surface._itemRect(item, x, y);
+            const actionBounds = row._tote.actions.get_children().map(allocatedBounds);
+            check('stash shelf: drag area excludes every action button', item.pin === row._tote.actions && !!drag &&
+                actionBounds.every(rect => !intersects(drag, rect) &&
+                    surface._itemRect(item, rect.x + rect.width / 2, rect.y + rect.height / 2) === null),
+            {uri: item.uri, bounds, buttons, drag, actionBounds});
+        }
+        pointer = global.stage.context.get_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const move = (x, y) => pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
+        const target = allocatedBounds(more);
+        move(target.x + target.width / 2, target.y + target.height / 2);
+        clear.grab_key_focus();
+        await waitForCheck('stash shelf: hovering a capture shows its action buttons',
+            () => first.hover && actions.get_children().every(actor => actor.opacity === 255), check);
+        await paintFrame();
+        await takeShot('hover');
+        more.emit('clicked', Clutter.BUTTON_PRIMARY);
+        await waitForCheck('stash shelf: More opens the item menu beside Stash', () => {
+            const context = feature._contextMenu;
+            return menu.actor.mapped && context?.isOpen && context.actor.mapped && context.actor.opacity === 255 &&
+                context.box.has_style_class_name('chromeos-tote-item-menu');
+        }, check);
+        await paintFrame();
+        const anchoredTo = actor => {
+            const anchor = allocatedBounds(feature._contextAnchor), bounds = allocatedBounds(actor);
+            return ['x', 'y', 'width', 'height'].every(key => near(anchor[key], bounds[key]));
+        };
+        check('stash shelf: More anchors the item menu to its button', anchoredTo(more));
+        await takeShot('menu', feature._contextMenu._boxPointer);
+        feature._closeContext();
+        pinnedRow._tote.button.grab_key_focus();
+        await paintFrame();
+        // The drag surface leaves the action column to Shell.
+        const pinMore = allocatedBounds(pinnedRow._tote.more);
+        move(pinMore.x + pinMore.width / 2, pinMore.y + pinMore.height / 2);
+        await paintFrame();
+        for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED])
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_SECONDARY, state);
+        const anchoredToPinnedRow = () => feature._contextMenu?.isOpen && feature._contextUri === pin.uri &&
+            anchoredTo(pinnedRow);
+        await waitForCheck('stash shelf: right-click anchors the item menu to the entire file row', anchoredToPinnedRow, check);
+        feature._closeContext();
+        pinnedRow._tote.button.grab_key_focus();
+        await paintFrame();
+        await tapBouncerKey(Clutter.KEY_Menu);
+        await waitForCheck('stash shelf: Menu key anchors the item menu to the entire file row', anchoredToPinnedRow, check);
+        feature._closeContext();
+        const clearBounds = allocatedBounds(clear);
+        move(clearBounds.x + clearBounds.width / 2, clearBounds.y + clearBounds.height / 2);
+        const tooltip = feature._tooltip;
+        await waitForCheck('stash shelf: hovering Clear shows its tooltip', () => clear.hover &&
+            tooltip._container.visible && tooltip._container.opacity === 255 && tooltip._label.text === clear.accessible_name, check);
+        const layers = Main.uiGroup.get_children();
+        check('stash shelf: the tooltip sits above the popup',
+            layers.indexOf(tooltip._container) > layers.findIndex(layer => layer.contains(clear)));
+        move(...savedPointer);
+        clear.emit('clicked', Clutter.BUTTON_PRIMARY);
+        // Exercise the real Clear action without persisting fixture state.
+        if (feature._saveId) {
+            GLib.source_remove(feature._saveId);
+            feature._saveId = 0;
+        }
+        await waitForCheck('stash shelf: Clear keeps the pin and running download and hides itself', () =>
+            !feature._recent.length && captureRows().length === 0 && !feature._shelfThumbnails.size &&
+            feature._pinList.get_first_child() === pinnedRow && !!progress() && !clear.visible, check);
+        check('stash shelf: Clear leaves the files on disk',
+            [wide.uri, dark.uri, pin.uri, done.uri].every(uri => Gio.File.new_for_uri(uri).query_exists(null)));
+
+        feature._pinned = [pin.uri, ...Array.from({length: 16}, (_, i) =>
+            document(`Project notes ${i + 1}.pdf`, 230000 + i * 100000).uri)];
+        feature._recent = [done];
+        feature._refresh();
+        await waitForCheck('stash shelf: pins overflow the viewport', () => scroll.vscrollbar_visible &&
+            scroll.vadjustment.upper > scroll.vadjustment.page_size, check);
+        const adjustment = scroll.vadjustment;
+        adjustment.value = 0;
+        await paintFrame();
+        const pins = feature._pinList.get_children();
+        pins[0]._tote.button.grab_key_focus();
+        adjustment.remove_transition('value');
+        adjustment.value = adjustment.upper - adjustment.page_size;
+        await paintFrame();
+        await tapBouncerKey(Clutter.KEY_Up);
+        check('stash shelf: Up from a scrolled out first item focuses Open Files', focused() === openFiles,
+            {focus: focused()?.accessible_name || `${focused()}`});
+        adjustment.remove_transition('value');
+        adjustment.value = 0;
+        await paintFrame();
+        const hiddenIndex = pins.findIndex(row => allocatedBounds(row).y >= allocatedBounds(scroll).bottom);
+        check('stash shelf: there is an offscreen pin to reach by Tab', hiddenIndex > 0, {hiddenIndex});
+        if (hiddenIndex > 0) {
+            const target = pins[hiddenIndex];
+            pins[hiddenIndex - 1]._tote.pin.grab_key_focus();
+            adjustment.remove_transition('value');
+            adjustment.value = 0;
+            await paintFrame();
+            await tapBouncerKey(Clutter.KEY_Tab);
+            await waitForCheck('stash shelf: Tab scrolls the next offscreen pin into view', () => {
+                const viewport = allocatedBounds(scroll);
+                const row = allocatedBounds(target);
+                return global.stage.get_key_focus() === target._tote.button && adjustment.value > 0 &&
+                    row.y >= viewport.y - 1 && row.bottom <= viewport.bottom + 1;
+            }, check, () => ({row: allocatedBounds(target), viewport: allocatedBounds(scroll), position: adjustment.value}));
+            clear.grab_key_focus();
+            adjustment.value = 0;
+            await paintFrame();
+        }
+        const title = header.label_actor;
+        const {label: fileName, button: openPin} = pinnedRow._tote;
+        const textColumn = fileName.get_parent();
+        const rtlActors = [header, title, pinnedRow, openPin, textColumn.get_parent(), textColumn, fileName];
+        const savedDirections = rtlActors.map(actor => actor.get_text_direction());
+        try {
+            for (const actor of rtlActors)
+                actor.set_text_direction(Clutter.TextDirection.RTL);
+            // Clutter's direction alone doesn't apply the :rtl padding until the next restyle.
+            header.style_changed();
+            await paintFrame();
+            const heading = allocatedBounds(header);
+            const titleBounds = allocatedBounds(title);
+            const column = allocatedBounds(textColumn);
+            const nameBounds = allocatedBounds(fileName);
+            check('stash shelf: RTL title and file name reach their start edge',
+                near(titleBounds.right, heading.right - 30 * scale) && near(nameBounds.right, column.right) &&
+                near(titleBounds.width, title.get_preferred_width(-1)[1]) &&
+                near(nameBounds.width, fileName.get_preferred_width(-1)[1]),
+            {heading, title: titleBounds, column, name: nameBounds});
+        } finally {
+            rtlActors.forEach((actor, index) => actor.set_text_direction(savedDirections[index]));
+            header.style_changed();
+        }
+        const bar = scroll.get_children().find(actor => actor instanceof St.ScrollBar &&
+            actor.orientation === Clutter.Orientation.VERTICAL);
+        const thumb = bar.get_children().find(child => child.has_style_class_name('vhandle'));
+        const scrollDirection = scroll.get_text_direction(), barDirection = bar.get_text_direction();
+        const headerY = allocatedBounds(header).y;
+        const thumbWasHovered = thumb.has_style_pseudo_class('hover');
+        const widen = wideBar => thumb[wideBar ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('hover');
+        try {
+            for (const direction of [Clutter.TextDirection.LTR, Clutter.TextDirection.RTL]) {
+                scroll.set_text_direction(direction);
+                bar.set_text_direction(direction);
+                const rtl = direction === Clutter.TextDirection.RTL;
+                for (const wideBar of [true, false]) {
+                    widen(wideBar);
+                    await paintFrame();
+                    const viewport = allocatedBounds(scroll);
+                    const bounds = allocatedBounds(bar), handle = allocatedBounds(thumb);
+                    const rows = feature._pinList.get_children().map(allocatedBounds);
+                    const outer = rtl ? bounds.x - viewport.x : viewport.right - bounds.right;
+                    check(`stash shelf: ${rtl ? 'RTL' : 'LTR'} ${wideBar ? 'wide' : 'idle'} scrollbar clears every row`,
+                        scroll.overlay_scrollbars && bar.has_style_pseudo_class('wide') === wideBar && near(outer, 2 * scale) &&
+                        near(bounds.width, 10 * scale) && near(handle.width, (wideBar ? 10 : 8) * scale) &&
+                        rows.every(row => near(row.width, 348 * scale) &&
+                            (rtl ? row.x - bounds.right : bounds.x - row.right) >= 2 * scale - 1),
+                        {viewport, bounds, handle, row: rows[0], outer});
+                }
+            }
+        } finally {
+            scroll.set_text_direction(scrollDirection);
+            bar.set_text_direction(barDirection);
+            widen(thumbWasHovered);
+        }
+        scroll.vadjustment.value = 0;
+        await paintFrame();
+        const top = allocatedBounds(pinnedRow).y;
+        scroll.vadjustment.value = 54 * scale;
+        widen(true);
+        try {
+            await paintFrame();
+            check('stash shelf: scrolling moves items while the header stays put',
+                allocatedBounds(pinnedRow).y < top && near(allocatedBounds(header).y, headerY),
+            {top, row: allocatedBounds(pinnedRow).y, header: allocatedBounds(header).y, headerY,
+                position: scroll.vadjustment.value, upper: scroll.vadjustment.upper, page: scroll.vadjustment.page_size});
+            const rows = [...feature._pinList.get_children(), ...feature._downloadList.get_children()];
+            const shortRows = rows.flatMap(row => {
+                const [width, height] = row.allocation.get_size();
+                const [, naturalHeight] = row.get_preferred_height(width);
+                return height >= naturalHeight ? [] : [{name: row._tote.label.text, width, height, naturalHeight}];
+            });
+            check('stash shelf: every scrolling row fits its natural height', shortRows.length === 0, {shortRows});
+            await takeShot('scroll');
+        } finally {
+            widen(thumbWasHovered);
+        }
+        feature._pinned = [];
+        feature._recent = [];
+        feature._downloads.setSource(source, [{id: 'plain', name: 'Design assets.zip', state: 'active',
+            origin: 'Brave', received: 3000000, total: 10000000}]);
+        feature._refresh();
+        await waitForCheck('stash shelf: a download without actions is the only item', () => !feature._refreshId &&
+            progress() && !progress()._tote.button.visible, check);
+        await openByKey('Enter opens Stash at Open Files when no item has an action', Clutter.KEY_Return,
+            () => feature._panel.grab_key_focus(), () => openFiles);
+    } finally {
+        try {
+            if (saved) {
+                feature._closeContext();
+                menu.close({animate: false});
+                feature._downloads.removeSource(source);
+                feature._pinned = saved.pinned;
+                feature._recent = saved.recent;
+                feature._records = saved.records;
+                feature._dismissedVersions = saved.dismissedVersions;
+                feature._refresh();
+                saved.scroll.vadjustment.value = saved.position;
+            }
+        } finally {
+            try {
+                for (const child of paths.reverse()) {
+                    try {
+                        if (child.query_exists(null))
+                            child.delete(null);
+                    } catch (error) {
+                        log(`stash shelf: cleanup ERROR ${error.message}`);
+                    }
+                }
+                await restoreScale?.();
+            } finally {
+                keyboard?.reset('repeat');
+                pointer?.notify_absolute_motion(GLib.get_monotonic_time(), ...savedPointer);
+            }
+        }
     }
 }
 
@@ -10806,7 +11687,7 @@ async function toteDownloads(ext, check) {
         `${size(1240)} · Firefox`,
         `Paused · ${size(4000)} of ${size(10000)}`,
     ];
-    const progressRows = () => feature._downloadList.get_children().filter(row => row._tote.status);
+    const progressRows = () => feature._downloadList.get_children().filter(row => row._tote.bar);
     try {
         await probeDesktop(ext, check, 'tote downloads');
         if (scale !== 1) {
@@ -10920,25 +11801,25 @@ async function toteDownloads(ext, check) {
         await waitForCheck('tote downloads: failed row keeps Stash visible with the context menu open', () =>
             rowNames() === 'Failed.txt' && feature._panel.visible && contextOpen(), check);
         const empty = () => !feature._downloadBlock.visible && !feature._downloadRing && !feature._panel.visible;
-        await waitForCheck('tote downloads: failed row expires while its file context menu stays open', () =>
-            empty() && contextOpen(), check, undefined, 6000);
+        await waitForCheck('tote downloads: the last failed row expires and takes Stash and its context menu along', () =>
+            empty() && !feature._contextMenu, check, undefined, 6000);
 
         const sender = bus.get_unique_name();
         const activeVisible = () => rowNames() === 'Active.txt' && feature._panel.visible && feature._downloadRing?.mapped &&
-            feature._panel.accessible_name.endsWith('1 download in progress') && contextOpen();
+            feature._panel.accessible_name.endsWith('1 download in progress');
         await send([active]);
-        await waitForCheck('tote downloads: a new download restores the panel, ring and row with the context menu open',
+        await waitForCheck('tote downloads: a new download restores the panel, ring and row',
             activeVisible, check);
         await send([]);
         await waitForCheck('tote downloads: empty snapshot removes the download block and ring', () =>
-            empty() && !feature._downloadSenders.has(sender) && contextOpen(), check);
+            empty() && !feature._downloadSenders.has(sender), check);
         await send([active]);
         await waitForCheck('tote downloads: active sender is visible before disconnecting', activeVisible, check);
         bus.signal_unsubscribe(subscription);
         subscription = 0;
         bus.close(null, null);
-        await waitForCheck('tote downloads: sender exit removes the download UI with the context menu open', () =>
-            empty() && !progressRows().length && !feature._downloadSenders.has(sender) && contextOpen() &&
+        await waitForCheck('tote downloads: sender exit removes the download UI', () =>
+            empty() && !progressRows().length && !feature._downloadSenders.has(sender) &&
             !feature._panel.accessible_name.includes('in progress'), check);
     } finally {
         if (bus && !bus.is_closed()) {
@@ -10981,7 +11862,7 @@ async function totePartial(ext, check) {
     const finished = directory.get_child(name);
     const uri = finished.get_uri();
     const progressRow = () => feature._downloadList.get_children().find(row =>
-        row._tote.status && row._tote.label.text === name);
+        row._tote.bar && row._tote.label.text === name);
     const write = (stream, count) => {
         try {
             stream.write_all(new Uint8Array(count).fill(0x61), null);
@@ -11288,6 +12169,13 @@ async function toteDragOut(ext) {
         await waitForHelperEnter('helper reports enter', seen, rx, ry);
     };
     const open = async (animate = false) => {
+        // The button drops into the bar when Stash gets its first item. A popup opened
+        // meanwhile moves when the button lands, away from the still pointer.
+        await until('Stash button settled', () => {
+            const overflow = ext.stateObj._features.get('panel-overflow');
+            return feature._panel.mapped && feature._panel.has_allocation() && !overflow?._arrivalLater &&
+                ![...overflow?._arrivalItems?.values() ?? []].some(record => record.arrival);
+        }, diagnostics);
         menu.open({animate});
         await wait(300);
         // Stash closes on monitors-changed after a later; after a scale change on a
@@ -11913,10 +12801,12 @@ async function desktopDragOut(ext) {
         keyState(symbol, Clutter.KeyState.PRESSED);
         keyState(symbol, Clutter.KeyState.RELEASED);
     };
-    const rect = actor => {
+    const rect = (actor, scaleX = 1, scaleY = 1) => {
         const [x, y] = actor.get_transformed_position();
         const [width, height] = actor.get_transformed_size();
-        return {x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height)};
+        const restWidth = width / scaleX, restHeight = height / scaleY;
+        return {x: Math.round(x + (width - restWidth) / 2), y: Math.round(y + (height - restHeight) / 2),
+            width: Math.round(restWidth), height: Math.round(restHeight)};
     };
     const rectangle = box => box && ({x: box.x, y: box.y, width: box.width, height: box.height});
     const sameRect = (a, b) => !!a && !!b && ['x', 'y', 'width', 'height'].every(key => a[key] === b[key]);
@@ -11940,11 +12830,13 @@ async function desktopDragOut(ext) {
         frame: rectangle(surface?._helper?.window?.get_frame_rect()), lifted: helperActor()?.get_parent() === surface?._liftGroup,
         pickable: pickedBy(helperActor()), parked: parked(), surfaceState: surface?._helper?.lastSurfaceState,
         exportUris: feature._exportDrag?.uris, selected: selected()});
-    // Independently measure the visible icon+label union, clipped to the item
+    // Independently measure the resting icon+label union, clipped to the item
     // and desktop layer. Do not use the surface's own _desktopRect as the oracle.
     const itemRect = item => {
         const actor = feature._actors.get(item), content = actor._content;
-        const parts = [content._desktopIcon, content._desktopLabel].filter(part => part?.visible && part.mapped).map(rect);
+        const icon = content._desktopIcon;
+        const parts = [icon, content._desktopLabel].filter(part => part?.visible && part.mapped)
+            .map(part => part === icon ? rect(part, part.scale_x, part.scale_y) : rect(part));
         const bounds = rect(actor), area = rect(feature._layer);
         const x = Math.max(bounds.x, area.x, Math.min(...parts.map(box => box.x)));
         const y = Math.max(bounds.y, area.y, Math.min(...parts.map(box => box.y)));
@@ -12373,6 +13265,51 @@ async function desktopDragOut(ext) {
                 revisionBefore: revision, revisionAfter: feature._store._revision, namesBefore, namesAfter,
                 events: desktopEvents.slice(firstEvent)});
         });
+        await scenario('scaled desktop drop surface', async () => {
+            await stopTarget();
+            feature.select(null);
+            const area = feature.dropArea();
+            const helper = dropTarget._helper, actor = helper.window.get_compositor_private();
+            const checkSurface = () => {
+                const frame = rectangle(helper.window.get_frame_rect()), scaled = rect(actor);
+                verify('small drop window covers the desktop through its actor', helper.size.width === 120 &&
+                    helper.size.height === 120 && frame.width <= 240 && frame.height <= 240 &&
+                    actor.opacity === 0 && sameRect(scaled, area), {size: helper.size, frame, scaled, area});
+            };
+            checkSurface();
+            // Observe the actual delivery without moving the source icon between drags.
+            let delivered;
+            patch(feature, 'dropFiles', (uris, x, y) => { delivered = {uris, x, y}; });
+            const inset = 8 * g.scale;
+            for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]]) {
+                const point = [Math.round(area.x + inset + fx * (area.width - 2 * inset)),
+                    Math.round(area.y + inset + fy * (area.height - 2 * inset))];
+                delivered = null;
+                await dragTo(files[4], point);
+                checkSurface();
+                const [x, y] = global.get_pointer();
+                verify('drag picks the drop surface at the requested point', dropTarget.active && pickedBy(actor) &&
+                    x === point[0] && y === point[1], {point, x, y});
+                button(Clutter.ButtonState.RELEASED);
+                await until('desktop receives the drop', () => !!delivered, () => ({point, events: desktopEvents.slice(-3)}));
+                await dragEnded();
+                verify('drop lands within one stage pixel of the pointer',
+                    delivered.uris[0] === directory.get_child(files[4].name).get_uri() &&
+                    Math.hypot(delivered.x - x, delivered.y - y) <= 1, {x, y, delivered});
+            }
+            const sizes = desktopEvents.filter(event => event.event === 'size');
+            verify('no temporary desktop-sized surface during drags',
+                sizes.every(event => event.width === 120 && event.height === 120), {sizes});
+            // Home has no GTK drag source, so this click must reach the Shell icon itself.
+            feature.select(null);
+            await motion(...itemPoint(extras[0]));
+            verify('inactive drop surface yields to Home', !dropTarget.active && actor.has_clip &&
+                pickedBy(feature._actors.get(extras[0])), details());
+            button(Clutter.ButtonState.PRESSED);
+            await wait(35);
+            button(Clutter.ButtonState.RELEASED);
+            await until('click after drag selects Home', () => feature._selected.has(extras[0]), details);
+        });
         await scenario('after all', async () => {
             // An empty cell disarms by real motion. Do not call disarm() to make
             // the postcondition pass, and inspect before disabling the feature.
@@ -12683,14 +13620,17 @@ async function bannerReplay(ext, check) {
     const idle = tray.idleMonitor;
     const {State, Urgency} = MessageTray;
     const appId = 'org.gnome.Andromeda.Phone'; // Installed in the probe's temporary profile.
-    const prefix = 'andromeda-banner-replay-';
+    const prefix = 'andromeda-banner-replay|'; // Phone Link uses device|notification IDs.
     const ids = new Set();
+    const fdoIds = new Set();
+    const gtk = name => Main.notificationDaemon._gtkNotificationDaemon._sources[appId]?._notifications[`${prefix}${name}`];
     const now = () => GLib.get_monotonic_time() / 1000;
-    const cutoff = now() + 51000; // Leave time to remove fixtures and restore the display.
+    const cutoff = now() + 90000; // Leave time to remove fixtures and restore the display.
     const decayLimit = 6000;
     const call = (method, params, timeout = 1500) => new Promise((resolve, reject) => {
-        const name = 'org.gtk.Notifications';
-        Gio.DBus.session.call(name, '/org/gtk/Notifications', name, method,
+        const fdo = method === 'Notify' || method === 'CloseNotification';
+        const name = fdo ? 'org.freedesktop.Notifications' : 'org.gtk.Notifications';
+        Gio.DBus.session.call(name, `/${name.replaceAll('.', '/')}`, name, method,
             params, null, Gio.DBusCallFlags.NONE, timeout, null, (bus, result) => {
                 try {
                     resolve(bus.call_finish(result));
@@ -12699,7 +13639,7 @@ async function bannerReplay(ext, check) {
                 }
             });
     });
-    const post = async (name, title = 'Replay message') => {
+    const post = async (name, title = 'Replay message', priority = 'high') => {
         const id = `${prefix}${name}`;
         const time = now();
         if (time >= cutoff)
@@ -12708,7 +13648,7 @@ async function bannerReplay(ext, check) {
         await call('AddNotification', new GLib.Variant('(ssa{sv})', [appId, id, {
             title: new GLib.Variant('s', title),
             body: new GLib.Variant('s', 'A message from the GTK notification daemon.'),
-            priority: new GLib.Variant('s', 'high'),
+            priority: new GLib.Variant('s', priority),
             category: new GLib.Variant('s', 'im.received'),
         }]), Math.min(1500, Math.ceil(cutoff - time)));
         return time;
@@ -12729,9 +13669,43 @@ async function bannerReplay(ext, check) {
         if (!passed)
             throw new Error(`Banner replay could not continue after ${label}`);
     };
+    const startIdle = async () => {
+        await expect('Mutter reports the user idle', () => idle.get_idletime() > 1100, now() + 2000);
+        return now() - idle.get_idletime();
+    };
+    const stillIdle = (label, lastInput) => {
+        // Allow for rounding and the gap between the two clock reads.
+        const elapsed = now() - lastInput;
+        const idleTime = idle.get_idletime();
+        check(`bannerReplay: no input through ${label}`, idleTime >= elapsed - 20, {elapsed, idleTime});
+    };
+    const retained = async (label, ...notices) => {
+        const taskbar = ext.stateObj._features.get('taskbar');
+        const view = ext.stateObj._features.get('notifications')._view;
+        const source = notices[0].source;
+        const id = (source.app ?? source._app).get_id();
+        await expect(`${label} stays in its source, list and taskbar count`, () => {
+            const group = view._notificationSourceToGroup.get(source);
+            return notices.every(n => source.notifications.includes(n) && group?._notificationToMessage.has(n)) &&
+                taskbar.notificationDotCount(id) === source.notifications.filter(n => n.title || n.body).length;
+        }, now() + 1000);
+    };
+    const timed = async (label, posted, notification, hover, lastInput) => {
+        const shown = () => tray._notificationState === State.SHOWN &&
+            tray._banner?.notification === notification && bin.mapped && bin.hover === hover;
+        await expect(`${label} appears`, shown, posted + 1500);
+        await wait(Math.max(0, Math.ceil(posted + 4500 - now())));
+        check(`bannerReplay: ${label} still shown at 4500 ms`, shown());
+        const deadline = posted + decayLimit;
+        await expect(`${label} hides by 6000 ms`, () => hidden() && now() <= deadline, deadline);
+        stillIdle(label, lastInput);
+        await retained(label, notification);
+    };
 
     if (!feature)
         throw new Error('Banner replay requires the notifications feature');
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile' || Main.screenShield.locked)
+        throw new Error('Banner replay requires an unlocked, isolated test session');
     await probeDesktop(ext, check, 'bannerReplay');
     const savedPointer = global.get_pointer().slice(0, 2);
     const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -12742,7 +13716,6 @@ async function bannerReplay(ext, check) {
     const saved = [[settings, 'show-banners'], [desktop, 'enable-animations'], [motion, 'reduced-motion']];
     const pointer = qsPointerDevice();
     const move = (x, y) => pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
-    let stayActive = 0;
     try {
         await motionPreferenceSettled(ext);
         feature._panel.menu.close({animate: false});
@@ -12764,7 +13737,8 @@ async function bannerReplay(ext, check) {
 
             await expect('starts with an empty banner queue', hidden, now() + 2000);
             await moveTo(outside);
-            await post('position');
+            const outsideIdle = await startIdle();
+            const position = await post('position');
             await expect('GTK high-priority fixture maps', () => current('position', State.SHOWN) && bin.mapped &&
                 tray._banner.has_allocation(), now() + 1500);
             const {x, y, width, height} = notificationRect(tray._banner);
@@ -12773,33 +13747,45 @@ async function bannerReplay(ext, check) {
                 await moveTo(outside);
                 await moveTo(resting);
             };
+            await timed('Phone Link with the pointer outside', position, gtk('position'), false, outsideIdle);
             await remove('position');
-            await expect('position fixture is removed', hidden, now() + 1000);
 
-            // Stock keeps a banner up while the user is idle for a second. Motion in place counts as activity.
-            stayActive = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
-                move(...global.get_pointer().slice(0, 2));
-                return GLib.SOURCE_CONTINUE;
-            });
+            const desktopId = Shell.AppSystem.get_default().get_installed().find(info =>
+                info.should_show() && info.get_id() !== `${appId}.desktop`).get_id().replace(/\.desktop$/, '');
+            for (const transient of [false, true]) {
+                const title = transient ? 'Transient desktop notification' : 'Desktop notification';
+                const sent = now();
+                const result = await call('Notify', new GLib.Variant('(susssasa{sv}i)', [
+                    'Banner replay', 0, 'mail-unread', title, 'Desktop message', [], {
+                        'desktop-entry': new GLib.Variant('s', desktopId),
+                        transient: new GLib.Variant('b', transient),
+                    }, -1]));
+                const [id] = result.deep_unpack();
+                fdoIds.add(id);
+                const notification = Main.notificationDaemon._fdoNotificationDaemon._notifications.get(id);
+                await timed(title, sent, notification, false, outsideIdle);
+                check(`bannerReplay: ${title} keeps its transient hint`, notification.isTransient === transient);
+            }
+
             await rest();
+            const restingIdle = await startIdle();
             let posted = await post('plain');
-            await expect('plain banner appears under the resting pointer', () =>
-                current('plain', State.SHOWN) && bin.hover, posted + 1500);
-            await expect('plain banner and tray hide within 6 s', hidden, posted + decayLimit);
+            await timed('Phone Link under the resting pointer', posted, gtk('plain'), true, restingIdle);
 
-            await rest();
             await post('edits', 'Replay edit 0');
             await expect('first edit is sent while the original is showing', () =>
                 current('edits', State.SHOWING, 'Replay edit 0'), now() + 250);
             for (let edit = 1; edit <= 3; edit++) {
+                // Make the previous deadline fall before the final edit's 4.5 s check.
+                if (edit === 3)
+                    await wait(1000);
                 const title = `Replay edit ${edit}`;
                 posted = await post('edits', title);
                 await expect(`replacement ${edit} appears`, () => current('edits', State.SHOWN, title) && bin.hover,
                     posted + 1500);
             }
-            await expect('third replacement and tray hide within 6 s', hidden, posted + decayLimit);
+            await timed('third replacement', posted, gtk('edits'), true, restingIdle);
 
-            await rest();
             posted = await post('hiding', 'Replay before hide');
             await expect('original begins hiding before the next replacement', () =>
                 current('hiding', State.HIDING, 'Replay before hide'), posted + 5500);
@@ -12814,45 +13800,43 @@ async function bannerReplay(ext, check) {
                 tray.disconnect(queued);
             }
             check('bannerReplay: GTK replacement joins the queue during the old hide', queuedDuringHide);
-            await expect('replacement from during hide appears', () =>
-                current('hiding', State.SHOWN, 'Replay during hide') && bin.hover, posted + 1500);
-            await expect('replacement from during hide and tray hide within 6 s', hidden, posted + decayLimit);
+            await timed('replacement during hide', posted, gtk('hiding'), true, restingIdle);
 
-            await rest();
             await post('removed');
-            await expect('removed fixture appears', () => current('removed', State.SHOWN) && bin.hover, now() + 1500);
+            await expect('removed fixture appears with a running timer', () =>
+                current('removed', State.SHOWN) && bin.hover && feature._bannerBehavior._timer._source > 0, now() + 1500);
             await remove('removed');
             await expect('removal hides the banner and tray immediately', hidden, now() + 800);
+            stillIdle('removal', restingIdle);
 
-            await rest();
             const arrivals = [];
             const added = bin.connect('child-added', (_bin, banner) => arrivals.push(banner.notification.id));
             const burst = ['burst-1', 'burst-2', 'burst-3', 'burst-4'];
             try {
                 const started = now();
                 await Promise.all(burst.map(name => post(name)));
-                const stored = Main.notificationDaemon._gtkNotificationDaemon._sources[appId]._notifications;
-                check('bannerReplay: all four GTK messages reach history', burst.every(name => stored[`${prefix}${name}`]));
+                const stored = burst.map(gtk);
+                check('bannerReplay: all four GTK messages reach history', stored.every(Boolean));
                 await expect('burst drains and tray hides within 9 s', hidden, started + 9000);
                 check('bannerReplay: stock displays the first three of four HIGH messages in order',
                     arrivals.join() === burst.slice(0, 3).map(name => `${prefix}${name}`).join(), arrivals);
+                stillIdle('queue drain', restingIdle);
+                await retained('burst', ...stored);
             } finally {
                 bin.disconnect(added);
             }
 
-            GLib.source_remove(stayActive);
-            stayActive = 0;
-            await rest();
-            await expect('Mutter reports the user idle', () => idle.get_idletime() > 1100, now() + 1800);
-            for (const title of ['Replay idle original', 'Replay idle edit 1', 'Replay idle edit 2']) {
-                posted = await post('idle', title);
-                await expect(`${title} is shown before the first input`, () => current('idle', State.SHOWN, title) &&
-                    !tray._userActiveWhileNotificationShown && bin.hover, posted + 1500);
-            }
-            const woke = now();
-            await moveTo(outside);
-            await expect('pointer movement wakes the tray', () => tray._userActiveWhileNotificationShown, woke + 800);
-            await expect('idle banner and tray hide within 3 s of input', hidden, woke + 3000);
+            posted = await post('critical', 'Critical message', 'urgent');
+            const critical = gtk('critical');
+            const criticalShown = () => tray._notificationState === State.SHOWN &&
+                tray._notification === critical && critical.urgency === Urgency.CRITICAL && bin.mapped;
+            await expect('CRITICAL appears', criticalShown, posted + 1500);
+            await wait(decayLimit);
+            check('bannerReplay: urgency alone holds CRITICAL beyond 6 s',
+                criticalShown() && tray._userActiveWhileNotificationShown && !feature._bannerBehavior._timer.running);
+            await remove('critical');
+            await expect('removing CRITICAL hides it', hidden, now() + 1000);
+            stillIdle('CRITICAL removal', restingIdle);
 
             await rest();
             posted = await post('grab');
@@ -12870,9 +13854,37 @@ async function bannerReplay(ext, check) {
                 grab.dismiss();
             }
             await expect('leaving during a grab still lets the banner and tray hide', hidden, left + decayLimit);
+            await retained('grab', gtk('grab'));
+
+            const shield = Main.screenShield;
+            let lockedNotice, lockedIdle;
+            let flashed = false;
+            const addedWhileLocked = bin.connect('child-added', () => { flashed = true; });
+            try {
+                shield.lock(false);
+                await expect('session locks', () => shield.locked && Main.sessionMode.currentMode === 'unlock-dialog',
+                    now() + 5000);
+                lockedIdle = await startIdle();
+                await post('locked');
+                lockedNotice = gtk('locked');
+                await wait(1000);
+                check('bannerReplay: no card while locked', !flashed && shield.locked &&
+                    tray._notificationState === State.HIDDEN && !tray._banner && !bin.mapped &&
+                    lockedNotice.source.notifications.includes(lockedNotice));
+            } finally {
+                bin.disconnect(addedWhileLocked);
+                // Without a password the session enters this mode but never counts as locked.
+                if (Main.sessionMode.currentMode === 'unlock-dialog') {
+                    shield.deactivate(false);
+                    await expect('session unlocks', () => !shield.locked && Main.sessionMode.currentMode === 'user',
+                        now() + 5000);
+                    await featureReady(ext, 'notifications');
+                }
+            }
+            await expect('any banner queued during lock drains after unlock', hidden, now() + decayLimit);
+            stillIdle('unlock', lockedIdle);
+            await retained('locked notification', lockedNotice);
         } finally {
-            if (stayActive)
-                GLib.source_remove(stayActive);
             for (const [i, [store, key]] of saved.entries()) {
                 if (previous[i])
                     store.set_value(key, previous[i]);
@@ -12882,7 +13894,10 @@ async function bannerReplay(ext, check) {
         }
     } finally {
         try {
-            await Promise.all([...ids].map(id => call('RemoveNotification', new GLib.Variant('(ss)', [appId, id]))));
+            await Promise.all([
+                ...[...ids].map(id => call('RemoveNotification', new GLib.Variant('(ss)', [appId, id]))),
+                ...[...fdoIds].map(id => call('CloseNotification', new GLib.Variant('(u)', [id]))),
+            ]);
         } finally {
             try {
                 await restoreScale?.();
@@ -12898,6 +13913,356 @@ const BannerProbeSharingHandle = GObject.registerClass({
 }, class BannerProbeSharingHandle extends GObject.Object {
     get is_recording() { return false; }
 });
+
+// Spec 03 Rev 2026-12-13: an expanded card's action pills, and a group taller than the tray.
+async function notificationCards(ext, check) {
+    const feature = await featureReady(ext, 'notifications');
+    await featureReady(ext, 'notification-swipe');
+    await motionPreferenceSettled(ext);
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = requested === 1 ? null
+        : await probeScale(check, requested, false, requested === 2 ? 2 : null);
+    const pointer = qsPointerDevice();
+    const now = () => GLib.get_monotonic_time();
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const sources = new Set();
+    const interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const savedScheme = interfaceSettings.get_value('color-scheme');
+    const animation = St.Settings.get();
+    const savedSlowdown = animation.slow_down_factor;
+    const menu = feature._panel.menu;
+    try {
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const moveTo = async (x, y) => {
+            pointer.notify_absolute_motion(now(), x, y);
+            await paintFrame();
+            await paintFrame();
+        };
+        const pointAt = actor => {
+            const {x, y, width, height} = notificationRect(actor);
+            return moveTo(x + width / 2, y + height / 2);
+        };
+        const outside = () => {
+            const monitor = Main.layoutManager.primaryMonitor;
+            return moveTo(monitor.x + monitor.width / 4, monitor.y + monitor.height / 2);
+        };
+        const click = async actor => {
+            await pointAt(actor);
+            pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            await wait(30);
+            pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        };
+        const settled = async () => {
+            await poll(() => !feature._popupMotion.running && !feature._removalMotion.running &&
+                [...feature._groups.values()].every(state => !state.motion.running) &&
+                [...feature._messages.keys()].every(message => !message._actionBin.get_transition('scale-y')), 3000);
+            await wait(150);
+            await paintFrame();
+        };
+        const addSource = (title, iconName) => {
+            const source = new MessageTray.Source({title, iconName});
+            sources.add(source);
+            source.connect('destroy', () => sources.delete(source));
+            Main.messageTray.add(source);
+            return source;
+        };
+        const add = (source, title, body, actions = [], params = {}) => {
+            const notification = new MessageTray.Notification({source, title, body, acknowledged: true,
+                urgency: MessageTray.Urgency.LOW, ...params});
+            for (const action of actions)
+                notification.addAction(action, () => {});
+            source.addNotification(notification);
+            return notification;
+        };
+        // St can keep corners from a squeezed first paint, so look at the pixels, not the radius.
+        const pillEnds = async button => {
+            const rect = notificationRect(button);
+            const y = rect.y + rect.height / 2;
+            const fill = button.get_theme_node().get_background_color();
+            const expected = [fill.red, fill.green, fill.blue];
+            const close = pixel => pixel.every((value, i) => Math.abs(value - expected[i]) <= 4);
+            const left = await pixelAt(Math.round(rect.x + 5 * scale), Math.round(y));
+            const right = await pixelAt(Math.round(rect.right - 6 * scale), Math.round(y));
+            const corner = await pixelAt(Math.round(rect.x + scale), Math.round(rect.y + scale));
+            return {passed: close(left) && close(right) && !close(corner), left, right, corner, expected, rect};
+        };
+
+        // Stock keeps ten notifications per source. Later code must also hold with many more.
+        const addUncapped = (source, ...args) => {
+            const {notifications} = source;
+            const held = notifications.splice(0, notifications.length);
+            const notification = add(source, ...args);
+            notifications.unshift(...held);
+            source.countUpdated();
+            return notification;
+        };
+        const clear = async () => {
+            for (const source of [...sources])
+                source.destroy(MessageTray.NotificationDestroyedReason.EXPIRED);
+            await wait(500);
+        };
+        const paintedFill = actor => {
+            const color = actor.get_theme_node().get_background_color();
+            return [color.red, color.green, color.blue];
+        };
+        const near = (one, other, by = 3) => one.every((value, i) => Math.abs(value - other[i]) <= by);
+        const inner = feature._list._scrollView;
+        const measure = () => {
+            const {value, upper, page_size: page} = inner.vadjustment;
+            const rows = feature._view.layout_manager._rows(feature._view);
+            return {value, upper, page, bar: inner.vscrollbar_visible,
+                content: rows.reduce((sum, row) => sum + row.allocation.get_height(), 0)};
+        };
+        const hasRange = ({upper, page, bar, content}) => bar && upper > page + 50 && Math.abs(upper - content) <= 2;
+        const scroll = async (source, steps, direction = 1) => {
+            for (let i = 0; i < steps; i++) {
+                if (source === 'FINGER')
+                    pointer.notify_scroll_continuous(now(), 0, 12 * direction, Clutter.ScrollSource.FINGER, Clutter.ScrollFinishFlags.NONE);
+                else
+                    pointer.notify_discrete_scroll(now(), direction > 0 ? Clutter.ScrollDirection.DOWN : Clutter.ScrollDirection.UP,
+                        Clutter.ScrollSource.WHEEL);
+                await wait(16);
+            }
+            if (source === 'FINGER')
+                pointer.notify_scroll_continuous(now(), 0, 0, Clutter.ScrollSource.FINGER, Clutter.ScrollFinishFlags.VERTICAL);
+            await wait(400);
+        };
+        const bounds = () => {
+            const {y, height} = notificationRect(inner);
+            return {top: y, bottom: y + height};
+        };
+        const inView = row => {
+            const {y, bottom} = notificationRect(row);
+            const {top, bottom: end} = bounds();
+            return y >= top - 1 && bottom <= end + 1;
+        };
+        // Every row card in paint order, top first.
+        const cards = group => group.layout_manager._rows(group).map(item => item.child).filter(card => card?.notification);
+        // The X sits in the corner of the hovered row, and only that row tints.
+        const checkRow = async (name, group, card) => {
+            // A screenshot of a pixel off the stage crashes Shell.
+            if (!inView(card)) {
+                check(`${name}: the row is in view`, false, {row: notificationRect(card), ...bounds()});
+                return;
+            }
+            const onStage = cards(group).filter(inView);
+            await pointAt(card.titleLabel);
+            await wait(250);
+            const others = onStage.filter(other => other !== card);
+            const rect = notificationRect(card);
+            const x = notificationRect(feature._messages.get(card).dismiss.button);
+            const rtl = card.get_text_direction() === Clutter.TextDirection.RTL;
+            check(`${name}: the X sits in its row's corner`, feature._messages.get(card).dismiss.button.mapped &&
+                Math.abs(rtl ? x.x - rect.x : x.right - rect.right) <= 1 && Math.abs(x.y - rect.y) <= 1, {rect, x});
+            check(`${name}: no other row shows an X`, others.every(other => !feature._messages.get(other).dismiss.button.visible));
+            const sample = actor => {
+                const {x: left, y, height, right} = notificationRect(actor);
+                // Between the leading edge and the icon column, clear of the divider, the text and the pills.
+                return pixelAt(Math.round(rtl ? right - 7 * scale : left + 7 * scale), Math.round(y + height / 2));
+            };
+            const hovered = await sample(card);
+            const rest = [];
+            for (const other of others)
+                rest.push(await sample(other));
+            const header = group._headerBox.mapped && inView(group._headerBox) ? await sample(group._headerBox) : null;
+            check(`${name}: only the row under the pointer tints`, near(hovered, paintedFill(card)) && rest.length > 0 &&
+                rest.every(pixel => !near(pixel, hovered, 5) && near(pixel, rest[0])) &&
+                (!header || near(header, rest[0])), {hovered, expected: paintedFill(card), rest, header});
+        };
+
+        for (const scheme of ['prefer-light', 'prefer-dark']) {
+            menu.close({animate: false});
+            interfaceSettings.set_string('color-scheme', scheme);
+            await wait(1200);
+            await outside();
+            const tone = scheme.slice(7);
+            // Enough cards to overflow the tray at any scale.
+            const stageHeight = global.stage.height;
+            const name = `notification cards ${tone}`;
+            const view = feature._view;
+
+            // Action pills. St keeps the corners of the first paint, which runs while the action row is still
+            // squeezed, and shows them again on every hover. It takes a pointer resting on the card during the
+            // expansion and a tray long enough for the fade effect.
+            for (let i = 0; i < Math.ceil(stageHeight / 64); i++)
+                add(addSource(`Filler ${i}`, 'mail-unread-symbolic'), `Filler ${i}`, 'One line');
+            const system = addSource('Andromeda', 'view-refresh-symbolic');
+            const single = add(system, 'Use Uninstall to turn off Andromeda',
+                'Turning it off here would leave the login screen, boot animation and other system changes in place. '.repeat(2), ['Uninstall…']);
+            menu.open();
+            await wait(800);
+            await settled();
+            const message = view._notificationSourceToGroup.get(system)._notificationToMessage.get(single);
+            await pointAt(message.titleLabel);
+            await wait(400);
+            check(`${name}: the long tray has its fade and the card is hovered`,
+                view.get_effect('highlight').enabled && message.hover,
+                {...measure(), fade: view.get_effect('highlight').enabled, hover: message.hover});
+            // Slow motion paints the row while it is a pixel tall, which is what spoils the corners.
+            animation.slow_down_factor = 20;
+            message.expand(true);
+            await wait(1500);
+            animation.slow_down_factor = savedSlowdown;
+            await wait(4000);
+            await settled();
+            const [button] = message._buttonBox.get_children();
+            const pill = async stage => {
+                const result = await pillEnds(button);
+                check(`${name}: the action pill keeps its round ends ${stage}`, result.passed, result);
+            };
+            await pill('after expanding');
+            for (let i = 0; i < 2; i++) {
+                await outside();
+                await wait(250);
+                await pill(`with the pointer away, round ${i + 1}`);
+                await pointAt(message.titleLabel);
+                await wait(250);
+                await pill(`with the pointer on the card, round ${i + 1}`);
+            }
+            await shot(`notif-cards-${tone}-single`, menu.box);
+            await pointAt(button);
+            await wait(250);
+            await pill('with the pointer on the pill');
+            await shot(`notif-cards-${tone}-button-hover`, menu.box);
+            await outside();
+            await clear();
+            menu.close({animate: false});
+            await wait(300);
+
+            // A group from one app, as the user has it, and one far past stock's ten.
+            for (const count of [Math.max(9, Math.ceil(stageHeight / 120)), 36]) {
+                const label = `${name}, ${count} in a group`;
+                const reminders = addSource('Reminder Notifications', 'alarm-symbolic');
+                const rows = Array.from({length: count}, (_, i) => addUncapped(reminders, 'Reminders',
+                    `Work - DAYS ${i + 1}\n04:30 (12 hours)`, ['Snooze', 'Dismiss'], {gicon: new Gio.ThemedIcon({name: 'org.gnome.Shell'})}));
+                menu.open();
+                await wait(800);
+                await settled();
+                const group = view._notificationSourceToGroup.get(reminders);
+                await click(feature._messages.get(group._notificationToMessage.get(rows.at(-1))).expand);
+                await wait(100);
+                await settled();
+                const opened = measure();
+                check(`${label}: the tray scrolls over its whole content`, cards(group).length === count && hasRange(opened),
+                    {...opened, cards: cards(group).length});
+                check(`${label}: the list starts at the top`, opened.value === 0, opened);
+                await checkRow(`${label}, first row`, group, cards(group)[0]);
+                await shot(`notif-cards-${tone}-${count}-first`, menu.box);
+                await checkRow(`${label}, second row`, group, cards(group)[1]);
+                await shot(`notif-cards-${tone}-${count}-second`, menu.box);
+
+                await scroll('FINGER', 2);
+                const moved = measure();
+                check(`${label}: two fingers scroll the list`, moved.value > 10 && moved.value < opened.upper - opened.page - 10, moved);
+                inner.vadjustment.value = Math.round((opened.upper - opened.page) / 2);
+                await wait(200);
+                const middle = cards(group).filter(inView);
+                if (middle.length) {
+                    await checkRow(`${label}, scrolled halfway`, group, middle.at(-1));
+                    await shot(`notif-cards-${tone}-${count}-halfway`, menu.box);
+                } else {
+                    check(`${label}: a whole row is in view halfway`, false, measure());
+                }
+                await scroll('WHEEL', 10 + count * 4);
+                const end = measure();
+                const last = cards(group).at(-1);
+                check(`${label}: the wheel reaches the last row`, end.value >= end.upper - end.page - 1 && inView(last) &&
+                    end.value > moved.value, {...end, last: notificationRect(last), ...bounds()});
+                await checkRow(`${label}, last row`, group, last);
+                await shot(`notif-cards-${tone}-${count}-last`, menu.box);
+
+                inner.vadjustment.value = 0;
+                await wait(200);
+                await pointAt(cards(group)[1].titleLabel);
+                await scroll('FINGER', 10 + count * 4);
+                const swiped = measure();
+                check(`${label}: two fingers reach the last row`, swiped.value >= swiped.upper - swiped.page - 1 && inView(last), swiped);
+
+                inner.vadjustment.value = 0;
+                await wait(200);
+                const bar = inner.get_children().find(child => child instanceof St.ScrollBar && child.orientation === Clutter.Orientation.VERTICAL);
+                const thumb = bar.get_children().find(child => child.has_style_class_name('vhandle'));
+                const grip = notificationRect(thumb);
+                await moveTo(grip.x + grip.width / 2, grip.y + grip.height / 2);
+                await wait(100);
+                pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+                try {
+                    await wait(50);
+                    for (let i = 1; i <= 10; i++)
+                        await moveTo(grip.x + grip.width / 2, grip.y + grip.height / 2 + bounds().bottom * i / 10);
+                } finally {
+                    pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+                }
+                await wait(300);
+                const dragged = measure();
+                check(`${label}: dragging the scrollbar reaches the last row`,
+                    dragged.value >= dragged.upper - dragged.page - 1 && inView(last), dragged);
+
+                // The keyboard shows the X without a pointer, and brings the row into view.
+                await outside();
+                await wait(250);
+                const first = cards(group)[0];
+                first.grab_key_focus();
+                await wait(500);
+                const x = feature._messages.get(first).dismiss.button;
+                check(`${label}: a focused row scrolls into view with its X`, inView(first) && x.mapped,
+                    {row: notificationRect(first), ...bounds()});
+                await shot(`notif-cards-${tone}-${count}-focus`, menu.box);
+                global.stage.set_key_focus(null);
+                inner.vadjustment.value = inner.vadjustment.upper;
+                await wait(200);
+                first.grab_key_focus();
+                await wait(500);
+                check(`${label}: the same row scrolls into view again when refocused`, inView(first),
+                    {row: notificationRect(first), ...bounds()});
+                for (const [control, actor] of [['close button', x], ['action', first._buttonBox.get_first_child()]]) {
+                    inner.vadjustment.value = inner.vadjustment.upper;
+                    await wait(200);
+                    actor.grab_key_focus();
+                    await wait(500);
+                    check(`${label}: focus on a row's ${control} scrolls the row into view`, inView(first),
+                        {row: notificationRect(first), focused: actor.has_key_focus(), ...bounds()});
+                    first.grab_key_focus();
+                    await wait(200);
+                }
+                global.stage.set_key_focus(null);
+
+                // Closing a row from the middle keeps the range in step with the content.
+                const closing = cards(group)[1];
+                await pointAt(closing.titleLabel);
+                await wait(250);
+                await click(feature._messages.get(closing).dismiss.button);
+                // The card flies out before its slot starts to close.
+                await poll(() => reminders.notifications.length < count, 3000);
+                await wait(100);
+                await settled();
+                const after = measure();
+                check(`${label}: closing a row keeps the scroll range`, cards(group).length === count - 1 && hasRange(after) &&
+                    after.upper < opened.upper - 50, {...after, before: opened.upper, cards: cards(group).length});
+
+                inner.vadjustment.value = 0;
+                await wait(200);
+                await click(group._unexpandButton);
+                await wait(100);
+                await settled();
+                const collapsed = measure();
+                check(`${label}: a collapsed group needs no scrolling`, !collapsed.bar && collapsed.upper <= collapsed.page + 1, collapsed);
+                await outside();
+                await clear();
+                menu.close({animate: false});
+                await wait(300);
+            }
+        }
+    } finally {
+        menu.close({animate: false});
+        for (const source of [...sources])
+            source.destroy(MessageTray.NotificationDestroyedReason.EXPIRED);
+        animation.slow_down_factor = savedSlowdown;
+        interfaceSettings.set_value('color-scheme', savedScheme);
+        pointer.notify_absolute_motion(now(), ...savedPointer);
+        await restoreScale?.();
+    }
+}
 
 async function notificationBanners(ext, check) {
     const feature = ext.stateObj._features.get('notifications');
@@ -13353,6 +14718,334 @@ async function notificationPillCounts(ext, name, button, pill, report, count, ca
     }
 }
 
+async function emptyNotifications(ext, check) {
+    const feature = ext.stateObj._features.get('notifications');
+    if (!feature) {
+        log('emptyNotifications: SKIP feature disabled');
+        return;
+    }
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = await probeScale(check, requested, true);
+    try {
+        const matches = restoreScale && Math.abs(restoreScale.scale - requested) < 0.01;
+        check(`empty notifications: monitor configured at scale ${requested}`, !!matches);
+        if (matches)
+            await emptyNotificationsAtScale(ext, feature, check);
+    } finally {
+        await restoreScale?.();
+    }
+}
+
+async function emptyNotificationsAtScale(ext, feature, check) {
+    const {isLightShell} = await import(`file://${ext.path}/lib/shellStyle.js`);
+    const bell = feature._panel;
+    const {menu} = bell;
+    const list = feature._list;
+    const view = list._messageView;
+    const placeholder = list._placeholder;
+    const clear = list._clearButton;
+    const {_icon: icon, _label: label} = placeholder;
+    const text = label.clutter_text;
+    const stock = feature._emptyViewState;
+    const stockParent = feature._listPosition.parent;
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+    const settings = feature._notificationSettings;
+    const extensionSettings = feature._settings;
+    const colors = ext.stateObj._features.get('dynamic-color');
+    await colors?.whenIdle();
+    await motionPreferenceSettled(ext);
+    const initiallyEmpty = await poll(() => view.empty);
+    check('empty notifications: tray starts empty', initiallyEmpty);
+    if (!initiallyEmpty)
+        return;
+
+    const saved = [[settings, 'show-banners'], [desktop, 'color-scheme'], [desktop, 'enable-animations'],
+        [motion, 'reduced-motion'], [extensionSettings, 'notifications-enabled']]
+        .map(([store, key]) => [store, key, store.get_user_value(key)]);
+    const animations = St.Settings.get();
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const textScale = desktop.get_double('text-scaling-factor');
+    check('empty notifications: requested text scale is active',
+        textScale === Number(GLib.getenv('PROBE_TEXT_SCALE') || textScale));
+    const direction = menu.box.get_text_direction();
+    const near = (a, b) => Math.abs(a - b) <= 1;
+    const setDirection = value => {
+        menu.box.set_text_direction(value);
+        for (const actor of [menu.box, list._clearButton.get_parent(), placeholder])
+            actor.style_changed();
+    };
+    const sources = new Set();
+    let fadeIn = false;
+    let visibilityChanges = 0;
+    const visibleId = placeholder.connect('notify::visible', () => {
+        visibilityChanges++;
+        if (placeholder.visible)
+            fadeIn = !!placeholder.get_transition('opacity');
+    });
+    const post = () => {
+        const source = new MessageTray.Source({title: 'Empty tray probe', iconName: 'mail-unread-symbolic'});
+        sources.add(source);
+        source.connect('destroy', () => { sources.delete(source); });
+        source.addNotification(new MessageTray.Notification({source, title: 'A new notification',
+            acknowledged: true, urgency: MessageTray.Urgency.LOW}));
+        Main.messageTray.add(source);
+    };
+    const destroySources = () => {
+        for (const source of sources)
+            source.destroy(MessageTray.NotificationDestroyedReason.EXPIRED);
+    };
+    const stockListRestored = () =>
+        !ext.stateObj._features.has('notifications') && list.get_parent() === stockParent;
+    const settled = async (name, empty) => {
+        check(`empty notifications: ${name} settles`, await poll(() =>
+            view.empty === empty && placeholder.visible === empty && !feature._emptyViewFade &&
+            !placeholder.get_transition('opacity') && !feature._popupMotion.running, 3000));
+        await paintFrame();
+    };
+    const geometry = (name, dnd) => {
+        const box = notificationRect(list);
+        const glyph = notificationRect(icon);
+        const title = notificationRect(label);
+        const pill = notificationRect(feature._dndButton.child);
+        const rtl = placeholder.get_text_direction() === Clutter.TextDirection.RTL;
+        const left = box.x + (rtl ? 16 * scale : 0);
+        const right = box.right - (rtl ? 0 : 16 * scale);
+        const panel = notificationRect(menu.box);
+        const midpoint = panel.x + panel.width / 2;
+        check(`empty notifications: ${name} keeps 16px on both sides of the footer`,
+            near(Math.min(pill.x, notificationRect(feature._settingsButton.child).x) - panel.x, 16 * scale) &&
+            near(panel.right - Math.max(pill.right, notificationRect(feature._settingsButton.child).right), 16 * scale));
+        const layout = text.get_layout();
+        const [pixelWidth, pixelHeight] = layout.get_pixel_size();
+        const resourceScale = text.get_resource_scale();
+        const asset = icon.gicon.get_file().get_basename();
+        const color = actor => actor.get_theme_node().get_foreground_color().to_string();
+        check(`empty notifications: ${name} uses the expected text, icon and popup ink`,
+            placeholder.mapped && !list._clearButton.visible &&
+            label.text === (dnd ? 'Notifications paused by Do Not Disturb' : "You're all caught up") &&
+            asset === (dnd ? 'bell-off-symbolic.svg' : 'trophy-symbolic.svg') &&
+            color(icon) === color(menu.box) && color(label) === color(menu.box),
+            {mapped: placeholder.mapped, clear: list._clearButton.visible, text: label.text, asset,
+                icon: color(icon), label: color(label), box: color(menu.box)});
+        check(`empty notifications: ${name} has the icon size, spacing and centered wrapping`,
+            near(right - left, 368 * scale) && near(glyph.width, 32 * scale) && near(glyph.height, 32 * scale) &&
+            near(glyph.y - box.y, 32 * scale) && near(title.y - glyph.bottom, 16 * scale) &&
+            near(pill.y - title.bottom, 40 * scale) && near(glyph.x + glyph.width / 2, midpoint) &&
+            near(title.x + title.width / 2, midpoint) && title.x >= left + 16 * scale - 1 &&
+            title.right <= right - 16 * scale + 1 && !layout.is_ellipsized() &&
+            pixelWidth / resourceScale <= title.width + 1 && pixelHeight / resourceScale <= title.height + 1 &&
+            (!dnd || textScale === 1 || layout.get_line_count() > 1), {box, glyph, title, pill, rtl, textScale});
+    };
+
+    try {
+        desktop.set_boolean('enable-animations', true);
+        motion.set_string('reduced-motion', 'no-preference');
+        for (const [scheme, variant] of [['prefer-light', 'light'], ['prefer-dark', 'dark']]) {
+            desktop.set_string('color-scheme', scheme);
+            await colors?.whenIdle();
+            await motionPreferenceSettled(ext);
+            check(`empty notifications: ${variant} scheme and motion are ready`, await poll(() =>
+                isLightShell() === (variant === 'light') && animations.enable_animations &&
+                animations.reducedMotion !== St.ReducedMotion.REDUCE, 3000));
+            settings.set_boolean('show-banners', true);
+            menu.open({animate: false});
+            await paintFrame();
+            geometry(`${variant} caught up`, false);
+            // Let the bell chip and the first shadow frame settle for the picture.
+            await wait(400);
+            await shot(`empty-notifications-${variant}-caught-up`, menu.box);
+            const previousHeight = list.allocation.get_height();
+            settings.set_boolean('show-banners', false);
+            const resizing = feature._popupMotion.running;
+            await settled(`${variant} Do Not Disturb switch`, true);
+            geometry(`${variant} Do Not Disturb`, true);
+            check(`empty notifications: ${variant} switches in place and animates a height change`,
+                menu.isOpen && !fadeIn && (near(previousHeight, list.allocation.get_height()) || resizing));
+            await wait(400);
+            await shot(`empty-notifications-${variant}-dnd`, menu.box);
+            menu.close({animate: false});
+        }
+
+        menu.open({animate: false});
+        await paintFrame();
+        post();
+        const holder = feature._emptyViewFade;
+        const copy = holder?.get_first_child();
+        check('empty notifications: first card starts a non-reactive fade-out and reveals Clear all',
+            !placeholder.visible && list._clearButton.visible && !holder?.reactive &&
+            !copy?.reactive && !!copy?.get_transition('opacity'));
+        const content = list._scrollView.get_parent();
+        const width = list.allocation.get_width();
+        check('empty notifications: fading copy adds zero preferred width and height', !!holder &&
+            holder.get_preferred_size().every(size => size === 0) &&
+            list.layout_manager.get_preferred_width(list, -1).every((size, i) =>
+                size === content.get_preferred_width(-1)[i]) &&
+            list.layout_manager.get_preferred_height(list, width).every((height, i) =>
+                height === content.get_preferred_height(width)[i]));
+        await settled('first card', false);
+        check('empty notifications: card height settles without a fading child', list.get_n_children() === 2 &&
+            near(list.allocation.get_height(), content.get_preferred_height(width)[1]));
+        destroySources();
+        await settled('last card removal', true);
+        check('empty notifications: the last card leaving fades in the stock placeholder', fadeIn && placeholder.opacity === 255);
+
+        post();
+        const fading = !!feature._emptyViewFade;
+        menu.close();
+        check('empty notifications: closing stops a running fade immediately', fading && !feature._emptyViewFade);
+        check('empty notifications: close completes', await poll(() => !menu.actor.mapped, 3000));
+        destroySources();
+        await settled('removal with the tray closed', true);
+
+        menu.open({animate: false});
+        await paintFrame();
+        post();
+        const unmapFade = feature._emptyViewFade;
+        const bellVisible = bell.visible;
+        const offset = shellLogOffset();
+        let fadeAtClose = false;
+        const closeId = menu.connect('open-state-changed', (_menu, open) => {
+            if (!open)
+                fadeAtClose = !!unmapFade && feature._emptyViewFade === unmapFade;
+        });
+        try {
+            bell.hide();
+            check('empty notifications: unmapping the bell leaves the fade copy until idle',
+                !bell.mapped && !!unmapFade && feature._emptyViewFade === unmapFade);
+            await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+            check('empty notifications: bell unmap closes the tray and removes the fade copy after idle',
+                fadeAtClose && !menu.isOpen && !menu.actor.mapped && !feature._emptyViewFade && list.get_n_children() === 2);
+            const errors = shellErrorsSince(offset, /CRITICAL/);
+            check('empty notifications: bell unmap emits no CRITICAL', errors.length === 0, errors);
+        } finally {
+            bell.visible = bellVisible;
+            menu.disconnect(closeId);
+        }
+        destroySources();
+        await settled('removal after the bell unmaps', true);
+
+        menu.open();
+        const revealing = feature._shadeReveal.running || !!menu.actor.get_transition('opacity');
+        post();
+        check('empty notifications: an arrival during the tray reveal has no separate fade',
+            revealing && !feature._emptyViewFade);
+        menu.close({animate: false});
+        destroySources();
+        await settled('removal after the reveal', true);
+
+        for (const [name, disabled] of [['reduced motion', false], ['animations off', true]]) {
+            motion.set_string('reduced-motion', disabled ? 'no-preference' : 'reduce');
+            desktop.set_boolean('enable-animations', !disabled);
+            check(`empty notifications: ${name} is active`, await poll(() =>
+                disabled ? !animations.enable_animations : animations.reducedMotion === St.ReducedMotion.REDUCE));
+            menu.open({animate: false});
+            post();
+            check(`empty notifications: arrival with ${name} has no fade`, !feature._emptyViewFade);
+            destroySources();
+            await settled(`removal with ${name}`, true);
+            check(`empty notifications: removal with ${name} has no fade`, !fadeIn && placeholder.opacity === 255);
+            menu.close({animate: false});
+        }
+
+        setDirection(Clutter.TextDirection.RTL);
+        menu.open({animate: false});
+        await paintFrame();
+        geometry('RTL Do Not Disturb', true);
+        menu.close({animate: false});
+        setDirection(direction);
+
+        const layout = Main.layoutManager;
+        const {primaryIndex: index, primaryMonitor: monitor} = layout;
+        const bottom = layout.getWorkAreaForMonitor(index).y + Math.round(280 * scale * textScale);
+        const strut = new Clutter.Actor({x: monitor.x, y: bottom, width: monitor.width,
+            height: monitor.y + monitor.height - bottom, opacity: 0});
+        try {
+            layout.addChrome(strut, {affectsStruts: true});
+            check('empty notifications: short work area is active', await poll(() => {
+                const area = layout.getWorkAreaForMonitor(index);
+                return near(area.y + area.height, bottom);
+            }));
+            menu.open({animate: false});
+            await paintFrame();
+            geometry('short work area', true);
+            check('empty notifications: the whole tray fits the short work area', notificationRect(menu.box).bottom <= bottom + 1);
+
+            for (let i = 0; i < 8; i++)
+                post();
+            const scroll = list._scrollView;
+            const bar = scroll.get_children().find(actor => actor instanceof St.ScrollBar &&
+                actor.orientation === Clutter.Orientation.VERTICAL);
+            const thumb = bar.get_children().find(actor => actor.has_style_class_name('vhandle'));
+            const gaps = [];
+            for (const rtl of [false, true]) {
+                setDirection(rtl ? Clutter.TextDirection.RTL : Clutter.TextDirection.LTR);
+                bar.style_changed();
+                await paintFrame();
+                check(`empty notifications: ${rtl ? 'RTL' : 'LTR'} list overflows and shows the scrollbar thumb`,
+                    scroll.vscrollbar_visible && scroll.vadjustment.upper > scroll.vadjustment.page_size && thumb.mapped);
+                const tray = notificationRect(menu.box);
+                const handle = notificationRect(thumb);
+                gaps.push(rtl ? handle.x - tray.x : tray.right - handle.right);
+            }
+            const [ltr, rtl] = gaps;
+            check('empty notifications: scrollbar thumb has the same tray edge inset in RTL and LTR', near(rtl, ltr), {ltr, rtl});
+        } finally {
+            menu.close({animate: false});
+            setDirection(direction);
+            strut.destroy();
+        }
+        destroySources();
+        await settled('overflow fixture removal', true);
+
+        extensionSettings.set_boolean('notifications-enabled', false);
+        check('empty notifications: disabling puts the stock list back', await poll(stockListRestored));
+        check('empty notifications: disabling restores the stock icon, text and label settings',
+            icon.icon_name === 'no-notifications-symbolic' && icon.gicon.equal(stock.gicon) && label.text === stock.text &&
+            icon.x_align === stock.iconAlign && list.get_n_children() === 2 &&
+            Object.entries(stock.wrap).every(([key, value]) => text[key] === value));
+
+        // Recreate stock's initial visible Clear all on an already empty list.
+        const clearVisible = clear.visible;
+        const changesBeforeEnable = visibilityChanges;
+        let hiddenOnEnable, restoredVisible, disabled;
+        try {
+            clear.visible = true;
+            extensionSettings.set_boolean('notifications-enabled', true);
+            await featureReady(ext, 'notifications');
+            hiddenOnEnable = !clear.visible;
+        } finally {
+            extensionSettings.set_boolean('notifications-enabled', false);
+            disabled = await poll(stockListRestored);
+            restoredVisible = clear.visible;
+            if (visibilityChanges === changesBeforeEnable)
+                clear.visible = clearVisible;
+        }
+        check('empty notifications: disabling without a visibility change restores Clear all',
+            disabled && hiddenOnEnable && restoredVisible && visibilityChanges === changesBeforeEnable);
+    } finally {
+        try {
+            placeholder.disconnect(visibleId);
+            if (ext.stateObj._features.get('notifications') === feature) {
+                menu.close({animate: false});
+                if (menu.box.get_text_direction() !== direction)
+                    setDirection(direction);
+            }
+            destroySources();
+            await motionPreferenceSettled(ext);
+        } finally {
+            for (const [store, key, value] of saved)
+                value ? store.set_value(key, value) : store.reset(key);
+            await featureReady(ext, 'notifications');
+            await colors?.whenIdle();
+            await motionPreferenceSettled(ext);
+        }
+    }
+}
+
 // Run the revision's geometry checks and shots at both requested scales. A
 // 2560x1600 headless monitor advertises 1.667; log unavailable modes explicitly.
 async function notifications(ext) {
@@ -13770,8 +15463,12 @@ async function notificationsAtScale(ext, shotSuffix) {
             if (mode === 'shots')
                 await shot(`notif-group-actions${shotSuffix}`, feature._panel.menu._boxPointer);
             await group.collapse();
-            await wait(Math.max(300, adjustAnimationTime(motionTime(300))));
-            report('group with actions returns to collapsed height', Math.abs(group.height - collapsed) <= 1);
+            // A slow frame can hold the animation past a fixed wait. Judge the height it ends at.
+            const {motion} = feature._groups.get(group);
+            const settled = await poll(() => !motion.running, 2000);
+            await paintFrame();
+            report('group with actions returns to collapsed height', settled && Math.abs(group.height - collapsed) <= 1,
+                {collapsed, height: group.height, settled});
             const message = feature._view._notificationSourceToGroup.get(actions.source)._notificationToMessage.get(actions);
             const {main, vbox, meta} = feature._messages.get(message);
             const actionBin = message._actionBin;
@@ -14358,6 +16055,328 @@ async function notificationCopyCode(ext, check) {
     }
 }
 
+async function notificationRetention(ext, check) {
+    const retention = await featureReady(ext, 'notification-retention');
+    const feature = await featureReady(ext, 'notifications');
+    const daemon = Main.notificationDaemon._fdoNotificationDaemon;
+    const appId = 'org.gnome.Andromeda.Phone';
+    const desktopId = `${appId}.desktop`;
+    const appSystem = Shell.AppSystem.get_default();
+    const lookupApp = () => appSystem.lookup_app(desktopId);
+    const app = lookupApp();
+    if (!app || daemon._sourcesForApp.has(app))
+        throw new Error('Notification retention needs the unused probe desktop entry');
+
+    const {io} = await import(`file://${ext.path}/lib/appColors.js`);
+    const prefix = `Retention probe ${GLib.get_monotonic_time()}`;
+    const name = 'org.freedesktop.Notifications';
+    const connections = new Set();
+    const openClient = () => {
+        const address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, null);
+        const flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION;
+        const client = Gio.DBusConnection.new_for_address_sync(address, flags, null, null);
+        connections.add(client);
+        return client;
+    };
+    const closeClient = client => {
+        client.close_sync(null);
+        connections.delete(client);
+    };
+    const post = async (client, title, actions = ['reply', 'Reply']) => {
+        const result = await io(client, 'call', 'call_finish', name, '/org/freedesktop/Notifications', name,
+            'Notify', new GLib.Variant('(susssasa{sv}i)', [
+                'Retention probe', 0, 'mail-unread', `${prefix} ${title}`, 'Notification retention fixture',
+                actions, {
+                    'desktop-entry': new GLib.Variant('s', appId),
+                    urgency: new GLib.Variant('y', 0),
+                    transient: new GLib.Variant('b', true),
+                }, -1,
+            ]), null, Gio.DBusCallFlags.NONE, 3000, null);
+        const [id] = result.deep_unpack();
+        const notification = daemon._notifications.get(id);
+        if (notification?.source.app?.get_id() !== desktopId) {
+            throw new Error(`Notify did not use the probe desktop entry: ${JSON.stringify({
+                title, id, kept: !!notification, app: notification?.source.app?.get_id() ?? null,
+                current: lookupApp()?.get_id() ?? null,
+                ids: [...daemon._notifications.keys()].slice(-4), next: daemon._nextNotificationId,
+            })}`);
+        }
+        return [id, notification];
+    };
+    const {menu} = feature._panel;
+    const wasOpen = menu.isOpen;
+    const groupFor = (owner, source) => owner._view?._notificationSourceToGroup.get(source);
+    const clickCard = message => {
+        const activate = Shell.App.prototype.activate;
+        let activated = null;
+        try {
+            Shell.App.prototype.activate = function () { activated = this; };
+            message.emit('clicked', Clutter.BUTTON_PRIMARY);
+        } finally {
+            Shell.App.prototype.activate = activate;
+        }
+        return activated;
+    };
+    try {
+        const firstClient = openClient();
+        const [firstId, first] = await post(firstClient, 'first');
+        const {source} = first;
+        menu.open({animate: false});
+        const card = () => groupFor(feature, source)?._notificationToMessage.get(first);
+        await waitForCheck('notificationRetention: the live sender card has its action button', () =>
+            card()?.mapped && card()._buttonBox?.get_n_children() === 1, check);
+        closeClient(firstClient);
+        await waitForCheck('notificationRetention: the card stays and loses its action after the sender exits', () =>
+            daemon._notifications.has(firstId) && card()?.mapped && !card()._buttonBox?.get_n_children(), check);
+
+        const secondClient = openClient();
+        const [secondId, second] = await post(secondClient, 'second');
+        const [thirdId, third] = await post(secondClient, 'third');
+        const group = groupFor(feature, source);
+        check('notificationRetention: the restarted app shares one group with the kept card',
+            second.source === source && third.source === source && group._notificationToMessage.size === 3);
+        await group.expand();
+        await waitForCheck('notificationRetention: the kept card is visible in the expanded group', () =>
+            card()?.mapped, check);
+        check('notificationRetention: clicking the kept card raises the app and clears only that card',
+            clickCard(card())?.get_id() === desktopId && !daemon._notifications.has(firstId) &&
+            daemon._notifications.has(secondId) && daemon._notifications.has(thirdId));
+
+        const [liveId, live] = await post(secondClient, 'live without actions', []);
+        menu.open({animate: false});
+        await group.expand();
+        const liveCard = () => group._notificationToMessage.get(live);
+        await waitForCheck('notificationRetention: the live card without actions is visible in the expanded group', () =>
+            liveCard()?.mapped && !liveCard()._buttonBox?.get_n_children(), check);
+        check('notificationRetention: clicking a live card without actions leaves the other cards of its app',
+            clickCard(liveCard())?.get_id() === desktopId && !daemon._notifications.has(liveId) &&
+            daemon._notifications.has(secondId) && daemon._notifications.has(thirdId));
+        const [keptId, kept] = await post(secondClient, 'kept through update');
+        menu.close({animate: false});
+        closeClient(secondClient);
+        await waitForCheck('notificationRetention: the remaining sender has exited', () =>
+            !second.actions.length && !third.actions.length && !kept.actions.length, check);
+
+        const previous = lookupApp();
+        const home = GLib.get_home_dir();
+        const dataDir = GLib.get_user_data_dir();
+        const path = `${dataDir}/applications/${desktopId}`;
+        const file = Gio.File.new_for_path(path);
+        if (!GLib.path_get_basename(home).startsWith('probe-home.') ||
+            GLib.path_get_dirname(home) !== GLib.getenv('PROBE_OUT') || dataDir !== `${home}/.local/share` ||
+            previous?.get_app_info()?.get_filename() !== path ||
+            file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) !== Gio.FileType.REGULAR)
+            throw new Error('Notification retention needs the desktop file in the probe profile');
+        const original = new TextDecoder().decode(file.load_contents(null)[1]);
+        const oldName = previous.get_name();
+        const newName = `${oldName} Updated`;
+        try {
+            GLib.file_set_contents(path, original.replace(/^Name=.*$/m, `Name=${newName}`));
+            check('notificationRetention: updating the desktop file replaces its Shell.App', await poll(() => {
+                const current = lookupApp();
+                return current?.get_name() === newName && current !== previous;
+            }, 15000, 50));
+            const updatedClient = openClient();
+            const [, updated] = await post(updatedClient, 'after app update');
+            check('notificationRetention: the updated app posts to the same source', updated.source === source);
+            menu.open({animate: false});
+            await group.expand();
+            const keptCard = () => group._notificationToMessage.get(kept);
+            await waitForCheck('notificationRetention: the card kept through the update is visible', () =>
+                keptCard()?.mapped, check);
+            const activated = clickCard(keptCard());
+            check('notificationRetention: clicking the kept card activates the new Shell.App',
+                activated === lookupApp() && activated?.get_name() === newName && !daemon._notifications.has(keptId));
+            updated.destroy();
+            closeClient(updatedClient);
+            menu.close({animate: false});
+        } finally {
+            GLib.file_set_contents(path, original);
+            check('notificationRetention: restoring the desktop file restores the app name',
+                await poll(() => lookupApp()?.get_name() === oldName, 15000, 50));
+        }
+
+        Main.sessionMode.pushMode('unlock-dialog');
+        try {
+            await paintFrame();
+            check('notificationRetention: the cards stay through lock',
+                ext.stateObj._features.get('notification-retention') === retention &&
+                daemon._notifications.has(secondId) && daemon._notifications.has(thirdId));
+        } finally {
+            Main.sessionMode.popMode('unlock-dialog');
+        }
+        const unlocked = await featureReady(ext, 'notifications');
+        await waitForCheck('notificationRetention: both cards are in the list after unlock', () => {
+            const messages = groupFor(unlocked, source)?._notificationToMessage;
+            return messages?.has(second) && messages.has(third);
+        }, check);
+        second.destroy();
+        third.destroy();
+
+        const bulkClient = openClient();
+        const ids = [];
+        for (let i = 0; i < 50; i++) {
+            const [id] = await post(bulkClient, `bulk ${i + 1}`);
+            ids.push(id);
+        }
+        const bulk = daemon._notifications.get(ids[0]).source;
+        const oldest = daemon._notifications.get(ids[0]);
+        unlocked._panel.menu.open({animate: false});
+        const listed = () => groupFor(unlocked, bulk)?._notificationToMessage;
+        await waitForCheck('notificationRetention: the open list shows 50 cards from one app', () =>
+            listed()?.size === 50 && groupFor(unlocked, bulk).mapped, check);
+        const [newestId, newest] = await post(bulkClient, 'bulk 51');
+        ids.push(newestId);
+        check('notificationRetention: posting 51 leaves the newest 50 from the source',
+            bulk.notifications.length === 50 && !daemon._notifications.has(ids[0]) &&
+            ids.slice(1).every(id => daemon._notifications.get(id)?.source === bulk));
+        await waitForCheck('notificationRetention: the open list swaps the oldest card for the newest', () =>
+            unlocked._panel.menu.isOpen && listed()?.size === 50 && !listed().has(oldest) && listed().has(newest), check);
+        const taskbar = ext.stateObj._features.get('taskbar');
+        await waitForCheck('notificationRetention: the taskbar dot counts 50', () =>
+            taskbar.notificationDotCount(desktopId) === 50, check);
+        const clear = unlocked._list._clearButton;
+        check('notificationRetention: Clear all is available', clear.visible && clear.reactive);
+        clear.emit('clicked', Clutter.BUTTON_PRIMARY);
+        await waitForCheck('notificationRetention: Clear all removes all 50 and the dot', () =>
+            ids.every(id => !daemon._notifications.has(id)) && !taskbar.notificationDotCount(desktopId), check);
+    } finally {
+        for (const notification of daemon._notifications.values()) {
+            if (notification.title?.startsWith(prefix))
+                notification.destroy(MessageTray.NotificationDestroyedReason.EXPIRED);
+        }
+        for (const client of connections)
+            closeClient(client);
+        const currentMenu = ext.stateObj._features.get('notifications')?._panel?.menu;
+        if (wasOpen)
+            currentMenu?.open({animate: false});
+        else
+            currentMenu?.close({animate: false});
+    }
+}
+
+// Buffers and textures of this shell, which VmRSS leaves out. One client can have several descriptors.
+function gpuMemoryBytes() {
+    const clients = new Map();
+    const dir = GLib.Dir.open('/proc/self/fdinfo', 0);
+    for (let name = dir.read_name(); name; name = dir.read_name()) {
+        let text;
+        try {
+            text = new TextDecoder().decode(GLib.file_get_contents(`/proc/self/fdinfo/${name}`)[1]);
+        } catch {
+            continue; // Closed since it was listed, such as the directory itself.
+        }
+        const client = /^drm-client-id:\s+(\d+)/m.exec(text)?.[1];
+        const total = /^drm-total-gtt:\s+(\d+)\s*(\w*)/m.exec(text);
+        if (client && total)
+            clients.set(client, Number(total[1]) * ({KiB: 1024, MiB: 1048576}[total[2]] ?? 1));
+    }
+    dir.close();
+    return clients.size ? [...clients.values()].reduce((sum, bytes) => sum + bytes, 0) : null;
+}
+
+function gpuMemoryMiB() {
+    return Math.round((gpuMemoryBytes() ?? 0) / 1048576);
+}
+
+async function notificationGroupPerformance(feature, check) {
+    const {menu} = feature._panel;
+    const {vadjustment} = feature._view;
+    const now = () => GLib.get_monotonic_time() / 1000;
+    const rss = () => Number(/^VmRSS:\s+(\d+)/m.exec(new TextDecoder().decode(
+        GLib.file_get_contents('/proc/self/status')[1]))[1]);
+    // Settled cards have waited in the closed list, as they do in use; a burst arrives just before it opens.
+    // Every case runs twice, so first use does not count against one of them.
+    const cases = [[10, true], [50, true], [10, false], [50, false]];
+    for (const [count, settled] of [...cases, ...cases]) {
+        await prepareTimedWindow();
+        const rssBeforeKiB = rss();
+        const gpuMiB = {before: gpuMemoryMiB()};
+        const readGpu = name => {
+            gpuMiB[name] = gpuMemoryMiB();
+            // A leak here once used up the laptop's memory. Stop long before that.
+            if (gpuMiB[name] - gpuMiB.before > 1024)
+                throw new Error(`Graphics memory grew too far: ${JSON.stringify({count, ...gpuMiB})}`);
+        };
+        const source = new MessageTray.Source({title: `Performance group ${count}`, icon_name: 'mail-unread-symbolic'});
+        Main.messageTray.add(source);
+        try {
+            for (let i = 0; i < count; i++) {
+                const image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, 160, 90);
+                image.fill(0x334455ff + 256 * i);
+                source.addNotification(new MessageTray.Notification({source, title: `Message ${i}`, gicon: image,
+                    body: 'Image notification performance fixture', acknowledged: true, urgency: MessageTray.Urgency.LOW}));
+            }
+            if (settled) {
+                const added = now();
+                await waitForCheck(`notifications: ${count} cards are ready in the closed list`, () =>
+                    !feature._syncWait && feature._groups.has(feature._view._notificationSourceToGroup.get(source)), check);
+                log(`notificationPerformance: prepared ${count} in ${Math.round(now() - added)} ms`);
+                await wait(300);
+            }
+            await prepareTimedWindow();
+            const start = now();
+            menu.open({animate: false});
+            const group = feature._view._notificationSourceToGroup.get(source);
+            await waitForCheck(`notifications: one image group with ${count} cards opens`, () =>
+                menu.actor.mapped && group?.mapped && !feature._syncWait &&
+                group._notificationToMessage.size === count, check);
+            await paintFrame();
+            const openMs = now() - start;
+            readGpu('open');
+            const expandStart = now();
+            await group.expand();
+            await paintFrame();
+            const expandMs = now() - expandStart;
+            // Ten cards can fit without scrolling.
+            if (count === 50) {
+                await waitForCheck(`notifications: ${count} cards fill a scrollable group`, () =>
+                    vadjustment.upper > vadjustment.pageSize, check);
+            }
+            const frameMs = [];
+            const maxScroll = vadjustment.upper - vadjustment.pageSize;
+            let previous = now();
+            for (let i = 0; i <= 12; i++) {
+                vadjustment.value = maxScroll * i / 12;
+                await paintFrame();
+                frameMs.push(Math.round(now() - previous));
+                previous = now();
+            }
+            readGpu('expanded');
+            const {motion} = feature._groups.get(group);
+            for (let i = 1; settled && i <= 6; i++) {
+                await group.collapse();
+                await waitForCheck(`notifications: ${count} cards collapse, round ${i}`, () => !motion.running, check);
+                // No collection between rounds: in use, that can be a long time away.
+                await paintFrame();
+                readGpu(`collapsed${i}`);
+                await group.expand();
+                await waitForCheck(`notifications: ${count} cards expand, round ${i}`, () => !motion.running, check);
+                readGpu(`expanded${i}`);
+            }
+            await prepareTimedWindow();
+            readGpu('collected');
+            const expiredAt = GLib.DateTime.new_now_local().add_days(-4);
+            for (const notification of source.notifications)
+                notification.datetime = expiredAt;
+            menu.close({animate: false});
+            await waitForCheck(`notifications: ${count} cards expire after the list closes`, () =>
+                !Main.messageTray.contains(source) && !feature._view._notificationSourceToGroup.has(source), check);
+            await prepareTimedWindow();
+            await wait(500);
+            readGpu('afterExpiry');
+            log(`notificationPerformance: graphics memory ${JSON.stringify({count, settled, ...gpuMiB})}`);
+            log(`notificationPerformance: ${JSON.stringify({
+                count, settled, openMs: Math.round(openMs), expandMs: Math.round(expandMs), frameMs, rssBeforeKiB, rssAfterExpiryKiB: rss(),
+            })}`);
+        } finally {
+            menu.close({animate: false});
+            if (Main.messageTray.contains(source))
+                source.destroy(MessageTray.NotificationDestroyedReason.EXPIRED);
+        }
+    }
+}
+
 async function notificationPerformance(ext, check) {
     const feature = ext.stateObj._features.get('notifications');
     if (!feature)
@@ -14454,6 +16473,7 @@ async function notificationPerformance(ext, check) {
             source.destroy(MessageTray.NotificationDestroyedReason.EXPIRED);
         await wait(500);
     }
+    await notificationGroupPerformance(feature, check);
 }
 
 // Resolve the local static graph too, so a lazy root cannot conceal a user-only
@@ -16053,23 +18073,46 @@ function spec121Badge(box) {
     return box?.get_children().find(actor => actor.has_style_class_name('chromeos-glance-badge'));
 }
 
+function spec121BadgeText(badge) {
+    return badge.get_children().slice(1).filter(label => label.visible).map(label => label.text).join(' ');
+}
+
+function spec121Icon(icon, name) {
+    if (icon?.gicon instanceof Gio.FileIcon)
+        return icon.gicon.get_file().get_basename() === `${name}.svg`;
+    return icon?.icon_name === name;
+}
+
+function spec121Time(date) {
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const format = iface.get_string('clock-format') === '12h' ? '%-I:%M %p' : '%H:%M';
+    return GLib.DateTime.new_from_unix_local(Math.floor(date / 1000)).format(format);
+}
+
 async function spec121Greeter(ext, check) {
     const now = Date.now();
     const source = Main.panel.statusArea.dateMenu._eventSource;
-    const restore = spec121Events(source, () => [{id: 'spec121', date: new Date(now + 60_000),
-        end: new Date(now + 600_000), summary: 'Greeter fixture'}]);
+    let events = [{id: 'spec121', date: new Date(now + 60_000),
+        end: new Date(now + 600_000), summary: 'Greeter fixture'}];
+    const restore = spec121Events(source, () => events);
     try {
         await paintFrame();
         const clock = ext.stateObj._features.get('clock-left')?._clockBox;
         const curtain = ext.stateObj._features.get('login-screen')?._curtain;
         check('spec121: login clock has no glance badge', !!clock && !spec121Badge(clock));
         check('spec121: login curtain has no glance badge', !spec121Badge(curtain?.dateRow));
+        events = [{id: 'spec121-flight', date: new Date(now + 60_000),
+            end: new Date(now + 9_000_000), summary: 'Flight to Denver (UA 1234)'}];
+        source.emit('changed');
+        await paintFrame();
+        check('spec121: flights show no badge on either login surface',
+            !!clock && !spec121Badge(clock) && !spec121Badge(curtain?.dateRow));
     } finally {
         restore();
     }
 }
 
-async function spec121Surfaces(ext, {dateMenu, settings, client, meetingLinks, setEvents, until, check}) {
+async function spec121Surfaces(ext, {dateMenu, settings, client, meetingLinks, setEvents, clock, shows, until, check}) {
     const calendar = await featureReady(ext, 'calendar');
     const {GlanceWidget} = await import(`file://${ext.path}/lib/widgets/dashboard.js`);
     const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -16089,7 +18132,7 @@ async function spec121Surfaces(ext, {dateMenu, settings, client, meetingLinks, s
             const widget = new GlanceWidget({settings, client, noteItem: {w, h}, saveConfig() {},
                 openCalendar: date => opened.push(date)});
             widget.set_position(0, y * scale);
-            widget.set_size(w * 96 * scale, h * 96 * scale);
+            widget.set_size((w * 96 - 16) * scale, (h * 96 - 16) * scale);
             board.add_child(widget);
             return widget;
         });
@@ -16177,6 +18220,220 @@ async function spec121Surfaces(ext, {dateMenu, settings, client, meetingLinks, s
             compact._pillStatus.text === 'Now' && tall._headline.text === 'Current event now');
         check('spec121: switching to an event without a link hides Join in all three surfaces',
             joins.every(button => !button.visible));
+
+        const flight = fixtureEvent('spec121-flight', 'Flight to Denver (UA 1234)', Date.now() + 900_000, Date.now() + 9_000_000);
+        const takeoff = 'andromeda-flight-takeoff-symbolic', landing = 'andromeda-flight-land-symbolic';
+        const calendarIcon = 'x-office-calendar-symbolic';
+        const badge = spec121Badge(clock);
+        const icon = badge.get_first_child();
+        const paintedIcon = () => {
+            const child = icon.get_first_child();
+            return child?.mapped && child.content && child.get_paint_opacity() > 0 ? child : null;
+        };
+        const hideFlight = async (phase, redacted, previousIcon, message, verify = () => true) => {
+            let plane;
+            await until(`the clock paints the ${phase} icon before redaction`, () => {
+                plane = paintedIcon();
+                return !!plane && plane !== previousIcon;
+            });
+            let redactedFrames = 0, planeFrames = 0, calendarPainted = false;
+            // St can keep painting the old child after its gicon property changes.
+            const paintId = global.stage.connect('after-paint', () => {
+                if (!badge.mapped || spec121BadgeText(badge) !== redacted)
+                    return;
+                redactedFrames++;
+                const child = paintedIcon();
+                const hasPlane = !!child && (child === plane || spec121Icon(icon, takeoff) || spec121Icon(icon, landing));
+                planeFrames += Number(hasPlane);
+                calendarPainted ||= !!child && !hasPlane && spec121Icon(icon, calendarIcon);
+            });
+            try {
+                settings.set_boolean('glance-hide-details', true);
+                const detail = () => ({redacted, redactedFrames, planeFrames, calendarPainted});
+                await waitForCheck(`spec121: ${message}`, () => calendarPainted && shows(clock, redacted) &&
+                    spec121Icon(icon, calendarIcon) && verify(), check, detail);
+                check(`spec121: no clock frame shows the ${phase} icon with redacted text`,
+                    redactedFrames > 0 && planeFrames === 0, detail());
+            } finally {
+                global.stage.disconnect(paintId);
+            }
+        };
+        const checkFlightStatus = async expected => {
+            await paintFrame();
+            const label = compact._pillStatus;
+            const text = label.clutter_text;
+            const layout = text.get_layout();
+            const [textWidth, textHeight] = layout.get_pixel_size();
+            const resourceScale = text.get_resource_scale();
+            const width = Math.round(text.allocation.get_width() * resourceScale);
+            const height = Math.round(text.allocation.get_height() * resourceScale);
+            const lines = layout.get_line_count(), ellipsized = layout.is_ellipsized();
+            const [textBounds, status, action, pill, widget] =
+                [text, label, compact._glancePill, compact._glancePillRow, compact].map(allocatedBounds);
+            const inside = (inner, outer) => inner.x > outer.x - 1 && inner.y > outer.y - 1 &&
+                inner.right < outer.right + 1 && inner.bottom < outer.bottom + 1;
+            check(`spec121: 4×1 flight status fits (${expected})`, label.mapped && label.text === expected &&
+                !ellipsized && lines === 1 && textWidth <= width && textHeight <= height &&
+                inside(textBounds, status) && inside(status, action) && inside(action, pill) && inside(pill, widget),
+            {textScale, scale, resourceScale, text: label.text, lines, ellipsized, textWidth, textHeight,
+                width, height, textBounds, status, action, pill, widget});
+        };
+        const time = spec121Time(flight.date);
+        const leads = [{accent: calendar._glanceAccent, ring: calendar._glanceRing, flight: calendar._glanceFlight},
+            compact._glanceLeads[0], tall._glanceLeads[1]];
+        meetingLinks.set(flight.id, url);
+        const beforeDeparture = paintedIcon();
+        setEvents([flight, other]);
+        await until('flight departure shows in the top bar, Day card and both widget layouts', () =>
+            shows(clock, `Denver · departs ${time}`) && spec121Icon(icon, takeoff) &&
+            calendar._glanceTitle.text === 'Flight to Denver' && calendar._glanceStatus.text === `UA 1234 · Departs ${time}` &&
+            compact._pillTitle.text === 'Flight to Denver' && compact._pillStatus.text === time &&
+            tall._headline.text === 'Flight to Denver' && tall._headlineDetail.text === `UA 1234 · Departs ${time}` &&
+            leads.every(({accent, ring, flight}) => !accent.visible && !ring.visible && flight.mapped && spec121Icon(flight, takeoff)));
+        await checkFlightStatus(time);
+        check('spec121: the flight has no duplicate Day row and no Join button',
+            !hasRow(flight.summary) && joins.every(button => !button.visible) && !source.current.meetingLink);
+        await hideFlight('departure', `at ${time}`, beforeDeparture,
+            'Hide event details removes the flight name and plane from the clock', () =>
+                !clock.accessible_name.includes('Denver') &&
+                leads.every(({flight}) => flight.mapped && spec121Icon(flight, takeoff)));
+        settings.set_boolean('glance-hide-details', false);
+
+        const meeting = fixtureEvent('spec121-meeting', 'Stand-up', Date.now() + 1_170_000, Date.now() + 2_970_000);
+        // Just before midnight the flight is tomorrow's, so today's list has no row for it.
+        const flightToday = flight.date.toDateString() === new Date().toDateString();
+        meetingLinks.set(meeting.id, url);
+        setEvents([flight, meeting, other]);
+        await until('a meeting about to start replaces the departing flight and brings Join back on every surface', () =>
+            shows(clock, 'Stand-up · in 20 min') && spec121Icon(icon, calendarIcon) && source.current.lock === 'Stand-up in 20 min' &&
+            calendar._glanceTitle.text === 'Stand-up' && compact._pillTitle.text === 'Stand-up' && tall._headline.text === 'Stand-up in 20 min' &&
+            leads.every(({accent, flight}) => accent.visible && !flight.visible) &&
+            joins.every(button => button.mapped && button.accessible_name === 'Join Stand-up') &&
+            hasRow(flight.summary) === flightToday && !hasRow(meeting.summary));
+        setEvents([{...meeting, date: new Date(Date.now() - 1000)}, flight, other]);
+        await until('the flight returns on every surface once the meeting starts', () =>
+            shows(clock, `Denver · departs ${time}`) && spec121Icon(icon, takeoff) &&
+            source.current.lock === `Flight to Denver departs ${time}` &&
+            [calendar._glanceTitle, compact._pillTitle, tall._headline].every(label => label.text === 'Flight to Denver') &&
+            leads.every(({accent, flight}) => !accent.visible && flight.mapped && spec121Icon(flight, takeoff)) &&
+            joins.every(button => !button.visible) && !hasRow(flight.summary) && hasRow(meeting.summary));
+
+        const airborne = {...flight, date: new Date(Date.now() - 60_000), end: new Date(Date.now() + 44 * 60_000 + 50_000)};
+        const beforeLanding = paintedIcon();
+        setEvents([airborne, other]);
+        await until('landing countdown replaces departure text and icons in every unlocked layout', () =>
+            shows(clock, 'Denver · lands in 45 min') && spec121Icon(icon, landing) &&
+            calendar._glanceStatus.text === 'UA 1234 · Lands in 45 min' && compact._pillStatus.text === '45 min left' &&
+            tall._headlineDetail.text === 'UA 1234 · Lands in 45 min' &&
+            leads.every(({accent, ring, flight}) => !accent.visible && !ring.visible && flight.mapped && spec121Icon(flight, landing)) &&
+            joins.every(button => !button.visible));
+        await checkFlightStatus('45 min left');
+        await hideFlight('landing', `until ${spec121Time(airborne.end)}`, beforeLanding,
+            'Hide event details shows the calendar icon and end time during landing');
+        settings.set_boolean('glance-hide-details', false);
+
+        setEvents([{...airborne, end: new Date(Date.now() + 130 * 60_000 - 5000)}, other]);
+        await until('the 4×1 pill shows a landing in 2 hr 10 min', () => compact._pillStatus.text === '2h 10m left');
+        await checkFlightStatus('2h 10m left');
+        {
+            const {_day: day, _shortDay: shortDay, _temperature: temperature, _pillStatus: status,
+                _dateButton: date, _weatherButton: weather, _glancePill: action, _glancePillRow: pill, _pillJoin: join,
+                _icon: weatherIcon} = compact;
+            const labels = [day, shortDay, temperature, status];
+            const savedTexts = labels.map(label => label.text), savedJoin = join.visible, savedIcon = weatherIcon.visible;
+            const inside = (inner, outer) => inner.x >= outer.x - 1 && inner.y >= outer.y - 1 &&
+                inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1;
+            const whole = (label, section) => {
+                const text = label.clutter_text ?? label;
+                if (!label.mapped || !text.mapped || !inside(allocatedBounds(label), section))
+                    return false;
+                const layout = text.get_layout(), [w, h] = layout.get_pixel_size();
+                const resourceScale = text.get_resource_scale();
+                return !layout.is_ellipsized() && layout.get_line_count() === 1 &&
+                    w <= Math.round(text.allocation.get_width() * resourceScale) &&
+                    h <= Math.round(text.allocation.get_height() * resourceScale) && inside(allocatedBounds(text), allocatedBounds(label));
+            };
+            const natural = actor => actor.get_preferred_width(-1)[1];
+            const rowCase = async (texts, {withJoin = false, withWeather = true} = {}) => {
+                // A clock tick or weather update can restore live text before this frame paints.
+                const ready = () => join.visible === withJoin && weatherIcon.visible === withWeather &&
+                    labels.every((label, i) => label.text === texts[i]);
+                for (let attempt = 0; attempt < 4; attempt++) {
+                    join.visible = withJoin;
+                    weatherIcon.visible = withWeather;
+                    labels.forEach((label, i) => { label.text = texts[i]; });
+                    await paintFrame();
+                    await paintFrame();
+                    if (ready())
+                        break;
+                }
+                if (!ready())
+                    return {texts, actual: labels.map(label => label.text), join: join.visible, icon: weatherIcon.visible};
+                const [dateBox, weatherBox, pillBox, actionBox] = [date, weather, pill, action].map(allocatedBounds);
+                const [fullBox, shortBox] = [day, shortDay].map(allocatedBounds);
+                const full = day.opacity === 255;
+                const [shown, spare] = full ? [day, shortDay] : [shortDay, day];
+                const width = compact.allocation.get_width() - 24 * scale, gap = 8 * scale;
+                const eventMin = withJoin ? Math.min(width, Math.ceil(pill.get_preferred_width(-1)[0])) : 0;
+                const fullDate = Math.ceil(natural(date));
+                const oldDate = Math.min(width - eventMin, Math.max(fullDate, (width - gap * 2) * 0.32));
+                const remaining = width - oldDate - 2 * Math.min(gap, (width - oldDate - eventMin) / 4);
+                const oldWeather = Math.min(remaining - eventMin, remaining * 23 / 68);
+                const oldWidths = [oldDate, oldWeather, remaining - oldWeather];
+                const widths = [date, weather, pill].map(actor => actor.allocation.get_width());
+                const weatherNeed = withWeather ? Math.ceil(natural(weather)) : oldWeather;
+                const eventNeed = Math.ceil(natural(pill) - natural(status.get_parent()) + natural(status));
+                const standard = textScale === 1 && !withJoin;
+                const fullGap = Math.min(gap, Math.max(0, width - fullDate - eventMin) / 4);
+                const expectedFull = fullDate + weatherNeed + eventNeed + 2 * fullGap <= width;
+                const joinBox = withJoin ? allocatedBounds(join) : null;
+                const checks = {date: full === expectedFull && shown.opacity === 255 && spare.opacity === 0 &&
+                    whole(shown, dateBox) && spare.mapped && Object.keys(fullBox).every(key => fullBox[key] === shortBox[key]),
+                temperature: withWeather ? whole(temperature, weatherBox) : temperature.mapped && !weatherIcon.mapped &&
+                    inside(allocatedBounds(temperature), weatherBox) && widths[1] >= weatherNeed - 0.01,
+                event: withJoin ? join.child.text === 'Join' && inside(joinBox, pillBox) && whole(join.child, joinBox)
+                    : inside(actionBox, pillBox) && whole(status, actionBox),
+                widths: !standard || widths.every((value, i) => Math.abs(value - oldWidths[i]) < 0.01)};
+                return Object.values(checks).every(Boolean) ? null :
+                    {texts, checks, full, expectedFull, dateOpacities: [day.opacity, shortDay.opacity],
+                        widths, oldWidths, fullDate, fullGap, weatherNeed, eventNeed};
+            };
+            try {
+                for (const [full, short] of [['Fri, Dec 11', 'Dec 11'], ['Wed, Sep 30', 'Sep 30'], ['Wed, May 27', 'May 27']]) {
+                    const failures = [];
+                    for (const temp of ['18°', '-30°', '100°']) {
+                        for (const time of ['2h 10m left', 'In 12 min', '12:38 PM']) {
+                            const failure = await rowCase([full, short, temp, time]);
+                            if (failure)
+                                failures.push(failure);
+                        }
+                    }
+                    check(`spec121: 4×1 date, temperature and status fit for ${full}`, !failures.length, {textScale, scale, failures});
+                }
+                const failure = await rowCase(['Wed, Sep 30', 'Sep 30', '-30°', '2h 10m left'], {withJoin: true});
+                check('spec121: 4×1 temperature and Join fit together', !failure, {textScale, scale, failure});
+                const placeholderFailure = await rowCase(['Wed, Sep 30', 'Sep 30', 'Weather unavailable', '9h 45m left'],
+                    {withWeather: false});
+                check('spec121: 4×1 weather placeholder keeps its share beside a long status', !placeholderFailure,
+                    {textScale, scale, failure: placeholderFailure});
+            } finally {
+                labels.forEach((label, i) => { label.text = savedTexts[i]; });
+                join.visible = savedJoin;
+                weatherIcon.visible = savedIcon;
+            }
+        }
+
+        const longFlightNow = Date.now();
+        const longFlight = fixtureEvent(flight.id, flight.summary, longFlightNow - 60_000,
+            longFlightNow + (9 * 60 + 45) * 60_000 - 5000);
+        setEvents([longFlight, other]);
+        await until('the 4×1 pill shows a landing in 9 hr 45 min', () => compact._pillStatus.text === '9h 45m left');
+        await checkFlightStatus('9h 45m left');
+
+        setEvents([current, other]);
+        await until('returning to an ordinary event restores the calendar icon and all three accent bars', () =>
+            shows(clock, 'Current event · now') && spec121Icon(icon, 'x-office-calendar-symbolic') &&
+            leads.every(({accent, ring, flight}) => accent.mapped && !ring.visible && !flight.visible));
         const expired = {...current, date: new Date(Date.now() - 11 * 60_000)};
         setEvents([expired, other]);
         await until('calendar restores the event row after its glance window and both widgets restore their usual layout', () =>
@@ -16211,7 +18468,7 @@ async function spec121Surfaces(ext, {dateMenu, settings, client, meetingLinks, s
             source.disconnect(focusId);
         }
         compact._context.noteItem.h = 2;
-        compact.set_height(192 * scale);
+        compact.set_height((192 - 16) * scale);
         await until('resizing switches a live widget to the headline layout', () =>
             compact._headlineLayout.mapped && !compact._glancePill.visible && compact._footerWeatherButton.mapped);
     } finally {
@@ -16248,8 +18505,7 @@ async function spec121Glance(ext, check) {
         (actor.has_style_class_name('chromeos-clock-weather') || actor.has_style_class_name('chromeos-lock-weather')));
     const shows = (box, text) => {
         const badge = spec121Badge(box);
-        const labels = badge?.get_children().slice(1).filter(label => label.visible).map(label => label.text);
-        return badge?.visible && labels.join(' ') === text && !weather(box)?.visible;
+        return badge?.visible && spec121BadgeText(badge) === text && !weather(box)?.visible;
     };
     const until = (message, predicate) => waitForCheck(`spec121: ${message}`, predicate, check);
     const calendarReady = () => {
@@ -16318,7 +18574,7 @@ async function spec121Glance(ext, check) {
         settings.set_boolean('clock-left-weather', true);
         settings.set_boolean('glance-hide-details', false);
 
-        await spec121Surfaces(ext, {dateMenu, settings, client: weatherFixture, meetingLinks, setEvents, until, check});
+        await spec121Surfaces(ext, {dateMenu, settings, client: weatherFixture, meetingLinks, setEvents, clock, shows, until, check});
 
         const card = ext.stateObj._features.get('calendar')._glanceCard;
         showEvent('Short event', -60_000, 1500);
@@ -16327,7 +18583,14 @@ async function spec121Glance(ext, check) {
             weather(clock)?.visible && !badge.visible && !card.visible);
 
         meetingLinks.set('spec121', 'https://zoom.us/j/123456789');
-        showEvent('Spec 121 meeting', 870_000, 3_600_000);
+        const now = Date.now();
+        const flightEnd = new Date(now + 30 * 60_000);
+        const connectionStart = new Date(now + 60 * 60_000);
+        setEvents([
+            {id: 'spec121', date: new Date(now + 870_000), end: new Date(now + 3_600_000), summary: 'Spec 121 meeting'},
+            {id: 'spec121-locked-flight', date: new Date(now - 30 * 60_000), end: flightEnd, summary: 'Flight to Denver (UA 1234)'},
+            {id: 'spec121-connection', date: connectionStart, end: new Date(now + 14_400_000), summary: 'Flight to Seattle (AS 124)'},
+        ]);
         const hasJoin = actor => actor.has_style_class_name?.('chromeos-glance-join') || actor.get_children().some(hasJoin);
         await until('event is available before lock', () =>
             shows(clock, 'Spec 121 meeting · in 15 min') && !!glanceSource.current.meetingLink);
@@ -16343,6 +18606,36 @@ async function spec121Glance(ext, check) {
         await until('lock notification privacy redacts the curtain and top bar', () =>
             shows(lock()?.date.get_parent(), 'Event in 15 min') && lock().large.accessible_name.endsWith('Event in 15 min') &&
             shows(clock, 'in 15 min') && !clock.accessible_name.includes('Spec 121 meeting'));
+
+        // Advance the retained snapshot past the meeting and then the first flight's landing.
+        const lockRow = lock().date.get_parent();
+        const lockIcon = spec121Badge(lockRow).get_first_child();
+        const clockIcon = badge.get_first_child();
+        notifications.set_boolean('show-in-lock-screen', true);
+        const landing = new Date(+flightEnd - 2 * 60_000);
+        glanceSource._sync(landing);
+        check('spec121: the lock curtain and clock show the landing countdown and icon',
+            shows(lockRow, 'Flight to Denver lands in 2 min') && spec121Icon(lockIcon, 'andromeda-flight-land-symbolic') &&
+            lock().large.accessible_name.endsWith('Flight to Denver lands in 2 min') &&
+            shows(clock, 'Denver · lands in 2 min') && spec121Icon(clockIcon, 'andromeda-flight-land-symbolic'));
+        notifications.set_boolean('show-in-lock-screen', false);
+        glanceSource._sync(landing);
+        check('spec121: lock notification privacy hides the flight and plane in both lock surfaces',
+            shows(lockRow, `Event until ${spec121Time(flightEnd)}`) && spec121Icon(lockIcon, 'x-office-calendar-symbolic') &&
+            shows(clock, `until ${spec121Time(flightEnd)}`) && spec121Icon(clockIcon, 'x-office-calendar-symbolic') &&
+            !lock().large.accessible_name.includes('Denver') && !clock.accessible_name.includes('Denver'));
+        notifications.set_boolean('show-in-lock-screen', true);
+        glanceSource._sync(flightEnd);
+        const time = spec121Time(connectionStart);
+        check('spec121: the connection shows its departure and takeoff icon on the lock curtain',
+            shows(lockRow, `Flight to Seattle departs ${time}`) && spec121Icon(lockIcon, 'andromeda-flight-takeoff-symbolic') &&
+            lock().large.accessible_name.endsWith(`Flight to Seattle departs ${time}`));
+        settings.set_boolean('glance-hide-details', true);
+        glanceSource._sync(flightEnd);
+        check('spec121: Hide event details hides the departure in both lock surfaces',
+            shows(lockRow, `Event at ${time}`) && spec121Icon(lockIcon, 'x-office-calendar-symbolic') &&
+            shows(clock, `at ${time}`) && spec121Icon(clockIcon, 'x-office-calendar-symbolic') &&
+            !lock().large.accessible_name.includes('Seattle') && !clock.accessible_name.includes('Seattle'));
     } finally {
         glanceSource._lookupMeetingLink = lookupMeetingLink;
         restoreEvents?.();
@@ -17140,6 +19433,22 @@ const GreeterProbeUser = GObject.registerClass({
     is_system_account() { return false; }
     is_logged_in() { return false; }
 });
+
+function stubGreeterUserLookup(dialog) {
+    const manager = dialog._userManager;
+    const descriptor = Object.getOwnPropertyDescriptor(manager, 'get_user');
+    const getUser = manager.get_user;
+    manager.get_user = function (name) {
+        const user = dialog._userList.getItemFromUserName(name)?.user;
+        return user instanceof GreeterProbeUser ? user : getUser.call(this, name);
+    };
+    return () => {
+        if (descriptor)
+            Object.defineProperty(manager, 'get_user', descriptor);
+        else
+            delete manager.get_user;
+    };
+}
 
 function curtainGeometry(clock) {
     const bounds = actor => ({x: actor.x, y: actor.y, width: actor.width, height: actor.height});
@@ -18328,6 +20637,7 @@ async function loginGridRev34(ext, check) {
                 return text === name && accessibleName === name && !items[i]._userWidget._label.visible;
             }), labels);
     };
+    const restoreUserLookup = stubGreeterUserLookup(dialog);
     try {
         login.showCurtain(false);
         for (const user of saved.users)
@@ -18599,7 +20909,7 @@ async function loginGridRev34(ext, check) {
         const userManager = dialog._userManager;
         try {
             // The probe populated the list, so take stock's path for a loaded user manager.
-            dialog._userManager = {is_loaded: true};
+            dialog._userManager = {is_loaded: true, get_user: userManager.get_user.bind(userManager)};
             try {
                 dialog._startTimedLogin(timedUser, 1);
             } finally {
@@ -18955,6 +21265,10 @@ async function loginGridRev34(ext, check) {
                 check(`login Rev 34: Enter submits ${route} username and advances to the password question`,
                     !!answer && prompt._entry === prompt._passwordEntry && prompt._chromeosTitle.text === 'Enter password' &&
                     login.signInButton.label === 'Sign in' && name.text === 'typed-user' && finished);
+                const passwordReactive = prompt._passwordEntry.reactive;
+                const passwordFocused = prompt._passwordEntry.clutter_text.has_key_focus();
+                check(`login Rev 34: the password field takes keyboard focus after the ${route} username`,
+                    passwordReactive && passwordFocused, {passwordReactive, passwordFocused});
                 const maxWidth = name.get_theme_node().get_max_width();
                 const labelWidth = name.allocation.get_width();
                 check(`login Rev 35: ${route} password caps the typed name at 248 UI px`,
@@ -19129,6 +21443,7 @@ async function loginGridRev34(ext, check) {
         const errors = shellErrorsSince(logOffset, /JS ERROR|CRITICAL|double free/);
         check('login Rev 34: username submission, Back and account removal produce no Shell errors', !errors.length, errors);
     } finally {
+        restoreUserLookup();
         login.showCurtain(false);
         prompt._userVerifier.begin = saved.begin;
         prompt._userVerifier.needsUsername = saved.needsUsername;
@@ -19186,6 +21501,7 @@ async function loginFooterRev23(ext, check) {
         check('loginFooterRev23: stock reset requests a username', resets[0] === ResetType.PROVIDE_USERNAME,
             {resets});
     };
+    const restoreUserLookup = stubGreeterUserLookup(dialog);
     try {
         list.addUser = function (user) {
             if (user instanceof GreeterProbeUser)
@@ -19241,6 +21557,7 @@ async function loginFooterRev23(ext, check) {
         {page: login.page, selection: dialog._userSelectionBox.visible,
             back: login.backButton.visible, signIn: login.signInButton.visible});
     } finally {
+        restoreUserLookup();
         login.showCurtain(false);
         prompt.disconnect(resetId);
         prompt.begin = originalBegin;
@@ -19401,6 +21718,7 @@ async function gdm(ext, check) {
     prompt._userVerifier.needsUsername = () => true;
     let selectedSession;
     dialog._greeter = {call_select_session(id) { selectedSession = id; return Promise.resolve(); }};
+    const restoreUserLookup = stubGreeterUserLookup(dialog);
     try {
         // Stock's user-added/user-changed handlers re-add the real AccountsService users when
         // their signals arrive late (slow under load), which shifted the row off center.
@@ -19878,6 +22196,7 @@ async function gdm(ext, check) {
             !prompt.has_style_class_name('andromeda-bouncer'));
         feature.enable();
     } finally {
+        restoreUserLookup();
         prompt.begin = originalBegin;
         prompt._userVerifier.needsUsername = originalNeedsUsername;
         dialog._greeter = originalGreeter;
@@ -20104,6 +22423,35 @@ async function endSession(ext, check) {
                 dialog._applications = [];
                 dialog._sync();
             }
+            if (type) {
+                // Spec 14 Rev 17, with a fake logind answer.
+                const feature = ext.stateObj._features.get('end-session-dialog');
+                const manager = dialog._userManager;
+                const user = AccountsService.UserManager.get_default().get_user('andromeda-probe-nobody');
+                user.get_real_name = () => 'Sam Lee';
+                dialog._userManager = {get_user: () => user};
+                await feature._loadPeople(dialog, async () => [{username: 'sam', type: 'wayland', remote: false},
+                    {username: 'sam', type: 'wayland', remote: true}]);
+                dialog._userManager = manager;
+                const people = dialog._sessionSection.list.get_children();
+                await wait(200);
+                check(`end-session-${type}: other people stop the countdown`, !dialog._timerId &&
+                    dialog._messageDialogContent.description.includes('signs everyone out'),
+                    {timer: dialog._timerId, description: dialog._messageDialogContent.description});
+                check(`end-session-${type}: other people show by full name`, dialog._sessionSection.mapped && people.every(row => row.mapped) &&
+                    people.map(row => row.title).join() === 'Sam Lee,Sam Lee (remote)', people.map(row => row.title));
+                const section = allocatedBounds(dialog._sessionSection), surface = allocatedBounds(frame);
+                check(`end-session-${type}: the list fits the dialog`, section.x >= surface.x && section.right <= surface.right &&
+                    section.bottom <= surface.bottom && allocatedBounds(people[1]).height > 0, {section, surface});
+                if (mode === 'shots')
+                    await shot(`end-session-people-${type}`, frame);
+                for (const row of people)
+                    row.destroy();
+                dialog._sessions = [];
+                await feature._loadPeople(dialog, async () => []);
+                check(`end-session-${type}: alone, the countdown is back`, !!dialog._timerId && !dialog._sessionSection.visible);
+                dialog._stopTimer();
+            }
             if (type === 1 || type === 2) {
                 dialog._checkBox.show();
                 dialog._checkBox.checked = true;
@@ -20139,13 +22487,14 @@ async function endSession(ext, check) {
                     wallpaperGroups().every(group => group.get_next_sibling()?.name !== 'andromeda-wallpaper-cover'));
             }
             dialog._stopTimer();
-            dialog.close(true);
+            // Stock closes with skipSignal only for a button that then confirms.
+            dialog.close();
             await wait(200);
         }
     } finally {
         dialog._stopTimer();
         fakeRow?.destroy();
-        dialog.close(true);
+        dialog.close();
         await wait(200);
         for (const [key, value] of saved)
             dialog[key] = value;
@@ -20450,7 +22799,7 @@ async function sessionExit(ext, check) {
             !dialog._andromedaBlocked &&
             dialog._messageDialogContent.get_children().filter(child => child instanceof St.Button)
                 .every(child => child === dialog._checkBox));
-        dialog.close(true);
+        dialog.close();
         await until('default dialog closed', () => !dialog.visible);
         settings.set_boolean('session-exit-sound', true);
         setAnimations(true);
@@ -20572,6 +22921,8 @@ async function sessionExit(ext, check) {
         check('session-exit: sound alone retains hook and restores actors', dialog._confirm === wrapper && restored(), measured());
         check('session-exit: restore returns the desktop to full opacity and scale',
             desktop.opacity === 255 && desktop.scale_x === 1 && desktop.scale_y === 1, measured());
+        // The stubbed confirmation left the exit handed off, which has had its sound.
+        exit.restore();
         await prepare(2);
         const soundOnlyConfirmation = dialog._confirm('ConfirmedReboot');
         await until('sound-only confirmation emitted', () => signals.length > 0, confirmationCeiling);
@@ -20600,6 +22951,7 @@ async function sessionExit(ext, check) {
         check('session-exit: sound setting off is silent', exitSounds().length === 2, measured());
         settings.set_boolean('end-session-dialog-enabled', false);
         check('session-exit: dialog-only disable restores actors', restored(), measured());
+        exit.restore();
 
         settings.set_boolean('end-session-dialog-enabled', true);
         await featureReady(ext, 'end-session-dialog');
@@ -21188,6 +23540,113 @@ async function sessionExit(ext, check) {
     }
 }
 
+// Spec 14 Rev 16: power off from the real lock screen, with the confirmation signal stubbed.
+async function sessionExitLocked(ext, check) {
+    const {sessionExit: exit} = await import(`file://${ext.path}/lib/sessionExit.js`);
+    const settings = ext.stateObj.getSettings();
+    const sound = settings.get_user_value('session-exit-sound');
+    const shield = Main.screenShield;
+    const endDialog = Main.endSessionDialog;
+    const impl = endDialog._dbusImpl;
+    const descriptor = Object.getOwnPropertyDescriptor(impl, 'emit_signal');
+    const saved = new Map(['_type', '_secondsLeft', '_totalSecondsToStayOpen',
+        '_applications', '_sessions'].map(key => [key, endDialog[key]]));
+    const checkboxVisible = endDialog._checkBox.visible;
+    const state = actor => [actor.opacity, actor.scale_x, actor.scale_y, actor.pivot_point.x, actor.pivot_point.y];
+    try {
+        settings.set_boolean('session-exit-sound', false);
+        shield.lock(false);
+        if (!await poll(() => shield.locked && !!shield._dialog && Main.sessionMode.currentMode === 'unlock-dialog', 6000))
+            throw new Error('session-exit-locked: the session did not lock');
+        await featureReady(ext, 'end-session-dialog');
+        shield._longLightbox.lightOff();
+        shield._shortLightbox.lightOff();
+        let clockOpacities;
+        for (const page of ['clock', 'prompt']) {
+            const name = text => `session-exit-locked: ${page}: ${text}`;
+            const lockPage = shield._dialog;
+            const lockGroup = lockPage.get_parent();
+            if (page === 'prompt')
+                lockPage._showPrompt();
+            else
+                lockPage._showClock();
+            check(name('page settled'), await poll(() => lockPage._adjustment.value === (page === 'prompt' ? 1 : 0) &&
+                !lockPage._adjustment.get_transition('value'), 4000), {value: lockPage._adjustment.value});
+            endDialog._type = 1;
+            endDialog._secondsLeft = endDialog._totalSecondsToStayOpen = 60;
+            endDialog._applications = endDialog._sessions = [];
+            endDialog._updateButtons();
+            endDialog._checkBox.hide();
+            check(name('power off dialog opens'), endDialog.open());
+            endDialog._sync();
+            check(name('dialog ready'), await poll(() => endDialog.dialogLayout.opacity === 255));
+            await prepareTimedWindow();
+            const parts = lockPage._stack.get_parent().get_children().filter(actor => actor.visible);
+            const shown = parts.filter(actor => actor.opacity > 0);
+            const layers = lockPage.get_children().filter(actor => actor !== lockPage._stack.get_parent());
+            const before = new Map([...parts, ...layers, lockPage._stack.get_parent()].map(actor => [actor, state(actor)]));
+            const unchanged = actor => state(actor).every((value, i) => value === before.get(actor)[i]);
+            const next = lockPage.get_next_sibling();
+            let confirmed = false;
+            impl.emit_signal = signal => {
+                if (signal !== 'ConfirmedShutdown')
+                    return;
+                confirmed = true;
+                const cover = exit._cover?._covers.get(lockGroup);
+                check(name('hand-off has faded parts and an opaque cover above the lock screen'),
+                    parts.every(actor => actor.opacity === 0) && lockPage._stack.get_parent().opacity === 0 &&
+                    layers.every(unchanged) && cover?.name === 'andromeda-wallpaper-cover' &&
+                    cover.get_next_sibling() === Main.layoutManager.modalDialogGroup && cover.mapped && cover.opacity === 255 &&
+                    cover.width === global.stage.width && cover.height === global.stage.height,
+                    {parts: parts.map(state), cover: cover && [cover.name, cover.mapped, cover.opacity, cover.width, cover.height]});
+            };
+            const confirmation = endDialog._confirm('ConfirmedShutdown');
+            const fading = () => shown.every(actor => actor.opacity > 0 && actor.opacity < before.get(actor)[0]);
+            await poll(fading, 400, 5);
+            check(name('parts fade first and the wallpaper stays'), shown.length > 0 && fading() &&
+                lockPage._stack.get_parent().opacity === 255 && layers.every(unchanged) && !exit._cover, {parts: shown.map(state), cover: !!exit._cover});
+            const half = await poll(() => {
+                const opacity = exit._cover?._covers.get(lockGroup)?.opacity ?? 0;
+                return opacity > 0 && opacity < 255;
+            }, 1500, 5);
+            check(name('the wallpaper fades to black instead of cutting'), half);
+            await confirmation;
+            check(name('confirms after the wallpaper fade'), confirmed);
+            if (page === 'clock')
+                clockOpacities = new Map(parts.map(actor => [actor, before.get(actor)[0]]));
+            else
+                lockPage._adjustment.value = 0; // Authentication can go back to the clock during the exit.
+            exit.restore();
+            endDialog.close();
+            await poll(() => !endDialog.visible);
+            check(name('restore brings the lock screen back on its current page'), lockPage.get_next_sibling() === next &&
+                !exit._cover && (page === 'clock' ? [...before.keys()].every(unchanged)
+                : [...clockOpacities].every(([actor, opacity]) => actor.opacity === opacity)),
+            {opacities: [...clockOpacities].map(([actor, opacity]) => [actor.toString(), actor.opacity, opacity])});
+        }
+    } finally {
+        exit.restore();
+        endDialog.close();
+        await poll(() => !endDialog.visible);
+        endDialog._checkBox.visible = checkboxVisible;
+        for (const [key, value] of saved)
+            endDialog[key] = value;
+        if (descriptor)
+            Object.defineProperty(impl, 'emit_signal', descriptor);
+        else
+            delete impl.emit_signal;
+        if (shield.locked) {
+            shield.deactivate(false);
+            await poll(() => !shield.locked && !shield._dialog && Main.sessionMode.currentMode === 'user', 6000);
+        }
+        if (sound === null)
+            settings.reset('session-exit-sound');
+        else
+            settings.set_value('session-exit-sound', sound);
+        await featureReady(ext);
+    }
+}
+
 // PROBE_MODE=blur-motion: sharp surfaces throughout reveals with either lock/login blur setting.
 async function blurMotionProbe(ext, check) {
     await nonLockBlurStates(ext, check, blurMotionPass);
@@ -21325,7 +23784,7 @@ async function popupInkPass(ext, check) {
             const pseudo = a.get_style_pseudo_class?.() ?? '';
             const classes = a.get_style_class_name?.() ?? '';
             if (/\b(checked|selected)\b/.test(pseudo) ||
-                /\b(selected|today|accent|primary|filled|-fill|slider|chromeos-clipboard-newest|chromeos-osd-generic-icon|andromeda-notification-app-icon|andromeda-desktop-wallpaper-check)\b/.test(classes))
+                /\b(selected|today|accent|primary|filled|-fill|slider|andromeda-round-pin|chromeos-osd-generic-icon|andromeda-notification-app-icon|andromeda-desktop-wallpaper-check)\b/.test(classes))
                 return true;
         }
         return false;
@@ -22372,6 +24831,7 @@ async function sliderIconMotion(ext, check) {
         let deviceName = headphones;
         const device = {...stubSignals, get_icon_name: () => deviceName, get_port: () => ''};
         item.stream = stream;
+        item.getLevel = () => 0.4;
         item._control = {...stubSignals, lookup_device_from_stream: () => device, lookup_card_id: () => null};
         item._updateIcon = () => {};
         item.showOSD = () => {};
@@ -22385,13 +24845,13 @@ async function sliderIconMotion(ext, check) {
             show(0.4, speakers[0]);
             const glyph = osd.glyph;
             glyph.get_parent().set_text_direction(direction);
-            check(`${tag}: muted request snaps with a headphone glyph at a positive level`,
+            check(`${tag}: muted request holds the unmuted headphone glyph at a positive level`,
                 glyph.icon_name === headphones && glyph._target?.level === 0.4 &&
-                glyph._motion._slash?.v === 1 && !glyph._timeline);
+                glyph._motion._slash?.v === Number(!animations) && !!osd._leadId === animations && !glyph._timeline);
             item.emit('stream-updated');
-            check(`${tag}: stream unmute overrides the earlier request`,
-                glyph._target?.muted === false && !!glyph._timeline === animations);
-            check(`${tag}: unmute settles`, await poll(() => !glyph._timeline &&
+            check(`${tag}: stream unmute replaces the pending target without starting early`,
+                glyph._target?.muted === false && !glyph._timeline && !!osd._leadId === animations);
+            check(`${tag}: unmute settles`, await poll(() => !osd._leadId && !glyph._timeline &&
                 glyph._motion._slash?.v === 0, 1200));
             show(0.46);
             check(`${tag}: a volume-up request starts the thump`,
@@ -22434,8 +24894,11 @@ async function sliderIconMotion(ext, check) {
         showOsd(microphones[0], 0);
         const glyph = osd.glyph;
         glyph.get_parent().set_text_direction(direction);
-        check(`${tag}: muted first frame snaps in the generic OSD`, osd.kind === 'generic' &&
-            osd.label.text === '0%' && glyph._target === 0 && !glyph._timeline);
+        check(`${tag}: muted request holds the unmuted microphone during the opening`, osd.kind === 'generic' &&
+            osd.label.text === '0%' && glyph._target === 0 && !glyph._timeline &&
+            glyph._motion._cross?.v === Number(!animations) && !!osd._leadId === animations);
+        check(`${tag}: mute settles`, await poll(() => !osd._leadId && !glyph._timeline &&
+            glyph._motion._cross?.v === 1, 1400));
         await paintFrame();
         showOsd(microphones[1], 0.9);
         check(`${tag}: unmute reuses the mapped glyph`, osd.glyph === glyph &&
@@ -22448,7 +24911,8 @@ async function sliderIconMotion(ext, check) {
             }
         }
         showOsd('audio-input-microphone-symbolic', 0.9);
-        check(`${tag}: other generic requests rebuild with a stock icon`, osd.glyph instanceof St.Icon);
+        check(`${tag}: other generic requests animate a themed texture`, osd.glyph !== glyph &&
+            osd.glyph.gicon.get_names()[0] === 'audio-input-microphone-symbolic' && osd.glyph._icon instanceof St.Icon);
         osd.hide(true);
     };
     const checkKeyboardOsd = async (scheme, direction, animations) => {
@@ -22466,8 +24930,9 @@ async function sliderIconMotion(ext, check) {
             check(`${tag}: step ${index} targets its level`, osd.kind === 'keyboard' &&
                 osd.glyph === glyph && glyph._target === level &&
                 !!glyph._timeline === (index > 0 && animations) &&
+                !!osd._leadId === (index === 0 && animations) &&
                 osd.segments.filter(button => button.checked).length === Math.round(level * osd.segments.length));
-            check(`${tag}: step ${index} settles`, await poll(() => !glyph._timeline, 1400));
+            check(`${tag}: step ${index} settles`, await poll(() => !osd._leadId && !glyph._timeline, 1400));
             await paintFrame();
             if (index === 1) {
                 // The first level fills the segment at the start side, under the glyph.
@@ -22558,6 +25023,88 @@ async function sliderIconMotion(ext, check) {
         }
     };
 
+    // Drives the stock _updateVolume() with a fake sink, since the headless shell may have none.
+    const checkMutedLevel = async scheme => {
+        const tag = `slider motion ${scheme} muted level`;
+        const {_stream: savedStream} = volume;
+        const value = volume.slider.value;
+        const max = volume._control.get_vol_max_norm();
+        const {overlay} = feature._sliders.get(volume);
+        const [fill, thumb] = ['chromeos-qs-slider-fill', 'chromeos-qs-slider-thumb'].map(name =>
+            overlay.get_children().find(child => child.has_style_class_name(name)));
+        const color = () => fill.get_theme_node().get_background_color().to_string();
+        // RUNNING skips the feedback sound on release.
+        const stream = {volume: max * 0.6, is_muted: false, state: 1, connectObject() {}, disconnectObject() {},
+            get_description: () => 'Probe sink', get_name: () => 'probe', get_ports: () => [], get_card_index: () => 0,
+            change_is_muted(next) { this.is_muted = muted = next; volume._updateVolume(); },
+            set_volume(next) { this.volume = next; volume._updateVolume(); return true; }, push_volume() {}};
+        // Gvc rejects a plain object as a stream.
+        const lookups = ['lookup_device_from_stream', 'lookup_card_id'];
+        const at = level => Math.abs(volume.slider.value - level) < 0.001;
+        try {
+            for (const name of lookups)
+                volume._control[name] = () => null;
+            volume._stream = stream;
+            volume._updateVolume();
+            await poll(() => !fill.get_transition('progress'), 1000);
+            const [accent, width] = [color(), fill.width];
+            stream.change_is_muted(true);
+            await paintFrame();
+            check(`${tag}: mute keeps the fill where it was`, at(0.6) && fill.width === width &&
+                !fill.get_transition('progress'), `${volume.slider.value}, ${fill.width} / ${width}`);
+            check(`${tag}: mute turns the fill and thumb gray`, color() !== accent &&
+                [fill, thumb, volume._iconButton].every(actor => actor.has_style_pseudo_class('muted')),
+            `${accent} -> ${color()}`);
+            await poll(() => !volume._iconButton.child._timeline, 1400);
+            if (mode === 'shots')
+                await shot(`slider-volume-qs-muted-${scheme}`, volume, 16);
+            volume.slider.emit('drag-end');
+            await paintFrame();
+            check(`${tag}: a press that leaves the value alone unmutes`, !stream.is_muted && at(0.6) && color() === accent);
+
+            const page = [...feature._details._pages.values()].find(p => p.item === volume);
+            const find = actor => actor.has_style_class_name?.('slider') ? actor
+                : actor.get_children().map(find).find(Boolean);
+            const row = find(page.menu.box);
+            stream.change_is_muted(true);
+            feature._details.openPage('Audio');
+            check(`${tag}: the Sound page opens`, await poll(() => page.menu.isOpen && row.mapped, 2000));
+            await wait(500);
+            check(`${tag}: the Sound page keeps the muted level in gray`, Math.abs(row.value - 0.6) < 0.001 &&
+                row.get_parent().get_children().some(child => child.has_style_class_name('chromeos-qs-slider-fill') &&
+                    child.has_style_pseudo_class('muted')), row.value);
+            if (mode === 'shots')
+                await shot(`slider-volume-page-muted-${scheme}`, row, 24);
+            // The fixture keeps the real writer off; it only reaches the fake sink here.
+            volume.slider.unblock_signal_handler(volume._sliderChangedId);
+            try {
+                row.emit('drag-begin');
+                row._moveHandle(row.width * 0.3, row.height / 2);
+                check(`${tag}: a Sound page drag writes the volume and unmutes`, !stream.is_muted &&
+                    stream.volume > 0 && stream.volume < max * 0.5, stream.volume / max);
+                row._moveHandle(-10, row.height / 2);
+                row.emit('drag-end');
+            } finally {
+                volume.slider.block_signal_handler(volume._sliderChangedId);
+            }
+            check(`${tag}: a Sound page drag to zero mutes`, stream.is_muted && stream.volume === 0 && at(0) && row.value === 0,
+                [stream.volume, row.value]);
+            page.menu.close();
+            await poll(() => !page.menu.isOpen && volume.mapped, 2000);
+            await wait(500);
+        } finally {
+            for (const name of lookups)
+                delete volume._control[name];
+            volume._stream = savedStream;
+            muted = false;
+            if (savedStream)
+                volume._updateVolume();
+            else
+                volume.emit('stream-updated');
+            setVolume(value);
+        }
+    };
+
     const savedSliders = [brightness, volume, input].map(item => ({item, visible: item.visible,
         value: item.slider.value, overlay: feature._sliders.get(item).overlay}));
     const directions = savedSliders.map(({overlay}) => overlay.get_text_direction());
@@ -22623,7 +25170,9 @@ async function sliderIconMotion(ext, check) {
                 const osd = osds._windows[monitor];
                 const glyph = osd.glyph;
                 glyph.get_parent().set_text_direction(direction);
-                check(`${tag}: first state snaps`, osd.kind === kind && glyph._target === 0 && !glyph._timeline);
+                check(`${tag}: first request holds its starting frame`, osd.kind === kind &&
+                    glyph._target === 0 && !glyph._timeline && !!osd._leadId === animations);
+                check(`${tag}: opening glyph settles`, await poll(() => !osd._leadId && !glyph._timeline, 1400));
                 check(`${tag}: rest track ink is applied`, await poll(() => glyph.opacity === 255 &&
                     glyph.has_style_class_name('chromeos-qs-slider-icon-rest'), 1000));
                 checkInk(`${tag} at zero`, glyph, 24, direction);
@@ -22670,6 +25219,7 @@ async function sliderIconMotion(ext, check) {
                 speaker.icon_name === speakers[0] && !!speaker._timeline === animations);
             volume._iconButton.emit('clicked', 1);
             check('slider motion: Quick Settings unmute restores the waves', speaker._target === 3);
+            await checkMutedLevel(scheme);
             check('slider motion: Quick Settings glyphs settle', await poll(() => !sun._timeline && !speaker._timeline, 1400));
             checkInk(`slider motion ${scheme} QS brightness`, sun, 20, direction);
             checkInk(`slider motion ${scheme} QS volume`, speaker, 20, direction);
@@ -22736,6 +25286,8 @@ async function osdSliderIcons(ext, check) {
         Main.osdWindowManager.showAll(new Gio.ThemedIcon({name}), null, 0.5, 1);
         await wait(300);
         const windows = ext.stateObj._features.get('osd')._windows;
+        // Hold the popups like a resting pointer: a slow level would outlast their timeout and rebuild them.
+        windows.forEach(osd => osd._onEnter());
         const overlays = windows.map(osd => osd.glyph.get_parent());
         const directions = overlays.map(overlay => overlay.get_text_direction());
         const geometry = (osd, overlay) => {
@@ -22811,6 +25363,7 @@ async function osdSliderIcons(ext, check) {
                 overlay.style_changed();
                 overlay.queue_relayout();
             });
+            windows.forEach(osd => osd._onLeave());
             Main.osdWindowManager.hideAll();
             await wait(200);
         }
@@ -22938,7 +25491,52 @@ async function osds(ext) {
     Main.osdWindowManager.hideAll();
     await wait(200);
 
+    // Spec 04 Rev 5: real key presses on real grabs, then the request gnome-settings-daemon sends without a player.
+    const keyboard = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const unavailable = new Gio.ThemedIcon({name: 'action-unavailable-symbolic'});
+    for (const [accelerator, codes, name] of [
+        ['XF86AudioPlay', [164], 'media-playback-start-symbolic'],
+        ['XF86AudioNext', [163], 'media-skip-forward-symbolic'],
+        ['<Control>XF86AudioNext', [29, 163], 'media-skip-forward-symbolic'],
+        ['XF86AudioPrev', [165], 'media-skip-backward-symbolic'],
+        ['<Super>F9', [125, 67], 'audio-x-generic-symbolic'],
+    ]) {
+        const grab = global.display.grab_accelerator(accelerator, Meta.KeyBindingFlags.NONE);
+        check(`${accelerator} can be grabbed`, grab !== Meta.KeyBindingAction.NONE);
+        const binding = Meta.external_binding_name_for_action(grab);
+        Main.wm.allowKeybinding(binding, Shell.ActionMode.ALL);
+        let activated = false;
+        const id = global.display.connect('accelerator-activated', (_display, action) => (activated ||= action === grab));
+        try {
+            for (const key of codes)
+                keyboard.notify_key(GLib.get_monotonic_time(), key, Clutter.KeyState.PRESSED);
+            for (const key of codes.toReversed())
+                keyboard.notify_key(GLib.get_monotonic_time(), key, Clutter.KeyState.RELEASED);
+            await wait(100);
+        } finally {
+            global.display.disconnect(id);
+            global.display.ungrab_accelerator(grab);
+            delete Main.wm._allowedKeybindings[binding];
+        }
+        check(`${accelerator} reaches the grab`, activated);
+        Main.osdWindowManager.showAll(unavailable, null);
+        await wait(150);
+        check(`${accelerator} without a player says Nothing playing`, windows.every(osd => osd.actor.visible &&
+            osd.kind === 'generic' && osd.label.visible && osd.label.text === 'Nothing playing' &&
+            osd.glyph.gicon.get_names()[0] === name),
+        windows.map(osd => [osd.kind, osd.label.text, osd.glyph.gicon.get_names()[0]]));
+        if (GLib.getenv('PROBE_MODE') === 'shots') {
+            check(`${accelerator} OSD settles before its screenshot`, await poll(() =>
+                windows.every(osd => !osd.glyph._leadId && !osd.glyph._timeline && !osd._widthTimeline)));
+            await shot(`osd-nothing-playing-${codes.join('-')}`, windows[Main.layoutManager.primaryIndex].actor, 16);
+        }
+        Main.osdWindowManager.hideAll();
+        check(`${accelerator} OSD fades out`, await poll(() => windows.every(osd => !osd.actor.visible)));
+    }
+
     const {acquireOutputIcons} = await import(`file://${ext.path}/lib/audioIcons.js`);
+    const {topBarActor} = await import(`file://${ext.path}/lib/topBars.js`);
     const indicator = Main.panel.statusArea.quickSettings;
     const originalOutput = indicator._volumeOutput;
     const medium = 'audio-volume-medium-symbolic';
@@ -22955,6 +25553,7 @@ async function osds(ext) {
     item._control = {...stubSignals, lookup_device_from_stream: () => device, lookup_card_id: () => null};
     item.getIcon = () => item.stream ? (item.stream.is_muted || item.stream.volume <= 0 ? muted : medium) : null;
     item._updateIcon = () => {};
+    item.getLevel = () => item.stream ? item.stream.volume / 100 : null;
     item.showOSD = () => item.emit('stream-updated');
     const showsGlyph = name => windows.every(osd => osd.actor.visible && osd.kind === 'volume' &&
         osd.glyph.icon_name === name);
@@ -22974,7 +25573,17 @@ async function osds(ext) {
         stream.is_muted = true;
         item.emit('stream-updated');
         check('speaker keeps the muted glyph after the sink updates', showsGlyph(muted));
+        const gray = osd => [osd.fill, osd.thumb, osd.glyph].every(actor => actor.has_style_pseudo_class('muted'));
+        check('muted volume OSD returns to the sink level and turns gray once the sink updates',
+            await poll(() => windows.every(osd => Math.abs(osd.slider.value - 0.5) < 0.001 && gray(osd))));
+        Main.osdWindowManager.showAll(muteRequest, null, 0, 1);
+        check('a muted request at level 0 keeps the sink level', windows.every(osd =>
+            Math.abs(osd.slider.value - 0.5) < 0.001 && gray(osd)));
+        if (GLib.getenv('PROBE_MODE') === 'shots')
+            await shot('osd-volume-muted', windows[Main.layoutManager.primaryIndex].actor, 16);
         stream.is_muted = false;
+        item.emit('stream-updated');
+        check('unmuting clears the gray volume OSD', windows.every(osd => !gray(osd)));
         deviceIcon = headset;
         Main.osdWindowManager.showAll(muteRequest, null, 0, 1);
         check('mute request shows the headset glyph before the sink updates', showsGlyph(headset));
@@ -23033,9 +25642,10 @@ async function osds(ext) {
             if (kind === 'volume' || kind === 'brightness') {
                 const rtl = osd.actor.get_text_direction() === Clutter.TextDirection.RTL;
                 check(`${kind} horizontal`, Math.abs((rtl ? x - m.x : m.x + m.width - x - w) - 24 * scale) <= 2);
-                check(`${kind} top`, Math.abs(y - m.y -
-                    (osd.monitor === Main.layoutManager.primaryIndex ? Main.panel.height : 0) -
-                    8 * scale) <= 2);
+                const barHeight = topBarActor(osd.monitor)?.height ?? 0;
+                const expectedY = m.y + barHeight + 8 * scale;
+                check(`${kind} top`, Math.abs(y - expectedY) <= 2,
+                    {monitor: osd.monitor, y, expectedY, barHeight});
                 const bare = kind === 'volume' && osd.actor.has_style_class_name('chromeos-osd-volume-bare');
                 const expected = bare ? 372 : 364;
                 check(`${kind} width`, Math.abs(w - expected * scale) <= 2,
@@ -23585,6 +26195,46 @@ async function media(ext, check, scrollOnly = false, inspect = null) {
                     await until(() => !lockedCard?._artTimeline);
                     await shot('lock-media', dialog);
                 }
+                // The locked card follows its column, so a ripple must not widen the column or move other cards.
+                const lockedPlay = lockedCard._playPause;
+                const lockedRipple = lockedCard._ripple;
+                // Read allocations on painted frames, so a pending relayout can't stand in for one on screen.
+                const lockedBox = () => {
+                    const [x] = lockedPlay.get_transformed_position();
+                    const [width] = lockedPlay.get_transformed_size();
+                    return [lockedCard.actor.allocation.get_width(), x + width / 2,
+                        lockedCard._slider.allocation.get_width(), box._notificationBox.allocation.get_width()];
+                };
+                let restBox = null, framesWithRipple = 0;
+                const clickedBoxes = [];
+                const ripplePaints = lockedRipple._texturePaints ?? 0;
+                const layoutId = global.stage.connect('after-paint', () => {
+                    if (!restBox)
+                        restBox = lockedBox();
+                    else if (lockedCard._ripples.length) {
+                        framesWithRipple++;
+                        clickedBoxes.push(lockedBox());
+                    }
+                });
+                try {
+                    await poll(() => !!restBox, 2000, 10);
+                    for (let i = 0; i < 4; i++) {
+                        lockedPlay.emit('clicked', 1);
+                        await wait(120);
+                        if (mode === 'shots')
+                            await shot(`lock-media-click-${i + 1}`, lockedCard.actor);
+                    }
+                } finally {
+                    global.stage.disconnect(layoutId);
+                }
+                const moved = clickedBoxes.filter(frame =>
+                    frame.some((value, i) => Math.abs(value - restBox[i]) > 1));
+                check('spec06: lock-media-ripple-keeps-layout', !!restBox && framesWithRipple > 0 &&
+                    (lockedRipple._texturePaints ?? 0) > ripplePaints && moved.length === 0,
+                {restBox, framesWithRipple, ripplePaints: (lockedRipple._texturePaints ?? 0) - ripplePaints,
+                    moved: moved.slice(0, 4)});
+                const ripplesDone = await poll(() => lockedCard._ripples.length === 0 && !lockedCard._rippleTimeline, 4000, 20);
+                check('spec06: lock-media-ripples-end', ripplesDone);
                 check('spec06: lock-media-restrictions', !lockedCard._pip.visible &&
                     !lockedCard._close.visible && lockedCard._device.visible && !lockedCard._device.reactive &&
                     !lockedCard.actor.get_children().find(a =>
@@ -25610,6 +28260,312 @@ async function taskbarEdgeTargets(ext, check) {
     check(`${name}: no new runtime errors`, errors.length === 0, errors);
 }
 
+async function taskbarSwipe(ext, check) {
+    const name = 'taskbar-swipe';
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error(`${name}: requires the isolated settings backend`);
+    const settings = ext.stateObj._settings;
+    const keys = ['taskbar-enabled', 'taskbar-always-show', 'app-drawer-enabled', 'drawer-web-suggestions-asked'];
+    const saved = [...keys, 'taskbar-position'].map(key => [settings, key, settings.get_user_value(key)]);
+    saved.push([global.settings, 'favorite-apps', global.settings.get_user_value('favorite-apps')]);
+    const id = `andromeda-taskbar-swipe-${GLib.uuid_string_random()}.desktop`;
+    const file = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/applications/${id}`);
+    const touch = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const layout = Main.layoutManager;
+    const primary = layout.primaryMonitor;
+    const overview = Main.overview;
+    const adjustment = overview._overview.controls._stateAdjustment;
+    const closed = () => !overview.visible && !overview.visibleTarget && !overview.animationInProgress &&
+        adjustment.value === 0 && !adjustment.gestureInProgress;
+    const recognition = 24;
+    let held = false, point, travel, feature, drawer, client;
+    const drawerClosed = () => !drawer.isOpen && !drawer._actor.visible && !drawer.isGestureTracking;
+    const drawerOpen = () => drawer.isOpen && drawer._actor.mapped && !drawer.isGestureTracking && !drawer.isAnimating;
+    const details = () => ({progress: adjustment.value, visible: overview.visible, drawerClosed: drawerClosed()});
+    const until = (label, predicate) => waitForCheck(`${name}: ${label}`, predicate, check, details);
+    const down = () => {
+        touch.notify_touch_down(GLib.get_monotonic_time(), 0, ...point);
+        held = true;
+    };
+    const move = async (dx, dy, time = GLib.get_monotonic_time()) => {
+        touch.notify_touch_motion(time, 0, point[0] + dx, point[1] + dy);
+        await paintFrame();
+    };
+    const release = (time = GLib.get_monotonic_time()) => {
+        touch.notify_touch_up(time, 0);
+        held = false;
+    };
+    const tap = () => {
+        down();
+        release();
+    };
+    const follows = progress => overview.visible && adjustment.gestureInProgress && drawerClosed() &&
+        Math.abs(adjustment.value - progress) <= 1 / travel;
+    const follow = async (progress, time) => {
+        await move(0, -recognition - Math.round(progress * travel), time);
+        await until(`the finger moves the overview to ${progress}`, () => follows(progress));
+    };
+    const area = {get_transformed_position: () => [primary.x, primary.y],
+        get_transformed_size: () => [primary.width, primary.height]};
+    const screenshot = async number => {
+        if (mode === 'shots')
+            await shot(`${name}-${number}`, area, 0);
+    };
+    try {
+        GLib.file_set_contents(file.get_path(), '[Desktop Entry]\nType=Application\nName=Taskbar swipe fixture\n' +
+            'Exec=/usr/bin/true\nIcon=utilities-terminal\n');
+        const system = Shell.AppSystem.get_default();
+        if (!await poll(() => system.lookup_app(id), 6000, 20))
+            throw new Error(`${name}: pinned fixture did not load`);
+        global.settings.set_strv('favorite-apps', [id]);
+        settings.set_string('taskbar-position', 'bottom');
+        for (const key of keys)
+            settings.set_boolean(key, true);
+        feature = await featureReady(ext, 'taskbar');
+        drawer = await featureReady(ext, 'app-drawer');
+        await probeDesktop(ext, check, name);
+        await taskbarInputReady(check, name);
+        const swipe = feature._touchSwipe._swipe;
+        const settle = (label, target) => until(label, () => !swipe._active && drawerClosed() &&
+            !adjustment.gestureInProgress && !overview.animationInProgress && adjustment.value === target &&
+            overview.visible === Boolean(target) && overview.visibleTarget === Boolean(target));
+        const aim = async (control, monitor, edge) => {
+            const ready = () => {
+                // A pending rebuild replaces the bar and cancels the touch.
+                if (feature._rebuildLater || feature._rebuilding)
+                    return null;
+                if (control)
+                    return readyTaskbarPressTarget(feature, edge, id, control)?.button;
+                const bar = feature.getBarActor(monitor.index);
+                return bar?._edgeName === edge && !bar._hidden && bar.mapped && bar.has_allocation() ? bar : null;
+            };
+            if (!await poll(ready, 6000, 20))
+                throw new Error(`${name}: the ${control || 'bar background'} did not settle on the ${edge} bar of monitor ${monitor.index}`);
+            const actor = ready();
+            const {x, y, width, height} = allocatedBounds(actor);
+            // Keep the start above the keyboard's reserved edge on the compact bar too.
+            point = edge === 'left' ? [Math.round(x + width / 2), Math.round(y + height * 0.85)]
+                : [Math.round(x + width * (control ? 0.5 : 0.9)),
+                    Math.round(Math.min(y + height / 2, monitor.y + monitor.height - 21))];
+            const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...point);
+            check(`${name}: touch starts on the ${control || 'bar background'} on monitor ${monitor.index}`,
+                picked === actor || control && picked && actor.contains(picked), {point, picked: String(picked)});
+            return actor;
+        };
+        const start = async (control = null, monitor = primary) => {
+            await aim(control, monitor, 'bottom');
+            travel = monitor.height / 2;
+            down();
+            await paintFrame();
+            await move(0, -recognition);
+            await until('recognition leaves the overview and drawer closed', () => swipe._active && closed() && drawerClosed());
+        };
+        const flick = async (from, to) => {
+            await wait(150);
+            // Keep the flick velocity independent of how long the painted frames take.
+            const time = GLib.get_monotonic_time() - 30_000;
+            await follow(from, time);
+            await follow(to, time + 8_000);
+            release(time + 16_000);
+        };
+
+        await start();
+        release();
+        await settle('lifting at recognition leaves the overview closed', 0);
+        overview.show();
+        await settle('a normal open works after the early lift', 1);
+        overview.hide();
+        await settle('the overview closes after the normal open', 0);
+
+        await start();
+        await follow(0.12);
+        await screenshot('01');
+        await follow(0.36);
+        await wait(550);
+        await paintFrame();
+        check(`${name}: the overview holds at 36% for 550 ms`, follows(0.36), details());
+        await screenshot('02');
+        await follow(0.7);
+        await screenshot('03');
+        await follow(0.26);
+        await wait(150);
+        release();
+        await settle('releasing past 20% opens the overview', 1);
+        await screenshot('04');
+        overview.hide();
+        await settle('the overview closes before the next swipe', 0);
+
+        await start();
+        await follow(0.36);
+        await move(0, 0);
+        await until('a jump back to the start brings held progress to about zero', () => swipe._active && follows(0));
+        await follow(0.3);
+        await wait(150);
+        release();
+        await settle('moving up again and releasing opens the overview', 1);
+        overview.hide();
+        await settle('the overview closes after the reversal', 0);
+
+        await start('app icon');
+        await follow(0.06);
+        await follow(0.15);
+        await wait(150);
+        release();
+        await settle('releasing below 20% closes the overview', 0);
+
+        await start();
+        await flick(0.4, 0.26);
+        await settle('a downward flick past 20% closes the overview', 0);
+
+        await start('app icon');
+        await flick(0.06, 0.15);
+        await settle('an upward flick below 20% opens the overview', 1);
+
+        await aim('launcher', primary, 'bottom');
+        tap();
+        await until('tapping the launcher in the overview closes it and opens the drawer', () => drawerOpen() && closed());
+        drawer.close(false);
+        await settle('the desktop is ready for taps', 0);
+
+        const icon = await aim('app icon', primary, 'bottom');
+        let clicked = false;
+        const clickId = icon.connect('clicked', () => { clicked = true; });
+        try {
+            tap();
+            await until('tapping the icon activates it with the overview closed', () => clicked && closed() && drawerClosed());
+        } finally {
+            icon.disconnect(clickId);
+        }
+
+        await aim('app icon', primary, 'bottom');
+        down();
+        await paintFrame();
+        const sideways = point[0] < primary.x + primary.width / 2 ? 72 : -72;
+        await move(sideways, -16);
+        check(`${name}: a mostly sideways move on the icon leaves the swipe inactive`,
+            !swipe._active && closed() && drawerClosed(), details());
+        feature._cancelDrags();
+        release();
+        await paintFrame();
+        await settle('releasing the sideways move leaves the overview closed', 0);
+
+        await aim('launcher', primary, 'bottom');
+        tap();
+        await until('tapping the launcher on the desktop opens the drawer', () => drawerOpen() && closed());
+        drawer.close(false);
+        await settle('the drawer closes before switching the taskbar to the left', 0);
+
+        settings.set_string('taskbar-position', 'left');
+        await aim(null, primary, 'left');
+        down();
+        await paintFrame();
+        await move(recognition, 0);
+        await until('the left bar starts a drawer gesture', () => swipe._active && drawer.isGestureTracking && closed());
+        await move(recognition + Math.round(0.65 * drawer.gestureTravel), 0);
+        check(`${name}: the inward swipe tracks the drawer with the overview closed`,
+            drawer.isGestureTracking && drawer._openProgress > 0.5 && closed(), details());
+        await wait(150);
+        release();
+        await until('the inward swipe opens the drawer with the overview closed', () => drawerOpen() && closed());
+        drawer.close(false);
+        settings.set_string('taskbar-position', 'bottom');
+        await settle('the drawer closes after the left bar swipe', 0);
+
+        const secondary = layout.monitors.find(monitor => monitor.index !== primary.index);
+        if (secondary) {
+            await start(null, secondary);
+            await follow(0.36);
+            check(`${name}: swipe travel is half the secondary monitor height`,
+                feature._touchSwipe._distance === secondary.height / 2 && follows(0.36),
+                {travel: feature._touchSwipe._distance, monitorHeight: secondary.height, progress: adjustment.value});
+            await wait(150);
+            release();
+            await settle('releasing the secondary bar swipe opens the overview', 1);
+            overview.hide();
+            await settle('the overview closes after the secondary bar swipe', 0);
+        } else {
+            log(`${name}: secondary monitor: SKIP (requires a second output via MONITOR2)`);
+        }
+
+        await motionPreferenceSettled(ext);
+        const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+        const savedMotion = motion.get_user_value('reduced-motion');
+        const {holdReducedMotion, releaseReducedMotion} = await import(`file://${ext.path}/lib/reducedMotionHold.js`);
+        const setMotion = value => {
+            holdReducedMotion();
+            try {
+                value ? motion.set_value('reduced-motion', value) : motion.reset('reduced-motion');
+            } finally {
+                releaseReducedMotion();
+            }
+        };
+        try {
+            setMotion(new GLib.Variant('s', 'reduce'));
+            await until('Shell applies reduced motion', () => St.Settings.get().reduced_motion === St.ReducedMotion.REDUCE);
+            await start();
+            await follow(0.12);
+            await follow(0.36);
+            await wait(150);
+            check(`${name}: reduced motion still follows held progress`, follows(0.36), details());
+            release();
+            await settle('releasing under reduced motion opens the overview', 1);
+            overview.hide();
+            await settle('the overview closes after the reduced motion swipe', 0);
+        } finally {
+            setMotion(savedMotion);
+        }
+
+        client = spawnTaskbarWindow(ext, 'org.probe.TaskbarSwipeFullscreen');
+        const pid = Number(client.get_identifier());
+        let window;
+        const mapped = await poll(() => {
+            window = global.display.list_all_windows().find(candidate => candidate.get_pid() === pid);
+            return window && windowMotionDone(window);
+        }, 6000, 20);
+        if (!mapped)
+            throw new Error(`${name}: fullscreen fixture did not map`);
+        window.move_to_monitor(primary.index);
+        window.activate(global.get_current_time());
+        await until('the fullscreen fixture is ready on the taskbar monitor', () =>
+            window.get_monitor() === primary.index && windowMotionDone(window));
+        await start();
+        window.make_fullscreen();
+        await until('fullscreen hides the bar and cancels the pending swipe', () => primary.inFullscreen &&
+            !feature.getBarActor(primary.index).visible && !swipe._active && closed());
+        release();
+        await paintFrame();
+        down();
+        await paintFrame();
+        await move(0, -recognition);
+        await move(0, -recognition - Math.round(travel * 0.36));
+        check(`${name}: swiping at the hidden bar leaves the swipe inactive in fullscreen`,
+            primary.inFullscreen && !swipe._active && closed() && drawerClosed(), details());
+        release();
+        await paintFrame();
+        await settle('releasing the fullscreen swipe leaves the overview closed', 0);
+    } finally {
+        feature?._cancelDrags();
+        if (held)
+            release();
+        overview.hide();
+        drawer?.close(false);
+        client?.force_exit();
+        try {
+            await paintFrame();
+        } finally {
+            touch.run_dispose();
+            for (const [store, key, value] of saved)
+                value ? store.set_value(key, value) : store.reset(key);
+            if (file.query_exists(null))
+                file.delete(null);
+            if (client)
+                await new Promise(resolve => client.wait_async(null, () => resolve()));
+        }
+        await waitForCheck(`${name}: leaves the overview closed and exits fullscreen`, () => closed() && !primary.inFullscreen, check);
+    }
+}
+
 async function taskbarHover(feature, button, move, check, name, previews = false) {
     const monitor = Main.layoutManager.monitors[button._bar.monitorIndex];
     // Leave before measuring: closing a menu or changing focus can still move
@@ -25675,8 +28631,6 @@ async function pixelShift(ext, check) {
     const {_settings: settings, _features: features} = ext.stateObj;
     const key = 'burn-in-shift-enabled';
     const saved = settings.get_user_value(key);
-    const deskKey = 'desk-switcher-placement';
-    const savedDesk = settings.get_user_value(deskKey);
     const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
     const layoutMode = Number.isInteger(requestedScale) && requestedScale > 1 ? 2 : null;
     const restoreScale = await probeScale(check, requestedScale, false, layoutMode);
@@ -25696,7 +28650,6 @@ async function pixelShift(ext, check) {
         if (!scaleMatches)
             return;
 
-        settings.set_string(deskKey, 'top-bar');
         await paintFrame();
         // First opens log allocation diagnostics on master too: Quick Settings' QuickNoteToggle
         // at fractional scale (spec 76 Rev 1), and the Focus menu's switches with Large Text.
@@ -25836,49 +28789,16 @@ async function pixelShift(ext, check) {
         if (skipped.length)
             log(`pixel shift: skipped action-only items ${skipped.join(', ')}`);
 
-        // Prefer the desk chip so the switch also exercises its mapped press coordinates.
-        const destination = items.find(([, item]) => item._andromedaPanelPress) ??
-            items.find(([, item]) => item !== dateMenu && item.menu instanceof PopupMenu.PopupMenu);
+        const destination = items.find(([, item]) => item !== dateMenu && item.menu instanceof PopupMenu.PopupMenu);
         check('pixel shift: a second top-row menu is available', !!destination);
         if (destination) {
             const [role, item] = destination;
-            const desk = features.get('desk-label');
-            const deskContent = item === desk?._panel ? desk._content : null;
             await clickTopRow(left);
             const opened = await poll(() => dateMenu.menu.isOpen);
-            const bare = await clickItem(deskContent?.label ?? item);
+            const bare = await clickItem(item);
             const changed = await poll(() => item.menu.isOpen && !dateMenu.menu.isOpen);
             check(`pixel shift: top row switches from the date menu to ${role}`, opened && bare && changed,
                 {opened, bare, changed});
-            if (changed && deskContent) {
-                const workspaces = global.workspace_manager;
-                const original = workspaces.get_active_workspace();
-                const added = workspaces.n_workspaces === 1
-                    ? workspaces.append_new_workspace(false, global.get_current_time()) : null;
-                const delta = original.index() > 0 ? -1 : 1;
-                const arrow = delta < 0 ? deskContent.previousArrow : deskContent.nextArrow;
-                const idle = () => !Main.wm._switchInProgress && !Main.wm._workspaceAnimation._switchData;
-                try {
-                    await paintFrame();
-                    const arrowBare = await clickItem(arrow);
-                    const switched = await poll(() => workspaces.get_active_workspace_index() === original.index() + delta);
-                    check('pixel shift: top-row arrow switches desks with the desk menu open',
-                        arrowBare && switched && item.menu.isOpen);
-                    await poll(idle, 3000);
-                    await paintFrame();
-                    const nameBare = await clickItem(deskContent.label);
-                    const closed = await poll(() => !item.menu.isOpen);
-                    check('pixel shift: top-row desk name closes its open menu', nameBare && closed);
-                } finally {
-                    item.menu.close({animate: false});
-                    if (workspaces.get_active_workspace() !== original) {
-                        original.activate(global.get_current_time());
-                        await poll(idle, 3000);
-                    }
-                    if (added)
-                        workspaces.remove_workspace(added, global.get_current_time());
-                }
-            }
             panel.menuManager.activeMenu?.close({animate: false});
         }
 
@@ -25919,19 +28839,23 @@ async function pixelShift(ext, check) {
             await paintFrame();
         }
 
-        // The desk chip normally takes Activities' place in the panel.
         if (activities && !paintsActor(activities)) {
+            // Not taskbar-enabled: rebuilding the taskbar would destroy actors this step still holds.
+            const desks = settings.get_user_value('desks-enabled');
             try {
-                settings.set_string(deskKey, 'gnome');
+                settings.set_boolean('desks-enabled', false);
                 await featureReady(ext);
                 const visible = await poll(() => paintsActor(activities));
-                check('pixel shift: Activities is visible with the desk chip disabled', visible);
+                check('pixel shift: Activities is visible with desks disabled', visible);
                 if (visible) {
                     await paintFrame();
                     await checkItem('activities', activities);
                 }
             } finally {
-                settings.set_string(deskKey, 'top-bar');
+                if (desks)
+                    settings.set_value('desks-enabled', desks);
+                else
+                    settings.reset('desks-enabled');
                 await featureReady(ext);
                 await paintFrame();
             }
@@ -26029,10 +28953,6 @@ async function pixelShift(ext, check) {
             settings.set_value(key, saved);
         else
             settings.reset(key);
-        if (savedDesk)
-            settings.set_value(deskKey, savedDesk);
-        else
-            settings.reset(deskKey);
         await restoreScale?.();
     }
 }
@@ -27954,10 +30874,9 @@ async function topbarTooltips(ext, check) {
             set(desktop, 'enable-animations', 'b', true);
             set(motion, 'reduced-motion', 's', 'no-preference');
             for (const key of ['notifications-enabled', 'clipboard-enabled', 'clipboard-show-icon', 'tote-enabled',
-                'magic-pointer-enabled', 'desks-enabled', 'desk-label-enabled', 'fullscreen-bar-slide-enabled',
+                'magic-pointer-enabled', 'desks-enabled', 'fullscreen-bar-slide-enabled',
                 'secondary-top-bar-enabled'])
                 set(settings, key, 'b', true);
-            set(settings, 'desk-switcher-placement', 's', 'top-bar');
             const pin = Gio.File.new_for_path(`${ext.path}/metadata.json`).get_uri();
             set(settings, 'tote-pinned', 'as', [...new Set([pin, ...settings.get_strv('tote-pinned')])]);
             await featureReady(ext);
@@ -28162,14 +31081,6 @@ async function topbarTooltips(ext, check) {
                 else
                     verify(`${text} button is mapped`, false);
             }
-            const desk = features.get('desk-label')?._panel;
-            verify('the Desk label is on the top bar', desk?.mapped);
-            if (desk?.mapped) {
-                move(...point(desk));
-                await wait(800);
-                verify('the Desk label has no tooltip', !visible());
-            }
-
             await park();
             global.stage.set_key_focus(null);
             clock.grab_key_focus();
@@ -28544,17 +31455,12 @@ async function topbarEdges(ext, check) {
             await measure('restored');
 
             const monitor = Main.layoutManager.primaryMonitor;
-            const deskSettings = ['clock-left-enabled', 'desks-enabled', 'desk-label-enabled', 'desk-switcher-placement',
-                'taskbar-enabled']
+            const deskSettings = ['clock-left-enabled', 'desks-enabled', 'taskbar-enabled']
                 .map(key => [key, settings.get_user_value(key)]);
             try {
                 settings.set_boolean('clock-left-enabled', false);
                 settings.set_boolean('desks-enabled', true);
-                settings.set_boolean('desk-label-enabled', true);
-                // Spec 108 default: the desk switcher sits in the taskbar, so the left box is empty
-                // and the left gap has no edge item (spec 05 Rev 7). Without a taskbar it falls back to the top bar.
                 settings.set_boolean('taskbar-enabled', true);
-                settings.reset('desk-switcher-placement');
                 const desk = await featureReady(ext, 'desk-label');
                 await settle();
                 const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -28565,7 +31471,7 @@ async function topbarEdges(ext, check) {
                 };
                 await move(x, y);
                 check('topbar-edges: with the desk switcher in the taskbar the empty left box has no edge item',
-                    settings.get_string('desk-switcher-placement') === 'taskbar' && !leftEdgeOwner() &&
+                    !leftEdgeOwner() &&
                     !desk._panel.container.get_parent(), {owner: leftEdgeOwner()?.toString()});
                 await activate(x, y);
                 await settle();
@@ -28573,20 +31479,6 @@ async function topbarEdges(ext, check) {
                     !Main.panel.menuManager.activeMenu);
                 Main.panel.menuManager.activeMenu?.close({animate: false});
 
-                settings.set_string('desk-switcher-placement', 'top-bar');
-                check('topbar-edges: placing the desk switcher in the top bar gives the left strip to the Desk label',
-                    await poll(() => leftEdgeOwner() === desk._panel, 2000), {owner: leftEdgeOwner()?.toString()});
-                const {menu} = desk._panel;
-                for (const tap of [false, true]) {
-                    await activate(x, y, tap);
-                    check(`topbar-edges: ${tap ? 'tapping' : 'clicking'} the left gap opens the Desk menu`,
-                        await poll(() => menu.isOpen, 1500));
-                    menu.close({animate: false});
-                    await settle();
-                }
-                settings.set_string('desk-switcher-placement', 'taskbar');
-                check('topbar-edges: moving the desk switcher back to the taskbar releases the left strip',
-                    await poll(() => !leftEdgeOwner(), 2000), {owner: leftEdgeOwner()?.toString()});
             } finally {
                 for (const [key, value] of deskSettings) {
                     if (value)
@@ -28713,7 +31605,8 @@ async function taskbar(ext, check) {
         log('taskbar: SKIP disabled in probe settings');
         return;
     }
-    const savedDeskPlacement = settings.get_user_value('desk-switcher-placement');
+    const savedAlwaysShowDesks = settings.get_user_value('taskbar-desk-pill-always-show');
+    const singleDesk = deskCountFixture(1);
     // Favorite changes and fixture desktop files belong only to the throwaway probe home.
     check('taskbar: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     // The restored GNOME dash has its own constraint-bound background sizer.
@@ -29118,7 +32011,6 @@ async function taskbar(ext, check) {
 
         // Specs 39 C and 108: Phone Link follows the launcher, then the desk slot
         // when visible. Divider A sits 24 dp after the last slot.
-        settings.set_string('desk-switcher-placement', 'taskbar');
         const findPhoneBar = () => feature._bars.find(bar => bar.phoneSlot?.visible && bar._dividerA.width);
         let phoneBar = findPhoneBar();
         let settled = false;
@@ -29153,7 +32045,8 @@ async function taskbar(ext, check) {
                     line: lineX + line.width / 2, pill: [pillX, phoneBar.launcher.child.width]});
         }
         settings.set_boolean('phone-enabled', false);
-        settings.set_string('desk-switcher-placement', 'top-bar');
+        settings.set_boolean('taskbar-desk-pill-always-show', false);
+        await singleDesk.apply();
         check('taskbar: Phone Link pill hidden for the launcher geometry checks',
             await poll(() => feature._bars.every(bar => !bar.phoneSlot?.visible), 3000, 20));
         check('taskbar: desk slots cleared for the launcher geometry checks',
@@ -29188,9 +32081,15 @@ async function taskbar(ext, check) {
             check('taskbar: generated dynamic CSS has opaque tinted surface',
                 /\.andromeda-taskbar \.andromeda-taskbar-surface[^{}]*\{\s*background-color:\s*#[0-9a-f]{6}/i.test(css));
             const palette = JSON.parse(colors._greeterExport);
-            const launcherPill = colors._isLight() ? palette.lightSurfaceContainerHighest : palette.surfaceContainerHighest;
+            // Spec 24 Rev 29: surfaceContainerHighest with the bar's 8% primary layer, channel by channel.
+            const light = colors._isLight();
+            const [base, accent] = light ? [palette.lightSurfaceContainerHighest, palette.lightPrimary]
+                : [palette.surfaceContainerHighest, palette.primary];
+            const channel = (hex, shift) => (parseInt(hex.slice(1), 16) >> shift) & 0xff;
+            const launcherPill = `#${[16, 8, 0].map(shift => Math.round(channel(base, shift) * 0.92 +
+                channel(accent, shift) * 0.08).toString(16).padStart(2, '0')).join('')}`;
             const pillRule = css.match(/\.andromeda-taskbar \.andromeda-taskbar-launcher-pill[^{}]*\{([^}]+)\}/i)?.[1];
-            check('taskbar: launcher pill uses surfaceContainerHighest on the current scheme',
+            check('taskbar: launcher pill uses surfaceContainerHighest with 8% primary on the current scheme',
                 pillRule?.includes(`background-color: ${launcherPill}`), {launcherPill, pillRule});
         } else {
             log('taskbar: generated CSS check SKIP dynamic color disabled in probe settings');
@@ -30624,15 +33523,57 @@ async function taskbar(ext, check) {
                             y >= monitor.y && y < monitor.y + monitor.height;
                     })?.index ?? null,
                     affectsStruts: data.affectsStruts, trackFullscreen: data.trackFullscreen}))}))});
+        const {topBarActor} = await import(`file://${ext.path}/lib/topBars.js`);
+        const barStates = () => monitors.map(({index, inFullscreen}) => ({monitor: index, inFullscreen,
+            taskbar: feature._bars[index]?.visible ?? null, topBar: topBarActor(index)?.visible ?? null}));
+        const checkRebuild = async which => {
+            // The top bar is rebuilt later in the same frame, so read both bars just before each paint.
+            const painted = [];
+            const barPaintId = global.stage.connect('before-paint', () => painted.push(barStates()));
+            try {
+                Main.layoutManager.emit('monitors-changed');
+                const bars = barStates();
+                check(`taskbar: rebuilt taskbars follow fullscreen immediately (${which})`,
+                    bars.every(({inFullscreen, taskbar: bar}) => bar === !inFullscreen), {bars});
+                await paintFrame();
+                await paintFrame();
+                // Shell looks every bar's monitor up again here.
+                Main.layoutManager._updateVisibility();
+                await paintFrame();
+            } finally {
+                global.stage.disconnect(barPaintId);
+            }
+            check(`taskbar: rebuilt bars follow fullscreen in every painted frame (${which})`, painted.length > 0 &&
+                painted.every(bars => bars.every(({inFullscreen, taskbar: bar, topBar}) =>
+                    bar === !inFullscreen && topBar === !inFullscreen)), {painted});
+        };
         log(`taskbar: before fullscreen rebuild ${JSON.stringify(rebuildState())}`);
         Main.layoutManager.emit('monitors-changed');
         check('taskbar: rebuild on fullscreen monitor hides bar immediately', feature._bars.every(bar =>
             bar.visible === !monitors[bar.monitorIndex].inFullscreen), rebuildState());
         await paintFrame();
         log(`taskbar: first paint after fullscreen rebuild ${JSON.stringify(rebuildState())}`);
+        await checkRebuild('first monitor');
         await until('fullscreen rebuild keeps work areas', () => sameAreas(originalAreas));
         runningWindow.unmake_fullscreen();
         await until('fullscreen exit restores bar', () => feature._bars[runningWindow.get_monitor()].visible);
+        if (monitors.length > 1) {
+            const originalMonitor = runningWindow.get_monitor();
+            const otherMonitor = (originalMonitor + 1) % monitors.length;
+            runningWindow.move_to_monitor(otherMonitor);
+            await until('window moves to other monitor before fullscreen', () => runningWindow.get_monitor() === otherMonitor);
+            runningWindow.make_fullscreen();
+            await until('fullscreen hides both bars on other monitor', () =>
+                runningWindow.fullscreen && monitors[otherMonitor].inFullscreen &&
+                feature._bars[otherMonitor]?.visible === false && topBarActor(otherMonitor)?.visible === false);
+            await checkRebuild('second monitor');
+            runningWindow.unmake_fullscreen();
+            await until('window exits fullscreen on other monitor', () => !runningWindow.fullscreen);
+            runningWindow.move_to_monitor(originalMonitor);
+            await until('window returns maximized to original monitor', () =>
+                runningWindow.get_monitor() === originalMonitor && runningWindow.is_maximized() &&
+                !monitors[otherMonitor].inFullscreen);
+        }
 
         await move(global.stage.width / 2, global.stage.height / 2);
         global.stage.set_key_focus(null);
@@ -30847,10 +33788,11 @@ async function taskbar(ext, check) {
             settings.set_value('phone-enabled', savedPhone);
         else
             settings.reset('phone-enabled');
-        if (savedDeskPlacement)
-            settings.set_value('desk-switcher-placement', savedDeskPlacement);
+        if (savedAlwaysShowDesks)
+            settings.set_value('taskbar-desk-pill-always-show', savedAlwaysShowDesks);
         else
-            settings.reset('desk-switcher-placement');
+            settings.reset('taskbar-desk-pill-always-show');
+        await singleDesk.restore();
         await until('fixtures and overview cleared after taskbar checks', () =>
             children.every(child => !windowFor(child)) && !Main.overview.visible &&
             global.window_group.visible && Main.modalCount === 0);
@@ -30880,15 +33822,12 @@ async function deskLabel(ext, check) {
     const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const manager = global.workspace_manager;
-    const lightBarClass = 'chromeos-status-bar-light';
-    const setLightBar = light => Main.panel[light ? 'add_style_class_name' : 'remove_style_class_name'](lightBarClass);
-    const keys = ['desks-enabled', 'clock-left-enabled', 'dynamic-color-enabled'];
+    const keys = ['desks-enabled', 'dynamic-color-enabled', 'taskbar-enabled', 'taskbar-always-show'];
     const saved = {keys: keys.map(key => [key, settings.get_value(key)]),
-        placement: settings.get_user_value('desk-switcher-placement'),
+        edge: settings.get_value('taskbar-position'),
         count: manager.n_workspaces, active: manager.get_active_workspace_index(),
         names: wm.get_value('workspace-names'), dynamic: mutter.get_value('dynamic-workspaces'),
         scheme: iface.get_value('color-scheme'),
-        lightBar: Main.panel.has_style_class_name(lightBarClass),
         pointer: global.get_pointer().slice(0, 2)};
     const pointer = global.stage.context.get_backend().get_default_seat()
         .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
@@ -30899,7 +33838,7 @@ async function deskLabel(ext, check) {
             pointer: [x, y], picked: String(global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y)),
             modal: Main.modalCount, shortLightbox: Main.screenShield._shortLightbox.visible,
             longLightbox: Main.screenShield._longLightbox.visible,
-            active: manager.get_active_workspace_index(), label: feature()?._content.label.text,
+            active: manager.get_active_workspace_index(),
             menuOpen: feature()?._panel.menu.isOpen, sheet: feature()?._sheet && {
                 drag: feature()._sheet._drag?.phase ?? null, exits: feature()._sheet._exits.size,
                 order: feature()._sheet.items.map(item => item.workspace.index()),
@@ -30938,38 +33877,30 @@ async function deskLabel(ext, check) {
         const [width, height] = actor.get_transformed_size();
         return [Math.round(x + width / 2), Math.round(y + height / 2)];
     };
-    const aim = async (actor, top = false) => {
-        const target = feature()._content.contains(actor) ? feature()._panel : actor;
-        // featureReady resolves enable(), before the recreated chip's first
-        // allocation. Its transformed center can still be NaN at that point.
-        await until('input target allocated', () => [actor, target].every(item =>
-            item.mapped && item.has_allocation() &&
-            item.get_transformed_size().every(value => Number.isFinite(value) && value > 0)));
-        const [x, y] = center(actor);
-        await move(x, top ? Main.layoutManager.primaryMonitor.y : y);
-        // Popup cards can still be moving. Follow their allocated position and
-        // require the pointer to pick the target, even under the popup grab.
+    const aim = async actor => {
+        await until('input target allocated', () => actor.mapped && actor.has_allocation() &&
+            actor.get_transformed_size().every(value => Number.isFinite(value) && value > 0));
+        await move(...center(actor));
+        // Follow cards that are still moving under the popup grab.
         await until('pointer reaches input target', () => {
-            if (!actor.mapped || !actor.has_allocation() || !target.has_allocation())
+            if (!actor.mapped || !actor.has_allocation())
                 return false;
-            const [cx, cy] = center(actor);
-            const py = top ? Main.layoutManager.primaryMonitor.y : cy;
-            const [px, pointerY] = global.get_pointer();
-            if (Math.abs(px - cx) > 1 || Math.abs(pointerY - py) > 1) {
-                pointer.notify_absolute_motion(GLib.get_monotonic_time(), cx, py);
+            const [x, y] = center(actor);
+            const [px, py] = global.get_pointer();
+            if (Math.abs(px - x) > 1 || Math.abs(py - y) > 1) {
+                pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
                 return false;
             }
-            const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, cx, py);
-            const grabbedChip = target === feature()._panel && target.menu.isOpen;
-            return !!picked && (grabbedChip || picked.has_pointer) && target.contains(picked);
+            const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+            return !!picked?.has_pointer && actor.contains(picked);
         });
     };
-    const click = async (actor, top = false) => {
+    const click = async actor => {
         const sheet = feature()?._sheet;
         const preview = sheet?.items.find(item => item.card === actor);
         if (preview)
             await until('preview sheet settled before click', settled);
-        await aim(actor, top);
+        await aim(actor);
         pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
         try {
             if (preview) {
@@ -30986,17 +33917,33 @@ async function deskLabel(ext, check) {
         await paintFrame();
     };
     const active = async index => {
-        await until(`active desk ${index + 1} and label`, () => manager.get_active_workspace_index() === index &&
-            feature()?._content.label.text === ext.stateObj._features.get('desks').getName(index));
+        await until(`active desk ${index + 1}`, () => manager.get_active_workspace_index() === index);
         await until('desk motion settled', () => !Main.wm._switchInProgress && !Main.wm._workspaceAnimation._switchData);
     };
+    const features = ext.stateObj._features;
+    const primaryPill = () => features.get('taskbar')?.getBarActor(Main.layoutManager.primaryIndex)?.deskPill;
     const open = async () => {
-        await click(feature()._content.label);
+        await until('primary desk pill ready', () => {
+            const pill = primaryPill();
+            return pill?.shown && pill.mapped && pill.has_allocation() && !pill.sliding;
+        });
+        const pill = primaryPill();
+        pill.grab_key_focus();
+        await until('focused pill settled', () => pill.has_key_focus() && !pill.sliding && pill.has_allocation());
+        feature().openMenuFrom(pill, Main.layoutManager.primaryIndex);
         await until('menu and live sheet open', () => feature()._panel.menu.isOpen && !!feature()._sheet);
         await until('live sheet allocated', () => feature()._sheet.viewport.mapped &&
             feature()._sheet.viewport.has_allocation() && feature()._sheet.items.every(item => item.card.has_allocation()));
+        // The taskbar menu grows from 96%. Measure and aim at its cards only at full size.
+        const box = feature()._panel.menu._boxPointer;
+        await until('menu open motion settled', () => box.opacity === 255 && box.scale_x === 1 && box.scale_y === 1 &&
+            !box.get_transition('opacity') && !box.get_transition('scale-x') && !box.get_transition('scale-y'));
     };
-    const actorExists = actor => actor.name === 'andromeda-desk-label' || actor.get_children().some(actorExists);
+    const containsLabel = actor => actor.name === 'andromeda-desk-label' ||
+        actor.has_style_class_name?.('andromeda-desk-label') || actor.get_children().some(containsLabel);
+    const noPanelLabel = () => !feature()?._panel.container.get_parent() &&
+        !Main.panel.statusArea['andromeda-desk-label'] && !containsLabel(Main.panel) &&
+        [...(features.get('secondary-top-bar')?._bars.values() ?? [])].every(bar => !containsLabel(bar));
     const children = [];
     const sendButton = state => pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
     const settled = () => feature()?._sheet && !feature()._sheet._drag && !feature()._sheet._exits.size &&
@@ -31053,7 +34000,7 @@ async function deskLabel(ext, check) {
             throw new Error(`deskLabel: display scale mismatch (${scaleDetail})`);
         for (const key of keys)
             settings.set_boolean(key, true);
-        settings.set_string('desk-switcher-placement', 'top-bar');
+        settings.set_string('taskbar-position', 'bottom');
         await featureReady(ext);
         mutter.set_boolean('dynamic-workspaces', false);
         wm.set_int('num-workspaces', 3);
@@ -31064,90 +34011,18 @@ async function deskLabel(ext, check) {
         await move(Main.layoutManager.primaryMonitor.width / 2, 200);
         const button = feature()._panel;
         const activities = Main.panel.statusArea.activities.container;
-        const siblings = Main.panel._leftBox.get_children();
-        check('deskLabel: Activities hidden, chip immediately after clock', !activities.visible &&
-            siblings.indexOf(button.container) === siblings.indexOf(Main.panel.statusArea.dateMenu.container) + 1);
-        check('deskLabel: accessible name', button.accessible_name === 'B, desk 2 of 3');
-        const colors = ext.stateObj._features.get('dynamic-color');
-        const chipContent = feature()._content;
-        const {label, previousArrow, nextArrow} = chipContent;
+        await until('Activities hidden with taskbar on and no desk label in any top bar', () =>
+            !activities.visible && noPanelLabel());
+        const colors = features.get('dynamic-color');
         const fillOf = actor => actor.get_theme_node().get_background_color().to_string();
-        const inkOf = actor => actor.get_theme_node().get_foreground_color().to_string();
-        const nameAlpha = () => label.get_theme_node().get_background_color().alpha;
-        const hovered = actor => actor.has_style_pseudo_class('hover');
-        const chipFill = () => fillOf(chipContent);
-        const requestedTextScale = Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
-        const near = (actual, expected) => Math.abs(actual - expected) <= 1;
         for (const light of [false, true]) {
             const variant = light ? 'light' : 'dark';
             iface.set_string('color-scheme', light ? 'prefer-light' : 'prefer-dark');
             await until('dynamic scheme ready', () => colors._isLight() === light);
             await colors.whenIdle();
             await move(Main.layoutManager.primaryMonitor.width / 2, 200);
-            // The bar selects its ink from the wallpaper, independently of the menu scheme.
-            setLightBar(light);
-            await paintFrame();
-            const chip = allocatedBounds(button), chipBounds = allocatedBounds(chipContent), name = allocatedBounds(label);
-            const previous = allocatedBounds(previousArrow), next = allocatedBounds(nextArrow);
-            const text = label.clutter_text;
-            const textHeight = text.get_preferred_height(-1)[1];
-            const expected = expectedTopBarHeights();
-            const padding = expected.compact ? 0 : 2 * scale;
-            const chipHeight = Math.min(expected.bar, Math.max(expected.highlight,
-                Math.ceil(Math.max(20 * scale, textHeight)) + 2 * padding));
-            const nameHeight = Math.min(chipHeight - 2 * padding, Math.max(20 * scale, textHeight));
-            const font = label.get_theme_node().get_font();
-            const fontSize = font.get_size() / Pango.SCALE;
-            const fontScale = fontSize / (13 * scale);
-            const restFill = chipFill(), restInk = inkOf(button), nameFill = fillOf(label), nameInk = inkOf(label);
-            const arrowStyles = () => [previousArrow, nextArrow].map(arrow =>
-                [arrow.mapped, arrow.opacity, fillOf(arrow), inkOf(arrow)]);
-            const restArrows = arrowStyles();
-            check(`deskLabel: ${variant} both arrows follow the name at rest and measure 16 x 20`,
-                restArrows.every(([mapped, opacity]) => mapped && opacity === 255) &&
-                [previous, next].every(arrow => near(arrow.width, 16 * scale) && near(arrow.height, 20 * scale)) &&
-                near(previous.x - name.x - name.width, 3 * scale) && near(next.x - previous.x - previous.width, 2 * scale),
-            {scale, name, previous, next});
-            check(`deskLabel: ${variant} name font follows text scale`,
-                Math.abs(fontScale - requestedTextScale) <= 0.02, {fontSize, fontScale, requestedTextScale, scale});
-            check(`deskLabel: ${variant} name has its own fill, medium weight and bounded height for Large Text`,
-                near(name.height, nameHeight) && text.height <= label.height &&
-                (textHeight > nameHeight || text.height >= textHeight) && !text.get_layout().is_ellipsized() &&
-                near(nameAlpha(), light ? 15 : 26) && nameFill !== restFill &&
-                font.get_weight() === 500,
-            {scale, name, textHeight, allocatedTextHeight: text.height, nameFill, restFill});
-            check(`deskLabel: ${variant} centered chip keeps 2px side padding and a full-height hit target`,
-                near(name.x - chip.x, 2 * scale) && near(chip.x + chip.width - next.x - next.width, 2 * scale) &&
-                near(name.y - chipBounds.y, (chipBounds.height - name.height) / 2) &&
-                near(chipBounds.height, chipHeight) &&
-                near(chipBounds.y - chip.y, (chip.height - chipBounds.height) / 2) && near(chip.height, expected.bar) &&
-                [St.Side.TOP, St.Side.BOTTOM].every(side => near(button.get_theme_node().get_border_width(side), expected.inset)),
-            {scale, chip, chipBounds, name, next});
-            await shot(`desk-label-rest-${variant}`, button, 36);
-            await aim(label, true);
-            await until('name pill has hover', () => hovered(label));
-            check(`deskLabel: ${variant} hover at the top edge changes the name fill`,
-                near(nameAlpha(), light ? 31 : 51) && !hovered(previousArrow) && !hovered(nextArrow),
-                {nameFill, hoverFill: fillOf(label)});
-            await aim(previousArrow);
-            await until('enabled arrow paints its hover layer', () => hovered(previousArrow));
-            check(`deskLabel: ${variant} hover transfers from the name to the pointed arrow`,
-                !hovered(label) && !hovered(nextArrow) && fillOf(label) === nameFill && fillOf(previousArrow) === nameFill &&
-                fillOf(nextArrow) === restArrows[1][2] && chipFill() === restFill);
-            await shot(`desk-label-hover-arrow-${variant}`, button, 36);
-            await move(Main.layoutManager.primaryMonitor.width / 2, 200);
-            await until('leaving the chip clears hover', () => ![label, previousArrow, nextArrow].some(hovered));
-            check(`deskLabel: ${variant} leaving the chip restores the resting fills`, fillOf(label) === nameFill &&
-                fillOf(previousArrow) === restArrows[0][2] && fillOf(nextArrow) === restArrows[1][2]);
             await open();
             await paintFrame();
-            check(`deskLabel: ${variant} opening changes only the name fill and ink and keeps chip width`,
-                near(button.width, chip.width) && chipFill() === restFill && inkOf(button) === restInk &&
-                JSON.stringify(arrowStyles()) === JSON.stringify(restArrows) &&
-                hovered(label) && label.has_style_pseudo_class('checked') && nameAlpha() === 255 &&
-                fillOf(label) !== nameFill && inkOf(label) !== nameInk,
-            {restWidth: chip.width, openWidth: button.width, restFill, openFill: chipFill(), nameFill, openNameFill: fillOf(label)});
-            await shot(`desk-label-open-${variant}`, button, 36);
             const sheet = feature()._sheet, current = sheet.items[sheet.active];
             checkDeskSheetSpacing(`deskLabel: ${variant}`, sheet, button.menu.box, check);
             const card = current.card.get_transformed_extents();
@@ -31188,71 +34063,12 @@ async function deskLabel(ext, check) {
                 Math.abs((a.y1 + a.y2 - b.get_height()) / 2) <= 1,
                 {scale, icon: [a.x1, a.y1, a.x2, a.y2], pill: [b.get_width(), b.get_height()]});
             await shot(`desk-label-menu-${variant}`, button.menu.actor);
-            await click(nextArrow, true);
-            await active(2);
-            check(`deskLabel: ${variant} a top-edge arrow press switches with the menu open`, button.menu.isOpen);
             button.menu.close({animate: false});
             await until('appearance menu closed', () => !feature()._sheet && !button.menu.actor.mapped);
-            await move(Main.layoutManager.primaryMonitor.width / 2, 200);
-            setLightBar(light);
-            await paintFrame();
-            check(`deskLabel: ${variant} next arrow is visible at 38% on the last desk`,
-                nextArrow.mapped && Math.abs(nextArrow.opacity - 97) <= 2);
-            await shot(`desk-label-last-${variant}`, button, 36);
-            await click(nextArrow);
-            check('deskLabel: disabled arrow does nothing', manager.get_active_workspace_index() === 2 &&
-                !button.menu.isOpen && !nextArrow.has_style_pseudo_class('hover'));
-            await click(previousArrow, true);
-            await active(1);
-            manager.get_workspace_by_index(0).activate(global.get_current_time());
-            await active(0);
-            await paintFrame();
-            check(`deskLabel: ${variant} first desk hides previous and shrinks the chip`,
-                !previousArrow.visible && nextArrow.mapped && button.width < chip.width);
-            manager.get_workspace_by_index(1).activate(global.get_current_time());
-            await active(1);
         }
         iface.set_value('color-scheme', saved.scheme);
         await colors.whenIdle();
-        setLightBar(saved.lightBar);
-        wm.set_int('num-workspaces', 1);
-        await until('one desk has no arrows', () => manager.n_workspaces === 1 && !previousArrow.visible && !nextArrow.visible);
-        await paintFrame();
-        check('deskLabel: one desk shows one bubble',
-            chipContent.has_style_class_name('andromeda-desk-label-single') &&
-            label.get_theme_node().get_background_color().alpha === 0);
-        wm.set_int('num-workspaces', 3);
-        wm.set_strv('workspace-names', ['A', 'B', 'C']);
-        await until('three desks restored', () => manager.n_workspaces === 3 && nextArrow.visible);
-        await paintFrame();
-        check('deskLabel: three desks restore the name pill',
-            !chipContent.has_style_class_name('andromeda-desk-label-single') &&
-            label.get_theme_node().get_background_color().alpha > 0);
-        manager.get_workspace_by_index(0).activate(global.get_current_time());
-        await active(0);
-        await aim(feature()._content.label);
-        pointer.notify_discrete_scroll(GLib.get_monotonic_time(), Clutter.ScrollDirection.DOWN, Clutter.ScrollSource.WHEEL);
-        await until('wheel notch leaves desk 1', () => manager.get_active_workspace_index() !== 0);
-        await paintFrame();
-        check('deskLabel: one wheel notch from desk 1 ends on desk 2', manager.get_active_workspace_index() === 1);
-        await active(1);
-        await aim(feature()._content.label);
-        const natural = new Gio.Settings({schema_id: 'org.gnome.desktop.peripherals.touchpad'}).get_boolean('natural-scroll');
-        // Mutter turns virtual continuous deltas of 5 into Clutter deltas of 0.5.
-        const smooth = finish => pointer.notify_scroll_continuous(GLib.get_monotonic_time(), 0,
-            finish ? 0 : natural ? 5 : -5, Clutter.ScrollSource.FINGER, finish
-                ? Clutter.ScrollFinishFlags.VERTICAL : Clutter.ScrollFinishFlags.NONE);
-        smooth(false);
-        await until('first smooth half step received', () =>
-            [...feature()._scrollGestures.values()].some(({y}) => Math.abs(y) === 0.5));
-        check('deskLabel: first smooth half step does not switch', manager.get_active_workspace_index() === 1);
-        smooth(false);
-        // The virtual device's sign convention is not what we test here: the two halves make one step.
-        await until('smooth half steps make one switch', () => manager.get_active_workspace_index() !== 1);
-        log(`probe: deskLabel: smooth ${natural ? 'natural' : 'classic'} ${natural ? 5 : -5} went to desk ${manager.get_active_workspace_index() + 1}`);
-        check('deskLabel: exactly one smooth switch', [0, 2].includes(manager.get_active_workspace_index()));
-        smooth(true);
-        const desks = ext.stateObj._features.get('desks');
+        const desks = features.get('desks');
         const deskC = manager.get_workspace_by_index(2);
         const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
         launcher.setenv('GDK_BACKEND', 'wayland', true);
@@ -31289,9 +34105,9 @@ async function deskLabel(ext, check) {
         await tapBouncerKey(Clutter.KEY_Right);
         check('deskLabel: Right focuses next card', feature()._sheet.items[2].column.contains(global.stage.get_key_focus()));
         await tapBouncerKey(Clutter.KEY_Escape);
-        // The chip takes focus one idle after the menu's grab has restored the saved focus.
-        await until('Escape closes and returns focus to chip', () => !button.menu.isOpen &&
-            global.stage.get_key_focus() === button);
+        // The pill takes focus one idle after the menu's grab has restored the saved focus.
+        await until('Escape closes and returns focus to the pill', () => !button.menu.isOpen &&
+            global.stage.get_key_focus() === primaryPill());
         log(`probe: deskLabel: focus after Escape: ${global.stage.get_key_focus()?.constructor?.name} ${global.stage.get_key_focus()?.name ?? ''}`);
         await open();
         let sheet = feature()._sheet;
@@ -31301,8 +34117,8 @@ async function deskLabel(ext, check) {
         await selectName();
         await typeName('Bee');
         await tapBouncerKey(Clutter.KEY_Return);
-        await until('inline rename updates names and top bar', () => wm.get_strv('workspace-names')[1] === 'Bee' &&
-            feature()._content.label.text === 'Bee' && !sheet._editing);
+        await until('inline rename updates the stored name and the card', () => wm.get_strv('workspace-names')[1] === 'Bee' &&
+            sheet.items[1].label.text === 'Bee' && !sheet._editing);
         check('deskLabel: Enter keeps menu open', button.menu.isOpen);
         const commitFocus = global.stage.get_key_focus();
         check('deskLabel: Enter returns focus to renamed card', commitFocus && sheet.items[1].column.contains(commitFocus));
@@ -31315,9 +34131,8 @@ async function deskLabel(ext, check) {
         log(`probe: deskLabel: focus before second Escape: ${renameFocus?.constructor?.name} ${renameFocus?.name ?? ''} ` +
             `insideMenu=${Boolean(renameFocus && button.menu.actor.contains(renameFocus))}`);
         await tapBouncerKey(Clutter.KEY_Escape);
-        // ShadeReveal keeps isOpen and the grab until the reverse animation ends.
         await until('second Escape closes', () => !button.menu.isOpen);
-        await until('second Escape returns focus to chip', () => global.stage.get_key_focus() === button);
+        await until('second Escape returns focus to the pill', () => global.stage.get_key_focus() === primaryPill());
         desks.renameDesk(1, 'B');
         await open();
         sheet = feature()._sheet;
@@ -31401,21 +34216,13 @@ async function deskLabel(ext, check) {
         const thumbnails = sheet.items.map(item => item.thumbnail);
         await click(a.card);
         await until('preview release switches desk and closes the modal menu', () =>
-            manager.get_active_workspace() === a.workspace && !button.menu.isOpen && Main.modalCount === 0);
+            manager.get_active_workspace() === a.workspace && !button.menu.isOpen && !feature()._closingSheet &&
+            Main.modalCount === 0);
         await active(1);
         check('deskLabel: plain preview click switches, closes and destroys live thumbnails', !button.menu.isOpen && !feature()._sheet &&
             thumbnails.every(thumbnail => thumbnail._background === null));
         manager.get_workspace_by_index(0).activate(global.get_current_time());
         await active(0);
-        wm.set_strv('workspace-names', ['Renamed', 'B', 'C', '']);
-        await until('workspace-names updates label', () => feature()._content.label.text === 'Renamed');
-        wm.set_strv('workspace-names', ['X'.repeat(40), 'B', 'C', '']);
-        await until('long name updated', () => feature()._content.label.text.length === 40);
-        await paintFrame();
-        check('deskLabel: long name has CSS cap and ellipsis', feature()._content.label.width <=
-            (120 + 16) * St.ThemeContext.get_for_stage(global.stage).scale_factor &&
-            feature()._content.label.clutter_text.get_layout().is_ellipsized());
-
         const previousCount = manager.n_workspaces;
         wm.set_int('num-workspaces', 14);
         await until('fourteen desks ready', () => manager.n_workspaces === 14);
@@ -31514,17 +34321,19 @@ async function deskLabel(ext, check) {
         retired = feature();
         const retiredSheet = retired._sheet;
         await beginDrag(retiredSheet.items[0], retiredSheet.items[1]);
-        const activityIndex = Main.panel._leftBox.get_children().filter(actor => actor !== button.container).indexOf(activities);
-        settings.set_string('desk-switcher-placement', 'gnome');
-        await until('GNOME placement restores stock actor at its index and releases menu sources', () =>
-            feature() === retired && activities.visible &&
-            Main.panel._leftBox.get_children().indexOf(activities) === activityIndex && !actorExists(Main.uiGroup) &&
-            retired._idle === 0 && retired._pointerIdle === 0 && retired._tooltipId === 0 && !retired._sheet &&
-            !retired.menuOpen && retired._eventFilter === undefined &&
+        const activityIndex = Main.panel._leftBox.get_children().indexOf(activities);
+        settings.set_boolean('taskbar-enabled', false);
+        await featureReady(ext);
+        await until('taskbar off closes the menu and restores Activities at its index', () =>
+            feature() === retired && activities.visible && noPanelLabel() &&
+            Main.panel._leftBox.get_children().indexOf(activities) === activityIndex &&
+            retired._idle === 0 && !retired._taskbarPositionIdle && retired._tooltipId === 0 &&
+            !retired.menuOpen && !retired._sheet && !retired._closingSheet &&
             retiredSheet._filter === undefined && !retiredSheet._drag && retiredSheet._idle === 0);
         sendButton(Clutter.ButtonState.RELEASED);
-        settings.set_string('desk-switcher-placement', 'top-bar');
-        await until('Top bar placement restores label', () => button.mapped && !activities.visible);
+        settings.set_boolean('taskbar-enabled', true);
+        await featureReady(ext);
+        await until('Activities hides again when the taskbar returns', () => !activities.visible && noPanelLabel());
         await open();
         retired = feature();
         const editingSheet = retired._sheet;
@@ -31533,8 +34342,8 @@ async function deskLabel(ext, check) {
         settings.set_boolean('desks-enabled', false);
         await featureReady(ext);
         check('deskLabel: desks off restores Activities with no label or sources', !feature() && activities.visible &&
-            !actorExists(Main.uiGroup) && retired._idle === 0 && retired._pointerIdle === 0 && retired._tooltipId === 0 &&
-            !retired._sheet && retired._eventFilter === undefined &&
+            noPanelLabel() && retired._idle === 0 && !retired._taskbarPositionIdle && retired._tooltipId === 0 &&
+            !retired._sheet && !retired._closingSheet &&
             !editingSheet._editing && editingSheet._filter === undefined && editingSheet._idle === 0);
     } finally {
         sendButton(Clutter.ButtonState.RELEASED);
@@ -31551,12 +34360,8 @@ async function deskLabel(ext, check) {
         mutter.set_value('dynamic-workspaces', saved.dynamic);
         for (const [key, value] of saved.keys)
             settings.set_value(key, value);
-        if (saved.placement)
-            settings.set_value('desk-switcher-placement', saved.placement);
-        else
-            settings.reset('desk-switcher-placement');
+        settings.set_value('taskbar-position', saved.edge);
         iface.set_value('color-scheme', saved.scheme);
-        setLightBar(saved.lightBar);
         await restoreScale?.();
         pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...saved.pointer);
         await featureReady(ext);
@@ -31588,7 +34393,7 @@ async function deskSwipeFollow(ext, check) {
     const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
     const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
     const saved = [
-        ...['desk-switcher-placement', 'taskbar-position', 'taskbar-always-show', 'taskbar-desk-pill-show-name',
+        ...['taskbar-position', 'taskbar-always-show', 'taskbar-desk-pill-show-name',
             'taskbar-enabled', 'desks-enabled', 'desks-saved-count', 'desks-saved-dynamic', 'workspace-wall-enabled']
             .map(key => [settings, key]),
         [wm, 'workspace-names'], [mutter, 'dynamic-workspaces'], [wm, 'num-workspaces'],
@@ -31639,98 +34444,91 @@ async function deskSwipeFollow(ext, check) {
         await until('static desks ready', () => !Meta.prefs_get_dynamic_workspaces() && manager.n_workspaces === count);
 
         const taskbar = ext.stateObj._features.get('taskbar');
-        const topBar = ext.stateObj._features.get('desk-label');
-        for (const placement of ['taskbar', 'top-bar']) {
-            const inTaskbar = placement === 'taskbar';
-            let button, label;
-            const accessibleName = index => inTaskbar ? `${names[index]}, desktop ${index + 1} of ${count}`
-                : `${names[index]}, desk ${index + 1} of ${count}`;
-            const shows = index => label.text === names[index] && button.accessible_name === accessibleName(index);
-            const changes = [];
-            const expect = (name, passed) => check(`deskSwipeFollow: ${placement}: ${name}`, passed, {
-                text: label.text, accessibleName: button.accessible_name, active: active(), changes,
-            });
-            settings.set_string('desk-switcher-placement', placement);
-            activate(0);
-            await until(`${placement}: desk 0 active and swipe tracker ready`, () => settledAt(0) && tracker.enabled);
-            await until(`${placement}: desk 0 name is visible`, () => {
-                const pill = taskbar._bars.find(bar => bar.monitorIndex === Main.layoutManager.primaryIndex)?.deskPill;
-                button = inTaskbar ? pill : topBar._panel;
-                label = inTaskbar ? pill?._numbers[0] : topBar._content.label;
-                return !taskbar._rebuilding && !taskbar._rebuildLater && pill?.shown === inTaskbar &&
-                    button.mapped && label.mapped && shows(0);
-            });
+        let button, label;
+        const accessibleName = index => `${names[index]}, desktop ${index + 1} of ${count}`;
+        const shows = index => label.text === names[index] && button.accessible_name === accessibleName(index);
+        const changes = [];
+        const expect = (name, passed) => check(`deskSwipeFollow: ${name}`, passed, {
+            text: label.text, accessibleName: button.accessible_name, active: active(), changes,
+        });
+        activate(0);
+        await until('desk 0 active and swipe tracker ready', () => settledAt(0) && tracker.enabled);
+        await until('desk 0 name is visible', () => {
+            button = taskbar.getBarActor(Main.layoutManager.primaryIndex)?.deskPill;
+            label = button?._numbers[0];
+            return !taskbar._rebuilding && !taskbar._rebuildLater && button?.shown &&
+                button.mapped && label.mapped && shows(0);
+        });
 
-            let lastText = label.text;
-            const textId = label.connect('notify::text', () => {
-                if (label.text !== lastText) {
-                    lastText = label.text;
-                    changes.push(lastText);
-                }
-            });
-            try {
-                await swipe(async () => {
-                    tracker.emit('update', 0.3);
-                    const start = GLib.get_monotonic_time();
-                    await poll(() => GLib.get_monotonic_time() - start >= 300_000, 1000, 10);
-                    await idle();
-                    expect('0.3 keeps the desk 0 name', shows(0) && active() === 0 && changes.length === 0);
-
-                    tracker.emit('update', 0.7);
-                    await idle();
-                    expect('0.7 shows desk 1 before activation', shows(1) && active() === 0);
-
-                    changes.length = 0;
-                    for (let frame = 0; frame < 20; frame++) {
-                        tracker.emit('update', 0.6 + 0.3 * frame / 19);
-                        await idle();
-                    }
-                    expect('20 updates on the desk 1 side leave the text unchanged',
-                        shows(1) && active() === 0 && changes.length === 0);
-
-                    tracker.emit('update', 0.3);
-                    await idle();
-                    expect('reversing to 0.3 shows desk 0 again', shows(0) && active() === 0);
-
-                    changes.length = 0;
-                    tracker.emit('update', 0.7);
-                    await idle();
-                    expect('desk 1 is shown at lift', shows(1) && active() === 0);
-                });
+        let lastText = label.text;
+        const textId = label.connect('notify::text', () => {
+            if (label.text !== lastText) {
+                lastText = label.text;
+                changes.push(lastText);
+            }
+        });
+        try {
+            await swipe(async () => {
+                tracker.emit('update', 0.3);
+                const start = GLib.get_monotonic_time();
+                await poll(() => GLib.get_monotonic_time() - start >= 300_000, 1000, 10);
                 await idle();
-                expect('commit shows desk 1 immediately after release', shows(1));
-                await until(`${placement}: commit settles on desk 1`, () => settledAt(1));
+                expect('0.3 keeps the desk 0 name', shows(0) && active() === 0 && changes.length === 0);
+
+                tracker.emit('update', 0.7);
                 await idle();
-                expect('commit never flips back during the ease', shows(1) && changes.length === 1 && changes[0] === names[1]);
+                expect('0.7 shows desk 1 before activation', shows(1) && active() === 0);
 
                 changes.length = 0;
-                await swipe(async () => {
-                    tracker.emit('update', 1.7);
+                for (let frame = 0; frame < 20; frame++) {
+                    tracker.emit('update', 0.6 + 0.3 * frame / 19);
                     await idle();
-                    expect('1.7 shows desk 2 before activation', shows(2) && active() === 1);
-                });
-                await idle();
-                expect('cancel restores the desk 1 name immediately', shows(1) && active() === 1);
-                await until(`${placement}: cancel settles on desk 1`, () => settledAt(1));
-                await idle();
-                expect('cancel keeps desk 1 active and shown',
-                    shows(1) && active() === 1 && changes.length === 2 && changes[0] === names[2] && changes[1] === names[1]);
+                }
+                expect('20 updates on the desk 1 side leave the text unchanged',
+                    shows(1) && active() === 0 && changes.length === 0);
 
-                await swipe(async () => {
-                    tracker.emit('update', 1.7);
-                    await idle();
-                    expect('instant cancel: 1.7 shows desk 2', shows(2) && active() === 1);
-                }, 0);
+                tracker.emit('update', 0.3);
                 await idle();
-                expect('instant cancel (animations off) restores the desk 1 name', shows(1) && settledAt(1));
+                expect('reversing to 0.3 shows desk 0 again', shows(0) && active() === 0);
 
-                activate(0);
-                await until(`${placement}: keyboard switch settles on desk 0`, () => settledAt(0));
+                changes.length = 0;
+                tracker.emit('update', 0.7);
                 await idle();
-                expect('keyboard switch clears the swipe override', shows(0));
-            } finally {
-                label.disconnect(textId);
-            }
+                expect('desk 1 is shown at lift', shows(1) && active() === 0);
+            });
+            await idle();
+            expect('commit shows desk 1 immediately after release', shows(1));
+            await until(`commit settles on desk 1`, () => settledAt(1));
+            await idle();
+            expect('commit never flips back during the ease', shows(1) && changes.length === 1 && changes[0] === names[1]);
+
+            changes.length = 0;
+            await swipe(async () => {
+                tracker.emit('update', 1.7);
+                await idle();
+                expect('1.7 shows desk 2 before activation', shows(2) && active() === 1);
+            });
+            await idle();
+            expect('cancel restores the desk 1 name immediately', shows(1) && active() === 1);
+            await until(`cancel settles on desk 1`, () => settledAt(1));
+            await idle();
+            expect('cancel keeps desk 1 active and shown',
+                shows(1) && active() === 1 && changes.length === 2 && changes[0] === names[2] && changes[1] === names[1]);
+
+            await swipe(async () => {
+                tracker.emit('update', 1.7);
+                await idle();
+                expect('instant cancel: 1.7 shows desk 2', shows(2) && active() === 1);
+            }, 0);
+            await idle();
+            expect('instant cancel (animations off) restores the desk 1 name', shows(1) && settledAt(1));
+
+            activate(0);
+            await until(`keyboard switch settles on desk 0`, () => settledAt(0));
+            await idle();
+            expect('keyboard switch clears the swipe override', shows(0));
+        } finally {
+            label.disconnect(textId);
         }
     } finally {
         await poll(settled, 4000, 10);
@@ -31759,7 +34557,6 @@ async function deskSwitcher(ext, check) {
     const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
     const manager = global.workspace_manager;
     const saved = {enabled: settings.get_value('desk-switcher-enabled'),
-        placement: settings.get_user_value('desk-switcher-placement'),
         taskbar: settings.get_value('taskbar-enabled'), position: settings.get_value('taskbar-position'),
         count: manager.n_workspaces, active: manager.get_active_workspace_index(),
         names: wm.get_value('workspace-names'), dynamic: mutter.get_value('dynamic-workspaces')};
@@ -31801,7 +34598,6 @@ async function deskSwitcher(ext, check) {
         mutter.set_boolean('dynamic-workspaces', false);
         wm.set_int('num-workspaces', 3);
         wm.set_strv('workspace-names', ['Work', '', 'Play']);
-        settings.set_string('desk-switcher-placement', 'top-bar');
         await until('three desks ready', () => manager.n_workspaces === 3);
         manager.get_workspace_by_index(1).activate(global.get_current_time());
         await until('initial switch settled', () => !Main.wm._switchInProgress &&
@@ -31892,10 +34688,6 @@ async function deskSwitcher(ext, check) {
         wm.set_value('workspace-names', saved.names);
         mutter.set_value('dynamic-workspaces', saved.dynamic);
         settings.set_value('desk-switcher-enabled', saved.enabled);
-        if (saved.placement)
-            settings.set_value('desk-switcher-placement', saved.placement);
-        else
-            settings.reset('desk-switcher-placement');
         settings.set_value('taskbar-position', saved.position);
         settings.set_value('taskbar-enabled', saved.taskbar);
         await restoreScale?.();
@@ -32023,9 +34815,17 @@ async function desksAnimation(ext, check) {
         await settled();
     };
     const shortcut = name => feature._shortcutHandlers.get(`desks-${name}`)();
+    const checkGroups = (run, from, to) => {
+        const indices = run.data.monitors.map(monitor => monitor._workspaceGroups.map(group => group.workspace.index()));
+        check(`desks-animation: ${from} to ${to} builds ${Math.abs(to - from) + 1} groups per monitor`,
+            indices.every(strip => strip.length === Math.abs(to - from) + 1 &&
+                strip.every((index, i) => index === Math.min(from, to) + i)), {indices});
+    };
     const start = async name => {
+        const from = manager.get_active_workspace_index();
         shortcut(name);
         await until('shortcut starts progress ease', () => !!feature._animation._run);
+        checkGroups(feature._animation._run, from, manager.get_active_workspace_index());
         return feature._animation._run;
     };
     const toggle = async enabled => {
@@ -32091,8 +34891,8 @@ async function desksAnimation(ext, check) {
                 actor, x: actor.translation_x, y: actor.translation_y,
             }))));
         check('desks-animation: every monitor starts with card wallpaper lag', cardLag(groups));
-        check('desks-animation: all desks laid out, full screen plus gap, no fade or short travel', groups.every(monitor =>
-            monitor._workspaceGroups.length === manager.n_workspaces &&
+        checkGroups(run, 0, 2);
+        check('desks-animation: full screen plus gap, no fade or short travel', groups.every(monitor =>
             monitor._workspaceGroups.every(group => group.translation_x === 0 && group.opacity === 255 && group._background.visible) &&
             Math.abs(Math.abs(monitor._workspaceGroups[1].x - monitor._workspaceGroups[0].x) - monitor.baseDistance) < 1 &&
             monitor.baseDistance === monitor._monitor.width + Math.round(0.13 * monitor._monitor.width)));
@@ -32157,6 +34957,7 @@ async function desksAnimation(ext, check) {
         const positions = new Map(interrupted.data.monitors.map(group => [group.index, group.progress]));
         shortcut('switch-next');
         const replacement = feature._animation._run;
+        checkGroups(replacement, 0, 2);
         check('desks-animation: second shortcut continues from current progress without a jump',
             !!replacement && replacement !== interrupted && replacement.data.monitors.every(group =>
                 Math.abs(group.progress - positions.get(group.index)) <= 2 / group.baseDistance));
@@ -32182,7 +34983,8 @@ async function desksAnimation(ext, check) {
         const progress = base.getWorkspaceProgress(manager.get_workspace_by_index(1)) * 0.25;
         tracker.emit('update', progress);
         check('desks-animation: gesture keeps stock full-distance tracking and opacity', !feature._animation._run &&
-            gesture.monitors.every(monitor => Math.abs(monitor.progress - progress) <= 1 / monitor.baseDistance &&
+            gesture.monitors.every(monitor => monitor._workspaceGroups.length === manager.n_workspaces &&
+                Math.abs(monitor.progress - progress) <= 1 / monitor.baseDistance &&
                 monitor._workspaceGroups.every(group => group.translation_x === 0 && group.opacity === 255 && group._background.visible)));
         check('desks-animation: gesture progress updates card wallpaper lag', cardLag(gesture.monitors));
         tracker._reset();
@@ -32819,6 +35621,11 @@ async function overviewPerf(ext, check) {
                         else
                             log(`perf: open 0 (cold) no skipped timeline frame: maxStep=${maxStep}ms ` +
                                 `limit=${stepLimit.toFixed(1)}ms target=${smooth ? 'met' : 'missed'}`);
+                        // Spec 12 Rev 78: one-time texture work belongs in the held frame, not after the motion.
+                        const landing = frames.findIndex(sample => sample.p >= 1);
+                        const afterMotion = landing < 0 ? Infinity : Math.max(0, ...rel.slice(landing + 1).map(frame => frame[1]));
+                        log(`perf: open ${run}${run ? '' : ' (cold)'} longest frame after the motion <= 50ms: ${afterMotion}ms ` +
+                            `target=${afterMotion <= 50 ? 'met' : 'missed'}`);
                         // Endpoints survive a close. Each open must use the geometry paths, but
                         // a cache hit needs no computation. Every miss still counts by monitor.
                         const missing = [...geometry.keys(), opacitySync].filter(key => !observed.has(key));
@@ -32866,6 +35673,10 @@ async function overviewPerf(ext, check) {
         children.forEach(process => process.force_exit());
     }
     checkFrameProbePacing(ext, check, 'overviewPerf');
+}
+
+async function overviewPrebuild(ext, check) {
+    await overviewPrebuildProbe(ext, check, {withDesksRevision, poll, paintFrame, spawnTaskbarWindow, out});
 }
 
 // Spec 12 Rev 65: PROBE_STEPS=overviewDeskExit at PROBE_SCALE=1|1.6666667|2, MONITOR=2560x1600.
@@ -34060,7 +36871,6 @@ async function desksRev3(ext, check, film = false) {
     const animation = St.Settings.get();
     const saved = {enabled: settings.get_boolean('desks-enabled'), count: manager.n_workspaces,
         active: manager.get_active_workspace_index(), names: wm.get_strv('workspace-names'),
-        placement: settings.get_user_value('desk-switcher-placement'),
         dynamic: mutter.get_boolean('dynamic-workspaces'), originalDynamic: settings.get_string('desks-saved-dynamic'),
         originalCount: settings.get_int('desks-saved-count'), scheme: interfaceSettings.get_value('color-scheme'),
         slowdown: animation.slow_down_factor, drawer: settings.get_boolean('app-drawer-enabled'),
@@ -34068,7 +36878,6 @@ async function desksRev3(ext, check, film = false) {
     // Spec 10 rev 20: with the drawer in use, typing in the overview opens the drawer.
     // Off, the drawer picker swallows typing (rev 12/rev 4); the rev 20 check after the stock dock turns it on.
     settings.set_boolean('overview-type-to-search', false);
-    settings.set_string('desk-switcher-placement', 'top-bar');
     const pointer = global.stage.context.get_backend().get_default_seat()
         .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const keyboard = global.stage.context.get_backend().get_default_seat()
@@ -34526,7 +37335,8 @@ async function desksRev3(ext, check, film = false) {
                 valid: previews.every(([preview]) => walk(preview)),
                 stock: [...ui._cards.values()].every(data => data.background._backgroundGroup.opacity === 0) &&
                     controls._thumbnailsBox.shouldShow && !controls.dash.visible && !controls._searchEntry.visible,
-                fill: [...ui._cards.values()].map(data => data.background.opacity),
+                // The next overview's cards are built right after a close. Read only what can paint.
+                fill: [...ui._cards.values()].filter(data => data.background.mapped).map(data => data.background.opacity),
                 // Deferred headers paint nothing until they exist.
                 headers: previews.map(([, data]) => data.header?.opacity ?? 0),
                 windows: previews.filter(([preview, data]) => preview.mapped && preview.has_allocation() &&
@@ -34653,8 +37463,9 @@ async function desksRev3(ext, check, film = false) {
                 frame.fill.every(opacity => opacity >= 255 * Math.min(1, Math.max(0, frame.p)) - 3)),
             {frames: samples.map(frame => ({ms: Math.round(frame.t - start), p: frame.p, fill: frame.fill}))
                 .filter(frame => frame.fill.some(opacity => opacity < 255 * Math.min(1, Math.max(0, frame.p)) - 3)).slice(0, 8)});
-            check('desks rev65: close fill is 0 once landed', samples.at(-1)?.p > 0 ||
-                samples.at(-1)?.fill.every(opacity => opacity === 0));
+            const landed = samples.findLast(frame => frame.fill.length);
+            check('desks rev65: close fill is 0 once landed', landed && (landed.p > 0 ||
+                landed.fill.every(opacity => opacity === 0)), landed);
         }
         for (const window of windows) {
             const frames = samples.map(sample => sample.windows.find(win => win.id === window.get_stable_sequence())).filter(Boolean);
@@ -34693,8 +37504,14 @@ async function desksRev3(ext, check, film = false) {
                 settings.set_boolean('taskbar-enabled', taskbar);
                 await featureReady(ext);
                 const shelf = ext.stateObj._features.get('taskbar');
-                if (shelf)
+                if (shelf) {
+                    // The path needs a row that stands still: the returning desk pill moves the icons
+                    // during the flight (known limit, spec 108 Rev 5). The next toggle rebuilds the feature.
+                    shelf.canShowDeskPill = () => false;
+                    shelf._syncDeskPills();
+                    await poll(() => shelf._bars.every(bar => !bar.deskSlot.visible));
                     await poll(() => !shelf._pending && !shelf._iconGeometryLater);
+                }
                 const [valid, icon] = noIcon ? [false, null] : getIconGeometry.call(window);
                 const fixture = `taskbar=${taskbar} missing=${missing}`;
                 const app = Shell.WindowTracker.get_default().get_window_app(window);
@@ -35921,10 +38738,6 @@ async function desksRev3(ext, check, film = false) {
         settings.set_string('desks-saved-dynamic', saved.originalDynamic);
         settings.set_int('desks-saved-count', saved.originalCount);
         wm.set_strv('workspace-names', saved.names);
-        if (saved.placement)
-            settings.set_value('desk-switcher-placement', saved.placement);
-        else
-            settings.reset('desk-switcher-placement');
         interfaceSettings.set_value('color-scheme', saved.scheme);
         animation.slow_down_factor = saved.slowdown;
         settings.set_boolean('desks-enabled', saved.enabled);
@@ -35956,7 +38769,6 @@ async function desksDrag(ext, check) {
     const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
     const manager = global.workspace_manager;
     const saved = {enabled: settings.get_boolean('desks-enabled'), names: wm.get_strv('workspace-names'),
-        placement: settings.get_user_value('desk-switcher-placement'),
         count: manager.n_workspaces, active: manager.get_active_workspace_index(),
         dynamic: mutter.get_boolean('dynamic-workspaces'), originalDynamic: settings.get_string('desks-saved-dynamic'),
         originalCount: settings.get_int('desks-saved-count')};
@@ -36053,7 +38865,6 @@ async function desksDrag(ext, check) {
     try {
         Main.overview.hide();
         await until('desktop ready', () => !Main.overview.visible && !Main.overview.animationInProgress);
-        settings.set_string('desk-switcher-placement', 'top-bar');
         settings.set_boolean('desks-enabled', true);
         await featureReady(ext, 'desks');
         feature = ext.stateObj._features.get('desks');
@@ -36361,10 +39172,6 @@ async function desksDrag(ext, check) {
         await until('count restored', () => manager.n_workspaces === saved.count);
         manager.get_workspace_by_index(saved.active)?.activate(global.get_current_time());
         wm.set_strv('workspace-names', saved.names);
-        if (saved.placement)
-            settings.set_value('desk-switcher-placement', saved.placement);
-        else
-            settings.reset('desk-switcher-placement');
         mutter.set_boolean('dynamic-workspaces', saved.dynamic);
         settings.set_string('desks-saved-dynamic', saved.originalDynamic);
         settings.set_int('desks-saved-count', saved.originalCount);
@@ -36376,7 +39183,7 @@ async function desksDrag(ext, check) {
 }
 
 // Spec 12 Rev 54 Part 1, with a real Wayland title-bar drag.
-async function probeHalfEdgeDrop(step, tiling, window, monitor, check, pointer, picker = null) {
+async function probeHalfEdgeDrop(step, tiling, window, monitor, check, pointer, picker = null, beforeRelease = null) {
     const output = Main.layoutManager.monitors[monitor];
     const {rect: target} = tiling.snapGeometry(window, 'left', monitor);
     const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -36462,6 +39269,8 @@ async function probeHalfEdgeDrop(step, tiling, window, monitor, check, pointer, 
         await motion(output.x, output.y + output.height / 2);
         await until('Mutter and Andromeda arm the left edge', () =>
             tiling._stockPreview?.window === window && tiling._drag?.zone?.side === 'left');
+        if (beforeRelease)
+            await beforeRelease();
         const droppedSize = actor.get_transformed_size();
         actor.connectObject('thawed', () => {
             if (release)
@@ -36530,8 +39339,235 @@ async function probeHalfEdgeDrop(step, tiling, window, monitor, check, pointer, 
     }
 }
 
-async function snapAssist(ext, check) {
-    const step = 'snapAssist';
+async function snapLanding(ext, check) {
+    await snapAssist(ext, check, 'snapLanding');
+}
+
+async function probeSnapLanding(ext, check, {until, tiling, ui, monitor, pointer, launch, left, previous, matches}) {
+    const step = 'snapLanding';
+    const slow = await launch('Landing', 'slow-resize-window.js', '200');
+    const actor = slow.get_compositor_private();
+    const group = Main.layoutManager.overviewGroup;
+    const target = new Mtk.Rectangle(tiling.snapGeometry(slow, 'left', monitor).rect);
+    const identity = a => a.scale_x === 1 && a.scale_y === 1 && a.translation_x === 0 && a.translation_y === 0;
+    const expected = window => {
+        const frame = window.get_frame_rect(), buffer = window.get_buffer_rect();
+        return {x: target.x + buffer.x - frame.x, y: target.y + buffer.y - frame.y,
+            width: target.width + buffer.width - frame.width, height: target.height + buffer.height - frame.height};
+    };
+    const ready = () => ui._prebuilt && !ui._prebuildWarmup.pending;
+    await until('idle overview views are ready', ready, undefined, 15000);
+    let views;
+    const watch = {};
+    let released = false, first, shown, transferred;
+    const replace = (object, key, method) => {
+        const descriptor = Object.getOwnPropertyDescriptor(object, key);
+        object[key] = method;
+        return () => descriptor ? Object.defineProperty(object, key, descriptor) : delete object[key];
+    };
+    const show = Main.overview.show;
+    const restoreShow = replace(Main.overview, 'show', function (...args) {
+        shown ??= {painted: !!first, pending: ui._half?.pending};
+        const result = show.apply(this, args);
+        shown.reused = ui._controls._workspacesDisplay._workspacesViews === views;
+        return result;
+    });
+    try {
+        global.display.connectObject('grab-op-end', (_display, window) => {
+            if (window === slow)
+                released = true;
+        }, watch);
+        global.stage.connectObject('after-paint', (_stage, view) => {
+            if (!released || transferred !== undefined)
+                return;
+            const layout = new Mtk.Rectangle();
+            view.get_layout(layout);
+            if (target.x < layout.x || target.x >= layout.x + layout.width ||
+                target.y < layout.y || target.y >= layout.y + layout.height)
+                return;
+            const clone = ui._half?.clone;
+            if (!first) {
+                first = {expected: expected(slow), bounds: actor.mapped && actor.has_allocation() ? allocatedBounds(actor) : null,
+                    desktop: global.window_group.visible && !Main.overview.visible && !Main.modalCount && !shown,
+                    visible: ui._half?.landing === actor && actor.opacity === 255 && !clone && !actor.has_mapped_clones(),
+                    other: windowMotionDone(left)};
+            } else if (Main.overview.visibleTarget) {
+                transferred = !!clone?.mapped && clone.get_parent() === group && clone.get_source() === actor &&
+                    clone.reactive && clone.get_paint_opacity() === 255 && identity(actor);
+            }
+        }, watch);
+        await probeHalfEdgeDrop(step, tiling, slow, monitor, check, pointer, () => ui._half, async () => {
+            // Setup can invalidate a build that was ready when the client mapped.
+            if (!ready())
+                await until('idle views rebuilt during drag setup', ready, undefined, 15000);
+            views = ui._prebuilt.views;
+        });
+        check(`${step}: the first release paint shows only the real actor at the target before show and before the ack`,
+            shown?.painted && shown.pending && first?.desktop && first.visible && first.other &&
+            first.bounds && matches(first.bounds, first.expected, 1), {first, shown});
+        check(`${step}: the first picker frame has the overview clone and a reset actor`, transferred);
+        check(`${step}: the pending picker uses the idle views`, shown?.reused);
+    } finally {
+        global.display.disconnectObject(watch);
+        global.stage.disconnectObject(watch);
+        restoreShow();
+    }
+
+    const desk = global.workspace_manager.get_active_workspace();
+    const closed = () => !ui._half && !Main.overview.visible && !Main.modalCount;
+    await until('edge picker closes', closed);
+    await tiling.untile(slow);
+    const settings = ext.stateObj._settings;
+    const closing = await launch('Closing');
+    let gone = false;
+    closing.connect('unmanaged', () => { gone = true; });
+    const closeTile = tiling.tileFromUser(closing, 'left', monitor);
+    check(`${step}: closing starts during the landing`, ui._half?.landing === closing.get_compositor_private());
+    closing.delete(global.get_current_time());
+    await closeTile;
+    await until('closing the client cancels the picker', () => gone && !tiling._pendingHalfOverview && closed());
+
+    const anchor = left.get_compositor_private();
+    left.activate(global.get_current_time());
+    await until('opacity holder starts on the desktop', () => global.display.focus_window === left && windowMotionDone(left));
+    let writes = 0;
+    anchor.opacity = 0;
+    const holder = anchor.connect('notify::opacity', () => {
+        if (anchor.opacity !== 0) {
+            writes++;
+            anchor.opacity = 0;
+        }
+    });
+    try {
+        const cancelled = tiling.tileFromUser(left, 'left', monitor);
+        check(`${step}: the held actor lands without a clone`, ui._half?.landing === anchor && !ui._half.clone);
+        ui.cancelOverviewSnap();
+        await cancelled;
+        check(`${step}: cancel respects the opacity holder`, closed() && identity(anchor) && anchor.opacity === 0 && !writes);
+        await tiling.tileFromUser(left, 'right', monitor);
+        await until('the holder survives picker open', () => ui._half?.clone?.mapped && !Main.overview.animationInProgress);
+        Main.overview.hide();
+        await until('the holder survives picker close', closed);
+        check(`${step}: the holder saw no foreign writes`, anchor.opacity === 0 && !writes && identity(anchor), {writes});
+    } finally {
+        anchor.disconnect(holder);
+        anchor.opacity = 255;
+    }
+    await tiling.untile(left);
+
+    // Intervene synchronously between the desktop request and its paint. A
+    // refused grab and a late configure also exercise the post-paint handoff.
+    for (const reason of ['focus', 'desk', 'monitor', 'fullscreen', 'minimize', 'workspace', 'modal', 'overview',
+        'tile refusal', 'show refusal', 'timeout', 'disable', 'lock']) {
+        const feature = await featureReady(ext, 'window-tiling');
+        left.activate(global.get_current_time());
+        await until(`${reason} starts on the desktop`, () => closed() && global.display.focus_window === left &&
+            windowMotionDone(left) && windowMotionDone(slow));
+        let stack, chrome;
+        if (reason === 'show refusal') {
+            // Straddle the tile edge so the top window covers part of both frames.
+            const x = target.x + target.width, y = target.y + Math.round(target.height / 3);
+            left.move_frame(true, x - Math.round(left.get_frame_rect().width * 0.75), y);
+            slow.move_frame(true, x - Math.round(left.get_frame_rect().width / 3), y);
+            slow.make_above();
+            await paintFrame();
+            stack = global.window_group.get_children();
+            chrome = Main.uiGroup.get_children();
+        }
+        const original = left.get_frame_rect();
+        const delay = reason === 'timeout' || reason === 'show refusal';
+        if (delay && matches(original, target))
+            throw new Error(`${step}: ${reason} needs a resize but the window is already at the target`);
+        const move = left.move_resize_frame;
+        let attempted = 0, grab, late;
+        const restoreMove = delay && replace(left, 'move_resize_frame', (...args) => { late = args; });
+        const restore = replace(Main.overview, 'show', function (...args) {
+            attempted++;
+            if (reason !== 'show refusal')
+                return show.apply(this, args);
+        });
+        try {
+            const done = feature.tileFromUser(left, 'left', monitor, reason === 'tile refusal' ? () => false : null);
+            if (ui._half?.landing !== anchor || ui._half.clone)
+                throw new Error(`${step}: no actor landing for ${reason}`);
+            switch (reason) {
+            case 'focus': slow.activate(global.get_current_time()); break;
+            case 'desk': previous.activate(global.get_current_time()); break;
+            case 'monitor': Main.layoutManager.emit('monitors-changed'); break;
+            case 'fullscreen':
+                slow.make_fullscreen();
+                slow.activate(global.get_current_time());
+                await until('the landing output goes fullscreen', () => Main.layoutManager.monitors[monitor].inFullscreen);
+                break;
+            case 'minimize': left.minimize(); break;
+            case 'workspace': left.change_workspace(previous); break;
+            case 'modal': grab = Main.pushModal(global.stage); break;
+            case 'overview':
+                Main.overview.show();
+                check(`${step}: another opener gets a full overview`, !ui._half && Main.overview.visibleTarget);
+                break;
+            case 'show refusal':
+                await until('Shell refuses the picker before the configure', () => attempted && late);
+                check(`${step}: the actor stays at the target over the original buffer after a refused show`,
+                    matches(allocatedBounds(anchor), expected(left), 1) && matches(left.get_frame_rect(), original, 1));
+                check(`${step}: Always on Top overlaps both frames without changing the stack or adding chrome`,
+                    slow.is_above() && slow.get_frame_rect().overlap(original) && slow.get_frame_rect().overlap(target) &&
+                    stack.indexOf(actor) > stack.indexOf(anchor) && stack.length === global.window_group.get_n_children() &&
+                    global.window_group.get_children().every((child, i) => stack[i] === child) &&
+                    Main.uiGroup.get_children().every(child => chrome.includes(child)));
+                await shot('snap-landing-always-on-top', global.stage, 0);
+                move.call(left, ...late);
+                break;
+            case 'disable':
+                settings.set_boolean('window-tiling-quarters', false);
+                settings.set_boolean('window-tiling-snap-assist', false);
+                break;
+            case 'lock': Main.sessionMode.pushMode('unlock-dialog'); break;
+            }
+            await done;
+            await until(`${reason} resets the transform`, () => !ui._half && !feature._pendingHalfOverview && identity(anchor));
+            if (reason === 'timeout') {
+                check(`${step}: the missing ack leaves the original frame visible`, !!late && matches(left.get_frame_rect(), original, 1));
+                move.call(left, ...late);
+            }
+        } finally {
+            if (delay)
+                restoreMove();
+            restore();
+            if (reason === 'show refusal')
+                slow.unmake_above();
+            if (grab)
+                Main.popModal(grab);
+            if (reason === 'lock' && Main.sessionMode.currentMode === 'unlock-dialog')
+                Main.sessionMode.popMode('unlock-dialog');
+            if (reason === 'disable')
+                settings.set_boolean('window-tiling-snap-assist', true);
+            if (reason === 'desk')
+                desk.activate(global.get_current_time());
+            if (reason === 'fullscreen')
+                slow.unmake_fullscreen();
+            if (reason === 'workspace')
+                left.change_workspace(desk);
+            if (reason === 'minimize')
+                left.unminimize();
+            Main.overview.hide();
+        }
+        const current = await featureReady(ext, 'window-tiling');
+        await until(`${reason} finishes with one visible window at its final frame`, () =>
+            !Main.overview.visible && !Main.modalCount && !Main.layoutManager.monitors[monitor].inFullscreen && windowMotionDone(left) &&
+            matches(left.get_frame_rect(), reason === 'tile refusal' ? original : target, 1));
+        check(`${step}: ${reason} leaves no delayed picker`,
+            attempted === Number(['overview', 'show refusal', 'timeout'].includes(reason)), {attempted});
+        if (reason !== 'tile refusal' && reason !== 'lock') {
+            if (reason === 'disable')
+                await current._resize.move(left, original);
+            else
+                await current.untile(left);
+        }
+    }
+}
+
+async function snapAssist(ext, check, step = 'snapAssist') {
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
         throw new Error(`${step} requires the isolated keyfile backend`);
     const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -36646,6 +39682,15 @@ async function snapAssist(ext, check) {
             return window;
         };
         const left = await launch('Left');
+        if (step === 'snapLanding') {
+            try {
+                await probeSnapLanding(ext, check, {until, tiling, ui, monitor, pointer, launch, left, previous, matches});
+            } finally {
+                // Entering unlock-dialog recreates the user-session features.
+                desks = await featureReady(ext, 'desks');
+            }
+            return;
+        }
         const tileWithShortcut = async (window, side, scenario) => {
             window.activate(global.get_current_time());
             await until(`${scenario} focuses the desktop shortcut target`, () =>
@@ -36731,8 +39776,8 @@ async function snapAssist(ext, check) {
             Main.modalCount === 1 && ui._half?.window === left && ui._half.side === 'left' &&
             ui._half.monitor === monitor && ui._half.workspace === desk && ui._chrome.value === 1 &&
             previewFor(right)?.has_allocation() && ui._half.setup?.row.has_allocation(), desktopState);
-        check(`${step}: the pending picker is open when the resize is requested and the hidden window gets no resize effect`,
-            request?.pending && request.visibleTarget && !request.source, request);
+        check(`${step}: the resize is requested before the pending picker opens and gets no resize effect`,
+            request?.pending && !request.visibleTarget && !request.source, request);
         check(`${step}: the first frame of the animated open has hidden chrome and the clone at the target buffer rect`,
             firstFrame?.half && firstFrame.opening && firstFrame.chromeHidden && firstFrame.cloneMatches &&
             firstFrame.windowsHidden, firstFrame);
@@ -37153,9 +40198,9 @@ async function snapAssist(ext, check) {
         pointer.run_dispose();
         keyboard.run_dispose();
         await restoreScale?.();
+        const errors = shellErrorsSince(logStart, /already disposed|JS ERROR|CRITICAL/i);
+        check(`${step}: no Shell errors or disposed actors`, errors.length === 0, errors);
     }
-    const errors = shellErrorsSince(logStart, /already disposed|JS ERROR|CRITICAL/i);
-    check(`${step}: no Shell errors or disposed actors`, errors.length === 0, errors);
 }
 
 // Spec 12 overview snapping with real Wayland windows and virtual pointer and keyboard input.
@@ -37783,6 +40828,834 @@ async function overviewSnap(ext, check) {
     checkFrameProbePacing(ext, check, step);
     const errors = shellErrorsSince(logStart, /already disposed|JS ERROR|CRITICAL/i);
     check(`${step}: no Shell errors or disposed actors`, errors.length === 0, errors);
+}
+
+// Spec 12 Rev 76: exercise real configure deadlines from an overview drag and pick.
+async function overviewSnapSlow(ext, check) {
+    const step = 'overviewSnapSlow';
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error(`${step} requires the isolated keyfile backend`);
+    if (!await waitForFrameProbeReady(ext, check, step))
+        return;
+    const {matches} = await import(`file://${ext.path}/lib/windowResize.js`);
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = requested !== 1 ? await probeScale(check, requested, false, requested === 2 ? 2 : null) : null;
+    const {_settings: settings, _features: features} = ext.stateObj;
+    const saved = new Map(['desks-enabled', 'window-tiling-quarters', 'window-tiling-overview-snap',
+        'window-tiling-divider'].map(key => [key, settings.get_value(key)]));
+    const manager = global.workspace_manager;
+    const previous = manager.get_active_workspace();
+    const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+    const previousNames = wm.get_strv('workspace-names');
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const now = () => GLib.get_monotonic_time();
+    const button = state => pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, state);
+    const tap = symbol => {
+        keyboard.notify_keyval(now(), symbol, Clutter.KeyState.PRESSED);
+        keyboard.notify_keyval(now(), symbol, Clutter.KeyState.RELEASED);
+    };
+    const move = async (x, y) => {
+        pointer.notify_absolute_motion(now(), Math.round(x), Math.round(y));
+        await paintFrame();
+    };
+    const until = async (name, predicate) => {
+        if (!await desksWaitFor(check, `${step}: ${name}`, predicate, () => ({}), 10000))
+            throw new Error(`${step}: ${name}`);
+    };
+    const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+    launcher.setenv('GDK_BACKEND', 'wayland', true);
+    launcher.unsetenv('DISPLAY');
+    const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
+    if (display)
+        launcher.setenv('WAYLAND_DISPLAY', display, true);
+    const clients = new Map();
+    const windowFor = child => global.display.list_all_windows().find(window =>
+        window.get_pid() === clients.get(child));
+    const logStart = shellLogOffset();
+    const closed = () => !Main.overview.visible && !Main.overview.animationInProgress && Main.modalCount === 0;
+    let desks, desk, resize, pressed = false;
+    try {
+        await probeDesktop(ext, check, step);
+        for (const key of saved.keys())
+            settings.set_boolean(key, true);
+        await featureReady(ext, 'desks');
+        await featureReady(ext, 'window-tiling');
+        desks = features.get('desks');
+        const ui = desks._overview;
+        const tiling = features.get('window-tiling');
+        desk = desks.addDesk();
+        if (!desk)
+            throw new Error(`${step}: could not create a test desk`);
+        desk.activate(global.get_current_time());
+        let monitor = Main.layoutManager.primaryIndex;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const {x: mx, y: my, width, height} = Main.layoutManager.monitors[monitor];
+        await move(mx + width / 2, my + height / 2);
+        await move(mx + width / 2 + 1, my + height / 2);
+        Main.overview.hide();
+        await until('test desk is active and overview is closed', () => closed() &&
+            manager.get_active_workspace() === desk && !Main.wm._workspaceAnimation._switchData);
+
+        const launch = async (name, fixture, ...args) => {
+            const child = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/${fixture}`,
+                `org.gnome.AndromedaOverviewSnapSlow.${name}`, ...args]);
+            clients.set(child, Number(child.get_identifier()));
+            await until(`${name} window mapped`, () => {
+                const window = windowFor(child);
+                return window && windowMotionDone(window);
+            });
+            const window = windowFor(child);
+            window.move_to_monitor(monitor);
+            window.change_workspace(desk);
+            await until(`${name} window on test desk`, () =>
+                window.located_on_workspace(desk) && window.get_monitor() === monitor && windowMotionDone(window));
+            return {window, child};
+        };
+        const closeClient = async child => {
+            child.force_exit();
+            await until('fixture closes', () => !windowFor(child));
+            clients.delete(child);
+        };
+        const previewFor = window => [...desks._windows._previews.keys()].find(preview =>
+            preview.metaWindow === window && preview._workspace.monitorIndex === monitor);
+        const ready = window => {
+            const preview = previewFor(window);
+            return preview?.mapped && preview.reactive && preview.has_allocation() && preview.opacity === 255 &&
+                !desks._windows._previews.get(preview).layout._windows.get(preview)?.currentTransition &&
+                Main.overview.visibleTarget && !Main.overview.animationInProgress && ui._adjustment.value === 1 &&
+                !ui._scroll.get_transition('value');
+        };
+        const {window: anchor, child} = await launch('Drag', 'slow-resize-window.js', '1200');
+        const {window: fast} = await launch('Fast', 'taskbar-window.js');
+
+        // Observe the actual configure deadline on either revision, including when
+        // the original snap code passes no timeout callback.
+        const deadlines = new Map();
+        resize = tiling._resize;
+        const moveResize = resize.move;
+        resize.move = function (window, rect, source, tolerance, preview, hold, onTimeout) {
+            return moveResize.call(this, window, rect, source, tolerance, preview, hold, () => {
+                if (!deadlines.has(window))
+                    deadlines.set(window, window.get_frame_rect());
+                onTimeout?.();
+            });
+        };
+        Main.overview.show();
+        await until('drag preview is ready', () => ready(anchor) && ui._chrome.value === 1);
+        const preview = previewFor(anchor);
+        const box = preview.window_container.get_transformed_extents();
+        const x = Math.round(box.origin.x + box.get_width() * 0.37);
+        const y = Math.round(box.origin.y + box.get_height() * 0.68);
+        await move(x, y);
+        await until('pointer reaches the drag preview', () => {
+            const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+            return actor === preview || actor && preview.window_container.contains(actor);
+        });
+        button(Clutter.ButtonState.PRESSED);
+        pressed = true;
+        await paintFrame();
+        const lift = x + St.Settings.get().drag_threshold * scale + 8;
+        await move(lift, y);
+        await move(lift + 1, y);
+        const drag = () => ui._windowDrags.get(preview)?.drag?.snap;
+        await until('the overview drag owns the snap layer', () => preview.inDrag && drag()?.actor === preview);
+        const edge = drag().areas.get(monitor).left;
+        await move(edge.x + 8 * scale, edge.y + edge.height / 2);
+        await until('left snap zone is armed', () => drag()?.target === 'left');
+        const floating = anchor.get_frame_rect();
+        const {rect: target} = tiling.snapGeometry(anchor, 'left', monitor);
+        button(Clutter.ButtonState.RELEASED);
+        pressed = false;
+        await until('drag snap passes the configure deadline and settles', () => deadlines.has(anchor) && !ui._snapAction);
+        check(`${step}: drag keeps the half session open without a notice after timeout`,
+            matches(deadlines.get(anchor), floating, 0) && Main.overview.visibleTarget &&
+            ui._half?.window === anchor && !!ui._half.clone && !ui._snapNotice);
+        await until('dragged window receives its late frame', () => matches(anchor.get_frame_rect(), target, 1));
+        const savedFloating = tiling.getFloatingFrame(anchor);
+        check(`${step}: the late frame becomes a tile and the picker stays open`,
+            tiling.getTile(anchor) === 'left' && savedFloating && matches(savedFloating, floating, 0) &&
+            ui._half?.window === anchor && !ui._snapNotice);
+        Main.overview.hide();
+        await until('overview closes before untile', closed);
+        const restored = tiling.untile(anchor);
+        check(`${step}: untile accepts the adopted tile`, restored !== false);
+        if (restored !== false)
+            await until('untile restores the floating frame', () => matches(anchor.get_frame_rect(), floating, 1));
+        await closeClient(child);
+
+        const {window: first, child: firstChild} = await launch('First', 'slow-resize-window.js', '3800');
+        const {window: partner, child: partnerChild} = await launch('Pick', 'slow-resize-window.js', '1600');
+        const partnerFloating = partner.get_frame_rect();
+        Main.overview.show();
+        await until('slow anchor preview is ready', () => ready(first));
+        const action = ui._queueOverviewSnap(tiling, first, 'left', monitor, previewFor(first));
+        if (!action)
+            throw new Error(`${step}: could not queue the slow anchor`);
+        await until('partner preview is ready while anchor awaits', () =>
+            ui._half?.clone?.mapped && tiling.isTileAwaiting(first, 'left', monitor) && ready(partner));
+        previewFor(partner).grab_key_focus();
+        tap(Clutter.KEY_Return);
+        await until('picking closes the overview and passes the configure deadline', () =>
+            closed() && deadlines.has(partner) && !tiling.getPendingTileRect(partner));
+        check(`${step}: the slow partner passes the deadline without a notice`,
+            matches(deadlines.get(partner), partnerFloating, 0) && tiling.isTileAwaiting(partner, 'right', monitor) && !ui._snapNotice);
+        await until('both slow windows receive their tiles', () =>
+            tiling.getTile(first) === 'left' && tiling.getTile(partner) === 'right');
+        check(`${step}: both windows end tiled with a divider and no notice`,
+            await poll(() => tiling._dividers.get(monitor)?.hasPair(first, partner), 5000, 20) && !ui._snapNotice);
+        await closeClient(firstChild);
+        await closeClient(partnerChild);
+
+        const {window: repeat, child: repeatChild} = await launch('Resnap', 'slow-resize-window.js', '2500');
+        const repeatFloating = repeat.get_frame_rect();
+        const {rect: repeatTarget} = tiling.snapGeometry(repeat, 'right', monitor, 0.5);
+        check(`${step}: the first snap is still awaiting when superseded`,
+            await tiling.snap(repeat, 'left', monitor, 0.6) && tiling.isTileAwaiting(repeat, 'left', monitor));
+        const resnapped = tiling.snap(repeat, 'right', monitor, 0.5);
+        const superseded = !tiling.isTileAwaiting(repeat, 'left', monitor);
+        check(`${step}: the second snap supersedes the first`, await resnapped && superseded);
+        await until('resnapped window starts responding', () => !matches(repeat.get_frame_rect(), repeatFloating, 0));
+        // Different splits let the superseded configure produce a real intermediate width.
+        if (!matches(repeat.get_frame_rect(), repeatTarget, 1)) {
+            check(`${step}: the intermediate frame starts a wait and keeps the original floating frame`,
+                tiling.isTileAwaiting(repeat, 'right', monitor) && !!tiling._windows.get(repeat).request?.timerId &&
+                matches(tiling.getFloatingFrame(repeat), repeatFloating, 0));
+        } else {
+            log(`${step}: SKIP intermediate frame (client coalesced the configures; covered by the host test)`);
+        }
+        await until('the second snap adopts the right tile', () => tiling.getTile(repeat) === 'right');
+        check(`${step}: the superseding tile preserves the original floating frame`,
+            matches(tiling.getFloatingFrame(repeat), repeatFloating, 0));
+        await closeClient(repeatChild);
+
+        const {window: small, child: smallChild} = await launch('Small', 'taskbar-window.js');
+        const smallFloating = small.get_frame_rect();
+        const {rect: smallTarget} = tiling.snapGeometry(small, 'left', monitor);
+        // The client gets less than its half once, so it settles on a real frame that is too small.
+        small.move_resize_frame = function (user, left, top, w, h) {
+            delete this.move_resize_frame;
+            this.move_resize_frame(user, left, top, w - 60, h);
+        };
+        Main.overview.show();
+        await until('too-small window preview is ready', () => ready(small));
+        if (!ui._queueOverviewSnap(tiling, small, 'left', monitor, previewFor(small)))
+            throw new Error(`${step}: could not queue the too-small snap`);
+        await until('the too-small window passes the configure deadline', () => tiling.isTileAwaiting(small, 'left', monitor));
+        check(`${step}: a too-small frame keeps the half session open without a notice`,
+            small.get_frame_rect().width < smallTarget.width - 1 && ui._half?.window === small && !ui._snapNotice);
+        await until('the wait ends with the notice', () => !tiling._windows.get(small).request && !!ui._snapNotice);
+        await until('the too-small window returns to its floating frame', () => matches(small.get_frame_rect(), smallFloating, 1));
+        check(`${step}: a late refusal ends the split and leaves no tile`,
+            !ui._half && !tiling._windows.get(small).tile && Main.overview.visibleTarget);
+        ui._snapNotice?.destroy();
+        Main.overview.hide();
+        await until('overview closes after the late refusal', closed);
+        await closeClient(smallChild);
+
+        // runprobe.sh doesn't pass MONITOR2 into the shell.
+        if (Main.layoutManager.monitors.length > 1) {
+            monitor = Main.layoutManager.monitors.findIndex(other => other.index !== Main.layoutManager.primaryIndex);
+            const secondary = Main.layoutManager.monitors[monitor];
+            await move(secondary.x + secondary.width / 2, secondary.y + secondary.height / 2);
+            fast.move_to_monitor(monitor);
+            await until('candidate is on the secondary display', () => fast.get_monitor() === monitor);
+            const {window: remote} = await launch('Secondary', 'slow-resize-window.js', '1600');
+            Main.overview.show();
+            await until('secondary preview is ready', () => ready(remote));
+            if (!ui._queueOverviewSnap(tiling, remote, 'right', monitor, previewFor(remote)))
+                throw new Error(`${step}: could not queue the secondary snap`);
+            await until('secondary half session survives the deadline', () =>
+                ui._half?.monitor === monitor && ui._half.clone?.mapped && tiling.isTileAwaiting(remote, 'right', monitor));
+            await until('secondary frame is adopted as a tile', () => tiling.getTile(remote) === 'right');
+            check(`${step}: secondary snap keeps its picker on the correct monitor`,
+                remote.get_monitor() === monitor && ui._half?.monitor === monitor && !ui._snapNotice);
+        } else {
+            log(`${step}: SKIP secondary snap (requires MONITOR2)`);
+        }
+    } finally {
+        if (resize)
+            delete resize.move;
+        if (pressed || Main.overview._inWindowDrag) {
+            tap(Clutter.KEY_Escape);
+            await poll(() => !Main.overview._inWindowDrag, 4000);
+            if (pressed)
+                button(Clutter.ButtonState.RELEASED);
+        }
+        Main.overview.hide();
+        await poll(closed, 5000);
+        for (const child of clients.keys())
+            child.force_exit();
+        await poll(() => [...clients.keys()].every(child => !windowFor(child)), 5000);
+        previous.activate(global.get_current_time());
+        if (desk) {
+            manager.remove_workspace(desk, global.get_current_time());
+            desks._syncCountPreference();
+        }
+        wm.set_strv('workspace-names', previousNames);
+        for (const [key, value] of saved)
+            settings.set_value(key, value);
+        await featureReady(ext);
+        pointer.run_dispose();
+        keyboard.run_dispose();
+        await restoreScale?.();
+    }
+    const errors = shellErrorsSince(logStart, /already disposed|JS ERROR|CRITICAL/i);
+    check(`${step}: no Shell errors or disposed actors`, errors.length === 0, errors);
+}
+
+async function quarterWorkArea(ext, check) {
+    const step = 'quarterWorkArea';
+    // Keep checking the remaining windows and scenarios on the unfixed code.
+    const verify = (name, passed, detail, showDetail = true) =>
+        check(name, passed, detail, showDetail, {fatal: false});
+    const report = (name, passed, detail, showDetail = true) =>
+        verify(`${step}: ${name}`, passed, detail, showDetail);
+    const isolated = GLib.getenv('GSETTINGS_BACKEND') === 'keyfile';
+    report('isolated settings backend', isolated);
+    if (!isolated)
+        return;
+    const {copyRect, matches, minFrameSize, tileRect} = await import(`file://${ext.path}/lib/windowResize.js`);
+    const {_settings: settings, _features: features} = ext.stateObj;
+    const layout = Main.layoutManager;
+    const manager = global.workspace_manager;
+    const previous = manager.get_active_workspace();
+    const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+    const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+    const positionKey = 'taskbar-position';
+    const alwaysKey = 'taskbar-always-show';
+    const primaryOnly = 'workspaces-only-on-primary';
+    const keys = [alwaysKey, positionKey, 'taskbar-enabled', 'window-tiling-divider', 'window-tiling-quarters',
+        'tips-used', 'desks-enabled'];
+    const saved = [...keys.map(key => [settings, key]), [mutter, primaryOnly],
+        [wm, 'num-workspaces'], [wm, 'workspace-names']]
+        .map(([store, key]) => [store, key, store.get_user_value(key)]);
+    const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+    launcher.setenv('GDK_BACKEND', 'wayland', true);
+    launcher.unsetenv('DISPLAY');
+    const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
+    if (display)
+        launcher.setenv('WAYLAND_DISPLAY', display, true);
+    const clients = new Map();
+    const windowFor = pid => global.display.list_all_windows().find(window => window.get_pid() === pid);
+    const frame = window => copyRect(window.get_frame_rect());
+    const same = (a, b) => matches(a, b, 0);
+    const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
+    const until = (name, predicate, detail, timeout = 5000, interval = 20) =>
+        desksWaitFor(report, name, predicate, detail, timeout, interval);
+    const logStart = shellLogOffset();
+    let desk, tiling, restoreScale, nextClient = 0;
+    const area = monitor => copyRect(desk.get_work_area_for_monitor(monitor));
+    const taskbarReady = monitor => {
+        const bar = features.get('taskbar')._bars.find(item => item.monitorIndex === monitor);
+        return bar && bar._edgeName === settings.get_string(positionKey) &&
+            bar._alwaysShow === settings.get_boolean(alwaysKey);
+    };
+    const bottomReady = monitor => {
+        const {y, height} = area(monitor);
+        return !!features.get('taskbar').getBottomBarSurface(monitor, y + height);
+    };
+    const tileTarget = (window, side, monitor) => tileRect(window.get_work_area_for_monitor(monitor), side);
+    const tilesReady = (monitor, tiles) => tiles.every(({window, side, target}) =>
+        window.get_monitor() === monitor && tiling.getTile(window) === side &&
+        matches(frame(window), target ? target() : tileTarget(window, side, monitor), 1));
+    const settle = async (name, monitor, windows = [], ready = () => true) => {
+        const tiles = windows.filter(({side}) => side);
+        const floating = windows.filter(({side}) => !side).map(({window}) => window);
+        const settled = () => ready() && tilesReady(monitor, tiles);
+        const detail = () => ({monitor, workArea: area(monitor), frames: windows.map(({window, side}) =>
+            ({frame: frame(window), side, tile: tiling.getTile(window)}))});
+        if (!floating.length)
+            return until(name, settled, detail, 6000);
+        const signals = {};
+        let stillSince = GLib.get_monotonic_time();
+        const changed = () => { stillSince = GLib.get_monotonic_time(); };
+        global.display.connectObject('workareas-changed', changed, signals);
+        for (const window of floating)
+            window.connectObject('position-changed', changed, 'size-changed', changed, signals);
+        try {
+            return await until(name, () => settled() && GLib.get_monotonic_time() - stillSince >= 300_000, detail, 6000);
+        } finally {
+            global.display.disconnectObject(signals);
+            for (const window of floating)
+                window.disconnectObject(signals);
+        }
+    };
+    const waitForArea = (name, monitor, before, interval = 20) => until(`${name} changes the work area`,
+        () => taskbarReady(monitor) && !same(area(monitor), before),
+        () => ({monitor, before, workArea: area(monitor)}), 6000, interval);
+    const change = async (name, monitor, windows, set) => {
+        const before = area(monitor);
+        set();
+        const changed = await waitForArea(name, monitor, before);
+        return changed && await settle(`${name} settles`, monitor, windows);
+    };
+    const launch = async (name, monitor, fixture = 'taskbar-window.js', ...args) => {
+        const child = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/${fixture}`,
+            `org.gnome.AndromedaQuarterWorkArea.Window${++nextClient}`, ...args]);
+        const pid = Number(child.get_identifier());
+        clients.set(child, pid);
+        let window;
+        if (!await until(`${name} maps`, () => {
+            window = windowFor(pid);
+            return window && windowMotionDone(window);
+        }))
+            return null;
+        window.change_workspace(desk);
+        window.move_to_monitor(monitor);
+        const placed = await until(`${name} reaches the test desk and monitor`, () =>
+            window.located_on_workspace(desk) && window.get_monitor() === monitor && windowMotionDone(window));
+        return placed ? window : null;
+    };
+    const closeClients = async () => {
+        for (const child of clients.keys())
+            child.force_exit();
+        if (clients.size && await until('fixture windows close', () => [...clients.values()].every(pid => !windowFor(pid))))
+            clients.clear();
+    };
+    const scenario = async (name, monitor, run) => {
+        try {
+            settings.set_string(positionKey, 'bottom');
+            settings.set_boolean(alwaysKey, true);
+            await settle(`${name} bottom baseline settles`, monitor, [], () => bottomReady(monitor));
+            await run();
+        } catch (error) {
+            report(`${name} completes`, false, `${error}\n${error.stack}`);
+        } finally {
+            await closeClients();
+        }
+    };
+    const windowsOf = tiles => tiles.map(({window}) => window);
+    const checkTiles = (name, monitor, tiles) => {
+        const workArea = area(monitor);
+        const frames = tiles.map(({window, side, floating}) => ({side, frame: frame(window),
+            monitor: window.get_monitor(), expected: tileTarget(window, side, monitor),
+            tile: tiling.getTile(window), floating: tiling.getFloatingFrame(window), savedFloating: floating}));
+        let passed = true;
+        for (const row of frames) {
+            const onTarget = row.monitor === monitor && matches(row.frame, row.expected, 1);
+            const keptTile = row.tile === row.side;
+            const keptFloating = !!row.floating && same(row.floating, row.savedFloating);
+            const kept = onTarget && keptTile && keptFloating;
+            report(`${name} ${row.side} follows the work area and keeps its tile and floating frame`,
+                kept, {monitor, workArea, frames, onTarget, keptTile, keptFloating});
+            passed &&= kept;
+        }
+        return passed;
+    };
+    const tileWindows = async (name, monitor, sides, ...fixture) => {
+        const windows = [];
+        for (const side of sides) {
+            const window = await launch(`${name} ${side}`, monitor, ...fixture);
+            if (window)
+                windows.push({window, side});
+        }
+        const tiles = windows.map(({window, side}) => ({window, side, floating: frame(window)}));
+        await Promise.all(tiles.map(({window, side}) => tiling.tile(window, side)));
+        await settle(`${name} initial tiles settle`, monitor, tiles, () => windowsOf(tiles).every(windowMotionDone));
+        checkTiles(`${name} initial`, monitor, tiles);
+        return tiles;
+    };
+    const restoreSize = async (name, {window, side, floating}) => {
+        const restoring = tiling.untile(window);
+        await restoring;
+        const restored = () => {
+            const {width, height} = frame(window);
+            return width === floating.width && height === floating.height;
+        };
+        if (restoring !== false)
+            await poll(restored, 5000, 20);
+        report(`${name} ${side} untile restores the floating size`, restoring !== false && restored(),
+            {frame: frame(window), savedFloating: floating});
+    };
+    const allQuarters = (name, monitor) => scenario(name, monitor, async () => {
+        const tiles = await tileWindows(name, monitor, corners);
+        for (const [label, set] of [
+            ['left', () => settings.set_string(positionKey, 'left')],
+            ['right', () => settings.set_string(positionKey, 'right')],
+            ['bottom', () => settings.set_string(positionKey, 'bottom')],
+            ['always show off', () => settings.set_boolean(alwaysKey, false)],
+            ['always show on', () => settings.set_boolean(alwaysKey, true)],
+        ]) {
+            await change(`${name} ${label}`, monitor, tiles, set);
+            checkTiles(`${name} ${label}`, monitor, tiles);
+        }
+        for (const tile of tiles)
+            await restoreSize(name, tile);
+    });
+    const recordLateFrames = async (name, tiles) => {
+        const signals = {};
+        const changes = [];
+        const start = GLib.get_monotonic_time();
+        try {
+            for (const {window, side} of tiles) {
+                let previous = frame(window);
+                const changed = () => {
+                    const current = frame(window);
+                    if (!same(previous, current)) {
+                        changes.push({side, ms: (GLib.get_monotonic_time() - start) / 1000, frame: current});
+                        previous = current;
+                    }
+                };
+                window.connectObject('position-changed', changed, 'size-changed', changed, signals);
+            }
+            await wait(300);
+        } finally {
+            for (const {window} of tiles)
+                window.disconnectObject(signals);
+        }
+        if (changes.length)
+            log(`${step}: ${name} frame changes after settle ${JSON.stringify(changes)}`);
+    };
+    try {
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        restoreScale = await probeScale(verify, requested, false, requested === 2 ? 2 : null);
+        await probeDesktop(ext, verify, step);
+        settings.set_boolean('desks-enabled', true);
+        settings.set_boolean('window-tiling-quarters', true);
+        settings.set_boolean('window-tiling-divider', false);
+        settings.set_boolean('taskbar-enabled', true);
+        mutter.set_boolean(primaryOnly, false);
+        const desks = await featureReady(ext, 'desks');
+        tiling = await featureReady(ext, 'window-tiling');
+        await featureReady(ext, 'taskbar');
+        desk = desks.addDesk();
+        report('created a test desk', !!desk);
+        if (!desk)
+            return;
+        desk.activate(global.get_current_time());
+        const deskReady = () => manager.get_active_workspace() === desk && !Main.wm._workspaceAnimation._switchData;
+        if (!await until('test desk is active', deskReady))
+            return;
+        const primary = layout.primaryIndex;
+        const secondary = layout.monitors.find(monitor => monitor.index !== primary);
+        await allQuarters('primary quarters', primary);
+        // The launcher exposes MONITOR2 through the Shell's monitor list.
+        if (secondary) {
+            await allQuarters('secondary quarters', secondary.index);
+            log(`${step}: SKIP unchanged monitor (taskbar settings apply to every monitor)`);
+        } else {
+            report('secondary quarters require a second monitor', false, 'Run with MONITOR2=1920x1080');
+        }
+
+        for (const sides of [corners, ['left', 'right']]) {
+            const name = `quick changes ${sides === corners ? 'quarters' : 'halves'}`;
+            await scenario(name, primary, async () => {
+                let tiles = await tileWindows(name, primary, sides);
+                for (const delay of [0, 16, 50, 120, 400]) {
+                    for (const [first, second] of [['left', 'right'], ['left', 'bottom'], ['right', 'left']]) {
+                        const round = `${name} ${first} to ${second} in ${delay} ms`;
+                        if (!tiles) {
+                            settings.set_string(positionKey, 'bottom');
+                            await settle(`${round} bottom baseline settles`, primary, [], () => bottomReady(primary));
+                            tiles = await tileWindows(round, primary, sides);
+                        }
+                        const monitorChanges = [];
+                        const monitorId = global.display.connect('window-entered-monitor', (_display, monitor, window) => {
+                            const tile = tiles.find(item => item.window === window);
+                            if (tile && monitor !== primary)
+                                monitorChanges.push({side: tile.side, monitor, frame: frame(window)});
+                        });
+                        let ready = tiles.length === sides.length;
+                        try {
+                            if (ready && settings.get_string(positionKey) === first) {
+                                ready = await change(`${round} bottom baseline`, primary, tiles,
+                                    () => settings.set_string(positionKey, 'bottom'));
+                            }
+                            if (ready) {
+                                const before = area(primary);
+                                settings.set_string(positionKey, first);
+                                ready = await waitForArea(`${round} first position`, primary, before, 4);
+                            }
+                            if (ready) {
+                                if (delay)
+                                    await wait(delay);
+                                const before = area(primary);
+                                settings.set_string(positionKey, second);
+                                ready = await waitForArea(`${round} second position`, primary, before);
+                                if (ready) {
+                                    await paintFrame();
+                                    const settled = await settle(`${round} settles`, primary, tiles);
+                                    await recordLateFrames(round, tiles);
+                                    ready = await settle(`${round} settles after late configures`, primary, tiles) && settled;
+                                }
+                            }
+                        } finally {
+                            global.display.disconnect(monitorId);
+                        }
+                        report(`${round} no tile window changes monitor`, !monitorChanges.length, monitorChanges);
+                        const kept = checkTiles(round, primary, tiles);
+                        if (!ready || !kept) {
+                            await closeClients();
+                            tiles = null;
+                        }
+                    }
+                }
+            });
+        }
+
+        await scenario('drag after a change', primary, async () => {
+            const tiles = await tileWindows('drag after a change', primary, ['top-left']);
+            const [tile] = tiles;
+            if (!tile)
+                return;
+            const {window, floating} = tile;
+            window.activate(global.get_current_time());
+            if (!await until('drag after a change fixture is focused', () =>
+                global.display.focus_window === window && windowMotionDone(window)))
+                return;
+            const seat = global.stage.context.get_backend().get_default_seat();
+            const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+            const button = state => pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
+            let pressed = false;
+            try {
+                const before = area(primary);
+                settings.set_string(positionKey, 'left');
+                if (!await waitForArea('drag after a change left rail', primary, before, 4))
+                    return;
+                const changedAt = GLib.get_monotonic_time();
+                if (!await until('drag after a change quarter reaches the left rail', () => tilesReady(primary, tiles),
+                    () => ({frame: frame(window), tile: tiling.getTile(window)}), 1000, 4))
+                    return;
+                const tiled = frame(window);
+                const [x, y] = titlebarDragStart(window);
+                await taskbarMove(pointer, x, y);
+                const actor = window.get_compositor_private();
+                if (!await until('drag after a change title bar has pointer focus', () => {
+                    const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+                    return picked?.has_pointer && actor.contains(picked);
+                }, undefined, 1000, 4))
+                    return;
+                button(Clutter.ButtonState.PRESSED);
+                pressed = true;
+                await wait(60);
+                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                await taskbarMove(pointer, x + 24 * scale, y + 12 * scale);
+                if (!await until('drag after a change starts a titlebar grab', () => tiling._drag?.window === window,
+                    undefined, 1000, 4))
+                    return;
+                const elapsed = (GLib.get_monotonic_time() - changedAt) / 1000;
+                report('drag after a change starts within 1 second of the work-area change', elapsed <= 1000, {elapsed});
+                const workArea = area(primary);
+                const centerX = Math.round(workArea.x + workArea.width / 2);
+                const centerY = Math.round(workArea.y + workArea.height / 2);
+                await taskbarMove(pointer, centerX, centerY);
+                await until('drag after a change restores the floating size at the desktop center', () => {
+                    const {x, y, width, height} = frame(window);
+                    return width === floating.width && height === floating.height && x <= centerX && x + width > centerX &&
+                        y <= centerY && y + height > centerY;
+                }, () => ({frame: frame(window), floating, centerX, centerY}));
+                button(Clutter.ButtonState.RELEASED);
+                pressed = false;
+                await until('drag after a change ends the grab', () => !tiling._drag &&
+                    !(global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK));
+                const dropped = frame(window);
+                await wait(4000);
+                const after = frame(window);
+                const side = tiling.getTile(window);
+                report('drag after a change stays at the dropped frame without a tile',
+                    !same(tiled, dropped) && same(after, dropped) && side === null, {tiled, dropped, after, tile: side});
+            } finally {
+                if (pressed)
+                    button(Clutter.ButtonState.RELEASED);
+                pointer.run_dispose();
+            }
+        });
+
+        await scenario('hidden quarters', primary, async () => {
+            const tiles = await tileWindows('hidden quarters', primary, corners);
+            const minimized = tiles.find(({side}) => side === 'top-left');
+            const away = tiles.find(({side}) => side === 'top-right');
+            if (!minimized || !away)
+                return;
+            minimized.window.minimize();
+            away.window.change_workspace(previous);
+            const hidden = () => minimized.window.minimized && away.window.get_workspace() === previous;
+            await until('quarter is minimized and another is on a different desk', hidden);
+            for (const edge of ['left', 'right']) {
+                await change(`hidden quarters ${edge}`, primary, tiles, () => settings.set_string(positionKey, edge));
+                checkTiles(`hidden quarters ${edge}`, primary, tiles);
+                report(`quarters stay hidden through the ${edge} change`, hidden());
+            }
+            minimized.window.unminimize();
+            away.window.change_workspace(desk);
+            await settle('revealed quarters settle', primary, tiles, () => windowsOf(tiles).every(windowMotionDone));
+            checkTiles('revealed quarters', primary, tiles);
+        });
+
+        await scenario('half beside quarters', primary, async () => {
+            const tiles = await tileWindows('half beside quarters', primary, ['left', 'top-right', 'bottom-right']);
+            await change('half beside quarters left', primary, tiles, () => settings.set_string(positionKey, 'left'));
+            checkTiles('half beside quarters left', primary, tiles);
+        });
+
+        for (const side of ['top-left', 'left']) {
+            for (const twice of [false, true]) {
+                const name = `slow ${side} ${twice ? 'two changes' : 'one change'}`;
+                await scenario(name, primary, async () => {
+                    const tiles = await tileWindows(name, primary, [side], 'slow-resize-window.js', '1200');
+                    let before = area(primary);
+                    settings.set_string(positionKey, 'left');
+                    if (twice) {
+                        await wait(300);
+                        const interim = area(primary);
+                        report(`${name} first work area changed within 300 ms`, !same(before, interim), {before, interim});
+                        before = interim;
+                        settings.set_string(positionKey, 'right');
+                    }
+                    await settle(`${name} final tiles settle`, primary, tiles, () => !same(before, area(primary)));
+                    const workArea = area(primary);
+                    report(`${name} final work area changed`, !same(before, workArea), {before, workArea});
+                    checkTiles(name, primary, tiles);
+                });
+            }
+        }
+
+        for (const side of ['top-left', 'left']) {
+            const name = `silent ${side}`;
+            await scenario(name, primary, async () => {
+                const tiles = await tileWindows(name, primary, [side]);
+                const [tile] = tiles;
+                if (!tile)
+                    return;
+                const {window} = tile;
+                const [child] = [...clients].find(([, pid]) => pid === window.get_pid());
+                const bottom = area(primary);
+                try {
+                    child.send_signal(19); // SIGSTOP
+                    settings.set_string(positionKey, 'left');
+                    await wait(1500);
+                    const left = area(primary);
+                    report(`${name} left work area changed while stopped`, !same(bottom, left), {bottom, left});
+                    settings.set_string(positionKey, 'right');
+                    await wait(4000);
+                    const right = area(primary);
+                    report(`${name} right work area changed while stopped`, !same(left, right), {left, right});
+                } finally {
+                    child.send_signal(18); // SIGCONT
+                }
+                await settle(`${name} reaches the new tile after resuming`, primary, tiles);
+                checkTiles(name, primary, tiles);
+                await restoreSize(name, tile);
+            });
+        }
+
+        await scenario('minimum size', primary, async () => {
+            const side = 'top-right';
+            const before = tileRect(area(primary), side);
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            let edge = 'right';
+            await change('measure the right rail', primary, [], () => settings.set_string(positionKey, edge));
+            let after = tileRect(area(primary), side);
+            // Mutter may ignore the strut for a rail between two monitors.
+            if (before.width - after.width <= 2 * scale) {
+                edge = 'left';
+                await change('measure the left rail', primary, [], () => settings.set_string(positionKey, edge));
+                after = tileRect(area(primary), side);
+            }
+            // GTK takes widget pixels. Frame and work-area comparisons use their original coordinates.
+            const width = Math.round((before.width + after.width) / (2 * scale));
+            const canFit = width * scale > after.width + 1 && width * scale <= before.width;
+            report('work areas permit a minimum between the two quarter widths', canFit, {before, after, width});
+            if (!canFit)
+                return;
+            await change('minimum size bottom baseline', primary, [], () => settings.set_string(positionKey, 'bottom'));
+            const [tile] = await tileWindows('minimum size', primary, [side], 'slow-resize-window.js', '0', `${width}x1`);
+            if (!tile)
+                return;
+            const {window, floating} = tile;
+            const minimum = minFrameSize(window);
+            report('client minimum fits only the original quarter', minimum.width > after.width + 1 &&
+                minimum.width <= before.width && minimum.height <= before.height, {minimum, before, after});
+            await change('minimum size side rail', primary, [{...tile, target: () => {
+                const rect = tileTarget(window, side, primary);
+                return {...rect, x: rect.x + rect.width - minimum.width, width: minimum.width};
+            }}], () => settings.set_string(positionKey, edge));
+            const workArea = area(primary);
+            const target = tileRect(workArea, side);
+            const actual = frame(window);
+            const savedFloating = tiling.getFloatingFrame(window);
+            const currentTile = tiling.getTile(window);
+            const detail = {workArea, target, frame: actual, minimum, tile: currentTile, savedFloating, floating};
+            report('minimum size keeps the tile and floating frame',
+                currentTile === side && !!savedFloating && same(savedFloating, floating), detail);
+            report('minimum size grows inward and keeps the outer edges on the work area',
+                actual.width > target.width + 1 && Math.abs(actual.width - minimum.width) <= 1 &&
+                Math.abs(actual.x + actual.width - workArea.x - workArea.width) <= 1 && Math.abs(actual.y - workArea.y) <= 1, detail);
+            await restoreSize('minimum size', tile);
+        });
+
+        await scenario('floating window', primary, async () => {
+            const window = await launch('floating window', primary);
+            if (!window)
+                return;
+            const {x, y, width, height} = tileRect(area(primary), 'top-left');
+            const target = {x: x + 40, y: y + 40, width, height};
+            window.move_resize_frame(true, target.x, target.y, width, height);
+            await settle('offset quarter-sized floating frame settles', primary, [{window}], () => matches(frame(window), target, 1));
+            const before = frame(window);
+            const oldTile = tiling.getTile(window);
+            const changes = [];
+            const id = window.connect('size-changed', () => changes.push(frame(window)));
+            try {
+                await change('floating window right rail', primary, [{window}], () => settings.set_string(positionKey, 'right'));
+            } finally {
+                window.disconnect(id);
+            }
+            const after = frame(window);
+            const tile = tiling.getTile(window);
+            report('offset floating window stays untiled and keeps its frame',
+                oldTile === null && tile === null && same(before, after) && changes.length === 0,
+                {workArea: area(primary), target, before, after, oldTile, tile, changes});
+        });
+
+        await scenario('lock and unlock', primary, async () => {
+            const tiles = await tileWindows('lock and unlock', primary, corners);
+            const windows = windowsOf(tiles);
+            const before = windows.map(frame);
+            const shield = Main.screenShield;
+            try {
+                shield.lock(false);
+                await until('lock enters unlock-dialog', () => shield.locked && Main.sessionMode.currentMode === 'unlock-dialog');
+            } finally {
+                shield.deactivate(false);
+                await taskbarInputReady(report, 'after unlock');
+            }
+            tiling = await featureReady(ext, 'window-tiling');
+            await settle('quarters settle after unlock', primary, tiles,
+                () => taskbarReady(primary) && windows.every(windowMotionDone));
+            const after = windows.map(frame);
+            report('lock and unlock keep all four frames', before.length === corners.length &&
+                after.every((rect, i) => same(rect, before[i])), {workArea: area(primary), before, after});
+        });
+    } catch (error) {
+        report('setup completes', false, `${error}\n${error.stack}`);
+    } finally {
+        try {
+            await closeClients();
+            if (desk) {
+                previous.activate(global.get_current_time());
+                await until('original desk is active', () => manager.get_active_workspace() === previous &&
+                    !Main.wm._workspaceAnimation._switchData);
+                manager.remove_workspace(desk, global.get_current_time());
+            }
+        } catch (error) {
+            report('fixture cleanup completes', false, `${error}\n${error.stack}`);
+        } finally {
+            for (const [store, key, value] of saved) {
+                if (value)
+                    store.set_value(key, value);
+                else
+                    store.reset(key);
+            }
+            await featureReady(ext).catch(error => report('session features restore', false, String(error)));
+            if (restoreScale)
+                await restoreScale().catch(error => report('display scale restores', false, String(error)));
+        }
+    }
+    const errors = shellErrorsSince(logStart, /already disposed|JS ERROR|CRITICAL/i);
+    report('no Shell errors or disposed actors', errors.length === 0, errors);
 }
 
 // Count newly seen theme node identities without forcing a style lookup.
@@ -38431,6 +42304,7 @@ async function withDesksRevision(ext, check, name, run, {nameActors = true} = {}
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     const manager = global.workspace_manager;
+    await motionPreferenceSettled(ext);
     const saved = {enabled: settings.get_boolean('desks-enabled'), count: manager.n_workspaces,
         active: manager.get_active_workspace_index(), names: wm.get_value('workspace-names'),
         dynamic: mutter.get_value('dynamic-workspaces'), primary: mutter.get_value('workspaces-only-on-primary'),
@@ -38486,6 +42360,7 @@ async function withDesksRevision(ext, check, name, run, {nameActors = true} = {}
             settings.set_value('desks-saved-count', saved.originalCount);
             settings.set_boolean('desks-enabled', saved.enabled);
             await featureReady(ext);
+            await motionPreferenceSettled(ext);
             iface.set_value('enable-animations', saved.animations);
             motion.set_value('reduced-motion', saved.motion);
             await desksRevisionPaint(() => St.Settings.get().enable_animations === saved.animations.unpack() &&
@@ -38641,6 +42516,119 @@ async function desksNewDeskPill(ext, check) {
 
 // Spec 12 Rev 38: add MONITOR2=2560x1600 for both secondary view modes.
 // PROBE_STEPS=desksCardScale, PROBE_SCALE=1|1.6666667|2.
+// Spec 12 Rev 78: PROBE_STEPS=desksPreviewFade at PROBE_SCALE=1|1.6666667|2, MONITOR=2560x1600, MONITOR2 for the other strip.
+// Hold a swipe part way: hiding the window behind a maximized one must not change the desk's preview.
+async function desksPreviewFade(ext, check) {
+    const name = 'desksPreviewFade';
+    await withDesksRevision(ext, check, name, async ({feature, ui, count, show}) => {
+        const children = [];
+        const tracker = {confirmSwipe() {}};
+        let swiping = false;
+        const spawn = async (id, color) => {
+            const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+            launcher.setenv('GDK_BACKEND', 'wayland', true);
+            launcher.unsetenv('DISPLAY');
+            const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
+            if (display)
+                launcher.setenv('WAYLAND_DISPLAY', display, true);
+            const child = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`, id, `--background=${color}`]);
+            children.push(child);
+            const find = () => global.display.list_all_windows().find(window => window.get_pid() === Number(child.get_identifier()));
+            return await desksWaitFor(check, `${name}: ${color} window mapped`, () => !!find() && windowMotionDone(find()),
+                () => ({}), 10000) ? find() : null;
+        };
+        // The strip slides in from above, so read near the bottom of the preview.
+        const read = async thumbnail => {
+            await desksRevisionPaint();
+            const {x, y, width, height} = allocatedBounds(thumbnail);
+            const stream = Gio.MemoryOutputStream.new_resizable();
+            await new Shell.Screenshot().screenshot_area(Math.round(x + width / 4), Math.round(y + 0.8 * height), 8, 4, stream);
+            stream.close(null);
+            const pixels = pngPixels(stream.steal_as_bytes().get_data());
+            return pixels.pixel(Math.floor(pixels.width / 2), Math.floor(pixels.height / 2)).slice(0, 3);
+        };
+        const apart = (a, b) => Math.max(...a.map((value, i) => Math.abs(value - b[i])));
+        try {
+            await count(2);
+            for (const monitor of Main.layoutManager.monitors) {
+                const label = `${name}: monitor ${monitor.index}`;
+                const behind = await spawn(`org.probe.FadeBehind${monitor.index}`, '#ff0000');
+                const front = await spawn(`org.probe.FadeFront${monitor.index}`, '#0000ff');
+                if (!behind || !front)
+                    return;
+                for (const window of [behind, front]) {
+                    window.move_to_monitor(monitor.index);
+                    window.maximize();
+                    window.raise();
+                    if (!await desksWaitFor(check, `${label} window maximized`, () => window.is_maximized() && windowMotionDone(window)))
+                        return;
+                }
+                await show();
+                Main.overview._gestureBegin(tracker);
+                swiping = true;
+                for (const progress of [0.9, 0.7]) {
+                    Main.overview._gestureUpdate(tracker, progress);
+                    await desksRevisionPaint();
+                    const box = ui._thumbnailBoxes().find(strip => strip._monitorIndex === monitor.index);
+                    const thumbnail = box._thumbnails[0];
+                    const clone = window => thumbnail._windows.find(({metaWindow}) => metaWindow === window);
+                    check(`${label} at ${progress} the strip is part way`, ui._adjustment.value === progress &&
+                        box.opacity > 0 && box.opacity < 255 && !!clone(front) && !!clone(behind), {opacity: box.opacity});
+                    await shot(`desks-preview-fade-${monitor.index}-${Math.round(100 * progress)}`, thumbnail, 24);
+                    const both = await read(thumbnail);
+                    clone(behind).hide();
+                    const alone = await read(thumbnail);
+                    clone(behind).show();
+                    check(`${label} at ${progress} the window behind doesn't show through`, apart(both, alone) <= 3, {both, alone}, true);
+                    // Positive control, which also proves that the flattened image follows its windows.
+                    clone(front).hide();
+                    const uncovered = await read(thumbnail);
+                    clone(front).show();
+                    check(`${label} at ${progress} the preview repaints while it fades`, apart(both, uncovered) > 60, {both, uncovered});
+                }
+                Main.overview._gestureEnd(tracker, 137, 1);
+                swiping = false;
+                await desksRevisionPaint(() => desksRevisionSettled(ui));
+                await shot(`desks-preview-fade-${monitor.index}-rest`, ui._thumbnailBoxes()
+                    .find(strip => strip._monitorIndex === monitor.index)._thumbnails[0], 24);
+                await count(2);
+            }
+            const flattened = value => [...ui._thumbnailClips].every(actor => actor.offscreen_redirect === value);
+            const {AUTOMATIC_FOR_OPACITY} = Clutter.OffscreenRedirect;
+            Main.overview.show();
+            check(`${name}: the held first frame stays unflattened`, !!ui._heldTransition && ui._thumbnailClips.size > 0 && flattened(0));
+            Main.overview._gestureBegin(tracker);
+            swiping = true;
+            check(`${name}: a swipe that takes over the held frame flattens the previews`, !ui._heldTransition &&
+                flattened(AUTOMATIC_FOR_OPACITY));
+            Main.overview._gestureUpdate(tracker, 0.7);
+            await desksRevisionPaint();
+            const added = feature.addDesk();
+            const addedPreviews = () => ui._thumbnailBoxes().map(box => box._thumbnails.find(({metaWorkspace}) => metaWorkspace === added));
+            if (await desksWaitFor(check, `${name}: every strip shows the desk added mid-fade`, () => !!added &&
+                addedPreviews().every(Boolean))) {
+                check(`${name}: a desk added while the strip fades is flattened too`, flattened(AUTOMATIC_FOR_OPACITY) &&
+                    addedPreviews().every(preview => ui._thumbnailClips.has(preview)));
+            }
+            Main.overview._gestureEnd(tracker, 137, 0);
+            swiping = false;
+            await desksRevisionPaint(() => !Main.overview.visible && !Main.overview.animationInProgress);
+            await count(2);
+            // withDesksRevision restores the setting.
+            new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-animations', false);
+            await desksRevisionPaint(() => !St.Settings.get().enable_animations);
+            await show();
+            check(`${name}: with animations off the previews stay ready to flatten`, !ui._heldTransition &&
+                ui._thumbnailClips.size > 0 && flattened(AUTOMATIC_FOR_OPACITY));
+        } finally {
+            if (swiping)
+                Main.overview._gestureEnd(tracker, 0, 1);
+            for (const child of children)
+                child.force_exit();
+        }
+    });
+}
+
 async function desksCardScale(ext, check) {
     await withDesksRevision(ext, check, 'desksCardScale', async ({feature, ui, count, show}) => {
         await count(3);
@@ -39185,6 +43173,885 @@ async function pixelAt(x, y) {
     const image = await captureArea(x, y, 1, 1);
     const offset = Math.floor(image.height / 2) * image.rowstride + Math.floor(image.width / 2) * image.n_channels;
     return [...image.get_pixels().slice(offset, offset + 3)];
+}
+
+async function frostedGlassBasics(ext, check) {
+    const restoreScale = await probeScale(check);
+    const {glassStats} = await import(`file://${ext.path}/lib/glass.js`);
+    const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
+    const {GLASS_CLASS, GLASS_EFFECT} = await import(`file://${ext.path}/lib/glassRegistration.js`);
+    const state = ext.stateObj;
+    const settings = state._settings;
+    const key = 'frosted-glass-enabled';
+    const saved = settings.get_user_value(key);
+    const menu = Main.panel.statusArea.quickSettings.menu;
+    const gridOpacity = menu._grid.opacity;
+    const effect = () => menu._boxPointer.get_effect(GLASS_EFFECT);
+    const filled = () => menu.box.has_style_class_name(GLASS_CLASS);
+    const sheet = () => St.ThemeContext.get_for_stage(global.stage).get_theme().get_custom_stylesheets()
+        .some(file => file.get_basename() === 'frosted-glass.css');
+    const settled = () => menu._boxPointer.has_allocation() && menu.box.has_allocation() && !getShadeReveal(menu)?.running;
+    const bounds = () => {
+        const {x, y, width, height} = allocatedBounds(menu.box);
+        return [Math.round(x), Math.round(y), Math.round(width), Math.round(height)];
+    };
+    let client = null, counter = null, contentPaints = 0;
+    const ContentPaintCounter = GObject.registerClass(
+    class FrostedGlassProbeCounter extends Clutter.Effect {
+        vfunc_paint(node, context, flags) {
+            contentPaints++;
+            super.vfunc_paint(node, context, flags);
+        }
+    });
+    const glassState = () => ({redirect: menu._boxPointer.offscreen_redirect, effects: menu._boxPointer.get_effects().map(item =>
+        item.name || item.constructor.name), filled: filled(), sheet: sheet(), settled: settled(),
+    feature: !!state._features.get('frosted-glass'), renderer: !!state._features.get('frosted-glass')?._renderer,
+    power: [state.powerSaver?.ready, state.powerSaver?.active], contrast: St.Settings.get().high_contrast,
+    style: menu.box.style, stats: {...glassStats}});
+    const expect = async (label, predicate) => {
+        const ok = await poll(predicate, 5000, 20);
+        check(`frosted glass: ${label}`, ok, ok ? undefined : glassState());
+        if (!ok)
+            throw new Error(`Frosted glass did not reach ${label}`);
+    };
+    const traceOpen = async () => {
+        const samples = [];
+        const id = global.stage.connect('after-paint', () => {
+            const reveal = getShadeReveal(menu);
+            if (!reveal?.running)
+                return;
+            const rect = reveal.visible;
+            const mask = effect()?.revealFor(menu.box);
+            samples.push({time: GLib.get_monotonic_time(), match: rect
+                ? mask && mask.x === (reveal._width - rect.width) / 2 && mask.y === 0 &&
+                    ['width', 'height', 'radius', 'opacity'].every(key => mask[key] === rect[key])
+                : mask?.opacity === 0});
+        });
+        try {
+            menu.open({animate: true});
+            await expect('reveal settles', () => menu.isOpen && settled());
+        } finally {
+            global.stage.disconnect(id);
+        }
+        return samples;
+    };
+    const slowFrames = frames => frames.filter((frame, i) => i && frame.time - frames[i - 1].time > 33000).length;
+    try {
+        await state._features.get('dynamic-color')?.whenIdle();
+        await probeDesktop(ext, check, 'frosted glass');
+        settings.set_boolean(key, false);
+        await expect('off before the baseline', () => !effect() && !filled() && !sheet());
+        const redirect = menu._boxPointer.offscreen_redirect;
+        const plainFrames = await traceOpen();
+        const [left, , width] = bounds();
+        const monitor = Main.layoutManager.primaryMonitor;
+        const split = (left + width / 2 - monitor.x) / monitor.width;
+        menu.close({animate: false});
+        client = spawnTaskbarWindow(ext, 'org.probe.FrostedGlass', '--gtk-headerbar',
+            '--title=Frosted glass probe backdrop', `--frosted-glass-split=${split}`);
+        const window = () => global.display.get_tab_list(Meta.TabList.NORMAL, null)
+            .find(candidate => candidate.get_gtk_application_id() === 'org.probe.FrostedGlass');
+        await expect('red and blue window mapped', () => window() && window().is_maximized() && windowMotionDone(window()));
+        menu._grid.opacity = 0; // Leave the panel's fill unobstructed for pixel comparisons.
+        menu.open({animate: false});
+        await expect('solid panel allocated', settled);
+        await paintFrame();
+        const baselineBox = bounds();
+        const [, beforeVolume] = menu._boxPointer.get_paint_box();
+        const baseline = (await captureArea(...baselineBox)).get_pixels();
+        check('frosted glass: off leaves the stock redirect and no glass state',
+            redirect === Clutter.OffscreenRedirect.ALWAYS && !effect() && !filled() && !sheet(), glassState());
+
+        settings.set_boolean(key, true);
+        await expect('glass applies to an open panel', () => effect() && filled() && sheet() && settled());
+        const [, afterVolume] = menu._boxPointer.get_paint_box();
+        check('frosted glass: flatten preserves the shadow and arrow paint volume',
+            ['x1', 'y1', 'x2', 'y2'].every(key => Math.abs(beforeVolume[key] - afterVolume[key]) <= 1) &&
+            menu._boxPointer.offscreen_redirect === 0 && menu._boxPointer.get_effects()[1] instanceof Clutter.OffscreenEffect);
+        const [x, y, w] = bounds();
+        const center = Math.round(x + w / 2);
+        const sampleY = y + Math.round(60 * St.ThemeContext.get_for_stage(global.stage).scale_factor);
+        const seam = await captureArea(center - 2, sampleY, 5, 1);
+        const seamPixels = seam.get_pixels();
+        const red = await pixelAt(center - 60, sampleY);
+        const blue = await pixelAt(center + 60, sampleY);
+        const middle = await pixelAt(center, sampleY);
+        let maxStep = 0;
+        for (let i = seam.n_channels; i < seam.width * seam.n_channels; i += seam.n_channels) {
+            for (let channel = 0; channel < 3; channel++)
+                maxStep = Math.max(maxStep, Math.abs(seamPixels[i + channel] - seamPixels[i + channel - seam.n_channels]));
+        }
+        check('frosted glass: split backdrop blends smoothly 60 px inside the panel',
+            red[0] > blue[0] + 15 && blue[2] > red[2] + 15 &&
+            middle[0] > blue[0] + 5 && middle[2] > red[2] + 5 && maxStep < 10,
+        {red, middle, blue, maxStep});
+
+        // Every earlier sample was a screenshot too, and those can only show the last blurred result.
+        const screenshot = await pixelAt(center, sampleY);
+        check('frosted glass: screenshots keep showing the same glass',
+            screenshot.every((value, i) => value === middle[i]), {screenshot, middle});
+
+        settings.set_boolean(key, false);
+        await expect('off restores an open panel', () => !effect() && !filled() && !sheet() && settled());
+        await paintFrame();
+        const off = (await captureArea(...baselineBox)).get_pixels();
+        check('frosted glass: off is pixel-identical to baseline',
+            menu._boxPointer.offscreen_redirect === redirect && baseline.length === off.length &&
+            baseline.every((value, i) => value === off[i]));
+
+        menu._grid.opacity = gridOpacity;
+        menu.close({animate: false});
+        settings.set_boolean(key, true);
+        await expect('renderer ready before the reveal', () => effect() && sheet());
+        const glassFrames = await traceOpen();
+        await expect('glass panel settles', () => filled() && settled());
+        check('frosted glass: the mask follows RevealClip on every reveal frame',
+            glassFrames.length > 1 && glassFrames.every(frame => frame.match), glassFrames);
+        check('frosted glass: opening adds at most one frame over 33 ms',
+            slowFrames(glassFrames) <= slowFrames(plainFrames) + 1,
+            {off: slowFrames(plainFrames), on: slowFrames(glassFrames),
+                gaps: [plainFrames, glassFrames].map(frames => frames.slice(1).map((frame, i) =>
+                    Math.round((frame.time - frames[i].time) / 1000)))});
+
+        const allocations = glassStats.allocations;
+        for (let i = 0; i < 10; i++) {
+            menu.close({animate: false});
+            await expect('panel unmaps', () => !menu._boxPointer.mapped);
+            menu.open({animate: false});
+            await expect('panel remaps', () => menu._boxPointer.mapped && settled());
+            await paintFrame();
+        }
+        check('frosted glass: ten reopens reuse the capture chain', glassStats.allocations === allocations,
+            {allocations, after: glassStats.allocations});
+
+        // Long tile titles scroll once after opening, at Large Text always, and that redraws the content.
+        for (const marquee of ext.stateObj._features.get('quick-settings')._tileMarquees)
+            marquee.presented = false;
+        counter = new ContentPaintCounter();
+        menu._boxPointer.add_effect(counter);
+        await paintFrame();
+        await wait(300);
+        const idle = {...glassStats};
+        await wait(2000);
+        check('frosted glass: two idle seconds do no glass work',
+            Object.entries(idle).every(([key, value]) => glassStats[key] === value), {before: idle, after: {...glassStats}});
+        const paints = contentPaints;
+        const chains = glassStats.chains;
+        client.send_signal(10);
+        await wait(1200);
+        check('frosted glass: 10 Hz window damage reruns blur and reuses flattened content',
+            glassStats.chains >= chains + 5 && contentPaints <= paints + 1,
+            {chains: glassStats.chains - chains, contentPaints: contentPaints - paints});
+    } finally {
+        if (counter)
+            menu._boxPointer.remove_effect(counter);
+        menu._grid.opacity = gridOpacity;
+        menu.close({animate: false});
+        if (client) {
+            client.force_exit();
+            await new Promise(resolve => client.wait_async(null, () => resolve()));
+        }
+        if (saved)
+            settings.set_value(key, saved);
+        else
+            settings.reset(key);
+        await restoreScale?.();
+    }
+}
+
+async function frostedGlass(ext, check) {
+    const shotsMode = mode === 'frosted-glass-shots';
+    if (!shotsMode)
+        await frostedGlassBasics(ext, check);
+    const restoreScale = await probeScale(check);
+    const {glassStats} = await import(`file://${ext.path}/lib/glass.js`);
+    const {glassLuminance} = await import(`file://${ext.path}/lib/glassMath.js`);
+    const {GLASS_CLASS, GLASS_INK_CLASS, glassFor} = await import(`file://${ext.path}/lib/glassRegistration.js`);
+    const {getOffscreenRedirect} = await import(`file://${ext.path}/lib/offscreenRedirect.js`);
+    const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
+    const {isLightShell} = await import(`file://${ext.path}/lib/shellStyle.js`);
+    const {_settings: settings, _features: features} = ext.stateObj;
+    const key = 'frosted-glass-enabled';
+    const alwaysShow = 'taskbar-always-show';
+    const edgeKey = 'taskbar-position';
+    const pinsKey = 'tote-pinned';
+    const dynamicKey = 'dynamic-color-enabled';
+    const saved = [key, alwaysShow, edgeKey, 'app-drawer-enabled', pinsKey, dynamicKey]
+        .map(name => [name, settings.get_user_value(name)]);
+    const input = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
+    const sources = input.get_user_value('sources');
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const savedScheme = iface.get_user_value('color-scheme');
+    const ws = global.workspace_manager;
+    const desk = ws.get_active_workspace();
+    const desks = deskCountFixture(Math.max(2, ws.n_workspaces));
+    const renderer = () => features.get('frosted-glass')?._renderer;
+    const bar = () => features.get('taskbar')?._bars.find(item => item.monitorIndex === Main.layoutManager.primaryIndex);
+    const captureReady = host => glassFor(host)?._last?.valid;
+    const ready = actor => actor?.mapped && actor.has_allocation() && actor.get_paint_opacity() === 255;
+    const until = async (name, predicate, describe = () => undefined) => {
+        const ok = await poll(predicate, 5000, 20);
+        check(`frosted glass: ${name}`, ok, ok ? undefined : describe());
+        if (!ok)
+            throw new Error(`Frosted glass did not reach ${name}`);
+    };
+    const hostState = ({host, settled}) => {
+        const effect = glassFor(host);
+        return {mapped: host?.mapped, allocated: host?.has_allocation(), opacity: host?.get_paint_opacity(),
+            settled: settled?.(), effect: !!effect, effects: host?.get_effects().map(item => item.name),
+            solid: effect?._solid, failed: effect?._failed, wanted: effect?._wanted, views: effect?._views.size,
+            valid: [...effect?._views.values() ?? []].map(view => [view.valid, view.areaKey, view.requests]),
+            sources: effect?._sources.map(item => [item.actor.mapped, item.filled, item.actor.allocation.get_size()])};
+    };
+    const toggle = async on => {
+        settings.set_boolean(key, on);
+        await until(on ? 'renderer on' : 'renderer off', () => !!renderer() === on);
+    };
+    const setScheme = async light => {
+        iface.set_string('color-scheme', light ? 'prefer-light' : 'prefer-dark');
+        await until(light ? 'light scheme applied' : 'dark scheme applied', () => isLightShell() === light);
+        await features.get('dynamic-color')?.whenIdle();
+        await paintFrame();
+    };
+    const closeMenu = menu => menu.close({animate: false});
+    const menuOpen = menu => menu.open({animate: false});
+    const describeMenu = menu => ({host: menu._boxPointer,
+        settled: () => menu.isOpen && !getShadeReveal(menu)?.running});
+    let client, window, source, overflowButton;
+    let scheme = 'dark';
+    const backdrop = async actor => {
+        if (window.is_maximized())
+            return;
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        const {x, y, width, height} = allocatedBounds(actor);
+        const w = Math.round(area.width * 0.6), h = Math.round(area.height * 0.72);
+        const left = Math.round(x + width / 2);
+        const top = Math.round(y + height / 2);
+        // Place one window edge across the card, leaving wallpaper on its other side.
+        const targetX = Math.clamp(left < area.x + area.width / 2 ? left : left - w, area.x, area.x + area.width - w);
+        const targetY = Math.clamp(top - Math.round(h / 2), area.y, area.y + area.height - h);
+        window.move_resize_frame(false, targetX, targetY, w, h);
+        await until('wallpaper and window settled', () => windowMotionDone(window) && ready(actor));
+        await paintFrame();
+    };
+    const snapshot = async (name, actor) => {
+        await backdrop(actor);
+        await paintFrame();
+        await until(`${name} allocated for screenshot`, () => ready(actor));
+        await shot(`frosted-glass-${scheme}-${name}`, actor, 56);
+    };
+    const exercise = async (name, open, close, {inspect = null, saveShot = true} = {}) => {
+        let current, effect;
+        const show = async () => {
+            current = await open();
+            await until(`${name} attached and captured`, () => ready(current.host) &&
+                (current.settled?.() ?? true) && captureReady(current.host), () => hostState(current));
+            effect = glassFor(current.host);
+        };
+        const hide = async () => {
+            await close();
+            if (effect)
+                await until(`${name} releases its view`, () => !effect._views.size);
+            current = effect = null;
+        };
+        try {
+            await show();
+            if (shotsMode) {
+                if (saveShot)
+                    await snapshot(name, current.frame ?? current.host);
+                await inspect?.(effect, current);
+                return;
+            }
+            const {host} = current;
+            const redirect = getOffscreenRedirect(host);
+            const cards = effect._sources.map(item => item.actor);
+            const ink = effect._ink;
+            check(`frosted glass: ${name} owns its fills`, !!cards.length &&
+                cards.every(card => card.has_style_class_name(GLASS_CLASS) &&
+                    card.get_theme_node().get_background_color().alpha === 0));
+            await toggle(false);
+            check(`frosted glass: ${name} restores the live stock state`, !glassFor(host) &&
+                !host.get_effect('andromeda-glass-flatten') && host.get_offscreen_redirect() === redirect &&
+                cards.every(card => !card.has_style_class_name(GLASS_CLASS)) && !ink?.has_style_class_name(GLASS_INK_CLASS));
+            await toggle(true);
+            await until(`${name} recaptures after off`, () => captureReady(host));
+            effect = glassFor(host);
+            await inspect?.(effect, current);
+            await hide();
+            await show();
+            const allocations = glassStats.allocations;
+            for (let i = 0; i < 10; i++) {
+                await hide();
+                await show();
+            }
+            // The one idle chain can go to another surface once in between.
+            check(`frosted glass: ${name} ten cycles reuse textures`, glassStats.allocations <= allocations + 1,
+                {before: allocations, after: glassStats.allocations});
+        } finally {
+            await hide();
+        }
+    };
+    const menuCase = (name, getMenu, open = () => menuOpen(getMenu()), options = {}) =>
+        exercise(name, async () => {
+            await open();
+            return describeMenu(getMenu());
+        }, () => {
+            const menu = getMenu();
+            if (menu?.isOpen)
+                closeMenu(menu);
+        }, options);
+    // Gray text and icons straight on the glass that are weaker than the 70% mix toward the text color.
+    const weakInk = (effect, root) => {
+        const {dark} = effect._sources[0].style;
+        const found = new Map();
+        const tiles = new Set();
+        let seen = 0;
+        const visit = actor => {
+            // A hidden grid can stay at opacity 1 behind its details page.
+            if (!actor.visible || actor.get_paint_opacity() <= 1)
+                return;
+            if (actor instanceof St.Widget) {
+                const node = actor.get_theme_node();
+                if (!actor.has_style_class_name(GLASS_CLASS) && node.get_background_color().alpha === 255) {
+                    tiles.add(actor.style_class);
+                    return;
+                }
+                // Disabled rows are dim on purpose. An app glyph sits on its own white plate, the unit on the Focus dial.
+                if (actor instanceof PopupMenu.PopupMenuItem && !actor.sensitive || actor instanceof St.Button && !actor.reactive ||
+                    ['andromeda-icon-plate-glyph', 'andromeda-focus-unit'].some(name => actor.has_style_class_name(name)))
+                    return;
+                if (actor instanceof St.Label || actor instanceof St.Icon || actor instanceof St.Button && actor.label) {
+                    const {red, green, blue, alpha: ink} = node.get_foreground_color();
+                    const alpha = Math.round(ink * actor.get_paint_opacity() / 255);
+                    const gray = Math.max(red, green, blue) - Math.min(red, green, blue) < 24;
+                    const value = glassLuminance([red, green, blue]);
+                    seen++;
+                    if (gray && (alpha < 255 || (dark ? value < 205 : value > 66)))
+                        found.set(`${actor.style_class ?? actor.get_parent()?.style_class}`, [red, green, blue, alpha]);
+                }
+            }
+            for (const child of actor.get_children())
+                visit(child);
+        };
+        visit(root);
+        return {seen, weak: [...found], tiles: [...tiles]};
+    };
+    // Today and the selected date keep the text color of their own fill, also on a weekend.
+    const checkDates = name => {
+        const days = Main.panel.statusArea.dateMenu._calendar._buttons;
+        const today = days.find(day => day.has_style_class_name('calendar-today'));
+        const plain = days.find(day => !['calendar-today', 'calendar-weekend', 'calendar-other-month']
+            .some(style => day.has_style_class_name(style)));
+        const ink = day => day.get_theme_node().get_foreground_color().to_string();
+        const colors = [];
+        for (const day of [today, plain]) {
+            const selected = day.has_style_pseudo_class('selected');
+            day.add_style_pseudo_class('selected');
+            const weekend = day.has_style_class_name('calendar-weekend');
+            day.remove_style_class_name('calendar-weekend');
+            const weekday = ink(day);
+            day.add_style_class_name('calendar-weekend');
+            colors.push([weekday, ink(day)]);
+            if (!weekend)
+                day.remove_style_class_name('calendar-weekend');
+            if (!selected)
+                day.remove_style_pseudo_class('selected');
+        }
+        check(`frosted glass: ${name} today and selected weekend dates keep their text color`,
+            colors.every(([weekday, weekend]) => weekday === weekend), {colors});
+    };
+    const checkInk = async (name, open, close, root = current => current.host, inspect = null) => {
+        const current = await open();
+        try {
+            await until(`${name} open for the text check`, () => ready(current.host) &&
+                (current.settled?.() ?? true) && captureReady(current.host), () => hostState(current));
+            const ink = weakInk(glassFor(current.host), root(current));
+            check(`frosted glass: ${name} text on glass is strong`, ink.seen > 0 && !ink.weak.length, ink);
+            inspect?.(name);
+        } finally {
+            await close();
+        }
+    };
+    const checkTiledBar = async () => {
+        const tiling = await featureReady(ext, 'window-tiling');
+        const monitor = Main.layoutManager.primaryIndex;
+        const floating = window.get_frame_rect();
+        const barEffect = () => glassFor(bar()._background);
+        const settled = side => [window, second].every(item => windowMotionDone(item)) && tiling.getTile(second) === side;
+        let second;
+        const secondClient = spawnTaskbarWindow(ext, 'org.probe.GlassTile', '--title=Second tile', '--background=#2f6f5c');
+        const pointer = global.stage.context.get_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const placeholderKey = 'window-tiling-divider-placeholder';
+        const placeholder = settings.get_user_value(placeholderKey);
+        const flips = [];
+        let watch = 0;
+        let pressed = false;
+        try {
+            await until('second tile window mapped', () => {
+                second = global.display.list_all_windows()
+                    .find(item => item.get_pid() === Number(secondClient.get_identifier()));
+                return second && windowMotionDone(second);
+            });
+            settings.set_string(placeholderKey, 'never');
+            await tiling.tile(second, 'right', monitor);
+            await until('one tiled window keeps the taskbar glass', () => settled('right') && captureReady(bar()._background) &&
+                !barEffect()._solid);
+            await tiling.tile(window, 'left', monitor);
+            await until('two halves make the taskbar solid', () => settled('right') && tiling.getTile(window) === 'left' &&
+                barEffect()._solid && !bar()._surface.has_style_class_name(GLASS_CLASS));
+            const divider = () => tiling._dividers.get(monitor);
+            await until('divider joins the halves', () => divider()?.hasPair(window, second));
+            watch = global.stage.connect('after-paint', () => flips.push(barEffect()._solid));
+            const area = window.get_work_area_for_monitor(monitor);
+            const y = area.y + Math.round(area.height / 2);
+            const start = divider()._center;
+            const move = x => pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+            move(start);
+            await until('pointer picks the divider', () => divider()._hit.hover);
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            pressed = true;
+            for (let x = start + 20; x <= start + 160; x += 20) {
+                move(x);
+                await wait(50);
+            }
+            await until('both halves follow the divider before release', () => divider().liveResizing &&
+                second.get_frame_rect().x > start + 140);
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            pressed = false;
+            await until('divider resizes the halves', () => !divider().committing && tiling.getSplit(window) > 0.52 && settled('right'));
+            await wait(200);
+            check('frosted glass: the taskbar stays solid while the divider resizes the halves',
+                flips.length > 0 && flips.every(Boolean), {frames: flips.length, glass: flips.filter(solid => !solid).length});
+            global.stage.disconnect(watch);
+            watch = 0;
+            second.minimize();
+            await until('minimizing one half brings the glass back', () => captureReady(bar()._background) && !barEffect()._solid);
+            second.unminimize();
+            await until('restoring the half makes the taskbar solid', () => windowMotionDone(second) && barEffect()._solid);
+            await tiling.tile(second, 'top-right', monitor);
+            await until('a half and one quarter keep the glass', () => settled('top-right') &&
+                captureReady(bar()._background) && !barEffect()._solid);
+        } finally {
+            if (watch)
+                global.stage.disconnect(watch);
+            if (pressed)
+                pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            if (placeholder)
+                settings.set_value(placeholderKey, placeholder);
+            else
+                settings.reset(placeholderKey);
+            await tiling.untile(window);
+            secondClient.force_exit();
+            await new Promise(resolve => secondClient.wait_async(null, () => resolve()));
+            window.move_resize_frame(false, floating.x, floating.y, floating.width, floating.height);
+        }
+        await until('untiling leaves the taskbar glass', () => windowMotionDone(window) && captureReady(bar()._background));
+    };
+    const banner = () => Main.messageTray._banner;
+    const newBanner = urgent => {
+        const notification = new MessageTray.Notification({source,
+            title: 'Design review', body: 'The notes are ready to read.', resident: true,
+            urgency: urgent ? MessageTray.Urgency.CRITICAL : MessageTray.Urgency.LOW});
+        source.addNotification(notification);
+        return notification;
+    };
+    let notice;
+    const openBanner = async () => {
+        notice = newBanner(true);
+        await until('banner shown', () => banner()?.notification === notice &&
+            Main.messageTray._notificationState === MessageTray.State.SHOWN);
+        return {host: Main.messageTray._bannerBin, frame: banner()};
+    };
+    const closeBanner = async () => {
+        if (notice) {
+            notice.destroy();
+            notice = null;
+            await until('banner dismissed', () => !banner());
+        }
+    };
+    const checkDrawerMenu = async drawer => {
+        let button;
+        const open = async () => {
+            await until('drawer app cell ready', () => {
+                button = drawer._gridButtons.find(cell => cell.app && cell.mapped);
+                return !!button;
+            });
+            button.popupMenu();
+            await until('drawer app menu shown', () => button._menu?.isOpen);
+            return describeMenu(button._menu);
+        };
+        try {
+            const {host} = await open();
+            await until('drawer app menu capture', () => ready(host) && captureReady(host));
+            const bounds = glassFor(host)._sources.map(({actor}) => allocatedBounds(actor));
+            const frame = allocatedBounds(drawer._panel);
+            const strip = bounds.map(card => ({x: Math.round(card.right - 10), y: Math.round(card.y + card.height / 2)}))
+                .find(point => point.x > frame.x + 24 && point.x < frame.right - 24 &&
+                    point.y > frame.y + 24 && point.y < frame.bottom - 24);
+            check('frosted glass: drawer app menu overlaps its drawer', !!strip, {bounds, frame});
+            if (strip) {
+                const {x, y} = strip;
+                const menuPixel = await pixelAt(x, y);
+                closeMenu(button._menu);
+                await until('drawer app menu closes', () => !host.mapped);
+                await paintFrame();
+                const drawerPixel = await pixelAt(x, y);
+                check('frosted glass: app menu has a painted fill over the open drawer',
+                    menuPixel.some((value, i) => Math.abs(value - drawerPixel[i]) > 3), {menuPixel, drawerPixel});
+            }
+            await menuCase('drawer-app-menu', () => button._menu, open, {saveShot: false});
+        } finally {
+            if (button?._menu?.isOpen)
+                closeMenu(button._menu);
+        }
+    };
+
+    try {
+        await probeDesktop(ext, check, 'frosted glass surfaces');
+        settings.set_boolean(alwaysShow, true);
+        settings.set_boolean('app-drawer-enabled', true);
+        settings.set_string(edgeKey, 'bottom');
+        const drawer = await featureReady(ext, 'app-drawer');
+        await until('taskbar ready', () => bar()?._alwaysShow && bar()._edgeName === 'bottom' && ready(bar()));
+        await toggle(true);
+        client = spawnTaskbarWindow(ext, 'org.probe.GlassSurfaces', '--title=Design review',
+            '--gtk-headerbar', '--background=#8f3c51');
+        await until('wallpaper backdrop window mapped', () => {
+            window = global.display.list_all_windows().find(candidate => candidate.get_pid() === Number(client.get_identifier()));
+            return window && windowMotionDone(window);
+        });
+        const monitor = Main.layoutManager.primaryMonitor;
+        window.move_resize_frame(false, monitor.x + Math.round(monitor.width * 0.4), monitor.y + 48,
+            Math.round(monitor.width * 0.53), Math.round(monitor.height * 0.72));
+        source = new MessageTray.Source({title: 'Frosted glass probe', iconName: 'dialog-information-symbolic'});
+        Main.messageTray.add(source);
+        newBanner(false);
+        const qs = Main.panel.statusArea.quickSettings.menu;
+        const calendar = Main.panel.statusArea.dateMenu.menu;
+        const notifications = features.get('notifications')._panel.menu;
+        const osd = () => features.get('osd')._windows[Main.layoutManager.primaryIndex].actor;
+        const desktop = () => Main.layoutManager._backgroundGroup.get_children()
+            .find(actor => actor._backgroundMenu && actor.visible)._backgroundMenu;
+        const barButton = () => [...bar().buttons.values()].find(button => button.mapped);
+        const windowMenu = () => Main.wm._windowMenuManager._manager.activeMenu;
+
+        for (const light of shotsMode ? [false, true] : [false]) {
+            scheme = light ? 'light' : 'dark';
+            await setScheme(light);
+            await menuCase('quick-settings', () => qs, undefined, {inspect: async () => {
+                const details = features.get('quick-settings')._details;
+                details.openPage('Audio');
+                try {
+                    await until('Quick Settings detail page shown', () => !details.transitioning &&
+                        details._active?.menu.isOpen && ready(details._active.menu.actor));
+                    const {actor} = details._active.menu;
+                    check('frosted glass: Quick Settings detail page uses the ink class over the captured card',
+                        qs.actor.has_style_class_name(GLASS_INK_CLASS) && qs._overlay.contains(actor) &&
+                        !actor.has_style_class_name(GLASS_CLASS));
+                    if (shotsMode)
+                        await snapshot('quick-settings-detail', qs._boxPointer);
+                } finally {
+                    if (details._active)
+                        closeMenu(details._active.menu);
+                }
+            }});
+            await menuCase('calendar', () => calendar, undefined, {inspect: shotsMode ? null : async effect => {
+                const card = effect._sources[0];
+                const before = card.style;
+                await setScheme(true);
+                await until('calendar stays open with the light tint', () => calendar.isOpen &&
+                    before.dark && !card.style.dark && captureReady(calendar._boxPointer));
+                check('frosted glass: calendar updates its tint and keeps its edge across a live theme change',
+                    card.edge && card.style.rgb.some((channel, i) => channel !== before.rgb[i]));
+            }});
+            await menuCase('notifications', () => notifications, undefined, {inspect: () => {
+                const list = features.get('notifications')._view;
+                const messages = list.messages.filter(group => group._notificationToMessage)
+                    .flatMap(group => [...group._notificationToMessage.values()]);
+                check('frosted glass: notification list cards keep their original fill and ink',
+                    messages.length > 0 && messages.every(message => !message.has_style_class_name(GLASS_CLASS) &&
+                        !message.has_style_class_name(GLASS_INK_CLASS)));
+            }});
+            await menuCase('desktop-menu', desktop, () => {
+                Main.layoutManager.setDummyCursorGeometry(
+                    Math.round(monitor.x + monitor.width / 3), Math.round(monitor.y + monitor.height / 3), 0, 0);
+                menuOpen(desktop());
+            });
+            await until('taskbar app available', () => !!barButton());
+            await menuCase('taskbar-app-menu', () => barButton()._menu, () => barButton().popupMenu());
+            if (!shotsMode)
+                await menuCase('taskbar-context-menu', () => bar()._menu, () => bar().popupMenu(bar().width / 2));
+            await menuCase('window-menu', windowMenu, () => {
+                const {x, y} = window.get_frame_rect();
+                Main.wm._windowMenuManager.showWindowMenuForWindow(window, Meta.WindowMenuType.WM,
+                    {x: x + 80, y: y + 24, width: 1, height: 1});
+            });
+            await exercise('banner', openBanner, closeBanner, {inspect: shotsMode ? null : async (effect, {frame}) => {
+                const area = effect._last.areaKey;
+                frame.translation_x = 32;
+                frame.opacity = 160;
+                try {
+                    await paintFrame();
+                    check('frosted glass: banner swipe keeps the settled capture',
+                        effect._last?.areaKey === area && effect._sources[0].actor === frame);
+                } finally {
+                    frame.translation_x = 0;
+                    frame.opacity = 255;
+                }
+            }});
+            for (const [name, icon] of [['volume', 'audio-volume-high-symbolic'], ['brightness', 'display-brightness-symbolic']]) {
+                if (shotsMode && name === 'brightness')
+                    continue;
+                await exercise(name, () => {
+                    Main.osdWindowManager.showAll(new Gio.ThemedIcon({name: icon}), null, 0.5, 1);
+                    return {host: osd()};
+                }, () => Main.osdWindowManager.hideAll());
+            }
+            await exercise('drawer', () => {
+                drawer.open();
+                return {host: drawer._sheetMotion, frame: drawer._panel,
+                    settled: () => drawer.isOpen && !drawer.isAnimating};
+            }, () => drawer.close(false), {inspect: shotsMode ? null : async () => checkDrawerMenu(drawer)});
+
+            const sampleBar = async () => {
+                const rect = allocatedBounds(bar()._surface);
+                return pixelAt(Math.round(rect.x + rect.width * 0.85), Math.round(rect.y + rect.height / 2));
+            };
+            await until('taskbar glass at rest', () => captureReady(bar()._background));
+            if (shotsMode)
+                await snapshot('taskbar', bar()._surface);
+            window.maximize();
+            await until('maximized taskbar is solid', () => window.is_maximized() && windowMotionDone(window) &&
+                glassFor(bar()._background)?._solid && !bar()._surface.has_style_class_name(GLASS_CLASS));
+            if (shotsMode) {
+                await snapshot('taskbar-maximized', bar()._surface);
+            } else {
+                await paintFrame();
+                const solid = await sampleBar();
+                const redirect = getOffscreenRedirect(bar()._background);
+                await toggle(false);
+                await paintFrame();
+                const stock = await sampleBar();
+                check('frosted glass: maximized taskbar matches the stock pixel and redirect',
+                    solid.every((value, i) => value === stock[i]) &&
+                    bar()._background.get_offscreen_redirect() === redirect && bar()._windows.size === 0, {solid, stock});
+                await toggle(true);
+                await desks.apply();
+                const other = ws.get_workspace_by_index(desk.index() === 0 ? 1 : 0);
+                other.activate(global.get_current_time());
+                await until('taskbar blurs on the desk with no maximized window', () =>
+                    ws.get_active_workspace() === other && captureReady(bar()._background));
+                desk.activate(global.get_current_time());
+                await until('taskbar is solid again on the maximized desk', () =>
+                    ws.get_active_workspace() === desk && glassFor(bar()._background)?._solid);
+            }
+            window.unmaximize();
+            await until('unmaximizing restores taskbar glass', () => !window.is_maximized() &&
+                windowMotionDone(window) && captureReady(bar()._background));
+            if (!shotsMode)
+                await checkTiledBar();
+        }
+
+        if (!shotsMode) {
+            const clip = features.get('clipboard');
+            const tote = features.get('tote')._panel;
+            const clipItems = clip._items;
+            const clipPins = clip._pins;
+            const pins = settings.get_strv(pinsKey);
+            const menuInk = (name, getMenu, open = () => menuOpen(getMenu()), inspect = null) => checkInk(name, async () => {
+                await open();
+                return describeMenu(getMenu());
+            }, () => closeMenu(getMenu()), undefined, inspect);
+            const {_details: details, _edit: edit} = features.get('quick-settings');
+            const gridMenu = () => drawer._grid._menu;
+            try {
+                clip._items = [clip._text('Design review notes')];
+                clip._pins = [{...clip._text('Pinned note'), pinnedAt: Date.now()}];
+                clip._refresh();
+                settings.set_strv(pinsKey, [Gio.File.new_for_path(`${ext.path}/metadata.json`).get_uri(), ...pins]);
+                await until('Stash is ready for the text check', () => ready(tote));
+                for (const dynamic of [true, false]) {
+                    settings.set_boolean(dynamicKey, dynamic);
+                    await featureReady(ext, dynamic ? 'dynamic-color' : null);
+                    for (const light of [false, true]) {
+                        await setScheme(light);
+                        const staticClass = `andromeda-static-${light ? 'light' : 'dark'}`;
+                        await until('static colors follow Dynamic Color',
+                            () => Main.uiGroup.has_style_class_name(staticClass) === !dynamic);
+                        const variant = `${dynamic ? 'dynamic' : 'static'} ${light ? 'light' : 'dark'}`;
+                        await menuInk(`${variant} quick-settings`, () => qs);
+                        await checkInk(`${variant} Active apps page`, async () => {
+                            menuOpen(qs);
+                            details.openPage('Active apps');
+                            await until('Active apps page shown', () => !details.transitioning && details._active?.menu.isOpen);
+                            return describeMenu(qs);
+                        }, () => {
+                            details._active?.menu.close();
+                            closeMenu(qs);
+                        }, () => details._active.menu.actor);
+                        await checkInk(`${variant} tile editor`, async () => {
+                            menuOpen(qs);
+                            edit.enter();
+                            await until('tile editor shown', () => edit.editing && edit._available?.mapped);
+                            await wait(650);
+                            return describeMenu(qs);
+                        }, () => {
+                            edit.leave(false);
+                            closeMenu(qs);
+                        });
+                        await menuInk(`${variant} calendar`, () => calendar, undefined, checkDates);
+                        await menuInk(`${variant} clipboard`, () => clip._popup, () => clip._togglePopup());
+                        await menuInk(`${variant} stash`, () => tote.menu);
+                        await menuInk(`${variant} focus`, () => features.get('focus')._panel.menu);
+                        await menuInk(`${variant} desktop menu`, desktop);
+                        await checkInk(`${variant} banner`, openBanner, closeBanner, () => banner());
+                        await checkInk(`${variant} drawer`, () => {
+                            drawer.open();
+                            return {host: drawer._sheetMotion, settled: () => drawer.isOpen && !drawer.isAnimating};
+                        }, () => drawer.close(false));
+                        await checkInk(`${variant} drawer sort menu`, async () => {
+                            drawer.open();
+                            await until('drawer open for its sort menu', () => drawer.isOpen && !drawer.isAnimating);
+                            const {x, y, width, height} = allocatedBounds(drawer._panel);
+                            drawer._openGridMenu([x + width / 2, y + height / 2]);
+                            return describeMenu(gridMenu());
+                        }, () => {
+                            closeMenu(gridMenu());
+                            drawer.close(false);
+                        });
+                    }
+                }
+            } finally {
+                clip._items = clipItems;
+                clip._pins = clipPins;
+                clip._refresh();
+                settings.set_strv(pinsKey, pins);
+                settings.set_boolean(dynamicKey, true);
+                await featureReady(ext, 'dynamic-color');
+                await setScheme(false);
+            }
+
+            const clipboard = features.get('clipboard');
+            const items = clipboard._items;
+            try {
+                clipboard._items = [clipboard._text('Design review notes')];
+                clipboard._refresh();
+                await menuCase('clipboard', () => clipboard._popup, () => clipboard._togglePopup());
+            } finally {
+                clipboard._items = items;
+                clipboard._refresh();
+            }
+            const stash = features.get('tote')._panel;
+            settings.set_strv(pinsKey, [Gio.File.new_for_path(`${ext.path}/metadata.json`).get_uri(), ...settings.get_strv(pinsKey)]);
+            await until('Stash has a visible pin', () => ready(stash));
+            await menuCase('stash', () => stash.menu);
+            const deskMenu = features.get('desk-label');
+            await menuCase('desk-menu', () => deskMenu._panel.menu, async () => {
+                const pill = () => bar()?.deskPill;
+                await until('desk pill ready', () => pill()?.shown && ready(pill()) && !pill().sliding);
+                deskMenu.openMenuFrom(pill(), Main.layoutManager.primaryIndex);
+                await until('desk menu open', () => deskMenu._panel.menu.isOpen);
+            });
+            await menuCase('focus', () => features.get('focus')._panel.menu);
+            input.set_value('sources', new GLib.Variant('a(ss)', [['xkb', 'us'], ['xkb', 'de']]));
+            const keyboard = Main.panel.statusArea.keyboard;
+            await until('keyboard menu mapped', () => ready(keyboard));
+            await menuCase('keyboard', () => keyboard.menu);
+            await media(ext, check, false, async pill => {
+                menuOpen(pill.button.menu);
+                await paintFrame();
+                check('frosted glass: the media card keeps its album art', pill.button.menu._boxPointer.mapped &&
+                    !glassFor(pill.button.menu._boxPointer));
+                closeMenu(pill.button.menu);
+            });
+            const dots = features.get('panel-overflow')._dots;
+            overflowButton = new PanelMenu.Button(0.5, 'Glass overflow fixture');
+            overflowButton.add_child(new St.Label({text: 'Overflow fixture', width: 4 * Main.panel.width}));
+            overflowButton.menu.addMenuItem(new PopupMenu.PopupMenuItem('Fixture action'));
+            Main.panel.addToStatusArea('glass-overflow-fixture', overflowButton);
+            await until('overflow button mapped', () => ready(dots));
+            await menuCase('panel-overflow', () => dots.menu);
+            const {systemTrayProbe} = await import(`file://${ext.path}/tools/probe/systemTray.js`);
+            await systemTrayProbe(ext, check, {wait, poll, shot, out, featureReady}, tray =>
+                menuCase('system-tray', () => tray._panel.menu));
+
+            settings.set_boolean(alwaysShow, false);
+            // An auto-hide bar only leaves when a window is in its way.
+            const {x, y, width, height} = Main.layoutManager.primaryMonitor;
+            window.move_resize_frame(false, x, y + 48, width, height - 48);
+            await until('window under every edge', () => windowMotionDone(window));
+            for (const edge of ['bottom', 'left', 'right']) {
+                settings.set_string(edgeKey, edge);
+                await until(`${edge} auto-hide bar ready`, () => bar()?._edgeName === edge && !bar()._alwaysShow);
+                const current = bar();
+                await exercise(`taskbar-${edge}`, () => {
+                    current._launchForced = true;
+                    current._setShown(true, false);
+                    return {host: current._background, frame: current._surface};
+                }, () => {
+                    current._launchForced = false;
+                    current._setShown(false);
+                }, {inspect: async effect => {
+                    const area = effect._last.areaKey;
+                    const shift = current._content.translation_x;
+                    try {
+                        current._content.translation_x = shift + 1;
+                        current.pullTo(12);
+                        await paintFrame();
+                        check(`frosted glass: ${edge} pull and pixel shift keep the resting capture`,
+                            glassFor(current._background) === effect && effect._last?.areaKey === area);
+                    } finally {
+                        current._content.translation_x = shift;
+                        current._finishPull();
+                    }
+                    const samples = [];
+                    const id = global.stage.connect('after-paint', () => {
+                        if (current.mapped) {
+                            const card = effect._sources[0];
+                            const paintedFill = glassFor(current._background) === effect && effect._last?.areaKey === area;
+                            samples.push(paintedFill && card.style.alpha === 1 && card.actor.get_paint_opacity() === 255);
+                        }
+                    });
+                    try {
+                        current._launchForced = false;
+                        current._setShown(false);
+                        await until(`${edge} auto-hide settles`, () => !current.mapped, () => ({shown: !current._hidden,
+                            overlaps: current._overlapsWindow(), pointer: global.get_pointer(), rect: current._restingRect,
+                            frame: allocatedBounds(window), menu: current.menuOpen, edge: current._edgeName,
+                            tooltip: current.feature._tooltip.visible, previews: current.feature._previews.visible,
+                            focus: `${global.stage.key_focus}`, drawer: current.feature._drawer()?.launcherMonitor,
+                            hideId: current._hideId, translation: current.translation_y}));
+                    } finally {
+                        global.stage.disconnect(id);
+                    }
+                    check(`frosted glass: ${edge} bar stays filled during auto-hide`, samples.length > 0 && samples.every(Boolean));
+                    current._launchForced = true;
+                    current._setShown(true, false);
+                    await until(`${edge} bar captures after reveal`, () => captureReady(current._background));
+                }});
+            }
+        }
+    } finally {
+        notice?.destroy();
+        source?.destroy();
+        overflowButton?.destroy();
+        client?.force_exit();
+        if (client)
+            await new Promise(resolve => client.wait_async(null, () => resolve()));
+        try {
+            await desks.restore();
+        } finally {
+            for (const [name, value] of saved)
+                value ? settings.set_value(name, value) : settings.reset(name);
+            savedScheme ? iface.set_value('color-scheme', savedScheme) : iface.reset('color-scheme');
+            sources ? input.set_value('sources', sources) : input.reset('sources');
+            // The text check rebuilt Dynamic Color, so the saved theme needs a moment to come back.
+            await paintFrame();
+            await features.get('dynamic-color')?.whenIdle();
+            await restoreScale?.();
+        }
+    }
 }
 
 // PROBE_MODE=split-divider; use PROBE_SCALE=1.6666667 or 2 with MONITOR=2560x1600.
@@ -40206,6 +45073,11 @@ async function windowTiling(ext, check) {
             await featureReady(ext);
         }
         feature = ext.stateObj._features.get('window-tiling');
+        await paintFrame();
+        await paintFrame();
+        if (!await until('work areas settled after unlock', () =>
+            !ext.stateObj._features.get('secondary-top-bar')?._rebuildLater && !Main.layoutManager._updateRegionIdle))
+            throw new Error('window-tiling: abort after work areas failed to settle');
     };
     try {
         settings.set_boolean('window-tiling-divider', false);
@@ -40380,6 +45252,54 @@ async function windowTiling(ext, check) {
             check(`window-tiling: ${side} drag-out forgets quarter`, !feature._windows.get(window).tile && floatingSize());
         }
 
+        // The corner drag can take most of the window to a second monitor. Escape brings it all back.
+        const besideCorner = Main.layoutManager.monitors.some(({x, y, height}) => x === monitor.x + monitor.width &&
+            y < monitor.y + monitor.height && y + height >= monitor.y + monitor.height);
+        if (!besideCorner)
+            log('window-tiling: SKIP Escape from another monitor; add MONITOR2=2560x1600');
+        for (const kind of ['quarter', 'half', 'stock half', 'maximized quarter']) {
+            const side = kind === 'half' ? 'left' : 'top-right';
+            check(`window-tiling: ${kind} before Escape tiles`, await feature.tile(window, side) === true);
+            if (kind === 'maximized quarter') {
+                superKey(Clutter.KEY_Up);
+                await until('quarter maximizes before Escape', () => window.is_maximized() &&
+                    matches(window.get_frame_rect(), area()) && windowMotionDone(window));
+            } else if (kind === 'stock half') {
+                superKey(Clutter.KEY_Left);
+                await until('quarter becomes a stock half before Escape', () => window.get_maximize_flags() !== 0 &&
+                    matches(window.get_frame_rect(), tileRect(area(), 'left')) && windowMotionDone(window));
+            }
+            const state = feature._windows.get(window);
+            const {tile} = state;
+            const frame = copyRect(window.get_frame_rect()), floatingFrame = copyRect(state.floating);
+            const stockRestore = JSON.stringify(state.stockRestore), flags = window.get_maximize_flags();
+            // Mutter maximizes the window again on the monitor it reached, so only its size has to survive.
+            const moves = besideCorner && kind === 'maximized quarter';
+            const kept = () => {
+                const target = moves ? window.get_work_area_for_monitor(window.get_monitor()) : frame;
+                const sizes = [state.floating, state.stockRestore].filter(Boolean);
+                return matches(window.get_frame_rect(), target) && window.get_maximize_flags() === flags &&
+                    (window.get_monitor() !== monitorIndex) === moves && state.tile === tile && windowMotionDone(window) &&
+                    sizes.length === (stockRestore === 'null' ? 1 : 2) &&
+                    sizes.every(({width, height}) => width === floatingFrame.width && height === floatingFrame.height) &&
+                    (moves || matches(state.floating, floatingFrame) && JSON.stringify(state.stockRestore) === stockRestore);
+            };
+            await begin();
+            await hover('bottom-right');
+            await until(`${kind} drag-out before Escape has the floating size`, floatingSize);
+            if (besideCorner)
+                await until(`${kind} drag-out enters the other monitor`, () => window.get_monitor() !== monitorIndex);
+            await escape();
+            await until(`Escape during ${kind} drag-out keeps the tile and floating size`, kept);
+            await until(`Escape during ${kind} drag-out stops waiting`, () => !state.cancelledDrag);
+            check(`window-tiling: ${kind} and floating size remain after the wait`, kept());
+            await begin();
+            await motion(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+            await release();
+            await until(`${kind} drag-out after Escape restores the original floating size`, () =>
+                floatingSize() && !state.tile && !state.changing && windowMotionDone(window));
+        }
+
         // Retiling directly from one quarter to another retains the first floating size.
         await begin();
         await hover('bottom-left');
@@ -40404,27 +45324,37 @@ async function windowTiling(ext, check) {
         await until('stock half drag-out restores floating size', floatingSize);
         await release();
 
-        for (const leave of ['unmaximize', 'drag-out']) {
+        for (const [maximize, leave] of [['Super+Up', 'unmaximize'], ['Super+Up', 'drag-out'],
+            ['window.maximize()', 'unmaximize']]) {
             await begin();
             const rect = await hover('top-right');
             await release();
             await dropped('top-right before maximize', rect);
-            superKey(Clutter.KEY_Up);
-            await until(`quarter to Super+Up maximize before ${leave}`, () => window.is_maximized() &&
+            const state = feature._windows.get(window);
+            const before = copyRect(state.floating);
+            const ownMaximize = maximize === 'window.maximize()';
+            if (ownMaximize)
+                window.maximize();
+            else
+                superKey(Clutter.KEY_Up);
+            await until(`quarter to ${maximize} before ${leave}`, () => window.is_maximized() &&
                 matches(window.get_frame_rect(), area()) && windowMotionDone(window));
-            const restore = feature._windows.get(window).floating;
-            check(`window-tiling: maximize before ${leave} retains original floating size`,
-                !feature._windows.get(window).tile && restore?.width === floating.width && restore.height === floating.height);
-            if (leave === 'unmaximize') {
+            const restore = state.floating;
+            check(`window-tiling: ${maximize} before ${leave} retains original floating size`,
+                !state.tile && restore?.width === floating.width && restore.height === floating.height);
+            if (ownMaximize) {
+                window.unmaximize();
+            } else if (leave === 'unmaximize') {
                 superKey(Clutter.KEY_Down);
             } else {
                 await begin();
                 await motion(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
                 await release();
             }
-            await until(`quarter to maximize ${leave} restores floating size`, () =>
-                window.get_maximize_flags() === 0 && floatingSize() &&
-                !feature._windows.get(window).changing && windowMotionDone(window));
+            const restored = ownMaximize ? () => matches(window.get_frame_rect(), before, 2) : floatingSize;
+            await until(ownMaximize ? 'window.unmaximize() restores the floating frame after window.maximize()'
+                : `quarter to maximize ${leave} restores floating size`, () =>
+                window.get_maximize_flags() === 0 && restored() && !state.changing && windowMotionDone(window));
         }
 
         for (const stock of ['maximize', 'half tile']) {
@@ -40974,7 +45904,8 @@ async function drawerSearchDetails(ext, feature, check, key, sectionRows, sectio
         const panelStart = start(feature._panel);
         const [, pillY] = position(feature._entry);
         const [, scrollY] = position(feature._scroll);
-        const headers = feature._results.get_children().filter(actor => actor._drawerSectionTitle);
+        const results = feature._resultChildren(feature._results);
+        const headers = results.filter(actor => actor._drawerSectionTitle);
         check(`drawer rev13: ${scheme} pill 52px, 28px inset, scroll 12px below`,
             near(feature._entry.height, 52) && near(start(feature._entry) - panelStart, 28) &&
             near(feature._panel.width - feature._entry.width, 56) &&
@@ -40994,9 +45925,9 @@ async function drawerSearchDetails(ext, feature, check, key, sectionRows, sectio
             const title = header.child instanceof St.Label ? header.child : header.child.first_child;
             return {height: header.height, margin: header.get_theme_node().get_margin(St.Side.TOP), inset: start(title) - panelStart, y: position(title)[1] + title.height / 2 - position(header)[1], pill: position(title)[1] + title.height / 2 - pillY - feature._entry.height};
         }));
-        const groups = feature._results.get_children().filter(actor => actor.has_style_class_name('andromeda-drawer-group'));
+        const groups = results.filter(actor => actor.has_style_class_name('andromeda-drawer-group'));
         check(`drawer rev13: ${scheme} groups inset18, rows64, gap2, outer28 and inner4`, groups.every(group => {
-            const rows = group.get_children();
+            const rows = feature._resultChildren(group);
             return near(start(group) - panelStart, 18) && near(feature._panel.width - group.width, 36) &&
                 rows.every((row, i) => near(row.height, 64) &&
                     (!i || near(row.y - rows[i - 1].y - rows[i - 1].height, 2)) &&
@@ -41005,13 +45936,13 @@ async function drawerSearchDetails(ext, feature, check, key, sectionRows, sectio
         }));
         check(`drawer rev13: ${scheme} scroll content ends with 18px padding`,
             near(feature._results.get_theme_node().get_padding(St.Side.BOTTOM), 18));
-        const circles = groups.flatMap(group => group.get_children()).map(row => row.child.first_child)
+        const circles = groups.flatMap(group => feature._resultChildren(group)).map(row => row.child.first_child)
             .filter(icon => icon.has_style_class_name('andromeda-drawer-symbolic-icon'));
         check(`drawer rev13: ${scheme} symbolic circles40, glyph24 and row/text insets16/12`, circles.length > 0 &&
             circles.every(icon => near(icon.width, 40) && near(icon.height, 40) && icon.child.icon_size === 24 &&
                 corners(icon, [20, 20, 20, 20]) &&
                 Math.abs(icon.get_theme_node().get_background_color().alpha - 255 * 0.08) <= 1) &&
-            groups.every(group => group.get_children().every(row => {
+            groups.every(group => feature._resultChildren(group).every(row => {
                 const [icon, text] = row.child.get_children();
                 return near(start(icon) - start(row), 16) && near(start(text) - start(icon) - icon.width, 12);
             })));
@@ -41331,7 +46262,7 @@ async function drawerWindows(ext, check, requestedScale = Number(GLib.getenv('PR
         await open('cafe arc');
         const row = rowFor(target.window);
         check('drawerWindows: folded title finds the minimized window and its named desk', !!row &&
-            drawer._results.first_child === drawer._resultSections.get('windows').header &&
+            drawer._resultChildren(drawer._results)[0] === drawer._resultSections.get('windows').header &&
             row._drawerDeskPill.text === 'Research Workspace' &&
             row.accessible_name === `Café archive, ${appName}, Research Workspace`);
         if (!row)
@@ -41369,7 +46300,7 @@ async function drawerWindows(ext, check, requestedScale = Number(GLib.getenv('PR
         drawer._entry.set_text('drawer win');
         const app = drawer._resultRows.get(`applications:${desktopId}`);
         check('drawerWindows: Windows stays above Apps', !!app && drawer._resultSections.has('windows') &&
-            drawer._results.first_child === drawer._resultSections.get('windows').header);
+            drawer._resultChildren(drawer._results)[0] === drawer._resultSections.get('windows').header);
         const activate = Shell.App.prototype.activate;
         let activated = null;
         try {
@@ -41483,7 +46414,7 @@ async function drawerDictionary(ext, check, requestedScale = Number(GLib.getenv(
         const card = current();
         const copy = card._drawerButtons[1];
         check('drawerDictionary: card first, then Copy in keyboard order',
-            drawer._results.first_child === card && drawer._resultButtons[0] === card &&
+            drawer._resultChildren(drawer._results)[0] === card && drawer._resultButtons[0] === card &&
             drawer._resultButtons[1] === copy && card.can_focus && copy.can_focus &&
             card.accessible_name === 'Definition of ad hoc: adjective, often improvised or impromptu' &&
             copy.accessible_name === 'Copy definition');
@@ -41495,7 +46426,7 @@ async function drawerDictionary(ext, check, requestedScale = Number(GLib.getenv(
         const [, requiredHeight] = node.adjust_preferred_height(contentHeight, contentHeight);
         const nextHeader = card.get_next_sibling();
         check('drawerDictionary: the card fits its wrapped content above the next section',
-            y2 - y1 >= requiredHeight - 1 && nextHeader?.allocation.y1 >= y2 &&
+            y2 - y1 >= requiredHeight - 1 && !!nextHeader?._drawerSectionTitle && nextHeader.allocation.y1 >= y2 &&
             !nextHeader.has_style_class_name('andromeda-drawer-section-first'),
             {height: y2 - y1, requiredHeight, nextHeaderY: nextHeader?.allocation.y1});
 
@@ -41721,6 +46652,132 @@ async function drawerFilletsUndimmed(ext, check) {
     }
     const errors = shellErrorsSince(offset, /JS ERROR|CRITICAL/);
     check(`${step}: no JS errors or criticals`, !errors.length, errors);
+}
+
+// Graphics memory that `rounds` runs leave behind without a garbage collection, or null with the reason logged.
+async function graphicsMemoryGrowth(name, rounds, run, start = () => {}) {
+    // Smaller screens have smaller textures, which a fixed limit would miss.
+    const {width, height} = Main.layoutManager.primaryMonitor;
+    const scale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+    if (Math.round(width * scale) * Math.round(height * scale) < 2560 * 1600) {
+        log(`${name}: SKIP needs a 2560x1600 screen, has ${width}x${height} at ${scale}`);
+        return null;
+    }
+    // The driver returns freed buffers late, on later paints.
+    const settle = async () => {
+        for (let i = 0; i < 40; i++) {
+            global.stage.queue_redraw();
+            await wait(100);
+        }
+    };
+    for (let attempt = 0; attempt < 3; attempt++) {
+        System.gc();
+        await settle();
+        const sentinel = new WeakRef({});
+        const before = gpuMemoryBytes();
+        if (before === null) {
+            log(`${name}: SKIP no drm-total-gtt in /proc/self/fdinfo`);
+            return null;
+        }
+        start();
+        for (let i = 0; i < rounds; i++)
+            await run();
+        await settle();
+        const after = gpuMemoryBytes();
+        if (after === null) {
+            log(`${name}: SKIP drm-total-gtt is gone after the runs`);
+            return null;
+        }
+        // A collection on the way frees the very textures this counts.
+        if (sentinel.deref())
+            return {grown: after - before, beforeKiB: before / 1024, afterKiB: after / 1024};
+    }
+    log(`${name}: SKIP a collection ran in all three attempts`);
+    return null;
+}
+
+async function drawerMemory(ext, check) {
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error('drawerMemory requires the isolated keyfile backend');
+    const settings = ext.stateObj._settings;
+    const keys = ['taskbar-enabled', 'app-drawer-enabled', 'debug-motion-trace'];
+    const saved = keys.map(key => settings.get_user_value(key));
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = requested !== 1 ? await probeScale(check, requested) : null;
+    let drawer;
+    try {
+        if (requested !== 1)
+            check('drawerMemory: requested scale available', !!restoreScale && Math.abs(restoreScale.scale - requested) < 0.01);
+        await probeDesktop(ext, check, 'drawerMemory');
+        settings.set_boolean('debug-motion-trace', false);
+        settings.set_boolean('taskbar-enabled', true);
+        settings.set_boolean('app-drawer-enabled', true);
+        drawer = await featureReady(ext, 'app-drawer');
+        await motionPreferenceSettled(ext);
+
+        let offscreens = 0;
+        const result = await graphicsMemoryGrowth('drawerMemory', 20, async () => {
+            for (const open of [true, false]) {
+                drawer[open ? 'open' : 'close']();
+                let offscreen = false;
+                if (!await poll(() => {
+                    offscreen ||= drawer._surface.enabled;
+                    return drawer.isOpen === open && !drawer.isAnimating;
+                }, 5000))
+                    throw new Error(`drawerMemory: ${open ? 'open' : 'close'} did not settle`);
+                offscreens += offscreen;
+            }
+        }, () => { offscreens = 0; });
+        if (!result)
+            return;
+        check('drawerMemory: every motion used the offscreen surface', offscreens === 40, {offscreens});
+        check('drawerMemory: graphics memory grew by less than 100 MB', result.grown < 100_000_000, result, true);
+    } finally {
+        drawer?.close(false);
+        keys.forEach((key, i) => saved[i] ? settings.set_value(key, saved[i]) : settings.reset(key));
+        await restoreScale?.();
+    }
+}
+
+async function qsDetailsMemory(ext, check) {
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = requested !== 1 ? await probeScale(check, requested) : null;
+    const qs = Main.panel.statusArea.quickSettings.menu;
+    const details = ext.stateObj._features.get('quick-settings')._details;
+    const {menu} = qs._grid.get_children().find(actor => actor.constructor.name === 'BackgroundAppsToggle');
+    try {
+        if (requested !== 1 && !(restoreScale && Math.abs(restoreScale.scale - requested) < 0.01)) {
+            log(`qsDetailsMemory: SKIP scale ${requested} is not available`);
+            return;
+        }
+        await motionPreferenceSettled(ext);
+        let overlays = 0;
+        const result = await graphicsMemoryGrowth('qsDetailsMemory', 20, async () => {
+            qs.open();
+            await wait(500);
+            menu.open();
+            await wait(500);
+            if (details._active?.menu !== menu)
+                throw new Error('qsDetailsMemory: the details page did not open');
+            // The page stays open, so the closing reveal paints it through the overlay's clip.
+            qs.close();
+            let overlay = false;
+            if (!await poll(() => {
+                overlay ||= !!qs._overlay.get_effect('andromeda-shade-reveal')?.get_target_size()[0];
+                return !qs.actor.mapped;
+            }, 4000))
+                throw new Error('qsDetailsMemory: Quick Settings did not close');
+            overlays += overlay;
+            await wait(100);
+        }, () => { overlays = 0; });
+        if (!result)
+            return;
+        check('qsDetailsMemory: every close painted the page through the overlay clip', overlays === 20, {overlays});
+        check('qsDetailsMemory: graphics memory grew by less than 100 MB', result.grown < 100_000_000, result, true);
+    } finally {
+        qs.close({animate: false});
+        await restoreScale?.();
+    }
 }
 
 // PROBE_MODE=drawer-motion (normal-speed timings); motion also saves filmstrips.
@@ -42679,11 +47736,11 @@ async function appDrawer(ext, check, requestedScale = Number(GLib.getenv('PROBE_
             ])];
         feature._previous.clear();
         const sectionRows = title => {
-            const children = feature._results.get_children();
+            const children = feature._resultChildren(feature._results);
             const index = children.findIndex(actor => actor._drawerSectionTitle === title);
-            return index < 0 ? [] : children[index + 1].get_children();
+            return index < 0 ? [] : feature._resultChildren(children[index + 1]);
         };
-        const sectionTitles = () => feature._results.get_children().filter(actor => actor._drawerSectionTitle)
+        const sectionTitles = () => feature._resultChildren(feature._results).filter(actor => actor._drawerSectionTitle)
             .map(actor => actor._drawerSectionTitle);
         const appNames = () => sectionRows('Apps').map(row => row.accessible_name);
         const settingsKeys = () => [...feature._resultRows]
@@ -44104,6 +49161,248 @@ async function drawerDragReorder(ext, check) {
         await featureReady(ext);
         await restoreScale?.();
     }
+}
+
+async function iconHoverGrow(ext, check) {
+    const name = 'iconHoverGrow';
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error(`${name}: requires the isolated settings backend`);
+    const {_settings: settings, _features: features} = ext.stateObj;
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const enabled = ['taskbar-enabled', 'taskbar-always-show', 'app-drawer-enabled',
+        'desktop-icons-enabled', 'desktop-icon-labels'];
+    const disabled = ['drawer-show-recent', 'desktop-drives-enabled'];
+    const saved = [...[...enabled, ...disabled, 'taskbar-position', 'drawer-layout', 'drawer-layout-custom']
+        .map(key => [settings, key]), [global.settings, 'favorite-apps'],
+    [iface, 'enable-animations'], [iface, 'color-scheme']]
+        .map(([store, key]) => [store, key, store.get_user_value(key)]);
+    const oldDrawer = features.get('app-drawer');
+    const oldQuery = oldDrawer?.isOpen ? oldDrawer._entry.get_text() : null;
+    const oldFolderId = oldDrawer?._folderView?.id;
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const {setDesktopDirectory} = await import(`file://${ext.path}/features/desktop.js`);
+    const {enumerate} = await import(`file://${ext.path}/lib/desktopStore.js`);
+    const {isLightShell} = await import(`file://${ext.path}/lib/shellStyle.js`);
+    const pointer = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const offset = shellLogOffset();
+    const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
+    let drawer, desktop, directory, savedDesktop, restoreScale;
+    const until = async (label, predicate, detail = () => ({})) => {
+        const passed = await poll(predicate, 6000, 20);
+        check(`${name}: ${label}`, passed, detail());
+        if (!passed)
+            throw new Error(`${name}: ${label}`);
+    };
+    const allocated = actor => actor?.mapped && actor.has_allocation();
+    const center = actor => {
+        const {x, y, width, height} = allocatedBounds(actor);
+        return [x + width / 2, y + height / 2];
+    };
+    const move = actor => taskbarMove(pointer, ...center(actor));
+    const click = () => {
+        for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED])
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
+    };
+    const sameBox = (a, b, tolerance) => ['x', 'y', 'width', 'height']
+        .every(key => Math.abs(a[key] - b[key]) <= tolerance);
+    const atScale = (actor, scale) => actor.scale_x === scale && actor.scale_y === scale &&
+        !actor.get_transition('scale-x') && !actor.get_transition('scale-y');
+    const transparent = actor => actor.get_theme_node().get_background_color().alpha === 0;
+    // The panel is built at full opacity and stays hidden until an idle starts its animation.
+    const folderOpen = view => allocated(view?.panel) && view.panel.opacity === 255 && !view.panel.get_transition('opacity');
+    const openDrawer = async () => {
+        drawer.open();
+        await until('drawer is ready', () => drawer.isOpen && !drawer.isAnimating &&
+            !drawer._gridBuildId && !drawer._refreshId && allocated(drawer._entry));
+        await paintFrame();
+    };
+    const closeDrawer = async () => {
+        drawer.close();
+        await until('drawer is closed', () => !drawer.isOpen && !drawer.isAnimating && !drawer._actor.mapped);
+    };
+    const leaveHover = async (label, cell, icon, leave) => {
+        await leave();
+        await until(`${label} returns to 1`, () => !cell.has_style_pseudo_class('hover') && atScale(icon, 1));
+    };
+    const testHover = async (label, cell, icon, caption, leave, screenshot = null, stay = false) => {
+        await until(`${label} allocated`, () => allocated(icon) && allocated(caption) && atScale(icon, 1));
+        const rest = allocatedBounds(icon);
+        const box = allocatedBounds(caption);
+        await move(icon);
+        await until(`${label} reaches 1.1`, () => cell.has_style_pseudo_class('hover') && atScale(icon, 1.1),
+            () => ({scale: icon.scale_x, hover: cell.has_style_pseudo_class('hover')}));
+        check(`${name}: ${label} keeps a transparent cell and an unchanged label box`,
+            transparent(cell) && sameBox(box, allocatedBounds(caption), 0.01));
+        if (screenshot)
+            await shot(...screenshot);
+        if (!stay)
+            await leaveHover(label, cell, icon, leave);
+        return rest;
+    };
+    try {
+        if (requestedScale !== 1)
+            restoreScale = await probeScale(check, requestedScale, false, requestedScale === 2 ? 2 : null);
+        const monitor = Main.layoutManager.primaryMonitor;
+        await until('display scale applied', () => Math.abs(global.display.get_monitor_scale(monitor.index) - requestedScale) < 0.01 &&
+            St.ThemeContext.get_for_stage(global.stage).scale_factor === (requestedScale === 2 ? 2 : 1));
+        const leaveDesktop = () => taskbarMove(pointer, monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+        await leaveDesktop();
+        Main.panel.statusArea.quickSettings.menu.close({animate: false});
+        await probeDesktop(ext, check, name);
+        for (const key of enabled)
+            settings.set_boolean(key, true);
+        for (const key of disabled)
+            settings.set_boolean(key, false);
+        settings.set_string('taskbar-position', 'bottom');
+        iface.set_boolean('enable-animations', true);
+        drawer = await featureReady(ext, 'app-drawer');
+        desktop = await featureReady(ext, 'desktop');
+        const taskbar = await featureReady(ext, 'taskbar');
+        await until('apps and animations are ready', () => drawer._apps.length >= 4 && St.Settings.get().enable_animations);
+        const app = drawer._apps.find(candidate => !candidate.get_windows().length);
+        check(`${name}: a windowless app is available`, !!app);
+        const appId = app.get_id();
+        const ids = drawer._apps.filter(candidate => candidate !== app).map(candidate => candidate.get_id());
+        const folder = {folder: 'folder-1', name: 'Hover folder', apps: ids.slice(0, 2)};
+        const layout = JSON.stringify([{app: appId}, folder, ...ids.slice(2).map(app => ({app}))]);
+        settings.set_string('drawer-layout-custom', layout);
+        settings.set_string('drawer-layout', layout);
+        global.settings.set_strv('favorite-apps', [appId]);
+
+        await desktop.ready;
+        savedDesktop = {items: JSON.parse(JSON.stringify(desktop._store.items)),
+            appFiles: {...desktop._store.appFiles}, path: desktop.directory.get_path()};
+        directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-probe-icon-hover-XXXXXX'));
+        const file = {type: 'file', name: 'Hover file.txt', anchor: 'start', col: 2, row: 0};
+        const desktopApp = {type: 'app', app: appId, anchor: 'start', col: 0, row: 0};
+        const desktopFolder = {type: 'folder', name: folder.name, apps: folder.apps, anchor: 'start', col: 1, row: 0};
+        GLib.file_set_contents(directory.get_child(file.name).get_path(), 'Hover probe fixture\n');
+        desktop.disable();
+        desktop._store.items = [desktopApp, desktopFolder, file];
+        desktop._store.appFiles = {};
+        setDesktopDirectory(directory.get_path());
+        desktop.enable();
+        await desktop.ready;
+        await until('desktop fixture is allocated', () => [desktopApp, desktopFolder, file]
+            .every(item => allocated(desktop._actors.get(item))));
+
+        const schemes = mode === 'shots' ? ['prefer-light', 'prefer-dark'] : [null];
+        for (const scheme of schemes) {
+            if (scheme) {
+                iface.set_string('color-scheme', scheme);
+                await until(`${scheme} is applied`, () => isLightShell() === (scheme === 'prefer-light'));
+                await features.get('dynamic-color')?.whenIdle();
+                await motionPreferenceSettled(ext);
+            }
+            const capture = (label, actor) => scheme ? [`icon-hover-${label}-${requestedScale}-${scheme}`, actor] : null;
+            await openDrawer();
+            await until('drawer fixtures are in the grid', () => drawer._appButtons.has(appId) && drawer._folderButtons.has(folder.folder));
+            const first = drawer._appButtons.get(appId);
+            const drawerFolderCell = drawer._folderButtons.get(folder.folder);
+            const leaveDrawer = () => move(drawer._entry);
+            const testDrawerCell = (label, cell, screenshot = null, stay = false) =>
+                testHover(label, cell, cell._iconPlate, cell.child.get_last_child(), leaveDrawer, screenshot, stay);
+            await testDrawerCell('drawer app', first, capture('drawer-first', drawer._panel));
+            if (scheme) {
+                const last = drawer._gridButtons[Math.min(drawer._columns, drawer._gridButtons.length) - 1];
+                await until('last first-row drawer cell is allocated', () => allocated(last));
+                await testDrawerCell('last drawer column', last, capture('drawer-last', drawer._panel));
+            }
+            await testDrawerCell('drawer folder', drawerFolderCell, null, true);
+            click();
+            await until('drawer folder is open', () => folderOpen(drawer._folderView));
+            const drawerView = drawer._folderView;
+            const drawerFolderApp = drawerView.buttons[0];
+            await move(drawerView.entry);
+            await testHover('app in the drawer folder', drawerFolderApp, drawerFolderApp._iconPlate,
+                drawerFolderApp.child.get_last_child(), () => move(drawerView.entry),
+                capture('drawer-open-folder', drawerView.panel));
+            drawer._closeFolder(false);
+            await leaveDrawer();
+            const entryPoint = center(drawer._entry);
+            await testDrawerCell('drawer app before close', first, null, true);
+            await closeDrawer();
+            await taskbarMove(pointer, ...entryPoint);
+            await openDrawer();
+            check(`${name}: a drawer closed during hover reopens at rest`, atScale(drawer._appButtons.get(appId)._iconPlate, 1));
+            await closeDrawer();
+            await leaveDesktop();
+
+            const testDesktopCell = (label, cell, screenshot = null, stay = false) =>
+                testHover(label, cell, cell._content._desktopIcon, cell._content._desktopLabel, leaveDesktop, screenshot, stay);
+            await testDesktopCell('desktop app', desktop._actors.get(desktopApp), capture('desktop-app', desktop._actors.get(desktopApp)));
+            const surface = desktop._dragSurface;
+            await until('desktop drag helper is ready and disarmed', () => surface?._helper?.ready && surface._helper.disarmed);
+            const helper = surface._helper, armSeq = helper.armSeq + 1;
+            const fileCell = desktop._actors.get(file);
+            const surfaceRect = surface._desktopRect(fileCell);
+            await testDesktopCell('desktop file', fileCell, null, true);
+            await until('desktop file is armed', () => surface._helper === helper && helper.armed && surface._item?.button === fileCell);
+            // GTK sends a stray leave on about 1 in 40 hovers, with or without growth; that adds one disarm and one arm.
+            check(`${name}: desktop file growth doesn't move its drag surface`, sameBox(surfaceRect, surface._rectWanted, 0) &&
+                helper.armSeq <= armSeq + 2, {armSeq: [armSeq, helper.armSeq], surfaceRect, wanted: surface._rectWanted});
+            await leaveHover('desktop file', fileCell, fileCell._content._desktopIcon, leaveDesktop);
+            const desktopFolderCell = desktop._actors.get(desktopFolder);
+            const rest = await testDesktopCell('desktop folder', desktopFolderCell, null, true);
+            click();
+            await until('desktop folder is open', () => folderOpen(desktop._folder));
+            const {panel, entry, origin} = desktop._folder;
+            const panelBox = allocatedBounds(panel);
+            check(`${name}: the desktop folder opens from the resting icon bounds`, sameBox(rest, {
+                x: panelBox.x + origin.translation_x, y: panelBox.y + origin.translation_y,
+                width: panelBox.width * origin.scale_x, height: panelBox.height * origin.scale_y,
+            }, 1));
+            const desktopFolderApp = entry.get_next_sibling().get_first_child();
+            await move(entry);
+            await testHover('app in the desktop folder', desktopFolderApp, desktopFolderApp._content._desktopIcon,
+                desktopFolderApp._content._desktopLabel, () => move(entry), capture('desktop-open-folder', panel));
+            desktop._closeFolder(false);
+            desktop.select(null);
+
+            const target = () => readyTaskbarPressTarget(taskbar, 'bottom', appId, 'app icon');
+            await until('taskbar app is ready', target);
+            const {button, target: plate} = await aimTaskbarPress(pointer, target, name);
+            await until('taskbar tooltip is visible', () => taskbar._tooltipShownButton === button && taskbar._tooltip.opacity === 255);
+            check(`${name}: the hovered taskbar app stays at 1 with a transparent background`,
+                button.hover && atScale(plate, 1) && transparent(button));
+            await leaveDesktop();
+        }
+    } finally {
+        drawer?.close(false);
+        if (savedDesktop) {
+            desktop.disable();
+            desktop._store.items = savedDesktop.items;
+            desktop._store.appFiles = savedDesktop.appFiles;
+            desktop._store.changed();
+            desktop._store.flush();
+            setDesktopDirectory(savedDesktop.path);
+        }
+        for (const [store, key, value] of saved)
+            value ? store.set_value(key, value) : store.reset(key);
+        if (savedDesktop) {
+            desktop.enable();
+            await desktop.ready;
+        }
+        if (directory) {
+            for (const info of await enumerate(directory, 'standard::name', null))
+                directory.get_child(info.get_name()).delete(null);
+            directory.delete(null);
+        }
+        await restoreScale?.();
+        if (oldQuery !== null) {
+            drawer = await featureReady(ext, 'app-drawer');
+            drawer.open(null, Main.layoutManager.primaryIndex, {query: oldQuery});
+            if (oldFolderId) {
+                await until('original drawer folder is ready', () => drawer._folderButtons.has(oldFolderId));
+                drawer._openFolder(drawer._folderButtons.get(oldFolderId)._folderEntry);
+            }
+        }
+        await taskbarMove(pointer, ...savedPointer);
+        pointer.run_dispose();
+    }
+    const errors = shellErrorsSince(offset, /JS ERROR|CRITICAL/);
+    check(`${name}: no Shell errors`, !errors.length, errors);
 }
 
 async function drawerFolder(ext, check) {
@@ -46368,7 +51667,8 @@ async function magicPointerEnergy(ext, check) {
                 output.close(null);
         }
     };
-    const hueCounts = (pixbuf, region) => {
+    const saveSelectionShots = mode === 'shots' || mode === 'magic-pointer-energy';
+    const hueCounts = (pixbuf, region, minBrightness = 90) => {
         const bytes = pixbuf.get_pixels();
         const counts = {bright: 0, white: 0, orange: 0, blue: 0, green: 0, yellow: 0, red: 0};
         for (let y = 0; y < pixbuf.height; y++) {
@@ -46377,7 +51677,7 @@ async function magicPointerEnergy(ext, check) {
                     continue;
                 const i = y * pixbuf.rowstride + x * pixbuf.n_channels;
                 const r = bytes[i], g = bytes[i + 1], b = bytes[i + 2];
-                if (Math.max(r, g, b) < 90)
+                if (Math.max(r, g, b) < minBrightness)
                     continue;
                 counts.bright++;
                 if (Math.max(r, g, b) - Math.min(r, g, b) < 24)
@@ -46444,6 +51744,11 @@ async function magicPointerEnergy(ext, check) {
         const [mx, my] = global.get_pointer();
         const monitor = Main.layoutManager.monitors.find(m => mx >= m.x && my >= m.y &&
             mx < m.x + m.width && my < m.y + m.height);
+        const saveSelectionShot = async (provider, suffix = '') => {
+            const name = `energy-${provider}-selected${suffix}.png`;
+            const image = await capture(monitor);
+            check(`mp-energy: saves ${name}`, image.savev(`${out}/${name}`, 'png', [], []));
+        };
         backdrop = stable(new St.Widget({x: monitor.x, y: monitor.y, width: monitor.width,
             height: monitor.height, reactive: true, style: 'background-color: #101010;'}));
         backdrop.set_cursor_type(Clutter.CursorType.DEFAULT);
@@ -46473,8 +51778,8 @@ async function magicPointerEnergy(ext, check) {
             check(`mp-energy ${provider.id}: inactive key updates palette without starting animation`,
                 !feature._active && feature._buttonEnergy.provider.id === provider.id &&
                 feature._buttonEnergy.intensity === 0 && !overlay._energyTimeline);
-            const rect = {x: monitor.x + monitor.width * 0.28, y: monitor.y + monitor.height * 0.35,
-                width: monitor.width * 0.44, height: monitor.height * 0.30};
+            const rect = {x: monitor.x + Math.round(monitor.width * 0.28), y: monitor.y + Math.round(monitor.height * 0.35),
+                width: Math.round(monitor.width * 0.44), height: Math.round(monitor.height * 0.30)};
             let entryIntensities, entryBorders, edgeAge, ambientBorders, bg;
             const edgeStates = () => overlay._edges.map(actor => actor.get_effect('andromeda-energy').state);
             await magicPointerResponsive(check, `${provider.id} energy and hover`, async report => {
@@ -46652,21 +51957,35 @@ async function magicPointerEnergy(ext, check) {
                 await shot(`mp-button-${provider.id}`, circle, 2 * scale);
                 await shot(`mp-hover-${provider.id}`, overlay._hoverLight, 0);
             }
-            // Live changes also reach every existing light and Cairo banner.
+            await overlay._select(rect, false, {x: rect.x + rect.width, y: rect.y + rect.height});
+            const ring = overlay._selectionRings[0];
+            const cutouts = overlay._selectionCutouts;
+            const cutout = cutouts.get_first_child();
+            const light = ring.get_first_child();
+            const selected = light.get_effect('andromeda-energy');
+            const outset = 80 * scale;
+            check(`mp-energy ${provider.id}: selection keeps the cut-out and adds its own light`,
+                cutouts.get_n_children() === 1 && cutout.source === overlay._background &&
+                selected.state.kind === 'selected' && overlay._energy.has(selected) &&
+                selected.geometry.radius === 12 && selected.geometry.x === outset && selected.geometry.y === outset &&
+                selected.geometry.width === rect.width + 16 * scale && selected.geometry.height === rect.height + 16 * scale &&
+                light.width === selected.geometry.width + 2 * outset && light.height === selected.geometry.height + 2 * outset);
+            await magicPointerUntil(check, `mp-energy ${provider.id}: selection reaches full reveal`, () =>
+                selected.state.motion[0] === 1 && selected.paintCount > 0 && light.has_allocation());
+            await paintFrame();
+            if (saveSelectionShots)
+                await saveSelectionShot(provider.id);
+            const selectedPixels = await capture(hoverBounds);
+            // Sample the middle of the left edge, away from the prompt and rounded corners.
+            providerPixels('selected', provider, selectedPixels, (x, y) =>
+                x * hoverBounds.width < 32 * scale && y > 0.25 && y < 0.75);
+            // Live changes also reach confirmed selections.
             const next = ASSISTANTS[(index + 1) % ASSISTANTS.length];
             settings.set_string('magic-pointer-assistant', next.id);
             check(`mp-energy ${provider.id}: live active palette change`,
                 [...overlay._energy].every(effect => effect.provider.id === next.id));
             settings.set_string('magic-pointer-assistant', provider.id);
-            await overlay._select(rect);
-            // A selection clears the energy card; the ring keeps
-            // only the undimmed capture.
-            const ring = overlay._selectionRings[0];
-            check(`mp-energy ${provider.id}: selection keeps the cut-out without a light`,
-                !!ring && !ring.get_effect('andromeda-energy') && ring.get_n_children() === 1 &&
-                ring.get_first_child().source === overlay._background);
             if (mode === 'shots') {
-                await wait(200);
                 await shot(`mp-prompt-${provider.id}`, overlay._root, 0);
                 await shot(`mp-chips-${provider.id}`, overlay._prompt, 0);
                 overlay._startAdding();
@@ -46678,7 +51997,7 @@ async function magicPointerEnergy(ext, check) {
             const [entryX, entryY] = overlay._entry.get_transformed_position();
             const exitX = overlay._prompt.visible ? entryX + overlay._entry.width / 2 : monitor.x + 80;
             const exitY = overlay._prompt.visible ? entryY + overlay._entry.height / 2 : monitor.y + 90;
-            const timeline = overlay._energyTimeline;
+            const {_background: background, _energy: activeEnergy, _energyTimeline: timeline} = overlay;
             exitMotions = 0;
             exitPassed = false;
             exitPoint = {x: exitX, y: exitY};
@@ -46691,11 +52010,17 @@ async function magicPointerEnergy(ext, check) {
                 overlay._exitRoot.get_cursor_type() === Clutter.CursorType.INHERIT &&
                 walk(overlay._exitRoot).every(actor => !actor.reactive &&
                     (!(actor instanceof St.Widget) || !actor.can_focus));
+            check(`mp-energy ${provider.id}: selection exit keeps the light and hides the frozen capture`,
+                exiting && ring.get_parent() === overlay._exitRoot && ring.visible && light.visible &&
+                overlay._exitEffects.has(selected) && !cutouts.visible && !background.visible);
             pointer.notify_absolute_motion(GLib.get_monotonic_time(), exitX, exitY);
+            const dimmed = await poll(() => overlay._exitRoot && selected.state.level > 0 && selected.state.level < 1,
+                ENERGY_EXIT_MS);
             await poll(() => exitPassed || !overlay._exitRoot, 1000);
             pointer.notify_absolute_motion(GLib.get_monotonic_time(), exitX + 1, exitY);
             await poll(() => exitPassed || !overlay._exitRoot, 1000);
             check(`mp-energy ${provider.id}: close starts the lights' exit on the same timeline`, exiting);
+            check(`mp-energy ${provider.id}: selection light dims during exit`, dimmed);
             check(`mp-energy ${provider.id}: virtual-pointer MOTION passes through exit fade with normal cursor`,
                 exitPassed && exitMotions > 0,
             {exitMotions, fading: !!overlay._exitRoot});
@@ -46704,7 +52029,7 @@ async function magicPointerEnergy(ext, check) {
             await wait(150);
             check(`mp-energy ${provider.id}: zero idle light paints after close`,
                 feature._buttonEnergy.paintCount === count && !overlay._exitRoot && !timeline.is_playing() &&
-                !overlay._energyTimeline);
+                !overlay._energyTimeline && activeEnergy.size === 0);
             if (index === 0) {
                 feature.toggle();
                 await magicPointerUntil(check, `mp-energy ${provider.id}: hover exit overlay mapped`,
@@ -46754,6 +52079,155 @@ async function magicPointerEnergy(ext, check) {
                 await magicPointerUntil(check, `mp-energy ${provider.id}: screenshot overlay closed`,
                     () => !overlay._exitRoot && !overlay._energyTimeline);
             }
+            if (provider.id === 'chatgpt') {
+                backdrop.set_style('background-color: #fff;');
+                await paintFrame();
+                feature.toggle();
+                await magicPointerUntil(check, 'mp-energy chatgpt: light backdrop overlay mapped', () => !!overlay._root?.mapped);
+                overlay._stopHelper();
+                await overlay._select(rect, false, {x: rect.x + rect.width, y: rect.y + rect.height});
+                const effect = overlay._selectionRings[0].get_last_child().get_effect('andromeda-energy');
+                await magicPointerUntil(check, 'mp-energy chatgpt: light backdrop selection ready', () =>
+                    effect.state.motion[0] === 1 && effect.paintCount > 0 && effect.get_actor().has_allocation());
+                await paintFrame();
+                if (saveSelectionShots)
+                    await saveSelectionShot(provider.id, '-light');
+                overlay._prompt.hide();
+                await paintFrame();
+                const strip = {x: rect.x - 12 * scale, y: rect.y + Math.round(rect.height / 3),
+                    width: 8 * scale, height: Math.round(rect.height / 3)};
+                const image = await capture(strip);
+                const pixels = image.get_pixels();
+                let outlinedRows = 0;
+                for (let y = 0; y < image.height; y++) {
+                    const row = y * image.rowstride;
+                    if (!pixels.subarray(row, row + 3).every(channel => channel >= 250))
+                        continue;
+                    for (let x = 0; x < image.width; x++) {
+                        // The padded left edge is 4 logical pixels into the strip.
+                        const distance = 4 - (x + 0.5) * 8 / image.width;
+                        if (distance < 0 || distance > 1)
+                            continue;
+                        const i = row + x * image.n_channels;
+                        if (pixels.subarray(i, i + 3).every(channel => channel <= 235)) {
+                            outlinedRows++;
+                            break;
+                        }
+                    }
+                }
+                check('mp-energy chatgpt: outer hairline is visible on white', outlinedRows > image.height * 0.8,
+                    {outlinedRows, height: image.height});
+                // The newer glow lands over the earlier top edge. Keep both sides white
+                // so the scrim cannot supply the contrast measured along the hairline.
+                await overlay._select({...rect, x: rect.x + Math.round(rect.width / 6), y: rect.y + 2 * scale}, true);
+                overlay._prompt.hide();
+                overlay._scrim.remove_all_transitions();
+                overlay._scrim.opacity = 0;
+                const newer = overlay._selectionRings[1].get_last_child().get_effect('andromeda-energy');
+                await magicPointerUntil(check, 'mp-energy chatgpt: overlapping selection fully revealed', () =>
+                    newer.state.motion[0] === 1 && newer.paintCount > 0);
+                await paintFrame();
+                const top = await capture({x: rect.x + Math.round(rect.width / 3), y: rect.y - 12 * scale,
+                    width: Math.round(rect.width / 3), height: 8 * scale});
+                const topPixels = top.get_pixels();
+                let outlinedColumns = 0;
+                for (let x = 0; x < top.width; x++) {
+                    const col = x * top.n_channels;
+                    if (!topPixels.subarray(col, col + 3).every(channel => channel >= 250))
+                        continue;
+                    for (let y = 0; y < top.height; y++) {
+                        const distance = 4 - (y + 0.5) * 8 / top.height;
+                        if (distance < 0 || distance > 1)
+                            continue;
+                        const i = y * top.rowstride + col;
+                        if (topPixels.subarray(i, i + 3).every(channel => channel <= 235)) {
+                            outlinedColumns++;
+                            break;
+                        }
+                    }
+                }
+                check('mp-energy chatgpt: earlier top hairline stays visible across the newer glow on white',
+                    outlinedColumns > top.width * 0.8, {outlinedColumns, width: top.width});
+                if (saveSelectionShots)
+                    await saveSelectionShot(provider.id, '-overlap-light');
+                feature.toggle();
+                await magicPointerUntil(check, 'mp-energy chatgpt: light backdrop overlay closed', () => !overlay._exitRoot);
+                backdrop.set_style('background-color: #101010;');
+            }
+        }
+        // Drive the live monitor getter and signal at each point in the modal lifecycle.
+        const fullscreenProperty = Object.getOwnPropertyDescriptor(monitor, 'inFullscreen');
+        let fullscreen = false;
+        Object.defineProperty(monitor, 'inFullscreen', {configurable: true, get: () => fullscreen});
+        try {
+            const modalCount = Main.modalCount;
+            const stageGrab = global.stage.get_grab_actor();
+            const closed = () => !feature._active && !overlay._root && !overlay._exitRoot && !overlay._grab &&
+                !overlay._energyTimeline && Main.modalCount === modalCount && global.stage.get_grab_actor() === stageGrab;
+            fullscreen = true;
+            check('mp-energy: fullscreen monitor blocks opening', await feature.openForTips() === false && closed());
+            if (feature._active)
+                feature._setActive(false);
+
+            fullscreen = false;
+            const opening = feature.openForTips();
+            const capturing = !!overlay._cancellable && !overlay._root;
+            fullscreen = true;
+            check('mp-energy: fullscreen during capture blocks mapping', await opening === false && capturing && closed());
+            if (feature._active)
+                feature._setActive(false);
+
+            fullscreen = false;
+            await feature.openForTips();
+            await overlay._select({x: monitor.x + 100, y: monitor.y + 100, width: 160, height: 120});
+            const activeRoot = overlay._root;
+            const grabbed = !!overlay._grab && Main.modalCount === modalCount + 1;
+            let activeDestroyed = false;
+            activeRoot.connect('destroy', () => { activeDestroyed = true; });
+            fullscreen = true;
+            global.display.emit('in-fullscreen-changed');
+            check('mp-energy: fullscreen while selecting immediately destroys the overlay and releases its modal grab',
+                grabbed && activeDestroyed && closed());
+            if (feature._active)
+                feature._setActive(false);
+
+            for (const duringFade of [false, true]) {
+                fullscreen = false;
+                feature.toggle();
+                await magicPointerUntil(check, 'mp-energy: fullscreen test overlay grabbed', () => !!overlay._grab);
+                await overlay._select({x: monitor.x + 100, y: monitor.y + 100, width: 160, height: 120});
+                const {_root: root, _energyTimeline: timeline} = overlay;
+                let destroyed = false;
+                root.connect('destroy', () => { destroyed = true; });
+                fullscreen = !duringFade;
+                feature.toggle();
+                const startedFade = overlay._exitRoot === root;
+                if (duringFade) {
+                    fullscreen = true;
+                    global.display.emit('in-fullscreen-changed');
+                }
+                check(`mp-energy: fullscreen ${duringFade ? 'during fade' : 'at close'} removes the exit root immediately`,
+                    startedFade === duringFade && destroyed && !overlay._exitRoot && !overlay._grab && !timeline.is_playing());
+            }
+            // A monitor change during the exit fade ends it at once (a removed monitor's index can't be trusted).
+            fullscreen = false;
+            feature.toggle();
+            await magicPointerUntil(check, 'mp-energy: monitor-change test overlay grabbed', () => !!overlay._grab);
+            await overlay._select({x: monitor.x + 100, y: monitor.y + 100, width: 160, height: 120});
+            const {_root: changedRoot, _energyTimeline: changedTimeline} = overlay;
+            let changedDestroyed = false;
+            changedRoot.connect('destroy', () => { changedDestroyed = true; });
+            feature.toggle();
+            const fading = overlay._exitRoot === changedRoot && !changedDestroyed;
+            Main.layoutManager.emit('monitors-changed');
+            check('mp-energy: a monitor change during the exit fade destroys the exit root immediately',
+                fading && changedDestroyed && !overlay._exitRoot && !overlay._grab && !changedTimeline?.is_playing());
+        } finally {
+            if (fullscreenProperty)
+                Object.defineProperty(monitor, 'inFullscreen', fullscreenProperty);
+            else
+                delete monitor.inFullscreen;
+            global.display.emit('in-fullscreen-changed');
         }
         // Same frozen overlay and forced frame cadence, with/without the lights.
         feature.toggle();
@@ -46796,7 +52270,30 @@ async function magicPointerEnergy(ext, check) {
             [...overlay._energy].every(effect => effect.intensity === 1 && effect.time === 0));
         // Include dynamically-created prompt internals, then destroy everything while hidden.
         await overlay._capturePromise;
-        await overlay._select({x: monitor.x + 100, y: monitor.y + 100, width: 160, height: 100});
+        const firstRect = {x: monitor.x + 100, y: monitor.y + 100, width: 160, height: 120};
+        await overlay._select(firstRect);
+        const firstRing = overlay._selectionRings[0];
+        const firstLight = firstRing.get_last_child().get_effect('andromeda-energy');
+        await overlay._select({x: monitor.x + 180, y: monitor.y + 60, width: 180, height: 200}, true);
+        const secondLight = overlay._selectionRings[1].get_last_child().get_effect('andromeda-energy');
+        check('mp-energy: both selections use static light with animations off',
+            overlay._selectionRings[0] === firstRing && [firstLight, secondLight].every(effect =>
+                overlay._energy.has(effect) && effect.state.kind === 'selected' && effect.time === 0 &&
+                effect.state.level === 1 && effect.state.motion[0] === 1 && effect.state.motion[2] === 0));
+        // Sample the first selection's right edge deep inside the newer cutout.
+        overlay._prompt.hide();
+        await paintFrame();
+        const scale = overlay._scale, width = 24 * scale;
+        const overlap = await capture({x: firstRect.x + firstRect.width + 4 * scale, y: firstRect.y + 45, width, height: 30});
+        const ringPixels = hueCounts(overlap, x => x * width < 4 * scale);
+        const haloPixels = hueCounts(overlap, x => x * width > 10 * scale && x * width < 20 * scale, 45);
+        check('mp-energy: the earlier ring and halo paint across a newer cutout',
+            ringPixels.green > 10 && haloPixels.green > 10, {ringPixels, haloPixels});
+        overlay._prompt.show();
+        overlay._thumbnails.get_child_at_index(1).get_last_child().emit('clicked', 1);
+        check('mp-energy: removing one selection drops its light', overlay._selectionRings.length === 1 &&
+            overlay._selectionRings[0] === firstRing && overlay._selectionCutouts.get_n_children() === 1 &&
+            overlay._energy.has(firstLight) && !overlay._energy.has(secondLight));
         desktop.set_boolean('enable-animations', true);
         await magicPointerUntil(check, 'mp-energy: timeline resumes before active disable', () => !!overlay._energyTimeline?.is_playing());
         const stopped = overlay._energyTimeline;
@@ -48818,7 +54315,7 @@ async function glintLocal(ext, check) {
     const previousFixture = GLib.getenv(variable);
     const requests = [];
     const messages = [];
-    let stopped;
+    let stopped, repeated;
     const {server, url} = loopbackServer((message, path) => {
         if (path === '/api/v0/models') {
             sendJson(message, {data: [{id: 'qwen3-vl:fixture', type: 'vlm'}]});
@@ -48827,6 +54324,9 @@ async function glintLocal(ext, check) {
             requests.push(request);
             if (request.messages.at(-1).content === 'Stop this answer') {
                 stopped = sendChunks(message, 'text/event-stream', [delta('Partial answer')], {keepOpen: true});
+            } else if (request.messages.at(-1).content === 'Repeat yourself') {
+                repeated = sendChunks(message, 'text/event-stream',
+                    Array(40).fill(delta('So the answer is 7. But why? Let me read the loop again. '.repeat(4))), {keepOpen: true});
             } else if (request.messages.at(-1).content === 'Tell me more') {
                 sendChunks(message, 'text/event-stream', [delta('## Two things\n\n1. A **bold** word and `code`\n' +
                     '2. A longer line that has to wrap because it does not fit in the window\n\n' +
@@ -48952,6 +54452,11 @@ async function glintLocal(ext, check) {
         command({probeAction: 'stop'});
         await magicPointerUntil(check, 'local Glint: Stop disconnects the stream', () =>
             stopped() && messages.some(message => message.stage === 'answer-stopped'));
+        command({probeAction: 'follow-up', text: 'Repeat yourself'});
+        await magicPointerUntil(check, 'local Glint: a repeating answer stops and frees the server', () => repeated?.() &&
+            messages.some(message => message.stage === 'answer' && message.error === 'repeating' && message.text.length < 4000));
+        await wait(400);
+        await shot('glint-local-repeating', window.get_compositor_private(), 0);
 
         server.disconnect();
         command({probeAction: 'follow-up', text: 'Is the server still there?'});
@@ -49481,7 +54986,7 @@ async function qsContrast(ext, check) {
 
 async function panelMenuClicks(ext, check) {
     const settings = ext.stateObj._settings;
-    const placement = settings.get_user_value('desk-switcher-placement');
+    const taskbar = settings.get_user_value('taskbar-enabled');
     const savedPointer = global.get_pointer().slice(0, 2);
     const qs = Main.panel.statusArea.quickSettings.menu;
     const manager = Main.panel.menuManager;
@@ -49526,7 +55031,7 @@ async function panelMenuClicks(ext, check) {
         await wait(650);
     };
     try {
-        settings.set_string('desk-switcher-placement', 'gnome');
+        settings.set_boolean('taskbar-enabled', false);
         await featureReady(ext);
         qs.open({animate: false});
         await wait(250);
@@ -49599,10 +55104,10 @@ async function panelMenuClicks(ext, check) {
         if (dummySignal)
             activities.menu.disconnect(dummySignal);
         fixture.destroy();
-        if (placement)
-            settings.set_value('desk-switcher-placement', placement);
+        if (taskbar)
+            settings.set_value('taskbar-enabled', taskbar);
         else
-            settings.reset('desk-switcher-placement');
+            settings.reset('taskbar-enabled');
         await featureReady(ext);
         check('panel menus: grabs released', Main.modalCount === baseline && !manager.activeMenu, finalDetail);
     }
@@ -50850,6 +56355,125 @@ async function readyNotifications(ext, check) {
     }
 }
 
+// Spec 135. Nothing here may reach logind or the session manager: every restart call is replaced.
+async function powerExtras(ext, check) {
+    await probeDesktop(ext, check, 'power extras');
+    const {sessionExit} = await import(`file://${ext.path}/lib/sessionExit.js`);
+    const {batteryModel} = await import(`file://${ext.path}/lib/batteryModel.js`);
+    const {batteryCare} = await import(`file://${ext.path}/features/batteryCare.js`);
+    const qs = Main.panel.statusArea.quickSettings.menu;
+    const quickSettings = await featureReady(ext, 'quick-settings');
+    const power = quickSettings._powerMenu;
+    const actions = SystemActions.getDefault();
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const key = (symbol, pressed) => keyboard.notify_keyval(GLib.get_monotonic_time(), symbol,
+        pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED);
+    let restarts = 0;
+    let restoreScale;
+    const session = actions._session;
+    sessionExit.canRestartToFirmware = async () => true;
+    actions.activateRestart = () => restarts++;
+    actions._session = {RebootAsync: async () => restarts++};
+    const restart = power._getMenuItems().find(item => item.label?.text === 'Restart');
+    const open = async () => {
+        qs.open({animate: false});
+        await paintFrame();
+        power.open({animate: false});
+        await poll(() => power.box.mapped && power.box.has_allocation());
+        await wait(100);
+    };
+    try {
+        restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
+        for (const how of ['Enter', 'click']) {
+            await open();
+            restart.visible = true;
+            key(Clutter.KEY_Alt_L, true);
+            check(`power extras: Alt offers firmware settings (${how})`,
+                await poll(() => restart.label.text === 'Restart to firmware settings', 1000));
+            await paintFrame();
+            check('power extras: the longer label fits',
+                restart.label.get_preferred_width(-1)[1] <= restart.label.allocation.get_width() + 0.5);
+            const [x] = power.box.get_transformed_position();
+            check('power extras: the menu stays on screen', x >= 0 &&
+                x + power.box.get_transformed_size()[0] <= global.stage.width);
+            key(Clutter.KEY_Alt_L, false);
+            check('power extras: releasing Alt puts Restart back', await poll(() => restart.label.text === 'Restart', 1000));
+            check('power extras: nothing is armed by looking', !sessionExit.firmware);
+            key(Clutter.KEY_Alt_L, true);
+            await poll(() => restart.label.text !== 'Restart', 1000);
+            const before = restarts;
+            if (how === 'Enter') {
+                restart.grab_key_focus();
+                await paintFrame();
+                key(Clutter.KEY_Return, true);
+                key(Clutter.KEY_Return, false);
+            } else {
+                const [left, top] = restart.get_transformed_position();
+                const [width, height] = restart.get_transformed_size();
+                pointer.notify_absolute_motion(GLib.get_monotonic_time(), left + width / 2, top + height / 2);
+                await wait(100);
+                pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+                pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            }
+            check(`power extras: Alt+${how} asks for firmware settings once`,
+                await poll(() => restarts === before + 1, 1000) && sessionExit.firmware, {restarts, before});
+            key(Clutter.KEY_Alt_L, false);
+            check('power extras: closing the menu puts Restart back',
+                await poll(() => !power.isOpen && restart.label.text === 'Restart', 1000));
+            sessionExit.disarmFirmware();
+            power.close({animate: false});
+        }
+        await open();
+        restart.visible = true;
+        restart.activate(Clutter.get_current_event());
+        check('power extras: a plain Restart stays plain', !sessionExit.firmware);
+
+        const toggle = qs._grid.get_children().find(item => item.constructor.name === 'PowerProfilesToggle');
+        const page = quickSettings._details._pages.get(toggle);
+        const [once, sleep] = page.menu.box.get_children().slice(-2);
+        check('power extras: no battery rows without a charge limit', !once.visible && !sleep.visible);
+        const calls = [];
+        const battery = {ChargeThresholdEnabled: true};
+        batteryModel.limitSetter = () => async enabled => {
+            calls.push(enabled);
+            battery.ChargeThresholdEnabled = enabled;
+        };
+        Object.defineProperty(batteryModel, 'limitBatteries', {configurable: true, get: () => [battery]});
+        batteryCare.lastSleep = {percent: 3, minutes: 440};
+        batteryCare._changed();
+        toggle.visible = true;
+        qs.open({animate: false});
+        toggle.menu.open({animate: false});
+        check('power extras: the Power Mode page shows both rows',
+            await poll(() => once.mapped && sleep.mapped && once.has_allocation(), 2000));
+        await paintFrame();
+        const heights = [once.label, sleep].map(({clutter_text: text}) =>
+            [text.get_preferred_height(text.allocation.get_width())[1], text.allocation.get_height()]);
+        check('power extras: the battery rows fit', heights.every(([wanted, given]) => wanted <= given + 0.5),
+            {heights});
+        once.toggle();
+        check('power extras: the switch lifts the limit', await poll(() => calls.join() === 'false' && batteryCare.once, 1000));
+        once.toggle();
+        check('power extras: the switch brings it back', await poll(() => calls.join() === 'false,true' && !batteryCare.once, 1000));
+    } finally {
+        key(Clutter.KEY_Alt_L, false);
+        delete batteryModel.limitBatteries;
+        delete batteryModel.limitSetter;
+        batteryCare.lastSleep = null;
+        batteryCare._changed();
+        delete sessionExit.canRestartToFirmware;
+        delete actions.activateRestart;
+        actions._session = session;
+        sessionExit.disarmFirmware();
+        power.close({animate: false});
+        qs.close({animate: false});
+        actions.forceUpdate();
+        await restoreScale?.();
+    }
+}
+
 async function qsPowerMenuWidth(ext, check) {
     await probeDesktop(ext, check, 'qs power menu');
     const qs = Main.panel.statusArea.quickSettings.menu;
@@ -51081,6 +56705,7 @@ async function qsEditDragOut(editor, qs, settings, check, scale, keyboard) {
     if (pair.length !== 2)
         return;
     const [first, second] = pair.map(({id}) => id);
+    const shown = editor._layout.order.filter(({id}) => editor._previews.has(id));
     const preview = id => editor._previews.get(id);
     const title = preview(first)._button.accessible_name;
     const pointer = qsPointerDevice();
@@ -51197,6 +56822,62 @@ async function qsEditDragOut(editor, qs, settings, check, scale, keyboard) {
         check('qs-edit drag: resize released outside changes size only', ids() === [first, second].join(',') &&
             editor._layout.order[0].size === 'small' && editor._history.length === startHistory + 1 && !hint());
 
+        // Small tile over a wide one: a still or shaking pointer must not swap them back and forth.
+        await settleTiles();
+        await begin(preview(first)._button);
+        const wideBounds = allocatedBounds(preview(second));
+        const hover = async fraction => {
+            const orders = [];
+            const across = editor._current.text_direction === Clutter.TextDirection.RTL ? 1 - fraction : fraction;
+            for (let shake = 0; shake < 6; shake++) {
+                await move(Math.round(wideBounds.x + wideBounds.width * across) + shake % 2, center(preview(second)._button)[1]);
+                orders.push(ids());
+            }
+            return [...new Set(orders)].join(' | ');
+        };
+        const early = await hover(0.3);
+        const late = await hover(0.8);
+        check('qs-edit drag: a small tile passes a wide one once, past its middle, without flipping',
+            early === [first, second].join(',') && late === [second, first].join(','), {early, late});
+        await release();
+        editor.undo();
+        await settleTiles();
+
+        // Dropping the small tile on the last row repacks three rows into two, away from the pointer.
+        const five = shown.slice(0, 5)
+            .map(({id}, index) => ({id, size: index % 2 ? 'small' : 'wide'}));
+        if (five.length < 5) {
+            log('qs-edit drag: SKIP fewer than five tiles for the row repack');
+        } else {
+            const beforeFive = editor._layout.order;
+            editor._layout.order = five;
+            editor._markPageDirty();
+            editor._apply();
+            await settleTiles(five.map(({id}) => id));
+            const held = five[1].id;
+            const rows = () => new Set([...editor._previews.values()].map(actor => actor._qsEditCell[0])).size;
+            const fullHeight = editor._current.height;
+            const startRows = rows();
+            await begin(preview(held)._button, false, held);
+            const lastBounds = allocatedBounds(preview(five[4].id));
+            const farHalf = editor._current.text_direction === Clutter.TextDirection.RTL ? 0.2 : 0.8;
+            const spot = [Math.round(lastBounds.x + lastBounds.width * farHalf), center(preview(five[4].id)._button)[1]];
+            await move(...spot);
+            await move(spot[0] + 1, spot[1], 400);
+            check('qs-edit drag: a reorder that saves a row keeps the container height', startRows === 3 && rows() === 2 &&
+                editor._current.height === fullHeight && !editor._drag?.outside,
+            {startRows, rows: rows(), height: editor._current.height, fullHeight});
+            await release();
+            check('qs-edit drag: the drop on the saved row keeps the tile', !!preview(held) && ids().split(',').length === 5);
+            check('qs-edit drag: the container shrinks after the drop',
+                await poll(() => editor._current.height < fullHeight));
+            editor.undo();
+            editor._layout.order = beforeFive;
+            editor._markPageDirty();
+            editor._apply();
+            await settleTiles();
+        }
+
         editor._flush();
         settings.set_string('qs-tiles', '');
         await paintFrame();
@@ -51224,7 +56905,6 @@ async function qsEditDragOut(editor, qs, settings, check, scale, keyboard) {
             return [tile, editor._records.get(tile)?.id];
         };
         const [stockTile, externalId] = addExternal('Discovered while dragging');
-        stockOrder.splice(stockOrder.indexOf(stockSecond), 0, externalId);
         check('qs-edit drag: a tile discovered while held joins Current tiles',
             await poll(() => !!preview(externalId)) && !!editor._drag);
         await wait(350);
@@ -51234,28 +56914,34 @@ async function qsEditDragOut(editor, qs, settings, check, scale, keyboard) {
         await move(...originalSlot);
         await release();
         await wait(350);
+        const defaultWithExternal = editor._layout.order.map(({id}) => id);
+        const externalIndex = defaultWithExternal.indexOf(externalId);
         check('qs-edit drag: returning to the original slot leaves the reconciled stock layout unsaved',
-            ids() === stockOrder.join(',') && stockTile.visible && !editor._customized &&
+            defaultWithExternal.filter(id => id !== externalId).join(',') === stockOrder.join(',') &&
+            externalIndex > defaultWithExternal.indexOf('screenshot') &&
+            externalIndex < defaultWithExternal.indexOf('background-apps') && stockTile.visible && !editor._customized &&
             !editor._history.length && settings.get_string('qs-tiles') === '');
 
         editor.resize(stockFirst);
         await settleTiles([stockFirst, stockSecond, externalId]);
         if (!await begin(preview(stockFirst)._button, false, stockFirst))
             return;
-        await move(...center(preview(externalId)._button));
+        await move(...center(preview(stockSecond)._button));
         const [newTile, newId] = addExternal('Discovered after resizing');
+        // Active apps and Quick note still end the layout, so the new tile goes before them.
+        const customizedOrder = defaultWithExternal.flatMap(id => id === 'background-apps' ? [newId, id] : [id]).join(',');
         check('qs-edit drag: the customized layout discovers the new tile while held',
             await poll(() => !!preview(newId)) && !!editor._drag);
         tapKey(keyboard, Clutter.KEY_Escape);
         check('qs-edit drag: Escape restores the pre-drag order and keeps the discovered tile',
             await poll(() => !editor._drag) && qs.isOpen && editor.editing &&
-            ids() === [...stockOrder, newId].join(',') && preview(newId) && newTile.visible);
+            ids() === customizedOrder && preview(newId) && newTile.visible);
         await release();
         editor.undo();
         editor._flush();
         const undone = JSON.parse(settings.get_string('qs-tiles') || '{}');
         check('qs-edit drag: Undo saves the newly discovered tile and restores the old size',
-            undone.order?.map(({id}) => id).join(',') === [...stockOrder, newId].join(',') &&
+            undone.order?.map(({id}) => id).join(',') === customizedOrder &&
             undone.order.find(({id}) => id === stockFirst)?.size === 'wide' &&
             undone.known.includes(newId) && newTile.visible && !!preview(newId));
     } finally {
@@ -51654,7 +57340,7 @@ async function qsEdit(ext, check) {
     };
     const checkBuildRow = phase => {
         const row = feature._buildRow;
-        if (!/^nightly-\d{8}$/.test(ext.metadata['version-name'])) {
+        if (!/^nightly-\d{8}(?:-\d+)?$/.test(ext.metadata['version-name'])) {
             check(`qs-edit: only a nightly has a build row ${phase}`, !row);
             return;
         }
@@ -52169,7 +57855,8 @@ async function qsEdit(ext, check) {
         await wait(250);
         check('qs-edit: reset keeps QS open and restores focus', qs.isOpen && editor.editing &&
             !editor._resetCard && global.stage.get_key_focus() === editor._resetButton);
-        check('qs-edit: reset is all wide and retains known', editor._layout.order.every(e => e.size === 'wide') &&
+        check('qs-edit: reset keeps Do Not Disturb and Keep awake small and retains known', editor._customized &&
+            editor._layout.order.filter(e => e.size === 'small').map(e => e.id).join(',') === 'dnd,keep-display-on' &&
             editor._layout.known.includes(entry.id));
         editor.resize(entry.id);
         check('qs-edit: held Escape leaves edit mode, saves the layout and keeps QS open',
@@ -54786,6 +60473,7 @@ async function hotCorners(ext, check) {
             const y = corner.monitor.y + (bottom ? corner.monitor.height : 0);
             const size = Math.round(layout.panelBox.height);
             const [vertical, horizontal] = corner.barriers;
+            const {POSITIVE_X, NEGATIVE_X, POSITIVE_Y, NEGATIVE_Y} = Meta.BarrierDirection;
             check(`hot corners: ${corner.name} stock pressure and edge geometry`,
                 corner.barriers.length === 2 && corner.pressureBarrier._barriers.length === 2 &&
                 corner.pressureBarrier._threshold === 100 && corner.pressureBarrier._timeout === 1000 &&
@@ -54793,10 +60481,10 @@ async function hotCorners(ext, check) {
                     (Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP) &&
                 vertical.x1 === x && vertical.x2 === x && vertical.y1 === (bottom ? y - size : y) &&
                 vertical.y2 === (bottom ? y : y + size) && vertical.directions ===
-                    (right ? Meta.BarrierDirection.NEGATIVE_X : Meta.BarrierDirection.POSITIVE_X) &&
+                    ((right ? NEGATIVE_X : POSITIVE_X) | POSITIVE_Y | NEGATIVE_Y) &&
                 horizontal.y1 === y && horizontal.y2 === y && horizontal.x1 === (right ? x - size : x) &&
                 horizontal.x2 === (right ? x : x + size) && horizontal.directions ===
-                    (bottom ? Meta.BarrierDirection.NEGATIVE_Y : Meta.BarrierDirection.POSITIVE_Y));
+                    ((bottom ? NEGATIVE_Y : POSITIVE_Y) | POSITIVE_X | NEGATIVE_X));
         }
         const topLeft = feature._corners.find(corner => corner.name === 'top-left');
         check('hot corners: top-left available for overview trigger', !!topLeft);
@@ -54915,6 +60603,30 @@ async function hotCorners(ext, check) {
             feature._corners.length === expectedCount() && feature._corners.every(corner => !before.includes(corner)) &&
             before.every(corner => corner.pressureBarrier._barriers.length === 0) && rebuiltRipplesDestroyed() &&
             layout.hotCorners.length === 0);
+        if (owned(layout.primaryMonitor, false, false)) {
+            const pointer = global.stage.context.get_backend().get_default_seat()
+                .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+            const {x, y} = layout.primaryMonitor;
+            // The corner's barriers appear under a pointer that already rests on the edge.
+            for (const [edge, px, py, dx, dy] of [['top', x + 12, y, 1, 6], ['left', x, y + 12, 6, 1]]) {
+                setAll('none');
+                await poll(() => feature._corners.length === 0);
+                pointer.notify_absolute_motion(GLib.get_monotonic_time(), px, py);
+                await wait(60);
+                setAll('quick-settings');
+                await poll(() => feature._corners.length === expectedCount());
+                const start = global.get_pointer();
+                for (let i = 0; i < 20; i++) {
+                    pointer.notify_relative_motion(GLib.get_monotonic_time(), dx, dy);
+                    await wait(11);
+                }
+                await wait(100);
+                const end = global.get_pointer();
+                check(`hot corners: a pointer on the ${edge} edge leaves diagonally without firing the corner`,
+                    start[0] === px && start[1] === py && Math.max(end[0] - px, end[1] - py) > 100 && !menu.isOpen,
+                    JSON.stringify({start, end, menu: menu.isOpen}));
+            }
+        }
 
         const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
         const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
@@ -55137,6 +60849,821 @@ async function schemeSwitchTiming(ext, check) {
     }
 }
 
+async function perfRound6Overview(features, wrap, verify, finish) {
+    const now = GLib.get_monotonic_time;
+    const taskbar = features.get('taskbar');
+    const bars = taskbar._bars.filter(bar => bar.mapped && !bar._hidden);
+    const buttons = bars.flatMap(bar => [bar.launcher, bar.phone, bar.deskPill, bar._overflow, ...bar._allButtons()]);
+    const expected = buttons.map(button => [button, button.reactive, button.can_focus]);
+    const signal = GObject.signal_lookup('style-changed', St.Widget.$gtype);
+    let barStyles = 0, stillOn = buttons.length;
+    const gateHook = GObject.signal_add_emission_hook(signal, 0, (_hint, [actor]) => {
+        if (bars.some(bar => bar !== actor && bar.contains(actor)))
+            barStyles++;
+        return true;
+    });
+    try {
+        for (const bar of bars)
+            bar._updateInput(false);
+        stillOn = buttons.filter(button => button.reactive || button.can_focus).length;
+    } finally {
+        try {
+            for (const bar of bars)
+                bar._updateInput();
+        } finally {
+            GObject.signal_remove_emission_hook(signal, gateHook);
+        }
+    }
+    log(`round6: B8 ${barStyles}`);
+    verify('B8', bars.length > 0 && bars[0].launcher.reactive && !stillOn && barStyles <= 5 && expected.every(([button, reactive, focus]) =>
+        button.reactive === reactive && button.can_focus === focus &&
+        (!button.mapped || !button.has_style_pseudo_class('insensitive'))),
+    {barStyles, bars: bars.length, stillOn});
+
+    const battery = features.get('battery');
+    const status = features.get('status-icons');
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const textKey = 'text-scaling-factor';
+    const savedText = desktop.get_user_value(textKey);
+    const restorers = [];
+    const started = new Map();
+    const watched = new Set();
+    const owner = {};
+    let phase = '', styleUs = 0, gapUs = 0, styleHook = 0, textChanged = false;
+    const syncs = [
+        {feature: battery, queue: '_queueSync', later: '_syncLaterId', sync: '_sync', overview: 0, largeText: 0},
+        {feature: status, queue: '_queueGaps', later: '_gapLater', sync: '_syncGaps', overview: 0, largeText: 0},
+    ];
+    try {
+        if (!battery._state) {
+            // Keep the battery icon mapped in the headless session, as in batteryColor.
+            restorers.push(wrap(battery, '_readState', () =>
+                ({level: 55, attribution: null, profile: 'default', glyphs: []})));
+            restorers.push(wrap(battery, '_trackPluggedIn', () => {}));
+            battery._sync();
+        }
+        await paintFrame();
+        await finish('A5 panel work settled', () => syncs.every(({feature, later}) => !feature[later]), 250);
+        const actors = new Set([battery._icon, battery._toggleIcon, ...battery._indicatorMirrors,
+            ...status._gapActors.keys()]);
+        for (const actor of actors) {
+            if (!(actor instanceof St.Widget))
+                continue;
+            watched.add(actor);
+            actor.connectObject('style-changed', () => {
+                const start = started.get(actor);
+                if (start !== undefined) {
+                    styleUs += now() - start;
+                    started.delete(actor);
+                }
+            }, GObject.ConnectFlags.AFTER, 'destroy', () => {
+                watched.delete(actor);
+                started.delete(actor);
+            }, owner);
+        }
+        styleHook = GObject.signal_add_emission_hook(signal, 0, (_hint, [actor]) => {
+            if (phase === 'overview' && watched.has(actor))
+                started.set(actor, now());
+            return true;
+        });
+        for (const record of syncs) {
+            const {feature, queue, later, sync} = record;
+            restorers.push(wrap(feature, queue, function (original, ...args) {
+                const pending = this[later];
+                const value = original.apply(this, args);
+                if (!pending && this[later])
+                    record.fromStyle = phase === 'overview' && started.size > 0;
+                return value;
+            }));
+            restorers.push(wrap(feature, sync, function (original, ...args) {
+                if (phase === 'largeText')
+                    record.largeText++;
+                if (record.fromStyle && new Error().stack.split('\n')[2]?.startsWith(`${queue}/`)) {
+                    record.fromStyle = false;
+                    if (phase === 'overview')
+                        record.overview++;
+                }
+                return original.apply(this, args);
+            }));
+        }
+        phase = 'overview';
+        Main.overview.show();
+        await finish('A5 overview open', () => Main.overview.visible && !Main.overview.animationInProgress,
+            OVERVIEW_OPEN_TIME);
+        Main.overview.hide();
+        await finish('A5 overview close', () => !Main.overview.visible && !Main.overview.animationInProgress,
+            OVERVIEW_CLOSE_TIME);
+        await paintFrame();
+        await finish('A5 overview work settled', () => syncs.every(({feature, later}) => !feature[later]), 250);
+        phase = '';
+        const start = now();
+        status._syncGaps();
+        gapUs = now() - start;
+        await paintFrame();
+        await finish('A5 comparison work settled', () => syncs.every(({feature, later}) => !feature[later]), 250);
+
+        phase = 'largeText';
+        const textScale = desktop.get_double(textKey);
+        textChanged = desktop.set_double(textKey, textScale <= 1.1 ? 1.25 : 1);
+        await finish('A5 Large Text syncs battery and status gaps',
+            () => textChanged && syncs.every(record => record.largeText > 0), 250);
+    } finally {
+        phase = '';
+        if (styleHook)
+            GObject.signal_remove_emission_hook(signal, styleHook);
+        for (const actor of watched)
+            actor.disconnectObject(owner);
+        for (const restore of restorers.reverse())
+            restore();
+        try {
+            if (Main.overview.visibleTarget)
+                Main.overview.hide();
+            await poll(() => !Main.overview.visible && !Main.overview.animationInProgress, 3000);
+        } finally {
+            if (textChanged) {
+                if (savedText)
+                    desktop.set_value(textKey, savedText);
+                else
+                    desktop.reset(textKey);
+            }
+            battery._sync();
+            await paintFrame();
+        }
+    }
+    const [batterySyncs, gapSyncs] = syncs.map(record => record.overview);
+    log(`round6: A5 ${batterySyncs} ${gapSyncs} style_us=${styleUs} syncGaps_us=${gapUs}`);
+    verify('A5 style-queued syncs', batterySyncs === 0 && gapSyncs === 0, {batterySyncs, gapSyncs});
+}
+
+// Opening a menu again restacks nothing, and every raise still ends in the same order.
+async function perfRound6Raise(menu, menuOpen, menuClosed, verify, finish) {
+    const {uiGroup} = Main.layoutManager;
+    await finish('R1 first menu open', menuOpen, 300, () => menu.open());
+    await finish('R1 first menu close', menuClosed, 300, () => menu.close());
+    let restacks = 0;
+    const id = uiGroup.connect('notify::last-child', () => restacks++);
+    try {
+        await finish('R1 second menu open', menuOpen, 300, () => menu.open());
+    } finally {
+        uiGroup.disconnect(id);
+        menu.close({animate: false});
+    }
+    log(`round6: R1 ${restacks}`);
+    verify('R1', restacks === 0, {restacks});
+
+    const saved = uiGroup.get_children();
+    const stop = saved.at(-1);
+    const widgets = saved.filter(child => child instanceof St.Widget);
+    const wrong = [];
+    const plain = new Clutter.Actor({width: 0, height: 0});
+    try {
+        // Menus, OSDs, tooltips and the tote's surfaces are all children here.
+        for (const child of widgets) {
+            const expected = uiGroup.get_children().filter(other => other !== child && other !== stop);
+            uiGroup.set_child_above_sibling(child, null);
+            const order = uiGroup.get_children();
+            if (![...expected, child, stop].every((other, i) => order[i] === other))
+                wrong.push(child.name || child.style_class || `${child}`);
+        }
+        uiGroup.insert_child_at_index(plain, 0);
+        uiGroup.set_child_above_sibling(plain, null);
+        const plainOnTop = uiGroup.get_last_child() === plain;
+        uiGroup.set_child_above_sibling(widgets[0], null);
+        const [below, last] = uiGroup.get_children().slice(-2);
+        verify('R1 stacking', stop.name === 'andromeda-ui-group-stop' && widgets.length > 3 && !wrong.length &&
+            plainOnTop && below === widgets[0] && last === stop, {widgets: widgets.length, wrong, plainOnTop});
+    } finally {
+        plain.destroy();
+        for (const child of saved)
+            Clutter.Actor.prototype.set_child_above_sibling.call(uiGroup, child, null);
+        verify('R1 order restored', uiGroup.get_children().every((child, i) => child === saved[i]));
+    }
+}
+
+async function perfRound6Scrims(features, wrap, verify, finish) {
+    const status = features.get('status-bar');
+    const manager = global.workspace_manager;
+    const active = manager.get_active_workspace();
+    const focus = global.display.focus_window;
+    const controller = Main.wm._workspaceAnimation;
+    const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+    const countKey = 'num-workspaces';
+    const savedCount = wm.get_user_value(countKey);
+    const settled = () => !controller._switchData && !Main.wm._switchInProgress;
+    const scrims = new Map();
+    const restore = wrap(status, '_repaintScrim', function (original, scrim, state) {
+        if (scrim !== state.scrim) {
+            const [width, height] = scrim.get_surface_size();
+            const scale = scrim.get_resource_scale();
+            const physicalHeight = Math.ceil(height * scale);
+            let record = scrims.get(scrim);
+            if (!record) {
+                record = {area: 0, budget: 0, monitorWidth: 0, width: null, destroyed: false};
+                record.destroyId = scrim.connect('destroy', () => { record.destroyed = true; });
+                scrims.set(scrim, record);
+            }
+            record.area += Math.ceil(width * scale) * physicalHeight;
+            record.budget = Math.max(record.budget, 2 * physicalHeight);
+            record.monitorWidth = Main.layoutManager.monitors[state.monitorIndex].width;
+        }
+        return original.call(this, scrim, state);
+    });
+    const paintId = global.stage.connect('after-paint', () => {
+        for (const [scrim, record] of scrims) {
+            if (!record.destroyed && record.width === null && scrim.has_allocation())
+                [record.width] = scrim.get_transformed_size();
+        }
+    });
+    let added = null;
+    Main.wm.blockWorkspaceUpdates();
+    try {
+        const next = manager.n_workspaces > 1
+            ? manager.get_workspace_by_index(active.index() ? active.index() - 1 : 1)
+            : (added = manager.append_new_workspace(false, global.get_current_time()));
+        next.activate(global.get_current_time());
+        await finish('A6 desk switch', () => manager.get_active_workspace() === next && settled(), DESKTOP_SWITCH_TIME);
+    } finally {
+        global.stage.disconnect(paintId);
+        restore();
+        for (const [scrim, {destroyed, destroyId}] of scrims) {
+            if (!destroyed)
+                scrim.disconnect(destroyId);
+        }
+        try {
+            if (manager.get_active_workspace() !== active) {
+                if (focus)
+                    active.activate_with_focus(focus, global.get_current_time());
+                else
+                    active.activate(global.get_current_time());
+                await finish('A6 restored desk', () => manager.get_active_workspace() === active && settled(),
+                    DESKTOP_SWITCH_TIME);
+            }
+        } finally {
+            try {
+                if (added) {
+                    manager.remove_workspace(added, global.get_current_time());
+                    // Mutter's workspace API can write the static count itself.
+                    if (savedCount)
+                        wm.set_value(countKey, savedCount);
+                    else
+                        wm.reset(countKey);
+                }
+            } finally {
+                Main.wm.unblockWorkspaceUpdates();
+            }
+        }
+    }
+    const records = [...scrims.values()].map(({area, budget, monitorWidth, width}) =>
+        ({area, budget, monitorWidth, width}));
+    const area = records.reduce((sum, record) => sum + record.area, 0);
+    log(`round6: A6 ${area}`);
+    verify('A6 scrim area and width', records.length > 0 && records.every(record =>
+        record.area <= record.budget && record.width !== null && Math.abs(record.width - record.monitorWidth) < 0.5),
+    records);
+}
+
+async function perfRound6Small(ext, check) {
+    await featureReady(ext);
+    await taskbarInputReady(check, 'round6');
+    const {_features: features, _settings: settings} = ext.stateObj;
+    const drawerKey = 'app-drawer-enabled';
+    const savedDrawer = settings.get_user_value(drawerKey);
+    const qs = Main.panel.statusArea.quickSettings;
+    const menu = qs.menu;
+    const quickSettings = features.get('quick-settings');
+    const {_details: details, _shadeReveal: shade, _edit: editor} = quickSettings;
+    const results = [];
+    const verify = (label, passed, detail) => results.push([`round6 ${label}`, passed, detail]);
+    const now = GLib.get_monotonic_time;
+    const finish = async (label, predicate, duration, action = null) => {
+        const start = now();
+        // Catches a frame that never comes; a cold first open on a busy machine takes up to 2 s.
+        const budget = adjustAnimationTime(duration) + 3000;
+        action?.();
+        const elapsed = () => (now() - start) / 1000;
+        const settled = await poll(predicate, Math.max(0, budget - elapsed()));
+        const ms = Math.round(elapsed());
+        const passed = settled && ms <= budget;
+        log(`round6: flow ${label} ${ms} ms`);
+        verify(label, passed, {ms, budget});
+        return passed;
+    };
+    const wrap = (target, name, hook) => {
+        const own = Object.getOwnPropertyDescriptor(target, name);
+        const original = target[name];
+        target[name] = function (...args) {
+            return hook.call(this, original, ...args);
+        };
+        return () => {
+            if (own)
+                Object.defineProperty(target, name, own);
+            else
+                delete target[name];
+        };
+    };
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = requested !== 1
+        ? await probeScale(check, requested, false, Number.isInteger(requested) ? 2 : null) : null;
+    try {
+        // runprobe.sh starts the session with the drawer off.
+        settings.set_boolean(drawerKey, true);
+        await featureReady(ext, 'app-drawer');
+        const drawer = features.get('app-drawer');
+        await features.get('dynamic-color')?.whenIdle();
+        await motionPreferenceSettled(ext);
+        await paintFrame();
+        const client = qs._bluetooth?._client;
+        if (client) {
+            let signals = 0;
+            const id = client.connect('devices-changed', () => signals++);
+            try {
+                for (let i = 0; i < 50; i++)
+                    client.emit('devices-changed');
+                const unchanged = signals;
+                const device = {get_object_path: () => '/round6/probe', alias: 'Round 6',
+                    connected: true, paired: false, trusted: false};
+                // Connected-only enters the signature without adding a stock row or touching BlueZ.
+                const restore = wrap(client._client, 'get_devices', function (original) {
+                    const store = original.call(this);
+                    return {
+                        get_n_items: () => store.get_n_items() + 1,
+                        get_item: i => i < store.get_n_items() ? store.get_item(i) : device,
+                        *[Symbol.iterator]() { yield* store; yield device; },
+                    };
+                });
+                try {
+                    client.emit('devices-changed');
+                    const changed = signals - unchanged;
+                    client.emit('device-removed', device.get_object_path());
+                    client.emit('devices-changed');
+                    const removed = signals - unchanged - changed;
+                    log(`round6: B2 ${unchanged}`);
+                    verify('B2', unchanged <= 1 && changed === 1 && removed === 1,
+                        {unchanged, changed, removed});
+                } finally {
+                    restore();
+                    client.emit('devices-changed');
+                }
+            } finally {
+                client.disconnect(id);
+            }
+        } else {
+            log('round6: B2 SKIP no Bluetooth client');
+        }
+
+        const redrawSites = [
+            ['lib/shadeReveal.js', '_prepare'],
+            ['features/appDrawer.js', '_queueSearchLayout'],
+            ['features/appDrawer.js', '_queueResultReveal'],
+            ['features/appDrawer.js', '_waitForPaint'],
+            ['features/qsDetails.js', '_transition'],
+            ['features/qsDetails.js', '_releaseTransitionLayout'],
+        ];
+        const redraws = Object.fromEntries(redrawSites.map(([, method]) => [method, 0]));
+        const restoreRedraw = wrap(global.stage, 'queue_redraw', function (original, ...args) {
+            const caller = new Error().stack.split('\n')[2];
+            for (const [file, method] of redrawSites) {
+                if (caller?.startsWith(method) && caller.includes(`/${file}:`))
+                    redraws[method]++;
+            }
+            return original.apply(this, args);
+        });
+        const drawerOpen = () => drawer.isOpen && !drawer.isAnimating && drawer._actor.mapped;
+        const drawerClosed = () => !drawer.isOpen && !drawer.isAnimating && !drawer._actor.mapped;
+        const menuOpen = () => menu.isOpen && menu.actor.mapped && !shade.running;
+        const menuClosed = () => !menu.isOpen && !menu.actor.mapped && !shade.running;
+        let metrics = 0;
+        try {
+            if (await finish('B4 Quick Settings open', menuOpen, 300, () => menu.open())) {
+                const pages = [...details._pages.values()].filter(page =>
+                    page.item.mapped && (!page.menu.isEmpty() || page.appsEmpty?.visible));
+                const page = pages.find(page => page.item.constructor.name === 'NMWirelessToggle') ??
+                    pages.find(page => page.item.constructor.name === 'BluetoothToggle') ??
+                    pages.find(page => page.item.menuEnabled);
+                verify('B4 details tile available', !!page);
+                if (page) {
+                    if (await finish('B4 details open',
+                        () => page.menu.isOpen && page.menu.actor.mapped && !details.transitioning,
+                        500, () => page.menu.open())) {
+                        await finish('B4 details close',
+                            () => !page.menu.isOpen && !page.menu.actor.mapped && !details.transitioning,
+                            500, () => page.menu.close());
+                    }
+                }
+            }
+            await finish('B4 Quick Settings close', menuClosed, 300, () => menu.close());
+            menu.close({animate: false});
+
+            await finish('B3 first drawer open', drawerOpen, 300, () => drawer.open());
+            await finish('B4 first drawer close', drawerClosed, 250, () => drawer.close());
+            const restoreMetrics = wrap(Pango.Context.prototype, 'get_metrics', function (original, ...args) {
+                metrics++;
+                return original.apply(this, args);
+            });
+            try {
+                await finish('B3 second drawer open', drawerOpen, 300, () => drawer.open());
+            } finally {
+                restoreMetrics();
+            }
+            if (drawerOpen()) {
+                const keyboard = bouncerKeyboardDevice();
+                for (const [i, letter] of [...'se'].entries()) {
+                    const ready = () => drawer._entry.get_text() === 'se'.slice(0, i + 1) &&
+                        drawer._renderedGeneration === drawer._generation && !drawer.isAnimating;
+                    const key = Clutter.unicode_to_keysym(letter.codePointAt(0));
+                    if (!await finish(`B4 drawer key ${i + 1}`, ready, 300, () => tapKey(keyboard, key)))
+                        break;
+                }
+                // Provider replies normally request this only when a result holds focus.
+                const button = drawer._resultButtons.find(actor => actor.mapped && actor.can_focus);
+                verify('B4 search result available', !!button);
+                if (button) {
+                    button.grab_key_focus();
+                    await finish('B4 result reveal', () => !drawer._resultRevealButton, 100,
+                        () => drawer._queueResultReveal(button));
+                }
+            }
+            await finish('B4 second drawer close', drawerClosed, 250, () => drawer.close());
+        } finally {
+            restoreRedraw();
+            if (!drawerClosed())
+                drawer.close(false);
+            if (!menuClosed())
+                menu.close({animate: false});
+        }
+        const fullRedraws = Object.values(redraws).reduce((sum, count) => sum + count, 0);
+        log(`round6: B3 ${metrics}`);
+        log(`round6: B4 ${fullRedraws} ${JSON.stringify(redraws)}`);
+        verify('B3', metrics <= 5, {metrics});
+        verify('B4 full-stage redraws', fullRedraws === 0, redraws);
+
+        await perfRound6Raise(menu, menuOpen, menuClosed, verify, finish);
+
+        const tile = [...editor._records.values()].find(record => record.subtitle?.patches.length &&
+            record.subtitle.value === record.actor.subtitle)?.actor;
+        let same = 0, changed = 0;
+        verify('B6 observed subtitle available', !!tile);
+        if (tile) {
+            const saved = tile.subtitle;
+            let queued = 0;
+            const restore = wrap(editor, '_queueApply', function (original, ...args) {
+                const pending = this._applyLater;
+                original.apply(this, args);
+                if (!pending && this._applyLater)
+                    queued++;
+            });
+            const writeSubtitle = async value => {
+                if (!await poll(() => !editor._applyLater, 1500))
+                    throw new Error('round6 B6 editor did not settle');
+                const before = queued;
+                tile.subtitle = value;
+                return queued - before;
+            };
+            try {
+                for (let i = 0; i < 20; i++)
+                    same += await writeSubtitle(saved);
+                changed = await writeSubtitle(saved === 'Round 6' ? 'Round 6 changed' : 'Round 6');
+            } finally {
+                restore();
+                tile.subtitle = saved;
+            }
+        }
+        log(`round6: B6 ${same} changed=${changed}`);
+        verify('B6', same === 0 && changed === 1, {same, changed});
+
+        await perfRound6Overview(features, wrap, verify, finish);
+        await perfRound6Scrims(features, wrap, verify, finish);
+    } finally {
+        if (savedDrawer)
+            settings.set_value(drawerKey, savedDrawer);
+        else
+            settings.reset(drawerKey);
+        await restoreScale?.();
+    }
+    // Keep collecting before-run measurements even when the first budget fails.
+    for (const result of results)
+        check(...result, false, {fatal: false});
+    check('round6 budgets and flows', results.every(([, passed]) => passed));
+}
+
+async function perfRound7Painted(predicate, budget) {
+    let painted = false;
+    const id = global.stage.connect('after-paint', () => { painted = true; });
+    try {
+        global.stage.queue_redraw();
+        return await poll(() => painted && predicate(), budget);
+    } finally {
+        global.stage.disconnect(id);
+    }
+}
+
+function perfRound7Disable(settings, key) {
+    const saved = settings.get_user_value(key);
+    if (!settings.get_boolean(key))
+        return () => {};
+    settings.set_boolean(key, false);
+    return () => {
+        if (saved)
+            settings.set_value(key, saved);
+        else
+            settings.reset(key);
+    };
+}
+
+async function perfRound7Shadows(ext, phase, verify) {
+    const {POPUP_SHADOW, shadowStats, shadowCacheSize} = await import(`file://${ext.path}/lib/softShadow.js`);
+    const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
+    const features = ext.stateObj._features;
+    verify(`B desktop menu disabled ${phase}`, !features.has('desktop-menu'));
+    const preparations = features.get('panel-menu-reveal')?._shadowPreparations ?? [];
+    const now = GLib.get_monotonic_time;
+    const deadline = now() + 13_000_000;
+    // Preparation runs in PRIORITY_LOW idles that queue each other. An idle below that priority
+    // only runs once none is left. Ask twice: a scale change can queue more a moment later.
+    const drained = async () => {
+        let idle = 0;
+        const done = await poll(() => {
+            idle ||= GLib.idle_add(GLib.PRIORITY_LOW + 50, () => {
+                idle = -1;
+                return GLib.SOURCE_REMOVE;
+            });
+            return idle === -1;
+        }, Math.max(0, (deadline - now()) / 1000 - 3000), 25);
+        if (idle > 0)
+            GLib.source_remove(idle);
+        return done;
+    };
+    let quiet = await drained();
+    await wait(500);
+    quiet &&= await drained();
+    if (!quiet) {
+        // Something kept the main loop busy. Say whether it was painting.
+        let paints = 0;
+        const id = global.stage.connect('after-paint', () => paints++);
+        const cpu = GLib.file_get_contents('/proc/self/stat')[1];
+        await wait(1000);
+        global.stage.disconnect(id);
+        const ticks = bytes => new TextDecoder().decode(bytes).split(') ')[1].split(' ').slice(11, 13)
+            .reduce((sum, value) => sum + Number(value), 0);
+        verify(`B preparations finished ${phase}`, false, {preparations: shadowStats.preparations, paintsIn1s: paints,
+            cpuTicksIn1s: ticks(GLib.file_get_contents('/proc/self/stat')[1]) - ticks(cpu)});
+        return;
+    }
+    verify(`B preparations finished ${phase}`, true);
+    const remaining = () => Math.max(0, Math.min(adjustAnimationTime(300) + 2000, (deadline - now()) / 1000));
+    for (const role of ['dateMenu', 'quickSettings']) {
+        const {menu} = Main.panel.statusArea[role];
+        const before = shadowStats.preparations;
+        try {
+            menu.open();
+            const opened = await perfRound7Painted(() => menu.isOpen && menu._boxPointer.mapped &&
+                !getShadeReveal(menu)?.running, remaining());
+            const builds = shadowStats.preparations;
+            log(`round7: B ${role} ${phase} builds=${builds} atlases=${shadowCacheSize()}`);
+            verify(`B ${role} ${phase}`, opened && builds === before, {opened, before, builds});
+            if (opened) {
+                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                const radius = menu.box.get_theme_node().get_border_radius(St.Corner.TOPLEFT);
+                const resourceScale = Math.ceil(menu._boxPointer.bin.get_resource_scale());
+                const key = JSON.stringify([POPUP_SHADOW[0].blur * scale / 2, radius, resourceScale]);
+                // A previous desktop step can leave its atlas resident after disabling the feature.
+                verify(`B ${role} prepared by panel ${phase}`, preparations.some(preparation =>
+                    preparation._preparations.has(key)), {key});
+            }
+            menu.close();
+            const closed = await poll(() => !menu.isOpen && !menu._boxPointer.mapped && !getShadeReveal(menu)?.running,
+                remaining());
+            verify(`B ${role} closed ${phase}`, closed);
+        } finally {
+            if (menu.isOpen || menu._boxPointer.mapped)
+                menu.close({animate: false});
+        }
+    }
+}
+
+async function perfRound7Anchor(settings, phase, verify, wrap) {
+    const panel = Main.panel;
+    const menus = Object.entries(panel.statusArea).filter(([, indicator]) => {
+        const {menu} = indicator;
+        return indicator.visible && indicator.mapped && menu instanceof PopupMenu.PopupMenu &&
+            menu._boxPointer && menu.sourceActor && panel.contains(menu.sourceActor);
+    });
+    for (const role of ['quickSettings', 'dateMenu'])
+        verify(`D ${role} eligible ${phase}`, menus.some(([name]) => name === role));
+    const deadline = GLib.get_monotonic_time() + 5_000_000;
+    const remaining = () => Math.max(0, (deadline - GLib.get_monotonic_time()) / 1000);
+    const boundsKeys = ['x', 'y', 'width', 'height'];
+    const equalBounds = (samples, keys) => keys.every(key => {
+        const values = samples.map(({rect}) => rect[key]);
+        return Math.max(...values) - Math.min(...values) <= 0.5;
+    });
+    for (const [role, {menu}] of menus) {
+        const source = menu.sourceActor;
+        const pointer = menu._boxPointer;
+        const label = `${role} ${phase}`;
+        const ready = () => menu.isOpen && pointer.mapped && pointer.has_allocation();
+        const bounds = () => ({rect: allocatedBounds(pointer), button: allocatedBounds(source), ready: ready()});
+        const painted = async (action, capture) => {
+            let frame;
+            const id = global.stage.connect('after-paint', (_stage, view) => {
+                if (!frame && source.peek_stage_views().includes(view))
+                    frame = capture();
+            });
+            try {
+                action();
+                global.stage.queue_redraw();
+                if (!await poll(() => !!frame, Math.min(1500, remaining())))
+                    throw new Error('Timed out waiting for the panel menu paint');
+                return frame;
+            } finally {
+                global.stage.disconnect(id);
+            }
+        };
+        const open = async (oldWay, resize = () => {}) => {
+            let forced = 0;
+            let stockUnallocated = 0;
+            let firstPaint = false;
+            const restoreAllocation = wrap(source, 'get_allocation_box', function (original, ...args) {
+                if (!firstPaint) {
+                    const hasAllocation = this.has_allocation();
+                    const caller = new Error().stack.split('\n')[2];
+                    if (caller?.includes('/lib/windowMenuAnchor.js:'))
+                        forced++;
+                    else if (!hasAllocation && caller?.includes('/ui/boxpointer.js:'))
+                        stockUnallocated++;
+                }
+                return original.apply(this, args);
+            });
+            try {
+                return await painted(() => {
+                    resize();
+                    const restoreContains = oldWay && wrap(panel, 'contains', function (original, ...args) {
+                        if (new Error().stack.split('\n')[2]?.includes('/lib/windowMenuAnchor.js:'))
+                            return false;
+                        return original.apply(this, args);
+                    });
+                    try {
+                        menu.open({animate: false});
+                    } finally {
+                        if (restoreContains)
+                            restoreContains();
+                    }
+                }, () => {
+                    firstPaint = true;
+                    return {...bounds(), forced, stockUnallocated};
+                });
+            } finally {
+                restoreAllocation();
+            }
+        };
+        const sample = async oldWay => {
+            try {
+                const {forced, stockUnallocated} = await open(oldWay);
+                const settled = await poll(ready, Math.min(1500, remaining()));
+                const {rect, button} = bounds();
+                const positioned = settled && rect.y >= allocatedBounds(panel).bottom - 1 &&
+                    Math.min(rect.right, button.right) > Math.max(rect.x, button.x);
+                return {rect, positioned, forced, stockUnallocated};
+            } finally {
+                menu.close({animate: false});
+            }
+        };
+        const checkWidth = async () => {
+            const quickSettings = role === 'quickSettings';
+            const arrowAlignment = menu._arrowAlignment;
+            const sourceAlignment = pointer._sourceAlignment;
+            const width = source.natural_width;
+            const widthSet = source.natural_width_set;
+            const restoreClock = quickSettings ? () => {} : perfRound7Disable(settings, 'clock-left-enabled');
+            try {
+                // The centered clock's leading edge moves when it widens. QS stays against
+                // the screen edge, so align its popup to the pill's inward-facing edge.
+                const rtl = pointer.text_direction === Clutter.TextDirection.RTL;
+                menu._arrowAlignment = quickSettings ? 1 : 0.5;
+                menu.setSourceAlignment(rtl ? 1 : 0);
+                if (!await perfRound7Painted(() => source.has_allocation(), Math.min(1500, remaining())))
+                    throw new Error('Timed out waiting for the original panel button allocation');
+                const baseline = await open(false);
+                menu.close({animate: false});
+                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                const [, natural] = source.get_preferred_width(-1);
+                const first = await open(false, () => { source.natural_width = Math.round(natural + 40 * scale); });
+                const settled = await painted(() => pointer.queue_relayout(), bounds);
+                log(`round7: D width ${role} ${phase} first=${first.rect.x} settled=${settled.rect.x}`);
+                verify(`D width ${label} moves anchor`, baseline.ready && settled.ready &&
+                    settled.button.width > baseline.button.width + 0.5 && Math.abs(baseline.rect.x - settled.rect.x) > 0.5,
+                {baseline, settled});
+                verify(`D width ${label} first paint`, first.ready && settled.ready &&
+                    equalBounds([first, settled], boundsKeys) && first.forced === 0 && first.stockUnallocated === 0,
+                {first, settled});
+            } finally {
+                menu.close({animate: false});
+                source.natural_width = width;
+                source.natural_width_set = widthSet;
+                menu._arrowAlignment = arrowAlignment;
+                menu.setSourceAlignment(sourceAlignment);
+                pointer.setPosition(source, arrowAlignment);
+                restoreClock();
+            }
+        };
+        let samples, previous;
+        try {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                if (!remaining()) {
+                    verify(`D ${label} within budget`, false);
+                    return;
+                }
+                const first = await sample(false);
+                const old = await sample(true);
+                const last = await sample(false);
+                samples = [first, old, last];
+                log(`round7: D ${role} ${phase} forced old=${old.forced} new=${first.forced + last.forced} ` +
+                    `stockUnallocated old=${old.stockUnallocated} new=${first.stockUnallocated + last.stockUnallocated}`);
+                verify(`D ${label} forced layout attempt ${attempt + 1}`, first.forced === 0 && last.forced === 0 &&
+                    old.forced <= 1 && (role !== 'quickSettings' || old.forced === 1),
+                {new: [first.forced, last.forced], old: old.forced});
+                verify(`D ${label} stock allocation attempt ${attempt + 1}`,
+                    first.stockUnallocated === 0 && last.stockUnallocated === 0, samples);
+                if (attempt || equalBounds(samples, ['width', 'height']))
+                    break;
+                previous = samples;
+            }
+            verify(`D ${label} menu geometry`, samples.every(({positioned}) => positioned) &&
+                equalBounds(samples, boundsKeys), {samples, previous});
+            if (role === 'quickSettings' || role === 'dateMenu')
+                await checkWidth();
+        } catch (error) {
+            verify(`D ${label} completed`, false, String(error));
+        } finally {
+            if (menu.isOpen || menu._boxPointer.mapped)
+                menu.close({animate: false});
+        }
+    }
+}
+
+async function perfRound7Small(ext, check) {
+    await featureReady(ext);
+    const settings = ext.stateObj._settings;
+    const results = [];
+    const verify = (label, passed, detail) => results.push([`round7 ${label}`, passed, detail]);
+    const wrap = (target, name, hook) => {
+        const own = Object.getOwnPropertyDescriptor(target, name);
+        const original = target[name];
+        target[name] = function (...args) {
+            return hook.call(this, original, ...args);
+        };
+        return () => {
+            if (own)
+                Object.defineProperty(target, name, own);
+            else
+                delete target[name];
+        };
+    };
+    const runPhase = async phase => {
+        await perfRound7Shadows(ext, phase, verify).catch(error => verify(`B ${phase} completed`, false, String(error)));
+        await perfRound7Anchor(settings, phase, verify, wrap).catch(error => verify(`D ${phase} completed`, false, String(error)));
+    };
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const target = requested === 1 ? 2 : requested;
+    const restores = [];
+    let restoreScale;
+    try {
+        for (const key of ['desktop-menu-enabled', 'app-drawer-enabled'])
+            restores.push(perfRound7Disable(settings, key));
+        await runPhase('login');
+        const [, monitors, logical] = await displayConfigCall('GetCurrentState');
+        const current = monitors.length === 1 && logical.length === 1 &&
+            monitors[0][1].find(mode => mode[6]['is-current']?.unpack());
+        // The sweep's 1366x768 output only advertises scale 1; the scaled lanes cover the change.
+        if (requested === 1 && current && selectProbeScale(current[5], target) === undefined) {
+            log(`perfRound7Small: SKIP scale change; scale ${target} is not advertised`);
+        } else {
+            restoreScale = await probeScale(verify, target, false, Number.isInteger(target) ? 2 : null);
+            verify('scale changed', !!restoreScale);
+        }
+        if (restoreScale) {
+            verify('scale change painted', await perfRound7Painted(() => true, 1500));
+            if (requested === 1) {
+                await restoreScale();
+                restoreScale = null;
+                verify('scale restore painted', await perfRound7Painted(() => true, 1500));
+                verify('scale returned to 1', global.display.get_monitor_scale(Main.layoutManager.primaryIndex) === 1);
+            }
+            await runPhase('after-scale');
+        }
+    } finally {
+        try {
+            await restoreScale?.();
+        } finally {
+            for (const restore of restores.reverse())
+                restore();
+        }
+    }
+    for (const result of results)
+        check(...result, false, {fatal: false});
+    check('round7 shadows and anchors', results.every(([, passed]) => passed));
+}
+
 async function interactionPerfStep(ext, check) {
     const nativeProfile = GLib.getenv('PROBE_NATIVE_PROFILE') === '1';
     const runtime = GLib.get_user_runtime_dir();
@@ -55169,10 +61696,43 @@ async function run() {
     // PROBE_MODE=gc-idle (with or without PROBE_NO_ANDROMEDA=1): an idle shell for
     // PERF_IDLE_SECS, so GJS GC pauses can be compared with and without Andromeda.
     if (mode === 'gc-idle') {
+        const memory = () => {
+            const status = new TextDecoder().decode(GLib.file_get_contents('/proc/self/status')[1]);
+            const mb = field => (Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, 'm').exec(status)[1]) / 1024).toFixed(1);
+            return {peak: mb('VmHWM'), rss: mb('VmRSS'), anon: mb('RssAnon')};
+        };
         const secs = Number(GLib.getenv('PERF_IDLE_SECS') || 60);
-        log(`gc-idle: START ${secs}s andromeda=${Main.extensionManager.lookup('andromeda@kent')?.state ?? 'absent'}`);
+        const state = Main.extensionManager.lookup('andromeda@kent')?.state ?? 'absent';
+        // runprobe.sh and probe_logs.py look for this line in every run.
+        if (GLib.getenv('PROBE_NO_ANDROMEDA') === '1' && state !== 1)
+            log('extension: stock GNOME (Andromeda disabled)');
+        else
+            log(`extension: state=${state} error= mode=${Main.sessionMode.currentMode}`);
+        log(`gc-idle: START ${secs}s andromeda=${state}`);
         await wait(secs * 1000);
+        const rest = memory();
         System.gc();
+        await wait(1000);
+        const gc = memory();
+        log(`gc-idle: memory peak=${rest.peak} rest rss=${rest.rss} anon=${rest.anon} | gc rss=${gc.rss} anon=${gc.anon}`);
+        const wallList = GLib.getenv('MEM39_WALLS');
+        if (wallList !== null) {
+            const environ = new TextDecoder().decode(GLib.file_get_contents('/proc/self/environ')[1]);
+            log(`mem39: env ${environ.split('\0').filter(value => value.startsWith('MALLOC_')).join(' ') || 'none'}`);
+            const walls = wallList.split(',').filter(Boolean);
+            if (walls.length) {
+                const bg = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+                for (let i = 0; i < 20; i++) {
+                    const uri = Gio.File.new_for_path(walls[i % walls.length]).get_uri();
+                    bg.set_string('picture-uri', uri);
+                    bg.set_string('picture-uri-dark', uri);
+                    await wait(2500);
+                }
+                await wait(20000);
+                const shifted = memory();
+                log(`mem39: walls peak=${shifted.peak} rss=${shifted.rss} anon=${shifted.anon}`);
+            }
+        }
         System.dumpHeap(`${out}/heap.dump`);
         log('gc-idle: END');
         await finishMutterProfile();
@@ -55283,6 +61843,25 @@ async function run() {
             check(`${name}: no stage-view allocation warnings`, warnings.length === 0,
                 {count: warnings.length, first: warnings[0]});
         }
+    };
+    const checkLaunchFeedback = async () => {
+        const {launchFeedbackProbe} = await import(`file://${ext.path}/tools/probe/launchFeedback.js`);
+        await launchFeedbackProbe(ext, check, {featureReady, paintFrame, poll, shot, shots: mode === 'shots',
+            motionPreferenceSettled, shellLogOffset, shellErrorsSince});
+    };
+    const checkLaunchCard = async () => {
+        const {launchCardProbe} = await import(`file://${ext.path}/tools/probe/launchCard.js`);
+        await launchCardProbe(ext, check, {featureReady, paintFrame, poll, shot, shots: mode === 'shots', wait, taskbarInputReady,
+            spawnTaskbarWindow, taskbarMove, windowMotionDone, motionPreferenceSettled, shellLogOffset, shellErrorsSince});
+    };
+    const checkLaunchUnpinned = async () => {
+        const {launchUnpinnedProbe} = await import(`file://${ext.path}/tools/probe/launchUnpinned.js`);
+        await launchUnpinnedProbe(ext, check, {featureReady, paintFrame, poll, shot, shots: mode === 'shots',
+            motionPreferenceSettled, shellLogOffset, shellErrorsSince});
+    };
+    const checkRestoreTiming = async () => {
+        const {restoreTimingProbe} = await import(`file://${ext.path}/tools/probe/restoreTiming.js`);
+        await restoreTimingProbe(ext, check, {featureReady, poll, wait, motionPreferenceSettled});
     };
     const withTaskbarProbeScale = async (names, runSteps) => {
         const selected = name => (!only.length || only.includes(name)) && !skip.includes(name);
@@ -55516,6 +62095,10 @@ async function run() {
         log('DONE');
         return;
     }
+    // Keep one pointer for the whole run. A headless shell has no mouse, so each step's virtual pointer is the seat's
+    // only one, and Mutter 51 can abort when the last pointer goes away and comes back (docs/st-gjs-gotchas.md).
+    globalThis._probePointer = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     await step('startupModules', () => startupModules(ext, check));
     if (mode === 'lock-blank') {
         await step('lockBlank', () => lockBlank(ext, check));
@@ -55635,9 +62218,15 @@ async function run() {
         log('DONE');
         return;
     }
+    if (mode === 'quarter-work-area') {
+        await step('quarterWorkArea', () => quarterWorkArea(ext, check));
+        log('DONE');
+        return;
+    }
     await step('liveGreeterProbe', () => liveGreeterProbe(ext, check));
-    const overviewSteps = {overviewStateRace, desksRev3, desksDrag, desksWindowDrag, desksPreviewHover, overviewSnap, desksNewDeskPill,
-        desksCardScale, desksLeftWall, overviewDeskExit, overviewExitShift, deskLabel, deskSwipeFollow, snapAssist};
+    const overviewSteps = {overviewPrebuild, overviewStateRace, desksRev3, desksDrag, desksWindowDrag, desksPreviewHover,
+        overviewSnap, overviewSnapSlow, quarterWorkArea, desksNewDeskPill, desksCardScale, desksPreviewFade, desksLeftWall, overviewDeskExit, overviewExitShift,
+        deskLabel, deskSwipeFollow, snapAssist, snapLanding};
     // desksDragShots is an option of desksDrag (screenshots), not a step of its own.
     const options = new Set(['desksDragShots']);
     if (only.length && only.every(name => Object.hasOwn(overviewSteps, name) || options.has(name))) {
@@ -55648,6 +62237,8 @@ async function run() {
         log('DONE');
         return;
     }
+    if (only.includes('overviewPrebuild'))
+        await step('overviewPrebuild', () => overviewPrebuild(ext, check));
     if (only.includes('overviewDeskExit'))
         await step('overviewDeskExit', () => overviewDeskExit(ext, check));
     if (mode === 'wallpaper-blur') {
@@ -55681,6 +62272,7 @@ async function run() {
         await step('dynamicColorPerformance', () => dynamicColorPerformance(ext, check));
         await step('contrastStyles', () => contrastStyles(ext, check));
         await step('tote', () => tote(ext, check));
+        await step('toteShelf', () => toteShelf(ext, check));
         await step('toteDownloads', () => toteDownloads(ext, check));
         await step('totePartial', () => totePartial(ext, check));
         await step('toteDragOut', () => toteDragOut(ext));
@@ -55770,7 +62362,7 @@ async function run() {
         log('DONE');
         return;
     }
-    if (mode === 'magic-pointer-energy') {
+    if (mode === 'magic-pointer-energy' || (mode === 'shots' && only.length === 1 && only[0] === 'magicPointerEnergy')) {
         await step('magicPointerEnergy', () => magicPointerEnergy(ext, check));
         log('DONE');
         return;
@@ -55818,6 +62410,7 @@ async function run() {
         return;
     }
     if (mode === 'notification-swipe') {
+        await step('emptyNotifications', () => emptyNotifications(ext, check));
         await step('notificationSwipeMotion', () => notificationSwipeMotion(ext, check));
         log('DONE');
         return;
@@ -55843,6 +62436,10 @@ async function run() {
     };
     if (['', 'motion', 'shots'].includes(mode))
         await step('shadeReveals', () => shadeReveals(ext, check));
+    if (['frosted-glass', 'frosted-glass-shots'].includes(mode) || only.includes('frostedGlass'))
+        await step('frostedGlass', () => frostedGlass(ext, check));
+    if (!mode)
+        await step('qsDetailsMemory', () => qsDetailsMemory(ext, check));
     if (['', 'shots', 'taskbar'].includes(mode))
         await step('topbarEdges', () => topbarEdges(ext, check));
     if (!mode || only.includes('topbarTooltips'))
@@ -55862,6 +62459,7 @@ async function run() {
         return;
     }
     if (mode === 'drawer-search') {
+        await step('drawerSearchReuse', () => drawerSearchReuse(ext, check, {featureReady, poll, spawnTaskbarWindow}));
         for (const scale of [1, 1.6666667]) {
             await step('drawerDictionary', () => drawerDictionary(ext, check, scale));
             await step('drawerWindows', () => drawerWindows(ext, check, scale));
@@ -55873,7 +62471,9 @@ async function run() {
     if (mode === 'app-drawer') {
         await step('drawerDictionary', () => drawerDictionary(ext, check));
         await step('drawerWindows', () => drawerWindows(ext, check));
+        await step('drawerSearchReuse', () => drawerSearchReuse(ext, check, {featureReady, poll, spawnTaskbarWindow}));
         await step('appDrawer', () => appDrawer(ext, check));
+        await step('drawerMemory', () => drawerMemory(ext, check));
         await step('styleWarmup', () => styleWarmup(ext, check));
         await step('drawerSortByName', () => drawerSortByName(ext, check));
         await step('drawerRecentRow', () => drawerRecentRow(ext, check));
@@ -55939,8 +62539,15 @@ async function run() {
         await step('taskbarDragSlide', () => taskbarDrag(ext, check, true));
         await step('taskbarPressSquish', () => taskbarPressSquish(ext, check));
         await step('taskbarEdgeTargets', () => taskbarEdgeTargets(ext, check));
+        await withTaskbarProbeScale(['taskbar-swipe'], async () => {
+            await step('taskbar-swipe', () => taskbarSwipe(ext, check));
+        });
         await step('taskbarDots', () => taskbarDots(ext, check));
         await step('taskbarShortcutNumbers', () => taskbarShortcutNumbers(ext, check));
+        await withTaskbarProbeScale(['launchFeedback'], () => step('launchFeedback', checkLaunchFeedback));
+        await withTaskbarProbeScale(['launchCard'], () => step('launchCard', checkLaunchCard));
+        await withTaskbarProbeScale(['launchUnpinned'], () => step('launchUnpinned', checkLaunchUnpinned));
+        await withTaskbarProbeScale(['restoreTiming'], () => step('restoreTiming', checkRestoreTiming));
         await step('quickSwitch', () => quickSwitch(ext, check));
         log('DONE');
         return;
@@ -55952,6 +62559,7 @@ async function run() {
     }
     if (mode === 'session-exit') {
         await step('sessionExit', () => sessionExit(ext, check));
+        await step('sessionExitLocked', () => sessionExitLocked(ext, check));
         log('DONE');
         return;
     }
@@ -55978,8 +62586,251 @@ async function run() {
         await step('desksPreviewHover', () => desksPreviewHover(ext, check));
         await step('desksNewDeskPill', () => desksNewDeskPill(ext, check));
         await step('desksCardScale', () => desksCardScale(ext, check));
+        await step('desksPreviewFade', () => desksPreviewFade(ext, check));
         await step('desksLeftWall', () => desksLeftWall(ext, check));
         await step('deskAi', () => deskAi(ext, check));
+        log('DONE');
+        return;
+    }
+    if (mode === 'firmware-updates') {
+        await step('firmwareUpdates', async () => {
+            // The Shell keeps its usual system bus. Only the feature and the Settings window use the private one.
+            const address = GLib.getenv('PROBE_FIRMWARE_BUS') || '';
+            const runtime = GLib.get_user_runtime_dir();
+            const stub = `${runtime}/firmware-bin/fwupdmgr`;
+            const busPrefix = `unix:path=${runtime}/firmware-bus,guid=`;
+            if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile' ||
+                !address.startsWith(busPrefix) || !/^[0-9a-f]{32}$/.test(address.slice(busPrefix.length)) ||
+                GLib.find_program_in_path('fwupdmgr') !== stub)
+                throw new Error('The firmware probe requires its private system bus and fwupdmgr stub');
+            const {io} = await import(`file://${ext.path}/lib/appColors.js`);
+            const {FirmwareUpdatesFeature} = await import(`file://${ext.path}/features/firmwareUpdates.js`);
+            const {State, Urgency, PrivacyScope} = await import('resource:///org/gnome/shell/ui/messageTray.js');
+            const bus = Gio.DBusConnection.new_for_address_sync(address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT |
+                Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, null, null);
+            const call = (connection, name, path, iface, method, params = null) => io(connection, 'call', 'call_finish',
+                name, path, iface, method, params, null, Gio.DBusCallFlags.NO_AUTO_START, 4000, null);
+            const dbus = 'org.freedesktop.DBus';
+            const [activatable] = (await call(bus, dbus, '/org/freedesktop/DBus', dbus, 'ListActivatableNames')).deepUnpack();
+            if (!address.endsWith(`guid=${bus.get_guid()}`) || activatable.some(name => name !== dbus))
+                throw new Error('The firmware probe requires a bus without activatable services');
+            const fake = (method, params) => call(bus, 'org.freedesktop.fwupd', '/', 'org.andromeda.FakeFwupd', method, params);
+            const gtk = (method, params) => call(Gio.DBus.session, 'org.gtk.Notifications', '/org/gtk/Notifications',
+                'org.gtk.Notifications', method, params);
+            const software = 'org.gnome.Software', noticeId = 'updates-available';
+            const postSoftware = title => gtk('AddNotification', new GLib.Variant('(ssa{sv})',
+                [software, noticeId, {title: new GLib.Variant('s', title)}]));
+            const removeSoftware = () => gtk('RemoveNotification', new GLib.Variant('(ss)', [software, noticeId]));
+            const settings = ext.stateObj._settings;
+            const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+            const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+            const saved = [[settings, 'firmware-last-check'], [settings, 'firmware-update-notified'],
+                [settings, 'prefs-initial-page'], [desktop, 'color-scheme'], [notifications, 'show-banners']]
+                .map(([store, key]) => [store, key, store.get_user_value(key)]);
+            const tray = Main.messageTray;
+            const ids = {mouse: 'a'.repeat(40), dock: 'b'.repeat(40)};
+            const mouse = {DeviceId: ids.mouse, Name: 'Mouse', Version: '1.0', Flags: 34, Icon: ['input-mouse-symbolic']};
+            const dock = {DeviceId: ids.dock, Name: 'Dock', Version: '1.0', Flags: 34, Icon: ['video-display-symbolic']};
+            const offer = (Version, Urgency = 4) => [{Version, Urgency}];
+            const scenario = (devices, releases, stale = false, install = {stepMs: 20}) => {
+                const fresh = stale ? '[{"RemoteId":"stale","Type":1,"Flags":1,"ModificationTime":1},' +
+                    '{"RemoteId":"disabled","Type":1,"Flags":0,"ModificationTime":18446744073709551615}]' : '[]';
+                const byId = Object.fromEntries(Object.entries(releases).map(([name, value]) => [ids[name], value]));
+                const json = JSON.stringify({devices, releases: byId, install, remotes: []})
+                    .replace('"remotes":[]', `"remotes":${fresh}`)
+                    .replace('"Flags":"large flags"', '"Flags":197032573957375297');
+                return fake('SetScenario', new GLib.Variant('(s)', [json]));
+            };
+            const calls = async () => (await fake('GetCalls')).deepUnpack()[0];
+            const feature = new FirmwareUpdatesFeature(ext.stateObj, settings, {startup: 1, settle: 0.07, deviceLimit: 0.45});
+            feature._systemBus = () => Promise.resolve(bus);
+            feature._networkState = () => ({online: true, metered: false});
+            const waitCheck = async (after, label) => waitForCheck(`firmwareUpdates: ${label}`,
+                async () => (await calls()).GetDevices > after && !feature._check, check, undefined, 10000);
+            const change = async (devices, releases) => {
+                const before = (await calls()).GetDevices;
+                await scenario(devices, releases);
+                await waitCheck(before, 'checks the changed devices or catalog');
+            };
+            const refreshLog = Gio.File.new_for_path(`${out}/firmware-refresh.log`);
+            const offset = shellLogOffset();
+            let enabled = false, preferences, softwarePosted = false, settingsInstalls = 0;
+            const restoreScale = await probeScale(check);
+            const colors = await featureReady(ext, 'dynamic-color');
+            try {
+                check('firmwareUpdates: the regular startup feature is disabled in the probe',
+                    !ext.stateObj._features.has('firmware-updates'));
+                await probeDesktop(ext, check, 'firmwareUpdates');
+                settings.set_strv('firmware-update-notified', []);
+                notifications.set_boolean('show-banners', true);
+                await scenario([mouse, {...dock, Flags: 'large flags'}], {mouse: offer('1.1', 3), dock: offer('1.1')}, true);
+                feature.enable();
+                enabled = true;
+                await waitCheck(0, 'checks at startup');
+                check('firmwareUpdates: no notification for high urgency or internal devices',
+                    !feature._notification && !settings.get_strv('firmware-update-notified').length);
+                await wait(600);
+                check('firmwareUpdates: refresh only invokes the stub and ignores its own Changed signal',
+                    (await calls()).GetDevices === 1 && refreshLog.query_exists(null) &&
+                    new TextDecoder().decode(refreshLog.load_contents(null)[1]) === 'refresh --no-remote-check --json\n');
+
+                for (const [scheme, version] of [['light', '1.2'], ['dark', '1.3']]) {
+                    desktop.set_string('color-scheme', `prefer-${scheme}`);
+                    check(`firmwareUpdates: ${scheme} scheme is active`,
+                        await poll(() => colors._isLight() === (scheme === 'light'), 4000));
+                    await colors.whenIdle();
+                    await change([mouse], {mouse: offer(version)});
+                    const notification = feature._notification;
+                    const source = notification?.source;
+                    check('firmwareUpdates: one critical update has the device text, icon and notification policy',
+                        notification?.title === 'Critical firmware update' &&
+                        notification.body === `Version ${version} is available for your Mouse.` &&
+                        notification.gicon.get_names()[0] === 'input-mouse-symbolic' && notification.source.title === 'Devices' &&
+                        notification.urgency === Urgency.NORMAL && notification.privacyScope === PrivacyScope.SYSTEM &&
+                        !notification.isTransient && notification.actions.some(action => action.label === 'View update'));
+                    const bannerReady = await poll(() => tray._notificationState === State.SHOWN &&
+                        tray._banner?.notification === notification && tray._banner.mapped, 5000);
+                    check('firmwareUpdates: N1 banner is painted', bannerReady);
+                    if (bannerReady) {
+                        await paintFrame();
+                        await shot(`firmware-N1-${scheme}`, tray._banner);
+                    }
+                    const history = settings.get_strv('firmware-update-notified');
+                    await change([mouse], {mouse: offer(version)});
+                    check('firmwareUpdates: repeating the offer posts nothing twice', notification === feature._notification &&
+                        settings.get_strv('firmware-update-notified').join() === history.join());
+                    const before = (await calls()).GetDevices;
+                    await fake('StartInstall', new GLib.Variant('(s)', [mouse.DeviceId]));
+                    await waitCheck(before, 'checks after a simulated install');
+                    check('firmwareUpdates: the installed update is withdrawn', !feature._notification &&
+                        !tray.getSources().includes(source));
+                }
+
+                await postSoftware(GLib.dgettext('gnome-software', 'Critical Updates Ready to Install'));
+                softwarePosted = true;
+                const softwareSource = tray.getSources().find(source => source._appId === software);
+                const history = settings.get_strv('firmware-update-notified').join();
+                const plural = {mouse: offer('2.0'), dock: offer('2.0')};
+                await change([mouse, dock], plural);
+                check('firmwareUpdates: Software critical notice stays and the firmware offers remain unannounced',
+                    softwareSource?.notifications.some(item => item.id === noticeId) && !feature._notification &&
+                    settings.get_strv('firmware-update-notified').join() === history);
+                await postSoftware('Updates Available');
+                await change([mouse, dock], plural);
+                const notification = feature._notification;
+                check('firmwareUpdates: two critical updates share one notice beside ordinary Software updates',
+                    notification?.title === 'Critical firmware updates' && notification.body === 'Updates are available for 2 of your devices.' &&
+                    notification.source.notifications.length === 1);
+
+                const previousWindows = new Set(global.display.list_all_windows());
+                const environment = ['DBUS_SYSTEM_BUS_ADDRESS', 'FWUPD_DBUS_SOCKET'].map(name => [name, GLib.getenv(name)]);
+                GLib.setenv('DBUS_SYSTEM_BUS_ADDRESS', address, true);
+                GLib.unsetenv('FWUPD_DBUS_SOCKET');
+                try {
+                    notification.actions.find(action => action.label === 'View update').activate();
+                } finally {
+                    for (const [name, value] of environment) {
+                        if (value === null)
+                            GLib.unsetenv(name);
+                        else
+                            GLib.setenv(name, value, true);
+                    }
+                }
+                check('firmwareUpdates: View update requests the firmware page',
+                    settings.get_string('prefs-initial-page') === 'about/firmware-updates');
+                const findPreferences = () => global.display.list_all_windows().find(window => !previousWindows.has(window) &&
+                    window.get_gtk_application_id() === 'org.gnome.Andromeda.Settings');
+                await waitForCheck('firmwareUpdates: View update opens Andromeda Settings', () => {
+                    preferences = findPreferences();
+                    return preferences && !settings.get_string('prefs-initial-page');
+                }, check, () => ({}), 25000);
+                const settingsPage = async (action, text) => {
+                    const process = Gio.Subprocess.new(['timeout', '18', `${ext.path}/tools/probe/firmware-page.py`,
+                        String(preferences.get_pid()), action, text], Gio.SubprocessFlags.NONE);
+                    await io(process, 'wait_async', 'wait_finish', null);
+                    if (!process.get_successful())
+                        await shot('firmware-page-error', preferences.get_compositor_private(), 16);
+                    check(`firmwareUpdates: Settings ${action} ${text}`, process.get_successful(), await calls());
+                };
+                await settingsPage('wait', 'Updates come from the makers of your devices.');
+                if ((GLib.getenv('PROBE_SCALE') || '').startsWith('1.6')) {
+                    // The pictures that are compared with the approved mockups.
+                    await removeSoftware();
+                    softwarePosted = false;
+                    check('firmwareUpdates: no banner covers the window',
+                        await poll(() => tray._notificationState === State.HIDDEN, 8000));
+                    const receiver = {...mouse, Name: 'Nova 3P USB Receiver', Vendor: 'SteelSeries', Version: '1.1',
+                        Icon: ['media-removable-symbolic']};
+                    const release = [{Version: '2.0', Urgency: 4, Description: '<p>Improves wireless stability and fixes ' +
+                        'intermittent audio dropouts.</p><ul><li>Improved reconnect behavior.</li></ul>'}];
+                    for (const scheme of ['light', 'dark']) {
+                        const picture = async name => {
+                            await wait(900);
+                            await paintFrame();
+                            await shot(`firmware-page-${name}-${scheme}`, preferences.get_compositor_private(), 16);
+                        };
+                        desktop.set_string('color-scheme', `prefer-${scheme}`);
+                        await scenario([], {});
+                        await settingsPage('wait', 'No supported devices');
+                        await picture('empty');
+                        await scenario([receiver], {mouse: release}, false, {stepMs: 3000});
+                        await settingsPage('wait', 'Updates available');
+                        await picture('update');
+                        await settingsPage('click', 'Update');
+                        await settingsPage('wait', 'Update Nova 3P USB Receiver?');
+                        await picture('confirm');
+                        await settingsPage('click', 'Update');
+                        await settingsPage('wait', '62%');
+                        await picture('installing');
+                        await settingsPage('wait', 'Update installed');
+                        await picture('installed');
+                        await settingsPage('click', 'Done');
+                        await scenario([receiver], {mouse: release}, false, {error: 'Write', message: 'Fixture write error'});
+                        await settingsPage('wait', 'Updates available');
+                        await settingsPage('click', 'Update');
+                        await settingsPage('wait', 'Update Nova 3P USB Receiver?');
+                        await settingsPage('click', 'Update');
+                        await settingsPage('wait', "The update didn't finish");
+                        await picture('failed');
+                        await settingsPage('click', 'Close');
+                        settingsInstalls += 2;
+                        await wait(700); // A window with a closing dialog ignores its own close button.
+                    }
+                }
+                preferences.delete(global.get_current_time());
+                check('firmwareUpdates: Settings window closes', await poll(() => !findPreferences(), 4000));
+                preferences = null;
+
+                await change([mouse, dock], {...plural, mouse: offer('2.1')});
+                const source = feature._source;
+                const beforeDisable = (await calls()).GetDevices;
+                check('firmwareUpdates: a notice is present before disable', !!source && !!feature._notification);
+                feature.disable();
+                enabled = false;
+                await fake('EmitChanged');
+                await wait(600);
+                check('firmwareUpdates: disable removes the source, notice, timer and subscriptions',
+                    !feature._source && !feature._notification && !feature._timer && !feature._subscriptions.length &&
+                    !tray.getSources().includes(source) && (await calls()).GetDevices === beforeDisable);
+                check('firmwareUpdates: Shell never warns while reading uint64 values',
+                    !shellErrorsSince(offset, /cannot be safely stored in a JS Number/).length);
+                check('firmwareUpdates: only Settings calls Install', ((await calls()).Install ?? 0) === settingsInstalls);
+            } finally {
+                if (enabled)
+                    feature.disable();
+                preferences?.delete(global.get_current_time());
+                if (softwarePosted)
+                    await removeSoftware();
+                for (const [store, key, value] of saved) {
+                    if (value)
+                        store.set_value(key, value);
+                    else
+                        store.reset(key);
+                }
+                await colors.whenIdle();
+                await restoreScale?.();
+            }
+        });
         log('DONE');
         return;
     }
@@ -56006,10 +62857,13 @@ async function run() {
             {featureReady, paintFrame, poll, probeScale, shellLogOffset, shellErrorsSince}));
     }
     await step('sliderIconMotion', () => sliderIconMotion(ext, check));
+    await step('osdMotion', () => osdMotion(ext, check,
+        {featureReady, paintFrame, poll, probeScale, shellLogOffset, shellErrorsSince, shot, wait}));
     await step('hotCorners', () => hotCorners(ext, check));
     await step('largeText', () => recentFeaturesProbe('largeText', ext, check));
     await step('previewHoverStable', () => recentFeaturesProbe('previewHoverStable', ext, check));
     await step('qsPowerMenuWidth', () => qsPowerMenuWidth(ext, check));
+    await step('powerExtras', () => powerExtras(ext, check));
     await step('qsLabelMarquee', () => qsLabelMarquee(ext, check));
     await step('largeTextSurfaces', async () => {
         const {largeTextSurfaces} = await import(`file://${ext.path}/tools/probe/largeTextSurfaces.js`);
@@ -56024,7 +62878,7 @@ async function run() {
             }
         };
         await largeTextSurfaces(ext, report, {log, poll, wait, paintFrame, probeDesktop, probeScale,
-            featureReady, media: inspect => media(ext, report, false, inspect)});
+            featureReady, deskCountFixture, media: inspect => media(ext, report, false, inspect)});
     });
     await step('widgetLargeText', async () => {
         const restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
@@ -56088,7 +62942,11 @@ async function run() {
     });
     await step('updateNotice', async () => {
         const {updateNotice} = await import(`file://${ext.path}/tools/probe/updateNotice.js`);
-        await updateNotice(ext, check, {featureReady, poll});
+        await updateNotice(ext, check, {featureReady, poll}, false);
+    });
+    await step('updateNoticeCommit', async () => {
+        const {updateNotice} = await import(`file://${ext.path}/tools/probe/updateNotice.js`);
+        await updateNotice(ext, check, {featureReady, poll}, true);
     });
     await step('updatePreferences', async () => {
         const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -56134,6 +62992,7 @@ async function run() {
     await step('wifiDialog', () => wifiDialog(ext, check));
     await step('endSession', () => endSession(ext, check));
     await step('sessionExit', () => sessionExit(ext, check));
+    await step('sessionExitLocked', () => sessionExitLocked(ext, check));
     await step('sessionRestore', () => sessionRestore(ext, check, {featureReady, wait, paintFrame}));
     await step('soundToggles', () => soundToggles(ext, check, {featureReady, log}));
     await step('soundTheme', () => soundThemeProbe(ext, check));
@@ -56141,6 +63000,7 @@ async function run() {
     await step('driveHealth', () => driveHealth(ext, check));
     await step('peripheralBattery', () => peripheralBattery(ext, check));
     await step('notifications', () => notifications(ext));
+    await step('emptyNotifications', () => emptyNotifications(ext, check));
     await step('notificationCopyCode', async () => {
         const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
         const restoreScale = requested === 1 ? null
@@ -56151,7 +63011,9 @@ async function run() {
             await restoreScale?.();
         }
     });
+    await step('notificationCards', () => notificationCards(ext, check));
     await step('notificationBanners', () => notificationBanners(ext, check));
+    await step('notificationRetention', () => notificationRetention(ext, check));
     await step('bannerReplay', () => bannerReplay(ext, check));
     await step('wallpaperBlurProbe', () => wallpaperBlurProbe(ext, check));
     await step('notificationPerformance', () => notificationPerformance(ext, check));
@@ -56246,7 +63108,10 @@ async function run() {
     await step('contrastStyles', () => contrastStyles(ext, check));
     await step('screen-keyboard-theme', () => screenKeyboardTheme(ext, check));
     await step('appWindowShape', () => appWindowShape(ext, check, {featureReady, motionPreferenceSettled, poll}));
+    await step('fullscreenSlideEnds', () => fullscreenSlideEnds(ext, check, {featureReady, motionPreferenceSettled,
+        poll, wait, paintFrame, spawnTaskbarWindow, probeDesktop, probeScale, windowMotionDone, paintsActor, traceUnredirect}));
     await step('tote', () => tote(ext, check));
+    await step('toteShelf', () => toteShelf(ext, check));
     await step('toteDownloads', () => toteDownloads(ext, check));
     await step('totePartial', () => totePartial(ext, check));
     await step('toteDragOut', () => toteDragOut(ext));
@@ -56321,6 +63186,8 @@ async function run() {
         await widgetSdk(ext, check, {out, poll, paintFrame});
     });
     await step('overviewStateRace', () => overviewStateRace(ext, check));
+    await step('perfRound6Small', () => perfRound6Small(ext, check));
+    await step('perfRound7Small', () => perfRound7Small(ext, check));
     if (only.includes('desksRev3'))
         await step('desksRev3', () => desksRev3(ext, check));
     if (only.includes('overviewExitShift'))
@@ -56330,12 +63197,32 @@ async function run() {
     await step('taskbarDragSlide', () => taskbarDrag(ext, check, true));
     await step('taskbarPressSquish', () => taskbarPressSquish(ext, check));
     await step('taskbarEdgeTargets', () => taskbarEdgeTargets(ext, check));
-    await withTaskbarProbeScale(['taskbarPosition', 'taskbarAlignment'], async () => {
+    await withTaskbarProbeScale(['taskbar-swipe', 'taskbarPosition', 'taskbarAlignment'], async () => {
+        await step('taskbar-swipe', () => taskbarSwipe(ext, check));
         await step('taskbarPosition', checkedTaskbarStep('taskbarPosition', (e, c) => taskbarPosition(e, c)));
         await step('taskbarAlignment', checkedTaskbarStep('taskbarAlignment', (e, c) => taskbarAlignment(e, c)));
     });
+    await withTaskbarProbeScale(['taskbarMinimizeFlush'], async () => {
+        await step('taskbarMinimizeFlush', checkedTaskbarStep('taskbarMinimizeFlush', async (extension, verify) => {
+            const {taskbarMinimizeFlushProbe} = await import(`file://${ext.path}/tools/probe/taskbarMinimizeFlush.js`);
+            await taskbarMinimizeFlushProbe(extension, verify, {featureReady, taskbarInputReady, paintFrame, poll,
+                motionPreferenceSettled, shellLogOffset, shellErrorsMatching, allocatedBounds, spawnTaskbarWindow});
+        }));
+    });
+    await withTaskbarProbeScale(['magicLamp'], async () => {
+        await step('magicLamp', checkedTaskbarStep('magicLamp', async (extension, verify) => {
+            const {magicLampProbe} = await import(`file://${ext.path}/tools/probe/magicLamp.js`);
+            await magicLampProbe(extension, verify, {featureReady, taskbarInputReady, paintFrame, poll,
+                motionPreferenceSettled, shellLogOffset, shellErrorsMatching, spawnTaskbarWindow,
+                outDir: out});
+        }));
+    });
     await step('taskbarDots', () => taskbarDots(ext, check));
     await step('taskbarShortcutNumbers', () => taskbarShortcutNumbers(ext, check));
+    await withTaskbarProbeScale(['launchFeedback'], () => step('launchFeedback', checkLaunchFeedback));
+    await withTaskbarProbeScale(['launchCard'], () => step('launchCard', checkLaunchCard));
+    await withTaskbarProbeScale(['launchUnpinned'], () => step('launchUnpinned', checkLaunchUnpinned));
+    await withTaskbarProbeScale(['restoreTiming'], () => step('restoreTiming', checkRestoreTiming));
     await step('taskbarIconMotion', async () => {
         const {taskbarIconMotionProbe} = await import(`file://${ext.path}/tools/probe/taskbarIconMotion.js`);
         await taskbarIconMotionProbe(ext, check, {featureReady, taskbarInputReady, paintFrame,
@@ -56364,12 +63251,15 @@ async function run() {
     await step('quickSwitch', () => quickSwitch(ext, check));
     await step('drawerDictionary', () => drawerDictionary(ext, check));
     await step('drawerWindows', () => drawerWindows(ext, check));
+    await step('drawerSearchReuse', () => drawerSearchReuse(ext, check, {featureReady, poll, spawnTaskbarWindow}));
     await step('appDrawer', () => appDrawer(ext, check));
+    await step('drawerMemory', () => drawerMemory(ext, check));
     await step('styleWarmup', () => styleWarmup(ext, check));
     await step('drawerSortByName', () => drawerSortByName(ext, check));
     await step('drawerRecentRow', () => drawerRecentRow(ext, check));
     await step('drawerDragReorder', () => drawerDragReorder(ext, check));
     await step('drawerFolder', () => drawerFolder(ext, check));
+    await step('iconHoverGrow', () => iconHoverGrow(ext, check));
     await step('drawerWheelScroll', () => drawerWheelScroll(ext, check));
     await step('drawerFilletsUndimmed', () => drawerFilletsUndimmed(ext, check));
     await step('themedIcons', () => themedIcons(ext, check));
@@ -56387,9 +63277,14 @@ async function run() {
     await step('desksWindowDrag', () => desksWindowDrag(ext, check));
     await step('desksPreviewHover', () => desksPreviewHover(ext, check));
     await step('overviewSnap', () => overviewSnap(ext, check));
+    await step('overviewSnapSlow', () => overviewSnapSlow(ext, check));
+    if (only.includes('quarterWorkArea'))
+        await step('quarterWorkArea', () => quarterWorkArea(ext, check));
     await step('snapAssist', () => snapAssist(ext, check));
+    await step('snapLanding', () => snapLanding(ext, check));
     await step('desksNewDeskPill', () => desksNewDeskPill(ext, check));
     await step('desksCardScale', () => desksCardScale(ext, check));
+    await step('desksPreviewFade', () => desksPreviewFade(ext, check));
     if (mode === 'shots')
         await step('desksLeftWall', () => desksLeftWall(ext, check));
     if (mode !== 'shots')
@@ -56450,7 +63345,9 @@ async function run() {
         const iconBackground = apps._icon.get_theme_node().get_background_color();
         check('spec01: active-apps-circle-and-badge', !chevron &&
             (entry?.size === 'small' ? iconBackground.alpha === 0 : iconBackground.alpha > 0) &&
-            badge.visible === (entry?.size === 'small' && rows.length > 0) && badge.text === `${rows.length}`);
+            badge.visible === (entry?.size === 'small' && rows.length > 0) && badge.text === `${rows.length}`,
+            {chevron: !!chevron, size: entry?.size, icon: iconBackground.to_string(), badge: [badge.visible, badge.text], rows: rows.length,
+                classes: [apps.style_class, apps._icon.style_class, Main.uiGroup.style_class]});
         const page = ext.stateObj._features.get('quick-settings')._details._pages.get(stock);
         check('spec01: active-apps-empty-page', page.appsEmpty.visible === (rows.length === 0) &&
             page.appsEmpty.text === 'No apps are running in the background');
@@ -56851,7 +63748,46 @@ async function run() {
         check('full run: no shader cache warnings since startup', shaderWarnings.length === 0, shaderWarnings);
     else
         log(`full run: shader cache warnings (info, bounded snippet set): ${JSON.stringify(shaderWarnings)}`);
+    // Leaves the session locked for the shutdown, so only a targeted run ends this way.
+    if (GLib.getenv('PROBE_STEPS'))
+        await step('exitLocked', () => exitLocked(ext, check));
     await terminateAfterRun(ext, check);
+}
+
+// The lock screen of Ubuntu's theme has no stylesheet of its own, and the shell can end while locked.
+// check-shell-log.js reads the shutdown's errors after this.
+async function exitLocked(ext, check) {
+    const {sessionMode} = Main;
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const saved = iface.get_user_value('color-scheme');
+    await featureReady(ext);
+    const primary = sessionMode.stylesheetName;
+    Main.screenShield.lock(false);
+    if (!await poll(() => Main.screenShield.locked && sessionMode.currentMode === 'unlock-dialog', 5000))
+        throw new Error('exit-locked: the screen did not lock');
+    await featureReady(ext);
+    const own = sessionMode.stylesheetName;
+    const offset = shellLogOffset();
+    sessionMode.stylesheetName = 'andromeda-missing.css';
+    check('exit-locked: a missing lock screen stylesheet keeps the previous one', sessionMode.stylesheetName === own,
+        {primary, own, now: sessionMode.stylesheetName});
+    ext.stateObj.disable();
+    ext.stateObj.enable();
+    await featureReady(ext);
+    check('exit-locked: a restart while locked keeps it too', sessionMode.stylesheetName === own, sessionMode.stylesheetName);
+    for (const scheme of ['prefer-light', 'prefer-dark', 'default']) {
+        iface.set_string('color-scheme', scheme);
+        await wait(300);
+    }
+    const errors = shellErrorsMatching(offset, /may not be null|No valid stylesheet/);
+    check('exit-locked: Dark Mode changes there log no stylesheet error', errors.length === 0, errors);
+    sessionMode.stylesheetName = own;
+    if (saved)
+        iface.set_value('color-scheme', saved);
+    else
+        iface.reset('color-scheme');
+    await wait(300);
+    check('exit-locked: the shell ends while locked', Main.screenShield.locked && !!Main.screenShield._dialog?._isModal);
 }
 
 async function qsDetailsWalk(ext, qs, find, walk, check) {

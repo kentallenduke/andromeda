@@ -2,7 +2,7 @@
 Name:           andromeda
 Version:        1
 # Keep this in sync with metadata.json's version.
-Release:        37%{?dist}
+Release:        46%{?dist}
 Summary:        Andromeda desktop extension
 License:        GPL-3.0-only AND Apache-2.0 AND MIT AND BSD-3-Clause AND CC-BY-4.0 AND ISC AND LGPL-2.1-or-later AND Unicode-3.0
 Source0:        %{name}-%{version}.tar.gz
@@ -37,6 +37,7 @@ Recommends:     fuse-sshfs
 Recommends:     nautilus-python
 Recommends:     poppler-glib
 Recommends:     ddcutil
+Recommends:     fwupd
 Requires:       python3
 Requires:       python3-gobject
 Requires:       gstreamer1-plugins-good
@@ -77,8 +78,9 @@ install -Dm0644 /dev/null "%{buildroot}%{_datadir}/andromeda/packaged-rpm"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/andromeda-rambler.py"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/rambler_cleanup.py"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/data/rambler-requirements.txt"
-test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/features/rewriteText.js"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/rewrite.js"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/selectedText.js"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/quickInsertRewrite.js"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/quickInsertSheet.js"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/clipboardPaste.js"
 # A source checkout can omit either signed browser artifact.
@@ -182,14 +184,6 @@ fi
 %endif
 /usr/libexec/andromeda/andromeda-stash-host
 /usr/libexec/andromeda/andromeda-update
-/usr/libexec/andromeda/promote.sh
-/usr/libexec/andromeda/promote.py
-/usr/libexec/andromeda/release-notes.py
-/usr/libexec/andromeda/promotion-notify.js
-%{_datadir}/applications/org.gnome.Andromeda.Promotion.desktop
-%{_datadir}/dbus-1/services/org.gnome.Andromeda.Promotion.service
-%{_userunitdir}/andromeda-promote.service
-%{_userunitdir}/andromeda-promote.timer
 /etc/chromium/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 /etc/opt/chrome/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 %config(noreplace) /etc/opt/chrome/policies/managed/00-andromeda-stash.json
@@ -204,6 +198,8 @@ fi
 %{_userunitdir}/andromeda-connectd.service
 %{_userunitdir}/andromeda-wifi-direct-add.service
 %{_userunitdir}/andromeda-wifi-direct-del.service
+%dir %{_userunitdir}/org.gnome.Shell@.service.d
+%{_userunitdir}/org.gnome.Shell@.service.d/50-andromeda-malloc.conf
 %{_prefix}/lib/firewalld/zones/andromeda-quickshare.xml
 %config %{_sysconfdir}/NetworkManager/conf.d/50-andromeda-quickshare.conf
 %{_datadir}/polkit-1/actions/io.github.kentallenduke.Andromeda.policy

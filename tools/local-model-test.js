@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {ask, checkLocalModels, findServer, isLoopback, listModels, LocalModelError, parseServerAddress, pickModel, readChatStream} from '../lib/localModel.js';
+import {ask, checkLocalModels, findServer, isLoopback, isRepeating, listModels, LocalModelError, parseServerAddress, pickModel, readChatStream} from '../lib/localModel.js';
 import {delta, loopbackServer, requestJson, sendChunks, sendJson} from './local-model-fixture.js';
 
 function assert(condition, description) {
@@ -104,6 +104,19 @@ assert(answer === 'Paris 🌍 is the answer.' && answer === rendered,
     'One-byte chunks preserve UTF-8 and SSE lines and never expose reasoning');
 const native = encoder.encode('{"message":{"content":"Native answer","thinking":"hidden"},"done":true}\n');
 assert(await readChatStream(async () => native, true, () => {}) === 'Native answer', 'Native JSON lines');
+const looping = 'So the sum is 14 and the average is 7. But why does it print NaN? Let me read the loop again, line by line.\n'.repeat(200);
+for (const [loop, name] of [[' '.repeat(9000), 'blank'], [looping, 'looping']]) {
+    const events = [delta('The answer is 4. '), ...loop.match(/[^]{1,40}/g).map(text => delta(text))].map(text => encoder.encode(text));
+    let reads = 0;
+    let error = null;
+    await readChatStream(async () => events[reads++], false, () => {}).catch(caught => error = caught);
+    assert(error?.code === 'repeating' && reads < events.length / 2, `A ${name} answer stops early`);
+}
+const table = Array.from({length: 120}, (_, row) => `| Row ${row} | the same words in each row | ${row * 7} |\n`).join('');
+assert(!isRepeating(table) && !isRepeating(looping.slice(0, 1500)) && !isRepeating(''), 'Similar rows and short repeats are not a loop');
+const shared = Array.from({length: 12}, (_, option) => `option_${option} = "the same value in every example"\n`).join('');
+assert(!isRepeating([1, 2, 3, 4].map(host => `For host ${host}:\n${shared}`).join('')), 'Examples that share a block are not a loop');
+assert(isRepeating(`Intro. ${shared.repeat(4)}`) && !isRepeating(`Intro. ${shared.repeat(3)}`), 'Four copies of a long block in a row are a loop');
 print('Local model selection, error codes, incremental SSE and UTF-8, and hidden reasoning PASS');
 
 const {default: GdkPixbuf} = await import('gi://GdkPixbuf');

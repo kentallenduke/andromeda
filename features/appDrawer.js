@@ -7,7 +7,7 @@ import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as ParentalControlsManager from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
@@ -35,12 +35,17 @@ import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOp
 import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {IconPlate, IconPlateBackground} from '../lib/iconPlate.js';
+import {addIconGrow} from '../lib/iconGrow.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {QuietFocusBoxLayout} from '../lib/quietFocus.js';
+import {kickFrame} from '../lib/frameKick.js';
 import {DrawerSurface} from '../lib/drawerSurface.js';
+import {glassFor, registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {DrawerMotionTrace} from '../lib/drawerMotionTrace.js';
-import {addStyleWarmup} from '../lib/styleWarmup.js';
+import {DrawerRowPool} from '../lib/drawerRowPool.js';
+import {settleChildStyles} from '../lib/childStyles.js';
+import {addIdleWarmup, addStyleWarmup, WarmupOrder, warmStyleSlice} from '../lib/styleWarmup.js';
 import {guardAppDrag} from '../lib/appDrag.js';
 import {appMenuIcon} from '../lib/appIconMenu.js';
 import {addGroupedMenuShadow, setMenuItemIcon} from '../lib/groupedMenu.js';
@@ -61,7 +66,7 @@ import {DesktopSnackbar} from './desktopSnackbar.js';
 import {confirmEmptyTrash} from '../lib/trash.js';
 import {taskbarEdge, taskbarTable, bottomDrawerX, sideDrawerGeometry} from '../lib/taskbarGeometry.js';
 import {topBarActor} from '../lib/topBars.js';
-import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
+import {wholeLineHeight} from '../lib/textLayout.js';
 import {motionTime, easeActor, STANDARD, EMPHASIZED_DECELERATE, EMPHASIZED_ACCELERATE,
     STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
 
@@ -121,6 +126,19 @@ function childStop() {
         x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START});
 }
 
+function addResultStops(container, grid = null) {
+    for (let i = 0; i < 2; i++) {
+        const stop = childStop();
+        stop.accessible_role = Atk.Role.REDUNDANT_OBJECT;
+        if (grid) {
+            // Both zero-size stops share the first tile's cell, so they add no columns.
+            grid.attach(stop, 0, 0, 1, 1);
+        } else {
+            container.add_child(stop);
+        }
+    }
+}
+
 function resultSubtitle(subtitle, container) {
     const rtl = container.get_text_direction() === Clutter.TextDirection.RTL;
     return `${rtl ? '\u200f• ' : ' • '}${subtitle}`;
@@ -162,15 +180,22 @@ class DrawerRoot extends St.Widget {
     }
 });
 
+let captionLineHeights;
+let captionLargeText;
+
 const DrawerAppCaption = GObject.registerClass(
 class DrawerAppCaption extends St.Label {
     vfunc_get_preferred_height(width) {
         // Reserve two lines from the theme font so the icons stay aligned.
         const node = this.get_theme_node();
-        const context = this.clutter_text.get_pango_context();
-        const metrics = context.get_metrics(node.get_font(), null);
-        let height = 2 * Math.ceil((metrics.get_ascent() + metrics.get_descent()) / Pango.SCALE);
-        if (largeTextEnabled()) {
+        let height = captionLineHeights.get(node);
+        if (height === undefined) {
+            const context = this.clutter_text.get_pango_context();
+            const metrics = context.get_metrics(node.get_font(), null);
+            height = 2 * Math.ceil((metrics.get_ascent() + metrics.get_descent()) / Pango.SCALE);
+            captionLineHeights.set(node, height);
+        }
+        if (captionLargeText) {
             // The grid can request an unconstrained height. Each button still has a fixed width.
             const content = this.get_parent();
             const button = content?.get_parent();
@@ -185,7 +210,7 @@ class DrawerAppCaption extends St.Label {
     }
 
     vfunc_allocate(box) {
-        if (!largeTextEnabled()) {
+        if (!captionLargeText) {
             super.vfunc_allocate(box);
             return;
         }
@@ -456,6 +481,7 @@ class DrawerAppButton extends St.Button {
         this.app = app;
         this._delegate = this;
         this._dragging = false;
+        this._dragStartScale = 1;
         this._menu = null;
         this._menuShowing = false;
         this.connect('popup-menu', () => this.popupMenu(true));
@@ -477,6 +503,7 @@ class DrawerAppButton extends St.Button {
             }
         });
         this._draggable.connectObject('drag-begin', () => {
+            this._dragStartScale = this._iconGrow.setHeld(true);
             this._setDragging(true);
             if (!drawer._beginGridDrag(this))
                 drawer.close();
@@ -492,6 +519,7 @@ class DrawerAppButton extends St.Button {
             this._draggable._grab?.disconnectObject(this);
             drawer._endGridDrag();
             this._setDragging(false);
+            this._iconGrow.setHeld(false);
             Main.overview.endItemDrag(this);
             if (drawer._enabled)
                 drawer._queueRefresh();
@@ -541,6 +569,12 @@ class DrawerAppButton extends St.Button {
                 {context: 'drawer', onEmptyTrash: () => drawer.confirmEmptyTrash(),
                     getAppUninstall: () => drawer._extension._features.get('app-uninstall'), settings: drawer._settings,
                     isEnabled: () => drawer._enabled,
+                    launchNewWindow: (app, activate) => {
+                        if (drawer._taskbar)
+                            drawer._taskbar.launchNewWindowFromMenu(app, activate);
+                        else
+                            activate();
+                    },
                     favoritesSection: true, showSingleWindows: true});
             const menu = this._menu;
             if (this.folderId)
@@ -613,7 +647,9 @@ class DrawerAppButton extends St.Button {
             connectShellStyle(syncStyle, sprite);
             sprite.connect('destroy', () => disconnectShellStyle(sprite));
         }
-        if (this._drawer._gridDrag?.source === this) {
+        const gridDrag = this._drawer._gridDrag?.source === this;
+        const startScale = this._dragging ? this._dragStartScale : 1;
+        if (gridDrag || startScale !== 1) {
             sprite.set_pivot_point(0.5, 0.5);
             const mappedId = sprite.connect('notify::mapped', () => {
                 if (!sprite.mapped)
@@ -621,8 +657,13 @@ class DrawerAppButton extends St.Button {
                 sprite.disconnect(mappedId);
                 // Only the drawer owns this sprite's growth. Stock DND takes
                 // over its scale for snap-back after drag-cancelled.
-                easeActor(sprite, {scale_x: 1.2, scale_y: 1.2, duration: 200}, REORDER_CURVE);
+                sprite.set_scale(startScale, startScale);
+                const scale = gridDrag ? 1.2 : 1;
+                easeActor(sprite, {scale_x: scale, scale_y: scale, duration: 200},
+                    gridDrag ? REORDER_CURVE : STANDARD);
             });
+        }
+        if (gridDrag) {
             // Stock DND normally waits for a second motion after recognition.
             this._draggable._queueUpdateDragHover();
         }
@@ -692,6 +733,10 @@ export class AppDrawerFeature {
         this._providers = [];
         this._resultRows = new Map();
         this._resultSections = new Map();
+        this._parkedRows = new DrawerRowPool();
+        this._parkedSections = new Map();
+        this._warmResultKeys = null;
+        this._rowBuild = null;
         this._windowSearch = {windows: new Set(), watched: new Set(), matches: []};
         this._windowSearchNames = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._foreignSettings = new Map();
@@ -745,6 +790,17 @@ export class AppDrawerFeature {
         this._parentalControls = ParentalControlsManager.getDefault();
         this._searchSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.search-providers'});
         this._a11ySettings = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.keyboard'});
+        this._captionSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        this._captionSettings.connectObject('changed::text-scaling-factor', settings => {
+            captionLargeText = settings.get_double('text-scaling-factor') > 1;
+        }, this);
+        captionLargeText = this._captionSettings.get_double('text-scaling-factor') > 1;
+        // Theme and DPI changes replace St theme nodes. Font options can change on the same node.
+        captionLineHeights = new WeakMap();
+        this._captionBackend = global.stage.context.get_backend();
+        this._captionBackend.connectObject('font-changed', () => {
+            captionLineHeights = new WeakMap();
+        }, this);
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._controls = Main.overview._overview.controls;
 
@@ -861,6 +917,7 @@ export class AppDrawerFeature {
             orientation: Clutter.Orientation.VERTICAL, visible: false, x_expand: true,
             y_expand: true, y_align: Clutter.ActorAlign.START});
         this._results.add_accessible_state(Atk.StateType.HORIZONTAL);
+        addResultStops(this._results);
         // Keep the stop first and visible so St's :first-child never moves to the browse grid.
         this._content.add_child(this._gridFocus);
         // An accessibility client can focus the stop directly while search hides the grid.
@@ -907,12 +964,15 @@ export class AppDrawerFeature {
             this._webSuggestions = [];
             if (!this._settings.get_boolean('drawer-web-suggestions'))
                 this._webSuggestionsClient.destroy();
+            this._queueRowWarmup();
             this._queryChanged();
         }, 'changed::drawer-search-engine', () => {
             this._cancelWebSuggestions();
             this._webSuggestions = [];
+            this._queueRowWarmup();
             this._queryChanged();
         }, 'changed::drawer-web-suggestions-asked', () => {
+            this._queueRowWarmup();
             if (this.isOpen)
                 this._queueResultsRender();
         }, 'changed::drawer-layout', () => {
@@ -933,8 +993,17 @@ export class AppDrawerFeature {
             }
         }, this);
         Main.layoutManager.addTopChrome(this._actor);
-        this._styleWarmup = addStyleWarmup(this._actor, () => !this.isOpen && !this._gridBuildId &&
-            !this._dragSource && !this._gesture && !this._handleDrag && !this._gridDrag);
+        this._glass = registerGlassProvider(update => update(this._sheetMotion, () => ({
+            sources: [{actor: this._panel, opacity: this._warmTranslation === null ? 1 : 0}],
+        })));
+        const canWarm = () => !this.isOpen && !this._gridBuildId &&
+            !this._dragSource && !this._gesture && !this._handleDrag && !this._gridDrag;
+        this._styleWarmup = addStyleWarmup(this._actor, canWarm, WarmupOrder.DRAWER);
+        const canBuildRows = () => canWarm() && !this._refreshId && !this._refreshPending &&
+            !this._searchPrewarmId && isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked;
+        this._rowWarmup = addIdleWarmup(this._actor, canBuildRows,
+            canContinue => this._warmResultRow(canContinue), WarmupOrder.SEARCH_ROWS);
+        this._rowWarmup.queue();
         this.syncStacking();
         this._appSystem.connectObject('installed-changed', () => {
             if (this._sortUndo) {
@@ -950,7 +1019,10 @@ export class AppDrawerFeature {
         this._appInfoMonitor = Gio.AppInfoMonitor.get();
         this._appInfoMonitor.connectObject('changed', () => this._refreshBrowser(), this);
         this._parentalControls.connectObject('app-filter-changed', () => this._queueRefresh(), this);
-        this._themeContext.connectObject('notify::scale-factor', () => {
+        const invalidate = () => this._invalidateResultStyles();
+        this._settingsForSchema('org.gnome.desktop.interface').connectObject('changed::text-scaling-factor', invalidate, this);
+        this._themeContext.connectObject('changed', invalidate, 'notify::scale-factor', () => {
+            invalidate();
             if (this._gesture || this._handleDrag || this._gridDrag)
                 this.close(false);
             this._fastScroller.stop();
@@ -1090,7 +1162,7 @@ export class AppDrawerFeature {
             const appSetChanged = this._buildGrid();
             this._reloadProviders(appSetChanged);
             if (this._resultsPending && !this._dragSource) {
-                if (this._terms.length)
+                if (this.isOpen && this._terms.length)
                     this._queueResultsRender();
                 else
                     this._clearResults();
@@ -1446,7 +1518,13 @@ export class AppDrawerFeature {
         const button = this._createCell(app, app.get_name(), new IconPlate(app, DRAWER_ICON_SIZE), scale);
         button.recent = recent;
         button._icon = button._iconPlate._icon;
-        this._wireButton(button, () => button.app.activate());
+        this._wireButton(button, () => {
+            const app = button.app;
+            if (this._taskbar)
+                this._taskbar.activateApp(app);
+            else
+                app.activate();
+        });
         return button;
     }
 
@@ -1473,6 +1551,7 @@ export class AppDrawerFeature {
         name.clutter_text.line_alignment = Pango.Alignment.CENTER;
         box.add_child(name);
         button.set_child(box);
+        button._iconGrow = addIconGrow(button, () => button._iconPlate);
         return button;
     }
 
@@ -1540,12 +1619,16 @@ export class AppDrawerFeature {
         const scale = this._themeContext.scale_factor;
         const background = this._folderBackground();
         button._iconWell.insert_child_below(background, plate);
-        plate.set_pivot_point(0.5, 0.5);
+        button._iconGrow.setSuspended(true);
         plate.set({scale_x: size / DRAWER_ICON_SIZE, scale_y: size / DRAWER_ICON_SIZE,
             translation_x: Math.round((x + size / 2 - FOLDER_ICON_SIZE / 2) * scale)});
         easeActor(background, {scale_x: 0, scale_y: 0, duration: FOLDER_DISSOLVE_DURATION}, STANDARD_ACCELERATE);
-        easeActor(plate, {scale_x: 1, scale_y: 1, translation_x: 0, duration: FOLDER_DISSOLVE_DURATION,
-            onComplete: () => background.destroy()});
+        // Put translation_x first so onComplete runs even if the scale transitions are removed.
+        easeActor(plate, {translation_x: 0, scale_x: 1, scale_y: 1, duration: FOLDER_DISSOLVE_DURATION,
+            onComplete: () => {
+                background.destroy();
+                button._iconGrow.setSuspended(false);
+            }});
     }
 
     _changeFolderLayout(transform) {
@@ -2231,6 +2314,7 @@ export class AppDrawerFeature {
             existing.appInfo = provider.appInfo;
             return existing;
         });
+        this._queueRowWarmup();
         if (requery || providerSetChanged) {
             this._previous.clear();
             this._queryChanged();
@@ -2328,6 +2412,8 @@ export class AppDrawerFeature {
     }
 
     _prepareOpen(keepOverview = false) {
+        this._rowWarmup.cancel();
+        this._rowBuild = null;
         this._taskbar?.hideTooltip();
         this._taskbar?.closeMenus();
         this._overOverview = keepOverview && Main.overview.visible && Main.overview.visibleTarget;
@@ -2658,6 +2744,7 @@ export class AppDrawerFeature {
     _prepareSurface(warm = false) {
         this._surface.enabled = true;
         this._surface.setAlpha(warm ? 0 : 1);
+        glassFor(this._sheetMotion)?.setSourceOpacity(this._panel, warm ? 0 : 1);
         if (warm) {
             this._warmTranslation = this._sheetMotion[this._side ? 'translation_x' : 'translation_y'];
             this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = 0;
@@ -2670,6 +2757,7 @@ export class AppDrawerFeature {
             this._warmTranslation = null;
         }
         this._surface.setAlpha(1);
+        glassFor(this._sheetMotion)?.setSourceOpacity(this._panel, 1);
     }
 
     _releaseSurface() {
@@ -2705,9 +2793,9 @@ export class AppDrawerFeature {
             });
             // The held repaint can be the last frame on an otherwise idle
             // output. Give the BEFORE_REDRAW callback its own frame.
-            global.stage.queue_redraw();
+            kickFrame();
         });
-        global.stage.queue_redraw();
+        kickFrame();
     }
 
     _setOpenProgress(progress) {
@@ -2838,7 +2926,10 @@ export class AppDrawerFeature {
 
     _hide() {
         this._actor.hide();
+        this._clearResults();
         this._styleWarmup.queue();
+        if (this._enabled)
+            this._rowWarmup.queue();
         this._restorePickAfterDragClose();
         this._setLauncherMonitor(-1);
         this._taskbar?.syncVisibility();
@@ -3189,9 +3280,11 @@ export class AppDrawerFeature {
         this._entry.height = SEARCH_HEIGHT * scale;
         this._searchBox.height = SEARCH_HEIGHT * scale;
         this._sizeSearchBody(width, height, scale);
-        for (const [key, button] of this._resultRows) {
-            if (key.startsWith('applications:'))
-                button.width = cellWidth;
+        for (const rows of [this._resultRows, this._parkedRows]) {
+            for (const [key, button] of rows) {
+                if (key.startsWith('applications:'))
+                    button.width = cellWidth;
+            }
         }
         const launcherBar = this._taskbar?.getBarActor(this._monitorIndex);
         const rtl = (launcherBar ?? this._panel).get_text_direction() === Clutter.TextDirection.RTL;
@@ -3313,6 +3406,10 @@ export class AppDrawerFeature {
 
     _syncSearchState() {
         const searching = this._terms.length > 0;
+        // A requery while closed or a render deferred by a drag must never
+        // reveal the idle sample, even during a swipe to open.
+        if (searching && this._warmResultKeys)
+            return;
         if (searching && this._folderView)
             this._closeFolder(false, false);
         const animate = !this._skipSearchTransition;
@@ -3333,15 +3430,63 @@ export class AppDrawerFeature {
         }
         this._resultsPending = false;
         this._cancelResultReveal();
-        for (const row of this._resultButtons)
-            row.cancelDrag?.();
-        this._results.destroy_all_children();
+        if (global.stage.key_focus && this._results.contains(global.stage.key_focus))
+            this._entry.grab_key_focus();
+        this._pressedResultButtons.clear();
+        for (const [key, row] of this._resultRows)
+            this._removeResultRow(key, row);
+        // Opening resets the entry before the first query claims the hidden sections.
+        if (!this._warmResultKeys)
+            this._syncResultSections([], null);
+        this._parkedRows.purge(window => !window.get_workspace());
         this._resultButtons = [];
         this._appResults = [];
-        this._resultRows.clear();
-        this._resultSections.clear();
         this._searchLayout = [];
         this._searchHeight = 0;
+    }
+
+    _removeResultRow(key, row, park = true) {
+        this._resultRows.delete(key);
+        row.cancelDrag?.();
+        if (!park || row._drawerStale || !this._parkedRows.accepts(key) ||
+            key.startsWith('quick-settings:') && !this._tileIndex.some(({item}) => item.quickSetting.actor === row._drawerIdentity)) {
+            row.destroy();
+            return;
+        }
+        row._destroyMenu?.();
+        row.get_parent().remove_child(row);
+        row.translation_y = 0;
+        row.opacity = 255;
+        this._parkResultRow(key, row);
+    }
+
+    _parkResultRow(key, row) {
+        row._drawerParked = true;
+        row._iconPlate?.setParked(true);
+        this._parkedRows.park(key, row);
+    }
+
+    _invalidateResultStyles() {
+        this._destroyParkedResults();
+        for (const row of this._resultRows.values())
+            row._drawerStale = true;
+        for (const section of this._resultSections.values())
+            section.stale = true;
+        this._queueRowWarmup();
+    }
+
+    _destroyParkedResults() {
+        this._rowBuild = null;
+        if (this._warmResultKeys) {
+            this._warmResultKeys = null;
+            this._syncResultSections([], null);
+        }
+        this._parkedRows.purge();
+        for (const {header, group} of this._parkedSections.values()) {
+            header?.destroy();
+            group.destroy();
+        }
+        this._parkedSections.clear();
     }
 
     _stopSearchAnimation() {
@@ -3395,7 +3540,7 @@ export class AppDrawerFeature {
                 return GLib.SOURCE_REMOVE;
             });
         });
-        global.stage.queue_redraw();
+        kickFrame();
     }
 
     _applySearchProgress(progress) {
@@ -3554,9 +3699,9 @@ export class AppDrawerFeature {
         });
     }
 
-    _matchApps() {
+    _matchApps(query = this._terms.join(' ')) {
         // _apps is already sorted in the order used to break search ties.
-        return matchIndex(this._appIndex, this._terms.join(' '), 5);
+        return matchIndex(this._appIndex, query, 5);
     }
 
     _matchWindows() {
@@ -3663,6 +3808,7 @@ export class AppDrawerFeature {
             const available = await hasNautilusPythonAsync(cancellable);
             if (!cancellable.is_cancelled() && available) {
                 this._buildSettingsIndex(true);
+                this._queueRowWarmup();
                 this._queueResultsRender();
             }
         } catch (error) {
@@ -3683,16 +3829,16 @@ export class AppDrawerFeature {
         if (this._browserRequest !== request || cancellable.is_cancelled())
             return;
         this._browser = browser;
+        this._queueRowWarmup();
         this._queueResultsRender();
     }
 
-    _matchSettings() {
-        const metas = this._providerResults.get(SETTINGS_ID)?.index ?? [];
+    _matchSettings(query = this._terms.join(' '), metas = this._providerResults.get(SETTINGS_ID)?.index ?? []) {
         const native = metas.filter(({item: meta}) => !this._tileIndex.some(({item: {quickSetting: tile}}) => tile.panel &&
             [tile.panel, `gnome-${tile.panel}-panel.desktop`].includes(meta.id) &&
             meta.name.toLowerCase() === tile.title.toLowerCase()));
         const rank = meta => meta.quickSetting ? 0 : meta.andromeda ? 1 : 2;
-        return matchIndex([...this._tileIndex, ...this._settingsIndex, ...native], this._terms.join(' '), 3,
+        return matchIndex([...this._tileIndex, ...this._settingsIndex, ...native], query, 3,
             (a, b) => rank(a) - rank(b) ||
             compareNames(a.name, b.name, a.id, b.id));
     }
@@ -3708,12 +3854,21 @@ export class AppDrawerFeature {
 
     _indexTiles() {
         const tiles = this._systemTiles();
-        if (tiles.length === this._tileIndex.length && tiles.every(({quickSetting: tile}, index) => {
+        const sameTitles = tiles.length === this._tileIndex.length && tiles.every(({quickSetting: tile}, index) => {
             const previous = this._tileIndex[index].item.quickSetting;
-            return tile.actor === previous.actor && tile.title === previous.title && tile.subtitle === previous.subtitle;
-        }))
+            return tile.actor === previous.actor && tile.title === previous.title;
+        });
+        if (sameTitles && tiles.every(({quickSetting: tile}, i) => tile.subtitle === this._tileIndex[i].item.quickSetting.subtitle))
             return false;
+        for (const {item} of this._tileIndex) {
+            const tile = item.quickSetting;
+            if (!tiles.some(meta => meta.quickSetting.actor === tile.actor))
+                this._parkedRows.take(`quick-settings:${tile.id}`)?.destroy();
+        }
         this._tileIndex = tiles.map(meta => indexItem(meta, meta.name, [meta.id, ...meta.quickSetting.keywords]));
+        // A changing subtitle affects the next render but never the match.
+        if (!sameTitles)
+            this._queueRowWarmup();
         return true;
     }
 
@@ -3775,7 +3930,7 @@ export class AppDrawerFeature {
                 return GLib.SOURCE_REMOVE;
             });
         });
-        global.stage.queue_redraw();
+        kickFrame();
     }
 
     _openQuickSetting(panel) {
@@ -3793,6 +3948,8 @@ export class AppDrawerFeature {
         const sync = this._addSettingSwitch(row, tile.title, () => tile.actor.checked,
             () => tile.actor.reactive, () => activateTile(tile.actor));
         const syncIcon = () => {
+            if (row._drawerParked)
+                return;
             icon.gicon = tile.actor.gicon ?? null;
             if (!icon.gicon)
                 icon.icon_name = tile.actor.iconName || tile.actor.icon_name || 'emblem-system-symbolic';
@@ -3800,6 +3957,10 @@ export class AppDrawerFeature {
         tile.actor.connectObject('notify::checked', sync, 'notify::reactive', sync,
             'notify::icon-name', syncIcon, 'notify::gicon', syncIcon, row);
         syncIcon();
+        row._drawerSync = () => {
+            sync();
+            syncIcon();
+        };
         return row;
     }
 
@@ -3841,6 +4002,7 @@ export class AppDrawerFeature {
                 else
                     settings.set_boolean(entry.key, !state());
             });
+        row._drawerSync = sync;
         settings.connectObject(`changed::${entry.key}`, sync, row);
         for (const [key] of parseRequirements(entry))
             this._settings.connectObject(`changed::${key}`, sync, row);
@@ -3864,6 +4026,8 @@ export class AppDrawerFeature {
         button.add_accessible_state(Atk.StateType.HORIZONTAL);
         const items = new Map();
         const sync = () => {
+            if (row._drawerParked)
+                return;
             const value = settings.get_string(entry.key);
             valueLabel.text = entry.choices.find(([choice]) => choice === value)?.[1] ?? value;
             button.accessible_description = valueLabel.text;
@@ -3874,6 +4038,21 @@ export class AppDrawerFeature {
             if (!button.reactive && row._menu?.isOpen)
                 row._menu.close();
         };
+        row._destroyMenu = () => {
+            const menu = row._menu;
+            if (!menu)
+                return;
+            items.clear();
+            row._menuShowing = false;
+            row._menu = null;
+            menu.disconnectObject(row);
+            menu.close({animate: false});
+            this._menuManager.removeMenu(menu);
+            if (this._menuButton === row)
+                this._menuButton = null;
+            destroyMenuAfterPaint(menu, this);
+        };
+        row.connectObject('destroy', row._destroyMenu, row);
         row._drawerChoice = (keyboard = false) => {
             if (!this._enabled || !this.isOpen || !sensitive())
                 return;
@@ -3918,16 +4097,6 @@ export class AppDrawerFeature {
                     if (this._resultsPending)
                         this._queueResultsRender();
                 }, row);
-                row.connectObject('destroy', () => {
-                    row._menuShowing = false;
-                    row._menu = null;
-                    menu.disconnectObject(row);
-                    menu.close({animate: false});
-                    this._menuManager.removeMenu(menu);
-                    if (this._menuButton === row)
-                        this._menuButton = null;
-                    destroyMenuAfterPaint(menu, this);
-                }, row);
             }
             sync();
             const menu = row._menu;
@@ -3959,6 +4128,8 @@ export class AppDrawerFeature {
         button.add_accessible_state(Atk.StateType.HORIZONTAL);
         row.accessible_role = Atk.Role.TOGGLE_BUTTON;
         const sync = () => {
+            if (row._drawerParked)
+                return;
             const on = state();
             toggle.state = on;
             button.reactive = sensitive();
@@ -3981,6 +4152,18 @@ export class AppDrawerFeature {
         row._drawerSwitchButton = button;
         sync();
         return sync;
+    }
+
+    _appResult(app, reuse) {
+        return reuse(`applications:${app.get_id()}`, appIcon(app)?.to_string(),
+            () => this._createAppButton(app, this._themeContext.scale_factor));
+    }
+
+    _localSettingResult({quickSetting: tile, andromeda: entry}, reuse) {
+        if (tile)
+            return reuse(`quick-settings:${tile.id}`, '', () => this._quickSettingRow(tile), tile.actor);
+        return reuse(`andromeda-settings:${entry.id}`, JSON.stringify([entry.title, entry.pageTitle]),
+            () => this._settingRow(entry), entry);
     }
 
     _renderResults() {
@@ -4007,26 +4190,26 @@ export class AppDrawerFeature {
         const focusIndex = this._resultRows.get(focusKey)?._drawerButtons?.indexOf(focused);
         this._resultButtons = [];
         const used = new Set();
-        const removeRow = (key, row) => {
+        const removeRow = (key, row, park = true) => {
             if (key === focusKey)
                 this._entry.grab_key_focus();
-            row.cancelDrag?.();
-            row.destroy();
-            this._resultRows.delete(key);
+            this._removeResultRow(key, row, park);
         };
         const reuse = (key, signature, create, identity = null) => {
             used.add(key);
-            let row = this._resultRows.get(key);
+            let row = this._resultRows.get(key) ?? this._parkedRows.take(key);
             if (row && (row._drawerSignature !== signature || row._drawerIdentity !== identity)) {
-                removeRow(key, row);
+                removeRow(key, row, false);
                 row = null;
             }
-            if (!row) {
-                row = create();
-                row._drawerSignature = signature;
-                row._drawerIdentity = identity;
-                this._resultRows.set(key, row);
+            if (!row)
+                row = this._buildResultRow(signature, create, identity);
+            else if (row._drawerParked) {
+                row._drawerParked = false;
+                row._iconPlate?.setParked(false);
+                row._drawerSync?.();
             }
+            this._resultRows.set(key, row);
             return row;
         };
         const sections = [];
@@ -4036,7 +4219,6 @@ export class AppDrawerFeature {
         const query = this._entry.get_text();
         this._renderedQuery = query;
         this._renderedTerms = this._terms;
-        const engine = this._searchEngine();
         this._appResults = this._matchApps();
         const settingsMatches = this._matchSettings();
         const definition = this._dictionary.resultFor(query, this._appResults.length || settingsMatches.length);
@@ -4050,12 +4232,13 @@ export class AppDrawerFeature {
             const name = title || appName || 'Untitled window';
             const subtitle = appName || 'Unknown app';
             const row = reuse(`windows:${sequence}`, '',
-                () => this._windowResultRow(window, app, name, subtitle));
+                () => this._windowResultRow(window, app, name, subtitle, showDesk), window);
             if (row._drawerWindowApp !== app) {
                 const icon = row.child.first_child;
                 const replacement = this._resultIcon(null, app);
                 replacement.y_align = Clutter.ActorAlign.CENTER;
                 row.child.replace_child(icon, replacement);
+                row._iconPlate = app ? replacement : null;
                 icon.destroy();
                 row._drawerWindowApp = app;
             }
@@ -4069,8 +4252,7 @@ export class AppDrawerFeature {
         if (windows.length)
             section('windows', 'Windows', windows);
         const apps = this._appResults.map(app => {
-            const row = reuse(`applications:${app.get_id()}`, app.get_id(),
-                () => this._createAppButton(app, this._themeContext.scale_factor));
+            const row = this._appResult(app, reuse);
             this._syncAppButton(row, app);
             return row;
         });
@@ -4091,17 +4273,14 @@ export class AppDrawerFeature {
             const rows = result.metas.map(meta => {
                 if (meta.quickSetting) {
                     const tile = meta.quickSetting;
-                    const row = reuse(`quick-settings:${tile.id}`, '', () => this._quickSettingRow(tile), tile.actor);
+                    const row = this._localSettingResult(meta, reuse);
                     this._updateResultText(row, tile.title, this._quickSettingSubtitle(tile));
                     if (row._drawerSwitchButton.accessible_name !== tile.title)
                         row._drawerSwitchButton.accessible_name = tile.title;
                     return row;
                 }
-                if (meta.andromeda) {
-                    const entry = meta.andromeda;
-                    return reuse(`andromeda-settings:${entry.id}`, JSON.stringify([entry.title, entry.pageTitle]),
-                        () => this._settingRow(entry));
-                }
+                if (meta.andromeda)
+                    return this._localSettingResult(meta, reuse);
                 const subtitle = meta.description || (provider.id === SETTINGS_ID ? 'Settings' : '');
                 const app = provider.id === SETTINGS_ID ? null : this._appSystem.lookup_app(meta.id);
                 const name = app?.get_name() ?? meta.name;
@@ -4137,21 +4316,7 @@ export class AppDrawerFeature {
             section(provider.id, title, rows);
         };
         renderProvider(settingsProvider);
-        const web = () => this._searchWeb(this._renderedQuery);
-        const webHeader = reuse('web-header', '', () => {
-            const header = new St.Button({style_class: 'andromeda-drawer-section-header',
-                reactive: true, can_focus: true, track_hover: true, accessible_name: 'Web Search'});
-            const box = new St.BoxLayout({x_expand: true});
-            box.add_child(label('Web Search', 'andromeda-drawer-section-title'));
-            box.add_child(new St.Icon({icon_name: 'go-next-symbolic', icon_size: 20,
-                style_class: 'andromeda-drawer-section-next', x_expand: true,
-                x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER}));
-            header.set_child(box);
-            this._wireButton(header, web);
-            return header;
-        });
-        const webRow = reuse('web-query', '', () => this._resultRow(query,
-            this._resultIcon(new St.Icon({icon_name: 'system-search-symbolic'})), '', web));
+        const {webHeader, webRow, prompt, actions} = this._fixedResults(reuse);
         this._updateResultText(webRow, query);
         const webRows = [webRow];
         if (this._settings.get_boolean('drawer-web-suggestions')) {
@@ -4168,17 +4333,155 @@ export class AppDrawerFeature {
             }
             if (webRows.length > 1)
                 markUsed(this._settings, 'web-suggestions');
-        } else if (!this._settings.get_boolean('drawer-web-suggestions-asked')) {
-            webRows.push(reuse('web-prompt', engine.name, () => this._webSuggestionsPrompt()));
+        } else if (prompt) {
+            webRows.push(prompt);
         }
         section('web', 'Web Search', webRows, false, webHeader);
         for (const provider of providers.filter(candidate => candidate.id !== SETTINGS_ID))
             renderProvider(provider);
+        section('launchers', 'Search in Apps', actions);
+        for (const [key, row] of this._resultRows) {
+            if (!used.has(key))
+                removeRow(key, row);
+        }
+        this._syncResultSections(sections, dictionaryCard, used);
+        const focusRow = this._resultRows.get(focusKey);
+        const focusButton = focusRow?._drawerButtons?.[focusIndex] ?? focusRow;
+        if (focusButton?.can_focus && focusButton !== global.stage.key_focus)
+            focusButton.grab_key_focus();
+        this._searchLayout = this._resultChildren(this._results).map(actor => ({actor,
+            apps: actor._drawerAppSection, height: 0,
+            rows: actor.has_style_class_name('andromeda-drawer-group')
+                ? this._resultChildren(actor).map(row => ({actor: row, offset: 0})) : []}));
+        if (this._searchTimeline) {
+            this._applySearchProgress(this._searchProgress);
+            this._queueSearchLayout();
+        }
+        this._renderedGeneration = this._generation;
+        if (focusButton && focusButton === global.stage.key_focus &&
+            (wasVisible || focusButton === this._resultRevealButton))
+            this._queueResultReveal(focusButton);
+        else
+            this._cancelResultReveal();
+    }
+
+    _buildResultRow(signature, create, identity = null) {
+        const row = create();
+        row._drawerSignature = signature;
+        row._drawerIdentity = identity;
+        settleChildStyles(row);
+        return row;
+    }
+
+    _queueRowWarmup() {
+        this._rowBuild = null;
+        this._rowWarmup.queue();
+    }
+
+    _warmMatches() {
+        // A common word initial exercises a full grid and settings group without
+        // reading search history, enumerating windows or querying any provider.
+        const counts = new Map();
+        let initial = '';
+        for (const {name} of [...this._appIndex, ...this._settingsIndex, ...this._tileIndex]) {
+            for (const word of [name.folded, ...name.wordStarts]) {
+                const letter = word.match(/^\p{L}/u)?.[0];
+                if (!letter)
+                    continue;
+                const count = (counts.get(letter) ?? 0) + 1;
+                counts.set(letter, count);
+                if (count > (counts.get(initial) ?? 0))
+                    initial = letter;
+            }
+        }
+        return {apps: this._matchApps(initial), settings: this._matchSettings(initial, []), stylePath: null};
+    }
+
+    _warmResultRow(canContinue) {
+        if (this._rowBuild?.stylePath) {
+            if (warmStyleSlice(this._results, this._rowBuild.stylePath, canContinue))
+                return true;
+            this._rowBuild = null;
+            return false;
+        }
+
+        // Recheck signatures and identities each slice. Building one row can
+        // evict another from the 64-row pool, including one we need here.
+        const keys = new Set();
+        let build = null;
+        const prepare = (key, signature, create, identity = null) => {
+            keys.add(key);
+            const row = this._parkedRows.get(key);
+            if (row && row._drawerSignature === signature && row._drawerIdentity === identity)
+                return row;
+            if (row)
+                this._parkedRows.take(key).destroy();
+            build ??= () => this._parkResultRow(key, this._buildResultRow(signature, create, identity));
+            return null;
+        };
+        const {webHeader, webRow, prompt, actions} = this._fixedResults(prepare);
+        for (const key of this._parkedRows.keys()) {
+            if (key.startsWith('launch:') && !keys.has(key))
+                this._parkedRows.take(key).destroy();
+        }
+        if (build) {
+            build();
+            return true;
+        }
+        if (!this._rowBuild) {
+            this._rowBuild = this._warmMatches();
+            return true;
+        }
+        const apps = this._rowBuild.apps.map(app => this._appResult(app, prepare));
+        const settings = this._rowBuild.settings.map(meta => this._localSettingResult(meta, prepare));
+        if (build) {
+            build();
+            return true;
+        }
+
+        // St clears the entire subtree's theme nodes on parent-set. Leave the
+        // rows parked in their actual sections, under the hidden results list.
+        this._results.hide();
+        this._updateResultText(webRow, '');
+        const sections = [];
+        if (apps.length)
+            sections.push(this._section('applications', 'Apps', apps, true));
+        if (settings.length)
+            sections.push(this._section(SETTINGS_ID, 'Settings', settings, false));
+        sections.push(this._section('web', 'Web Search', prompt ? [webRow, prompt] : [webRow], false, webHeader));
+        sections.push(this._section('launchers', 'Search in Apps', actions, false));
+        this._syncResultSections(sections, null, keys);
+        this._resultButtons = [];
+        this._warmResultKeys = keys;
+        this._rowBuild.stylePath = [];
+        return true;
+    }
+
+    _fixedResults(reuse) {
+        const engine = this._searchEngine();
+        const web = () => this._searchWeb(this._renderedQuery);
+        const webHeader = reuse('web-header', '', () => {
+            const header = new St.Button({style_class: 'andromeda-drawer-section-header',
+                reactive: true, can_focus: true, track_hover: true, accessible_name: 'Web Search'});
+            const box = new St.BoxLayout({x_expand: true});
+            box.add_child(label('Web Search', 'andromeda-drawer-section-title'));
+            box.add_child(new St.Icon({icon_name: 'go-next-symbolic', icon_size: 20,
+                style_class: 'andromeda-drawer-section-next', x_expand: true,
+                x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER}));
+            header.set_child(box);
+            this._wireButton(header, web);
+            return header;
+        });
+        const webRow = reuse('web-query', '', () => this._resultRow('',
+            this._resultIcon(new St.Icon({icon_name: 'system-search-symbolic'})), '', web));
+        const prompt = !this._settings.get_boolean('drawer-web-suggestions') &&
+            !this._settings.get_boolean('drawer-web-suggestions-asked') &&
+            reuse('web-prompt', engine.name, () => this._webSuggestionsPrompt());
         const browser = this._browser;
         const actions = [reuse('web', JSON.stringify([engine.name, browser?.get_id(), appIcon(browser)?.to_string()]),
             () => this._resultRow(`Search on ${engine.name}`,
                 this._resultIcon(null, this._iconApp(browser), 'web-browser-symbolic'), '', web))];
-        const launchers = providers.filter(provider => provider.canLaunchSearch).sort((a, b) => {
+        const launchers = this._providers.filter(provider => provider.canLaunchSearch).sort((a, b) => {
             const rank = id => id === FILES_ID ? 0 : id === SETTINGS_ID ? 1 : 2;
             return rank(a.id) - rank(b.id);
         });
@@ -4191,7 +4494,7 @@ export class AppDrawerFeature {
             const signature = JSON.stringify([name, appIcon(info)?.to_string(), this._providerKey(provider)]);
             actions.push(reuse(`launch:${provider.id}`, signature,
                 () => this._resultRow(`Search on ${name}`, this._resultIcon(null, app), '',
-                    () => provider.launchSearch(this._renderedTerms, global.get_current_time()))));
+                    () => provider.launchSearch(this._renderedTerms, global.get_current_time())), provider));
             if (provider.id === FILES_ID || provider.id === SETTINGS_ID)
                 andromedaIndex = actions.length;
         }
@@ -4206,30 +4509,7 @@ export class AppDrawerFeature {
                     this._settings.set_string('prefs-initial-search', this._renderedTerms.join(' '));
                     this._extension.openPreferences();
                 })));
-        section('launchers', 'Search in Apps', actions);
-        for (const [key, row] of this._resultRows) {
-            if (!used.has(key))
-                removeRow(key, row);
-        }
-        this._syncResultSections(sections, dictionaryCard);
-        const focusRow = this._resultRows.get(focusKey);
-        const focusButton = focusRow?._drawerButtons?.[focusIndex] ?? focusRow;
-        if (focusButton?.can_focus && focusButton !== global.stage.key_focus)
-            focusButton.grab_key_focus();
-        this._searchLayout = this._results.get_children().map(actor => ({actor,
-            apps: actor._drawerAppSection, height: 0,
-            rows: actor.has_style_class_name('andromeda-drawer-group')
-                ? actor.get_children().map(row => ({actor: row, offset: 0})) : []}));
-        if (this._searchTimeline) {
-            this._applySearchProgress(this._searchProgress);
-            this._queueSearchLayout();
-        }
-        this._renderedGeneration = this._generation;
-        if (focusButton && focusButton === global.stage.key_focus &&
-            (wasVisible || focusButton === this._resultRevealButton))
-            this._queueResultReveal(focusButton);
-        else
-            this._cancelResultReveal();
+        return {webHeader, webRow, prompt, actions};
     }
 
     _searchEngine() {
@@ -4320,16 +4600,25 @@ export class AppDrawerFeature {
 
     _section(key, title, rows, icons, webHeader) {
         let section = this._resultSections.get(key);
+        if (!section && this._parkedSections.has(key)) {
+            section = this._parkedSections.get(key);
+            this._parkedSections.delete(key);
+            this._resultSections.set(key, section);
+        }
+        if (section && webHeader)
+            section.header = webHeader;
         if (!section) {
             const header = webHeader ?? new St.Bin({style_class: 'andromeda-drawer-section-header',
                 x_align: Clutter.ActorAlign.FILL, child: label(title, 'andromeda-drawer-section-title')});
             if (!header.can_focus)
                 header.add_accessible_state(Atk.StateType.HORIZONTAL);
-            const group = icons
-                ? new St.Widget({layout_manager: new Clutter.GridLayout({column_homogeneous: true}),
+            const grid = icons ? new Clutter.GridLayout({column_homogeneous: true}) : null;
+            const group = grid
+                ? new St.Widget({layout_manager: grid,
                     style_class: 'andromeda-drawer-app-results', x_align: Clutter.ActorAlign.START})
                 : new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, style_class: 'andromeda-drawer-group'});
             group.add_accessible_state(Atk.StateType.HORIZONTAL);
+            addResultStops(group, grid);
             header._drawerAppSection = group._drawerAppSection = icons;
             section = {key, header, group};
             this._resultSections.set(key, section);
@@ -4346,32 +4635,56 @@ export class AppDrawerFeature {
         rows.forEach((row, index) => {
             this._syncResultClass(row, 'andromeda-drawer-first', index === 0);
             this._syncResultClass(row, 'andromeda-drawer-last', index === rows.length - 1);
+            this._placeResultActor(group, row, index);
             if (icons) {
-                const layout = group.layout_manager;
                 // GridLayout's explicit columns are physical. Keep actor and focus order by rank.
                 const column = rtl ? rows.length - 1 - index : index;
-                if (!row.get_parent()) {
-                    layout.attach(row, column, 0, 1, 1);
-                } else {
-                    const meta = layout.get_child_meta(group, row);
-                    if (meta.left_attach !== column)
-                        meta.set_property('left-attach', column);
-                }
+                const meta = group.layout_manager.get_child_meta(group, row);
+                if (meta.left_attach !== column)
+                    meta.set_property('left-attach', column);
+                if (meta.top_attach !== 0)
+                    meta.set_property('top-attach', 0);
             }
-            this._placeResultActor(group, row, index);
             this._resultButtons.push(...(row._drawerButtons ?? [row]));
         });
         return section;
     }
 
-    _syncResultSections(sections, leadingRow) {
-        const keys = new Set(sections.map(section => section.key));
-        for (const [key, {header, group}] of this._resultSections) {
-            if (!keys.has(key)) {
-                header.destroy();
-                group.destroy();
-                this._resultSections.delete(key);
+    _syncResultSections(sections, leadingRow, used) {
+        if (this._warmResultKeys) {
+            // Drop nonmatches before showing the list. A tile change or pool
+            // eviction can already have destroyed a parked row.
+            for (const key of this._warmResultKeys) {
+                if (used.has(key))
+                    continue;
+                const row = this._parkedRows.get(key);
+                const parent = row?.get_parent();
+                if (parent)
+                    parent.remove_child(row);
             }
+            this._warmResultKeys = null;
+        }
+        const keys = new Set(sections.map(section => section.key));
+        for (const [key, section] of this._resultSections) {
+            if (keys.has(key))
+                continue;
+            // The interactive web header is already owned by the row pool.
+            if (key === 'web')
+                section.header = null;
+            this._resultSections.delete(key);
+            if (section.stale) {
+                section.header?.destroy();
+                section.group.destroy();
+                continue;
+            }
+            for (const actor of [section.header, section.group]) {
+                if (!actor)
+                    continue;
+                this._results.remove_child(actor);
+                actor.translation_y = 0;
+                actor.opacity = 255;
+            }
+            this._parkedSections.set(key, section);
         }
         const offset = leadingRow ? 1 : 0;
         if (leadingRow)
@@ -4384,11 +4697,16 @@ export class AppDrawerFeature {
         });
     }
 
+    _resultChildren(parent) {
+        return parent.get_children().slice(1, -1);
+    }
+
     _placeResultActor(parent, actor, index) {
+        const childIndex = index + 1;
         if (!actor.get_parent())
-            parent.insert_child_at_index(actor, index);
-        else if (parent.get_child_at_index(index) !== actor)
-            parent.set_child_at_index(actor, index);
+            parent.insert_child_at_index(actor, childIndex);
+        else if (parent.get_child_at_index(childIndex) !== actor)
+            parent.set_child_at_index(actor, childIndex);
     }
 
     _syncResultClass(actor, name, enabled) {
@@ -4396,8 +4714,10 @@ export class AppDrawerFeature {
             actor[enabled ? 'add_style_class_name' : 'remove_style_class_name'](name);
     }
 
-    _windowResultRow(window, app, title, subtitle) {
+    _windowResultRow(window, app, title, subtitle, showDesk) {
         const pill = new St.Label({style_class: 'andromeda-drawer-window-desk', y_align: Clutter.ActorAlign.CENTER});
+        if (!showDesk)
+            pill.hide();
         pill.clutter_text.set_single_line_mode(true);
         pill.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
         pill.clutter_text.set({x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
@@ -4418,6 +4738,8 @@ export class AppDrawerFeature {
             accessible_name: [name, subtitle].filter(Boolean).join(', ')});
         const box = new St.BoxLayout({style_class: 'andromeda-drawer-result-content', x_expand: true});
         icon.y_align = Clutter.ActorAlign.CENTER;
+        if (icon instanceof IconPlate)
+            row._iconPlate = icon;
         box.add_child(icon);
         const text = new St.Widget({layout_manager: new ResultTextLayout(),
             y_align: Clutter.ActorAlign.CENTER, x_expand: true});
@@ -4929,7 +5251,7 @@ export class AppDrawerFeature {
                     index >= recent.length && index < recent.length + this._columns)
                     next = Math.min(index - recent.length, recent.length - 1);
                 else if (this._terms.length) {
-                    const appStart = buttons.indexOf(this._resultSections.get('applications')?.group.first_child);
+                    const appStart = buttons.indexOf(this._resultSections.get('applications')?.group.get_child_at_index(1));
                     const appEnd = appStart + this._appResults.length;
                     if (appStart >= 0 && index >= appStart && index < appEnd) {
                         if (key === Clutter.KEY_Down)
@@ -4979,6 +5301,7 @@ export class AppDrawerFeature {
 
     disable() {
         this._enabled = false;
+        unregisterGlassProvider(this._glass);
         cancelQuickSettingsOpen(this);
         if (this._gridDragMonitor)
             DND.removeDragMonitor(this._gridDragMonitor);
@@ -4992,7 +5315,12 @@ export class AppDrawerFeature {
         this._touchClose?.disable();
         this._touchClose = null;
         this._dragSource?.cancelDrag();
+        this._themeContext.disconnectObject(this);
+        this._foreignSettings.get('org.gnome.desktop.interface').disconnectObject(this);
+        this._rowWarmup.remove();
+        this._rowWarmup = null;
         this.close(false);
+        this._destroyParkedResults();
         this._windowSearchNames = null;
         this._destroyClosingFolder();
         this._sortSnackbar?.destroy();
@@ -5016,6 +5344,9 @@ export class AppDrawerFeature {
         this._dictionary.destroy();
         this._dictionary = null;
         this._settings.disconnectObject(this);
+        this._captionSettings.disconnectObject(this);
+        this._captionBackend.disconnectObject(this);
+        this._captionSettings = this._captionBackend = null;
         for (const button of this._appButtons.values())
             button.cancelDrag();
         for (const button of this._recentButtons)
@@ -5046,7 +5377,6 @@ export class AppDrawerFeature {
         Main.layoutManager.disconnectObject(this);
         Main.overview.disconnectObject(this);
         Main.sessionMode.disconnectObject(this);
-        this._themeContext.disconnectObject(this);
         disconnectShellStyle(this);
         this._appSystem.disconnectObject(this);
         this._appSystem.disconnectObject(this._recentRow);

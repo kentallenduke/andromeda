@@ -9,6 +9,9 @@ declare -Ar releases=(
     [cachyos]='https://mirror.cachyos.org/ISO/desktop/261123/cachyos-desktop-linux-261123.iso https://mirror.cachyos.org/ISO/desktop/261123/cachyos-desktop-linux-261123.iso.sha256'
     [silverblue]='https://download.fedoraproject.org/pub/fedora/linux/releases/45/Silverblue/x86_64/iso/Fedora-Silverblue-Installer-45-1.4.x86_64.iso https://download.fedoraproject.org/pub/fedora/linux/releases/45/Silverblue/x86_64/iso/Fedora-Silverblue-45-1.4-x86_64-CHECKSUM'
 )
+readonly DISK_PASSPHRASE=andromeda-disk
+encrypt_disk=false
+declare -Ar ssh_ports=([ubuntu]=2201 [ubuntu-lts]=2202 [cachyos]=2203 [silverblue]=2204)
 uri=qemu:///session
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/andromeda-vm
 storage=${XDG_DATA_HOME:-"$HOME/.local/share"}/andromeda-vm
@@ -22,8 +25,14 @@ Usage: andromeda-vm COMMAND
   prepare                                 Install Fedora host packages.
   new ubuntu|ubuntu-lts|cachyos|silverblue [--iso FILE] [--checksum HTTPS_URL]
                                           Verify media and create a VM with a USB kit.
+                                          Add --ssh-forward to forward loopback SSH with passt.
                                           Add --no-gl if SPICE GL cannot start.
-  start VM                                Start the VM and open its viewer.
+  new VM --unattended --user NAME --password-file FILE [--ssh-key PUBFILE]
+                                          Start an unattended Ubuntu or Silverblue install.
+                                          Add --encrypt for an encrypted Ubuntu disk (LUKS on LVM);
+                                          its passphrase is andromeda-disk.
+  wait-install VM [--timeout MIN]         Wait for a completed install to power off (default 60 minutes).
+  start VM [--no-viewer]                   Start the VM and normally open its viewer.
   stop VM                                 Shut down the VM and wait for it to turn off.
   save VM                                 Copy the clean OS disk and UEFI NVRAM.
   kit VM [--source] [--rpm FILE]           Attach or refresh the USB kit while the VM is off.
@@ -49,7 +58,8 @@ bad_args() {
 
 prepare() {
     local packages=(virt-install libvirt libvirt-client libvirt-daemon-driver-qemu
-        qemu-kvm edk2-ovmf virt-viewer xorriso dosfstools mtools curl git python3)
+        qemu-kvm edk2-ovmf virt-viewer passt xorriso dosfstools mtools openssl
+        erofs-utils squashfs-tools e2fsprogs curl git python3)
     printf 'Installing these Fedora packages: %s\n' "${packages[*]}"
     sudo dnf install "${packages[@]}"
 }
@@ -144,7 +154,7 @@ get_iso() {
 }
 
 build_kit() (
-    local image=$1 source=$2 rpm=$3 tmp bytes size
+    local image=$1 source=$2 rpm=$3 clear_marker=${4:-false} tmp bytes size
     tmp=$(mktemp -d "${image%/*}/.kit.XXXXXXXX") || return
     trap 'rm -rf -- "${tmp:?}"' EXIT
     trap 'exit 130' INT
@@ -152,6 +162,9 @@ build_kit() (
     mkdir -- "$tmp/files" || return
     if [[ -f $image ]]; then
         mcopy -i "$image" -s '::/*' "$tmp/files/" || return
+    fi
+    if [[ $clear_marker == true ]]; then
+        rm -f -- "$tmp/files/install-done" || return
     fi
     cp -- "$script_dir/test.sh" "$tmp/files/test.sh" || return
     if [[ $source == true ]]; then
@@ -168,6 +181,190 @@ build_kit() (
     mv -T -- "$tmp/kit.img" "$image"
 )
 
+hash_password() {
+    python3 -I -c '
+import os
+import re
+import stat
+import subprocess
+import sys
+
+try:
+    with open(sys.argv[1], "rb") as password_file:
+        mode = os.fstat(password_file.fileno()).st_mode
+        if mode & (stat.S_IRGRP | stat.S_IROTH):
+            sys.exit("The password file must not be readable by group or others.")
+        password = password_file.readline(257).removesuffix(b"\n")
+    if not password:
+        sys.exit("The password file must have a nonempty first line.")
+    # OpenSSL passwd silently truncates input beyond 256 bytes or at a NUL.
+    if len(password) > 256 or b"\0" in password:
+        sys.exit("The password must fit in 256 bytes and contain no NUL bytes.")
+except OSError:
+    sys.exit("Could not read the password file.")
+try:
+    password_hash = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=password + b"\n",
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout.strip()
+except (OSError, subprocess.CalledProcessError):
+    sys.exit("Could not hash the password with OpenSSL.")
+if not re.fullmatch(rb"\$6\$[./0-9A-Za-z]+\$[./0-9A-Za-z]+", password_hash):
+    sys.exit("OpenSSL did not produce a SHA-512 password hash.")
+print(password_hash.decode("ascii"))
+' "$1"
+}
+
+ostree_payload() {
+    awk '/^[[:blank:]]*ostree(setup|container)[[:blank:]]/ && !found { sub(/\r$/, ""); print; found = 1 }
+        END { if (!found) exit 1 }' "$@"
+}
+
+silverblue_payload() {
+    local iso=$1 tmp=$2 path paths payload ks=/usr/share/anaconda/interactive-defaults.ks
+    local -a extract=(xorriso -report_about FAILURE -osirrox on -indev "$iso" -extract)
+    if "${extract[@]}" "$ks" "$tmp/defaults.ks" >/dev/null 2>&1 &&
+        ostree_payload "$tmp/defaults.ks"; then
+        return
+    fi
+    paths=$(xorriso -report_about FAILURE -indev "$iso" -find / -type f -name '*.ks' -exec echo -- 2>/dev/null) || return
+    while IFS= read -r -d '' path; do
+        if "${extract[@]}" "$path" "$tmp/media.ks" >/dev/null 2>&1 && ostree_payload "$tmp/media.ks"; then
+            return
+        fi
+    done < <(python3 -I -c 'import os, shlex, sys
+for path in shlex.split(sys.stdin.read()):
+    sys.stdout.buffer.write(os.fsencode(path) + b"\0")' <<< "$paths")
+
+    # Some Silverblue media ship the defaults inside the installer runtime image.
+    "${extract[@]}" /images/install.img "$tmp/install.img" >/dev/null 2>&1 || return
+    if payload=$(dump.erofs --cat --path="$ks" "$tmp/install.img" 2>/dev/null | ostree_payload) ||
+        payload=$(unsquashfs -cat "$tmp/install.img" "${ks#/}" 2>/dev/null | ostree_payload); then
+        printf '%s\n' "$payload"
+        return
+    fi
+    if dump.erofs --cat --path=/LiveOS/rootfs.img "$tmp/install.img" > "$tmp/rootfs.img" 2>/dev/null ||
+        unsquashfs -cat "$tmp/install.img" LiveOS/rootfs.img > "$tmp/rootfs.img" 2>/dev/null; then
+        debugfs -R "cat $ks" "$tmp/rootfs.img" 2>/dev/null | ostree_payload
+    else
+        return 1
+    fi
+}
+
+install_done_script() {
+    cat <<EOF
+if kit=\$(mktemp -d); then
+    if mount -t vfat LABEL=ANDROMEDA "\$kit"; then
+        printf '%s\n' '$1' > "\$kit/install-done" || rm -f -- "\$kit/install-done"
+        umount "\$kit"
+    fi
+    rmdir "\$kit" || :
+fi
+EOF
+}
+
+ubuntu_seed() {
+    local vm=$1 user=$2 hash=$3 key=$4
+    cat <<EOF || return
+#cloud-config
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  storage:
+    layout:
+EOF
+    if [[ $encrypt_disk == true ]]; then
+        # A fixed test passphrase, never the account password: the seed holds it in plain text.
+        printf '      name: lvm\n      password: %s\n' "$DISK_PASSPHRASE" || return
+    else
+        printf '      name: direct\n' || return
+    fi
+    cat <<EOF || return
+  identity:
+    hostname: $vm
+    username: '$user'
+    password: '$hash'
+  ssh:
+    install-server: true
+    allow-pw: true
+EOF
+    if [[ -n $key ]]; then
+        printf "    authorized-keys:\n      - '%s'\n" "${key//\'/\'\'}" || return
+    fi
+    cat <<EOF || return
+  updates: security
+  shutdown: poweroff
+  late-commands:
+    - |-
+      curtin in-target -- runuser -u $user -- sh -ec '
+        . /etc/os-release
+        mkdir -p "\$HOME/.config/gnome-initial-setup"
+        echo yes > "\$HOME/.config/gnome-initial-setup-done"
+        echo yes > "\$HOME/.config/gnome-initial-setup/upgrade-\${VERSION_ID:?}-done"
+      '
+    - |-
+EOF
+    install_done_script "$vm" | sed 's/^/      /'
+}
+
+silverblue_seed() {
+    local vm=$1 user=$2 hash=$3 key=$4 payload=$5
+    cat <<EOF || return
+$payload
+text --non-interactive
+xconfig --startxonboot
+lang en_US.UTF-8
+keyboard us
+timezone America/New_York
+ignoredisk --only-use=vda
+clearpart --all --initlabel --disklabel=gpt
+autopart --type=btrfs
+network --bootproto=dhcp --device=link --activate --onboot=on
+rootpw --lock
+user --name=$user --groups=wheel --iscrypted --password=$hash
+services --enabled=sshd
+firstboot --disable
+poweroff
+EOF
+    if [[ -n $key ]]; then
+        key=${key//\\/\\\\}
+        printf 'sshkey --username=%s "%s"\n' "$user" "${key//\"/\\\"}" || return
+    fi
+    cat <<EOF || return
+%post --erroronfail
+runuser -u $user -- sh -c 'mkdir -p "\$HOME/.config" && echo yes > "\$HOME/.config/gnome-initial-setup-done"'
+%end
+%post --nochroot
+EOF
+    install_done_script "$vm" || return
+    printf '%%end\n'
+}
+
+build_seed() (
+    local vm=$1 image=$2 iso=$3 user=$4 hash=$5 key=$6 tmp label payload
+    umask 077
+    tmp=$(mktemp -d "${image%/*}/.seed.XXXXXXXX") || return
+    trap 'rm -rf -- "${tmp:?}"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    mkdir -- "$tmp/files" || return
+    if [[ $vm == silverblue ]]; then
+        label=OEMDRV
+        payload=$(silverblue_payload "$iso" "$tmp") ||
+            die 'Could not find an ostreesetup or ostreecontainer line in the Silverblue ISO.'
+        silverblue_seed "$vm" "$user" "$hash" "$key" "$payload" > "$tmp/files/ks.cfg" || return
+    else
+        label=CIDATA
+        ubuntu_seed "$vm" "$user" "$hash" "$key" > "$tmp/files/user-data" || return
+        printf 'instance-id: %s\nlocal-hostname: %s\n' "$vm" "$vm" > "$tmp/files/meta-data" || return
+    fi
+    truncate -s 16M -- "$tmp/seed.img" || return
+    mkfs.fat -F 16 -n "$label" "$tmp/seed.img" >/dev/null || return
+    mcopy -i "$tmp/seed.img" "$tmp/files/"* ::/ || return
+    chmod 600 -- "$tmp/seed.img" || return
+    mv -T -- "$tmp/seed.img" "$image"
+)
+
 domain_xml() {
     local vm=$1 wanted=$2
     virsh_session dumpxml --inactive "$vm" | python3 -I -c '
@@ -176,11 +373,12 @@ import string
 import sys
 import xml.etree.ElementTree as ET
 
-wanted, disk, kit = sys.argv[1:]
+wanted, disk, kit, seed = sys.argv[1:]
 domain = ET.parse(sys.stdin)
 devices = domain.findall("./devices/disk")
-if not any(device.get("device") == "disk" and device.find("source") is not None
-           and device.find("source").get("file") == disk for device in devices):
+system_disk = next((device for device in devices if device.get("device") == "disk"
+                    and device.find("source") is not None and device.find("source").get("file") == disk), None)
+if system_disk is None:
     sys.exit("The VM does not use the kit-managed system disk.")
 if wanted == "nvram":
     nvram = domain.find("./os/nvram")
@@ -198,18 +396,62 @@ elif wanted == "kit-target":
         sys.exit(0)
     names = ("sd" + letter for letter in itertools.chain(string.ascii_lowercase[1:], "a"))
     print(next((name for name in names if name not in targets), ""))
-' "$wanted" "$storage/$vm/disk.qcow2" "$storage/$vm/kit.img"
+elif wanted == "finish-install":
+    os = domain.find("./os")
+    for item in list(os):
+        if item.tag in {"boot", "kernel", "initrd", "cmdline"}:
+            os.remove(item)
+    devices_element = domain.find("./devices")
+    for device in list(devices_element):
+        source = device.find("source")
+        if device.tag == "disk" and (device.get("device") == "cdrom" or
+                                     source is not None and source.get("file") == seed):
+            devices_element.remove(device)
+        else:
+            boot = device.find("boot")
+            if boot is not None:
+                device.remove(boot)
+    ET.SubElement(system_disk, "boot", order="1")
+    domain.write(sys.stdout, encoding="unicode")
+' "$wanted" "$storage/$vm/disk.qcow2" "$storage/$vm/kit.img" "$storage/$vm/seed.img"
 }
 
 new_vm() {
-    local vm=$1 source=$2 rpm=$3 iso_override=$4 checksum_override=$5 no_gl=$6
-    local dir=$storage/$vm iso existing
+    local vm=$1 source=$2 rpm=$3 iso_override=$4 checksum_override=$5 no_gl=$6 ssh_forward=$7
+    local user=$8 password_file=$9 key_file=${10} dir=$storage/$1 iso existing hash key=''
+    local network=user,model=virtio
+    local -a media seed=()
+    if [[ -n $user ]]; then
+        hash=$(hash_password "$password_file")
+        if [[ -n $key_file ]]; then
+            IFS= read -r key < "$key_file" || :
+            key=${key%$'\r'}
+            [[ $key =~ ^(ssh-|ecdsa-|sk-)[^[:space:]]+[[:blank:]]+[A-Za-z0-9+/]+=*([[:blank:]]|$) ]] ||
+                die 'Give an SSH public key file after --ssh-key.'
+        fi
+    fi
     [[ ! -e $dir ]] || die "Storage for $vm already exists. Use start, kit, or remove."
     existing=$(virsh_session list --all --name)
     [[ $'\n'$existing$'\n' != *$'\n'"$vm"$'\n'* ]] || die "A libvirt VM named $vm already exists."
     iso=$(get_iso "$vm" "$iso_override" "$checksum_override")
     mkdir -- "$dir"
-    if ! build_kit "$dir/kit.img" "$source" "$rpm"; then
+    media=(--cdrom "$iso")
+    if [[ -n $user ]]; then
+        if ! build_seed "$vm" "$dir/seed.img" "$iso" "$user" "$hash" "$key"; then
+            rm -rf -- "${dir:?}"
+            die "Could not build the unattended seed for $vm."
+        fi
+        seed=(--disk "path=$dir/seed.img,format=raw,bus=usb,readonly=on")
+        if [[ $vm != silverblue ]]; then
+            media=(--location "$iso,kernel=casper/vmlinuz,initrd=casper/initrd" --extra-args autoinstall)
+        fi
+        no_gl=true
+        ssh_forward=true
+    fi
+    if [[ $ssh_forward == true ]]; then
+        network+=",backend.type=passt,portForward0.proto=tcp,portForward0.address=127.0.0.1,portForward0.range0.start=${ssh_ports[$vm]},portForward0.range0.to=22"
+    fi
+    if ! build_kit "$dir/kit.img" "$source" "$rpm" true; then
         rm -rf -- "${dir:?}"
         die "Could not build the USB kit for $vm."
     fi
@@ -221,16 +463,49 @@ new_vm() {
     if ! virt-install --connect "$uri" --name "$vm" --machine q35 --boot uefi --cpu host-passthrough \
         --vcpus 4 --memory 8192 --osinfo detect=on,require=off \
         --disk "path=$dir/disk.qcow2,size=50,format=qcow2,bus=virtio" \
-        --controller usb,model=qemu-xhci --disk "path=$dir/kit.img,format=raw,bus=usb" --cdrom "$iso" \
-        --network user,model=virtio --sound ich9 "${video[@]}" --noautoconsole; then
+        --controller usb,model=qemu-xhci --disk "path=$dir/kit.img,format=raw,bus=usb" "${seed[@]}" "${media[@]}" \
+        --network "$network" --sound ich9 "${video[@]}" --noautoconsole; then
         existing=$(virsh_session list --all --name)
         if [[ $'\n'$existing$'\n' != *$'\n'"$vm"$'\n'* ]]; then
             rm -rf -- "${dir:?}"
         fi
         die "Could not create $vm. If SPICE GL failed, retry with --no-gl after removing any partial VM."
     fi
-    printf 'Open the installer with andromeda-vm start %s.\n' "$vm"
+    if [[ -n $user ]]; then
+        printf 'Started the unattended install for %s. Run andromeda-vm wait-install %s.\n' "$vm" "$vm"
+    else
+        printf 'Open the installer with andromeda-vm start %s.\n' "$vm"
+    fi
 }
+
+wait_install() (
+    local vm=$1 deadline=$((SECONDS + $2 * 60)) dir=$storage/$1 state remaining marker tmp
+    require_vm "$vm"
+    [[ -f $dir/seed.img ]] || die "No unattended install is pending for $vm."
+    while true; do
+        state=$(virsh_session domstate "$vm") || die "Could not read the state of $vm."
+        [[ $state != 'shut off' ]] || break
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || die "Timed out waiting for $vm to power off."
+        sleep "$((remaining < 2 ? remaining : 2))"
+    done
+    # A start or another wait-install may have run during the poll.
+    flock 9
+    require_off "$vm"
+    [[ -f $dir/seed.img ]] || die "No unattended install is pending for $vm."
+    marker=$(mtype -i "$dir/kit.img" ::/install-done 2>/dev/null) && [[ $marker == "$vm" ]] ||
+        die "The install of $vm did not finish."
+    tmp=$(mktemp "$dir/.domain.XXXXXXXX")
+    trap 'rm -f -- "${tmp:?}"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    domain_xml "$vm" finish-install > "$tmp"
+    virsh_session define "$tmp"
+    # The seed marks the install as pending, so an interrupted cleanup can't report a finished install as failed.
+    rm -f -- "$dir/seed.img"
+    mdel -i "$dir/kit.img" ::/install-done
+    printf 'Removed installer media for %s. The system disk is ready to boot.\n' "$vm"
+)
 
 refresh_kit() {
     local vm=$1 source=$2 rpm=$3 image=$storage/$1/kit.img target
@@ -325,15 +600,16 @@ results() {
 }
 
 start_vm() {
-    local vm=$1 state
+    local vm=$1 no_viewer=$2 state
     require_vm "$vm"
     domain_xml "$vm" disk
     state=$(virsh_session domstate "$vm")
     if [[ $state == 'shut off' ]]; then
         virsh_session start "$vm"
     fi
+    [[ $no_viewer == false ]] || return 0
     exec 9>&-
-    exec virt-viewer --connect "$uri" "$vm"
+    exec virt-viewer --attach --connect "$uri" "$vm"
 }
 
 stop_vm() {
@@ -374,12 +650,13 @@ remove_vm() {
 
 main() {
     local command=${1:-} vm='' source=false rpm='' iso='' sums='' no_gl=false isos=false
+    local unattended=false user='' password_file='' ssh_key='' ssh_forward=false no_viewer=false minutes=60
     if (( $# )); then shift; fi
     case $command in
         --help|-h) (( $# == 0 )) || bad_args 'Help takes no arguments.'; usage; return ;;
         prepare) (( $# == 0 )) || bad_args 'Prepare takes no arguments.'; prepare; return ;;
         list) (( $# == 0 )) || bad_args 'List takes no arguments.'; virsh_session list --all; return ;;
-        new|kit|save|reset|start|stop|remove|results) ;;
+        new|wait-install|kit|save|reset|start|stop|remove|results) ;;
         *) bad_args 'Choose a VM command.' ;;
     esac
     if [[ $command != results || $# -gt 0 ]]; then
@@ -406,22 +683,51 @@ main() {
                 sums=$2
                 shift ;;
             new:--no-gl) no_gl=true ;;
+            new:--ssh-forward) ssh_forward=true ;;
+            new:--unattended) unattended=true ;;
+            new:--encrypt) encrypt_disk=true ;;
+            new:--user)
+                [[ ${2:-} =~ ^[a-z_][a-z0-9_-]{0,31}$ && $2 != root ]] || bad_args 'Give a valid account name after --user.'
+                user=$2
+                shift ;;
+            new:--password-file)
+                [[ -f ${2:-} && -r $2 ]] || bad_args 'Give a readable password file after --password-file.'
+                password_file=$2
+                shift ;;
+            new:--ssh-key)
+                [[ -f ${2:-} && -r $2 ]] || bad_args 'Give a readable SSH public key file after --ssh-key.'
+                ssh_key=$2
+                shift ;;
+            wait-install:--timeout)
+                [[ ${2:-} =~ ^[0-9]{1,9}$ ]] || bad_args 'Give a timeout in whole minutes after --timeout.'
+                minutes=$((10#$2))
+                shift ;;
+            start:--no-viewer) no_viewer=true ;;
             remove:--isos) isos=true ;;
             *) bad_args "Unexpected argument $1 for $command." ;;
         esac
         shift
     done
+    if [[ $unattended == true ]]; then
+        [[ $vm != cachyos ]] || die 'CachyOS has no unattended installer here.'
+        [[ -n $user && -n $password_file ]] || bad_args 'Use --user and --password-file with --unattended.'
+    elif [[ -n $user || -n $password_file || -n $ssh_key ]]; then
+        bad_args 'Use --unattended with --user, --password-file, and --ssh-key.'
+    fi
+    [[ $encrypt_disk == false || ( $unattended == true && $vm =~ ^ubuntu(-lts)?$ ) ]] ||
+        bad_args 'Use --encrypt only with --unattended for ubuntu or ubuntu-lts.'
 
     storage=$(realpath -m -- "$storage")
     mkdir -p -- "$storage"
     exec 9>"$storage/.lock"
-    flock 9
+    [[ $command == wait-install ]] || flock 9
     case $command in
-        new) new_vm "$vm" "$source" "$rpm" "$iso" "$sums" "$no_gl" ;;
+        new) new_vm "$vm" "$source" "$rpm" "$iso" "$sums" "$no_gl" "$ssh_forward" "$user" "$password_file" "$ssh_key" ;;
+        wait-install) wait_install "$vm" "$minutes" ;;
         kit) refresh_kit "$vm" "$source" "$rpm" ;;
         save) save_vm "$vm" ;;
         reset) reset_vm "$vm" ;;
-        start) start_vm "$vm" ;;
+        start) start_vm "$vm" "$no_viewer" ;;
         stop) stop_vm "$vm" ;;
         remove) remove_vm "$vm" "$isos" ;;
         results) results ${vm:+"$vm"} ;;

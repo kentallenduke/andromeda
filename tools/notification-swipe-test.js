@@ -74,6 +74,7 @@ class Actor extends Signals {
         vfunc_paint_target() {}
     }
     const NotificationCorners = new Function('GObject', 'Clutter', 'Graphene', 'cardScale',
+        read('lib/shaderEffect.js').replace(/^import .*;\n|^export /gm, '') +
         source.slice(source.indexOf('const CARD_RADII'), source.indexOf('export function updateNotificationStack'))
             .replace('export class NotificationCorners', 'return class NotificationCorners'))(
         {registerClass: klass => klass}, {ShaderEffect}, {

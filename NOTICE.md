@@ -65,6 +65,9 @@ Glint's Chromium helper (`magic-pointer-chromium.js`, `lib/chromiumBrowser.js`,
 `lib/handoffScript.js` and `lib/webPopupRules.js`) controls a separately installed browser.
 No Chromium browser or engine is bundled with Andromeda.
 
+`plymouth/watermark-cachyos.png` is the CachyOS logo, rendered from the icon in
+[CachyOS Hello](https://github.com/CachyOS/cachyos-welcome) (GPL-3.0-or-later). It's shown only on CachyOS.
+
 Gemini, ChatGPT and Claude logos are trademarks of Google, OpenAI and Anthropic,
 respectively. The Local model icon is Andromeda's own. The SVGs for the three
 trademarks in `icons/assistants/` come from [Lobe Icons](https://github.com/lobehub/lobe-icons).
@@ -347,6 +350,8 @@ authorization of the copyright holder.
 Screen capture (spec 36) uses original Window and Partial glyphs in
 `icons/andromeda-capture-window-symbolic.svg` and
 `icons/andromeda-capture-region-symbolic.svg` (simple #bebebe paths).
+
+Stash uses the original Clear glyph in `icons/andromeda-clear-list-symbolic.svg`.
 
 The filled weather symbols in `icons/weather/` are original Andromeda drawings (2026-11-12),
 using a shared 48-unit canvas and soft color gradients. No Google weather artwork is bundled.

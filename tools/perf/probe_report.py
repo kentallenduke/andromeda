@@ -21,6 +21,8 @@ GC = re.compile(r'garbage collection|\bgc\b|sweep|compact|mark roots', re.IGNORE
 SCENARIO = re.compile(r'^interaction-perf: ([\w-]+) (START|SKIP)(?: (.*))?$')
 FAILED_REP = re.compile(r'^interaction-perf: ([\w-]+) ran all reps: ERROR (.+)$')
 SKIP = re.compile(r'^SKIP ([\w-]+) (.+)$')
+TEXT_PAINT_SCENARIO = 'drawer-type-text-paint'
+INPUT_HANDLERS = ('Clutter::Stage::process_event', 'Meta::Display::handle_event')
 
 
 def load_capture(path):
@@ -81,6 +83,8 @@ def over_percentages(elapsed, stage_update):
 
 
 def worst_latency(event, frames, end):
+    if event['scenario'] == TEXT_PAINT_SCENARIO:
+        return (event['text_paint_us'] - event['t0_us']) / 1000
     latencies = []
     for time in event.get('input_us', [event['t0_us']]):
         start = time * 1000
@@ -185,11 +189,12 @@ def show_scenario(name, reps, skip, failed_rep):
         return ' / '.join(map(fmt, aggregate(key)))
 
     print(f'  Cold rep 0 / median of {len(warm)} warm reps')
-    print(f'  Worst input→paint {metric("latency")}   Longest frame {metric("frame")}')
+    latency_name = 'input→text paint' if name == TEXT_PAINT_SCENARIO else 'input→paint'
+    print(f'  Worst {latency_name} {metric("latency")}   Longest frame {metric("frame")}')
     names = dict.fromkeys(sub for rep in reps for sub in rep['latencies'])
     latencies = (f'{sub} {fmt(cold.get("latencies", {}).get(sub), "")}/'
                  f'{fmt(middle(rep["latencies"].get(sub) for rep in warm), "")}' for sub in names)
-    print('  Input→paint by sub-event (ms): ' + ', '.join(latencies))
+    print(f'  {latency_name.capitalize()} by sub-event (ms): ' + ', '.join(latencies))
     counts = zip(aggregate('over'), aggregate('frames'), aggregate('over_pct'))
     print(f'  Frames >{BUDGET_MS} ms ' + ' / '.join(
         f'{over:g} of {total:g} ({frac:.1f}%)' if over is not None else 'n/a'
@@ -346,12 +351,96 @@ def show_comparison(left, right, left_skips, right_skips, left_failures, right_f
             print(f'{label}  {incomplete_status(name, rep, records[name])}')
 
 
+def first_timing(event, frames, handlers):
+    start = event['t0_us'] * 1000
+    paint = event['paint_us'] * 1000
+    frame = frames.get(event['paint_us'], {})
+    frame_start = frame.get('frame_start_us')
+    frame_start = max(start, frame_start * 1000) if frame_start is not None else None
+    handled = overlap = 0
+    last_end = start
+    for time, duration, *_ in handlers.between(start, paint):
+        begin, end = max(last_end, time), min(paint, time + duration)
+        if end <= begin:
+            continue
+        last_end = end
+        handled += end - begin
+        if frame_start is not None:
+            overlap += max(0, end - max(begin, frame_start))
+    frame_work = paint - frame_start - overlap if frame_start is not None else None
+    return ((paint - start) / 1e6,
+            handled / 1e6 if handled else None,
+            frame_work / 1e6 if frame_work is not None else None)
+
+
+def show_first(dirs):
+    groups = defaultdict(list)
+    warmups = defaultdict(list)
+    for outdir in dirs:
+        group = re.sub(r'-\d+$', '', outdir.name)
+        events = json.loads((outdir / 'interactions.json').read_text())
+        first = [event for event in events if event['rep'] == 0 and event['sub'] is not None
+                 and 'requested_delay_ms' in event]
+        if not first:
+            print(f'{outdir}: no first-use events')
+            continue
+        frames = {row['t_us']: row for row in json.loads((outdir / 'frames.json').read_text())}
+        capture = outdir / 'mutter.syscap'
+        marks = load_capture(capture)['marks'] if capture.is_file() else []
+        handlers = Timeline((row for row in marks if row[3].startswith(INPUT_HANDLERS)), duration=True)
+        for event in first:
+            key = (group, event['scenario'], event['requested_delay_ms'], event['sub'])
+            groups[key].append((event, first_timing(event, frames, handlers)))
+        log = outdir / 'log.txt'
+        if log.is_file():
+            for line in log.read_text().splitlines():
+                if line.startswith('warmup: '):
+                    _, name, status = line.split(' ', 2)
+                    warmups[group, first[0]['scenario'], first[0]['requested_delay_ms'], name].append(status)
+
+    def span(values, decimals=2):
+        known = [value for value in values if value is not None]
+        if not known:
+            return 'n/a'
+        result = f'{median(known):.{decimals}f} [{min(known):.{decimals}f}, {max(known):.{decimals}f}]'
+        if len(known) < len(values):
+            result += f' ({len(known)}/{len(values)} recorded)'
+        return result
+
+    print('First use, rep 0. Values show median [min, max]. Timings are in ms.')
+    for (group, scenario, delay, sub), records in sorted(groups.items()):
+        events, timings = zip(*records)
+        total, handler, frame = map(span, zip(*timings))
+        actual = span([event['delay_ms'] for event in events])
+        opened = (f"   drawer visible {span([event.get('opened_ms') for event in events])}"
+                  if any('opened_ms' in event for event in events) else '')
+        details = [f'{label} {span([event.get(key) for event in events], decimals)}'
+                   for key, label, decimals in [('prep_ms', 'prep', 2), ('echo_ms', 'echo', 2),
+                                                ('unstyled', 'unstyled', 1), ('style_changed', 'style-changed', 1),
+                                                ('rows_built', 'rows built', 1)] if any(key in event for event in events)]
+        print(f'{group} {scenario} {delay:g} ms {sub} (n={len(records)})   actual delay {actual}{opened}')
+        print('   '.join([f'  total {total}', f'input handler {handler}', f'frame {frame}', *details]))
+    for (group, scenario, delay, name), statuses in sorted(warmups.items()):
+        done = [float(status.removeprefix('done ')) for status in statuses if status.startswith('done ')]
+        other = Counter(status for status in statuses if not status.startswith('done '))
+        details = ([f'done {span(done)} ms'] if done else []) + [
+            f'{status} ({count})' for status, count in sorted(other.items())]
+        print(f'warmup {group} {scenario} {delay:g} ms {name}   ' + ', '.join(details))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('outdir', type=Path)
-    parser.add_argument('--compare', type=Path, metavar='OTHER_OUT_DIR')
+    parser.add_argument('outdir', type=Path, nargs='?')
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument('--compare', type=Path, metavar='OTHER_OUT_DIR')
+    actions.add_argument('--first', type=Path, nargs='+', metavar='OUT_DIR')
     args = parser.parse_args()
+    if bool(args.outdir) == bool(args.first):
+        parser.error('provide one output directory, or --first with its run directories')
     try:
+        if args.first:
+            show_first(args.first)
+            return
         results, skips, failed_reps, label, gc, interactions, capture_start = load_run(args.outdir)
         if args.compare:
             other, other_skips, other_failures, other_label, _, _, _ = load_run(args.compare)

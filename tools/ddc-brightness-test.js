@@ -1,6 +1,7 @@
 import GLib from 'gi://GLib';
 
-import {DdcBrightness, matchDisplays, monitorName, parseDetect, parseGetVcp, scaleBrightnesses} from '../lib/ddcBrightness.js';
+import {DdcBrightness, matchDisplays, monitorName, parseDetect, parseGetVcp, scaleBrightnesses,
+    stepBrightnesses} from '../lib/ddcBrightness.js';
 
 const dell = `Display 1
    I2C bus:          /dev/i2c-12
@@ -100,6 +101,57 @@ for (const output of ['garbage', 'VCP 10 ERR', 'VCP 12 C 40 100', 'VCP 10 C 40 0
 equal(scaleBrightnesses([0.4, 0.8, 0], 0.5), [0.25, 0.5, 0], 'Scale displays relative to the brightest');
 equal(scaleBrightnesses([0, 0], 0.5), [0.5, 0.5], 'Increase every display when all are at zero');
 equal(scaleBrightnesses([0.4, 0.8], 0), [0, 0], 'The main slider can dim every display to zero');
+equal(stepBrightnesses([0.5], 0.25), [0.75], 'A key step moves one display');
+equal(stepBrightnesses([0.25, 0.5], 0.25), [0.375, 0.75], 'A key step keeps the ratio between displays');
+equal(stepBrightnesses([0.5, 1], 0.05), [0.5, 1], 'A step up stops at full brightness');
+equal(stepBrightnesses([0.02], -0.05), [0], 'A step down stops at zero');
+equal(stepBrightnesses([0, 0], 0.05), [0.05, 0.05], 'A step up leaves zero');
+{
+    let levels = [0.25, 0.5];
+    for (let i = 0; i < 10; i++)
+        levels = stepBrightnesses(levels, -0.05);
+    equal(levels, [0, 0], 'Repeated steps land on exactly zero');
+    equal(stepBrightnesses(levels, 0.05), [0.05, 0.05], 'Both displays rise together from zero');
+}
+
+{
+    const {backend, commands} = fixture();
+    backend.start();
+    backend.rescan();
+    check(!commands.length, 'Rescan waits for the detect that start() queued');
+    await idle();
+    backend.rescan();
+    check(commands.length === 1, 'Rescan leaves a running detect alone');
+    commands[0].resolve(dell);
+    await idle();
+    check(backend.displays.length === 1, 'The first detect keeps its result');
+    backend.destroy();
+}
+
+{
+    const f = fixture();
+    const {backend, commands} = f;
+    await detected(f, invalid);
+    check(!backend.displays.length && commands.length === 1, 'An unresponsive monitor leaves no display');
+    const rescan = backend.rescan();
+    backend.rescan();
+    equal(commands.slice(1).map(command => command.argv), [['ddcutil', 'detect', '--terse']],
+        'Rescan looks for displays once while a scan runs');
+    commands[1].resolve(dell);
+    await idle();
+    commands[2].resolve('VCP 10 C 24 100');
+    await rescan;
+    check(backend.displays[0].available && backend.displays[0].value === 24, 'Rescan finds a monitor that answers again');
+    const reread = backend.rescan();
+    backend.rescan();
+    equal(commands.slice(3).map(command => command.argv), [['ddcutil', 'getvcp', '10', '--bus', '12', '--brief']],
+        'Rescan only reads known displays, once at a time');
+    commands[3].resolve('VCP 10 C 30 100');
+    await reread;
+    backend.destroy();
+    await backend.rescan();
+    check(commands.length === 4, 'Rescan does nothing after destroy');
+}
 
 {
     const f = fixture();

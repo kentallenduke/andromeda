@@ -2445,6 +2445,25 @@ close to the squiggle, causing some graphical artifacts. Fix this".
 1. The receive card's status line sits 12 dp below the squiggle's 16 dp box (Rev 5: 6).
    CSS only (`.andromeda-notification-progress-label`), so it holds at every scale and with Large Text.
 
+#### 3C-8 Rev 8 (2026-12-13): the chip fits its text once the percentage is gone
+User, 2026-12-13 (screenshot of the "Received" chip): "why is Swoop share's chip so wide?" Two causes: the receive
+chip always reserved the width of "Receiving 100%" (Rev 2 item 1), about 101 dp for a 58 dp "Received"; and the label's
+`x_align: START` did nothing, because `Clutter.BinLayout` centers a child that doesn't expand.
+1. Both chips reserve the "Receiving 100%" / "Sending 100%" width only while a percentage shows, so the bar stays
+   still from 0% to 100%. "Swoop Share", "Received" and "Didn't receive" size the chip themselves. This replaces
+   Rev 2's "The width twin covers the widest of these strings".
+2. The label starts right after the icon (on the icon's other side in RTL), also inside the reserved width. The
+   updater chip (spec 95) has the same label layout and gets the same fix.
+3. When the text of a settled chip changes its width, the container eases from its current width to the new one over
+   250 ms (`STANDARD`), clipped, then releases the fixed width. Another change on the way retargets from the current
+   width. The chip's opacity and input state don't change, so it stays clickable, and an overflowed chip stays as the
+   overflow left it. Where Rev 1 item 3 rules out animation, or the chip isn't allocated, the width changes at once.
+   An arriving chip keeps Rev 4's grow and fade.
+4. Widths come from preferred sizes, so scale 1, 1.667 and 2 and Large Text hold.
+5. From the review: while a chip resizes in RTL it keeps its right edge, so the icon stays in view. An item behind the
+   overflow dots stays insensitive even when its owner enables it there (a share, nearby or update chip that finishes
+   arriving while hidden); it gets its input back when it returns to the bar.
+
 ### 3C-10 (2026-11-21): Quick Share sounds
 User, 2026-11-21: "There's no sound when quick share is complete"; Android plays one when it finds a device, when a
 transfer succeeds and when it fails. This adds Quick Share to the short list of sounds Andromeda plays (spec 58
@@ -3815,3 +3834,250 @@ them but fails to decode shows no icon rather than the themed one".
   daemon cancel); the phone user taps again.
 - Known limit (review 2, accepted): a phone that turns unreachable right at the deadline loses its row, failed or not
   (spec 29 rule); when it returns it shows `Pair`, not `Couldn't pair`.
+
+### Firewall Rev (2026-12-14, user request): ufw
+
+CachyOS turns ufw on and denies incoming connections, so phones can't reach Phone Link or Swoop Share while setup says
+`Ready to connect a phone`. Setup and Settings offer to open the ports. Only ufw is handled: Fedora Workstation's firewalld already
+allows these ports, and Ubuntu ships ufw turned off but is covered if someone turns it on. Rules change only after the user allows it.
+
+**Frozen (user, 2026-12-15).** The ufw support (sections 2 to 5) stays in and working, but isn't developed further:
+- **Still fixed:** devices still blocked after someone allows them, a ufw or distribution update that breaks it, security problems,
+  and uninstall leaving Andromeda's rules behind or removing someone else's.
+- **Not done:** new options, other firewalls, refactoring, and more review rounds for unusual rules people wrote themselves or rare
+  timing cases. A reviewer's finding of that kind is added to this section as a known limit.
+
+**1. Fixed Quick Share ports (connectd).** Every Quick Share TCP listener bound to port 0 today (`quickshare/mod.rs` main listener and
+`lan_offer.rs` `bind`) first tries 24860 to 24867 in order and falls back to port 0 only when all eight are in use. Any other
+bind error is returned as today. `ANDROMEDA_CONNECT_QS_PORT` still wins for the main listener. `lan_offer.rs` sets `SO_REUSEADDR` so a
+port in TIME_WAIT can be used again. One shared helper for the range. No setting, on every distribution.
+
+**2. Rules (helper).** File `/etc/ufw/applications.d/andromeda`, root 0644, with the managed sections:
+
+```
+[Andromeda Phone Link]
+title=Andromeda Phone Link
+description=Phones connecting to Andromeda Phone Link
+ports=1716:1764/tcp|1716/udp
+
+[Andromeda Swoop Share]
+title=Andromeda Swoop Share
+description=Files sent to Andromeda Swoop Share
+ports=24860:24867/tcp|53317:53320/tcp|53317/udp
+```
+
+- `firewall-allow` accepts `phone`, `share` or both. **One state per feature, IP family and port group** (a port group is one
+  `|` entry of `ports=`), decided by one function (`ufw_port_state`) from two lists that are read under the directory lock
+  before the first step and again after every ufw call that adds or deletes, because any such call can make ufw load its
+  saved rules again:
+  - *saved*: the lines of `ufw status verbose` for exactly that traffic from `Anywhere`, in ufw's order: the application's rule
+    (`1716/udp (Andromeda Phone Link)`, added by version 44) and the port rule (`1716/udp`), plain, `(log)` or `(log-all)`,
+    with any comment. They say what ufw will run after a reload and whose a rule is: Andromeda's own is the port rule with
+    `ALLOW IN`, no logging and the section title as its comment.
+  - *running*: the lines of `iptables -w -S ufw-user-input` (`ip6tables` and `ufw6-user-input` for IPv6) that match exactly
+    `-p udp -m udp --dport 1716` (`-p tcp -m multiport --dports A:B` for a range), with or without `-m comment --comment …`
+    and with nothing else before the target. The jump to `ufw-user-logging-input` of a logged rule is skipped; the first
+    remaining line decides: `-j ACCEPT` allows, anything else blocks. A failing `iptables` is an error. The helper looks for
+    `iptables` where ufw's build does: `/usr/sbin`, `/sbin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/local/bin`.
+
+  | First saved rule | First running rule | Saved port rule | State |
+  |---|---|---|---|
+  | `DENY`, `REJECT`, `LIMIT` | any | any | *held*: `ufw has its own deny rule for 1716/udp, so the firewall was left as it is` (the action and port that apply); *unsaved* with the same message while an `ACCEPT` still runs |
+  | `ALLOW` | `ACCEPT` | any | *allowed*; the helper never changes these rules |
+  | `ALLOW` | none or blocking | Andromeda's own | *stale*: delete it by name, which makes ufw load its saved rules again, then decide again |
+  | `ALLOW` | none or blocking | someone else's | *held*: `ufw isn't running its saved rules for 1716/udp. Run sudo ufw reload, then try again.` |
+  | `ALLOW` (application only) or none | blocking | none | *held*, same message |
+  | `ALLOW` (application only) or none | none | none | *missing*: add the port rule |
+  | none | `ACCEPT` | none | *unsaved*, same message: the allowance only runs, and a reload drops it |
+
+  A wanted port that is held stops the run before the next step, and so does an unsaved port of either feature, since any change
+  can make ufw load its saved rules. A missing rule is one call:
+  `ufw allow proto udp from 0.0.0.0/0 to any port 1716 comment 'Andromeda Phone Link'` (`::/0` for IPv6; the comment is the
+  section title). A rule is added at most once and a stale one deleted at most once in a run; a port that still isn't
+  allowed after that fails the run with `ufw did not install all requested firewall rules`.
+  The helper never adds with the application form: ufw expands that to every port, replaces the logging and comment of
+  rules it meets, and backs a failed call out by application and family, which deletes allowances that were there.
+- Order: read both lists, stop on a held port, save the profile before the first step, then one step and one read at a
+  time until every wanted port is allowed, and save the profile from the last read.
+  The profile `applications.d/andromeda` belongs to Andromeda as a whole: every save writes only Andromeda's sections and purge
+  removes the file, so a section someone adds to it by hand isn't kept. Own profiles go into a file of their own.
+  The profile on disk always has the full `ports=` line of each section. It is written to the hidden
+  `.andromeda.stage-profile` (ufw skips hidden files) with mode 644, synced, renamed over the profile, and the directory is
+  synced before the first rule, so neither an interrupted write nor a power loss leaves rules without their section. Each
+  section ends with `# andromeda-allowed=` and the families in which every port group is allowed in both lists.
+  Each ufw call that adds or deletes inherits the locked directory descriptor (`pass_fds`), so a ufw that outlives a killed
+  helper keeps the lock until it exits, and purge or the next run waits for it.
+- A failed run (a call fails, a port turns out held, an added rule isn't allowed in the next read) undoes nothing and ends in the same
+  state as an interrupted one (SIGTERM, SIGKILL, power loss). Undoing means deleting, and each delete makes ufw load its saved rules
+  again, which can drop or change rules that aren't Andromeda's. The rules added so far stay and carry the comment, the profile is whole and
+  names only the families the last read confirmed (none if ufw or iptables can't be read), so the Firewall row offers Allow
+  again. The next run adds only what is missing, and purge removes all of it. Only ports the person asked to open are ever left.
+  A run that stops before its first change, also because the first read or the profile's save failed, leaves the profile's
+  sections as they were; if the first read failed, none of them stays confirmed. A run that finds every port already allowed
+  only saves the profile: if that save fails after the rename, the new section stays, since what it says is true.
+- Missing or inactive ufw produces `ufw isn't turned on` before any changes. The helper uses existing ufw activation and never
+  enables, reloads or resets it.
+- `setup --firewall=phone,share` runs it as step `firewall`, after `login` and before `packages`, with the normal `STEP`/`OK`/`FAIL` lines.
+- `purge`, also as `purge --package-erase`, reads `ufw show added` (it works with ufw off) and deletes Andromeda's rules of each
+  saved section in each enabled family: port rules listed as `ufw allow [log|log-all] PORT comment 'Title'` for the section's
+  port groups, one named rule per call, and application rules listed as `ufw allow [log|log-all] 'Title'` (from version 44; ufw
+  has no single-rule form for these, so one call removes that application's rules of one family and logging kind). A rule for
+  the same port with another comment or none belongs to someone else and stays.
+  It reads `ufw show added` again before removing the profile. It warns and keeps the profile for a retry if
+  deletion fails, a rule remains, or the check fails. When ufw's IPv6 support is disabled, the check also looks in `user6.rules`
+  for saved IPv6 rules of both kinds, which ufw can delete only with that support enabled. With ufw absent, purge removes the
+  profile alone. With no profile, purge has nothing to remove. `uninstall` (the login screen switch) leaves the rules alone.
+- A symlink or non-regular file at that path is an error for `firewall-allow` and a warning for `purge`, as for other helper files.
+- Not available on atomic systems, like the other system changes.
+
+**3. Detection (no password).** `firewallStatus()` in `lib/compatibility.js` returns `{active, allowed}`: `active` when
+`/etc/ufw/ufw.conf` has `ENABLED=yes` (either quote style, any case, last one wins) and `ufw` is found in PATH, `/usr/sbin` or `/usr/bin`;
+`allowed` contains the features whose profile comments confirm every family enabled in ufw. A legacy section without a comment
+counts as IPv4, so enabling IPv6 offers the action again. The helper verifies both families on the next allow and preserves the
+IPv4 allowance if the IPv6 addition fails. Detection checks file type before reading and treats a missing, unreadable, symlinked
+or non-regular profile, including a FIFO, as having no allowances. Reading ufw rules requires root, so an allowance changed by hand
+is reflected in the profile when the helper next verifies the rules.
+
+**Why any address.** The rules aren't limited to private address ranges: phones on the same Wi-Fi often use public IPv6 addresses, so such
+a rule would break pairing for them. Fedora Workstation and KDE Connect's own ufw instructions allow the same. Pairing and every transfer still need
+the person's approval or a trusted device. mDNS (5353) needs nothing: ufw's stock rules allow it.
+
+**4. Setup.**
+- Check page: the Phone Link row is `warn` with `Your firewall may block phones. Setup can allow them` when it is otherwise fine, ufw is active and
+  `phone` isn't allowed. The conflict text for another KDE Connect app still wins.
+- Ready page: when ufw is active and a chosen feature (Phone Link → `phone`, Swoop Share → `share`) isn't allowed, one more row
+  under YOUR CHOICES, last: title `Firewall`. **It starts blocked: setup opens nothing unless the person presses it.** Value while blocked:
+  `May block other devices · Tap to allow`; after pressing: `Allow Phone Link and Swoop Share`, or only the one that applies (`Allow Phone Link` /
+  `Allow Swoop Share`). Clicking toggles it in place and keeps keyboard focus on it. The choice lives only as long as the setup dialog: it's
+  never saved and never restored as allowed.
+- Both states show this note above the password note:
+  `Your firewall may block other devices. Allowing opens it for Phone Link and Swoop Share on every network, including public Wi-Fi.` (naming
+  only the ones that apply). Only when allowed does it count for `_needsPassword()` and add the step.
+- Step `firewall`, text `Opening the firewall`, weight 500, failure title `The firewall wasn't opened`. A failure shows in the results with Try again, as for
+  other steps.
+- Left blocked, or ufw inactive: no step and no argument.
+- Connect your phone page: while ufw is active and `phone` isn't allowed (left blocked, or the step failed), the hint
+  `Your firewall may block phone connections. You can allow them in Andromeda Settings, under Devices.` shows right away in place of the
+  `Make sure KDE Connect is open…` hint.
+
+**5. Settings, Devices page.** A row in the group with Swoop Share and Wi-Fi Direct's neighbors: visible only when ufw is active and an enabled
+feature isn't allowed. Title `Firewall`, subtitle
+`May block Phone Link and Swoop Share. Allowing opens it on every network, including public Wi-Fi.` (naming only the blocked enabled ones), button `Allow…`. It runs `firewall-allow` for those through the normal admin path, is insensitive
+meanwhile, hides when done, and shows the helper's error as the subtitle on failure (a cancelled password dialog changes nothing). It
+follows `phone-enabled`, `quick-share-enabled` and mapping; no file monitor or polling. Setup's `_checks` text isn't changed here.
+
+**6. Docs.** README and FAQ: one sentence that setup can open ufw for Phone Link and Swoop Share, with the ports above.
+
+Every screen says `may`: without root Andromeda sees ufw's setting, not whether it runs.
+
+**Tests.** Helper tests use a fake `ufw` and cover each feature alone, adding the second, repeat, failure with and without a previous file,
+inactive or missing ufw, symlinks, purge and `purge --package-erase`, and setup step order. The fake checks a legacy IPv4 allowance followed by an
+IPv6 retry, IPv6-only purge, profile retention when deletion cannot be verified, and preservation of logged rules when a batch fails after repairing
+a partial family. The fake follows ufw 0.36.2 (`frontend.py` `set_rule`, `backend_iptables.py` `set_rule` and `get_status`,
+`parser.py` `get_command`): adding over a rule that differs in action, logging or comment replaces it, a failed application
+call is backed out by application and family, and a delete with a comment needs the same comment. With an application rule, a
+logged application rule from version 44 and someone's own logged port rule in place, and with IPv6 on and off, the tests fail
+each rule position (saved by ufw or not), send SIGTERM after each ufw call of a run and after a failure, and check that the
+earlier rules are unchanged, the profile keeps every port, the next run completes and purge leaves only the other person's rule.
+They also cover a failure on the second missing TCP range with a commented UDP allowance, someone's own `allow`, `deny` and
+`limit` port rules, and a saved IPv6 port rule with IPv6 support disabled. The fake keeps ufw's rule order and a
+running chain of its own (a deletion or a replacing add loads the saved rules into it, a new rule is appended, the same add
+is skipped, a failed or stopped add leaves it out), and a fake `iptables -S` prints that chain as iptables-save does.
+A table test gives `ufw_port_state` each row above as status and chain lines, with unrelated chain lines around them.
+Review 4: a saved allowance over a running deny ahead of the application's allowance is refused with both lists unchanged,
+and a stale rule next to an application allowance that isn't running ends with one add. Tests: the order of mode, sync, rename and directory sync before the first `ufw allow`; a ufw
+that sleeps after the helper is killed while purge runs; a retry after ufw and the helper stopped between saving and running a
+rule; an add that ufw reports without running it; an application rule and someone's own rule that aren't running; a deny
+before and after the application's allowance, and an application rule that rejects. JS tests cover detection with a FIFO and IPv6 enabled with only
+an IPv4 allowance, the Check, Ready and Settings rows, the initial setup choice after restart, and admin arguments. Rust tests verify port selection
+within the range and fallback to a random port when it is full.
+VM (CachyOS): a second network namespace reaches 1716, 24860 and 53317 after setup, not before, and not after uninstall.
+
+**Review (2026-12-14, Codex, Claude-verified).** Allowing covers exactly the features shown when it was pressed: a different set
+asks again, and returning to that same set shows it as allowed.
+Ordinary purge removes the rules after the boot animation step, so a failure there leaves them; `--package-erase` does it first. Uninstall also
+runs the system step when the ufw profile is the only system change. Settings search lists Firewall only where ufw is installed.
+Uninstall logs a warning if ufw refuses to delete a rule. The installed helper must support the firewall option to run it from a
+developer checkout.
+
+**Review 2 (2026-12-15, Codex; design by fable-solver).** Two findings on the repair of a partly allowed family, which
+rewrote the profile to the missing ports and added by application: (1) a failure on a later port made ufw back the call out by
+application and family (`frontend.py` `set_rule`: `get_app_rules_from_system`), deleting the allowance that was there with its
+comment; (2) SIGTERM during that call left the short profile on disk for a later `ufw app update`. Both are gone with the state
+model in section 2: the profile is never anything but the full one, every added rule is a port rule with the section title as
+its comment, and that comment is what rollback and purge name (`backend_iptables.py` `set_rule`: a delete that carries a comment
+removes only an exact match). Rules from version 44 stay application rules; they count as allowed and purge removes them.
+The check with port rules on a real ufw passed on 2026-12-15 (below).
+
+**Review 3 (2026-12-15, Codex; fixes by fable-solver).** Four findings on the model above, all in section 2 now.
+(1) The staged profile was synced but not its directory entry, so a power loss could keep a rule and lose its section: mode,
+sync, rename, directory sync, then the first rule. (2) A ufw that outlived a killed helper could add its rule after purge had
+finished: it now inherits the lock. ufw's own `/run/ufw.lock` (`src/ufw`, `create_lock`) only covers ufw calls, not the
+helper's read of the profile. (3) `ufw status` reports saved rules (`backend_iptables.py` `get_status` prints `self.rules`),
+and `set_rule` writes them before it touches the chains, so a run could confirm a port that wasn't open: every allowance is
+now checked in the running chain. A second add doesn't repair it: `set_rule` returns `Skipping adding existing rule` before
+`_write_rules` and before any chain command, while a delete calls `_reload_user_rules`. `set_rule` also builds its
+`Could not update running firewall` error without raising it when `iptables -A` fails; the check after the adds catches that
+too. (4) Any `ALLOW IN` counted, even behind a deny for the same traffic: the rules are now taken in ufw's order.
+Limit kept on purpose: only rules for exactly this traffic (the port group from Anywhere, or the application's rule) are
+evaluated. A deny that overlaps it in part, such as one address or a wider port range, is the administrator's rule for other
+traffic and doesn't hold the port.
+
+**Review 4 (2026-12-15, Codex; fixes by fable-solver).** (1) Review 3 asked `iptables -C` whether each saved allowance ran
+and went on to the next saved one when it didn't, so a deny that still ran ahead of a later allowance was missed (someone
+changes a deny to an allowance and ufw stops after saving). (2) It also planned every add from the first read, so the reload
+caused by deleting a stale rule could bring an allowance back that the helper then added a second time. Both came from
+deciding with one list at a time and once per run. The decision is now the table in section 2: the first exact rule of the
+running chain and the first saved rule must both allow, ownership comes from the saved rules only, and both lists are read
+again after every step. This replaces `iptables -C` with one `iptables -S` per family and read.
+
+**Review 5 (2026-12-15, Codex; fixes by the manager).** (1) An allowance that only runs was *missing*: if a later add failed,
+the rollback's delete made ufw load its saved rules and dropped it, so it is now *held*. (2) Running lines are split like a
+shell command: a comment is one argument, spaces included, and any further match before the target means the rule covers only
+part of the traffic and doesn't count. (3) The saved port rule is Andromeda's own only with action `ALLOW`; a deny with the
+section title as its comment holds the port. (4) The port just added or repaired is checked right after the read, before any other
+step, so nothing is added over a step that had no effect. (5) After a rollback the saved rules are checked on their own, so
+a failing `iptables -S` no longer keeps the section of rules that are gone.
+
+**Review 6 (2026-12-15, Codex; fixes by the manager).** (1) The allowance that only runs could belong to the other feature: it has
+its own state, *unsaved*, and stops any change. (2) A rollback with IPv6 support just turned off dropped the section of a saved
+IPv6 rule that ufw no longer lists; purge's `user6.rules` check (`ufw_ipv6_sections`) now decides there too. (3) `-g` targets
+count like `-j`. (4) `iptables -S` output is split only at line breaks outside quotes.
+**Review 7:** a port whose saved rule denies while an allowance still runs is *unsaved* too.
+**Reviews 7 to 9 (manager decision): no rollback.** Each round found another way in which deleting rules after a failure could drop or
+forget one when ufw changed meanwhile. The rollback described in the review notes above is gone; a failed run ends like an
+interrupted one, which was already safe. Fault tests cover every rule position, the retry and purge after it.
+
+**Verified on real ufw (2026-12-15, Ubuntu 26.10 VM, iptables 1.8.11, nft and legacy, helper b0d5785a7):** fresh and repeated
+allow, after a reboot, version 44 application rules, a logged rule and purge all pass for IPv4 and IPv6. The raw `-S` and status output
+was replayed through the review 6 parser with the same results.
+
+**Verified (2026-12-14, CachyOS VM, ufw active, from a second network namespace).** Setup with Firewall left alone: 1716, 1764, 24860, 24867
+and 53317 blocked, no rules added. `Allow…` in Settings, and separately Firewall allowed in setup: all five pass, two rules, profile 644 root.
+Swoop Share visible to Everyone listens on 24860 and 53317, both reachable. Uninstall: rules and profile gone, ports blocked again, the
+distribution's own 22/tcp rule kept. OWED: a real phone.
+
+**Verified with the final helper (2026-12-15, master 4e25eeda5).** CachyOS container image with its own ufw 0.36.2 and iptables 1.8.13 (nft),
+probed from a second container over IPv4 and IPv6. `firewall-allow phone share` opens both ends of each TCP range and leaves 1765 and 5000
+blocked; UDP 1716 and 53317 get through, also as an IPv4 broadcast; a second run changes nothing; the ports stay open after `ufw reload`.
+The helper's `firewall_purge()` removes the rules and the profile, blocks the ports again and keeps the 22/tcp rule. Version 44's
+application rules count as allowed and are purged too. Not covered: the Settings row, setup and the full uninstall with this helper.
+
+## Rev — connectd open-file limit (manager, 2026-12-15)
+A Swoop Share holds every source file open (up to `MAX_FILES` = 1000), several transfers can run at once, and a process starts
+with the default soft limit of 1024 open files, so a share near 1000 files could fail with "Too many open files" (found when
+`systemd-inhibit`, which resets the soft limit to 1024, made `folder_walk_caps_depth_and_total_files_across_roots` fail).
+`main()` first raises the soft `RLIMIT_NOFILE` to the inherited hard limit (`raise_open_file_limit`), so both the systemd unit
+and plain D-Bus activation (developer install) get it. The daemon uses `poll`, never `select`, so descriptors above 1024 are safe.
+Review: a unit-file `LimitNOFILE=4096` was tried first and dropped (too low for concurrent transfers, skipped by D-Bus `Exec`).
+Outbound files stay pinned through the send. The daemon reserves descriptors against the current soft limit as it opens sources
+and traverses each directory. It releases traversal reservations as the walk unwinds. Directly selected files need only temporary
+descriptors to resolve their paths. Incoming transfers reserve space in the same budget before creating destination files,
+and the budget leaves spare descriptors for sockets and other daemon work. A share that exceeds the budget or exhausts the
+kernel's descriptors during preparation returns D-Bus `LimitsExceeded` with "Too many files".
+
+Startup tests call the daemon's `main()` in subprocesses with limits within the inherited hard limit, then read the effective limit
+before D-Bus startup. The 1000-file success and 1001-file cap checks across two roots run in a subprocess when the inherited hard
+limit leaves enough room for the files and descriptor headroom. A separate subprocess with both limits at 1024 tests rejection of
+a 1000-file share 64 folders deep, two concurrent sends of 400 individually selected files, and reuse of the budget after sends
+and receives close.

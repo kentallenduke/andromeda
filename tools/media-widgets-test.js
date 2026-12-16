@@ -11,6 +11,7 @@ import {setTimelineBezier} from '../lib/easing.js';
 import {syncTextAlignment} from '../lib/textDirection.js';
 import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 import {environment, read, Signals, settle} from './widget-test-utils.js';
+import {keepMutedLevel, unmuteOnRelease} from '../lib/mutedLevel.js';
 
 Math.clamp ??= (value, lower, upper) => Math.max(lower, Math.min(upper, value));
 let checks = 0;
@@ -19,6 +20,32 @@ function assert(value, message) {
     checks++;
 }
 const near = (actual, expected, message) => assert(Math.abs(actual - expected) < 1e-6, `${message}: ${actual}`);
+
+{
+    // Stock's StreamSlider: a muted stream sends 0 to _changeSlider.
+    class StreamSlider {
+        constructor(stream) { this.stream = stream; this.slider = {value: 0}; }
+        _changeSlider(value) { this.slider.value = value; }
+        getLevel() { return this.stream.volume / 100; }
+        update() { this._changeSlider(this.stream.is_muted ? 0 : this.getLevel()); }
+    }
+    const stream = {volume: 45, is_muted: true, change_is_muted(muted) { this.is_muted = muted; }};
+    const item = new StreamSlider(stream);
+    item.update();
+    const restore = keepMutedLevel(item);
+    near(item.slider.value, 0.45, 'a slider restyled while muted returns to its level');
+    stream.volume = 60; item.update();
+    near(item.slider.value, 0.6, 'a volume change while muted moves the level');
+    stream.is_muted = false; item.update();
+    near(item.slider.value, 0.6, 'unmuting keeps the level');
+    stream.is_muted = true; item.update();
+    restore();
+    assert(item.slider.value === 0 && !Object.hasOwn(item, '_changeSlider'), 'teardown restores stock muted sliders');
+    unmuteOnRelease(stream, {value: 0});
+    assert(stream.is_muted, 'a release at zero stays muted');
+    unmuteOnRelease(stream, {value: 1});
+    assert(!stream.is_muted, 'a release above zero unmutes');
+}
 
 function mediaEnvironment() {
     const e = environment();
@@ -173,6 +200,7 @@ function mediaEnvironment() {
         Volume: {getMixerControl: () => { mixerCalls++; return control; }},
         appVolumeStream, applicationIcon: appIcon, currentApp: app => app,
         audioDeviceName: name => name, streamPort: () => '', ...audio,
+        unmuteOnRelease, setSliderMuted: (actors, muted) => actors.forEach(actor => { actor.muted = muted; }),
         SliderFill: Actor, SLIDER_THUMB_HEIGHT: 40};
     const installed = new Map();
     const drawing = e.load('lib/widgets/systemDrawing.js', 'allocateMeter');
@@ -478,7 +506,22 @@ function scroll(e, widget, dx, dy, {finish = 0, wheel = false, discrete = false}
     near(a._rows[1]._track.slider.value, 0.95, 'Gvc signals update volume');
     a._rows[1]._mute.emit('clicked');
     assert(music.is_muted && a._rows[1]._mute.accessible_name === 'Unmute Music', 'mute action and accessible name follow Gvc');
+    near(a._rows[1]._track.slider.value, 0.95, 'a muted stream keeps its level');
+    assert(a._rows[1]._track._fill.muted && a._rows[1]._track._thumb.muted, 'a muted track turns gray');
+    a._rows[1]._track.slider.emit('drag-begin');
+    a._rows[1]._track.slider.emit('drag-end');
+    assert(!music.is_muted && music.volume === 95 && !a._rows[1]._track._fill.muted,
+        'a press that leaves the value alone unmutes at the same level');
+    music.change_is_muted(true);
     a._rows[1]._track.slider.value = 0.8;
+    const {slider: musicSlider} = a._rows[1]._track;
+    musicSlider.emit('drag-begin');
+    musicSlider.value = 0;
+    music.volume = 30; music.emit('notify::volume');
+    musicSlider.emit('drag-end');
+    assert(music.is_muted, 'a late level cannot unmute a drag that ended at zero');
+    music.pushes = 0;
+    musicSlider.value = 0.8;
     assert(!music.is_muted && music.volume === 80 && music.pushes === 1, 'slider writes and pushes volume, unmuting the stream');
     e.settings.amplified = true; e.settings.emit('changed::allow-volume-above-100-percent');
     assert(a._rows.every(row => row._track.slider.maximum_value === 1.5 && row._track.slider.marks.join() === '1'),

@@ -2,3 +2,5 @@ option('connect', type: 'feature', value: 'enabled',
   description: 'Build the offline Andromeda Connect service')
 option('cursors', type: 'feature', value: 'enabled',
   description: 'Build the Andromeda cursor theme')
+option('system-malloc-drop-in', type: 'boolean', value: true,
+  description: 'Install the GNOME Shell allocator drop-in system-wide')

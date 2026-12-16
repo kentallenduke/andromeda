@@ -5,7 +5,7 @@ import GLibUnix from 'gi://GLibUnix';
 import System from 'system';
 
 import {io} from './lib/appColors.js';
-import {requestRestart, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
+import {requestRestart, restoredExtensionsNote, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
 
 const CLEAR_LINE = '\r\x1b[K';
 
@@ -138,7 +138,7 @@ export async function main({settings, path, readLine, write, writePrompt = write
         return 1;
     }
     if (result.failures.length) {
-        write(`Uninstall could not finish. These steps failed:\n${result.failures.join('\n')}\nYou can run the uninstall again.\n`);
+        write(`Uninstall could not finish. These steps failed:\n${result.failures.join('\n')}\nYou can run the uninstall again.${restoredExtensionsNote(result.restoredExtensions)}\n`);
         return 1;
     }
     const heading = result.eraseError ? 'Uninstall could not finish'

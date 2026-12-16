@@ -145,8 +145,9 @@ assert(helperRequest.box === 1920 && helperRequest.options.mode === 'cover' &&
     sizeCalls === 0 && !streamRequest && !warnings.length,
     'greeter covers exceeding 2048 pixels use the helper with the physical monitor target');
 helperError = new Error('Fixture helper failure');
-await decode(file, target, helperCancellable);
-assert(sizeCalls === 1 && streamRequest.width === 2160 && streamRequest.height === 1080 && closed === 1 &&
+const exportFallback = await decode(file, {...target, jpeg: true}, helperCancellable);
+assert(helperRequest.options.mode === 'cover-jpeg' && exportFallback.pixbuf.width === 2160 &&
+    sizeCalls === 1 && streamRequest.width === 2160 && streamRequest.height === 1080 && closed === 1 &&
     warnings.length === 1, 'a failed greeter helper falls back to the same cover size and warns once');
 for (const size of [{width: 8193, height: 1}, {width: 8192, height: 8192}, {width: 8192, height: 1}]) {
     imageSize = size;
@@ -167,7 +168,7 @@ assert(sizeCalls === sizeCallsBeforeFallback + 1 && streamRequest.width === 2 &&
     warnings.length === 1 && warnings[0].includes(helperError.message),
     'a helper rejection must warn once and fall back to the stream');
 helperError = new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED, 'Operation was canceled');
-const cancelledDecode = await decode(file, target, helperCancellable).catch(error => error);
+const cancelledDecode = await decode(file, {...target, jpeg: true}, helperCancellable).catch(error => error);
 assert(cancelledDecode === helperError && closed === 2 && warnings.length === 1,
     'helper cancellation must propagate without falling back to the stream');
 helperError = new Error('Image canceled');

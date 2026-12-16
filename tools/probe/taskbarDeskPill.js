@@ -35,7 +35,8 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     const saved = [
         ...['taskbar-enabled', 'taskbar-always-show', 'taskbar-centered', 'taskbar-position', 'taskbar-window-titles',
             'taskbar-desk-pill-always-show', 'taskbar-desk-pill-show-name', 'panel-menu-reveal-enabled',
-            'app-drawer-enabled', 'desks-enabled', 'desk-switcher-placement'].map(key => [settings, key]),
+            'app-drawer-enabled', 'desks-enabled', 'desks-saved-count', 'desks-saved-dynamic',
+            'desk-switcher-placement'].map(key => [settings, key]),
         [global.settings, 'favorite-apps'], [mutter, 'dynamic-workspaces'], [mutter, 'workspaces-only-on-primary'],
         [wm, 'num-workspaces'], [wm, 'workspace-names'], [iface, 'color-scheme'], [iface, 'enable-animations'],
         [a11y, 'reduced-motion'],
@@ -242,16 +243,6 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             drawer.close(false);
             await paintFrame();
         }
-    };
-    const topBarReveal = async () => {
-        await move(...center(label()._content.label));
-        await click();
-        await until('top-bar label uses the panel reveal', () => label().menuOpen && getShadeReveal(deskMenu())?.running);
-        await until('top-bar desk reveal settles', () => menuSettled() && getShadeReveal(deskMenu())?.running === false);
-        await tapKey(Clutter.KEY_Escape);
-        await until('top-bar desk menu closes', () => !label().menuOpen && !pointerBox().mapped);
-        await paintFrame();
-        global.stage.set_key_focus(null);
     };
     const deskAlwaysShow = 'Always show virtual desks';
     const deskShowName = 'Show virtual desk name';
@@ -546,7 +537,6 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         settings.set_boolean(alwaysShowKey, false);
         settings.set_boolean(showNameKey, false);
         settings.set_boolean('panel-menu-reveal-enabled', true);
-        settings.set_string('desk-switcher-placement', 'taskbar');
         settings.set_string('taskbar-position', 'bottom');
         settings.set_boolean('taskbar-centered', true);
         settings.set_boolean('taskbar-window-titles', false);
@@ -571,8 +561,8 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         let pill = bar.deskPill;
         await until('one desk: no slot', () => !pill.shown && !bar.deskSlot.visible && settled(bar));
         expect('desk-label feature loaded for the menu', !!label()?.openMenuFrom);
-        await until('taskbar placement hides Activities and the top bar label', () =>
-            !activities.visible && !label()?._panel.mapped);
+        await until('taskbar hides Activities with the menu owner off-panel', () =>
+            !activities.visible && !label()._panel.container.get_parent());
 
         const arrival = await sampled(bar, async () => {
             await barMenu(bar, true, async rows => {
@@ -630,12 +620,6 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
                 settled(bar) && pill._slotLength === 0);
         });
         expect('disabling Always show runs the Disappear motion', departure.some(([gap, presence]) => gap > 0 && presence === 0));
-
-        settings.set_string('desk-switcher-placement', 'top-bar');
-        await until('the top bar label replaces the taskbar pill', () => label()?._panel.mapped && settled(bar));
-        await barMenu(bar, false);
-        settings.set_string('desk-switcher-placement', 'taskbar');
-        await until('taskbar placement returns', () => !label()?._panel.mapped && settled(bar));
 
         await setDesks(2);
         await collapsed(bar, 'two desks before turning show name on');
@@ -781,13 +765,6 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         await collapsed(bar, 'titles off');
         await drawerGap(bar);
 
-        // Warm the shared menu from the label first, so the taskbar open must retire its cached reveal.
-        settings.set_string('desk-switcher-placement', 'top-bar');
-        await until('top-bar placement before checking taskbar motion', () => label()?._panel.mapped && !bar.deskSlot.visible);
-        await topBarReveal();
-        settings.set_string('desk-switcher-placement', 'taskbar');
-        await collapsed(bar, 'return to the taskbar for the menu motion');
-
         // The middle segment opens the desk menu above the pill; Escape closes it.
         await expand(bar, 'menu');
         await menuMotion('bottom', true, click);
@@ -848,12 +825,6 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         await away();
         await setDesks(4, 1);
         await collapsed(bar, 'four desks again after the pill left');
-        settings.set_string('desk-switcher-placement', 'top-bar');
-        await until('top-bar label returns after the taskbar menu closes', () => label()?._panel.mapped && !bar.deskSlot.visible);
-        await topBarReveal();
-        settings.set_string('desk-switcher-placement', 'taskbar');
-        await collapsed(bar, 'return to the taskbar after the top-bar reveal');
-
         await expand(bar, 'reopen during close');
         const beforeReopen = pointerBox().get_pivot_point();
         const neutralPointer = () => pointerBox().opacity === 255 && pointerBox().scale_x === 1 &&
@@ -1036,37 +1007,43 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         await setDesks(4, 1);
         await collapsed(bar, 'back to four desks');
 
-        // Placement, cycled live. The pill fades out before its gap closes; coming back the gap leads.
+        settings.set_string('desk-switcher-placement', 'gnome');
+        await paintFrame();
+        await collapsed(bar, 'a stored GNOME placement leaves the taskbar pill visible');
+
+        // Keep four static desks across live toggles so only the pill slot changes.
+        settings.set_int('desks-saved-count', 4);
+        settings.set_string('desks-saved-dynamic', 'false');
+        // The pill fades out before its gap closes. On return the gap leads.
         const atRest = () => pill.shown && bar.deskSlot.visible && bar.deskSlot.opacity === 255 && pill.scale_x === 1 &&
             pill.scale_y === 1 && slotLength(bar) === pill._metrics.collapsedSlot * scale &&
-            pill._numbers.every(number => number.text === '2') && settled(bar) && !activities.visible && !label()?._panel.mapped;
+            pill._numbers.every(number => number.text === '2') && settled(bar) && !activities.visible;
         for (const round of [1, 2]) {
             let gone = null;
             const leaving = await sampled(bar, async () => {
-                settings.set_string('desk-switcher-placement', 'top-bar');
-                await until(`placement ${round}: the pill is gone while its gap is still open`, () => !pill.shown &&
+                settings.set_boolean('desks-enabled', false);
+                await until(`desks toggle ${round}: the pill is gone while its gap is still open`, () => !pill.shown &&
                     pill._presence === 0 && pill._appear > 0 && bar.deskSlot.visible && slotLength(bar) > 0);
                 const [x, y] = center(bar.deskSlot);
                 gone = {picked: global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y) === pill,
                     focusable: pill.can_focus, x, y};
-                await until(`placement ${round}: top-bar hides the pill and shows the label`, () => !pill.shown &&
-                    !bar.deskSlot.visible && settled(bar) && label()?._panel.mapped && !activities.visible);
+                await until(`desks toggle ${round}: disabling desks clears the pill slot`, () => !pill.shown &&
+                    !bar.deskSlot.visible && settled(bar));
             });
-            expect(`placement ${round}: an invisible pill takes no press and no key focus`, !gone.picked && !gone.focusable, gone);
-            expect(`placement ${round}: the pill is gone before its gap has half closed`, leaving.length > 2 &&
+            expect(`desks toggle ${round}: an invisible pill takes no press and no key focus`, !gone.picked && !gone.focusable, gone);
+            expect(`desks toggle ${round}: the pill is gone before its gap has half closed`, leaving.length > 2 &&
                 leaving.every(([gap, presence]) => gap > 0.5 || presence === 0) &&
                 leaving.some(([gap, presence]) => gap > 0 && presence === 0), {samples: leaving.slice(0, 40)});
-            settings.set_string('desk-switcher-placement', 'gnome');
-            await until(`placement ${round}: gnome shows Activities, no pill, no label`, () => !pill.shown &&
-                !bar.deskSlot.visible && activities.visible && !label()?._panel.mapped);
+            if (round === 1)
+                await barMenu(bar, false);
             const arriving = await sampled(bar, async () => {
-                settings.set_string('desk-switcher-placement', 'taskbar');
-                await until(`placement ${round}: taskbar brings the pill back at rest`, atRest);
+                settings.set_boolean('desks-enabled', true);
+                await until(`desks toggle ${round}: enabling desks brings the pill back at rest`, atRest);
             });
-            expect(`placement ${round}: the gap opens before the pill grows into it`, arriving.length > 2 &&
+            expect(`desks toggle ${round}: the gap opens before the pill grows into it`, arriving.length > 2 &&
                 arriving.every(([gap, presence]) => presence === 0 || gap > 0.3) &&
                 arriving.some(([gap, presence]) => gap > 0 && gap < 1 && presence < 1), {samples: arriving.slice(0, 40)});
-            await collapsed(bar, `placement ${round}`);
+            await collapsed(bar, `desks toggle ${round}`);
         }
         // An invisible pill gives up what it held. Focused (so expanded) when it leaves: once it is gone,
         // with its gap still open, key focus is on another taskbar item, and a press in the empty slot
@@ -1076,7 +1053,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             pill.grab_key_focus();
             await until(`${name}: key focus expands the pill before it leaves`, () => pill.has_key_focus() && pill.expanded &&
                 pill.progress === 1 && settled(bar));
-            settings.set_string('desk-switcher-placement', 'top-bar');
+            settings.set_boolean('desks-enabled', false);
             const open = await poll(() => !pill.shown && pill._presence === 0 && pill._appear > 0 && bar.deskSlot.mapped &&
                 slotLength(bar) > 0, 3000, 5);
             const focus = global.stage.key_focus;
@@ -1091,26 +1068,26 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
                 open && item(target) && target !== bar, detail);
             global.stage.set_key_focus(null);
             await until(`${name}: the gap closes behind the pill`, () => !pill.shown && !bar.deskSlot.visible && settled(bar));
-            settings.set_string('desk-switcher-placement', 'taskbar');
+            settings.set_boolean('desks-enabled', true);
             await until(`${name}: the pill is back`, () => pill.shown && bar.deskSlot.visible &&
                 bar.deskSlot.opacity === 255 && pill.scale_x === 1 && settled(bar));
             await collapsed(bar, `${name} after leaving focused`);
         };
-        await leaves('placement');
+        await leaves('desks disabled');
         // Back in the middle of leaving: both motions turn around from where they are. No snap
         // to the end, no step back, and the slot never dips or overshoots on its way to rest.
         const reversal = async (name, before = null, leaving = null) => {
             await before?.();
             const samples = await sampled(bar, async () => {
-                settings.set_string('desk-switcher-placement', 'top-bar');
+                settings.set_boolean('desks-enabled', false);
                 leaving?.();
                 await until(`${name}: the gap is closing`, () => !pill.shown && !!pill._appearTimeline &&
                     pill._appear > 0.05 && pill._appear < 0.95);
-                settings.set_string('desk-switcher-placement', 'taskbar');
+                settings.set_boolean('desks-enabled', true);
                 await until(`${name}: back at rest`, atRest);
                 await paintFrame();
             });
-            // The placement setting is applied in an idle. Start at the last frame painted while closing.
+            // The setting is applied in an idle. Start at the last frame painted while closing.
             const turn = samples.findLastIndex(([, , , shown]) => !shown);
             const frames = turn >= 0 ? samples.slice(turn) : [];
             const [baseline, ...after] = frames;
@@ -1127,21 +1104,21 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
                 {turn, rest, slots: slots.slice(0, 40)});
             await collapsed(bar, name);
         };
-        await reversal('placement reversed');
+        await reversal('desks toggle reversed');
         // The same from the expanded pill: its track closes while the gap turns around.
-        await reversal('placement reversed from expanded', () => expand(bar, 'placement reversed from expanded'), () => {
+        await reversal('desks toggle reversed from expanded', () => expand(bar, 'desks toggle reversed from expanded'), () => {
             // Leave at once, so the pill that comes back is not hovered again.
             pointer.notify_absolute_motion(now(), layout.primaryMonitor.x + layout.primaryMonitor.width / 2,
                 layout.primaryMonitor.y + layout.primaryMonitor.height / 2);
         });
-        await expand(bar, 'placement');
+        await expand(bar, 'desks re-enabled');
         await move(...center(pill._next));
-        await until('placement: pointer on the next arrow', () => pill.hover && pill._pointed === 1 && pill.expanded && !pill.sliding);
+        await until('desks re-enabled: pointer on the next arrow', () => pill.hover && pill._pointed === 1 && pill.expanded && !pill.sliding);
         await click();
-        await until('placement: the returned pill switches desks', () => manager.get_active_workspace_index() === 2 &&
+        await until('desks re-enabled: the returned pill switches desks', () => manager.get_active_workspace_index() === 2 &&
             desksSettled() && pill._numbers.every(number => number.text === '3'));
         await away();
-        await collapsed(bar, 'placement after a switch');
+        await collapsed(bar, 'desks re-enabled after a switch');
 
         // Side taskbars: the vertical pill on either edge, its menu beside the rail.
         const sideBar = async edge => {
@@ -1352,8 +1329,8 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             {timeline: !!pill._timeline, progress: pill.progress});
         settings.set_boolean('taskbar-enabled', false);
         await featureReady(ext);
-        await until('taskbar off: feature gone and the desk label falls back to the top bar', () =>
-            !extension._features.get('taskbar') && label()?._panel.mapped);
+        await until('taskbar off: feature gone and Activities restored', () =>
+            !extension._features.get('taskbar') && activities.visible && !label()._panel.container.get_parent());
         expect('no source left after disable', retired._deskPillIdle === 0 && pills.every(item => item._stopped &&
             !item._timeline && !item._appearTimeline && !item._presenceTimeline &&
             ['_dwellId', '_collapseId', '_touchId', '_snapId', '_menuId'].every(name => item[name] === 0) &&

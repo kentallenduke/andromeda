@@ -3,7 +3,7 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {TilePreview} from 'resource:///org/gnome/shell/ui/windowManager.js';
@@ -15,6 +15,7 @@ import {clampSplitCenter, splitAtCenter, SplitDivider} from '../lib/splitDivider
 import {appWindowRadius} from '../lib/appWindowShape.js';
 import {taskbarFilletRects} from '../lib/taskbarGeometry.js';
 import {filletCorners, WindowFillets} from '../lib/windowFillets.js';
+import {clampToArea, keepInArea} from '../lib/rect.js';
 import {copyRect, keyboardTileStep, matches, minFrameSize, tileRect, WindowResize, WindowTileState} from '../lib/windowResize.js';
 import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {topBarActor, topBarRect, topBarSurface} from '../lib/topBars.js';
@@ -33,6 +34,11 @@ const OVERVIEW_SNAP_KEY = 'window-tiling-overview-snap';
 const SNAP_ASSIST_KEY = 'window-tiling-snap-assist';
 const LAYOUT_PICKER_KEY = 'window-tiling-layout-picker';
 const TILE_BINDINGS = ['toggle-tiled-left', 'toggle-tiled-right', 'maximize', 'unmaximize'];
+const TILE_WAIT_MS = 3000;
+
+function isPointerGrab(sprite) {
+    return sprite?.get_role() === Clutter.SpriteRole.POINTER;
+}
 
 function overlaps(a, b) {
     return a.x < b.x + b.width && b.x < a.x + a.width &&
@@ -46,6 +52,22 @@ function matchesTile(frame, tile, tolerance) {
 
 function isHalfOrQuarter(side) {
     return HALVES.includes(side) || QUARTERS.includes(side);
+}
+
+function tileTolerance(side) {
+    return QUARTERS.includes(side) ? 2 : 1;
+}
+
+function floatingRestore(window, floating, area) {
+    const index = window.get_monitor();
+    const monitor = Main.layoutManager.monitors[index];
+    const x = floating.x + floating.width / 2;
+    const y = floating.y + floating.height / 2;
+    if (x < monitor.x || y < monitor.y || x >= monitor.x + monitor.width || y >= monitor.y + monitor.height) {
+        area = copyRect(window.get_work_area_for_monitor(index));
+        floating = clampToArea(floating, area);
+    }
+    return {...floating, restorePosition: true, area: area ?? copyRect(window.get_work_area_for_monitor(index))};
 }
 
 // Monitor edges are where the pointer stops; panels and shelf struts only affect the tile.
@@ -121,6 +143,7 @@ export class WindowTilingFeature {
         const feature = this;
         // Bound stock handlers still call these methods. Redirect them before they can
         // start a half-preview transition or fade out the quarter on every pointer motion.
+        // stock: ui/windowManager.js TilePreview
         this._preview.open = function (window, rect, monitor) {
             if (feature._enabled && isHiddenPlayerWindow(window))
                 return;
@@ -130,6 +153,7 @@ export class WindowTilingFeature {
             }
             return originalOpen.call(this, window, rect, monitor);
         };
+        // stock: ui/windowManager.js TilePreview
         this._preview.close = function () {
             if (feature._enabled && feature._drag?.zone)
                 return;
@@ -166,7 +190,11 @@ export class WindowTilingFeature {
         global.display.connectObject('grab-op-begin', (_display, window, op, sprite) => this._grabBegin(window, op, sprite),
             'grab-op-end', (_display, window, op) => this._grabEnd(window, op),
             'window-created', (_display, window) => this._watchWindow(window),
-            'window-entered-monitor', (_display, _monitor, window) => this._syncWindow(window),
+            'window-entered-monitor', (_display, _monitor, window) => {
+                // Only a move by the user takes an awaiting window to a monitor it wasn't sent to.
+                const request = this._windows.get(window)?.request;
+                this._syncWindow(window, !!request && window.get_monitor() !== request.monitor);
+            },
             'restacked', () => this._queueDividers(),
             'in-fullscreen-changed', () => this._queueDividers(),
             'workareas-changed', () => this._layoutChanged(), this);
@@ -209,6 +237,29 @@ export class WindowTilingFeature {
         this._updateDividerSwitchHook();
         for (const window of global.display.list_all_windows())
             this._watchWindow(window);
+        const layout = Main.layoutManager;
+        const descriptor = Object.getOwnPropertyDescriptor(layout, '_updateRegions');
+        const originalUpdateRegions = layout._updateRegions;
+        // stock: ui/layout.js LayoutManager
+        layout._updateRegions = function (...args) {
+            const result = originalUpdateRegions.apply(this, args);
+            // Request the new tile sizes after the struts are set, before Mutter re-constrains windows.
+            if (feature._enabled) {
+                try {
+                    feature._syncTiles(true);
+                } catch (error) {
+                    logError(error);
+                }
+            }
+            return result;
+        };
+        this._updateRegionsDescriptor = descriptor ?? null;
+        // Stock binds the callback when it queues the later.
+        if (layout._updateRegionIdle) {
+            global.compositor.get_laters().remove(layout._updateRegionIdle);
+            delete layout._updateRegionIdle;
+            layout._queueUpdateRegions();
+        }
         this._queueDividers();
         this._preparePickerShadow();
     }
@@ -301,6 +352,7 @@ export class WindowTilingFeature {
 
     _maximizeQuarter(window, state) {
         const floating = this.getFloatingFrame(window);
+        const floatingArea = state.tile?.floatingArea ?? state.stockRestore?.area;
         if (state.changing) {
             ++state.serial;
             state.changing = false;
@@ -312,7 +364,7 @@ export class WindowTilingFeature {
         markUsed(this._settings, 'keyboard-quarters');
         if (floating) {
             // Mutter saved the quarter's position as well as its size.
-            state.stockRestore = {...floating, restorePosition: true};
+            state.stockRestore = floatingRestore(window, floating, floatingArea);
             this._saveWindow(window, state);
         }
     }
@@ -355,8 +407,8 @@ export class WindowTilingFeature {
                 state.stockRestore = window.is_fullscreen() ? null
                     : {...(saved.stockRestore ?? saved.floating)};
             } else if (saved.tile && matchesTile(window.get_frame_rect(), saved.tile)) {
-                const {rect, side, monitor, floating, split, configuredFrame} = saved.tile;
-                state.remember(rect, side, monitor, floating, split);
+                const {rect, side, monitor, floating, split, configuredFrame, floatingArea} = saved.tile;
+                state.remember(rect, side, monitor, floating, split, floatingArea);
                 if (configuredFrame)
                     state.tile.configuredFrame = configuredFrame;
             }
@@ -383,7 +435,7 @@ export class WindowTilingFeature {
         if (this._grabWindow === window)
             this._grabWindow = null;
         this._resize.finish(window);
-        this._stopRestore(state);
+        this._stopWindowSources(state);
         this._watchFilletActor(state, null);
         this._removeFillets(window);
         window.disconnectObject(this);
@@ -401,60 +453,193 @@ export class WindowTilingFeature {
         }
     }
 
-    _syncWindow(window) {
+    _syncWindow(window, waitExpired = false) {
         this._queueDividers();
         const state = this._windows.get(window);
-        if (!state || isHiddenPlayerWindow(window) || state.changing || this._drag?.window === window && this._drag.cancelled)
+        if (!state || isHiddenPlayerWindow(window) || this._drag?.window === window && this._drag.cancelled)
             return;
         const rect = window.get_frame_rect();
-        if (state.monitor !== window.get_monitor()) {
-            state.monitor = window.get_monitor();
+        const request = state.request;
+        const monitor = window.get_monitor();
+        const large = this._large(window);
+        if (state.tile?.follow && (large || monitor !== state.tile.monitor))
+            delete state.tile.follow;
+        const frameChanged = request && !matches(rect, request.frame, 0);
+        let answered = false;
+        if (frameChanged) {
+            // Another work-area change moves the window without an answer from the app.
+            answered = !request.follow || rect.width !== request.frame.width || rect.height !== request.frame.height;
+            request.frame = copyRect(rect);
+            if (answered)
+                request.changedAt = GLib.get_monotonic_time();
+            if (request.restoring && !large && answered) {
+                request.restoring = false;
+                const tile = state.tile;
+                if (!matches(rect, request.rect, request.tolerance) &&
+                    !tile?.follow?.earlier.some(entry => matches(rect, entry.rect, tileTolerance(tile.side)))) {
+                    request.floating = copyRect(rect);
+                    if (tile && (!request.snap || request.late))
+                        tile.floating = state.floating = copyRect(rect);
+                }
+            }
+        }
+        if (state.changing)
+            return;
+        if (state.cancelledDrag) {
+            const {width, height, frame, flags} = state.cancelledDrag;
+            const restored = matches(rect, frame);
+            const sameMode = !window.is_fullscreen() && window.get_maximize_flags() === flags;
+            // Mutter moves the window back before it updates the window's monitor.
+            if (sameMode && (restored ? window.get_monitor() !== state.monitor
+                : rect.width === width && rect.height === height))
+                return;
+            if (!sameMode || !restored) {
+                this._stopCancelledDrag(state);
+                // A new mode still needs the tile below, to save its floating frame.
+                if (sameMode)
+                    this._dropLeftTile(window, state);
+            }
+        }
+        let refusedTile = null;
+        if (request?.late) {
+            if (!large && this.getSnapMonitor(request.monitor) === request.monitorIdentity) {
+                // The frame can arrive before Mutter updates the monitor.
+                const matched = monitor === request.monitor && matches(rect, request.rect, request.tolerance);
+                if (matched && (!request.owed || request.changedAt !== null || waitExpired)) {
+                    delete state.tile.awaiting;
+                } else if (!waitExpired) {
+                    if (answered || matched && !request.timerId)
+                        this._waitForTile(window, request);
+                    return;
+                } else if (request.follow && monitor === request.monitor && request.changedAt !== null &&
+                    !matches(rect, {...request.rect, x: rect.x, y: rect.y}, request.tolerance)) {
+                    state.tile.configuredFrame = copyRect(rect);
+                    delete state.tile.awaiting;
+                } else if (request.snap && monitor === request.monitor) {
+                    const tile = state.tile;
+                    this._clearTileRequest(state);
+                    const serial = ++state.serial;
+                    state.changing = true;
+                    this._saveWindow(window, state);
+                    this._desksOverview()?.syncOverviewSnap(window, this, tile, true);
+                    this._restoreTile(window, state, tile.floating, serial).catch(logError);
+                    return;
+                }
+            }
+            if (state.tile.awaiting)
+                refusedTile = state.tile;
+            this._clearTileRequest(state);
+        }
+        if (state.monitor !== monitor) {
+            state.monitor = monitor;
             state.tile = state.stockRestore = null;
             // A window gets its monitor before its first configure, while its frame is still empty.
-            state.floating = this._large(window) || rect.width <= 0 || rect.height <= 0 ? null : copyRect(rect);
+            state.floating = large || rect.width <= 0 || rect.height <= 0 ? null : copyRect(rect);
         }
+        const dragging = this._drag?.window === window;
         if (window.is_fullscreen())
             state.stockRestore = null;
         else if (window.get_maximize_flags() !== 0 && state.floating && !state.stockRestore?.restorePosition &&
-            (state.tile || this._drag?.window === window && this._drag.restored))
-            state.stockRestore = copyRect(state.floating);
-        const awaiting = state.tile?.awaiting;
-        if (awaiting) {
-            if (matches(rect, state.tile.rect, 1))
-                delete state.tile.awaiting;
-            else if (!matches(rect, awaiting, 0))
-                state.tile = null;
+            (state.tile || refusedTile || dragging && this._drag.restored)) {
+            const area = (dragging ? this._drag.floatingArea : undefined) ?? (state.tile ?? refusedTile)?.floatingArea;
+            state.stockRestore = this._grabWindow === window || dragging
+                ? {...state.floating, ...(area ? {area} : {})} : floatingRestore(window, state.floating, area);
         }
-        if (state.tile && (this._large(window) || window.get_monitor() !== state.tile.monitor ||
-            !state.tile.awaiting && !HALVES.includes(state.tile.side) && this._drag?.window !== window &&
-                !matches(rect, state.tile.rect))) {
+        if (state.tile && (large || monitor !== state.tile.monitor ||
+            !dragging && !isHalfOrQuarter(state.tile.side) && !matches(rect, state.tile.rect))) {
             state.tile = null;
         }
-        if (!state.tile && this._drag?.window !== window && !this._large(window) &&
-            rect.width > 0 && rect.height > 0) {
+        if (!state.tile && !dragging && !large && rect.width > 0 && rect.height > 0) {
             if (state.stockRestore)
                 this._restoreFloating(window, state);
             else
                 state.floating = copyRect(rect);
         }
         this._saveWindow(window, state);
-        this._desksOverview()?.syncOverviewSnap(window, this);
+        // A refused frame can still look like a stock tile to getTile().
+        this._desksOverview()?.syncOverviewSnap(window, this, refusedTile);
         if (this._drag?.window === window && this._drag.nativeRestore && !this._large(window))
             this._queuePointer();
     }
 
+    _startTileRequest(window, state, rect, monitor, {owed = false, snap = false, side} = {}, restoring = false) {
+        const request = {rect, monitor, monitorIdentity: this.getSnapMonitor(monitor),
+            frame: copyRect(window.get_frame_rect()), changedAt: null, owed, snap, late: false, timerId: 0,
+            tolerance: snap ? 1 : tileTolerance(side),
+            // An app that opened maximized still has to report its first floating frame.
+            restoring, floating: null};
+        state.request = request;
+        return request;
+    }
+
+    _settleTileRequest(window, state, request, zone = {}, remember, refused = false) {
+        const {rect, monitor, frame, changedAt, owed, tolerance} = request;
+        const matched = matches(frame, rect, tolerance);
+        if (!matched && refused && this._needsMoreRoom(request))
+            return false;
+        if (!matched && changedAt !== null && !owed && zone.pendingGeometry) {
+            // Keep the requested rect for work-area changes and divider layout.
+            state.tile.configuredFrame = copyRect(frame);
+            return true;
+        }
+        if (zone.snap)
+            remember();
+        // A frame already at the target can still have an earlier configure on its way.
+        if (!matched || window.get_monitor() !== monitor || owed && changedAt === null) {
+            state.tile.awaiting = request.late = true;
+            if (matched || changedAt !== null)
+                this._waitForTile(window, request);
+        }
+        return true;
+    }
+
+    // A refusing app needs more room. A busy app can draw a smaller frame long before its final one.
+    _needsMoreRoom({rect, frame}) {
+        return frame.width > rect.width + 1 || frame.height > rect.height + 1;
+    }
+
+    _waitForTile(window, request) {
+        if (request.timerId)
+            GLib.source_remove(request.timerId);
+        const elapsed = request.changedAt === null ? 0 : (GLib.get_monotonic_time() - request.changedAt) / 1000;
+        const delay = Math.max(1, Math.ceil(TILE_WAIT_MS - elapsed));
+        request.timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+            request.timerId = 0;
+            this._syncWindow(window, true);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _clearTileRequest(state) {
+        const request = state.request;
+        if (request?.timerId) {
+            GLib.source_remove(request.timerId);
+            request.timerId = 0;
+        }
+        state.request = null;
+        if (state.tile?.awaiting)
+            state.tile = null;
+    }
+
     _restoreFloating(window, state) {
-        const {x, y, width, height, restorePosition} = state.stockRestore;
+        const saved = state.stockRestore;
+        const {width, height, restorePosition, area} = saved;
         const serial = state.serial;
         state.changing = true;
-        // Correct the saved quarter geometry after Mutter has issued its unmaximize configure.
+        // Correct the saved tile geometry after Mutter has issued its unmaximize configure.
         state.restoreLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             state.restoreLater = 0;
-            const rect = copyRect(window.get_frame_rect());
-            if (!this._large(window))
+            let done;
+            if (this._large(window)) {
+                done = Promise.resolve();
+            } else {
                 state.stockRestore = null;
-            const done = this._large(window) ? Promise.resolve()
-                : this._resize.move(window, {x: restorePosition ? x : rect.x, y: restorePosition ? y : rect.y, width, height});
+                const {x, y} = window.get_frame_rect();
+                const target = restorePosition
+                    ? keepInArea(saved, area, window.get_work_area_for_monitor(window.get_monitor()))
+                    : {x, y, width, height};
+                done = this._resize.move(window, target);
+            }
             done.finally(() => {
                 if (this._enabled && this._windows.get(window) === state && state.serial === serial) {
                     state.changing = false;
@@ -465,28 +650,89 @@ export class WindowTilingFeature {
         });
     }
 
-    _stopRestore(state) {
+    _stopWindowSources(state) {
+        this._clearTileRequest(state);
+        if (state.tile?.follow)
+            delete state.tile.follow;
         if (state.restoreLater)
             global.compositor.get_laters().remove(state.restoreLater);
         state.restoreLater = 0;
+        this._stopCancelledDrag(state);
+    }
+
+    // After Escape the window can still report the drag's size or monitor. Neither is a new
+    // state, so keep the tile and floating size until it settles.
+    _ignoreCancelledDrag({window, state, floating, nativeFrame, flags}) {
+        const {width, height} = floating;
+        state.cancelledDrag = {width, height, frame: nativeFrame, flags,
+            timeoutId: GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
+                state.cancelledDrag.timeoutId = 0;
+                this._endCancelledDrag(window, state);
+                return GLib.SOURCE_REMOVE;
+            })};
+    }
+
+    _endCancelledDrag(window, state) {
+        this._stopCancelledDrag(state);
+        this._dropLeftTile(window, state);
+        this._syncWindow(window);
+    }
+
+    // Tiles are otherwise checked later, with work-area and divider geometry.
+    _dropLeftTile(window, state) {
+        if (state.tile && !matchesTile(window.get_frame_rect(), state.tile, HALVES.includes(state.tile.side) ? 1 : 2))
+            state.tile = null;
+    }
+
+    // Mutter maximizes a cancelled drag on the monitor it reached. Keep the size from before its tile.
+    _keepRestoreSize(window, state) {
+        const monitor = window.get_monitor();
+        if (!state.stockRestore || monitor === state.monitor)
+            return;
+        const area = window.get_work_area_for_monitor(monitor);
+        Object.assign(state.stockRestore, clampToArea(state.stockRestore, area),
+            {restorePosition: true, area: copyRect(area)});
+        state.floating = copyRect(state.stockRestore);
+        state.monitor = monitor;
+    }
+
+    _stopCancelledDrag(state) {
+        if (state.cancelledDrag?.timeoutId)
+            GLib.source_remove(state.cancelledDrag.timeoutId);
+        state.cancelledDrag = null;
     }
 
     _grabBegin(window, op, sprite) {
+        this._cancelPendingHalfOverview();
         if (isHiddenPlayerWindow(window))
             return;
         this._cancelDrag(window);
         this._grabWindow = window;
         this._queueDividers();
-        // Touchscreen moves use MOVING too, but global.get_pointer() follows only the mouse.
-        if (op === Meta.GrabOp.MOVING && sprite?.get_role() !== Clutter.SpriteRole.POINTER)
-            return;
         const state = this._windows.get(window);
         if (!state)
             return;
-        this._stopRestore(state);
+        if (state.cancelledDrag)
+            this._endCancelledDrag(window, state);
+        const awaitingTile = state.tile?.awaiting ? state.tile : null;
+        const owed = !!state.request;
+        // Touchscreen moves use MOVING too, but global.get_pointer() follows only the mouse.
+        const touchMove = op === Meta.GrabOp.MOVING && !isPointerGrab(sprite);
+        if (touchMove && !owed) {
+            if (state.tile?.follow)
+                delete state.tile.follow;
+            return;
+        }
+        this._stopWindowSources(state);
         state.serial++;
         state.changing = false;
         this._resize.finish(window);
+        if (awaitingTile) {
+            this._saveWindow(window, state);
+            this._desksOverview()?.syncOverviewSnap(window, this, awaitingTile);
+        }
+        if (touchMove)
+            return;
         if (op !== Meta.GrabOp.MOVING) {
             // A user resize must not retain the old floating size, even before its first configure.
             if (op !== Meta.GrabOp.KEYBOARD_MOVING && op !== Meta.GrabOp.MOVING_UNCONSTRAINED) {
@@ -503,11 +749,11 @@ export class WindowTilingFeature {
         const frame = copyRect(window.get_frame_rect());
         const restore = state.tile && matchesTile(frame, state.tile) ? state.tile.floating : null;
         const [x, y] = global.get_pointer();
-        this._drag = {window, state, x, y, restore,
+        this._drag = {window, state, x, y, restore, owed, floatingArea: restore ? state.tile.floatingArea : awaitingTile?.floatingArea,
             original: {tile: state.tile, floating: state.floating ? copyRect(state.floating) : null,
                 stockRestore: state.stockRestore ? {...state.stockRestore} : null, monitor: state.monitor},
-            floating: copyRect(restore ?? (this._large(window) ? state.floating ?? frame : frame)),
-            nativeRestore: this._large(window), nativeFrame: frame, dropFrame: frame,
+            floating: copyRect(awaitingTile?.floating ?? restore ?? (this._large(window) ? state.floating ?? frame : frame)),
+            flags: window.get_maximize_flags(), nativeRestore: this._large(window), nativeFrame: frame, dropFrame: frame,
             ratio: Math.max(0, Math.min(1, (x - frame.x) / frame.width)),
             titleY: Math.max(0, Math.min(y - frame.y, 48 * this._scale())), zone: null};
         this._stockPreview = null;
@@ -545,7 +791,7 @@ export class WindowTilingFeature {
     _half(window, monitor, workspace, includeMinimized = false) {
         const state = this._windows.get(window);
         const minimized = includeMinimized && window.minimized && window.located_on_workspace(workspace);
-        return HALVES.includes(state?.tile?.side) && state.tile.monitor === monitor &&
+        return HALVES.includes(state?.tile?.side) && !state.tile.awaiting && state.tile.monitor === monitor &&
             window.get_monitor() === monitor && (minimized || this._showing(window, workspace)) &&
             this._drag?.window !== window && !this._large(window)
             ? state.tile : null;
@@ -560,8 +806,6 @@ export class WindowTilingFeature {
         if (!this._monitorExists(monitor) || QUARTERS.includes(side) && !this.quartersEnabled)
             return null;
         const half = HALVES.includes(side);
-        const area = half ? window.get_work_area_for_monitor(monitor)
-            : Main.layoutManager.getWorkAreaForMonitor(monitor);
         if (half && split === undefined) {
             const workspace = global.workspace_manager.get_active_workspace();
             if (window.located_on_workspace(workspace)) {
@@ -577,20 +821,27 @@ export class WindowTilingFeature {
                 split = this._windows.get(partner)?.tile.split;
             }
         }
-        let rect;
-        if (QUARTERS.includes(side) && split !== undefined) {
+        split ??= 0.5;
+        const rect = this._tileRect(window, side, monitor, split);
+        return rect.width > 0 && rect.height > 0 ? {rect, split} : null;
+    }
+
+    _tileRect(window, side, monitor, split) {
+        const area = window.get_work_area_for_monitor(monitor);
+        if (QUARTERS.includes(side)) {
             // An overview quarter can share a column width with the opposite half.
             const [vertical, column] = side.split('-');
-            rect = tileRect(tileRect(area, column, {split}), vertical);
-        } else {
-            rect = tileRect(area, side, {split, gap: half ? this.dividerGap : 0});
+            return tileRect(tileRect(area, column, {split}), vertical);
         }
-        split ??= 0.5;
-        return rect.width > 0 && rect.height > 0 ? {rect, split} : null;
+        return tileRect(area, side, {split, gap: HALVES.includes(side) ? this.dividerGap : 0});
     }
 
     _layoutChanged() {
         this._cancelDrag();
+        for (const [window, {request}] of this._windows) {
+            if (request?.late && this.getSnapMonitor(request.monitor) !== request.monitorIdentity)
+                this._syncWindow(window);
+        }
         this._queueDividers();
         this._preparePickerShadow();
     }
@@ -785,7 +1036,7 @@ export class WindowTilingFeature {
                 }
                 this._changedParents.clear();
             }
-            this._syncHalves();
+            this._syncTiles();
             for (const group of this._switchGroups)
                 this._syncDividerCopies(group);
             // A burst of size/position signals produces one fillet update per window.
@@ -799,46 +1050,98 @@ export class WindowTilingFeature {
         });
     }
 
-    _syncHalves() {
+    _syncTiles(followOnly = false) {
         for (const [window, state] of this._windows) {
             const tile = state.tile;
-            if (!HALVES.includes(tile?.side) || this._large(window) ||
+            if (!isHalfOrQuarter(tile?.side) || this._large(window) || state.cancelledDrag ||
                 !this._monitorExists(tile.monitor) || window.get_monitor() !== tile.monitor ||
                 this._drag?.window === window)
                 continue;
+            const pending = this.getPendingTileRect(window);
+            if (pending && !matches(pending, tile.rect, 0))
+                continue;
             // Mutter can reposition a window before emitting workareas-changed.
-            const area = window.get_work_area_for_monitor(tile.monitor);
-            const rect = tileRect(area, tile.side, {split: tile.split, gap: this.dividerGap});
+            const rect = this._tileRect(window, tile.side, tile.monitor, tile.split);
             if (rect.width <= 0 || rect.height <= 0)
                 continue;
+            const half = HALVES.includes(tile.side);
             if (!matches(rect, tile.rect, 0)) {
-                this._removeDivider(tile.monitor);
-                this._moveHalf(window, rect, tile.split).catch(logError);
-            } else if (!state.changing && !tile.awaiting && !matchesTile(window.get_frame_rect(), tile, 1)) {
-                const divider = this._dividers.get(tile.monitor);
-                if (divider?.liveResizing && divider.includes(window))
+                if (half)
+                    this._removeDivider(tile.monitor);
+                this._moveTile(window, rect, tile.split).catch(logError);
+                continue;
+            }
+            if (followOnly)
+                continue;
+            const divider = half && this._dividers.get(tile.monitor);
+            if (divider?.liveResizing && divider.includes(window))
+                continue;
+            const frame = window.get_frame_rect();
+            const follow = tile.follow;
+            if (follow && follow.putBacks < 2) {
+                const {target, earlier} = follow;
+                const now = GLib.get_monotonic_time();
+                // A late configure can carry the current size at a previously requested position.
+                if (frame.width === target.width && frame.height === target.height && !matches(frame, target, 0) &&
+                    earlier.some(entry => entry.until > now && matches(frame, entry.rect, 0))) {
+                    follow.putBacks++;
+                    window.move_frame(true, target.x, target.y);
                     continue;
+                }
+            }
+            if (!state.changing && !tile.awaiting && !matchesTile(frame, tile, tileTolerance(tile.side))) {
                 state.tile = null;
                 this._syncWindow(window);
             }
         }
     }
 
-    _rememberHalf(window, state, rect, split) {
-        const {side, monitor, floating} = state.tile;
+    _rememberTile(window, state, tile, rect, split) {
+        const {side, monitor, floating, floatingArea} = tile;
         state.changing = true;
-        state.remember(rect, side, monitor, floating, split);
+        state.remember(rect, side, monitor, floating, split, floatingArea);
         this._saveWindow(window, state);
     }
 
-    async _moveHalf(window, rect, split) {
+    async _moveTile(window, rect, split) {
         const state = this._windows.get(window);
-        this._stopRestore(state);
+        const tile = state.tile;
+        const previous = state.request;
+        const restoring = previous?.restoring;
+        const follow = tile.follow;
+        this._stopWindowSources(state);
         const serial = ++state.serial;
-        this._rememberHalf(window, state, rect, split);
+        this._rememberTile(window, state, tile, rect, split);
+        const {side, monitor} = tile;
+        const min = minFrameSize(window);
+        let target = rect;
+        if (min.width > rect.width || min.height > rect.height) {
+            const width = Math.max(min.width, rect.width);
+            const height = Math.max(min.height, rect.height);
+            const x = side.endsWith('right') ? rect.x + rect.width - width : rect.x;
+            const y = side.startsWith('bottom-') ? rect.y + rect.height - height : rect.y;
+            target = state.tile.configuredFrame = {x, y, width, height};
+        }
+        if (this._grabWindow !== window) {
+            const now = GLib.get_monotonic_time();
+            const until = now + TILE_WAIT_MS * 1000;
+            const old = tile.configuredFrame ?? tile.rect;
+            // Keep expired rects during restoration with their original deadlines.
+            const earlier = follow ? follow.earlier
+                .filter(entry => (entry.until > now || restoring) && !matches(entry.rect, old, 0))
+                .map(entry => ({rect: entry.rect, until: entry.until > now ? until : entry.until})) : [];
+            earlier.push({rect: old, until});
+            state.tile.follow = {target, earlier, putBacks: 0};
+        }
+        const request = this._startTileRequest(window, state, target, monitor, {owed: !!previous, side}, restoring);
+        request.follow = true;
         try {
-            await this._resize.move(window, rect, null, 1);
+            await this._resize.move(window, target, null, request.tolerance);
+            if (state.request === request && state.serial === serial)
+                this._settleTileRequest(window, state, request, {side});
         } finally {
+            if (state.request === request && !request.late)
+                this._clearTileRequest(state);
             this._finishTileMove(window, state, serial);
         }
     }
@@ -984,18 +1287,13 @@ export class WindowTilingFeature {
                 return true;
         }
         // getTile() can recognize unsaved halves and quarters by geometry.
-        const halfWidths = new Map();
         for (const window of this._windows.keys()) {
-            if (window === this._grabWindow)
-                continue;
             const monitor = window.get_monitor();
-            if (!halfWidths.has(monitor)) {
-                if (!this._monitorExists(monitor))
-                    continue;
-                halfWidths.set(monitor, Main.layoutManager.getWorkAreaForMonitor(monitor).width / 2);
-            }
+            if (window === this._grabWindow || !this._monitorExists(monitor))
+                continue;
+            const halfWidth = window.get_work_area_for_monitor(monitor).width / 2;
             // A one-pixel match tolerance plus half a pixel of odd-width rounding.
-            if (Math.abs(window.get_frame_rect().width - halfWidths.get(monitor)) <= 1.5 &&
+            if (Math.abs(window.get_frame_rect().width - halfWidth) <= 1.5 &&
                 !this._large(window) && isHalfOrQuarter(this.getTile(window)))
                 return true;
         }
@@ -1223,7 +1521,7 @@ export class WindowTilingFeature {
     async _moveSplit(members, {monitor, area, gap, split, swap, minimumWidths, valid}) {
         const tolerance = 1;
         for (const member of members) {
-            this._stopRestore(member.state);
+            this._stopWindowSources(member.state);
             member.serial = ++member.state.serial;
             member.state.changing = true;
         }
@@ -1233,7 +1531,7 @@ export class WindowTilingFeature {
                 const animate = swap && attempt === 0;
                 if (!animate) {
                     for (const {window, state, side} of members)
-                        this._rememberHalf(window, state, tileRect(area, side, {split, gap}), split);
+                        this._rememberTile(window, state, state.tile, tileRect(area, side, {split, gap}), split);
                 }
                 const results = await Promise.allSettled(members.map(async ({window, state, side, serial, source}) =>
                     animate ? this._applyTile(window, state, state.tile.floating,
@@ -1277,6 +1575,7 @@ export class WindowTilingFeature {
         if (this._enabled && this._windows.get(window) === state && state.serial === serial) {
             state.changing = false;
             this._syncWindow(window);
+            this._extension._features?.get('taskbar')?.getBarActor(window.get_monitor())?.windowTileSettled();
         }
     }
 
@@ -1289,9 +1588,9 @@ export class WindowTilingFeature {
         // Down can restore from the current move's target before the client configures it.
         const inFlight = fromKeyboard && state.changing && state.pendingTile?.serial === state.serial &&
             (half || tile.side.startsWith('bottom-'));
-        if (!inFlight && !matchesTile(window.get_frame_rect(), tile, 1))
+        if (!inFlight && !matchesTile(window.get_frame_rect(), tile, tileTolerance(tile.side)))
             return false;
-        this._stopRestore(state);
+        this._stopWindowSources(state);
         const serial = ++state.serial;
         state.changing = true;
         state.tile = null;
@@ -1342,6 +1641,7 @@ export class WindowTilingFeature {
             // Mutter saves the frame at grab start, even if we resized during that grab.
             if (drag.state.stockRestore) {
                 drag.floating = copyRect(drag.state.stockRestore);
+                drag.floatingArea = drag.state.stockRestore.area;
                 drag.restore = copyRect(drag.floating);
                 drag.state.stockRestore = null;
             } else {
@@ -1417,7 +1717,7 @@ export class WindowTilingFeature {
             this._hidePicker(true);
             return null;
         }
-        const topInset = Math.max(0, Main.layoutManager.getWorkAreaForMonitor(monitorIndex).y - monitor.y);
+        const topInset = Math.max(0, this._drag.window.get_work_area_for_monitor(monitorIndex).y - monitor.y);
         const geometry = pickerGeometry(monitor, this._scale(), topInset);
         if (!this._picker) {
             this._picker = new LayoutPicker(this._scale());
@@ -1521,6 +1821,16 @@ export class WindowTilingFeature {
         if (drag.cancelled) {
             // Mutter restores the pre-grab frame. Keep its quarter and restore data intact.
             Object.assign(drag.state, drag.original);
+            const flags = window.get_maximize_flags();
+            if (!window.is_fullscreen() && flags === drag.flags && flags !== Meta.MaximizeFlags.BOTH) {
+                // A half or quarter, ours or stock, goes back to the monitor it came from. Escape can
+                // come before the first pointer update, so don't rely on drag.restored.
+                if (drag.state.tile || flags)
+                    this._ignoreCancelledDrag(drag);
+            } else {
+                this._keepRestoreSize(window, drag.state);
+                this._syncWindow(window);
+            }
             this._saveWindow(window, drag.state);
             this._hidePreview();
             return;
@@ -1534,7 +1844,7 @@ export class WindowTilingFeature {
         const source = copyRect(window.get_compositor_private()?.__animationInfo?.oldRect ?? drag.dropFrame);
         state.changing = true;
         const serial = state.serial;
-        const drop = this._pendingDrop = {window, state, serial};
+        const drop = this._pendingDrop = {window, state, serial, owed: drag.owed, floatingArea: drag.floatingArea};
         this._dropLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._dropLater = 0;
             drop.started = true;
@@ -1609,7 +1919,8 @@ export class WindowTilingFeature {
         const floating = this.getFloatingFrame(window) ?? frame;
         return this._startTile(window, this._windows.get(window), floating,
             {side: target, monitor, snapGeometry: geometry, snap: true, monitorIdentity, preview}, frame)
-            .then(done => done === true);
+            // null: something else ended the snap, so the app didn't refuse it.
+            .then(done => done ?? null);
     }
 
     getOverviewSnapMotion() {
@@ -1623,9 +1934,9 @@ export class WindowTilingFeature {
         const frame = window.get_frame_rect();
         const monitor = window.get_monitor();
         const tile = this._windows.get(window).tile;
-        if (QUARTERS.includes(tile?.side) && tile.monitor === monitor && matches(frame, tile.rect, 1))
+        if (QUARTERS.includes(tile?.side) && tile.monitor === monitor && matchesTile(frame, tile, 2))
             return tile.side;
-        const area = Main.layoutManager.getWorkAreaForMonitor(monitor);
+        const area = window.get_work_area_for_monitor(monitor);
         return QUARTERS.find(corner => {
             const rect = tileRect(area, corner);
             return ['x', 'y', 'width', 'height'].every(key => Math.abs(frame[key] - rect[key]) <= 1);
@@ -1640,13 +1951,15 @@ export class WindowTilingFeature {
         if (!this._monitorExists(monitor))
             return null;
         const tile = this._windows.get(window)?.tile;
+        if (tile?.awaiting)
+            return null;
         const frame = window.get_frame_rect();
-        if (tile?.monitor === monitor && matchesTile(frame, tile, 1))
+        if (tile?.monitor === monitor && matchesTile(frame, tile, tileTolerance(tile.side)))
             return tile.side;
         const quarter = this.getQuarter(window);
         if (quarter)
             return quarter;
-        const area = Main.layoutManager.getWorkAreaForMonitor(monitor);
+        const area = window.get_work_area_for_monitor(monitor);
         return HALVES.find(side => {
             const rect = tileRect(area, side);
             const geometric = matches(frame, rect, 1);
@@ -1658,10 +1971,27 @@ export class WindowTilingFeature {
         }) ?? null;
     }
 
+    // The tile a window holds, or keeps while it moves there or the divider resizes it.
+    getHeldTile(window) {
+        const state = this._windows.get(window);
+        const monitor = window.get_monitor();
+        const divider = this._dividers.get(monitor);
+        if (state?.tile?.monitor === monitor && (state.changing ||
+            (divider?.committing || divider?.liveResizing) && divider.includes(window)))
+            return state.tile;
+        const side = this.getTile(window);
+        return side && {side, split: this.getSplit(window)};
+    }
+
     getSplit(window) {
         const tile = this._windows.get(window)?.tile;
-        return tile?.monitor === window.get_monitor() && matchesTile(window.get_frame_rect(), tile, 1) &&
+        return tile?.monitor === window.get_monitor() && matchesTile(window.get_frame_rect(), tile, tileTolerance(tile.side)) &&
             this.getTile(window) === tile.side ? tile.split : undefined;
+    }
+
+    isTileAwaiting(window, side, monitor) {
+        const tile = this._windows.get(window)?.tile;
+        return !!(tile?.awaiting && tile.side === side && tile.monitor === monitor);
     }
 
     getPendingTileRect(window) {
@@ -1678,6 +2008,15 @@ export class WindowTilingFeature {
         return rect?.width > 0 && rect?.height > 0 ? copyRect(rect) : null;
     }
 
+    setFloatingFrame(window, frame) {
+        const state = this._enabled && this._windows.get(window);
+        if (!state)
+            return;
+        state.floating = copyRect(frame);
+        state.stockRestore = null;
+        this._saveWindow(window, state);
+    }
+
     async tileFromUser(window, side, monitor = window.get_monitor(), move = null) {
         if (!this._enabled)
             return false;
@@ -1692,11 +2031,18 @@ export class WindowTilingFeature {
         const geometry = this._tileGeometry(window, side, monitor);
         if (!geometry || !this.canSnap(window, side, monitor, geometry.split))
             return perform(null);
-        const half = desks.startHalfSession(window, side, monitor, geometry);
+        const settings = St.Settings.get();
+        const animate = settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE &&
+            settings.slow_down_factor > 0;
+        // A preceding tile snapshot may still own the real actor's transform.
+        if (animate && this._resize.animations.has(window))
+            this._resize.finish(window);
+        const cancel = () => this._cancelPendingHalfOverview();
+        const half = desks.startHalfSession(window, side, monitor, geometry, animate ? cancel : null);
         if (!half)
             return perform(null);
-        const request = this._pendingHalfOverview = {window};
-        const cancel = () => this._cancelPendingHalfOverview();
+        const defer = !!half.cancelLanding;
+        const request = this._pendingHalfOverview = {window, desks, half, showId: 0, opened: null};
         global.display.connectObject('notify::focus-window', display => {
             if (display.focus_window && display.focus_window !== window)
                 cancel();
@@ -1706,19 +2052,60 @@ export class WindowTilingFeature {
         Main.overview.connectObject('hidden', () => this._cancelPendingHalfOverview(false), request);
         let done;
         try {
-            Main.overview.show();
-            const opened = Main.overview.visibleTarget;
-            if (!opened)
-                this._cancelPendingHalfOverview(false);
-            done = await perform(opened ? geometry : null);
+            if (defer) {
+                this._queueHalfOverview(request, geometry.rect);
+            } else {
+                Main.overview.show();
+                request.opened = Main.overview.visibleTarget;
+                if (!request.opened)
+                    this._cancelPendingHalfOverview(false);
+            }
+            done = await perform(defer || request.opened ? geometry : null);
             return done;
         } finally {
             if (this._pendingHalfOverview === request) {
-                const accepted = done === true;
-                desks.finishPendingHalfSession(half, accepted);
-                this._cancelPendingHalfOverview(!accepted);
+                const tile = this._windows.get(window)?.tile;
+                const accepted = done === true && (!defer || (tile && !tile.awaiting));
+                desks.finishPendingHalfSession(half, accepted && request.opened !== false);
+                // A synchronous configure can beat the landing frame.
+                if (!accepted || request.opened !== null)
+                    this._cancelPendingHalfOverview(!accepted);
             }
         }
+    }
+
+    _queueHalfOverview(request, rect) {
+        const {desks, half} = request;
+        const cancel = () => this._cancelPendingHalfOverview(false);
+        Main.sessionMode.connectObject('updated', () => Main.sessionMode.isLocked && cancel(), request);
+        global.stage.connectObject('notify::is-grabbed', () => global.stage.get_grab_actor() && cancel(), request);
+        global.stage.connectObject('after-paint', (_stage, view) => {
+            const layout = new Mtk.Rectangle();
+            view.get_layout(layout);
+            if (request.showId || !overlaps(layout, rect))
+                return;
+            // Leave the paint cycle entirely, even if no further frame is due.
+            request.showId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                request.showId = 0;
+                global.stage.disconnectObject(request);
+                if (!this._settings.get_boolean(SNAP_ASSIST_KEY) || Main.modalCount || Main.sessionMode.isLocked ||
+                    Main.overview.visible || Main.overview.visibleTarget) {
+                    cancel();
+                    return GLib.SOURCE_REMOVE;
+                }
+                try {
+                    request.opened = desks.openHalfSession(half);
+                    // After a refused grab keep the transform until the configure finishes or times out.
+                    if (!half.pending)
+                        cancel();
+                } catch (error) {
+                    cancel();
+                    logError(error);
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        }, request);
+        half.landing.queue_redraw();
     }
 
     _cancelPendingHalfOverview(hide = true) {
@@ -1726,11 +2113,17 @@ export class WindowTilingFeature {
         if (!request)
             return;
         this._pendingHalfOverview = null;
+        if (request.showId)
+            GLib.source_remove(request.showId);
+        global.stage.disconnectObject(request);
+        Main.sessionMode.disconnectObject(request);
         global.display.disconnectObject(request);
         global.workspace_manager.disconnectObject(request);
         request.window.disconnectObject(request);
         Main.overview.disconnectObject(request);
-        if (hide && Main.overview.visibleTarget)
+        if (request.half.cancelLanding)
+            request.desks.finishPendingHalfSession(request.half, false);
+        else if (request.opened && hide && Main.overview.visibleTarget)
             Main.overview.hide();
     }
 
@@ -1764,7 +2157,7 @@ export class WindowTilingFeature {
         if (!QUARTERS.includes(corner) || !this.canTileQuarter(window) ||
             !this._monitorExists(monitor) || picker && Main.layoutManager.monitors[monitor].inFullscreen)
             return false;
-        const area = Main.layoutManager.getWorkAreaForMonitor(monitor);
+        const area = window.get_work_area_for_monitor(monitor);
         if (area.width <= 0 || area.height <= 0)
             return false;
         const state = this._windows.get(window);
@@ -1775,7 +2168,10 @@ export class WindowTilingFeature {
     }
 
     _startTile(window, state, floating, zone, source) {
-        this._stopRestore(state);
+        zone.owed = !!state.request || !!zone.drop?.owed;
+        if (state.tile?.awaiting)
+            zone.floatingArea = state.tile.floatingArea;
+        this._stopWindowSources(state);
         state.serial++;
         if (zone.drop)
             zone.drop.serial = state.serial;
@@ -1790,7 +2186,7 @@ export class WindowTilingFeature {
             return false;
         const tiled = await this.tileFromUser(window, zone.side, zone.monitor, pendingGeometry => {
             if (!QUARTERS.includes(zone.side))
-                return this._applyTile(window, state, floating, {...zone, pendingGeometry},
+                return this._applyTile(window, state, floating, {...zone, pendingGeometry, drop, owed: drop.owed},
                     serial, pendingGeometry ? null : source);
             const done = this.tileQuarter(window, zone.side,
                 {monitor: zone.monitor, floating, source, picker: zone.picker, drop});
@@ -1813,7 +2209,7 @@ export class WindowTilingFeature {
             (!zone.snap || this.getSnapMonitor(zone.monitor) === zone.monitorIdentity) &&
             (!QUARTERS.includes(zone.side) || this.canTileQuarter(window)) &&
             (!(zone.picker || zone.snap || zone.pendingGeometry) || !Main.layoutManager.monitors[zone.monitor].inFullscreen);
-        let preview, previewTile, pendingTile, hold;
+        let preview, previewTile, pendingTile, hold, request;
         const setPendingTile = rect => {
             pendingTile = state.pendingTile = {rect, serial};
             this._extension._features?.get('status-bar')?._queueSync();
@@ -1838,7 +2234,10 @@ export class WindowTilingFeature {
                     source = copyRect(source);
             }
             const maximizeFlags = window.get_maximize_flags();
-            const originalFrame = zone.snap && (!maximizeFlags || zone.preview) ? copyRect(window.get_frame_rect()) : null;
+            const maximizedFrame = maximizeFlags ? copyRect(window.get_frame_rect()) : null;
+            const floatingArea = zone.drop?.floatingArea ?? zone.floatingArea ?? state.tile?.floatingArea ?? state.stockRestore?.area ??
+                (zone.side === 'full' ? undefined : copyRect(window.get_work_area_for_monitor(window.get_monitor())));
+            const originalFrame = zone.snap && !maximizeFlags ? copyRect(window.get_frame_rect()) : null;
             const geometry = zone.side === 'full' ? null
                 : requested ?? this._tileGeometry(window, zone.side, zone.monitor, zone.split);
             const desktopPreview = !zone.preview && !zone.snap && !zone.paired && !zone.pendingGeometry && !!source;
@@ -1878,6 +2277,10 @@ export class WindowTilingFeature {
             }
             if (hold === false || hold?.cancelled || !valid() || window.get_maximize_flags() !== 0)
                 return;
+            // Without a saved floating frame, callers pass the maximized one.
+            const unsaved = !!maximizeFlags && matches(floating, maximizedFrame, 0);
+            if (unsaved)
+                floating = copyRect(window.get_frame_rect());
             if (zone.pendingGeometry) {
                 const actor = window.get_compositor_private();
                 if (actor?.__animationInfo)
@@ -1889,7 +2292,7 @@ export class WindowTilingFeature {
                 state.tile = null;
                 state.monitor = zone.monitor;
                 state.floating = copyRect(floating);
-                state.stockRestore = copyRect(floating);
+                state.stockRestore = {...state.floating, ...(floatingArea ? {area: floatingArea} : {})};
                 this._saveWindow(window, state);
                 window.maximize();
                 return;
@@ -1902,7 +2305,7 @@ export class WindowTilingFeature {
             // Meta.Window in GNOME 51 exposes no half-tile method; use the same
             // animated rectangle and drag-out restoration as quarters for all halves.
             const remember = () => {
-                state.remember(rect, zone.side, zone.monitor, floating, split);
+                state.remember(rect, zone.side, zone.monitor, floating, split, floatingArea);
                 state.monitor = zone.monitor;
                 this._saveWindow(window, state);
             };
@@ -1910,33 +2313,36 @@ export class WindowTilingFeature {
                 remember();
                 this._queueDividers();
             }
-            const beforeMove = !zone.snap && !zone.paired ? copyRect(window.get_frame_rect()) : null;
-            const onTimeout = beforeMove ? () => {
-                const frame = window.get_frame_rect();
-                if (valid() && matches(frame, beforeMove, 0) && !matches(frame, rect, 1))
-                    state.tile.awaiting = beforeMove;
+            if (!zone.paired)
+                request = this._startTileRequest(window, state, rect, zone.monitor, zone, unsaved && matches(floating, maximizedFrame, 0));
+            // Only a full configure wait can show a refusal; an interrupted motion ends it early. A busy main loop
+            // can run the timeout late, so judge the frame at the deadline. A snapshot still fades after it.
+            const deadline = GLib.get_monotonic_time() + 1000000;
+            const requestMonitor = window.get_monitor();
+            let refused = false;
+            const onTimeout = zone.snap ? () => {
+                refused = !request.owed && request.changedAt !== null && deadline - request.changedAt >= 500000 &&
+                    this._needsMoreRoom(request);
             } : null;
             await this._resize.move(window, rect, zone.preview || desktopPreview ? null : source,
                 zone.paired || zone.snap ? 1 : undefined, preview, hold, onTimeout);
             if (!valid())
+                return;
+            // The user maximized the window or sent it to another monitor meanwhile.
+            if (zone.snap && (this._large(window) || ![requestMonitor, zone.monitor].includes(window.get_monitor())))
+                return;
+            floating = request?.floating ?? floating;
+            if (request && !this._settleTileRequest(window, state, request, zone, remember, refused)) {
+                this._clearTileRequest(state);
+                const restore = originalFrame ?? floating;
+                if (restore && !matches(request.frame, restore, 1))
+                    await this._resize.move(window, restore, null, 1);
                 return false;
-            if (zone.snap) {
-                const frame = window.get_frame_rect();
-                if (window.get_monitor() !== zone.monitor || !matches(frame, rect, 1)) {
-                    if (originalFrame && !matches(frame, originalFrame, 1))
-                        await this._resize.move(window, originalFrame, null, 1);
-                    return false;
-                }
-                remember();
-            } else if (zone.pendingGeometry && window.get_monitor() === zone.monitor) {
-                // Clients with size increments can settle at a different frame.
-                // Keep the requested rect for work-area changes and divider layout.
-                const frame = window.get_frame_rect();
-                if (!state.tile.awaiting && !matches(frame, rect, 1) && !matches(frame, beforeMove, 0))
-                    state.tile.configuredFrame = copyRect(frame);
             }
             return true;
         } finally {
+            if (request && state.request === request && !request.late)
+                this._clearTileRequest(state);
             if (state.unmaximizingTile?.serial === serial)
                 state.unmaximizingTile = null;
             this._resize.releaseHold(window, hold);
@@ -1983,6 +2389,15 @@ export class WindowTilingFeature {
 
     disable() {
         this._enabled = false;
+        const descriptor = this._updateRegionsDescriptor;
+        if (descriptor !== undefined) {
+            const layout = Main.layoutManager;
+            if (descriptor)
+                Object.defineProperty(layout, '_updateRegions', descriptor);
+            else
+                delete layout._updateRegions;
+            delete this._updateRegionsDescriptor;
+        }
         this._extension._features?.get('status-bar')?._queueSync();
         this._cancelPendingHalfOverview();
         this._desksOverview()?.cancelOverviewSnap();
@@ -2026,7 +2441,7 @@ export class WindowTilingFeature {
         this._windowParents.destroy();
         this._changedParents.clear();
         for (const [window, state] of this._windows) {
-            this._stopRestore(state);
+            this._stopWindowSources(state);
             this._watchFilletActor(state, null);
             this._saveWindow(window, state);
             window.disconnectObject(this);

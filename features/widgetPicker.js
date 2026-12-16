@@ -30,6 +30,7 @@ import {widgetLongPress} from '../lib/widgetDrag.js';
 import {adjacentSlot} from '../lib/gridSlots.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {motionTime, easeActor, STANDARD_DECELERATE} from '../lib/motion.js';
+import {TextRow} from '../lib/textLayout.js';
 
 const positive = (value, fallback) => Number.isFinite(value) && value > 0 ? value : fallback;
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
@@ -906,7 +907,7 @@ class WidgetPicker extends WidgetSurface {
             ['file', 'package-x-generic-symbolic', 'Widget file', 'A packaged .andromeda-widget file'],
             ['folder', 'folder-symbolic', 'Widget folder', 'A folder with manifest.json, for widgets you’re making'],
         ]) {
-            const content = accessible(new St.BoxLayout({style_class: 'andromeda-widget-app-content', x_expand: true}));
+            const content = accessible(new TextRow({style_class: 'andromeda-widget-app-content', x_expand: true}));
             content.add_child(new St.Bin({style_class: 'andromeda-widget-featured-icon', y_align: Clutter.ActorAlign.CENTER,
                 child: new St.Icon({icon_name: icon, icon_size: 24})}));
             const names = accessible(vertical({x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
@@ -914,7 +915,7 @@ class WidgetPicker extends WidgetSurface {
             this._cardText(names, subtitle, 'andromeda-widget-app-subtitle');
             content.add_child(names);
             content.add_child(new St.Icon({icon_name: 'go-next-symbolic', icon_size: 16, y_align: Clutter.ActorAlign.CENTER}));
-            const tile = new St.Button({style_class: 'andromeda-widget-create andromeda-widget-install-tile',
+            const tile = new St.Button({style_class: 'andromeda-widget-install-tile',
                 child: content, can_focus: true, x_expand: true, accessible_name: title});
             tile.connectObject('clicked', () => this._chooseInstall(kind), 'key-focus-in', scrollToFocus, this);
             card.add_child(tile);

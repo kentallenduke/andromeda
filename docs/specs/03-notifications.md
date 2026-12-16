@@ -168,7 +168,8 @@ Replace all of that with the following.
 - An update to the notification on screen restarts it at the full 5000 ms
   and also sets the 500 ms minimum.
 - CRITICAL urgency keeps stock behavior and never times out (Android: full-screen-intent / critical call). LOW
-  urgency still gets no banner. Behavior while idle stays stock: the timer waits for user activity.
+  urgency still gets no banner. ~~Behavior while idle stays stock: the timer waits for user activity.~~
+  Superseded by Rev (2026-12-13) b: the timer never waits for activity.
 - **Queue (avalanche):** one banner at a time, as now. While another banner is waiting, the showing one's 5000 ms
   becomes **1000 ms** from its post time if the waiting one has the same priority. It becomes **500 ms** if the waiting
   one is higher priority (CRITICAL; Android also counts an active reply as higher). If the waiting one is CRITICAL
@@ -462,7 +463,7 @@ Stock GNOME doesn't count a pop-under as a hover either. This Rev replaces that 
   that replaces the one on screen, notes the position again.
 - The swipe spring-back waiver (Rev 2026-12-07) is separate and unchanged: motion over the banner does not end it,
   only a leave does.
-- Reply focus still pauses, idle still waits for user activity, and CRITICAL still never times out.
+- Reply focus still pauses and CRITICAL still never times out. (The idle wait is gone since Rev (2026-12-13) b.)
 
 ### Checks
 - Probe `notificationBanners`: with the pointer resting on the banner area, a newly posted banner keeps a running timer
@@ -535,3 +536,202 @@ banners are centered (Andromeda's left clock moves the actor, not the mode's lay
   `workArea.x + workArea.width - 24 * scale`.
 - In the GDM and lock screen probe steps, show a test banner and check `bannerRect.right` in LTR or `bannerRect.x` in
   RTL. The measured edge sits within 1 px of `area.x + area.width - 24 * scale` in LTR or `area.x + 24 * scale` in RTL.
+
+## *Rev (2026-12-13)* Action pills keep their shape, hover tints one row, long groups scroll (user report)
+User, with screenshots from the laptop (2560x1600 at 1.667): the Uninstall pill on an expanded card lost its round ends;
+a card in an expanded app group shows its close button out of place and the list can't scroll until the group is collapsed;
+and "verify through the Googlebook dump that the notification cards react to mouse over (ours go dark)".
+
+### Action pills keep their round ends
+- **Cause (St 51.1, reproduced):** stock's `ScaleLayout` both scales the action row and allocates it at
+  the scaled height, so the pills' first paint can be a few px tall or less. `st_theme_node_reduce_border_radius` shrinks
+  their radius to 0, no corner pipeline is made, and `st_theme_node_render_resources` caches that state on the shared
+  theme node. Any later style change back to that node (a hover) copies the cached state, and the pill paints without its ends.
+  St repairs it on the next paint, but the tray's fade effect, on whenever the list is longer than the tray, keeps the bad
+  paint on screen. So it needs a full tray and a pointer resting on the card while it expands.
+- **Fix:** the action row's slot still grows with `scale_y`, but its child is always allocated at its full natural height.
+  The actor's own transform does the scaling, so the pills are never laid out smaller than 40 px. Motion and duration are unchanged.
+- `disable()` restores the stock layout manager.
+
+### Hover follows Googlebook
+Source: SystemUI `res/color/notification_state_color_default.xml`, `NotificationBackgroundView`, `ActivatableNotificationView`,
+`NotificationChildrenContainer.updateHeaderForExpansion`.
+- Cards do react to the pointer: a state layer of **onSurface at 11%** over the card (ours was 8% in light schemes and
+  12% in dark ones). It is darker in light schemes and lighter in dark ones.
+- Evidence: `ActivatableNotificationView` gives every card `drawable/notification_material_bg`: a fill in the
+  card's color under a layer filled with `color/notification_state_color_default`: `state_hovered` = `materialColorOnSurface`,
+  alpha 0.11; `state_pressed` = the same color, alpha 0; every other state, focus included, transparent (focus draws a ring).
+  A card with another fill uses the `_dark` or `_light` list: white or black, also at 0.11 on hover.
+  `NotificationBackgroundView.setState` passes the card's own state to it. Nothing else follows the pointer: the hover code in
+  `ExpandableNotificationRow` only shows the close button and holds a banner's timeout; no elevation or fill change.
+- A single card or a collapsed group tints as one card. In an **expanded group only the row under the pointer tints**, from
+  divider to divider; the other rows and the header keep the resting color (ours tinted the whole group).
+- The pressed tint keeps its current strength but follows the same scope.
+
+### Long groups scroll
+- **Cause (reproduced):** St takes a CSS `min-height` as the actor's whole minimum height, even when the content is taller.
+  Cards have 72 px and expanded rows 0, so a tray with 1519 px of content reported a 204 px minimum. `St.ScrollView` and
+  `St.Viewport` use that minimum for the bar and the range: no bar, no range, cut-off rows.
+- **Fix:** `NotificationListLayout` allocates every row at its rounded natural height, so it reports that sum as its
+  minimum and its natural height. Rounding each row keeps the range exact in groups of 50.
+- The tray always scrolls to the last row of an expanded group taller than the tray, by touchpad, wheel and scrollbar.
+- The close button stays 18 x 18 in the top-right corner of the row under the pointer (Googlebook: `end|top` of each
+  `ExpandableNotificationRow`), also after scrolling. It was already there; with the whole group tinted as one block nothing
+  showed which row it belonged to. A row with keyboard focus shows it too.
+  Focus on a row or any of its controls scrolls the row into view, every time.
+  Exception, unchanged from spec 60: Quick Share cards are wide enough to reach under the scrollbar, so their X stays 10 px in.
+- The scrollbar is the shared card scrollbar from the 2026-11-16 revision, unchanged: an 8 px idle thumb in the panel's 16 px
+  gutter. It starts where the cards and the X end, so it covers neither, and begins 20 px below the panel's top edge.
+
+### Probe
+`notificationCards`, light and dark, at PROBE_SCALE 1, 1.6666667 and 2 and with Large Text:
+- a card expanded under a resting pointer in a full tray: the pill's end pixels carry its fill after expanding, through
+  hover rounds and with the pointer on the pill;
+- groups of 9 and 36: the scroll range equals the content; touchpad, wheel and the scrollbar's thumb reach the last row; at the top,
+  halfway and at the end the X is within 1 px of its row's corner and only that row tints; keyboard focus shows the X;
+  closing a row shortens the range; collapsing removes it.
+
+## *Rev (2026-12-13) b* A banner leaves on time with nobody at the keyboard (user report, 4th attempt)
+User: the card at the top right sticks every single time, for Phone Link and desktop notifications, until the pointer
+goes to it. Hands-off test in the live session: "It stayed until I moved my pointer, then the notification card went away."
+Cause: stock `_showNotification()` sets `_userActiveWhileNotificationShown` to false when the last input is more than
+1000 ms old, and only a user-active watch sets it again. Rev (2026-11-20) kept that rule, so the 5 s timer started
+paused. Revs 2026-12-07, 12-09 and 12-10 changed hover and swipes and never touched it. User decision: follow Googlebook.
+Its `HeadsUpManagerImpl` has no activity condition: 5000 ms from the post time, 500 ms minimum.
+
+- **No idle hold:** the timer runs from the moment the banner starts to show, with or without input. Input that arrives
+  later neither restarts nor shortens it. Hover, reply focus, the queue budgets and CRITICAL work as before.
+- `_userActiveWhileNotificationShown` is true for every banner the feature shows or adopts, so stock's own expiry test
+  depends only on our timer. This also ends a banner whose timer was cleared by a busy presence.
+- **The notification stays in the list when its banner leaves,** also when an app sent it with the freedesktop
+  `transient` hint (stock destroys those). `isTransient` itself keeps its value. Shell's and Andromeda's own transient
+  notices (`Main.notify`, Undo, the sharing summary) act like Android toasts and still go away with their banner.
+- The taskbar dot counts a transient app notification too, because it is now in the list.
+- The login screen is unchanged; the lock screen shows no banners.
+
+### Checks
+- Host test: with the activity flag false at show time the timer runs on the full budget; the user-active callback
+  changes nothing; a cleared timer expires; an app's transient notification survives its banner and a Shell one doesn't.
+- Probe `bannerReplay` sends no fake activity. With Mutter reporting more than 1100 ms idle, a banner is still up at
+  4.5 s and gone by 6 s, and the idle time proves there was no input. The same with the pointer resting under it.
+
+## *Rev (2026-12-13) c* Notifications stay until cleared, like Googlebook (user request)
+User: "The notifications should work like Android where they remain in the list until cleared away", then "Just follow
+what Googlebook does". Values from android-17.0.0_r2 `NotificationManagerService`: `MAX_PACKAGE_NOTIFICATIONS` 50,
+`NOTIFICATION_TTL` 3 days, and cancellation on force stop, disable and uninstall but not when the process ends.
+Stock GNOME deletes the oldest of more than 10 per app, and all of an app's freedesktop notifications when it exits.
+
+New always-on feature `notification-retention` (`features/notificationRetention.js`, pure parts in
+`lib/notificationRetention.js`), modes `['user', 'unlock-dialog']`, no key and no row. It is registered before every
+feature that wraps `addNotification` or `NotifyAsync` (`screen-capture`, `notifications`, low-space action), so their
+wrappers sit on top of ours. Andromeda writes nothing to disk; stock already saves GTK notifications.
+
+### Limit
+- 50 per source. `MessageTray.Source.prototype.addNotification` is replaced by stock's body, whose loop removes the
+  oldest with `EXPIRED`, with 50 in place of 10. Android refuses number 51 instead; the user chose to drop the oldest
+  (2026-12-13), because Linux chat apps post one notification per message and a refusal would silence new ones.
+- The oldest one that is neither CRITICAL nor resident goes. If there is none, nothing is removed.
+- An update or same-ID replacement never removes another notification. Phone Link has no limit here: one source holds
+  every phone app, and the phone already applies Android's limit per app.
+
+### App notifications marked transient
+- The `_hideNotificationCompleted()` rule from Rev b moves here from `features/notificationBanner.js`. It then also
+  holds when the session locks, when a banner is hiding while the notifications feature turns off, and with
+  `notifications-enabled` off, so the taskbar dot never counts one that stock is about to delete.
+
+### After the app exits
+- `FdoNotificationDaemonSource.prototype._onNameVanished` no longer destroys the source.
+- The sender of each freedesktop notification is known while `NotifyAsync` runs (hint `x-shell-sender`). Each sender
+  with listed notifications has one bus-name watch, dropped with its last notification.
+- When a sender vanishes, its notifications stay, except resident ones, which go away like an Android ongoing
+  notification. An app that withdraws its own notifications still removes them. Ones an app marked transient stay too
+  (user, 2026-12-13): a battery or disk warning must not be missed while away.
+- A freedesktop action is a signal to the sender, so it can't reach an app that has exited. The buttons are removed from
+  the kept card, and clicking the card opens the app and clears the card. GTK notifications are unchanged: their
+  buttons start the app through D-Bus activation.
+- Clicking a live non-resident freedesktop card without a default action opens the app and clears only the clicked
+  card (user decision, 2026-12-13, confirmed through the coordinator; stock clears the app's whole group). A resident
+  card stays, like an Android ongoing notification.
+- Opening uses `Shell.App.activate()`, so an app that is running again gets its window raised, not a second copy.
+  With no app to open (`notify-send`), a click just clears the notification, as today.
+- The app starts again: its new notifications join the same group. An update of a kept ID, from any process, gets its
+  new buttons and click action, and the kept-card behavior ends. If a desktop file update replaces the app object,
+  new notifications still join the same group and clicking a kept card opens the current app.
+
+### Three days
+- A notification expires 3 days after its last update, by its wall-clock `datetime`, so time asleep counts and GTK
+  ones keep their age across a sign-in. It is destroyed with `EXPIRED`, which never dismisses it on the phone.
+- One one-shot timer. An add or timestamp change arms it when needed or moves it to an earlier deadline. Removing a
+  card leaves the timer alone. Enable, timer expiry, resume (`prepare-for-sleep`) and closing the list trigger a pass
+  that clears overdue cards and finds the next deadline. No polling.
+- Nothing expires while the notification list is open, including when the stock date menu holds the list.
+
+### Uninstall and disable
+- Uninstalling an app through Andromeda removes its notifications.
+- `disable()` restores the stock methods, removes the timer and retention's watches, and destroys kept cards whose
+  source has an associated app. App-less cards such as `notify-send` stay, as they do in stock GNOME. Locking and
+  unlocking keeps the feature on and loses nothing.
+
+### Known limits
+- Freedesktop sources that already existed when retention turned on keep stock's exit watch because stock does not
+  record their sender.
+- At sign-in, stock reloads only the 10 newest saved GTK notifications per app before extensions start. Android
+  keeps none across a restart. Kept as it is (user decision, 2026-12-13, confirmed through the coordinator).
+
+### Checks
+- Host test: number 51 removes the oldest ordinary one; CRITICAL, resident and Phone Link; update at the limit; sender
+  exit for normal, resident and replaced ones; watch count back to zero; earliest expiry, re-arm, resume, list open;
+  live card click; disable with and without an app; a late wrapper restore across disable and re-enable.
+- Probe: a private D-Bus client posts and exits; its card stays, has no buttons, and a click opens the app. Same app
+  again: one group. Clicking a live card without actions leaves the other cards in that group. Lock and unlock keeps all.
+- `notificationPerformance` with 50 cards with images from one app, before and after: time to open the list, frame
+  times while scrolling, Shell memory after expiry. If opening gets noticeably slower than with 10, the list builds
+  hidden cards later; that is part of this Rev, not a follow-up.
+
+### Results (2026-12-13, 2560x1600 at 1.667, quiet laptop)
+- Reopening with cards that arrived while the list was closed: 10 cards 30 ms, 50 cards 31 and 36 ms. Expanding the group:
+  20 ms and 50 to 77 ms. Scrolling 50 cards: 16 to 17 ms per frame, longest 29 ms. Building hidden cards later isn't needed.
+- Opening in the same frame as a burst of cards varies a lot and is not a matter of count: 50 cards took 40 ms to 1.2 s
+  and 10 cards 45 ms to 3.5 s over three runs; release-42 takes 1.4 to 2.7 s with 10. Left as a known case.
+- Shell memory returned to within 2.4 MB of the start after 50 image cards expired.
+- Graphics memory (`drm-total-gtt`, which VmRSS leaves out), six collapse and expand rounds without a garbage collection:
+  10 cards grow from 291 to 904 MB (release-42: 257 to 737 MB), 50 cards from 355 to 407 MB. So the growth is older than
+  this Rev and doesn't come from keeping 50. With a collection after every round it stays between 230 and 432 MB.
+  Cause and fix: the popup shadow kept a texture for every tray size (spec 23, `lib/softShadow.js`). With that fix the same
+  rounds end at 315 and 325 MB with 10 cards and 307 and 343 MB with 50.
+
+## *Rev (2026-12-13) e* The empty tray says why it is empty, like Googlebook (user request)
+The user asked how Googlebook shows an empty notification panel and approved the mockup on 2026-12-13. Until now the tray kept stock's large bell and "No Notifications".
+
+Source: the Googlebook's `EmptyShadeContentImpl.kt`, `EmptyNotificationShade.kt` and `EmptyShadeViewModelImpl`: icon 32,
+16 below it, padding 16 x 32, text `titleMediumEmphasized` centered, icon and text both onSurface, fade in and out.
+
+- **Content.** Two states, chosen by `show-banners` as the bell is:
+  - nothing new: `icons/trophy-symbolic.svg` (our own drawing) and `You're all caught up`
+  - Do Not Disturb on: `icons/bell-off-symbolic.svg` and `Notifications paused by Do Not Disturb`
+
+  Switching Do Not Disturb while the empty tray is open swaps icon and text in place; the tray animates to the new height
+  if the text wraps differently.
+- **Look.** Icon **32**, gap **16**, text 12pt weight 600, centered, wrapping instead of ellipsizing (Large Text wraps the
+  Do Not Disturb sentence). Space above the icon **32**, at least 16 at the sides within the 368 content width, and
+  **40** from the last text line to the top of the footer pills. Icon and text use the popup ink's main text color, in the
+  dynamic, static light/dark and high contrast looks.
+- **Stock actor.** Keep and restyle stock's `_placeholder` (its `visible` drives the Clear all button's). `disable()`
+  restores its icon, text and label settings exactly.
+- **Clear all** is hidden whenever the tray is empty. Stock shows it grayed out after sign-in until the first notification
+  has come and gone. On disable, restore the button's original visibility if the placeholder emitted no visibility
+  notifications while enabled.
+- **Motion.** When the last card leaves an open tray, the view fades in over 200 ms ease-out. When a card arrives in an
+  open empty tray it fades out over 200 ms. Stock hides the placeholder at once, so a short-lived copy with no height of its
+  own does the fading; it never affects the tray's measured height. No fade while the tray opens or closes (the tray's own
+  reveal covers it), and none with animations off or reduced motion. Closing the tray or `disable()` ends a running fade.
+  When the bell unmaps and closes the tray, fade cleanup waits for an idle so it runs after the unmap.
+- **Right-to-left.** The tray's side padding mirrors as a whole: 16 px on both sides of the cards, empty view and footer, with the
+  scrollbar's gutter on the left. Before this, right-to-left cards touched the tray's right edge.
+- No new setting. The footer, cards and tray height motion are otherwise unchanged.
+
+### Checks
+- Probe `emptyNotifications` at 1, 1.667, 2 and 1.667 with Large Text: both states in light and dark (`empty-notifications-*.png`);
+  text, icon size, gaps above, horizontal centering (±1), text inside the content width and not ellipsized; the
+  switch while open; a card arriving and leaving an open tray (fade runs, measured height matches the card's, no copy left);
+  reduced motion; close during a fade; right-to-left; a short work area (nothing cut off); disable restores stock's icon and text.

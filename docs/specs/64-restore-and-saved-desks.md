@@ -94,8 +94,19 @@ falls back to `frame`.
    - `normal`: `move_resize_frame(true, ...)`; `maximized`: set the floating frame first, then
      `maximize()`; `fullscreen`: frame, then `make_fullscreen()`; halves/quarters: frame, then
      `windowTiling.tile()`; `minimized`: `minimize()` last;
-   - never activate or raise placed windows except the last one placed on the active desk (stack
-     order), so focus ends where it was.
+   - for a same-size maximized restore, step both dimensions by one pixel so Mutter gets a configure
+     with a position, shrinking if either dimension is above its minimum and growing otherwise.
+     Then maximize in the same turn and give window tiling the intended floating frame. If the frame
+     is outside the 8 px tolerance for fullscreen restore, wait until a size or position change
+     brings it within tolerance or 5 s elapses.
+     Known limit: a maximized record smaller than the app's minimum size returns at the app's default
+     position. Mutter doesn't let a window get that small, so only a raised minimum could cause it.
+   - when a launch ends without cancellation in an unlocked user session, use each placed window's
+     current desk. Skip closed windows, hidden windows, windows saved as minimized, and windows
+     that aren't showing on their own desk, including when Show Desktop is active. On inactive
+     desks, raise the remaining windows and mark them most recently used in saved stack order,
+     bottom first, without changing focus. On the active desk, activate only the top eligible window
+     in saved stack order.
    Windows already mapped by another path (another extension, the app's own restore) are still moved;
    if the app put a window back itself and its frame is within 8 px of the record, leave it.
 6. **Ending.** The handle resolves when every record is placed or missing, or 30 s after the last
@@ -147,8 +158,8 @@ only. It writes `GLib.get_user_state_dir()/andromeda/session.json`:
   the windows closing at logout would empty the snapshot.
 - **Clean flag:** the first write of each session sets `clean: false`. If the Shell crashes or the
   machine loses power, the last debounced snapshot stays with `clean: false`.
-- Don't record while `Main.sessionMode.isLocked` or in any mode but `user`; the lock screen never
-  disables the extension (it keeps running), so keep the watchers but skip writes while locked.
+- Keep the watchers in the user and unlock-dialog modes. Skip routine recording while locked and
+  flush pending changes when locking or when GNOME temporarily disables the recorder.
 - An empty snapshot (no recorded windows) is written as well: closing everything and signing out
   means nothing to restore.
 
@@ -334,3 +345,39 @@ Probe (`tools/probe/runprobe.sh`, a `sessionRestore` step and a `savedDesks` ste
   sources; the strip is stock-restyled as before.
 
 Then the user logs out with apps open and logs back in to try it. Not on the login or lock screen.
+
+## Revision 2026-12-13: windows on a desk that isn't showing
+An app that reports its start (`StartupNotify=true`) opens its window straight on its saved desk. Mutter doesn't show a window on a hidden
+desk, so none of the signals the restore waited for arrived: it ran into its 30 s deadline, said "1 app couldn't be opened", and the window
+had its default size in the center of the desk.
+- `notify::mapped` on a window off the active desk now counts as ready. The saved position, size and state are applied there at once, the
+  window counts as placed, and the restore doesn't switch desks, raise or focus anything.
+- A client may only commit the new size once its desk shows. The position is set before that, so the window never starts in the center.
+- Fullscreen needs the committed floating frame first. If that isn't there yet it follows when the client commits it, at most 5 s after the
+  first visit, and is dropped on Stop, close, a move or resize by the user, a desk or monitor change, and `disable()`.
+- An app that opens no window is still reported after the same deadline.
+- Tests: `tools/session-restore-test.js` and the probe step `launchUnpinned` (normal, maximized, half, quarter, fullscreen, minimized and a
+  monitor that is gone, each on the other desk).
+
+## Power off while locked (user request 2026-12-14)
+Locking and then powering off left the snapshot `clean: false`, so the next sign-in said "The last session didn't end
+normally" and "Always" didn't reopen anything. Recording stays off while locked, but:
+- On `session-exit` (true) while `Main.sessionMode.isLocked`, the newest snapshot from before the lock is written again
+  with `clean: true`, and recording freezes as usual. With no snapshot yet, nothing is written.
+- On `session-exit` (false) while locked, the same snapshot goes back to `clean: false`. Recording resumes at the unlock.
+- A change still waiting for its 2 s debounce when the session locks is written at once instead of being dropped.
+  `extension.js` calls `flush()` before it turns off the user-only features, so window tiling can still describe tiles.
+- Runtime teardown also flushes before disabling any features. A rebase after unlock keeps the tiled state, floating
+  frame and split ratio, even if window tiling was enabled after the recorder.
+- The current login's latest snapshot and serialized writes carry across a rebase, so a lock-screen shutdown marks
+  the flushed snapshot clean. If the exit was canceled while the recorder was off, the replacement clears the clean
+  mark in the shared writer as soon as it enables, even while locked.
+- If shutdown begins before the re-enabled recorder's asynchronous read completes, the clean mark waits for
+  the read and then uses the latest snapshot from this login. Canceling during the read clears the pending mark.
+- The clean flag has one input, the exit state in `lib/sessionExit.js` (spec 14 "Exit lifecycle"): `session-exit` (true)
+  sets it, `session-exit` (false) clears it and is emitted only when the exit was canceled or refused, and a recorder
+  that enables reads `sessionExit.ending`. A rebase after the hand-off leaves that state alone, so the snapshot stays
+  clean and Always reopens the apps at the next sign-in. A recorder that joins an exit already in progress never takes
+  a new snapshot (the exit has closed windows by then); it marks this login's latest snapshot clean.
+- `tools/session-restore-test.js` checks a missed cancellation while locked, tile metadata during reverse teardown,
+  shutdown during the re-enabled recorder's first read, recording after unlock and a rebase after the hand-off.

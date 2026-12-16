@@ -16,13 +16,15 @@ const TIMEOUT = 6000;
 
 export const DesktopSnackbar = GObject.registerClass(
 class DesktopSnackbar extends St.BoxLayout {
-    _init(text, action, onDismiss, {persistent = false, timeout = TIMEOUT, dismissOutside = true, trackFullscreen = false} = {}) {
+    _init(text, action, onDismiss, {persistent = false, timeout = TIMEOUT, dismissOutside = true, trackFullscreen = false,
+        actionLabel = 'Undo', wrap = persistent} = {}) {
         super._init({style_class: 'andromeda-desktop-snackbar', reactive: true,
             opacity: 0});
         this.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._action = action;
         this._onDismiss = onDismiss;
         this._persistent = persistent;
+        this._wrap = wrap;
         this._timeout = timeout;
         this._dismissOutside = dismissOutside;
         this._trackFullscreen = trackFullscreen;
@@ -33,7 +35,7 @@ class DesktopSnackbar extends St.BoxLayout {
             y_align: Clutter.ActorAlign.CENTER, x_expand: true});
         this.add_child(message);
         if (action) {
-            this._button = new St.Button({label: 'Undo', can_focus: true,
+            this._button = new St.Button({label: actionLabel, can_focus: true,
                 style_class: 'andromeda-desktop-snackbar-action', y_align: Clutter.ActorAlign.CENTER});
             this._button.connectObject('clicked', () => {
                 if (this._closed)
@@ -46,9 +48,13 @@ class DesktopSnackbar extends St.BoxLayout {
             }, this);
             this.add_child(this._button);
         }
-        if (persistent) {
+        if (wrap) {
             message.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
                 ellipsize: Pango.EllipsizeMode.NONE});
+            // Keeps several lines off the bar's edges; one line still fits the 48 dp minimum.
+            message.set_style('padding: 8px;');
+        }
+        if (persistent) {
             this.set_offscreen_redirect(Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
             this._closeButton = new St.Button({can_focus: true, accessible_name: 'Close',
                 style_class: 'andromeda-desktop-snackbar-action', y_align: Clutter.ActorAlign.CENTER,
@@ -65,10 +71,16 @@ class DesktopSnackbar extends St.BoxLayout {
     }
 
     open(area, scale) {
-        if (this._trackFullscreen)
-            Main.layoutManager.addTopChrome(this, {trackFullscreen: true});
-        else
-            Main.layoutManager.uiGroup.add_child(this);
+        Main.layoutManager.uiGroup.add_child(this);
+        if (this._trackFullscreen) {
+            // Layout manager chrome would look up the monitor now, before the bar is placed on it.
+            const sync = () => {
+                const monitor = Main.layoutManager.findMonitorForPoint(area.x + area.width / 2, area.y + area.height / 2);
+                this.visible = !monitor?.inFullscreen;
+            };
+            global.display.connectObject('in-fullscreen-changed', sync, this);
+            sync();
+        }
         global.focus_manager.add_group(this);
         const {x, y, width, height} = this.reposition(area, scale);
         // Pivot/scale updates can force allocation. Set them only on stage.
@@ -103,9 +115,9 @@ class DesktopSnackbar extends St.BoxLayout {
         // Here the surface lives directly in uiGroup; center it within the monitor margins.
         const maxWidth = Math.max(0, Math.min(504 * scale, area.width - 12 * scale));
         const minWidth = Math.max(0, Math.min(504 * scale, area.width - 144 * scale));
-        const round = this._persistent ? Math.round : value => value;
+        const round = this._wrap ? Math.round : value => value;
         const width = round(Math.min(maxWidth, Math.max(minWidth, this._naturalWidth())));
-        const height = this._persistent ? this._heightForWidth(width, scale) : 48 * scale;
+        const height = this._wrap ? this._heightForWidth(width, scale) : 48 * scale;
         const x = round(area.x + (area.width - width) / 2);
         const y = round(area.y + area.height - 30 * scale - height);
         this.set_position(x, y);

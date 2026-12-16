@@ -12,7 +12,8 @@ import {deleteFile, identity, identitySync, io, RELOAD_ICON_THEME, isChromiumWin
 import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
 import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, syncAppColorIcons, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {ADWAITA_TINT_MARKER} from '../lib/adwaitaTintMarker.js';
-import {WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
+import {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg} from '../lib/appWindowShape.js';
+import {buttonSide} from '../lib/buttonLayout.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_tonal_spot.js';
 import {fold, QuickInsertSources, rank, recentFiles} from '../lib/quickInsertSources.js';
@@ -23,7 +24,10 @@ import {indexItem, matchIndex} from '../lib/textMatch.js';
 import {mergePeripherals, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
 import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
-    PartialDownloadTracker, partialDownloadSuffix} from '../lib/toteDownloads.js';
+    PartialDownloadTracker, partialDownloadSuffix, publishToteDownloads, registerToteDownloadPublisher,
+    setToteDownloadSink} from '../lib/toteDownloads.js';
+import {clearableItems, fileVersion, freshRecents, insertPin, insertRecent, MAX_RECENT_AGE, MAX_RECENTS,
+    rememberDismissedVersion, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT} from '../lib/toteShelf.js';
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
 import {watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '../lib/wallpaperSlides.js';
 import {cancelImage} from '../lib/widgets/imageData.js';
@@ -75,7 +79,8 @@ const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT
     return GLib.SOURCE_REMOVE;
 }));
 async function until(predicate, message = 'async fixture timed out') {
-    const deadline = GLib.get_monotonic_time() + 5000000;
+    // Without a free inotify instance, GLib polls monitored files every 5 s.
+    const deadline = GLib.get_monotonic_time() + 20000000;
     while (!predicate()) {
         assert(GLib.get_monotonic_time() < deadline, message);
         await wait(10);
@@ -186,10 +191,12 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         return true;
     };
     const loadFeature = path => new Promise(resolve => requests.push({path, resolve}));
-    const glib = {idle_add: () => 1, source_remove() {}, get_monotonic_time: () => monotonicTime};
+    const environment = new Map();
+    const glib = {idle_add: () => 1, source_remove() {}, get_monotonic_time: () => monotonicTime,
+        getenv: name => environment.get(name) ?? null, unsetenv: name => environment.delete(name)};
     const ExtensionClass = new Function('isUserSession', 'normalizeSessionMode', 'Gio', 'GLib', 'St', 'Extension', 'Main', 'ExtensionState',
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
-        'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale', 'UiGroupStop',
+        'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale', 'StockSessionFixes', 'UiGroupStop',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
         'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold',
         'holdReducedMotion', 'releaseReducedMotion', 'repairMotionJournal',
@@ -197,7 +204,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         loaderSource)(isUserSession, normalizeSessionMode, Gio, glib, St, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
-        class { enable() {} disable() {} }, class { enable() {} disable() {} }, () => {},
+        class { enable() {} disable() {} }, class { enable() {} disable() {} }, class { enable() {} disable() {} }, () => {},
         {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
         shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
         (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {},
@@ -226,12 +233,13 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
                 monotonicTime += (featureTimes.get(entry.name) ?? 1) * 1000;
                 disabled.push(entry.name);
             }
+            flush() { disabled.push(`${entry.name} flush`); }
         }};
         if (entry.name === 'app-uninstall')
             module.stopAppUninstall = () => {};
         request.resolve(module);
     };
-    return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, filesComputerSyncs,
+    return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, filesComputerSyncs, environment,
         iconReloads, themeHandlers, motionRepairs, setBoolean(key, value) {
             if (value)
                 off.delete(key);
@@ -249,7 +257,10 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
 }
 const gdm = loaderFixture('gdm');
 gdm.off.delete('debug-motion-trace');
+gdm.environment.set('MALLOC_TRIM_THRESHOLD_', '131072');
+gdm.environment.set('MALLOC_MMAP_THRESHOLD_', '131072');
 gdm.extension.enable();
+assert(gdm.environment.size === 0, 'Enable clears both Andromeda allocator variables');
 let quickSettingsReady = false;
 const quickSettingsReadyPromise = gdm.extension.featureReady('quick-settings').then(feature => {
     assert(feature.enabled && gdm.extension._features.get('quick-settings') === feature,
@@ -299,7 +310,11 @@ assert(!gdm.filesComputerSyncs.length, 'GDM must never sync the Files Computer p
 
 const cancelled = loaderFixture('user');
 cancelled.off.add('magic-pointer-enabled');
+cancelled.environment.set('MALLOC_TRIM_THRESHOLD_', '0131072');
+cancelled.environment.set('MALLOC_MMAP_THRESHOLD_', '131072');
 cancelled.extension.enable();
+assert(cancelled.environment.size === 1 && cancelled.environment.get('MALLOC_TRIM_THRESHOLD_') === '0131072',
+    'Enable only clears exact Andromeda allocator values');
 assert(cancelled.motionRepairs.join() === 'true', 'a cold user enable hands the journal to the fallback before Theme colors loads');
 const cancelledReady = cancelled.extension.featureReady('taskbar').then(() => {
     throw new Error('a canceled enable must not report readiness');
@@ -307,6 +322,7 @@ const cancelledReady = cancelled.extension.featureReady('taskbar').then(() => {
 assert(!cancelled.requests.some(request => request.path === 'magicPointer.js'), 'disabled keys must not import');
 const old = [...cancelled.requests];
 cancelled.extension.disable();
+assert(!cancelled.environment.has('MALLOC_MMAP_THRESHOLD_'), 'Disable leaves the allocator variable unset');
 assert(cancelled.appLifecycle.at(-1)[1] === false, 'temporary disable must expose disablingExtension=false to app animations');
 assert(cancelled.filesComputerSyncs.length === 1 && cancelled.filesComputerSyncs[0] === true,
     'temporary disable must leave the Files Computer provider enabled');
@@ -402,6 +418,9 @@ assert(!toggled.extension._features.has('app-drawer') && toggled.extension._feat
     'lock removes user-only features and enables banner placement without a settings key');
 assert(toggled.extension._features.get('session-restore') === restoreBeforeLock,
     'locking keeps the session recorder and its watchers alive');
+assert(toggled.disabled.lastIndexOf('session-restore flush') > -1 &&
+    toggled.disabled.lastIndexOf('session-restore flush') < toggled.disabled.lastIndexOf('app-drawer'),
+'locking saves a waiting snapshot before any user-only feature goes away');
 const lockTimings = toggled.extension._lastFeatureTimings;
 assert(lockTimings.reason === 'lock' &&
     lockTimings.items.map(({name, action}) => `${action} ${name}`).join(',') ===
@@ -469,6 +488,20 @@ assert(toggled.filesComputerSyncs.length === 2 && toggled.filesComputerSyncs[1] 
     'real extension turn-off must sync the Files Computer provider with false');
 print('lazy feature loading: PASS (mode, ordering, keys, cancellation, readiness, warm lookup, session pop)');
 print('feature timings: PASS (cold startup, lock imports, settings isolation, unlock, deferred lock sync, teardown, trace gating, sorted slow calls)');
+
+const partial = loaderFixture('ubuntu');
+partial.extension.enable();
+const failure = new Error('feature module missing');
+for (const request of partial.requests) {
+    if (request.path === 'calendar.js')
+        request.resolve(Promise.reject(failure));
+    else
+        partial.resolve(request);
+}
+const unavailable = await partial.extension.featureReady().then(() => null, error => error.features);
+assert(unavailable?.join(',') === 'calendar' && partial.errors.includes(failure) &&
+    partial.extension._features.has('app-drawer'), 'an import failure keeps other features running and reports its ID');
+partial.extension.disable();
 
 const ubuntu = loaderFixture('ubuntu');
 ubuntu.extension.enable();
@@ -549,9 +582,14 @@ print('Material imports: PASS (27 shell modules, exports resolve, preferences lo
 const colorSource = read('features/dynamicColor.js');
 const appColorSource = read('lib/appColors.js');
 const shellIconThemeSource = read('lib/shellIconTheme.js').replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '');
+class TestAccentPortal {
+    start() { return false; }
+    stop() {}
+    announcement() { return null; }
+}
 const iconThemeReloadSource = appColorSource.slice(
     appColorSource.indexOf('export class IconThemeReload'), appColorSource.indexOf('export async function removeReloadIconTheme'));
-const colorHelpers = colorSource.slice(colorSource.indexOf('const RUNTIME_DIR'), colorSource.indexOf('// GNOME 47'));
+const colorHelpers = colorSource.slice(colorSource.indexOf('const RUNTIME_DIR'), colorSource.indexOf('let appReachWrites'));
 const greeterCssSource = colorSource.slice(colorSource.indexOf('const DESKTOP_ONLY_SELECTOR'),
     colorSource.indexOf('function rule('));
 const customSeedSource = colorSource.slice(colorSource.indexOf('export function customSeed'),
@@ -584,6 +622,7 @@ const removeTree = file => {
     file.delete(null);
 };
 function colorFixture(holdWrites = false) {
+    const colorWrites = {pending: Promise.resolve()};
     const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-color-XXXXXX'));
     colorDirectories.push(directory);
     const put = (name, contents) => {
@@ -606,9 +645,8 @@ function colorFixture(holdWrites = false) {
     const requests = [];
     const writeRequests = [];
     const settingWrites = [];
-    const settingSyncs = [];
     const reloadTimers = new Map();
-    const reloadIo = {holdRead: false, reads: [], onSettingsSync: null};
+    const reloadIo = {holdRead: false, reads: [], whenStored: () => null};
     const windows = [];
     const appIconRescans = [];
     let nextReloadTimer = -1;
@@ -649,7 +687,7 @@ function colorFixture(holdWrites = false) {
         const keys = new Set([...entries.keys(), ...defaults.keys()]);
         const get = key => entries.get(key) ?? defaults.get(key);
         const valueOf = value => typeof value === 'string' ? new GLib.Variant('s', value) : {deep_unpack: () => value};
-        return signals({get_boolean: get, get_string: get, get_int: get, get_value: key => valueOf(get(key) ?? null),
+        return signals({is_writable: () => true, get_boolean: get, get_string: get, get_int: get, get_value: key => valueOf(get(key) ?? null),
             get_user_value: key => entries.has(key) ? valueOf(entries.get(key)) : null,
             set_string(key, value) {
                 assert(keys.has(key), `unknown setting ${key}`);
@@ -670,6 +708,7 @@ function colorFixture(holdWrites = false) {
             }}, name => name.startsWith('changed::') && keys.has(name.slice('changed::'.length)));
     };
     const settings = settingsDouble(values, new Map([['icon-theme', 'Adwaita'], ['app-reload-motion', '']]));
+    const wmPreferences = settingsDouble(new Map([['button-layout', 'appmenu:minimize,maximize,close']]));
     const motionSettings = settingsDouble(new Map([['reduced-motion', 'no-preference']]),
         new Map([['reduced-motion', 'no-preference']]));
     const motionSchema = {get_key: () => ({range_check: value => ['reduce', 'no-preference'].includes(value.deep_unpack())})};
@@ -716,14 +755,15 @@ function colorFixture(holdWrites = false) {
                 Gio.File.new_for_uri(uri);
         return target[name];
     }});
-    const deps = {isUserSession, Gio: new Proxy(Gio, {get(target, name) {
+    const deps = {isUserSession, buttonSide, Gio: new Proxy(Gio, {get(target, name) {
         if (name === 'Settings') {
             return class {
                 static sync() {
-                    settingSyncs.push(settingWrites.length);
-                    reloadIo.onSettingsSync?.();
+                    throw new Error('Gio.Settings.sync() blocks Shell until dconf answers');
                 }
-                constructor() { return settings; }
+                constructor({schema_id: schemaId}) {
+                    return schemaId === 'org.gnome.desktop.wm.preferences' ? wmPreferences : settings;
+                }
             };
         }
         return name === 'File' ? testFile : target[name];
@@ -743,7 +783,7 @@ function colorFixture(holdWrites = false) {
         }
         if (name === 'timeout_add') {
             return (priority, ms, callback) => {
-                assert([150, 300, 2000].includes(ms), 'app reload timers use the 150 ms hold or the scheme delays');
+                assert([150, 300, 2000, 5000].includes(ms), 'app reload timers use the 150 ms hold, its 5 s limit or the scheme delays');
                 const id = nextReloadTimer--;
                 reloadTimers.set(id, {ms, priority, callback});
                 return id;
@@ -754,11 +794,12 @@ function colorFixture(holdWrites = false) {
         return target[name];
     }}), Main: main, Config: config, LoginManager: {getLoginManager: () => login},
         global: {stage: {}, get_window_actors: () => windows.map(wmClass => ({meta_window: {get_wm_class: () => wmClass}}))},
-        deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage, colorWrites: {pending: Promise.resolve()},
+        deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage, colorWrites,
         parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME,
         watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri,
-        holdReducedMotion() {}, releaseReducedMotion() {},
+        holdReducedMotion() {}, releaseReducedMotion() {}, endApplyWaits() {}, expectSettingsAnswer() {},
         getAppMotionSettings: () => motionSettings,
+        whenStored: (...args) => reloadIo.whenStored(...args),
         repairMotionJournal: (andromeda, motion) => repairMotionJournal(andromeda, motion ?? motionSettings),
         RELOAD_ICON_THEME, isChromiumWindowClass, writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme,
         async rescanAppIconTheme(fileIconsChanged, canRescan) {
@@ -779,6 +820,8 @@ function colorFixture(holdWrites = false) {
         knownScheme: (style, contrast) => style === 'standard' && contrast === 'standard', GOOGLE_BLUE: 0xff1b6ef3, Hct,
         readGreeterTheme: () => ({shellTheme: main.greeterTheme}),
         LiveGreeterExport: class { disable() {} },
+        AccentPortal: TestAccentPortal,
+        installAccentPortalFiles: async () => false,
         St: {Theme, ThemeContext: {get_for_stage: () => ctx}, Settings: {get: () => system}},
         buildScheme(seed, isDark, style, contrast, wallpaper) {
             const marker = JSON.stringify([wallpaper, seed, style, contrast, isDark]);
@@ -825,15 +868,15 @@ function colorFixture(holdWrites = false) {
     deps.IconThemeReload = new Function('GLib', 'GObject', 'RELOAD_ICON_THEME', 'writeReloadIconTheme', 'restoreReloadIconTheme',
         iconThemeReloadSource.replace('export class', 'return class'))(
         deps.GLib, GObject, RELOAD_ICON_THEME, writeReloadIconTheme, restoreReloadIconTheme);
-    const {Feature, isLightShell, generatorIdentity, seedCache, colorIdle} = new Function(...Object.keys(deps),
+    const {Feature, isLightShell, generatorIdentity, seedCache} = new Function(...Object.keys(deps),
         shellStyleBindings + 'setDynamicShell(true);\n' +
         colorQueues +
         'const seedCache = new Map();\n' +
         colorHelpers + customSeedSource + greeterCssSource + colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
             .replace('export class DynamicColorFeature', 'class DynamicColorFeature') +
-        '\nreturn {Feature: DynamicColorFeature, isLightShell, generatorIdentity, seedCache, colorIdle: () => colorWrites.pending};')(...Object.values(deps));
+        '\nreturn {Feature: DynamicColorFeature, isLightShell, generatorIdentity, seedCache};')(...Object.values(deps));
     const apps = [];
-    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}};
+    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}, _features: new Map()};
     const newFeature = () => {
         const feature = new Feature(extension, settings);
         Object.assign(feature, {_scheduleApply() {}, _queuePrepare() {}, _setLightOverview() {},
@@ -846,7 +889,7 @@ function colorFixture(holdWrites = false) {
     const feature = newFeature();
     Object.assign(feature, {_enabled: true, _seed: 1, _wallpaperKey: identitySync(wallpaper),
         _wallpaper: [[wallpaper.get_uri(), identitySync(wallpaper)]],
-        _interface: settings, _background: settings, _themeContext: ctx, _stockSheet: theme.default_stylesheet,
+        _interface: settings, _background: settings, _wmPreferences: wmPreferences, _themeContext: ctx, _stockSheet: theme.default_stylesheet,
         _liveTheme: theme, _liveSheets: theme.get_custom_stylesheets(),
         _generatorIdentity: generatorIdentity(extension)});
     ctx.connectObject('changed', () => feature._onThemeChanged(), feature);
@@ -863,21 +906,39 @@ function colorFixture(holdWrites = false) {
             request.resolve();
     };
     return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings, themeParses, sliceParses,
-        settingWrites, settingSyncs, reloadTimers, reloadIo, windows, appIconRescans, runReloadTimer, resumeReads, motionSettings, timerGLib: deps.GLib,
+        settingWrites, reloadTimers, reloadIo, windows, appIconRescans, runReloadTimer, resumeReads, motionSettings, timerGLib: deps.GLib,
         apps, ctx, stock, stockFiles, config, main, system, signals, extension, put, directory, runtime, cache,
-        wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
+        wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorWrites, colorIdle: () => colorWrites.pending, wmPreferences,
         generatorIdentity: () => generatorIdentity(extension)};
+}
+// Join the write queue like _scheduleApply(). A direct _apply() can write a palette while the previous one's
+// runtime prune is still listing the directory, and the prune then deletes the new sheets.
+function applyColor(test, feature = test.feature) {
+    const applied = test.colorWrites.pending.then(() => feature._apply());
+    test.colorWrites.pending = applied.catch(() => {});
+    return applied;
 }
 async function publishColor(test, feature = test.feature) {
     const count = test.requests.length;
-    const pending = feature._apply();
+    const pending = applyColor(test, feature);
     await until(() => test.requests.length > count, 'publishing color did not request a stylesheet');
     test.requests[count].resolve();
     await colorDeadline(test, 'publish color apply', pending, feature);
 }
+{
+    const test = colorFixture();
+    const {feature, wmPreferences, apps, settingWrites} = test;
+    await publishColor(test);
+    assert(apps.at(-1).inputs.leftButtons === false && !settingWrites.length,
+        'the initial apply reads the right layout without writing it');
+    wmPreferences.set_string('button-layout', 'close,minimize,maximize,appmenu:');
+    await colorDeadline(test, 'apply after the button layout changes', applyColor(test, feature), feature);
+    assert(apps.at(-1).inputs.leftButtons === true && settingWrites.length === 1,
+        'the next apply picks up the new side without writing the layout');
+}
 for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
     const test = colorFixture();
-    const pending = test.feature._apply();
+    const pending = applyColor(test);
     await until(() => test.requests.length === 1);
     if (input === 'style')
         test.values.set('dynamic-color-style', 'vivid');
@@ -898,7 +959,7 @@ for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
         `${input} during CSS reads must discard the old generation before caching, writing or installing`);
     if (input === 'disable')
         continue;
-    const current = test.feature._apply();
+    const current = applyColor(test);
     await until(() => test.requests.length === 2);
     test.requests[1].resolve();
     await colorDeadline(test, `${input}: install the current palette`, current);
@@ -907,7 +968,7 @@ for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
     const expected = JSON.stringify(fields.slice(0, 5));
     assert(generated.shell.includes(expected) && test.stats.themeSwaps === 1 && test.apps.length === 1,
         `${input}: the next generation must cache and install colors matching its complete input key`);
-    const warm = test.feature._apply();
+    const warm = applyColor(test);
     await colorDeadline(test, `${input}: reuse the warm palette`, warm);
     assert(test.requests.length === 2 && test.stats.cssBuilds === 1 && test.stats.themeSwaps === 1,
         `${input}: a warm apply must retain the corrected palette without another theme swap`);
@@ -921,7 +982,7 @@ for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
 // The final async write can also lose to a setting signal. Cached bytes still
 // describe their original key, but the obsolete generation must not install.
 const lateColor = colorFixture(true);
-const latePending = lateColor.feature._apply();
+const latePending = applyColor(lateColor);
 await until(() => lateColor.requests.length === 1);
 lateColor.requests[0].resolve();
 await until(() => lateColor.writeRequests.length === 1);
@@ -1007,7 +1068,7 @@ assert(fallbackTheme === incoming && liveSheets.themeParses.length === missParse
 const liveWallpaperKey = identitySync(liveSheets.darkWallpaper);
 Object.assign(liveSheets.feature, {_seed: 2, _wallpaperKey: liveWallpaperKey,
     _wallpaper: [[liveSheets.darkWallpaper.get_uri(), liveWallpaperKey]]});
-const liveApply = liveSheets.feature._apply();
+const liveApply = applyColor(liveSheets);
 await until(() => liveSheets.requests.length === 2);
 fallbackTheme.unload_stylesheet(disabled);
 fallbackTheme.load_stylesheet(enabled);
@@ -1043,7 +1104,7 @@ for (const early of [false, true]) {
     feature.enable();
     await colorDeadline(contrast, 'enable in high contrast', feature.whenIdle(), feature);
     delete feature._queuePrepare;
-    await colorDeadline(contrast, 'queue the normal variants in high contrast', feature._apply(), feature);
+    await colorDeadline(contrast, 'queue the normal variants in high contrast', applyColor(contrast, feature), feature);
     await until(() => contrast.requests.length === 1);
     assert(contrast.ctx.get_theme() === highContrastStock &&
         !contrast.cache.query_exists(null), 'cold preparation leaves high contrast active');
@@ -1115,7 +1176,7 @@ await colorDeadline(flip, 'dispatch the startup variant notification',
         resolve();
         return GLib.SOURCE_REMOVE;
     })));
-const initial = flip.feature._apply();
+const initial = applyColor(flip);
 await until(() => flip.requests.length === 1);
 flip.requests[0].resolve();
 await colorDeadline(flip, 'install the initial light palette', initial);
@@ -1164,7 +1225,7 @@ assert(flip.themeParses.slice(parses).map(file => file.get_uri()).join() ===
 flip.feature._wallpaper = darkSet.data.wallpaper;
 flip.feature._wallpaperKey = identitySync(flip.darkWallpaper);
 flip.feature._seed = 2;
-await colorDeadline(flip, 'publish the prepared dark palette', flip.feature._apply());
+await colorDeadline(flip, 'publish the prepared dark palette', applyColor(flip));
 const installed = flip.ctx.get_theme();
 assert(flip.themeParses.slice(parses).map(file => file.get_uri()).join() ===
     [darkStock.default_stylesheet, custom, lightSet.extension, darkSet.shell, darkSet.shell, custom, darkSet.extension]
@@ -1180,7 +1241,7 @@ flip.ctx.emit('changed');
 assert(flip.main.getStyleVariant() === 'dark', 'GNOME can still select variant-specific extension stylesheets');
 installed.unload_stylesheet(variantSheet);
 flip.ctx.emit('changed');
-await colorDeadline(flip, 'reuse the prepared dark palette', flip.feature._apply());
+await colorDeadline(flip, 'reuse the prepared dark palette', applyColor(flip));
 await colorDeadline(flip, 'settle after the prepared dark reload', flip.feature.whenIdle());
 assert(flip.requests.length === 2 && flip.ctx.get_theme() === installed && flip.stats.themeSwaps === swaps + 1,
     'the async apply keeps the already installed prepared theme');
@@ -1408,7 +1469,7 @@ seed.ctx.set_theme(seed.stock('light'));
 assert(warmSeed._installedSet?.snapshot && seed.stats.themeSwaps === startupSwapsWithSlide + 1 &&
     seed.ctx.get_theme().default_stylesheet.equal(warmSeed._installedSet.shell),
 'a bare startup reload synchronously restores the snapshot for the resolved slide');
-await colorDeadline(seed, 'apply the updated slideshow seed', warmSeed._apply(), warmSeed);
+await colorDeadline(seed, 'apply the updated slideshow seed', applyColor(seed, warmSeed), warmSeed);
 await colorDeadline(seed, 'save the updated slideshow seed', warmSeed.whenIdle(), warmSeed);
 assert(seed.stats.quantizations === 1 && seed.stats.cssBuilds === 1 && warmSeed._seed === 1 &&
     warmSeed._wallpaperMonitors.length === 2,
@@ -1460,7 +1521,7 @@ await colorDeadline(seed, 'disable slideshow monitoring', warmSeed.whenIdle(), w
         const carried = slides.stock('dark');
         carried.load_stylesheet(light.extension);
         ctx.set_theme(carried);
-        await colorDeadline(slides, 'apply while the new slide is being sampled', feature._apply());
+        await colorDeadline(slides, 'apply while the new slide is being sampled', applyColor(slides, feature));
         assert(ctx.get_theme() === carried && stats.themeSwaps === swaps,
             'a slideshow toggle keeps the carried theme while the new slide is being sampled');
 
@@ -1528,9 +1589,12 @@ await colorDeadline(seed, 'disable slideshow monitoring', warmSeed.whenIdle(), w
     custom.settings.set_int('dynamic-color-custom-hue', 140);
     assert(applies === startupApplies + 2 && feature._seed === null,
         'source and hue changes each queue an apply during extraction');
+    custom.wmPreferences.set_string('button-layout', 'close,minimize,maximize,appmenu:');
+    assert(applies === startupApplies + 3, 'changing the button layout queues an apply');
     await publishColor(custom, feature);
     const wanted = Hct.from(140, 48, 50).toInt();
     const {inputs} = custom.apps.at(-1);
+    assert(inputs.leftButtons === true, 'app theming reads the new left layout');
     assert(inputs.seed === wanted && inputs.wallpaperKey.endsWith('|custom:140') &&
         feature._installedSet.data.seed === wanted && exports.at(-1) === wanted,
     'the custom hue reaches the shell, apps and greeter export before wallpaper extraction completes');
@@ -1652,7 +1716,7 @@ try {
     'a failed commit leaves the old snapshot and the live theme intact and prunes orphan files');
 
     failRename = false;
-    await colorDeadline(atomic, 'retry the snapshot commit', atomic.feature._apply());
+    await colorDeadline(atomic, 'retry the snapshot commit', applyColor(atomic));
     await colorDeadline(atomic, 'save and prune the replacement snapshot', atomic.feature.whenIdle());
     assert(renameAttempts === 2 && fileText(atomicManifest) !== previousManifest &&
         filesIn(atomic.cache).join() === stagedSnapshot.join() &&
@@ -2093,6 +2157,9 @@ const setReloadMode = mode => {
 let reloader = reload.newFeature();
 reloader.enable();
 await colorDeadline(reload, 'prepare the Chromium alias at enable', reloader.whenIdle(), reloader);
+const beforeLayoutChange = reloader._applyGeneration;
+reload.wmPreferences.emit('changed::button-layout');
+assert(beforeLayoutChange !== reloader._applyGeneration, 'the WM layout signal queues a fresh app apply');
 assert(icons.query_exists(null) && fileText(aliasFile) === moreWaitaAlias,
     'enable prepares the icons directory and alias for future Flatpak launches');
 expectSettingWrites([], 'enable with an ordinary theme and an empty motion journal leaves settings alone');
@@ -2102,8 +2169,59 @@ const journalWrite = [journalKey, motionJournal('no-preference', 'reduce')];
 expectSettingWrites([journalWrite, motionFlip[0]], 'the journal is written before the GTK flip');
 reload.runReloadTimer();
 expectSettingWrites([journalWrite, ...motionFlip, [journalKey, null]], 'the GTK timeout restores motion and clears the journal');
-expectWrites(reload.settingSyncs, [1, 3], 'the journal write and the restored motion setting sync before the next write');
 assert(!reload.reloadTimers.size, 'ordinary GTK reload schedules no extra timer');
+
+// On a slow disk dconf would merge an early restore with the flip, and open apps would never see it.
+for (const end of ['stored', 'timeout', 'disable']) {
+    const watch = {stopped: 0};
+    reload.reloadIo.whenStored = (settings, stored) => {
+        assert(settings === reload.settings && reload.settingWrites.length === 2, `${end}: the wait starts after the flip is written`);
+        watch.stored = stored;
+        return () => watch.stopped++;
+    };
+    reload.settingWrites.length = 0;
+    reloader._reloadRunningApps();
+    expectWrites([...reload.reloadTimers.values()].map(({ms}) => ms), [5000], `${end}: the restore waits for dconf`);
+    // The reload waits for its restore as well, so that dconf can't merge it with the next flip.
+    const hold = {stopped: 0};
+    reload.reloadIo.whenStored = (settings, stored) => {
+        expectSettingWrites([journalWrite, ...motionFlip, [journalKey, null]], `${end}: the second wait starts after the restore`);
+        hold.stored = stored;
+        return () => hold.stopped++;
+    };
+    expectSettingWrites([journalWrite, motionFlip[0]], `${end}: nothing is restored before the flip is stored`);
+    if (end === 'stored') {
+        watch.stored();
+        expectWrites([...reload.reloadTimers.values()].map(({ms}) => ms), [150], 'a stored flip starts the usual 150 ms');
+        reload.runReloadTimer();
+    } else if (end === 'timeout') {
+        reload.runReloadTimer(5000);
+    } else {
+        reloader.disable();
+    }
+    expectSettingWrites([journalWrite, ...motionFlip, [journalKey, null]], `${end}: motion is restored and the journal cleared`);
+    assert(watch.stopped === 1, `${end}: the flip's watch is gone`);
+    reload.reloadIo.whenStored = () => null;
+    if (end !== 'disable') {
+        reload.settingWrites.length = 0;
+        reloader._reloadRunningApps();
+        expectSettingWrites([], `${end}: the next reload waits until dconf has stored the restore`);
+        expectWrites([...reload.reloadTimers.values()].map(({ms}) => ms), [5000], `${end}: for 5 s at most`);
+        if (end === 'stored')
+            hold.stored();
+        else
+            reload.runReloadTimer(5000);
+        expectSettingWrites([journalWrite, motionFlip[0]], `${end}: the next reload starts after that`);
+        reload.runReloadTimer();
+    }
+    assert(hold.stopped === 1 && !reload.reloadTimers.size, `${end}: the restore's watch and the timers are gone`);
+    if (end === 'disable') {
+        await colorDeadline(reload, 'disable while dconf stores the flip', reloader.whenIdle(), reloader);
+        reloader.enable();
+        await colorDeadline(reload, 'enable after a disable during a slow flip', reloader.whenIdle(), reloader);
+    }
+}
+reload.settingWrites.length = 0;
 
 for (const end of ['timeout', 'disable']) {
     const key = motionKey;
@@ -2194,13 +2312,11 @@ for (const end of ['timeout', 'disable']) {
 }
 
 reload.settingWrites.length = 0;
-reload.settingSyncs.length = 0;
 reloader._reloadRunningApps();
 reload.motionSettings.set_string(motionKey, 'no-preference');
 reload.motionSettings.set_string(motionKey, 'reduce');
 const editedFlip = [journalWrite, motionFlip[0], motionFlip[1], [journalKey, null], motionFlip[0]];
 expectSettingWrites(editedFlip, 'the first user edit clears the journal during the flip');
-expectWrites(reload.settingSyncs, [1, 4], 'a user edit flushes the journal reset before the next edit');
 reload.newFeature()._repairAppMotion();
 assert(reload.motionSettings.get_user_value(motionKey).deep_unpack() === 'reduce',
     'repair after a crash preserves a user choice that returned to the temporary value');
@@ -2228,7 +2344,6 @@ for (const [end, before, restoreMethod] of [['timeout', 'no-preference', 'set_va
     if (before === null)
         motion.reset(motionKey);
     reload.settingWrites.length = 0;
-    reload.settingSyncs.length = 0;
     reloader._reloadRunningApps();
     const pending = motionJournal(before, 'reduce');
     const restore = motion[restoreMethod];
@@ -2245,7 +2360,6 @@ for (const [end, before, restoreMethod] of [['timeout', 'no-preference', 'set_va
     assert(motion.get_user_value(motionKey)?.deep_unpack() === 'reduce' && reload.settings.get_string(journalKey) === pending,
         `${end}: an unconfirmed restore leaves the temporary value and its journal`);
     assert(blockedMotionWarnings === warningsBefore + 1, `${end}: a blocked restore reports one warning`);
-    expectWrites(reload.settingSyncs, [1, 2], `${end}: the restore syncs before checking whether it landed`);
     assert(!motion.hasSignalOwner(reloader) && !reload.reloadTimers.size, `${end}: a blocked restore cleans up the watcher and timer`);
     if (end === 'timeout') {
         reloader._reloadRunningApps();
@@ -2356,42 +2470,31 @@ expectSettingWrites([journalWrite, [journalKey, null], ...iconFlip],
 
 reload.settingWrites.length = 0;
 const setReloadString = reload.settings.set_string;
-reload.settings.set_string = function (key, value) {
-    return key !== journalKey && setReloadString.call(this, key, value);
+const reloadWithoutJournal = changes => {
+    reload.settings.set_string = function (key, value) {
+        return key !== journalKey && setReloadString.call(this, key, value);
+    };
+    reloader._reloadRunningApps(changes);
+    reload.settings.set_string = setReloadString;
 };
-reloader._reloadRunningApps();
-reload.settings.set_string = setReloadString;
+reloadWithoutJournal();
 expectReloadWrites([], 'a denied journal write prevents an unjournaled motion flip');
 assert(!reload.reloadTimers.size && !reload.motionSettings.hasSignalOwner(reloader),
     'a denied journal write leaves no timer or motion watcher');
 
 reload.settingWrites.length = 0;
-reload.settingSyncs.length = 0;
-reload.reloadIo.onSettingsSync = () => reload.values.delete(journalKey);
-try {
-    reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
-} finally {
-    reload.reloadIo.onSettingsSync = null;
-}
-expectWrites(reload.settingSyncs, [1], 'an accepted journal write syncs before deciding whether to flip');
-assert(!reload.reloadTimers.size && !reload.motionSettings.hasSignalOwner(reloader),
-    'a lost journal write leaves no motion timer or watcher');
-await colorDeadline(reload, 'refresh icons after a lost journal write', reloader.whenIdle(), reloader);
+reloadWithoutJournal({gtk4Changed: false, iconsChanged: true});
+await colorDeadline(reload, 'refresh icons after a denied journal write', reloader.whenIdle(), reloader);
 reload.runReloadTimer();
-expectSettingWrites([journalWrite, ...iconFlip], 'a lost journal write skips motion and still refreshes icons');
+expectSettingWrites(iconFlip, 'a denied journal write skips motion and still refreshes icons');
 reload.windows.push(brave);
 
 reload.settingWrites.length = 0;
-reload.reloadIo.onSettingsSync = () => reload.values.delete(journalKey);
-try {
-    reloader._reloadRunningApps({gtk4Changed: true, iconsChanged: false});
-} finally {
-    reload.reloadIo.onSettingsSync = null;
-}
-await colorDeadline(reload, 'select the Chromium alias after failed journal readback', reloader.whenIdle(), reloader);
-expectSettingWrites([journalWrite, iconFlip[0]], 'a GTK4-only update with a lost journal still selects the alias for Chromium');
+reloadWithoutJournal({gtk4Changed: true, iconsChanged: false});
+await colorDeadline(reload, 'select the Chromium alias after a denied journal write', reloader.whenIdle(), reloader);
+expectSettingWrites([iconFlip[0]], 'a GTK4-only update without a journal still selects the alias for Chromium');
 reload.runReloadTimer();
-expectSettingWrites([journalWrite, ...iconFlip], 'the Chromium round trip after failed journal readback leaves reduced motion untouched');
+expectSettingWrites(iconFlip, 'the Chromium round trip without a journal leaves reduced motion untouched');
 
 reload.settingWrites.length = 0;
 reload.settings.set_string = function (key, value) {
@@ -2738,6 +2841,7 @@ for (const afterFirstFlip of [false, true]) {
     }
     reloader.disable();
     await colorDeadline(reload, 'disable with pending scheme work', reloader.whenIdle(), reloader);
+    assert(!reload.wmPreferences.hasSignalOwner(reloader), 'disable disconnects the WM layout signal');
     expectReloadWrites(afterFirstFlip ? iconFlip : [], 'disable discards the remaining scheme work');
     expectSchemeTimers([], 'disable removes all scheme timers');
     if (!afterFirstFlip) {
@@ -2756,10 +2860,50 @@ const reachGLib = new Proxy(GLib, {get(target, name) {
         return () => reachDirectory.get_path();
     if (name === 'get_system_data_dirs')
         return () => iconSources.map(dir => dir.get_path());
-    if (name === 'timeout_add' || name === 'source_remove')
-        return reload.timerGLib[name];
+    if (name === 'get_monotonic_time')
+        return () => target.get_monotonic_time() + settingsBus.clock;
+    // The wait for Ubuntu Settings' answer ends when a test ends it.
+    if (name === 'timeout_add') {
+        return (priority, ms, callback) => {
+            if ([150, 300, 2000].includes(ms))
+                return reload.timerGLib.timeout_add(priority, ms, callback);
+            assert(ms > 0 && ms <= 1500, 'a wait for Ubuntu Settings is at most 1500 ms');
+            const id = settingsBus.nextWait--;
+            settingsBus.waits.push(Object.assign(() => {
+                settingsBus.clock += ms * 1000;
+                return callback();
+            }, {id, ms}));
+            return id;
+        };
+    }
+    if (name === 'source_remove') {
+        return id => {
+            const wait = settingsBus.waits.findIndex(callback => callback.id === id);
+            return wait < 0 ? reload.timerGLib.source_remove(id) : settingsBus.waits.splice(wait, 1).length === 1;
+        };
+    }
     return target[name];
 }});
+// Ubuntu Settings is on the bus only for the tests that open it.
+const settingsBus = {open: false, fails: false, asked: 0, waits: [], nextWait: -1000000, onAsk: null, onAnswer: null, onJournal: null, clock: 0, held: false, markers: 0};
+const reachGio = new Proxy(Gio, {get: (target, name) => name === 'DBus' ? {session: {
+    call(...args) {
+        assert(args[3] === 'NameHasOwner' && args[4].deep_unpack()[0] === 'org.gnome.Settings',
+            'the restore asks the bus only whether Ubuntu Settings is running');
+        settingsBus.asked++;
+        settingsBus.onAsk?.();
+        args.at(-1)(this, null);
+    },
+    call_finish() {
+        if (settingsBus.fails)
+            throw new Error('injected bus failure');
+        const answer = new GLib.Variant('(b)', [settingsBus.open]);
+        settingsBus.onAnswer?.();
+        return answer;
+    },
+}} : name === 'Settings' ? {sync: () => {
+    throw new Error('a blocking settings sync can keep Shell from signing out');
+}} : target[name]});
 const TestThemeContext = GObject.registerClass({Signals: {changed: {}}}, class TestThemeContext extends GObject.Object {
     get_theme() { return this._theme; }
     set_theme(theme) { this._theme = theme; this.emit('changed'); }
@@ -2800,28 +2944,46 @@ const TestIconSettings = GObject.registerClass({Properties: {
     'gtk-icon-theme': GObject.ParamSpec.string('gtk-icon-theme', null, null, GObject.ParamFlags.READABLE, ''),
 }}, class TestIconSettings extends GObject.Object {});
 const reachStSettings = new TestIconSettings();
-const {ReachFeature, ReachIconThemeReload} = new Function('isUserSession', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
-    'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
+// dconf stores every write at once, unless a test holds it (`held`).
+const storeWatches = new Set();
+const storeMarker = {};
+const storeSignal = () => [...storeWatches].forEach(stored => stored());
+const reachWatch = (settings, stored) => {
+    assert([storeMarker, reachSettings].includes(settings), 'the mark goes to Andromeda’s settings');
+    settingsBus.markers++;
+    storeWatches.add(stored);
+    if (!settingsBus.held)
+        Promise.resolve().then(storeSignal);
+    return () => storeWatches.delete(stored);
+};
+const storeHeld = () => {
+    settingsBus.held = false;
+    storeSignal();
+};
+const {ReachFeature, ReachIconThemeReload, syncReach: syncReachWith, endApplyWaits, expectSettingsAnswer, removeReachAlias} = new Function('isUserSession', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
+    'WINDOW_FILE', 'WINDOW_GLYPH_FILES', 'gtk3WindowCss', 'gtk4WindowCss', 'windowGlyphSvg', 'global', 'cancelImage',
     'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
-    'holdReducedMotion', 'releaseReducedMotion', 'getAppMotionSettings', 'repairMotionJournal',
-    'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME',
+    'holdReducedMotion', 'releaseReducedMotion', 'getAppMotionSettings', 'repairMotionJournal', 'whenStored',
+    'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME', 'Hct', 'AccentPortal', 'removeAccentPortalFiles',
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
     shellIconThemeSource + '\n' +
     colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
         .replace('export class', 'class') +
-    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(isUserSession, Gio, reachGLib, GObject,
+    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload, syncReach: syncAppReach, endApplyWaits, expectSettingsAnswer, removeReachAlias: removeReloadIconTheme};')(isUserSession, reachGio, reachGLib, GObject,
     {Theme: ReachTheme, Settings: {get: () => reachStSettings}, ThemeContext: {get_for_stage: () => reachThemeContext},
         TextureCache: {get_default: () => reachCache}},
     {sessionMode: reachSessionMode, getStyleVariant: () => 'dark', layoutManager: {disconnectObject() {}},
         extensionManager: {lookup: () => null}},
     () => 'yellow', () => 'gtk3 colors', () => 'gtk4 colors',
-    WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg, {stage: {}}, cancelImage,
+    WINDOW_FILE, WINDOW_GLYPH_FILES, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg, {stage: {}}, cancelImage,
     (seed, isDark, style, contrast) => {
         assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
     }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow,
-    () => {}, () => {}, getAppMotionSettings, repairMotionJournal, parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME);
+    () => {}, () => {}, getAppMotionSettings, repairMotionJournal, reachWatch, parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME,
+    Hct, TestAccentPortal, async () => {});
+const syncReach = (settings, accent, ...args) => syncReachWith(settings, accent, storeMarker, ...args);
 const deferred = () => {
     let resolve;
     const promise = new Promise(done => (resolve = done));
@@ -2829,7 +2991,7 @@ const deferred = () => {
 };
 const reachFixture = (owner = {_reloadRestoredAppIcons: async () => {}}) => {
     const feature = new ReachFeature(owner, reachSettings);
-    Object.assign(feature, {_enabled: true, _seed: 1, _interface: reachSettings,
+    Object.assign(feature, {_enabled: true, _seed: 1, _interface: reachSettings, _wmPreferences: reachSettings,
         _background: reachSettings, _themeContext: reachThemeContext, _stockSheet: reachTheme.default_stylesheet,
         _wallpaperUri: () => 'file:///fixture', _setLightOverview() {}, appsStyle: 'standard',
         reloads: [], _reloadRunningApps({gtk4Changed = true, iconsChanged = false} = {}) {
@@ -2837,7 +2999,7 @@ const reachFixture = (owner = {_reloadRestoredAppIcons: async () => {}}) => {
                 this.reloads.push([gtk4Changed, iconsChanged]);
         }});
     feature._apply = async function () {
-        const inputs = {generation: this._applyGeneration = {}, gtk3Dark: false,
+        const inputs = {generation: this._applyGeneration = {}, gtk3Dark: false, windowShape: true, leftButtons: false,
             seed: 0xff327f0e, appsStyle: this.appsStyle};
         if (this.gate) {
             const gate = this.gate;
@@ -2865,6 +3027,8 @@ const heldReach = [];
 const reach = {requests: [], writeRequests: heldReach};
 let holdReach = true;
 Gio.File.prototype.replace_contents_bytes_async = function (...args) {
+    if (settingsBus.onJournal && this.get_basename() === 'flatpak-override.json')
+        settingsBus.onJournal();
     if (holdReach && this.equal(reachFile))
         heldReach.push({pending: true, resolve: () => replaceReach.value.apply(this, args)});
     else
@@ -2955,6 +3119,1961 @@ try {
         'malformed probe files must record failed checks without aborting');
     readers.write(reachFile, null);
     readers.write(reachState, null);
+
+    {
+        removeTree(reachDirectory.get_child('flatpak'));
+        const schema = reachDirectory.get_child('org.andromeda.test.reach.gschema.xml');
+        readers.write(schema, `<schemalist>
+            <schema id="org.andromeda.test.reach" path="/org/andromeda/test/reach/">
+                <key name="accent-color" type="s"><default>'red'</default></key>
+                <key name="icon-theme" type="s"><default>'Yaru'</default></key>
+                <key name="gtk-theme" type="s"><default>'Adwaita'</default></key>
+                <key name="color-scheme" type="s"><default>'default'</default></key>
+            </schema>
+            <schema id="org.andromeda.test.accent" path="/org/andromeda/test/accent/">
+                <key name="accent-color" type="s"><default>'red'</default></key>
+                <key name="color-scheme" type="s"><default>'default'</default></key>
+            </schema>
+        </schemalist>`);
+        Gio.Subprocess.new(['glib-compile-schemas', '--strict', reachDirectory.get_path()], Gio.SubprocessFlags.NONE).wait_check(null);
+        const schemas = Gio.SettingsSchemaSource.new_from_directory(reachDirectory.get_path(), null, false);
+        const settingsFor = name => new Gio.Settings({settings_schema: schemas.lookup(`org.andromeda.test.${name}`, false),
+            backend: params.backend});
+        const yaru = settingsFor('reach');
+        const iconTheme = () => yaru.get_string('icon-theme');
+        const iconJournal = () => JSON.parse(reachRead(reachState)).iconTheme;
+        const legacyJournal = '{"added":[],"accent":"red"}\n';
+        const themes = [
+            ['blue', 'Yaru-blue'], ['teal', 'Yaru-prussiangreen'], ['green', 'Yaru-olive'],
+            ['yellow', 'Yaru-yellow'], ['orange', 'Yaru'], ['red', 'Yaru-red'],
+            ['pink', 'Yaru-magenta'], ['purple', 'Yaru-purple'], ['slate', 'Yaru-sage'],
+        ];
+        for (const name of [...themes.map(([, theme]) => theme), 'Yaru-blue-dark', 'Yaru-dark'])
+            readers.write(iconSources[1].resolve_relative_path(`icons/${name}/index.theme`), `[Icon Theme]\nName=${name}\n`);
+        for (const [accent, name] of themes) {
+            await syncReach(yaru, accent);
+            assert(iconTheme() === name && iconJournal().original === null,
+                `${accent} selects ${name} and retains the original default across wallpaper changes`);
+        }
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru' && yaru.get_user_value('icon-theme') === null && !reachState.query_exists(null),
+            'Yaru restore resets an originally unset theme');
+
+        yaru.set_string('icon-theme', 'Yaru-dark');
+        readers.write(reachDirectory.resolve_relative_path('icons/Yaru-red-dark/index.theme'), '[Icon Theme]\nName=User theme\n');
+        await syncReach(yaru, 'red');
+        assert(iconTheme() === 'Yaru-dark' && iconJournal().original === 'Yaru-dark',
+            'a Yaru set outside the system data directories is skipped');
+        await syncReach(yaru, 'blue');
+        assert(iconTheme() === 'Yaru-blue-dark' && iconJournal().original === 'Yaru-dark', 'Yaru keeps the dark suffix');
+        await syncReach(yaru, null);
+        assert(yaru.get_user_value('icon-theme').deep_unpack() === 'Yaru-dark', 'Yaru restores an explicit dark selection');
+
+        const asked = settingsBus.asked;
+        assert(asked > 0 && !settingsBus.waits.length,
+            'an accent write with a Yaru journal asks whether Ubuntu Settings is running and doesn’t wait when it isn’t');
+        for (const name of ['Adwaita', 'MoreWaita', 'Yaru-custom']) {
+            yaru.set_string('icon-theme', name);
+            await syncReach(yaru, 'blue');
+            assert(iconTheme() === name && reachRead(reachState) === legacyJournal, `${name} keeps the old journal format`);
+            await syncReach(yaru, null);
+            assert(iconTheme() === name && yaru.get_string('accent-color') === 'red' && !reachState.query_exists(null),
+                'an old journal restores the accent and leaves the icon theme alone');
+        }
+        assert(settingsBus.asked === asked, 'an accent write without a Yaru journal doesn’t ask the bus');
+        const accentOnly = settingsFor('accent');
+        await syncReach(accentOnly, 'blue');
+        assert(accentOnly.get_string('accent-color') === 'blue' && reachRead(reachState) === legacyJournal,
+            'a settings schema without icon-theme can still journal and apply the accent');
+        await syncReach(accentOnly, null);
+
+        for (const reapply of [false, true]) {
+            yaru.set_string('icon-theme', 'Yaru-wartybrown');
+            await syncReach(yaru, 'teal');
+            assert(iconTheme() === 'Yaru-prussiangreen' && iconJournal().original === 'Yaru-wartybrown',
+                'Yaru recognizes the wartybrown variant');
+            yaru.set_string('icon-theme', 'MoreWaita');
+            if (reapply) {
+                await syncReach(yaru, 'blue');
+                assert(reachRead(reachState) === legacyJournal, 'applying with a different theme drops the old icon journal');
+            }
+            await syncReach(yaru, null);
+            assert(iconTheme() === 'MoreWaita', 'Yaru restore keeps the user’s later icon theme');
+        }
+
+        // Ubuntu Settings writes the matching set itself when the accent or the style changes.
+        yaru.set_string('icon-theme', 'Yaru');
+        const ubuntuSettings = yaru.connect('changed::accent-color', () =>
+            yaru.set_string('icon-theme', yaru.get_string('accent-color') === 'teal' ? 'Yaru-prussiangreen' : 'Yaru-blue'));
+        await syncReach(yaru, 'blue');
+        await syncReach(yaru, 'teal');
+        yaru.set_string('icon-theme', 'Yaru-prussiangreen-dark');
+        await syncReach(yaru, 'blue');
+        assert(iconTheme() === 'Yaru-blue-dark' && iconJournal().original === 'Yaru',
+            'Yaru keeps the original and the dark set when Ubuntu Settings changes the set with the accent');
+        await syncReach(yaru, null);
+        yaru.disconnect(ubuntuSettings);
+        assert(iconTheme() === 'Yaru-dark',
+            'Yaru restores the original after Ubuntu Settings changed the set, with the dark style picked meanwhile');
+
+        const alias = reachDirectory.resolve_relative_path(`icons/${RELOAD_ICON_THEME}/index.theme`);
+        readers.write(alias, reloadIconThemeText('Yaru-dark'));
+        yaru.set_string('icon-theme', RELOAD_ICON_THEME);
+        await syncReach(yaru, 'blue');
+        assert(iconTheme() === 'Yaru-blue-dark' && iconJournal().original === 'Yaru-dark',
+            'Yaru apply journals the theme inherited by the active reload alias');
+        readers.write(alias, reloadIconThemeText('Yaru-blue-dark'));
+        yaru.set_string('icon-theme', RELOAD_ICON_THEME);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-dark', 'Yaru restore compares against the theme inherited by the alias');
+        readers.write(alias, null);
+
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await syncReach(yaru, 'blue');
+        const setString = yaru.set_string;
+        yaru.set_string = function (key, value) {
+            if (key !== 'icon-theme')
+                return setString.call(this, key, value);
+            assert(value === 'Yaru-red' && iconJournal().original === 'Yaru-wartybrown',
+                'Yaru writes only a changed theme and journals the original first');
+            return false;
+        };
+        try {
+            await syncReach(yaru, 'blue');
+            await syncReach(yaru, 'red').then(() => {
+                throw new Error('Yaru apply must report a rejected icon-theme write');
+            }, error => assert(error.message === 'Cannot apply the icon theme', 'Yaru reports the setting write failure'));
+        } finally {
+            delete yaru.set_string;
+        }
+        assert(iconTheme() === 'Yaru-blue' && iconJournal().original === 'Yaru-wartybrown',
+            'a failed or interrupted Yaru write leaves the previous applied theme restorable');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-wartybrown' && !reachState.query_exists(null), 'Yaru can restore after a failed apply');
+
+        GLib.mkdir_with_parents(reachDirectory.get_child('flatpak').get_path(), 0o700);
+        holdReach = false;
+        await syncReach(yaru, 'blue');
+        readers.write(reachFile, 'invalid keyfile');
+        await syncReach(yaru, null).then(() => {
+            throw new Error('Yaru restore must report a malformed Flatpak override');
+        }, () => {});
+        assert(iconTheme() === 'Yaru-wartybrown' && reachState.query_exists(null),
+            'a malformed Flatpak override still restores the icon theme and keeps the journal for a retry');
+        readers.write(reachFile, null);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-wartybrown' && !reachState.query_exists(null), 'the retry finishes the cleanup');
+
+        // Ubuntu Settings is running: it may answer an accent write a moment later, and what was there still wins.
+        settingsBus.open = true;
+        const endWait = async () => {
+            await until(() => settingsBus.waits.length === 1, 'the accent write must wait for Ubuntu Settings');
+            settingsBus.waits.shift()();
+        };
+        // `answer` is what Ubuntu Settings writes during the wait.
+        const write = async (accent, answer = () => {}) => {
+            const written = syncReach(yaru, accent);
+            await until(() => settingsBus.waits.length === 1, 'the accent write must wait for Ubuntu Settings');
+            answer();
+            settingsBus.waits.shift()();
+            await written;
+        };
+        const journal = () => JSON.parse(reachRead(reachState));
+        const restoresOriginal = () => iconTheme() === 'Yaru-wartybrown' && !reachState.query_exists(null) &&
+            !settingsBus.waits.length;
+        await write('blue');
+        assert(readers.filesystems().length === 2 && iconTheme() === 'Yaru-blue' && !journal().answer,
+            'an apply with Ubuntu Settings running ends its wait with nothing left to answer in the journal');
+        let restored = 0;
+        let finished = false;
+        let restore = syncReach(yaru, null, () => restored++).then(() => (finished = true));
+        await until(() => settingsBus.waits.length === 1, 'the restore must wait for Ubuntu Settings');
+        assert(restored && yaru.get_string('accent-color') === 'red' && iconTheme() === 'Yaru-wartybrown' &&
+            !reachFile.query_exists(null) && journal().answer.accents[0] === 'red',
+        'everything is restored before the wait and the journal is kept, so a sign-out during it loses nothing');
+        // An icon reload flip that comes back to the answer's set is not the answer: the wait goes on.
+        yaru.set_string('icon-theme', RELOAD_ICON_THEME);
+        yaru.set_string('icon-theme', 'Yaru-red');
+        await wait(20);
+        assert(!finished && reachState.query_exists(null) && settingsBus.waits.length === 1,
+            'no icon set change ends the wait for Ubuntu Settings early');
+        yaru.set_string('icon-theme', 'Yaru-red-dark');
+        await endWait();
+        await restore;
+        assert(restoresOriginal(), 'Yaru restores the original after Ubuntu Settings answers the restored accent late');
+
+        for (const [accent, picked] of [['red', 'MoreWaita'], ['red', 'Yaru-olive'], ['brown', 'Yaru-olive']]) {
+            yaru.set_string('accent-color', accent);
+            await write('blue');
+            await write(null, () => yaru.set_string('icon-theme', picked));
+            assert(iconTheme() === picked && !reachState.query_exists(null),
+                `a set picked during the wait that isn’t Ubuntu Settings’ answer to ${accent} (${picked}) is kept`);
+            yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        }
+        yaru.reset('accent-color');
+
+        // The answer can sit under an icon reload flip when the wait ends.
+        await write('blue');
+        await write(null, () => {
+            readers.write(alias, reloadIconThemeText('Yaru-red'));
+            yaru.set_string('icon-theme', RELOAD_ICON_THEME);
+        });
+        readers.write(alias, null);
+        assert(restoresOriginal(), 'Ubuntu Settings’ answer is recognized under the reload alias');
+
+        // The override changes under the cleanup: the conflict is retried after the wait, not instead of it.
+        await write('blue');
+        readers.write(reachFile, `${reachRead(reachFile)}\n[Environment]\nA=1\n`);
+        holdReach = true;
+        restore = syncReach(yaru, null);
+        await until(() => heldReach.length === 1);
+        readers.write(reachFile, `${reachRead(reachFile)}B=2\n`);
+        holdReach = false;
+        heldReach.shift().resolve();
+        await until(() => settingsBus.waits.length === 1, 'a Flatpak conflict must not skip the wait for Ubuntu Settings');
+        assert(reachState.query_exists(null), 'the journal outlives a Flatpak conflict until Ubuntu Settings has answered');
+        yaru.set_string('icon-theme', 'Yaru-red');
+        await endWait();
+        await restore;
+        assert(restoresOriginal() && !readers.filesystems().length && reachRead(reachFile).includes('B=2'),
+            'a Flatpak conflict during the restore still ends with the original set and the user’s override');
+        readers.write(reachFile, null);
+
+        // The same conflict under an apply: the retry must not skip the wait either.
+        readers.write(reachFile, '[Environment]\nA=1\n');
+        holdReach = true;
+        let apply = syncReach(yaru, 'blue');
+        await until(() => heldReach.length === 1);
+        readers.write(reachFile, `${reachRead(reachFile)}B=2\n`);
+        holdReach = false;
+        heldReach.shift().resolve();
+        await until(() => settingsBus.waits.length === 1, 'a Flatpak conflict must not skip the wait for Ubuntu Settings');
+        yaru.set_string('icon-theme', 'Yaru-blue-dark');
+        await endWait();
+        await apply;
+        assert(iconTheme() === 'Yaru-blue' && readers.filesystems().length === 2 && reachRead(reachFile).includes('B=2') &&
+            !journal().answer && !settingsBus.waits.length,
+        'a Flatpak conflict during an apply still ends with the wallpaper’s set and both overrides');
+        await write(null);
+        assert(iconTheme() === 'Yaru-wartybrown' && reachRead(reachFile).includes('B=2'), 'the conflicting apply restores');
+        readers.write(reachFile, null);
+
+        await write('blue');
+        readers.write(reachFile, 'invalid keyfile');
+        restore = syncReach(yaru, null).then(() => {
+            throw new Error('Yaru restore must report a malformed Flatpak override');
+        }, () => {});
+        await until(() => settingsBus.waits.length === 1, 'a failed Flatpak cleanup must not skip the wait for Ubuntu Settings');
+        yaru.set_string('icon-theme', 'Yaru-red');
+        await endWait();
+        await restore;
+        assert(iconTheme() === 'Yaru-wartybrown' && reachState.query_exists(null) && !journal().answer,
+            'a failed Flatpak cleanup still puts the original back after Ubuntu Settings’ answer and keeps the journal');
+        readers.write(reachFile, null);
+        await syncReach(yaru, null);
+        assert(restoresOriginal(), 'the retry after the wait finishes without a second wait');
+
+        await write('blue');
+        yaru.set_string = function (key, value) {
+            return key !== 'icon-theme' && setString.call(this, key, value);
+        };
+        try {
+            restore = syncReach(yaru, null).then(() => {
+                throw new Error('Yaru restore must report a rejected icon-theme write');
+            }, error => error.message);
+            await endWait();
+            assert(await restore === 'Cannot restore the icon theme' && yaru.get_string('accent-color') === 'red' &&
+                !reachFile.query_exists(null) && reachState.query_exists(null),
+            'a rejected icon-theme write is reported after the Flatpak cleanup and keeps the journal');
+        } finally {
+            delete yaru.set_string;
+        }
+        await syncReach(yaru, null);
+        assert(restoresOriginal(), 'Yaru can restore after a rejected icon-theme write');
+
+        // Ubuntu's own brown accent, and an unset original that Settings answers with an explicit default.
+        for (const [accent, original, answer] of [['brown', 'Yaru-dark', 'Yaru-wartybrown-dark'], ['orange', null, 'Yaru']]) {
+            yaru.set_string('accent-color', accent);
+            if (original === null)
+                yaru.reset('icon-theme');
+            else
+                yaru.set_string('icon-theme', original);
+            await write('blue');
+            await write(null, () => yaru.set_string('icon-theme', answer));
+            assert((yaru.get_user_value('icon-theme')?.deep_unpack() ?? null) === original && !reachState.query_exists(null),
+                `Ubuntu Settings’ answer to ${accent} (${answer}) is replaced by the original`);
+        }
+        yaru.reset('accent-color');
+
+        // Ubuntu Settings writes its answer as the GTK theme too, and as the icon set even over one that isn't Yaru.
+        for (const name of ['Yaru', 'Yaru-dark'])
+            readers.write(iconSources[1].resolve_relative_path(`themes/${name}/index.theme`), `[Desktop Entry]\nName=${name}\n`);
+        const gtkTheme = () => yaru.get_string('gtk-theme');
+        const settingsAnswers = theme => () => {
+            yaru.set_string('gtk-theme', theme);
+            yaru.set_string('icon-theme', theme);
+        };
+        for (const icons of ['Adwaita', 'Yaru-custom']) {
+            yaru.set_string('gtk-theme', 'Yaru-dark');
+            yaru.set_string('icon-theme', icons);
+            await write('blue', settingsAnswers('Yaru-blue'));
+            assert(gtkTheme() === 'Yaru-dark' && iconTheme() === icons && journal().gtkTheme.original === 'Yaru-dark' &&
+                !journal().iconTheme && !journal().answer,
+            `an apply puts back the GTK theme and the ${icons} icon set that Ubuntu Settings’ answer replaced`);
+            await write(null, settingsAnswers('Yaru-red'));
+            assert(gtkTheme() === 'Yaru-dark' && iconTheme() === icons && !reachState.query_exists(null),
+                `a restore puts back the GTK theme and the ${icons} icon set that Ubuntu Settings’ answer replaced`);
+        }
+
+        // The answer takes its dark ending from the color scheme; the apply keeps the one the set had.
+        yaru.set_string('gtk-theme', 'Yaru');
+        yaru.set_string('icon-theme', 'Yaru-dark');
+        await write('blue', settingsAnswers('Yaru-blue'));
+        assert(gtkTheme() === 'Yaru' && iconTheme() === 'Yaru-blue-dark',
+            'an apply keeps the dark set and the GTK theme through Ubuntu Settings’ answer');
+        // A style picked in Settings during the wait is the user's: Settings wrote their choice.
+        await write('teal', () => {
+            yaru.set_string('color-scheme', 'prefer-dark');
+            settingsAnswers('Yaru-prussiangreen-dark')();
+        });
+        assert(gtkTheme() === 'Yaru-prussiangreen-dark' && iconTheme() === 'Yaru-prussiangreen-dark',
+            'a style change during the wait keeps what Ubuntu Settings wrote for it');
+        // The restore brings the accent's themes back and keeps that dark style, with or without Settings.
+        for (const open of [true, false]) {
+            settingsBus.open = open;
+            if (open)
+                await write(null, settingsAnswers('Yaru-red-dark'));
+            else
+                await syncReach(yaru, null);
+            assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+                'a restore keeps the dark style picked while colors were on');
+            yaru.set_string('gtk-theme', 'Yaru');
+            yaru.set_string('icon-theme', 'Yaru');
+            yaru.reset('color-scheme');
+            settingsBus.open = false;
+            await syncReach(yaru, 'blue');
+            yaru.set_string('color-scheme', 'prefer-dark');
+            settingsAnswers('Yaru-blue-dark')();
+        }
+        settingsBus.open = true;
+        // A GTK theme the user picks later stays, whether it is another theme or just not Settings' answer.
+        yaru.set_string('gtk-theme', 'Adwaita-dark');
+        await write(null, () => yaru.set_string('icon-theme', 'Yaru-olive'));
+        assert(gtkTheme() === 'Adwaita-dark' && iconTheme() === 'Yaru-olive' && !reachState.query_exists(null),
+            'a restore keeps a GTK theme and an icon set the user picked');
+        yaru.reset('color-scheme');
+
+        // A sign-out during the wait: the next write first puts back what Ubuntu Settings answered meanwhile.
+        yaru.set_string('gtk-theme', 'Yaru-dark');
+        yaru.set_string('icon-theme', 'Adwaita');
+        await write('blue');
+        syncReach(yaru, null);
+        await until(() => settingsBus.waits.length === 1, 'the restore must wait for Ubuntu Settings');
+        settingsBus.waits.length = 0;
+        settingsAnswers('Yaru-red')();
+        settingsBus.open = false;
+        await syncReach(yaru, 'blue');
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && journal().accent === 'red' &&
+            journal().gtkTheme.original === 'Yaru-dark' && !journal().iconTheme && !journal().answer,
+        'the write after a sign-out during the wait undoes Ubuntu Settings’ answer before it journals anything');
+        await syncReach(yaru, null);
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && !reachState.query_exists(null),
+            'the restore after an interrupted wait finishes');
+        yaru.reset('gtk-theme');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+
+        // A dark variant that isn't installed can't be kept: the original comes back as it was.
+        await syncReach(yaru, 'blue');
+        yaru.set_string('icon-theme', 'Yaru-blue-dark');
+        await syncReach(yaru, null);
+        assert(restoresOriginal(), 'a restore doesn’t switch to a dark set that isn’t installed');
+
+        // An explicit original that the unset key also resolves to still has to be stored.
+        yaru.set_string('icon-theme', 'Yaru');
+        await syncReach(yaru, 'blue');
+        yaru.reset('icon-theme');
+        await syncReach(yaru, null);
+        assert(yaru.get_user_value('icon-theme')?.deep_unpack() === 'Yaru' && !reachState.query_exists(null),
+            'a restore stores an explicit original that an unset key also resolves to');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+
+        // Themes the user picks while the restore asks the bus or writes its journal aren't written over.
+        for (const during of ['onAsk', 'onJournal']) {
+            settingsBus.open = during === 'onJournal';
+            yaru.set_string('gtk-theme', 'Yaru');
+            await (settingsBus.open ? write('blue') : syncReach(yaru, 'blue'));
+            settingsBus[during] = () => {
+                settingsBus[during] = null;
+                yaru.set_string('gtk-theme', 'Adwaita-dark');
+                yaru.set_string('icon-theme', 'MoreWaita');
+            };
+            await (settingsBus.open ? write(null) : syncReach(yaru, null));
+            assert(gtkTheme() === 'Adwaita-dark' && iconTheme() === 'MoreWaita' && !reachState.query_exists(null),
+                `themes picked while the restore waits (${during}) are kept`);
+            yaru.reset('gtk-theme');
+            yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        }
+        // The same during an apply: the pick is what gets journaled.
+        settingsBus.open = false;
+        settingsBus.onAsk = () => {
+            settingsBus.onAsk = null;
+            yaru.set_string('icon-theme', 'Yaru-olive');
+        };
+        await syncReach(yaru, 'blue');
+        assert(iconTheme() === 'Yaru-blue' && iconJournal().original === 'Yaru-olive',
+            'an icon set picked while the apply asks the bus is the original it journals');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-olive' && !reachState.query_exists(null), 'the restore brings the late pick back');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+
+        // A Flatpak override that can't be parsed, or that changes under every write, doesn't keep the accent
+        // and the Yaru set from being applied. The failure is still reported.
+        readers.write(reachFile, 'invalid keyfile');
+        await syncReach(yaru, 'blue').then(() => {
+            throw new Error('Yaru apply must report a malformed Flatpak override');
+        }, () => {});
+        assert(yaru.get_string('accent-color') === 'blue' && iconTheme() === 'Yaru-blue' &&
+            iconJournal().original === 'Yaru-wartybrown' && reachRead(reachFile) === 'invalid keyfile',
+        'an apply past a malformed Flatpak override still sets the accent and the Yaru set');
+        readers.write(reachFile, null);
+        await syncReach(yaru, null);
+        assert(restoresOriginal(), 'the apply past a malformed override restores');
+        readers.write(reachFile, '[Environment]\nA=1\n');
+        holdReach = true;
+        apply = syncReach(yaru, 'blue').then(() => {
+            throw new Error('Yaru apply must report a Flatpak override that keeps changing');
+        }, () => {});
+        for (let attempt = 0; attempt < 3; attempt++) {
+            await until(() => heldReach.length === 1);
+            assert(attempt === 0 || iconTheme() === 'Yaru-blue', 'the Yaru set is applied before the Flatpak write is retried');
+            readers.write(reachFile, `${reachRead(reachFile)}B=${attempt}\n`);
+            heldReach.shift().resolve();
+        }
+        holdReach = false;
+        await apply;
+        assert(yaru.get_string('accent-color') === 'blue' && iconTheme() === 'Yaru-blue' && !readers.filesystems().length,
+            'an apply whose Flatpak write keeps failing still sets the accent and the Yaru set');
+        await syncReach(yaru, null);
+        assert(restoresOriginal() && reachRead(reachFile).includes('B=2'), 'the apply past a failed Flatpak write restores');
+        readers.write(reachFile, null);
+
+        // Ubuntu Settings replaced both themes and the GTK theme can't be written back: the icon set still is,
+        // and the GTK theme stays journaled until a later write can store it.
+        settingsBus.open = true;
+        yaru.set_string('gtk-theme', 'Yaru-dark');
+        yaru.set_string('icon-theme', 'Adwaita');
+        await write('blue');
+        syncReach(yaru, null);
+        await until(() => settingsBus.waits.length === 1, 'the restore must wait for Ubuntu Settings');
+        settingsBus.waits.length = 0;
+        settingsAnswers('Yaru-red')();
+        settingsBus.open = false;
+        yaru.set_string = function (key, value) {
+            return key !== 'gtk-theme' && setString.call(this, key, value);
+        };
+        try {
+            for (const attempt of ['first', 'second']) {
+                const error = await syncReach(yaru, null).then(() => null, e => e.message);
+                assert(error === 'Cannot restore the GTK theme' && iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-red' &&
+                    journal().undo['gtk-theme'].to === 'Yaru-dark' && !journal().answer,
+                `the ${attempt} write after a rejected GTK theme write puts the icon set back and keeps the GTK theme journaled`);
+            }
+        } finally {
+            delete yaru.set_string;
+        }
+        await syncReach(yaru, null);
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && !reachState.query_exists(null),
+            'the journaled GTK theme is put back once it can be written');
+        yaru.reset('gtk-theme');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+
+        // Without an answer from the bus the write waits as if Settings were open.
+        settingsBus.fails = true;
+        await write('blue');
+        await write(null);
+        settingsBus.fails = false;
+        assert(restoresOriginal(), 'a bus failure waits for Ubuntu Settings');
+
+        // The feature's queue: the caller goes on at the wait, idle and later writes stay behind it.
+        settingsBus.open = true;
+        const queue = reachFixture();
+        queue._interface = yaru;
+        await queue._queueAppReach('blue');
+        await endWait();
+        let queueIdle = false;
+        let queueRestored = false;
+        queue._queueAppReach(null).then(() => (queueRestored = true));
+        queue.whenIdle().then(() => (queueIdle = true));
+        const later = queue._queueAppReach('teal');
+        await until(() => settingsBus.waits.length === 1, 'the restore must wait for Ubuntu Settings');
+        await wait(20);
+        assert(queueRestored && !queueIdle && iconTheme() === 'Yaru-wartybrown' &&
+            yaru.get_string('accent-color') === 'red' && reachState.query_exists(null),
+        'the feature’s restore resolves at the wait while idle and the next write stay queued behind it');
+        await endWait();
+        await later;
+        assert(!queueIdle && iconTheme() === 'Yaru-prussiangreen' && iconJournal().original === 'Yaru-wartybrown',
+            'the write queued behind the wait starts from a finished restore and resolves at its own wait');
+        await endWait();
+        await until(() => queueIdle);
+        settingsBus.open = false;
+        await syncReach(yaru, null);
+        assert(restoresOriginal(), 'the queued apply restores normally');
+
+        // A restore queued behind an apply doesn't sit out the apply's wait: a sign-out could come first.
+        settingsBus.open = true;
+        await queue._queueAppReach('blue');
+        assert(settingsBus.waits.length === 1 && journal().answer.accents[0] === 'blue', 'the apply waits for Ubuntu Settings');
+        queue._queueAppReach(null);
+        await until(() => yaru.get_string('accent-color') === 'red' && settingsBus.waits.length === 1,
+            'a restore must end the wait of the apply before it and then wait itself');
+        assert(iconTheme() === 'Yaru-wartybrown' && journal().answer.accents[0] === 'red',
+            'the restore that ended an apply’s wait has restored everything before its own wait');
+        await endWait();
+        await queue.whenIdle();
+        assert(restoresOriginal(), 'the restore after an ended apply wait finishes');
+        // An apply that hasn't started when the restore is queued is dropped.
+        queueIdle = false;
+        queue._queueAppReach('blue');
+        queue._queueAppReach(null);
+        queue.whenIdle().then(() => (queueIdle = true));
+        await until(() => queueIdle || settingsBus.waits.length, 'the queue must settle');
+        assert(queueIdle && yaru.get_string('accent-color') === 'red' && restoresOriginal(),
+            'an apply with a restore queued behind it doesn’t start');
+
+        // Disable while one apply waits and another is queued behind it: the color writes are held up by the second
+        // one, so the waits end before the removal is queued, not inside it.
+        await queue._queueAppReach('blue');
+        assert(settingsBus.waits.length === 1, 'the first apply waits for Ubuntu Settings');
+        const disabling = reachFixture();
+        Object.assign(disabling, {_interface: yaru, _seed: null});
+        disabling._removeApps = () => disabling._queueAppReach(null);
+        disabling._apply = () => disabling._queueAppReach('teal');
+        disabling._queueApply();
+        await wait(50);
+        assert(settingsBus.waits.length === 1 && yaru.get_string('accent-color') === 'blue',
+            'the second apply is queued behind the first one’s wait');
+        disabling.disable();
+        await until(() => yaru.get_string('accent-color') === 'red' && settingsBus.waits.length === 1,
+            'disable must end the waits of every apply and start the restore');
+        assert(iconTheme() === 'Yaru-wartybrown' && journal().answer.accents[0] === 'red',
+            'the disable restored everything before its own wait');
+        await endWait();
+        await disabling.whenIdle();
+        await queue.whenIdle();
+        assert(restoresOriginal(), 'the restore after a disable during a wait finishes');
+
+        // An apply whose wait was ended isn't retried after a Flatpak conflict: the restore behind it comes first.
+        readers.write(reachFile, '[Environment]\nA=1\n');
+        holdReach = true;
+        queue._queueAppReach('blue');
+        await until(() => heldReach.length === 1);
+        queue._queueAppReach(null);
+        readers.write(reachFile, `${reachRead(reachFile)}B=2\n`);
+        heldReach.shift().resolve();
+        await until(() => heldReach.length || yaru.get_string('accent-color') === 'red', 'the queue must go on');
+        assert(!heldReach.length && yaru.get_string('accent-color') === 'red',
+            'an ended apply isn’t tried again ahead of the restore');
+        holdReach = false;
+        await endWait();
+        await queue.whenIdle();
+        assert(restoresOriginal() && reachRead(reachFile).includes('B=2'), 'the restore behind an ended apply finishes');
+        readers.write(reachFile, null);
+
+        // An undo that failed is still owed when the next apply runs: what it journals is the undo's theme.
+        yaru.set_string('gtk-theme', 'Yaru-dark');
+        yaru.set_string('icon-theme', 'Adwaita');
+        yaru.set_string = function (key, value) {
+            return key !== 'icon-theme' && setString.call(this, key, value);
+        };
+        const answersIcons = theme => () => setString.call(yaru, 'icon-theme', theme);
+        const failed = async (accent, answer) => {
+            const written = syncReach(yaru, accent).then(() => null, e => e.message);
+            await until(() => settingsBus.waits.length === 1, 'a failed undo must not skip the wait');
+            answer();
+            settingsBus.waits.shift()();
+            assert(await written === 'Cannot restore the icon theme', 'a failed undo is reported');
+        };
+        try {
+            await failed('blue', answersIcons('Yaru-blue'));
+            assert(journal().undo['icon-theme'].to === 'Adwaita', 'the failed undo is journaled');
+            await failed('teal', answersIcons('Yaru-prussiangreen'));
+            assert(!journal().iconTheme && journal().undo['icon-theme'].from === 'Yaru-prussiangreen' &&
+                journal().undo['icon-theme'].to === 'Adwaita',
+            'a later apply keeps the undo’s theme and doesn’t journal Ubuntu Settings’ answer as the original');
+        } finally {
+            delete yaru.set_string;
+        }
+        await write(null);
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && !reachState.query_exists(null),
+            'the icon set from before the failed undos comes back');
+        yaru.reset('gtk-theme');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+
+        // A switch to Dark Style during the Flatpak write: the set chosen before it is out of date.
+        holdReach = true;
+        apply = syncReach(yaru, 'blue');
+        await until(() => heldReach.length === 1);
+        yaru.set_string('color-scheme', 'prefer-dark');
+        yaru.set_string('icon-theme', 'Yaru-blue-dark');
+        holdReach = false;
+        heldReach.shift().resolve();
+        await endWait();
+        await apply;
+        assert(iconTheme() === 'Yaru-blue-dark', 'a style change during the Flatpak write keeps the dark set');
+        yaru.set_string('icon-theme', 'Yaru-blue');
+        yaru.reset('color-scheme');
+        await write(null);
+        assert(restoresOriginal(), 'the apply with a style change restores');
+
+        // Ubuntu Settings opens, and a theme is picked, right after the bus said it wasn't running: it is asked again.
+        yaru.set_string('gtk-theme', 'Yaru');
+        for (const [accent, during] of [['blue', 'onJournal'], [null, 'onAnswer']]) {
+            settingsBus.open = false;
+            settingsBus[during] = () => {
+                settingsBus[during] = null;
+                settingsBus.open = true;
+                yaru.set_string('gtk-theme', 'Yaru-dark');
+            };
+            await write(accent, settingsAnswers(accent ? 'Yaru-blue' : 'Yaru-red'));
+            assert(gtkTheme() === 'Yaru-dark', `Ubuntu Settings opening before the accent write (${during}) is noticed`);
+            if (accent)
+                yaru.set_string('gtk-theme', 'Yaru');
+        }
+        assert(restoresOriginal(), 'the restore that Ubuntu Settings opened under finishes');
+        // The same with no theme picked: opening Settings is enough.
+        for (const [accent, during] of [['blue', 'onJournal'], [null, 'onAnswer']]) {
+            yaru.set_string('gtk-theme', 'Yaru-dark');
+            settingsBus.open = false;
+            settingsBus[during] = () => {
+                settingsBus[during] = null;
+                settingsBus.open = true;
+            };
+            await write(accent, settingsAnswers(accent ? 'Yaru-blue' : 'Yaru-red'));
+            assert(gtkTheme() === 'Yaru-dark' && iconTheme() === (accent ? 'Yaru-blue' : 'Yaru-wartybrown'),
+                `Ubuntu Settings opening on its own before the accent write (${during}) is noticed`);
+        }
+
+        // The wallpaper's accent becomes the original one, and the wait for Settings' answer to that is ended. The
+        // next write changes no accent, but the answer is still due.
+        for (const next of [null, 'red']) {
+            await write('blue');
+            await queue._queueAppReach('red');
+            assert(settingsBus.waits.length === 1 && yaru.get_string('accent-color') === 'red', 'the apply waits');
+            if (next === null) {
+                queue._queueAppReach(null);
+            } else {
+                // Colors turned off and on again before the removal ran.
+                endApplyWaits();
+                await queue.whenIdle();
+                queue._queueAppReach(next);
+            }
+            await until(() => settingsBus.waits.length === 1, 'the write after an ended wait must wait for the answer');
+            assert(reachState.query_exists(null) && journal().answer.accents[0] === 'red', 'the answer stays journaled');
+            settingsAnswers('Yaru-red')();
+            await endWait();
+            await queue.whenIdle();
+            assert(gtkTheme() === 'Yaru-dark' && iconTheme() === (next ? 'Yaru-red' : 'Yaru-wartybrown'),
+                'the answer to an ended apply is undone by the write after it');
+        }
+        await syncReach(yaru, null);
+        assert(restoresOriginal() && gtkTheme() === 'Yaru-dark', 'no wait is left once the answer was waited for');
+
+        // The answer to an ended apply arrives before the next write reads the themes: that write still works from
+        // the themes the apply journaled. Closing Settings after its answer changes nothing.
+        yaru.set_string('icon-theme', 'Adwaita');
+        const ended = async accent => {
+            await queue._queueAppReach(accent);
+            assert(settingsBus.waits.length === 1, 'the apply waits for Ubuntu Settings');
+            endApplyWaits();
+            await queue.whenIdle();
+        };
+        for (const [accent, answer, open] of [['red', 'Yaru-red', true], ['blue', 'Yaru-blue', true], ['red', 'Yaru-red', false]]) {
+            settingsBus.open = true;
+            yaru.set_string('accent-color', 'red');
+            await write(accent === 'red' ? 'blue' : 'teal');
+            await ended(accent);
+            settingsAnswers(answer)();
+            settingsBus.open = open;
+            if (!open)
+                await syncReach(yaru, null);
+            else await write(null, () => assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita',
+                'the restore puts both themes back before its wait, so a sign-out during it loses nothing'));
+            assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && !reachState.query_exists(null),
+                `an answer (${answer}) between an ended apply and the restore is undone`);
+        }
+        // A restore that only inherits an answer undoes it. Another Yaru set is the user's pick, there and after an apply.
+        settingsBus.open = true;
+        for (const [answer, kept] of [['Yaru-red', 'Adwaita'], ['Yaru-purple', 'Yaru-purple']]) {
+            await write('blue');
+            await ended('red');
+            await write(null, () => yaru.set_string('icon-theme', answer));
+            assert(gtkTheme() === 'Yaru-dark' && iconTheme() === kept && !reachState.query_exists(null),
+                `${answer} during a restore that inherits an answer ends as ${kept}`);
+        }
+        await write('blue', () => yaru.set_string('icon-theme', 'Yaru-purple'));
+        assert(iconTheme() === 'Yaru-purple', 'a Yaru set picked during an apply’s wait is kept');
+        await write(null);
+        yaru.set_string('icon-theme', 'Adwaita');
+
+        // The ended apply's answer arrives during the restore's own wait, and nothing answers the restore.
+        await write('teal');
+        await ended('blue');
+        await write(null, settingsAnswers('Yaru-blue'));
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && !reachState.query_exists(null),
+            'a restore with its own accent write still undoes the answer to the ended apply');
+        // The same with a sign-out during that wait: the journal names both accents.
+        await write('teal');
+        await ended('blue');
+        syncReach(yaru, null);
+        await until(() => settingsBus.waits.length === 1, 'the restore must wait for Ubuntu Settings');
+        settingsBus.waits.length = 0;
+        settingsAnswers('Yaru-blue')();
+        settingsBus.open = false;
+        settingsBus.clock += 2000000;
+        await syncReach(yaru, null);
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && !reachState.query_exists(null),
+            'the write after the sign-out undoes the answer to the ended apply');
+        // A set that can't be written back stays owed.
+        settingsBus.open = true;
+        await write('teal');
+        await ended('blue');
+        settingsAnswers('Yaru-blue')();
+        yaru.set_string = function (key, value) {
+            return key !== 'icon-theme' && setString.call(this, key, value);
+        };
+        try {
+            await failed(null, () => {});
+        } finally {
+            delete yaru.set_string;
+        }
+        assert(iconTheme() === 'Yaru-blue' && journal().undo['icon-theme'].to === 'Adwaita', 'the failed write is journaled');
+        settingsBus.clock += 2000000;
+        await syncReach(yaru, null);
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && !reachState.query_exists(null),
+            'the retry puts the icon set back');
+        // The portal sends the wallpaper's exact color. Settings answers it with its own nearest accent, so it is sent
+        // once the themes are journaled, and both names count.
+        let portalColor = null;
+        const announcement = (accent, color, onSend = () => {}) => ({accent, active: () => true,
+            changes: () => portalColor !== color, send() {
+                if (portalColor !== color) {
+                    portalColor = color;
+                    onSend();
+                }
+            }});
+        const announce = async (accent, portal, answer = () => {}) => {
+            const written = syncReach(yaru, accent, null, null, portal);
+            await until(() => settingsBus.waits.length === 1, 'the portal color must wait for Ubuntu Settings');
+            answer();
+            settingsBus.waits.shift()();
+            await written;
+        };
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await announce('slate', announcement('blue', 1, () => {
+            assert(yaru.get_string('accent-color') === 'red' && journal().accent === 'red' &&
+                journal().gtkTheme.original === 'Yaru-dark' && journal().answer.accents.join() === 'slate,blue',
+            'the portal color is sent after the themes are journaled');
+            settingsAnswers('Yaru-blue')();
+        }));
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Yaru-sage', 'the answer to the portal color is undone');
+        // Another hue of the same named accent: only the portal color changes.
+        await announce('slate', announcement('teal', 2), settingsAnswers('Yaru-prussiangreen'));
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Yaru-sage', 'a portal color alone is waited for too');
+        await syncReach(yaru, 'slate', null, null, announcement('teal', 2));
+        assert(!settingsBus.waits.length, 'an unchanged color and accent don’t wait');
+        // A write that fails before the color still sends it, and undoes the answer. A dropped one doesn't send it.
+        const savedJournal = reachRead(reachState);
+        const beforeFailure = [gtkTheme(), iconTheme()].join();
+        readers.write(reachState, 'not a journal');
+        const unreadable = syncReach(yaru, 'slate', null, null, announcement('blue', 3)).then(() => false, () => true);
+        await until(() => settingsBus.waits.length === 1, 'the color of a failed apply must be waited for');
+        settingsAnswers('Yaru-blue')();
+        await endWait();
+        assert(await unreadable && portalColor === 3, 'apps get the color when the journal can’t be read');
+        assert([gtkTheme(), iconTheme()].join() === beforeFailure, 'and the answer to it is undone');
+        readers.write(reachState, savedJournal);
+        await syncReach(yaru, 'slate', null, {skip: true}, announcement('blue', 4));
+        assert(portalColor === 3, 'a dropped apply sends no color');
+        settingsBus.clock += 2000000;
+        // Stopping the portal announces the accent in use, here before the restore and without an accent write.
+        settingsBus.open = false;
+        await syncReach(yaru, null);
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        await syncReach(yaru, 'red');
+        settingsBus.open = true;
+        expectSettingsAnswer(yaru, 'red');
+        settingsAnswers('Yaru-red')();
+        await write(null, () => {
+            assert(iconTheme() === 'Yaru-custom' && gtkTheme() === 'Yaru-dark', 'the themes from before the stop are put back');
+            settingsAnswers('Yaru-red')();
+        });
+        assert(iconTheme() === 'Yaru-custom' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'the answer to a stopped portal is undone');
+        await syncReach(yaru, 'red');
+        await syncReach(yaru, null);
+        assert(!settingsBus.waits.length && !reachState.query_exists(null), 'a stop is waited for once');
+
+        // The stop after an ended apply: either one's answer can still come.
+        for (const answer of ['Yaru-blue', 'Yaru-sage']) {
+            await write('teal');
+            await ended('blue');
+            expectSettingsAnswer(yaru, 'slate');
+            await write(null, settingsAnswers(answer));
+            assert(iconTheme() === 'Yaru-custom' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+                `${answer} after an ended apply and a stopped portal is undone`);
+        }
+
+        // A set picked during the apply's wait is newer than what that apply journaled.
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await write('teal');
+        await queue._queueAppReach('blue');
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        endApplyWaits();
+        await queue.whenIdle();
+        expectSettingsAnswer(yaru, 'blue');
+        settingsAnswers('Yaru-blue')();
+        await write(null);
+        assert(iconTheme() === 'Yaru-custom' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'a set picked before the portal stopped survives the answer to the ended apply');
+        // The portal stops during an icon reload flip: the set the flip puts back is the one to keep.
+        await syncReach(yaru, 'red');
+        const flip = async () => {
+            const iconFlip = new ReachIconThemeReload(yaru, reachStSettings);
+            assert(await iconFlip.start(() => true, () => {}) && iconTheme() === RELOAD_ICON_THEME, 'the icon reload flips');
+            return iconFlip;
+        };
+        let flipped = await flip();
+        expectSettingsAnswer(yaru, 'red');
+        flipped.cancel();
+        settingsAnswers('Yaru-red')();
+        await write(null);
+        assert(iconTheme() === 'Yaru-custom' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'the set behind a reload flip survives the answer to a stopped portal');
+        // The restore reads the themes during the flip of an unset key: it stays unset.
+        yaru.reset('icon-theme');
+        await syncReach(yaru, 'red');
+        yaru.reset('icon-theme');
+        flipped = await flip();
+        expectSettingsAnswer(yaru, 'red');
+        await write(null, () => {
+            flipped.cancel();
+            settingsAnswers('Yaru-red')();
+        });
+        assert(yaru.get_user_value('icon-theme') === null && !reachState.query_exists(null),
+            'an unset icon theme stays unset through a reload flip and an answer');
+        // The stop saw another style than the apply it ended: the record for the style in use still counts.
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        await write('teal');
+        yaru.set_string('color-scheme', 'prefer-dark');
+        expectSettingsAnswer(yaru, 'teal');
+        yaru.reset('color-scheme');
+        await ended('red');
+        await write(null, settingsAnswers('Yaru-red'));
+        assert(iconTheme() === 'Yaru-custom' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'a stop under another style doesn’t drop the answer to the ended apply');
+        // A stop longer ago than Settings needs: an answer that is there is undone, without a wait.
+        await syncReach(yaru, 'red');
+        expectSettingsAnswer(yaru, 'red');
+        settingsAnswers('Yaru-red')();
+        settingsBus.clock += 2000000;
+        let expired = false;
+        syncReach(yaru, null).then(() => (expired = true));
+        await until(() => expired || settingsBus.waits.length);
+        assert(expired && iconTheme() === 'Yaru-custom' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'an old stop is reconciled without a wait');
+        // With an accent of its own to restore, that write doesn't expect the old answer any more.
+        await syncReach(yaru, null);
+        await write('blue');
+        expectSettingsAnswer(yaru, 'blue');
+        settingsBus.clock += 2000000;
+        await write(null, () => {
+            assert(journal().answer.accents.join() === 'red', 'an expired stop isn’t journaled as a pending answer');
+            yaru.set_string('icon-theme', 'Yaru-blue');
+        });
+        assert(iconTheme() === 'Yaru-blue' && !reachState.query_exists(null), 'a theme picked after an expired stop is kept');
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        // Only a stop is due: the wait is what is left of its time, and none when the bus answers too late.
+        await syncReach(yaru, 'red');
+        expectSettingsAnswer(yaru, 'red');
+        settingsBus.clock += 1000000;
+        const shortWait = syncReach(yaru, null);
+        await until(() => settingsBus.waits.length === 1);
+        assert(settingsBus.waits[0].ms <= 500, 'the wait for a stopped portal ends with its time');
+        await endWait();
+        await shortWait;
+        await syncReach(yaru, 'red');
+        expectSettingsAnswer(yaru, 'red');
+        settingsBus.onAsk = () => {
+            settingsBus.onAsk = null;
+            settingsBus.clock += 2000000;
+        };
+        let late = false;
+        syncReach(yaru, null).then(() => (late = true));
+        await until(() => late || settingsBus.waits.length);
+        assert(late && !reachState.query_exists(null), 'a stop that expires during the bus question isn’t waited for');
+        // The same with an accent to restore: only that accent is expected.
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        await write('blue');
+        expectSettingsAnswer(yaru, 'blue');
+        settingsBus.onAsk = () => {
+            settingsBus.onAsk = null;
+            settingsBus.clock += 2000000;
+        };
+        await write(null, () => {
+            assert(journal().answer.accents.join() === 'red', 'a stop that expires during the bus question is dropped');
+            yaru.set_string('icon-theme', 'Yaru-blue');
+        });
+        assert(iconTheme() === 'Yaru-blue' && !reachState.query_exists(null), 'and a theme picked after it is kept');
+        // A Flatpak conflict in a restore that settled an expired stop: the retry doesn't settle it again.
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        await write('blue');
+        readers.write(reachFile, `${reachRead(reachFile)}\n[Environment]\nA=1\n`);
+        expectSettingsAnswer(yaru, 'blue');
+        settingsBus.clock += 2000000;
+        holdReach = true;
+        restore = syncReach(yaru, null);
+        await until(() => heldReach.length === 1);
+        readers.write(reachFile, `${reachRead(reachFile)}B=2\n`);
+        holdReach = false;
+        heldReach.shift().resolve();
+        await until(() => settingsBus.waits.length === 1);
+        yaru.set_string('icon-theme', 'Yaru-blue');
+        await endWait();
+        await restore;
+        assert(iconTheme() === 'Yaru-blue' && !reachState.query_exists(null),
+            'a theme picked after an expired stop survives the retry after a Flatpak conflict');
+        readers.write(reachFile, null);
+        // An apply ended late in its wait: its answer gets the full time from there, one it only waited for doesn't.
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        await write('blue');
+        for (const [accent, least, most] of [['red', 1400, 1500], ['red', 1, 600]]) {
+            await queue._queueAppReach(accent);
+            settingsBus.clock += least === 1 ? 1000000 : 1400000;
+            endApplyWaits();
+            await queue.whenIdle();
+            const next = queue._queueAppReach('red');
+            await until(() => settingsBus.waits.length === 1);
+            const {ms} = settingsBus.waits[0];
+            assert(ms >= least && ms <= most, `the wait after an ended apply is ${ms} ms`);
+            if (least === 1)
+                await endWait();
+            else
+                endApplyWaits();
+            await next;
+            await queue.whenIdle();
+        }
+        await syncReach(yaru, null);
+        // Two ended applies: the second one's new time doesn't extend the first one's.
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        await write('teal');
+        await ended('blue');
+        settingsBus.clock += 1000000;
+        await ended('red');
+        settingsBus.clock += 1000000;
+        await write(null, () => {
+            assert(journal().answer.accents.join() === 'red', 'the first ended apply isn’t expected any more');
+            yaru.set_string('icon-theme', 'Yaru-blue');
+        });
+        assert(iconTheme() === 'Yaru-blue' && !reachState.query_exists(null), 'a theme of the first ended apply can be picked');
+        // An expired stop is settled before the Flatpak files are read: a theme picked during that stays.
+        yaru.set_string('icon-theme', 'Adwaita');
+        await write('blue');
+        expectSettingsAnswer(yaru, 'red');
+        settingsBus.clock += 2000000;
+        const loadReach = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'load_contents_async');
+        let picked = false;
+        Gio.File.prototype.load_contents_async = function (...args) {
+            if (this.equal(reachFile) && !picked) {
+                picked = true;
+                yaru.set_string('icon-theme', 'Yaru-red');
+            }
+            loadReach.value.apply(this, args);
+        };
+        try {
+            await syncReach(yaru, 'blue');
+        } finally {
+            Object.defineProperty(Gio.File.prototype, 'load_contents_async', loadReach);
+        }
+        assert(picked && journal().iconTheme?.original === 'Yaru-red', 'a theme picked while the Flatpak files are read is the user’s');
+        await write(null);
+        // The same accent, over in the ended apply's record and still due in the stop's.
+        yaru.set_string('icon-theme', 'Adwaita');
+        await write('teal');
+        await ended('red');
+        settingsBus.clock += 1000000;
+        expectSettingsAnswer(yaru, 'red');
+        settingsBus.clock += 1000000;
+        await write(null, settingsAnswers('Yaru-red'));
+        assert(iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'an accent that is over in one record is still due in the other');
+        // Due in both: the wait is for the later one.
+        yaru.set_string('accent-color', 'red');
+        await write('teal');
+        await ended('red');
+        settingsBus.clock += 1000000;
+        expectSettingsAnswer(yaru, 'red');
+        const both = syncReach(yaru, null);
+        await until(() => settingsBus.waits.length === 1);
+        assert(settingsBus.waits[0].ms > 1400, 'an accent in both records is due until the later time');
+        await endWait();
+        await both;
+        // Without a journal (it couldn't be written) the answer to a stopped portal is undone too, also after its time.
+        for (const age of [0, 2000000]) {
+            expectSettingsAnswer(yaru, 'red');
+            settingsAnswers('Yaru-red')();
+            settingsBus.clock += age;
+            if (age)
+                await syncReach(yaru, null);
+            else
+                await write(null);
+            assert(iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+                'a stopped portal without a journal is settled');
+        }
+        // An undo that fails there is journaled for the next write.
+        expectSettingsAnswer(yaru, 'red');
+        settingsAnswers('Yaru-red')();
+        settingsBus.clock += 2000000;
+        yaru.set_string = (key, value) => value === 'Adwaita' ? false : setString.call(yaru, key, value);
+        let undone = true;
+        try {
+            await syncReach(yaru, null).catch(() => (undone = false));
+        } finally {
+            delete yaru.set_string;
+        }
+        assert(!undone && iconTheme() === 'Yaru-red' && journal().undo['icon-theme'].to === 'Adwaita', 'a failed undo is journaled');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Adwaita' && !reachState.query_exists(null), 'and tried again');
+        // The journal can't be written: the stop is settled in memory.
+        expectSettingsAnswer(yaru, 'red');
+        const replaceJournal = Gio.File.prototype.replace_contents_bytes_async;
+        let refused = 0;
+        Gio.File.prototype.replace_contents_bytes_async = function (...args) {
+            if (this.get_basename() === 'flatpak-override.json' && ++refused)
+                throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.NO_SPACE, 'injected full disk');
+            replaceJournal.apply(this, args);
+        };
+        let full = null;
+        try {
+            await write(null, settingsAnswers('Yaru-red')).catch(e => (full = e));
+        } finally {
+            Gio.File.prototype.replace_contents_bytes_async = replaceJournal;
+        }
+        assert(refused && full && iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark',
+            'a stopped portal is settled when the journal can’t be written');
+        setString.call(yaru, 'icon-theme', 'Yaru-red');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-red' && !settingsBus.waits.length, 'and forgotten: its theme can be picked');
+        yaru.set_string('icon-theme', 'Adwaita');
+        // A failed apply lets its caller go on before it waits, and one that is ended leaves the answer to the restore.
+        readers.write(reachState, 'not a journal');
+        await queue._queueAppReach('blue', announcement('teal', 11));
+        assert(settingsBus.waits.length === 1, 'the caller of a failed apply doesn’t sit out its wait');
+        readers.write(reachState, null);
+        queue._queueAppReach(null);
+        await until(() => settingsBus.waits.length === 1 && portalColor === 11);
+        settingsAnswers('Yaru-prussiangreen')();
+        await endWait();
+        await queue.whenIdle();
+        assert(iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'the restore behind a failed apply undoes the answer to its color');
+        // The same over an existing journal, which stays for the next restore. The stop can be long over too.
+        for (const over of [false, true]) {
+            await write('blue');
+            const before = reachRead(reachState);
+            expectSettingsAnswer(yaru, 'red');
+            if (over) {
+                settingsAnswers('Yaru-red')();
+                settingsBus.clock += 2000000;
+                readers.write(reachState, 'not a journal');
+            }
+            full = null;
+            Gio.File.prototype.replace_contents_bytes_async = function (...args) {
+                if (this.get_basename() === 'flatpak-override.json')
+                    throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.NO_SPACE, 'injected full disk');
+                replaceJournal.apply(this, args);
+            };
+            try {
+                const failing = over ? syncReach(yaru, null) : write(null, settingsAnswers('Yaru-red'));
+                if (over)
+                    await Promise.race([failing.catch(() => {}), until(() => settingsBus.waits.length === 1)]);
+                if (settingsBus.waits.length)
+                    await endWait();
+                await failing.catch(e => (full = e));
+            } finally {
+                Gio.File.prototype.replace_contents_bytes_async = replaceJournal;
+            }
+            assert(full && iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark',
+                `a failed restore reports its error and settles the stop (${over ? 'over' : 'due'})`);
+            readers.write(reachState, before);
+            await write(null);
+            assert(!reachState.query_exists(null) && iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark',
+                'the next restore finishes from the journal');
+        }
+        // A failed restore: over accents are settled first, a theme picked during the journal read stays, and each
+        // accent is waited for until its own time.
+        readers.write(reachState, 'not a journal');
+        expectSettingsAnswer(yaru, 'red');
+        settingsBus.clock += 2000000;
+        const loadBroken = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'load_contents_async');
+        Gio.File.prototype.load_contents_async = function (...args) {
+            if (this.equal(reachState))
+                yaru.set_string('icon-theme', 'Yaru-red');
+            loadBroken.value.apply(this, args);
+        };
+        try {
+            await syncReach(yaru, null).catch(() => {});
+        } finally {
+            Object.defineProperty(Gio.File.prototype, 'load_contents_async', loadBroken);
+        }
+        assert(iconTheme() === 'Yaru-red' && !settingsBus.waits.length, 'a failed restore keeps a theme picked during its read');
+        yaru.set_string('icon-theme', 'Adwaita');
+        expectSettingsAnswer(yaru, 'blue');
+        settingsBus.clock += 1000000;
+        expectSettingsAnswer(yaru, 'red');
+        const failingRestore = syncReach(yaru, null).catch(() => {});
+        await until(() => settingsBus.waits.length === 1);
+        assert(settingsBus.waits[0].ms <= 500, 'a failed restore waits for each accent’s own time');
+        await endWait();
+        await until(() => settingsBus.waits.length === 1);
+        yaru.set_string('icon-theme', 'Yaru-blue');
+        await endWait();
+        await failingRestore;
+        assert(iconTheme() === 'Yaru-blue', 'and then lets its theme be picked');
+        // An undo that fails there is kept in memory, then journaled or done by the next write.
+        const refuseAdwaita = () => {
+            yaru.set_string = (key, value) => value === 'Adwaita' ? false : setString.call(yaru, key, value);
+        };
+        for (const journalFirst of [false, true]) {
+            yaru.set_string('icon-theme', 'Adwaita');
+            readers.write(reachState, 'not a journal');
+            expectSettingsAnswer(yaru, 'red');
+            refuseAdwaita();
+            await write(null, settingsAnswers('Yaru-red')).catch(() => {});
+            readers.write(reachState, null);
+            if (journalFirst) {
+                await syncReach(yaru, null).catch(() => {});
+                assert(journal().undo['icon-theme'].to === 'Adwaita', 'a failed undo is journaled once that works');
+            }
+            delete yaru.set_string;
+            assert(iconTheme() === 'Yaru-red', 'the undo failed');
+            await syncReach(yaru, null);
+            assert(iconTheme() === 'Adwaita' && !reachState.query_exists(null), 'a failed undo is done by the next write');
+            yaru.set_string('icon-theme', 'Yaru-red');
+            await syncReach(yaru, null);
+            assert(iconTheme() === 'Yaru-red', 'and only once');
+        }
+        // The accent is refused after the portal color was sent, and then the journal can't be written either.
+        yaru.set_string('icon-theme', 'Adwaita');
+        let refusing = false;
+        yaru.set_string = (key, value) => key === 'accent-color' ? !(refusing = true) : setString.call(yaru, key, value);
+        Gio.File.prototype.replace_contents_bytes_async = function (...args) {
+            if (refusing && this.get_basename() === 'flatpak-override.json')
+                throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.NO_SPACE, 'injected full disk');
+            replaceJournal.apply(this, args);
+        };
+        try {
+            const refusedApply = syncReach(yaru, 'blue', null, null, announcement('teal', 12)).catch(() => {});
+            await until(() => settingsBus.waits.length === 1);
+            settingsAnswers('Yaru-prussiangreen')();
+            await endWait();
+            await refusedApply;
+        } finally {
+            delete yaru.set_string;
+            Gio.File.prototype.replace_contents_bytes_async = replaceJournal;
+        }
+        assert(refusing && iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark',
+            'the answer to a sent color is undone when the journal can’t be written');
+        await syncReach(yaru, null);
+        await until(() => !settingsBus.waits.length);
+        // The same with the undo refused as well: the next apply starts from the themes before both.
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        refusing = false;
+        yaru.set_string = (key, value) => key === 'accent-color' ? !(refusing = true) :
+            value === 'Yaru-wartybrown' ? false : setString.call(yaru, key, value);
+        Gio.File.prototype.replace_contents_bytes_async = function (...args) {
+            if (refusing && this.get_basename() === 'flatpak-override.json')
+                throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.NO_SPACE, 'injected full disk');
+            replaceJournal.apply(this, args);
+        };
+        try {
+            const refusedApply = syncReach(yaru, 'blue', null, null, announcement('teal', 13)).catch(() => {});
+            await until(() => settingsBus.waits.length === 1);
+            settingsAnswers('Yaru-prussiangreen')();
+            await endWait();
+            await refusedApply;
+        } finally {
+            delete yaru.set_string;
+            Gio.File.prototype.replace_contents_bytes_async = replaceJournal;
+        }
+        assert(iconTheme() === 'Yaru-prussiangreen', 'the undo was refused');
+        yaru.set_string = (key, value) => key === 'accent-color' ? false : setString.call(yaru, key, value);
+        try {
+            await write('blue').catch(() => {});
+        } finally {
+            delete yaru.set_string;
+        }
+        assert(iconTheme() === 'Yaru-wartybrown', 'an apply that is refused again leaves the theme from before both');
+        await syncReach(yaru, 'red');
+        assert(iconTheme() === 'Yaru-red' && journal().iconTheme.original === 'Yaru-wartybrown' && !journal().undo,
+            'the next apply does the undo and doesn’t use the refused accent’s theme');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-wartybrown' && !reachState.query_exists(null), 'and the original comes back');
+        // Two failures in a row: the second record starts from what the first undo was for, journaled or not.
+        for (const journaledUndo of [false, true]) {
+            yaru.set_string('icon-theme', 'Adwaita');
+            const broken = () => readers.write(reachState, 'not a journal');
+            const works = () => readers.write(reachState, null);
+            broken();
+            expectSettingsAnswer(yaru, 'red');
+            // Only Settings can write the icon theme.
+            let answering = false;
+            yaru.set_string = (key, value) => key === 'icon-theme' && !answering ? false : setString.call(yaru, key, value);
+            const answers = theme => () => {
+                answering = true;
+                settingsAnswers(theme)();
+                answering = false;
+            };
+            await write(null, answers('Yaru-red')).catch(() => {});
+            if (journaledUndo) {
+                works();
+                await syncReach(yaru, null).catch(() => {});
+                assert(journal().undo, 'the first undo is journaled');
+            }
+            expectSettingsAnswer(yaru, 'blue');
+            // Journaled: the answer is there before the write reads the journal.
+            if (journaledUndo)
+                answers('Yaru-blue')();
+            await write(null, answers('Yaru-blue')).catch(() => {});
+            assert(iconTheme() === 'Yaru-blue', 'both undos were refused');
+            delete yaru.set_string;
+            if (!journaledUndo)
+                works();
+            await syncReach(yaru, null);
+            assert(iconTheme() === 'Adwaita' && !reachState.query_exists(null), 'two failed undos still lead to the first theme');
+        }
+        // An accent that was over before a failed apply doesn't make its theme an answer to the new color.
+        readers.write(reachState, 'not a journal');
+        expectSettingsAnswer(yaru, 'blue');
+        settingsBus.clock += 2000000;
+        Gio.File.prototype.load_contents_async = function (...args) {
+            if (this.equal(reachState))
+                yaru.set_string('icon-theme', 'Yaru-blue');
+            loadBroken.value.apply(this, args);
+        };
+        try {
+            const failingApply = syncReach(yaru, 'blue', null, null, announcement('teal', 14)).catch(() => {});
+            await until(() => settingsBus.waits.length === 1);
+            settingsAnswers('Yaru-prussiangreen')();
+            await endWait();
+            await failingApply;
+        } finally {
+            Object.defineProperty(Gio.File.prototype, 'load_contents_async', loadBroken);
+        }
+        assert(iconTheme() === 'Yaru-blue' && gtkTheme() === 'Yaru-dark', 'the pick comes back after the answer to the new color');
+        readers.write(reachState, null);
+        // The Flatpak entries leave the journal before the wait.
+        yaru.set_string('icon-theme', 'Adwaita');
+        await write('blue');
+        await write(null, () => assert(!journal().added.length && !reachFile.query_exists(null) && journal().answer,
+            'a sign-out during the wait leaves no Flatpak entries journaled'));
+        // A sign-out during a restore's wait: the next restore has only Settings' answer left to undo.
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await write('blue');
+        let interrupted = null;
+        await write(null, () => (interrupted = reachRead(reachState)));
+        yaru.set_string('icon-theme', 'Yaru-purple');
+        setString.call(yaru, 'accent-color', 'purple');
+        readers.write(reachState, interrupted);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-purple' && yaru.get_string('accent-color') === 'purple' && !reachState.query_exists(null),
+            'a theme and an accent picked after an interrupted restore stay');
+        setString.call(yaru, 'accent-color', 'red');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await syncReach(yaru, 'red');
+        setString.call(yaru, 'accent-color', 'blue');
+        await write(null, () => (interrupted = reachRead(reachState)));
+        settingsAnswers('Yaru-red')();
+        readers.write(reachState, interrupted);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-wartybrown' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'and the answer to an interrupted restore is undone');
+        // The journal can't be deleted: what stays has nothing left to restore or to undo.
+        await write('blue');
+        const deleteJournal = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'delete_async');
+        Gio.File.prototype.delete_async = function (...args) {
+            if (this.equal(reachState))
+                throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.PERMISSION_DENIED, 'injected delete failure');
+            deleteJournal.value.apply(this, args);
+        };
+        let undeleted = null;
+        try {
+            await write(null).catch(e => (undeleted = e));
+        } finally {
+            Object.defineProperty(Gio.File.prototype, 'delete_async', deleteJournal);
+        }
+        assert(undeleted && reachState.query_exists(null) && !journal().answer, 'a journal that can’t be deleted is reported');
+        yaru.set_string('icon-theme', 'Yaru-red');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-red' && !reachState.query_exists(null), 'and the next restore changes nothing');
+        // A journaled undo, then one that fails while the journal can't be read: together they lead to the first theme.
+        yaru.set_string('icon-theme', 'Adwaita');
+        {
+            let answering = false;
+            yaru.set_string = (key, value) => key === 'icon-theme' && !answering ? false : setString.call(yaru, key, value);
+            const answers = theme => () => {
+                answering = true;
+                settingsAnswers(theme)();
+                answering = false;
+            };
+            expectSettingsAnswer(yaru, 'red');
+            await write(null, answers('Yaru-red')).catch(() => {});
+            const durable = reachRead(reachState);
+            assert(journal().undo['icon-theme'].to === 'Adwaita', 'the first undo is journaled');
+            readers.write(reachState, 'not a journal');
+            expectSettingsAnswer(yaru, 'blue');
+            await write(null, answers('Yaru-blue')).catch(() => {});
+            readers.write(reachState, durable);
+            delete yaru.set_string;
+        }
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Adwaita' && !reachState.query_exists(null), 'a newer undo continues the journaled one');
+        // A newer undo that doesn't end where the journaled one starts: the older one is out of date and isn't followed.
+        yaru.set_string('icon-theme', 'Adwaita');
+        {
+            let answering = false;
+            yaru.set_string = (key, value) => key === 'icon-theme' && !answering ? false : setString.call(yaru, key, value);
+            const answers = theme => () => {
+                answering = true;
+                settingsAnswers(theme)();
+                answering = false;
+            };
+            expectSettingsAnswer(yaru, 'red');
+            await write(null, answers('Yaru-red')).catch(() => {});
+            const durable = reachRead(reachState);
+            setString.call(yaru, 'icon-theme', 'Yaru-olive');
+            readers.write(reachState, 'not a journal');
+            expectSettingsAnswer(yaru, 'blue');
+            await write(null, answers('Yaru-blue')).catch(() => {});
+            readers.write(reachState, durable);
+            delete yaru.set_string;
+            yaru.set_string('icon-theme', 'Yaru-red');
+            expectSettingsAnswer(yaru, 'purple');
+            settingsAnswers('Yaru-purple')();
+            await write(null);
+        }
+        assert(iconTheme() === 'Yaru-red' && !reachState.query_exists(null), 'an unrelated older undo doesn’t replace a later pick');
+        yaru.set_string('icon-theme', 'Adwaita');
+        // A third answer, to a stop recorded between the two: its target goes through both undos.
+        {
+            let answering = false;
+            yaru.set_string = (key, value) => key === 'icon-theme' && !answering ? false : setString.call(yaru, key, value);
+            const answers = theme => () => {
+                answering = true;
+                settingsAnswers(theme)();
+                answering = false;
+            };
+            expectSettingsAnswer(yaru, 'red');
+            await write(null, answers('Yaru-red')).catch(() => {});
+            const durable = reachRead(reachState);
+            readers.write(reachState, 'not a journal');
+            expectSettingsAnswer(yaru, 'blue');
+            const second = write(null, () => {
+                expectSettingsAnswer(yaru, 'purple');
+                answers('Yaru-blue')();
+            }).catch(() => {});
+            await second;
+            readers.write(reachState, durable);
+            answers('Yaru-purple')();
+            delete yaru.set_string;
+        }
+        if (settingsBus.waits.length)
+            await endWait();
+        const third = syncReach(yaru, null);
+        await Promise.race([third, until(() => settingsBus.waits.length === 1)]);
+        if (settingsBus.waits.length)
+            await endWait();
+        await third;
+        assert(iconTheme() === 'Adwaita' && !reachState.query_exists(null), 'a record made between two undos leads to the first theme');
+        // The disk fills up before a restore's wait: the journal from before the restore stays.
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await write('blue');
+        let restoring = false;
+        let fullDisk = null;
+        yaru.set_string = (key, value) => (restoring ||= key === 'accent-color') && false || setString.call(yaru, key, value);
+        Gio.File.prototype.replace_contents_bytes_async = function (...args) {
+            if (restoring && this.get_basename() === 'flatpak-override.json')
+                throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.NO_SPACE, 'injected full disk');
+            replaceJournal.apply(this, args);
+        };
+        try {
+            await write(null, () => {
+                fullDisk = reachRead(reachState);
+                assert(restoring && JSON.parse(fullDisk).answer, 'a full disk leaves the journaled answer during the wait');
+                settingsAnswers('Yaru-red')();
+            });
+        } finally {
+            delete yaru.set_string;
+            Gio.File.prototype.replace_contents_bytes_async = replaceJournal;
+        }
+        assert(iconTheme() === 'Yaru-wartybrown' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'and the answer is still undone');
+        // A sign-out during that wait: the next sign-in undoes the answer, or leaves what was picked after the restore.
+        settingsAnswers('Yaru-red')();
+        readers.write(reachState, fullDisk);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-wartybrown' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'the answer is undone from the journal a full disk left');
+        yaru.set_string('icon-theme', 'Yaru-purple');
+        setString.call(yaru, 'accent-color', 'purple');
+        readers.write(reachState, fullDisk);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-purple' && yaru.get_string('accent-color') === 'purple' && !reachState.query_exists(null),
+            'and what was picked after that restore stays');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        setString.call(yaru, 'accent-color', 'red');
+        // A theme that couldn't be restored before the wait, but was by undoing the answer, is restored.
+        await write('blue');
+        let blocked = true;
+        yaru.set_string = (key, value) => key === 'icon-theme' && blocked ? false : setString.call(yaru, key, value);
+        try {
+            await write(null, () => {
+                blocked = false;
+                settingsAnswers('Yaru-red')();
+            }).catch(() => {});
+        } finally {
+            delete yaru.set_string;
+        }
+        assert(iconTheme() === 'Yaru-wartybrown' && !journal().iconTheme, 'a theme restored during the wait leaves the journal');
+        yaru.set_string('icon-theme', 'Yaru-purple');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-purple' && !reachState.query_exists(null), 'and a later pick stays');
+        yaru.set_string('icon-theme', 'Adwaita');
+        // The same with a second answer still due: what is picked during its wait stays after a sign-out there.
+        setString.call(yaru, 'accent-color', 'red');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await write('blue');
+        setString.call(yaru, 'accent-color', 'red');
+        expectSettingsAnswer(yaru, 'red');
+        settingsBus.clock += 900000;
+        expectSettingsAnswer(yaru, 'purple');
+        blocked = true;
+        yaru.set_string = (key, value) => key === 'icon-theme' && blocked ? false : setString.call(yaru, key, value);
+        const twice = syncReach(yaru, null).catch(() => {});
+        await until(() => settingsBus.waits.length === 1);
+        blocked = false;
+        settingsAnswers('Yaru-red')();
+        settingsBus.waits.shift()();
+        await until(() => settingsBus.waits.length === 1);
+        delete yaru.set_string;
+        assert(iconTheme() === 'Yaru-wartybrown', 'the first answer’s undo restores the theme');
+        yaru.set_string('icon-theme', 'Yaru-olive');
+        const second = reachRead(reachState);
+        settingsBus.waits.shift()();
+        await twice;
+        readers.write(reachState, second);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-olive' && !reachState.query_exists(null), 'a pick during the second wait stays');
+        yaru.set_string('icon-theme', 'Adwaita');
+        // Shell exits before dconf has stored a restore: the journal is still there, and the next sign-in restores again.
+        settingsBus.open = false;
+        setString.call(yaru, 'accent-color', 'red');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await syncReach(yaru, 'blue');
+        settingsBus.held = true;
+        let went = false;
+        const storing = syncReach(yaru, null, () => (went = true));
+        await until(() => settingsBus.waits.length === 1);
+        const unstored = reachRead(reachState);
+        assert(went && iconTheme() === 'Yaru-wartybrown' && JSON.parse(unstored).iconTheme.original === 'Yaru-wartybrown' &&
+            JSON.parse(unstored).accent === 'red', 'a restore keeps its journal until dconf has stored it, and the caller goes on');
+        storeHeld();
+        await storing;
+        assert(!reachState.query_exists(null), 'the journal goes once the restore is stored');
+        for (const next of [null, 'blue']) {
+            setString.call(yaru, 'accent-color', 'red');
+            yaru.set_string('icon-theme', 'Yaru-blue');
+            readers.write(reachState, unstored);
+            await syncReach(yaru, next);
+            if (next)
+                await syncReach(yaru, null);
+            assert(iconTheme() === 'Yaru-wartybrown' && yaru.get_string('accent-color') === 'red' &&
+                !reachState.query_exists(null), `a theme restore lost in a sign-out is made up for (${next})`);
+        }
+        // Only the accent is restored: that has to be stored too.
+        yaru.set_string('icon-theme', 'Adwaita');
+        yaru.set_string('gtk-theme', 'Adwaita');
+        await syncReach(yaru, 'blue');
+        settingsBus.markers = 0;
+        await syncReach(yaru, null);
+        assert(settingsBus.markers === 1 && !reachState.query_exists(null), 'a restored accent is waited for');
+        yaru.set_string('gtk-theme', 'Yaru-dark');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        // dconf doesn't answer at all: the wait ends, the journal stays for the next write.
+        await syncReach(yaru, 'blue');
+        settingsBus.held = true;
+        let stuck = null;
+        const dead = syncReach(yaru, null).catch(e => (stuck = e));
+        await until(() => settingsBus.waits.length === 1);
+        assert(settingsBus.waits[0].ms === 1000, 'dconf gets a second');
+        settingsBus.waits.shift()();
+        await dead;
+        assert(stuck && journal().iconTheme && journal().accent === 'red', 'a restore that dconf doesn’t store stays journaled');
+        // Nor does a second try lose it, and the journal still tells what is stored.
+        const again = syncReach(yaru, null).catch(e => e.message);
+        for (const what of ['for the first restore', 'for the second']) {
+            await until(() => settingsBus.waits.length === 1, what);
+            settingsBus.waits.shift()();
+        }
+        assert(await again && journal().iconTheme?.original === 'Yaru-wartybrown' && journal().accent === 'red' &&
+            journal().from.accent === 'blue' && journal().from['icon-theme'] === 'Yaru-blue', 'also after a second restore');
+        storeHeld();
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-wartybrown' && !reachState.query_exists(null), 'the next restore ends it');
+        // dconf has stored it only after the write ended: a later pick stays.
+        await syncReach(yaru, 'blue');
+        settingsBus.held = true;
+        const unseen = syncReach(yaru, null).catch(() => {});
+        await until(() => settingsBus.waits.length === 1);
+        settingsBus.waits.shift()();
+        await unseen;
+        storeHeld();
+        yaru.set_string('icon-theme', 'Yaru-olive');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-olive' && !reachState.query_exists(null), 'and what is picked after it stays');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        settingsBus.open = true;
+        // dconf rejects one of the writes and stores the next: that original stays journaled.
+        settingsBus.open = false;
+        for (const [key, rejected, original] of [['accent-color', 'blue', 'red'], ['icon-theme', 'Yaru-blue', 'Yaru-wartybrown']]) {
+            await syncReach(yaru, 'blue');
+            settingsBus.held = true;
+            const restoring = syncReach(yaru, null).then(() => null, e => e);
+            await until(() => settingsBus.waits.length === 1);
+            setString.call(yaru, key, rejected);
+            storeHeld();
+            assert(await restoring && (key === 'accent-color' ? journal().accent : journal().iconTheme.original) === original &&
+                (key === 'accent-color' ? !journal().iconTheme : journal().accent === undefined),
+            `a rejected ${key} stays journaled, and only that`);
+            await syncReach(yaru, null);
+            assert(yaru.get_string(key) === original && !reachState.query_exists(null), `the next restore writes the ${key} again`);
+        }
+        // dconf rejects the undo of an answer: that stays journaled too.
+        settingsBus.open = true;
+        await write('blue');
+        const notUndone = syncReach(yaru, null).then(() => null, e => e);
+        await until(() => settingsBus.waits.length === 1);
+        settingsAnswers('Yaru-red')();
+        settingsBus.held = true;
+        settingsBus.waits.shift()();
+        await until(() => settingsBus.waits.length === 1);
+        settingsAnswers('Yaru-red')();
+        storeHeld();
+        assert(await notUndone && journal().undo['icon-theme'].to === 'Yaru-wartybrown' && journal().undo['gtk-theme'].to === 'Yaru-dark',
+            'a rejected undo stays journaled');
+        await syncReach(yaru, null);
+        assert(restoresOriginal() && gtkTheme() === 'Yaru-dark', 'the next restore writes it again');
+        settingsBus.open = false;
+        // The reload alias goes only when dconf has stored the theme behind it.
+        const aliasFile = reachDirectory.resolve_relative_path(`icons/${RELOAD_ICON_THEME}/index.theme`);
+        readers.write(aliasFile, 'an alias');
+        settingsBus.held = true;
+        const removingAlias = removeReachAlias(yaru, storeMarker);
+        await until(() => settingsBus.waits.length === 1);
+        settingsBus.waits.shift()();
+        await removingAlias;
+        assert(aliasFile.query_exists(null), 'the alias file stays while the alias can still be selected on disk');
+        storeHeld();
+        await removeReachAlias(yaru, storeMarker);
+        assert(!aliasFile.query_exists(null) && !aliasFile.get_parent().query_exists(null), 'and goes after that');
+        settingsBus.open = true;
+        // An undo made while the journal can't be read is kept in memory until it is stored: dconf can still reject it.
+        for (const rejected of [true, false]) {
+            readers.write(reachState, 'not a journal');
+            expectSettingsAnswer(yaru, 'red');
+            settingsBus.held = rejected;
+            const undone = write(null, settingsAnswers('Yaru-red')).catch(() => {});
+            if (rejected) {
+                await until(() => settingsBus.waits[0]?.ms === 1000);
+                settingsBus.waits.shift()();
+            }
+            await undone;
+            assert(gtkTheme() === 'Yaru-dark', 'the answer is undone from memory');
+            settingsAnswers('Yaru-red')();
+            settingsBus.held = false;
+            readers.write(reachState, null);
+            await syncReach(yaru, null);
+            assert(gtkTheme() === (rejected ? 'Yaru-dark' : 'Yaru-red'),
+                rejected ? 'a rejected undo is written again' : 'a theme picked after a stored undo stays');
+            yaru.set_string('gtk-theme', 'Yaru-dark');
+            yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        }
+        // The accent can't be restored and the answer to a portal stop is undone: that undo isn't taken for a pick.
+        await write('blue');
+        expectSettingsAnswer(yaru, 'purple');
+        settingsAnswers('Yaru-purple')();
+        yaru.set_string = (key, value) => key === 'accent-color' ? false : setString.call(yaru, key, value);
+        try {
+            await write(null).catch(() => {});
+        } finally {
+            delete yaru.set_string;
+        }
+        assert(iconTheme() === 'Yaru-blue' && journal().iconTheme.original === 'Yaru-wartybrown', 'a rejected restore keeps the original');
+        await write(null);
+        assert(restoresOriginal(), 'and the next restore brings it back');
+        // Storing the restore is part of the 1500 ms Ubuntu Settings has from the accent write on.
+        await write('blue');
+        settingsBus.held = true;
+        const reading = syncReach(yaru, null);
+        await until(() => settingsBus.waits.length === 1);
+        assert(settingsBus.waits[0].ms === 1000, 'the restore is stored before the wait');
+        settingsBus.clock += 300000;
+        storeHeld();
+        await until(() => settingsBus.waits.length === 1);
+        assert(settingsBus.waits[0].ms > 1000 && settingsBus.waits[0].ms <= 1200, 'and that takes its time from the wait');
+        settingsBus.waits.shift()();
+        await reading;
+        assert(restoresOriginal(), 'the restore ends');
+        // An apply that first writes an older undo again: its caller goes on only after the accent write.
+        settingsBus.open = false;
+        yaru.set_string('gtk-theme', 'Yaru-red');
+        readers.write(reachState, JSON.stringify({added: [], undo: {'gtk-theme': {from: 'Yaru-red', to: 'Yaru-dark'}}}));
+        let released = null;
+        await syncReach(yaru, 'blue', () => (released ??= yaru.get_string('accent-color')));
+        assert(released === 'blue' && gtkTheme() === 'Yaru-dark' && !journal().undo,
+            'an apply that undoes something first holds its caller until the new accent is written');
+        await syncReach(yaru, null);
+        settingsBus.open = true;
+        // The same for an undo: until it is stored, the journal has it. An ended apply leaves it to the restore behind it.
+        await write('blue');
+        settingsBus.held = true;
+        await queue._queueAppReach('purple');
+        settingsAnswers('Yaru-purple')();
+        await endWait();
+        await until(() => gtkTheme() === 'Yaru-dark' && settingsBus.waits[0]?.ms === 1000);
+        assert(journal().answer.accents.includes('purple'), 'an undo keeps the answer until dconf has stored it');
+        endApplyWaits();
+        await queue.whenIdle();
+        assert(!settingsBus.waits.length && journal().undo['gtk-theme'].to === 'Yaru-dark',
+            'an ended apply doesn’t wait for that and journals the undo');
+        const lostUndo = reachRead(reachState);
+        const drain = async promise => {
+            let over = false;
+            promise.catch(() => {}).finally(() => (over = true));
+            while (!over) {
+                await until(() => over || settingsBus.waits.length === 1);
+                settingsBus.waits.shift()?.();
+            }
+        };
+        await drain(syncReach(yaru, null));
+        assert(journal().undo['gtk-theme'].to === 'Yaru-dark', 'an undo that still isn’t stored stays journaled');
+        storeHeld();
+        await drain(syncReach(yaru, null));
+        assert(!reachState.query_exists(null), 'and goes once it is');
+        yaru.set_string('gtk-theme', 'Yaru-purple');
+        readers.write(reachState, lostUndo);
+        await syncReach(yaru, null);
+        assert(gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null), 'the next sign-in writes a lost undo again');
+        await write('blue');
+        await write('purple', settingsAnswers('Yaru-purple'));
+        assert(!journal().answer && !journal().undo, 'a stored undo leaves the journal');
+        await write(null);
+        yaru.set_string('icon-theme', 'Adwaita');
+        // A theme restore fails after the Flatpak cleanup: an entry the user adds again is theirs.
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await write('blue');
+        yaru.set_string = (key, value) => value === 'Yaru-wartybrown' ? false : setString.call(yaru, key, value);
+        try {
+            await write(null).catch(() => {});
+        } finally {
+            delete yaru.set_string;
+        }
+        assert(reachState.query_exists(null) && !journal().added.length && !reachFile.query_exists(null),
+            'the Flatpak entries leave the journal once they are removed');
+        const readded = '[Context]\nfilesystems=xdg-config/gtk-4.0:ro;\n';
+        readers.write(reachFile, readded);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-wartybrown' && reachRead(reachFile) === readded && !reachState.query_exists(null),
+            'a Flatpak entry the user adds again stays');
+        readers.write(reachFile, null);
+        // A Flatpak conflict in a restore: its retry leaves a theme and an accent picked during the wait alone.
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await write('blue');
+        readers.write(reachFile, `${reachRead(reachFile)}\n[Environment]\nA=1\n`);
+        holdReach = true;
+        restore = syncReach(yaru, null);
+        await until(() => heldReach.length === 1);
+        readers.write(reachFile, `${reachRead(reachFile)}B=2\n`);
+        holdReach = false;
+        heldReach.shift().resolve();
+        await until(() => settingsBus.waits.length === 1);
+        yaru.set_string('icon-theme', 'Yaru-purple');
+        setString.call(yaru, 'accent-color', 'purple');
+        await endWait();
+        await restore;
+        assert(iconTheme() === 'Yaru-purple' && yaru.get_string('accent-color') === 'purple' && !reachState.query_exists(null),
+            'a retried restore doesn’t repeat what is restored already');
+        yaru.set_string('accent-color', 'red');
+        yaru.set_string('icon-theme', 'Adwaita');
+        readers.write(reachFile, null);
+        // Two earlier answers with different times: each accent is settled at its own.
+        expectSettingsAnswer(yaru, 'blue');
+        settingsBus.clock += 1000000;
+        expectSettingsAnswer(yaru, 'red');
+        const two = syncReach(yaru, null);
+        await until(() => settingsBus.waits.length === 1);
+        assert(settingsBus.waits[0].ms <= 500, 'the first accent’s time is over first');
+        settingsAnswers('Yaru-blue')();
+        await endWait();
+        await until(() => settingsBus.waits.length === 1);
+        assert(iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark', 'its answer is undone then');
+        assert(journal().answer.accents.join() === 'red', 'and a sign-out from here on leaves only the second accent');
+        yaru.set_string('icon-theme', 'Yaru-blue');
+        yaru.set_string('gtk-theme', 'Yaru-red');
+        await endWait();
+        await two;
+        assert(iconTheme() === 'Yaru-blue' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'its theme can be picked during the rest of the wait, and the other answer is undone');
+        yaru.set_string('icon-theme', 'Adwaita');
+        // The same from memory, while the journal can't be read.
+        readers.write(reachState, 'not a journal');
+        expectSettingsAnswer(yaru, 'blue');
+        settingsBus.clock += 1000000;
+        expectSettingsAnswer(yaru, 'red');
+        const twoUnread = syncReach(yaru, null).catch(() => {});
+        await until(() => settingsBus.waits.length === 1);
+        settingsAnswers('Yaru-blue')();
+        await endWait();
+        await until(() => settingsBus.waits.length === 1);
+        assert(iconTheme() === 'Adwaita', 'the first answer is undone from memory');
+        yaru.set_string('icon-theme', 'Yaru-blue');
+        await endWait();
+        await twoUnread;
+        readers.write(reachState, null);
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-blue', 'and its theme can be picked after that');
+        yaru.set_string('icon-theme', 'Adwaita');
+        // dconf is slow to store the first undo: the second answer is still undone on time, so a pick after that stays.
+        for (const unread of [false, true]) {
+            if (unread)
+                readers.write(reachState, 'not a journal');
+            expectSettingsAnswer(yaru, 'blue');
+            settingsBus.clock += 500000;
+            expectSettingsAnswer(yaru, 'red');
+            const slowDconf = syncReach(yaru, null).catch(() => {});
+            await until(() => settingsBus.waits.length === 1);
+            settingsAnswers('Yaru-blue')();
+            settingsBus.held = true;
+            await endWait();
+            await until(() => settingsBus.waits.length === 1);
+            assert(iconTheme() === 'Adwaita' && settingsBus.waits[0].ms <= 500, 'dconf is waited for until the second answer’s time is over');
+            settingsAnswers('Yaru-red')();
+            await endWait();
+            await until(() => settingsBus.waits.length === 1);
+            assert(iconTheme() === 'Adwaita', 'the second answer is undone right then');
+            storeHeld();
+            await slowDconf;
+            yaru.set_string('icon-theme', 'Yaru-red');
+            readers.write(reachState, null);
+            await syncReach(yaru, null);
+            assert(iconTheme() === 'Yaru-red', 'a theme picked after the second answer’s time stays');
+            yaru.set_string('icon-theme', 'Adwaita');
+        }
+        // The same when the write before left something to store.
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await write('blue');
+        settingsBus.held = true;
+        const notStored = syncReach(yaru, null).catch(() => {});
+        for (let i = 0; i < 3; i++)
+            await endWait();
+        await notStored;
+        expectSettingsAnswer(yaru, 'red');
+        settingsBus.clock += 1000000;
+        const storedLate = syncReach(yaru, null).catch(() => {});
+        await until(() => settingsBus.waits.length === 1);
+        assert(settingsBus.waits[0].ms <= 500, 'a write first waits for dconf only until an earlier answer’s time is over');
+        storeHeld();
+        while (!await Promise.race([storedLate.then(() => true), wait(5)]))
+            settingsBus.waits.shift()?.();
+        assert(iconTheme() === 'Yaru-wartybrown' && !reachState.query_exists(null), 'and then ends the restore');
+        yaru.set_string('icon-theme', 'Adwaita');
+        // A stop that is over before the write starts: a theme picked while the journal is read is the user's. One that
+        // is over only during that read can still have been answered.
+        const loadJournal = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'load_contents_async');
+        for (const over of [true, false]) {
+            expectSettingsAnswer(yaru, 'red');
+            settingsBus.clock += over ? 2000000 : 1000000;
+            let read = false;
+            Gio.File.prototype.load_contents_async = function (...args) {
+                if (this.equal(reachState) && !read) {
+                    read = true;
+                    yaru.set_string('icon-theme', 'Yaru-red');
+                    settingsBus.clock += 1000000;
+                }
+                loadJournal.value.apply(this, args);
+            };
+            try {
+                await syncReach(yaru, null);
+            } finally {
+                Object.defineProperty(Gio.File.prototype, 'load_contents_async', loadJournal);
+            }
+            assert(read && iconTheme() === (over ? 'Yaru-red' : 'Adwaita') && !settingsBus.waits.length,
+                over ? 'a theme picked during the journal read is kept' : 'an answer during the journal read is undone');
+            yaru.set_string('icon-theme', 'Adwaita');
+        }
+        // A journal that can't be read is left alone, and the stop is settled without it, by a restore or an apply.
+        for (const accent of [null, 'blue']) {
+            readers.write(reachState, 'not a journal');
+            expectSettingsAnswer(yaru, 'red');
+            let readError = null;
+            await write(accent, settingsAnswers('Yaru-red')).catch(e => (readError = e));
+            assert(readError instanceof SyntaxError && iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark' &&
+                yaru.get_string('accent-color') === 'red' && reachRead(reachState) === 'not a journal',
+            'a stopped portal is settled when the journal can’t be read');
+            readers.write(reachState, null);
+        }
+        // An accent that couldn't be written isn't answered: its theme is the user's. What the portal sent is.
+        const refuseAccent = async (accent, portal, during = null) => {
+            yaru.set_string = (key, value) => key === 'accent-color' ? false : setString.call(yaru, key, value);
+            try {
+                const refusedWrite = syncReach(yaru, accent, null, null, portal).then(() => false, () => true);
+                if (during) {
+                    await until(() => settingsBus.waits.length === 1, 'the portal color must be waited for');
+                    during();
+                    settingsBus.waits.shift()();
+                }
+                assert(await refusedWrite, 'a refused accent is reported');
+            } finally {
+                delete yaru.set_string;
+            }
+        };
+        await refuseAccent('blue', null);
+        assert(!journal().answer, 'a refused accent isn’t a pending answer');
+        yaru.set_string('icon-theme', 'Yaru-blue');
+        await syncReach(yaru, null);
+        assert(iconTheme() === 'Yaru-blue' && !reachState.query_exists(null), 'its theme can be picked');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        await refuseAccent('blue', announcement('teal', 10), () => {
+            assert(journal().answer.accents.join() === 'teal', 'only the portal color can be answered');
+            settingsAnswers('Yaru-prussiangreen')();
+        });
+        assert(iconTheme() === 'Yaru-wartybrown' && gtkTheme() === 'Yaru-dark' && !journal().answer,
+            'the answer to the portal color is undone after a refused accent');
+        await syncReach(yaru, null);
+        await write('blue');
+        await refuseAccent(null, null);
+        assert(!journal().answer && iconTheme() === 'Yaru-blue' && journal().iconTheme.original === 'Yaru-wartybrown',
+            'a refused original accent keeps the journal without a pending answer');
+        await write(null);
+        // An unset icon set that is the accent's already isn't written, so the answer is undone to unset.
+        yaru.reset('icon-theme');
+        await write('orange', settingsAnswers('Yaru'));
+        assert(iconTheme() === 'Yaru' && yaru.get_user_value('icon-theme') === null,
+            'an unset icon theme stays unset when it is the accent’s already');
+        await write(null);
+        assert(yaru.get_user_value('icon-theme') === null && !reachState.query_exists(null), 'and after the restore');
+        yaru.set_string('icon-theme', 'Adwaita');
+        // Two stops before a write: the second saw the answer to the first.
+        expectSettingsAnswer(yaru, 'blue');
+        settingsAnswers('Yaru-blue')();
+        expectSettingsAnswer(yaru, 'red');
+        await write(null, settingsAnswers('Yaru-red'));
+        assert(iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+            'the second of two stops doesn’t put the answer to the first back');
+        // Settings doesn't answer while the GTK theme isn't a Yaru theme.
+        yaru.set_string('gtk-theme', 'Adwaita');
+        expectSettingsAnswer(yaru, 'red');
+        yaru.set_string('gtk-theme', 'Yaru-dark');
+        await syncReach(yaru, null);
+        assert(!settingsBus.waits.length, 'a stop without a Yaru GTK theme isn’t waited for');
+
+        // The ended apply's time is over first: the stop's record keeps the theme from before both answers, whether the
+        // stop's answer comes before the write or during its wait.
+        for (const early of [true, false]) {
+            yaru.set_string('icon-theme', 'Adwaita');
+            yaru.set_string('gtk-theme', 'Yaru-dark');
+            await write('teal');
+            await ended('blue');
+            settingsAnswers('Yaru-blue')();
+            settingsBus.clock += 1000000;
+            expectSettingsAnswer(yaru, 'red');
+            settingsBus.clock += 1000000;
+            if (early)
+                settingsAnswers('Yaru-red')();
+            await write(null, early ? () => {} : settingsAnswers('Yaru-red'));
+            assert(iconTheme() === 'Adwaita' && gtkTheme() === 'Yaru-dark' && !reachState.query_exists(null),
+                'a stop that saw the answer to an ended apply doesn’t put that answer back');
+        }
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        // A Flatpak conflict in that restore: its retry doesn't wait for the same answer again.
+        await syncReach(yaru, 'red');
+        readers.write(reachFile, `${reachRead(reachFile)}\n[Environment]\nA=1\n`);
+        expectSettingsAnswer(yaru, 'red');
+        holdReach = true;
+        restore = syncReach(yaru, null);
+        await until(() => heldReach.length === 1);
+        readers.write(reachFile, `${reachRead(reachFile)}B=2\n`);
+        holdReach = false;
+        heldReach.shift().resolve();
+        await endWait();
+        let retried = false;
+        restore.then(() => (retried = true));
+        await until(() => retried || settingsBus.waits.length);
+        assert(retried && !reachState.query_exists(null) && !settingsBus.waits.length,
+            'the retry after a Flatpak conflict finishes without a second wait');
+        readers.write(reachFile, null);
+
+        // The user returned to the original accent before the restore: its theme isn't an answer to anything.
+        yaru.set_string('icon-theme', 'Adwaita');
+        await write('teal');
+        await ended('blue');
+        yaru.set_string('accent-color', 'red');
+        await write(null, () => yaru.set_string('icon-theme', 'Yaru-red'));
+        assert(iconTheme() === 'Yaru-red' && !reachState.query_exists(null),
+            'the theme of an accent that wasn’t written is the user’s pick');
+        // A theme reset to a default that resolves to the answer isn't one: Settings stores its answer.
+        yaru.set_string('icon-theme', 'Yaru-custom');
+        yaru.set_string('gtk-theme', 'Yaru-dark');
+        await write('orange', () => yaru.reset('icon-theme'));
+        assert(yaru.get_user_value('icon-theme') === null, 'a theme reset during the wait stays reset');
+        await write(null);
+        yaru.set_string('icon-theme', 'Adwaita');
+        // Dark Style picked after the apply was ended: what Settings writes for it is the user's, not a late answer.
+        yaru.set_string('gtk-theme', 'Yaru');
+        await write('blue');
+        await ended('red');
+        yaru.set_string('color-scheme', 'prefer-dark');
+        settingsAnswers('Yaru-red-dark')();
+        let darkRestored = false;
+        syncReach(yaru, null).then(() => (darkRestored = true));
+        await until(() => darkRestored || settingsBus.waits.length);
+        assert(darkRestored && !settingsBus.waits.length, 'a style change drops the ended apply’s answer');
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Yaru-red-dark' && !reachState.query_exists(null),
+            'the dark themes written for the style stay, and only the GTK theme’s accent is restored');
+        yaru.reset('color-scheme');
+        yaru.set_string('gtk-theme', 'Yaru-dark');
+        yaru.set_string('icon-theme', 'Adwaita');
+
+        // The accent already matches, and the user changes it during the journal write: ours is a change after all.
+        yaru.set_string('accent-color', 'blue');
+        settingsBus.onJournal = () => {
+            settingsBus.onJournal = null;
+            yaru.set_string('accent-color', 'pink');
+        };
+        await write('blue', settingsAnswers('Yaru-blue'));
+        assert(gtkTheme() === 'Yaru-dark' && iconTheme() === 'Adwaita' && journal().accent === 'pink',
+            'an accent picked during the journal write is the original, and the answer to ours is undone');
+        await write(null);
+        assert(yaru.get_string('accent-color') === 'pink' && !reachState.query_exists(null), 'the picked accent comes back');
+        yaru.reset('accent-color');
+        yaru.set_string('icon-theme', 'Yaru-wartybrown');
+        yaru.reset('gtk-theme');
+        settingsBus.open = false;
+
+        holdReach = true;
+        removeTree(reachDirectory.get_child('flatpak'));
+        print('Yaru app reach: PASS (accent variants, dark suffix, installed sets, legacy journals, reload alias, failed writes, and Ubuntu Settings answers)');
+    }
 
     const adwaita = reachDirectory.resolve_relative_path('icons/Adwaita');
     const tintManifest = adwaita.get_child('.andromeda-tint');
@@ -3087,6 +5206,10 @@ try {
     assert(!next._applyId && !next._applyRetryId && !next._pendingWork.size &&
         !reachFile.query_exists(null) && !reachState.query_exists(null) && reachSettings.accent === 'red',
     'disable must release queued idle promises and settle only after complete undo');
+    for (const toolkit of ['gtk-3.0', 'gtk-4.0']) {
+        for (const name of [WINDOW_FILE, ...WINDOW_GLYPH_FILES])
+            assert(!reachDirectory.resolve_relative_path(`${toolkit}/${name}`).query_exists(null), `disable removes ${toolkit}/${name}`);
+    }
     assert(reachRead(folder) === 'user folder' && !computer.get_parent().query_exists(null) &&
         !documents.query_exists(null) && !tintManifest.query_exists(null),
     'disable removes manifested icons and empty directories while preserving the user override');
@@ -3691,7 +5814,11 @@ print('battery attachment: PASS (late child, charging chip, destruction, replace
 // Run the real Stash settings wiring and deferred save with memory-only settings.
 const toteSource = read('features/tote.js');
 class ToteMenu {
-    constructor() { this.rows = []; this.actor = {hide() {}}; }
+    constructor() {
+        this.rows = [];
+        this.actor = {hide() {}};
+        this.box = {add_style_class_name: name => { this.styleClass = name; }};
+    }
     connectObject() {}
     disconnectObject() {}
     addAction(label, callback) { this.rows.push({label, callback}); }
@@ -3700,18 +5827,32 @@ class ToteMenu {
     close(options) { this.isOpen = false; this.closedImmediately = options.animate === false; }
     destroy() { this.destroyed = true; }
 }
+class ToteMenuItem {
+    constructor(label, icon) { Object.assign(this, {label, icon}); }
+    connect(_event, callback) { this.callback = callback; }
+}
+function stashAnchor(width, height, parent = null) {
+    return {get_parent: () => parent, get_transformed_extents: () => ({
+        get_x: () => 0, get_y: () => 0, get_width: () => width, get_height: () => height,
+    })};
+}
 const copiedToteImages = [];
 const makeToteFeature = new Function('isUserSession', 'GLib', 'Gio', 'PopupMenu', 'St', 'Main', 'quickShareAvailable', 'shareWithQuickShare',
-    'downloadStatus', 'isDownloadPlaceholder', 'PARTIAL_DOWNLOAD_SOURCE', 'partialDownloadSuffix',
-    'GdkPixbuf', 'cancelImage', 'withImageFallback', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback',
+    'downloadStatus', 'isDownloadPlaceholder', 'PARTIAL_DOWNLOAD_SOURCE', 'partialDownloadSuffix', 'addSoftShadow', 'clearableItems', 'insertPin',
+    'fileVersion', 'freshRecents', 'insertRecent', 'MAX_RECENT_AGE', 'MAX_RECENTS', 'rememberDismissedVersion',
+    'THUMBNAIL_WIDTH', 'THUMBNAIL_HEIGHT', 'setToteDownloadSink', 'GdkPixbuf', 'cancelImage', 'withImageFallback',
+    'decodeImage', 'pixbufFromImage', 'streamPixbufFallback',
     toteSource.slice(toteSource.indexOf('const MAX_METADATA_REQUESTS')).replace('export class', 'return class'))
-    .bind(null, isUserSession, GLib, Gio, {PopupMenu: ToteMenu, PopupSeparatorMenuItem: class { constructor() { this.label = 'separator'; } }},
+    .bind(null, isUserSession, GLib, Gio, {PopupMenu: ToteMenu, PopupImageMenuItem: ToteMenuItem,
+        PopupSeparatorMenuItem: class { constructor() { this.label = 'separator'; } }},
         {Side: {TOP: 0}, ClipboardType: {CLIPBOARD: 1},
             Clipboard: {get_default: () => ({set_content: (...args) => copiedToteImages.push(args)})}},
         {uiGroup: {add_child() {}}}, quickShareAvailable, shareWithQuickShare,
-        downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE, partialDownloadSuffix);
+        downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE, partialDownloadSuffix, () => {}, clearableItems, insertPin,
+        fileVersion, freshRecents, insertRecent, MAX_RECENT_AGE, MAX_RECENTS, rememberDismissedVersion,
+        THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT, setToteDownloadSink);
 const ToteFeature = makeToteFeature(GdkPixbuf, cancelImage);
-const toteValues = new Map([['tote-pinned', ['file:///old-pin']], ['tote-recent', []]]);
+const toteValues = new Map([['tote-pinned', ['file:///old-pin']], ['tote-recent', []], ['tote-dismissed', []]]);
 const toteSignals = new Map();
 const toteSettings = {get_strv: key => [...toteValues.get(key)],
     set_strv(key, value) {
@@ -3750,7 +5891,138 @@ assert(tote._pinned[0] === 'file:///pending-before-load' &&
     toteValues.get('tote-pinned')[0] === 'file:///pending-before-load',
     'a persisted-state reload must flush pending mutations before reading');
 await until(() => !tote._saveId);
-print('Stash saves: PASS (preview-only refresh, pending pins/downloads, batching, flush before reload)');
+{
+    const queries = [];
+    const now = tote._now();
+    const info = new Gio.FileInfo();
+    info.set_file_type(Gio.FileType.REGULAR);
+    Object.assign(tote, {_serial: 0, _pending: new Map(), _metadataRequests: new Map(), _dismissedVersions: new Map(),
+        _pinRequests: new Map(), _pinOrder: new Map(), _now: () => now,
+        _query(_file, accept) { queries.push(accept); }, _glow() {}, _metadata() {}});
+    const captures = ['file:///first.png', 'file:///second.png'];
+    for (const uri of captures)
+        tote._add(Gio.File.new_for_uri(uri), 'screenshot');
+    queries.pop()(info);
+    queries.pop()(info);
+    tote._load();
+    assert(tote._recent.slice(0, 2).map(({uri}) => uri).join() === captures.toReversed().join() &&
+        toteValues.get('tote-recent')[0] === `screenshot:${now}:${captures[1]}`,
+    'same-second captures keep arrival order across a save and reload with the original encoding');
+    await until(() => !tote._saveId);
+    delete tote._metadata;
+    delete tote._query;
+}
+print('Stash saves: PASS (preview-only refresh, batching, flush before reload, same-second captures)');
+
+{
+    const values = new Map([['tote-dismissed', ['invalid', '42:0:5:https://example.test/file',
+        ...Array.from({length: 101}, (_, i) => `42:0:5:file:///old-${i}`), '42:0:file:///missing-size']]]);
+    const settings = {get_strv: key => values.get(key) ?? [], set_strv: (key, value) => values.set(key, value), set_int64() {}};
+    const file = Gio.File.new_for_path('/tmp/Download: report.pdf');
+    const uri = file.get_uri();
+    const info = new Gio.FileInfo();
+    info.set_file_type(Gio.FileType.REGULAR);
+    info.set_size(48);
+    info.set_attribute_uint64('time::modified', 42);
+    info.set_attribute_uint32('time::modified-usec', 123);
+    const completion = {id: 'original', name: file.get_basename(), path: file.get_path(), state: 'done', received: 48, total: 48};
+    // Run the input setup from enable() with the Shell UI and D-Bus stubbed out.
+    const startInputs = new Function('setToteDownloadSink', toteSource.match(
+        /^        this\._load\(\);\n        this\._watchSources\(\);[\s\S]*?(?=^        this\._expiryId =)/mu)[0]);
+    const start = () => {
+        const stash = new ToteFeature({}, settings);
+        const actor = {disconnectObject() {}, destroy() {}, remove_action() {}};
+        Object.assign(stash, {
+            _enabled: true, _serial: 0, _stats: {saves: 0}, _cancellable: new Gio.Cancellable(),
+            _pending: new Map(), _metadataRequests: new Map(), _records: new Map(), _doneDownloads: new Set(),
+            _completedDownloadUris: new Set(), _failedDownloads: new Map(), _closingContexts: new Map(),
+            _monitors: new Map(), _pinMonitors: new Map(), _queryQueue: [], _thumbnailQueue: [], _shelfThumbnails: new Map(),
+            _downloads: new DownloadStore(() => stash._syncDownloadTerminals(stash._downloads.items())),
+            _query(_file, accept) { accept(info); },
+            _metadata() { this._records.set(uri, {modified: '42:123', size: info.get_size()}); },
+            _syncPinMonitors() {}, _queueRefresh() {}, _glow() {},
+            _surface: {disable() {}}, _tooltip: {disable() {}}, _menuKeys: actor, _panel: {...actor, menu: {...actor, actor}}, _trayMenu: {...actor, actor},
+            _contextAnchor: actor, _manager: {removeMenu() {}}, _unregisterPanelMenus() {},
+            _signals: [], _dbus: {unexport() {}}, _closeDownloadBus() {}, _disconnectGeometry() {},
+            _watchSources() {}, _syncPartialDownloads() {}, _openDownloadBus() {},
+        });
+        startInputs.call(stash, setToteDownloadSink);
+        return stash;
+    };
+    const unregister = registerToteDownloadPublisher(() => publishToteDownloads('browser', [completion]));
+    let stash;
+    try {
+        stash = start();
+        assert(stash._dismissedVersions.size === 100 &&
+            stash._dismissedVersions.keys().next().value === 'file:///old-1', 'loading keeps only the newest 100 valid dismissals');
+        assert(stash._recent[0]?.uri === uri, 'the original completion appears before Clear');
+        stash._clear();
+        assert(stash._saveId && !stash._recent.length, 'Clear queues its save and removes the completion');
+        stash.disable();
+        assert(values.get('tote-dismissed').at(-1) === `42:123:48:${uri}` && !values.get('tote-recent')?.length,
+            'disabling before the timer flushes Clear with the new dismissal');
+
+        stash = start();
+        stash._add(file, 'download', {metadata: info});
+        assert(!stash._recent.length && !stash._visibleDownloads().length,
+            'after re-enable the same browser completion and folder event stay cleared');
+        info.set_size(96);
+        publishToteDownloads('browser', [{...completion, id: 'replacement', received: 96, total: 96}]);
+        assert(stash._recent[0]?.uri === uri, 'a different version of the file appears at the same URI');
+    } finally {
+        unregister();
+        if (stash?._enabled)
+            stash.disable();
+    }
+    print('Stash dismissed versions: PASS (Clear, disable, reload, replay and replacement)');
+}
+
+{
+    const stash = new ToteFeature({}, {});
+    const queries = [];
+    const [first, second, third, renamed] = ['first', 'second', 'third', 'renamed'].map(name => `file:///${name}`);
+    Object.assign(stash, {_pinned: [], _pinOrder: new Map(), _pinRequests: new Map(), _metadataRequests: new Map(), _serial: 0,
+        _query(_file, accept) { queries.push(accept); }, _metadata() {}, _save() {}});
+    for (const uri of [first, second, third, third])
+        stash._pinUri(uri);
+    queries[2]({});
+    assert(!stash._pinned.length, 'a superseded pin query cannot validate a newer request');
+    queries[3]({});
+    queries[1]({});
+    assert(stash._pinned.join() === [third, second].join(), 'newer validated pins go first when queries finish out of order');
+    stash._pinUri(third);
+    stash._pin(third);
+    stash._renamePin(second, renamed);
+    queries[4]({});
+    queries[0]({});
+    assert(stash._pinned.join() === [renamed, first].join(), 'a rename retains the pin order and unpinning cancels an in-flight re-pin');
+    print('Stash pin order: PASS (out-of-order queries, re-pinning, renaming and unpinning)');
+}
+
+{
+    const stash = new ToteFeature({}, {});
+    const pinned = 'file:///pinned';
+    const shot = 'file:///screenshot.png';
+    const completed = 'file:///complete.txt';
+    const rows = [
+        {order: 1, state: 'active', uri: 'file:///active'},
+        {order: 2, state: 'paused', uri: 'file:///paused'},
+        {order: 3, state: 'failed', uri: 'file:///failed'},
+        {order: 4, state: 'done', uri: completed},
+    ];
+    let saved = false;
+    Object.assign(stash, {
+        _pinned: [pinned], _recent: [pinned, shot].map(uri => ({uri})),
+        _downloads: {items: () => rows}, _failedDownloads: new Map([[3, Infinity]]),
+        _records: new Map(), _dismissedVersions: new Map(),
+        _pending: new Map([[completed, {completion: true, completionOrders: new Set([4])}]]),
+        _doneDownloads: new Set([4]), _save() { saved = true; }, _queueRefresh() {},
+    });
+    stash._clear();
+    assert(saved && stash._recent.map(item => item.uri).join() === pinned && !stash._pending.has(completed) &&
+        stash._visibleDownloads().map(item => item.order).join() === '2,1,3',
+    'Clear preserves pinned, active, paused and failed rows and dismisses a pending completed download');
+}
 
 {
     const directory = Gio.File.new_for_path('/tmp/stash-downloads');
@@ -3766,7 +6038,7 @@ print('Stash saves: PASS (preview-only refresh, pending pins/downloads, batching
     const directoryInfo = new Gio.FileInfo();
     directoryInfo.set_file_type(Gio.FileType.DIRECTORY);
     Object.assign(downloads, {
-        _enabled: true, _serial: 0, _lastSeen: 0, _pending: new Map(), _pinRequests: new Map(), _metadataRequests: new Map(),
+        _enabled: true, _serial: 0, _lastSeen: 0, _pending: new Map(), _pinRequests: new Map(), _pinOrder: new Map(), _metadataRequests: new Map(),
         _doneDownloads: new Set(), _completedDownloadUris: new Set(), _failedDownloads: new Map(), _now: () => now,
         _recent: [{uri: 'file:///newer.txt', type: 'download', added: now}, old], _pinned: [],
         _downloads: new DownloadStore(rowsChanged => downloads._downloadsChanged(rowsChanged)),
@@ -3775,8 +6047,10 @@ print('Stash saves: PASS (preview-only refresh, pending pins/downloads, batching
         _sources: [{file: directory, type: 'download'}], _monitors: new Map(),
         _closingContexts: new Map(), _contextAnchor: {set_position() {}, set_size() {}},
         _manager: {addMenu() {}, removeMenu() {}}, _records: new Map(), _surface: {disarm() {}, _queuePointer() {}},
+        _dismissedVersions: new Map(),
         _panel: {menu: {isOpen: false, close() { this.isOpen = false; }}},
-        _downloadBlock: {}, _rows: new Map(), _previews: new Map(), _settings: {get_boolean: () => true},
+        _pinBlock: {}, _captureBlock: {}, _downloadBlock: {}, _shelfPanel: {sync() {}}, _syncShelfSections() {},
+        _rows: new Map(), _previews: new Map(), _settings: {get_boolean: () => true},
         _query(target, accept, shouldStart) {
             if (target.equal(directory))
                 accept(directoryInfo);
@@ -3809,7 +6083,7 @@ print('Stash saves: PASS (preview-only refresh, pending pins/downloads, batching
     assert(downloads._recent.at(-1) === old && !glows, 'scans and monitor events leave an existing recent in place');
     await until(() => !downloads._refreshId);
 
-    downloads._context(uri, {get_transformed_position: () => [0, 0], get_transformed_size: () => [32, 32]});
+    downloads._context(uri, stashAnchor(32, 32));
     const context = downloads._contextMenu;
     const refreshesWithMenu = fullRefreshes;
     const transfer = {id: 'receive', name: 'Received file.txt', received: 24, total: 48, state: 'active'};
@@ -3976,7 +6250,26 @@ print('Stash saves: PASS (preview-only refresh, pending pins/downloads, batching
             glows === beforeGlows + 1 && previewDrops.length === beforeDrops,
         `${label} adds a non-empty file as an ordinary recent`);
     }
-    await until(() => !downloads._saveId);
+    downloads._pinned = ['file:///kept-pin.txt'];
+    downloads._records.set(uri, {modified: `${now - 1}:0`, size: info.get_size()});
+    downloads._clear();
+    monitorAdd(file);
+    queries.shift()(info);
+    downloads._downloads.setSource('browser', [done]);
+    await until(() => !downloads._refreshId);
+    assert(!rows.some(row => row.uri === uri), 'a browser replay stays hidden while its dismissed path is checked');
+    queries.shift()(info);
+    await until(() => !downloads._refreshId);
+    assert(!rows.some(row => row.uri === uri) && !previews.includes(uri) && !downloads._recent.length,
+        'Clear survives monitor and browser replays of the same version');
+    downloads._downloads.removeSource('browser');
+    downloads._downloads.setSource('browser', [done]);
+    const newer = info.dup();
+    newer.set_attribute_uint32('time::modified-usec', 1);
+    queries.shift()(newer);
+    await until(() => !downloads._refreshId && !downloads._saveId);
+    assert(rows[0]?.uri === uri && rows[0].order === undefined && previews.includes(uri),
+        'a new file version at the dismissed path appears as a recent file row');
 }
 print('Stash downloads: PASS (D-Bus and rename completions, ordinary arrivals, partial removal, trailing reads)');
 
@@ -4033,12 +6326,16 @@ print('Stash downloads: PASS (D-Bus and rename completions, ordinary arrivals, p
     const removed = 'file:///removed.mp4';
     const generated = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, 256, 192);
     generated.fill(0x000000ff);
-    const checks = [], generations = [], saves = [], failures = [];
+    const checks = [], generations = [], saves = [], failures = [], dimensions = [];
     let refreshes = 0;
     const cancellable = new Gio.Cancellable();
     // Keep real file reads while asserting the helper gets the legacy thumbnail box.
     const ThumbnailToteFeature = makeToteFeature(GdkPixbuf, cancelImage, withImageFallback,
         async (file, width, token, options) => {
+            if (options.mode === 'info') {
+                dimensions.push(file.get_uri());
+                return {recognized: true, width: 208, height: 69};
+            }
             assert(token === cancellable && width === 208 && options.height === 160 &&
                 options.mode === 'box' && !options.orient, 'Stash sends original thumbnail dimensions and orientation to the helper');
             const [bytes] = await io(file, 'load_bytes_async', 'load_bytes_finish', token);
@@ -4049,7 +6346,7 @@ print('Stash downloads: PASS (D-Bus and rename completions, ordinary arrivals, p
     const thumbnails = new ThumbnailToteFeature({}, {});
     Object.assign(thumbnails, {_enabled: true, _cancellable: cancellable, _records: new Map(),
         _pinned: [recording, broken, cachedFailure, removed], _recent: [],
-        _thumbnailQueue: [], _thumbnailsActive: 0, _stats: {thumbnailPeak: 0},
+        _thumbnailQueue: [], _thumbnailsActive: 0, _shelfThumbnails: new Map(), _stats: {thumbnailPeak: 0},
         _queueRefresh() { refreshes++; },
         _thumbnailFactory: {
             can_thumbnail(uri, mime, mtime) {
@@ -4074,6 +6371,7 @@ print('Stash downloads: PASS (D-Bus and rename completions, ordinary arrivals, p
     info.set_file_type(Gio.FileType.REGULAR);
     info.set_content_type('video/mp4');
     info.set_display_name('Recording');
+    info.set_size(512);
     info.set_icon(new Gio.ThemedIcon({name: 'video-x-generic'}));
     info.set_attribute_uint64('time::modified', 42);
     info.set_attribute_uint32('time::modified-usec', 123);
@@ -4135,6 +6433,7 @@ print('Stash downloads: PASS (D-Bus and rename completions, ordinary arrivals, p
             return load(request);
         };
         thumbnails._pinned = cases.map(([uri]) => uri);
+        thumbnails._recent = [{uri: image.get_uri(), type: 'screenshot'}];
         for (const [uri, metadata] of cases)
             thumbnails._metadata(uri, metadata);
         await until(() => thumbnails._thumbnailsActive === 0);
@@ -4152,14 +6451,49 @@ print('Stash downloads: PASS (D-Bus and rename completions, ordinary arrivals, p
         assert(!thumbnails._thumbnailQueue.length && requests.length === cases.length &&
             cases.every(([uri]) => requests.includes(uri) && !thumbnails._records.get(uri).loading),
             'Stash completes each cache fallback in its original queue slot');
+        const {captureSource} = thumbnails._records.get(image.get_uri());
+        assert(dimensions.length === 1 && dimensions[0] === image.get_uri() &&
+            captureSource.width === 208 && captureSource.height === 69,
+            'Stash reads native capture dimensions before publishing the small preview');
     } finally {
         for (const file of [image, corrupt, directory]) {
             if (file.query_exists(null))
                 file.delete(null);
         }
     }
+
+    thumbnails._panel = {menu: {isOpen: true}};
+    preview.thumbnails.set('-large', directory.get_child('missing.png').get_path());
+    const showRecording = () => thumbnails._syncShelfThumbnails([{uri: recording}], [{width: 348, height: 150, pixelScale: 1}]);
+    const generate = () => thumbnails._generateThumbnail(recording, preview, cancellable, () => true);
+    let attempts = 0;
+    for (const generateFirst of [false, true]) {
+        let complete;
+        thumbnails._loadShelfThumbnail = () => {
+            attempts++;
+            return new Promise((resolve, reject) => {
+                complete = generateFirst ? () => reject(new Error('Decode failed')) : () => resolve(null);
+            });
+        };
+        showRecording();
+        const shelf = thumbnails._shelfThumbnails.get(recording);
+        assert(shelf.queued && !shelf.pixbuf, 'Stash queues the larger decode while showing the small preview');
+        if (generateFirst)
+            await generate();
+        complete();
+        await until(() => thumbnails._thumbnailsActive === 0);
+        const beforeRefresh = attempts;
+        showRecording();
+        showRecording();
+        assert(!shelf.queued && attempts === beforeRefresh, 'a failed sharp decode is released without retrying on refresh');
+        if (!generateFirst)
+            await generate();
+        assert(shelf.pixbuf === generated && preview.pixbuf.width === 208,
+            'a generated thumbnail reaches the shelf even if the sharp decode fails, with a small preview kept separately');
+        thumbnails._clearShelfThumbnails();
+    }
 }
-print('Stash video thumbnails: PASS (cache selection and fallback, generation, removal, queue completion)');
+print('Stash video thumbnails: PASS (cache fallback, generation, removal, sharp decode failure and recovery)');
 
 // Run the real context menu and metadata mapping against local and remote records.
 const stashDirectory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-stash-menu-XXXXXX'));
@@ -4170,7 +6504,9 @@ let stashPanelClosed = false;
 Object.assign(tote, {_surface: {disarm() {}}, _closingContexts: new Map(), _manager: {addMenu() {}, removeMenu() {}},
     _contextAnchor: {set_position() {}, set_size() {}},
     _panel: {menu: {close(options) { stashPanelClosed = options.animate === false; }}}});
-const stashRowButton = {get_transformed_position: () => [0, 0], get_transformed_size: () => [32, 32]};
+const stashRow = stashAnchor(80, 32);
+const stashRowButton = stashAnchor(32, 32, stashRow);
+stashRow._tote = {button: stashRowButton};
 setQuickShareEntry({busy: () => false, share(selection) {
     assert(!tote._contextMenu && stashPanelClosed, 'Stash closes its context and panel before sharing');
     stashShares.push(selection); return true;
@@ -4189,6 +6525,7 @@ try {
         tote._records.set(uri, {modified: '0:0', loading: true});
         const info = new Gio.FileInfo();
         info.set_file_type(type); info.set_content_type(mime); info.set_display_name('share.txt');
+        info.set_size(4);
         info.set_icon(new Gio.ThemedIcon({name: 'text-x-generic'}));
         tote._metadata(uri, info);
         assert(tote._records.get(uri).type === type, 'Stash metadata retains the file type for menu eligibility');
@@ -4197,9 +6534,12 @@ try {
         const copy = menu.rows.findIndex(row => row.label === (mime === 'image/png' ? 'Copy image' : 'Copy'));
         const share = menu.rows.findIndex(row => row.label === 'Send to nearby device…');
         assert((share >= 0) === present && copy >= 0, 'Stash sharing requires an available feature and a local regular file');
+        assert(menu.styleClass === 'chromeos-tote-item-menu' && !menu.rows.some(row => row.label === 'separator') &&
+            menu.rows.at(-1).label === 'Unpin', 'the pinned item menu has its own surface and no Remove group');
         if (present) {
-            assert(share === copy + 2 && menu.rows[share - 1].label === 'separator' &&
-                menu.rows[share + 1].label === 'separator', 'Stash sharing has its own group after Copy or Copy image');
+            assert(share === copy + 1 && menu.rows[share + 1].label === 'Unpin' &&
+                menu.rows[share].icon.get_file().get_basename() === 'andromeda-quick-share-symbolic.svg',
+            'Stash sharing follows Copy or Copy image with its symbolic icon');
             stashPanelClosed = false;
             await menu.rows[share].callback();
             assert(menu.closedImmediately && stashShares.at(-1).paths[0] === stashFile.get_path(),
@@ -4209,8 +6549,35 @@ try {
     assert(stashShares.length === 2, 'both file and image menus dispatch through the entry');
     setQuickShareEntry({busy: () => false, share() { throw new Error('unexpected share'); }});
     tote._records.delete(stashUri);
+    tote._pinned = [];
+    const anchorWidths = [];
+    tote._contextAnchor.set_size = width => anchorWidths.push(width);
     tote._context(stashUri, stashRowButton);
+    tote._context(stashUri, stashAnchor(24, 24, {}));
+    assert(anchorWidths.join() === '80,24', 'the drag surface open button resolves to the whole row and More keeps its own anchor');
     assert(!tote._contextMenu.rows.some(row => row.label === 'Send to nearby device…'), 'Stash hides sharing until metadata is known');
+    assert(tote._contextMenu.rows.map(row => row.label).join(', ') === 'Show in folder, Copy, Pin, separator, Remove',
+        'Unpinned item menus have one separator before Remove');
+
+    const previous = tote._contextMenu;
+    tote._queueContextClose();
+    assert(previous.isOpen && tote._contextCloseId, 'closing the panel defers the item menu close');
+    tote._context(stashUri, stashRowButton);
+    const replacement = tote._contextMenu;
+    await until(() => !tote._contextCloseId);
+    assert(replacement.isOpen, 'the deferred close leaves a replacement menu open');
+    tote._queueContextClose();
+    assert(replacement.isOpen, 'the current menu stays open until the idle');
+    await until(() => replacement.destroyed);
+
+    const info = stashFile.query_info('standard::type,standard::size,time::modified,time::modified-usec',
+        Gio.FileQueryInfoFlags.NONE, null);
+    tote._recent = [{uri: stashUri, type: 'download', added: tote._now()}];
+    tote._context(stashUri, stashRowButton);
+    tote._contextMenu.rows.at(-1).callback();
+    tote._add(stashFile, 'download', {metadata: info});
+    assert(!tote._recent.length && stashFile.query_exists(null), 'Remove leaves the file and blocks its late monitor event');
+    await until(() => !tote._saveId);
 } finally {
     setQuickShareEntry(null);
     tote._closeContext();
@@ -4218,7 +6585,7 @@ try {
     stashFile.delete(null);
     stashDirectory.delete(null);
 }
-print('Stash menus: PASS (file/image groups, local regular files, feature availability, close before share)');
+print('Stash menus: PASS (file/image groups, sharing, deferred close, Remove replay)');
 
 // Fake the D-Bus and HID++ transports. The real model owns the shared proxies and
 // fans out changes, including initialization after subscribers come and go.

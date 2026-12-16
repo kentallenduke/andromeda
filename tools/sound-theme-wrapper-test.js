@@ -30,7 +30,8 @@ function fileOperations(callback) {
     const operations = [];
     const prototype = Object.getPrototypeOf(file(root));
     const originals = new Map();
-    for (const name of ['load_contents', 'query_exists', 'replace_contents', 'replace', 'delete', 'make_symbolic_link', 'copy']) {
+    for (const name of ['load_contents', 'query_exists', 'query_info', 'replace_contents', 'replace',
+        'delete', 'make_symbolic_link', 'copy', 'set_attributes_from_info']) {
         const original = prototype[name];
         originals.set(name, original);
         prototype[name] = function (...args) {
@@ -145,6 +146,7 @@ function fixture(theme = 'andromeda-os', original = '', defaultTheme = 'andromed
 
 async function customSync(wrapper, change) {
     let timeout;
+    let operations;
     const sync = wrapper.sync;
     try {
         await new Promise((resolve, reject) => {
@@ -154,10 +156,9 @@ async function customSync(wrapper, change) {
                 return GLib.SOURCE_REMOVE;
             });
             wrapper.sync = function (...args) {
-                const result = sync.apply(this, args);
+                operations = fileOperations(() => sync.apply(this, args));
                 if (!this._customIdle)
                     resolve();
-                return result;
             };
             if (simulatedMonitor)
                 wrapper._customMonitor.emit('changed', file(`${root}/sounds/__custom/index.theme`), null, Gio.FileMonitorEvent.CHANGED);
@@ -168,6 +169,7 @@ async function customSync(wrapper, change) {
         if (timeout)
             GLib.source_remove(timeout);
     }
+    return operations;
 }
 
 try {
@@ -441,17 +443,66 @@ try {
     }
     const owner = fixture();
     owner.enable();
-    const Feature = new Function('Meta', 'global', 'ShellSounds', 'soundThemeWrapper', 'disposeSoundTheme',
+    const volumeKey = 'volume-sound-enabled';
+    const volumeEvent = 'audio-volume-change';
+    const marker = `${wrapped}/${volumeEvent}.disabled`;
+    const resolveVolume = () => themeSoundPath(volumeEvent, owner.sound.theme);
+    const baseVolume = `${root}/sounds/andromeda-os/stereo/${volumeEvent}.oga`;
+    write(baseVolume, 'base volume sound');
+    const subprocessCalls = [];
+    const spawn = (argv, flags) => subprocessCalls.push([argv, flags, resolveVolume()]);
+    const subprocess = {new: spawn};
+    let sets = 0;
+    const set = owner.wrapper.set.bind(owner.wrapper);
+    owner.wrapper.set = (client, overrides) => {
+        sets++;
+        set(client, overrides);
+    };
+    let volumeEnabled = true;
+    const listeners = new Map();
+    const featureSettings = {
+        get_boolean(key) {
+            assert(key === volumeKey, 'the sound feature reads the volume key');
+            return volumeEnabled;
+        },
+        connectObject(signal, callback, client) {
+            assert(signal === `changed::${volumeKey}` && !listeners.size, 'the feature connects one volume key handler');
+            listeners.set(client, callback);
+        },
+        disconnectObject(client) {
+            assert(listeners.delete(client), 'the feature disconnects its volume key handler');
+        },
+    };
+    const setVolume = enabled => {
+        volumeEnabled = enabled;
+        for (const callback of listeners.values())
+            callback();
+    };
+    const Feature = new Function('Gio', 'Meta', 'global', 'ShellSounds', 'soundThemeWrapper', 'disposeSoundTheme',
         `${featureSource}; return SoundThemeFeature;`)(
+        {Subprocess: subprocess, SubprocessFlags: Gio.SubprocessFlags},
         {SoundPlayer: Player}, {datadir: '/shell'}, Sounds, owner.wrapper, disposeSoundTheme);
     const original = Player.prototype.play_from_file;
-    const feature = new Feature();
-    assert(Player.prototype.play_from_file === original, 'constructing the sound feature installs no patch');
+    const feature = new Feature({}, featureSettings);
+    assert(Player.prototype.play_from_file === original && !listeners.size && !sets,
+        'constructing the sound feature installs no patch or settings handler');
     feature.enable();
     const player = new Player();
     const retained = player.play_from_file.bind(player);
     assert(owner.sound.theme === 'andromeda-os' && Player.prototype.play_from_file !== original,
         'the sound feature enables the guard and shared file override without charging or capture UI');
+    assert(sets === 1 && !exists(marker) && !subprocessCalls.length && resolveVolume() === baseVolume,
+        'default on registers the guard once, keeps the base theme and does not evict the sample');
+    setVolume(false);
+    assert(owner.sound.theme === 'andromeda' && resolveVolume() === DISABLED && GLib.file_read_link(marker) === '/dev/null',
+        'turning the volume sound off selects the wrapper with a mute marker');
+    const [[argv, flags, resolved]] = subprocessCalls;
+    assert(subprocessCalls.length === 1 && JSON.stringify(argv) === '["pactl","remove-sample","audio-volume-change"]' &&
+        flags === (Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE) && resolved === DISABLED,
+    'one quiet pactl call evicts the cached sample after the marker takes effect');
+    setVolume(true);
+    assert(owner.sound.theme === 'andromeda-os' && !exists(marker) && resolveVolume() === baseVolume && subprocessCalls.length === 1,
+        'turning the volume sound on restores the base theme and does not evict the sample');
     const screenshot = file('/shell/sounds/screen-capture.oga');
     write(`${root}/sounds/freedesktop/stereo/screen-capture.oga`, 'default shutter');
     assert(player.play_from_file(screenshot) === 'completion-rotation', 'the implicit freedesktop shutter does not displace the alias');
@@ -496,6 +547,92 @@ try {
     feature.disable();
     assert(Player.prototype.play_from_file === original && retained(file('/shell/sounds/complete.oga')) === 'stock' &&
         owner.sound.theme === 'andromeda-os', 'feature teardown releases the guard, restores the patch and disables retained callbacks');
+    const beforeDisabledChange = sets;
+    setVolume(false);
+    assert(!listeners.size && sets === beforeDisabledChange && subprocessCalls.length === 1 && !exists(marker),
+        'changing the volume key after teardown does nothing');
+    subprocess.new = (...args) => {
+        spawn(...args);
+        throw new Error('pactl is missing');
+    };
+    feature.enable();
+    assert(sets === beforeDisabledChange + 1 && subprocessCalls.length === 2 && subprocessCalls.at(-1)[2] === DISABLED,
+        'enabling with the key off sets the wrapper once and tolerates one failed pactl launch');
+    feature.disable();
+    assert(owner.sound.theme === 'andromeda-os' && !exists(marker), 'disabling while muted restores the theme and removes the marker');
+    subprocess.new = spawn;
+
+    write(`${custom}/index.theme`, customIndex);
+    owner.sound.set_string('theme-name', '__custom');
+    setVolume(true);
+    feature.enable();
+    const inheritedLink = `${wrapped}/${volumeEvent}.oga`;
+    const pickedLink = `${wrapped}/${volumeEvent}.wav`;
+    const customPick = `${custom}/${volumeEvent}.wav`;
+    const pickedTarget = `${custom}/./${volumeEvent}.wav`;
+    assert(owner.sound.theme === 'andromeda' && GLib.file_read_link(inheritedLink) === baseVolume,
+        'the wrapper links the volume sound from the flattened custom parent');
+    await customSync(owner.wrapper, () => file(customPick).make_symbolic_link(`${root}/missing-volume-pick`, null));
+    assert(!exists(pickedLink) && exists(inheritedLink) && GLib.file_read_link(inheritedLink) === baseVolume,
+        'a dangling volume pick falls back to the inherited link');
+    const soundsDir = file(`${root}/sounds`);
+    const oldMtime = 1000000000;
+    const soundsMtime = () => soundsDir.query_info('time::modified', Gio.FileQueryInfoFlags.NONE, null)
+        .get_attribute_uint64('time::modified');
+    soundsDir.set_attribute_uint64('time::modified', oldMtime, Gio.FileQueryInfoFlags.NONE, null);
+    const muteOperations = fileOperations(() => setVolume(false));
+    const createdMarker = muteOperations.findIndex(([op, path]) => op === 'make_symbolic_link' && path === marker);
+    const removedSound = muteOperations.findIndex(([op, path]) => op === 'delete' && path === inheritedLink);
+    const touchedSounds = muteOperations.findIndex(([op, path]) => op === 'set_attributes_from_info' && path === soundsDir.get_path());
+    assert(createdMarker >= 0 && removedSound > createdMarker,
+        'switching off creates the mute marker before removing the sound link');
+    assert(touchedSounds > removedSound && soundsMtime() > oldMtime,
+        'the sounds folder mtime moves forward after the links change');
+    assert(resolveVolume() === DISABLED && !exists(inheritedLink), 'muting the custom base removes the cached sound path');
+    const customAlert = `${custom}/bell-terminal.ogg`;
+    const wrappedAlert = `${wrapped}/bell-terminal.ogg`;
+    await customSync(owner.wrapper, () => file(customAlert).make_symbolic_link(`${root}/alerts/click.ogg`, null));
+    const rebuildOperations = await customSync(owner.wrapper, () => {
+        file(customAlert).delete(null);
+        file(customAlert).make_symbolic_link(`${root}/alerts/hum.ogg`, null);
+    });
+    assert(read(wrappedAlert) === 'picked hum' && GLib.file_read_link(marker) === '/dev/null' &&
+        !rebuildOperations.some(([op, path]) => path === marker && ['delete', 'make_symbolic_link'].includes(op)),
+    'changing the custom alert while muted rebuilds the wrapper without deleting or recreating the mute marker');
+    soundsDir.set_attribute_uint64('time::modified', oldMtime, Gio.FileQueryInfoFlags.NONE, null);
+    await customSync(owner.wrapper, () => write(`${custom}/index.theme`, customIndex));
+    assert(soundsMtime() === oldMtime, 'the sounds folder mtime stays put when a sync leaves the links unchanged');
+    assert(!fileOperations(() => owner.wrapper.sync()).length, 'an unchanged muted custom sync does no filesystem operations');
+    setVolume(true);
+    assert(!exists(marker) && GLib.file_read_link(inheritedLink) === baseVolume, 'unmuting restores the inherited link');
+    await customSync(owner.wrapper, () => {
+        file(customPick).delete(null);
+        write(customPick, 'picked volume sound');
+    });
+    assert(!exists(inheritedLink) && GLib.file_read_link(pickedLink) === pickedTarget,
+        'a custom volume file takes precedence over the inherited sound');
+    setVolume(false);
+    assert(resolveVolume() === DISABLED && !exists(pickedLink) && !exists(inheritedLink),
+        'the mute marker replaces the picked volume file regardless of its extension');
+    setVolume(true);
+    assert(!exists(marker) && GLib.file_read_link(pickedLink) === pickedTarget, 'unmuting restores the picked volume file');
+    const fallbackDir = `${root}/sounds/freedesktop`;
+    const fallbackVolume = `${fallbackDir}/alternate/${volumeEvent}.ogg`;
+    write(`${fallbackDir}/index.theme`, '[Sound Theme]\nDirectories=stereo,alternate\n');
+    write(fallbackVolume, 'fallback volume sound');
+    await customSync(owner.wrapper, () => {
+        file(customPick).delete(null);
+        write(`${custom}/index.theme`, customIndex.replace('freedesktop', 'empty'));
+    });
+    assert(!exists(pickedLink) && GLib.file_read_link(`${wrapped}/${volumeEvent}.ogg`) === fallbackVolume,
+        'the implicit freedesktop fallback uses its own theme index');
+    const fallbackDisabled = `${fallbackDir}/alternate/${volumeEvent}.disabled`;
+    write(fallbackDisabled, '');
+    await customSync(owner.wrapper, () => write(`${custom}/index.theme`, customIndex.replace('freedesktop', 'empty')));
+    assert(resolveVolume() === DISABLED && GLib.file_read_link(marker) === fallbackDisabled &&
+        !exists(`${wrapped}/${volumeEvent}.ogg`), 'a resolved disabled event stays a disabled link');
+    feature.disable();
+    assert(owner.sound.theme === '__custom' && !exists(marker), 'teardown restores the custom theme and removes the wrapper link');
     owner.wrapper.disable();
     assert(findThemeSound(['/test'], 'cycle', 'missing', () => false, () =>
         ({directories: ['stereo'], inherits: ['cycle']})) === null, 'cyclic inheritance terminates');

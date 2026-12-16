@@ -235,15 +235,29 @@ assert.equal(pill.deskPillAccessibleName('Desktop 2', 1, 4), 'Desktop 2, desktop
 assert.equal(pill.deskPillAccessibleName('Work', 0, 2), 'Work, desktop 1 of 2');
 
 {
-    const source = read('features/taskbar.js').match(/^    deskPillState\([\s\S]*?^    }/m)[0];
+    const taskbar = read('features/taskbar.js');
+    const methods = ['canShowDeskPill', 'deskPillState'].map(name =>
+        taskbar.slice(taskbar.indexOf(`    ${name}(`)).match(/^[\s\S]*?^    }/m)[0]);
     const manager = {n_workspaces: 3, get_active_workspace_index: () => 0};
-    const {deskPillState} = new Function('global', 'Main', 'deskName', `return {${source}};`)(
-        {workspace_manager: manager}, {overview: {visibleTarget: false}}, (names, index) => names[index]);
+    const behavior = new Function('global', 'Main', 'deskName', `return {${methods.join(',')}};`)(
+        {workspace_manager: manager}, {overview: {visibleTarget: false}, layoutManager: {primaryIndex: 0}},
+        (names, index) => names[index]);
     const names = ['Personal', 'Work', 'Research'];
-    const feature = {_deskSwipe: {index: 1}, _deskNames: names, canShowDeskPill: () => true,
-        _settings: {get_boolean: key => key === 'taskbar-desk-pill-show-name'}};
-    assert.deepEqual(deskPillState.call(feature, 0, false), {shown: true, index: 1, count: 3,
-        name: 'Work', previous: 'Personal', next: 'Research', names}, 'the pill state follows the shown workspace');
+    const prefs = new Map([['desks-enabled', true], ['taskbar-desk-pill-show-name', true]]);
+    const feature = {...behavior, _deskSwipe: {index: 1}, _deskNames: names,
+        _settings: {get_boolean: key => prefs.get(key), get_user_value: key => prefs.get(key)},
+        _mutterSettings: {get_boolean: key => prefs.get(key)}};
+    for (const placement of ['gnome', 'top-bar']) {
+        prefs.set('desk-switcher-placement', placement);
+        assert.deepEqual(feature.deskPillState(0, false), {shown: true, index: 1, count: 3,
+            name: 'Work', previous: 'Personal', next: 'Research', names}, `the pill follows the shown desk with stored ${placement}`);
+    }
+    prefs.set('workspaces-only-on-primary', true);
+    assert(!feature.deskPillState(1, false).shown);
+    prefs.set('workspaces-only-on-primary', false);
+    assert(feature.deskPillState(1, false).shown);
+    prefs.set('desks-enabled', false);
+    assert(!feature.deskPillState(0, false).shown);
 }
 
 // Pin on switch: the offset holds until an end of the row would leave the work area.

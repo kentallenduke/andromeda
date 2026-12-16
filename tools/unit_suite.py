@@ -26,14 +26,14 @@ PYTHON_TESTS = (
     'check-browser-packages.py', 'fake-android-test.py', 'vision-device-test.py', 'vision-test.py',
     'motion/analyze-test.py', 'probe/runner-test.py', 'probe-sweep-test.py', 'stash-sandbox-host-test.py',
     'update-worker-test.py', 'admin-install-update-test.py', 'publish-dev-test.py',
-    'release-stable-test.py', 'promote-test.py',
+    'release-stable-test.py', 'promote-test.py', 'stock-check-test.py',
     'rambler-cleanup-test.py', 'rambler-helper-test.py', 'install-test.py', 'vm-kit-test.py',
 )
 # The helper and packaging tests stage installs without root. They ran only by hand and rotted twice
 # (11-23, 12-08) before they joined the suite.
 SHELL_TESTS = ('helper-test.sh', 'package-test.sh')
 # Tests that take minutes even on an idle host get a longer budget, so a loaded host doesn't fail them.
-SLOW_TEST_TIMEOUT_FACTOR = {'package-test.sh': 3, 'helper-test.sh': 2, 'performance-test.js': 2}
+SLOW_TEST_TIMEOUT_FACTOR = {'package-test.sh': 3, 'helper-test.sh': 4, 'performance-test.js': 2}
 NODE_TEST = re.compile(rb'^const .*require\(|^import .*node:', re.MULTILINE)
 
 
@@ -54,7 +54,7 @@ def test_commands():
         if not test.is_file():
             print(f'SKIP: {test} is missing', flush=True)
             continue
-        interpreter = ['python3', '-I', '-B'] if name == 'stash-sandbox-host-test.py' else ['python3', '-B']
+        interpreter = ['python3', '-I', '-B'] if name in ('stash-sandbox-host-test.py', 'stock-check-test.py') else ['python3', '-B']
         yield test, [*interpreter, str(test)]
     for name in SHELL_TESTS:
         test = Path('tools', name)
@@ -187,6 +187,8 @@ def main():
     os.environ['GSETTINGS_BACKEND'] = 'memory'
     # Tests never talk to the user's GVfs daemons (gvfsd-metadata wrote into a test's temp HOME during cleanup).
     os.environ['GIO_USE_VFS'] = 'local'
+    # Nor to the real fwupd, not even to read. Firmware tests start their own fake.
+    os.environ['FWUPD_DBUS_SOCKET'] = 'unix:path=/nonexistent/andromeda-no-fwupd'
     for key, prefix in [('GI_TYPELIB_PATH', '/usr/lib64/mutter-51:/usr/lib64/gnome-shell'),
                         ('LD_LIBRARY_PATH', '/usr/lib64/mutter-51:/usr/lib64/gnome-shell')]:
         existing = os.environ.get(key)

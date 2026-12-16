@@ -2,7 +2,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {RUNNING_BUILD_PATH, RUNNING_BUILD_XML} from '../lib/updateSession.js';
-import {updateReleasesFile} from '../lib/updateState.js';
+import {selectedUpdateSource, updateReleasesFile} from '../lib/updateState.js';
+import {updateChipView} from '../lib/updateView.js';
 import {removeTempTree} from './temp-dir-test-utils.js';
 import {plain} from './widget-test-utils.js';
 
@@ -69,7 +70,7 @@ let buildCommit = 'a'.repeat(40);
 const errors = [];
 const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', 'Gio', 'io', 'Main', 'global',
     'logError', 'launchTips', 'updateReleasesFile', 'readBuildCommit', 'RUNNING_BUILD_XML', 'RUNNING_BUILD_PATH',
-    'updateWorkerAvailable', 'updateReceiveGate', 'UpdateState', 'St', 'updateChipView', `
+    'updateWorkerAvailable', 'updateReceiveGate', 'UpdateState', 'St', 'updateChipView', 'selectedUpdateSource', 'canAnimateChip', `
     ${plain('features/updater.js')}
     return UpdaterFeature;
 `)(clock, {Orientation: {}, ActorAlign: {}}, (command, {cancellable}) => {
@@ -78,13 +79,24 @@ const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', 'Gio',
     return new Promise(resolve => workers.push({cancellable, resolve}));
 }, gio, waitForTips, main, {display: signals}, error => errors.push(error), launchTips, updateReleasesFile,
 () => buildCommit, RUNNING_BUILD_XML, RUNNING_BUILD_PATH, () => true, async () => ({enabled: true}),
-class { read() { return {phase: 'idle'}; } destroy() { this.destroyed = true; } },
-{ThemeContext: {get_for_stage: () => signals}}, () => ({chip: {visible: false}}));
+class {
+    snapshot = {phase: 'idle', channel: 'stable'};
+    read() { return this.snapshot; }
+    destroy() { this.destroyed = true; }
+},
+{ThemeContext: {get_for_stage: () => signals}}, updateChipView, selectedUpdateSource, () => false);
 const session = {firstCheckAt: 160};
 let lastCheck = 0;
 let prefsPage;
 let aboutOpens = 0;
-const settings = {...signals, get_boolean: () => true, get_int64: () => lastCheck, get_string: () => '',
+const settingsSignals = new Map();
+const sourceSettings = {'update-channel': 'stable', 'update-branch': ''};
+const settings = {get_boolean: () => true, get_int64: () => lastCheck, get_string: key => sourceSettings[key] ?? '',
+    connectObject(...args) {
+        for (let i = 0; i < args.length - 1; i += 2)
+            settingsSignals.set(args[i], args[i + 1]);
+    },
+    disconnectObject() { settingsSignals.clear(); },
     reset(key) { assert(key === 'update-later', 'clear Later on the first initialization'); },
     set_string(key, value) {
         assert(key === 'prefs-initial-page', 'The fallback selects a preferences page');
@@ -272,7 +284,37 @@ await Promise.all([interrupted.done, active.done]);
 const state = feature._state;
 assert(state && feature._theme === signals && feature._snapshot.phase === 'idle' && timers.size === 1 &&
     errors.length === previousErrors, 're-enable initializes the state and schedules one check after reconcile');
+
+main.layoutManager.primaryMonitor = {inFullscreen: false};
+buildCommit = runningCommit;
+Object.assign(feature, {
+    _closeCard() { this._cardOpen = false; },
+    _createChip() { this._chip = {}; },
+    _syncChip(chip) { this._chip.label = chip.label; },
+    _removeChip() { this._chip = null; },
+});
+const setSource = (key, value) => {
+    sourceSettings[key] = value;
+    settingsSignals.get(`changed::${key}`)();
+};
+state.snapshot = {phase: 'available', channel: 'branch', branch: 'master',
+    target: 'b'.repeat(40), changes: ['Dev release'], moreChanges: 0, ancestor: true};
+setSource('update-channel', 'branch');
+assert(feature._chip.label === 'Update', 'The chip shows the offer for the selected Dev branch');
+feature._cardOpen = true;
+setSource('update-branch', 'release/new');
+assert(!feature._chip && !feature._cardOpen && feature._snapshot.phase === 'available',
+    'A branch settings change closes the stale card and hides the chip before the worker updates state');
+state.snapshot = {...state.snapshot, phase: 'ready-to-install', branch: 'release/new'};
+feature._refresh();
+assert(feature._chip.label === 'Install', 'The chip shows the ready offer on the newly selected branch');
+feature._cardOpen = true;
+setSource('update-channel', 'stable');
+assert(!feature._chip && !feature._cardOpen && feature._snapshot.phase === 'ready-to-install',
+    'A channel settings change hides the ready Dev offer before the worker updates state');
+
 feature.disable();
-assert(state.destroyed && !feature._state && !feature._theme && !timers.size && !exports.size,
+assert(state.destroyed && !feature._state && !feature._theme && !timers.size && !exports.size && !settingsSignals.size,
     'disable after initialization cleans up state, the theme watch, the check and the export');
 print('PASS: Updater defers startup, exports the running build immediately and cancels initialization on disable');
+print('PASS: Updater hides stale offers when the channel or branch setting changes');

@@ -440,6 +440,34 @@ Window buttons (part C) are wider than 64 dp and vary. Make the row code width-a
 - **Notification dot/glow**: per app, shown on the first window button of the group only.
 - **Minimize target**: a window's icon geometry is its window button's plate rect while labeled,
   its app button's while combined.
+  The minimize animation reads it once, and a window can minimize before the laters and idles queued by the same
+  change have run (Mutter shows and hides windows in its CALC_SHOWING laters, ahead of BEFORE_REDRAW).
+  So `_refreshIconGeometry()` first calls `_flushLayout()`, the one place that runs what is still queued and can move
+  an icon, in frame order. It runs a queued bar rebuild, the drop commit and app sync, the desk pill size idle and
+  pending window titles, then on the window's bar (`flushLayout()`) slots left by an unmap and the overflow and
+  title fit. This holds for icon shelves too. What those passes hold, the flush holds: titles and the fit during a
+  drag, and a row kept at its old fit for the first frame of an alignment slide (2026-12-15).
+  The drop later, app sync idle and minimize flush share `_runQueuedApps()`. A drop of an Overview window preview
+  waits through Shell's return animation and through `drag-end`, which Shell emits before releasing the grab and
+  drag actor. From acceptance to grab release, the drag handler ignores Escape, motion and further release events.
+  The taskbar refuses a second `acceptDrop()` while the first is pending. Grab release, taskbar disable and preview
+  destruction restore the stock handler if Andromeda still owns it.
+  The later retries until release. Queued hover, unmapping the bar and removing the original app slot
+  during that wait leave the accepted gap for the same commit. The drop is accepted in the user session. After
+  release the commit checks whether `favorite-apps` is still writable and saves once even if the session locked
+  during the wait. The commit clears the gap and consumes the pending later before syncing the new desk's apps,
+  titles and fit. A finished drag without an accepted
+  drop clears its gap before app sync too, skipping the gap animation on a desk switch. Host checks in `tools/taskbar-overflow-test.js`
+  and `tools/taskbar-drag-test.js` cover minimize on a desk switch, input and cleanup during the return animation,
+  lock before release, a setting that became read-only and cleanup during exit.
+  [GNOME Shell 51.1 drag completion](https://github.com/GNOME/gnome-shell/blob/51.1/js/ui/dnd.js#L417-L565).
+  No layout runs between the flush and the read: a button the flush set sliding still has its old allocation and a
+  rebuilt bar has none. So the read is the slot's resting place (`iconGeometry(icon, plate, false)`, sizes only), and
+  a geometry pass that is pending by then, which follows sliding buttons by their allocation, is queued again from
+  this frame's BEFORE_REDRAW so it runs after the layout. Probe step `taskbarMinimizeFlush`: a rebuild
+  (`taskbar-centered`) and a shorter title, each with `minimize()` in the same turn.
+  If Andromeda is disabled before the release (GNOME does so for a moment when another extension goes away at lock),
+  `disable()` saves the drop at once, without the bar.
 - **Titles change**: each window button connects `notify::title`; changes coalesce into one
   BEFORE_REDRAW later per frame that sets label texts, refreshes an open tooltip/preview of that
   button and queues icon geometry, then rechecks the fit (below). Never resize from the signal.
@@ -490,8 +518,8 @@ Window buttons (part C) are wider than 64 dp and vary. Make the row code width-a
   9. The fit may flip on a desk switch; that's expected (hysteresis applies only to same-desk changes).
   10. Minimize target per window: its own visible window slot, else the app slot, else the app's first visible
       window slot, else the overflow button as today.
-  11. A desk switch during an app drag: `queueApps()` skips while dragging; the existing drag-end resync must
-      pick the new desk up (probe step).
+  11. A desk switch during an app drag holds the title row while Shell owns the source. After an accepted drop,
+      minimizing before the pending favorite update commits the drop and targets the new desk.
   Unit test: a pure helper `(apps, windows by desk, active desk, budget) → visible slots + mode` with sticky,
   only-elsewhere, here-and-elsewhere, a fit flip between desks, and stable order after a focus change.
   Probe: desk 1 with 2 windows, desk 2 with 8 → labeled then combined across the switch; no CRITICAL or "Can't

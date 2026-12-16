@@ -14,22 +14,38 @@ const ibusEngineFrame = /^\s*_setEngine@resource:\/\/\/org\/gnome\/shell\/misc\/
 const promiseOrigin = '### Promise created here: ###';
 const nextLogEntry = /^(?:\([\w.-]+:\d+\): |\*\* |dbus-daemon\[\d+\]: |[\w.-]+(?: [\w.-]+)*-(?:Message|INFO|DEBUG): \d{2}:\d{2}:\d{2}\.\d{3}: )/;
 const stockFrame = /^\s*[^@]*@resource:\/\/\/org\/gnome\/(?:shell|gjs)\/[^\s]+:\d+:\d+\s*$/;
-const stockShutdownPop = /^\(gnome-shell:\d+\): Gjs-CRITICAL \*\*: \d{2}:\d{2}:\d{2}\.\d+: JS ERROR: Error: incorrect pop$/;
+const disposedPowerToggle = /^\(gnome-shell:\d+\): Gjs-CRITICAL \*\*: \d{2}:\d{2}:\d{2}\.\d+: Object Gjs_status_system_PowerToggle \(0x[\da-f]+\), has been already disposed\b/;
+const numberedStackHeader = /^== Stack trace for context 0x[\da-f]+ ==$/;
+const numberedStockFrame = /^#(\d+)\s+(?:0x)?[\da-f]+\s+[ib]\s+resource:\/\/\/org\/gnome\/((?:shell|gjs)\/[^\s:]+):(\d+) \((?:0x)?[\da-f]+ @ \d+\)\s*$/;
 const stockPasswordMode = /^(?:\(gnome-shell:\d+\): )?Gjs-WARNING \*\*: .*AccountsService\.User::password-mode does not match return type\b/;
 // The session's file indexer and calendar service log into the same stderr; their connection errors aren't Shell errors.
 const serviceMessage = /^\((?:localsearch|tracker|evolution-)[\w.-]*:\d+\): (?:Tracker|GLib-GIO)-(?:CRITICAL|WARNING) \*\*: /;
 const probeWarning = /^(?:\(gnome-shell:\d+\): )?GNOME Shell-WARNING \*\*: \d{2}:\d{2}:\d{2}\.\d+: probe:/;
+const shutdownPass = /^(?:\(gnome-shell:\d+\): )?GNOME Shell-WARNING \*\*: \d{2}:\d{2}:\d{2}\.\d+: probe: shutdown: all features stopped before stock panel destroy: PASS$/;
 const interleavedDiagnostic = /^(?:MajorGC: (?:PID\s+Runtime\s+Timestamp|\d+\s+0x[\da-f]+\s)|\*\* Message: \d{2}:\d{2}:\d{2}\.\d+: \[WINSYS\] |[ \t]+GL_(?:VENDOR|RENDERER|VERSION|EXTENSIONS): )/;
+
+// A late UPower update can reach the disposed tile inside main.js's shutdown loop.
+function powerToggleShutdownStack(continuation) {
+    const frames = continuation.filter(line => line.trim() && line.trim() !== 'Stack trace:' &&
+        !numberedStackHeader.test(line.trim()) && !interleavedDiagnostic.test(line))
+        .map(line => line.match(numberedStockFrame));
+    return frames.length >= 3 && frames.every((frame, i) => frame && frame[1] === String(i)) &&
+        frames.slice(0, -3).every(frame => /^gjs\/modules\/core\/.*[^/]$/.test(frame[2])) &&
+        frames.at(-3)[2] === 'shell/ui/status/system.js' &&
+        frames.at(-2)[2] === 'shell/ui/status/system.js' && frames.at(-2)[3] === '45' &&
+        frames.at(-1)[2] === 'shell/ui/main.js' && frames.at(-1)[3] === '277';
+}
 
 export function shellLogLines(contents, {ignoreStockShutdown = false} = {}) {
     const lines = contents.split('\n');
+    const shutdownIndex = ignoreStockShutdown ? lines.findIndex(line => shutdownPass.test(line)) : -1;
     const result = [];
     for (let i = 0; i < lines.length; i++) {
         const message = lines[i].match(sessionCritical)?.[1];
         const sessionNoise = message && expectedSessionMessages.some(pattern => pattern.test(message));
         const ibusTimeout = message && ibusEngineTimeout.test(message);
-        // The runner has always allowed a stock late pop during Shell shutdown.
-        if (sessionNoise || ibusTimeout || ignoreStockShutdown && stockShutdownPop.test(lines[i])) {
+        const powerToggleShutdown = shutdownIndex >= 0 && i > shutdownIndex && disposedPowerToggle.test(lines[i]);
+        if (sessionNoise || ibusTimeout || powerToggleShutdown) {
             let end = i + 1;
             while (end < lines.length && (!nextLogEntry.test(lines[end]) || interleavedDiagnostic.test(lines[end])))
                 end++;
@@ -45,9 +61,11 @@ export function shellLogLines(contents, {ignoreStockShutdown = false} = {}) {
                 }
                 continuation = continuation.slice(0, origin);
             }
-            if (continuation.every(line => !line.trim() ||
-                ['Stack trace:', '(No stack trace)'].includes(line.trim()) ||
-                stockFrame.test(line) || interleavedDiagnostic.test(line))) {
+            const stockStack = powerToggleShutdown ? powerToggleShutdownStack(continuation)
+                : continuation.every(line => !line.trim() ||
+                    ['Stack trace:', '(No stack trace)'].includes(line.trim()) ||
+                    stockFrame.test(line) || interleavedDiagnostic.test(line));
+            if (stockStack) {
                 for (const line of continuation) {
                     if (interleavedDiagnostic.test(line))
                         result.push(line);

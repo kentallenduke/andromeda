@@ -33,11 +33,12 @@ const actor = () => ({set_size(width, height) { Object.assign(this, {width, heig
 const apps = Array.from({length: 49}, (_, i) => ({get_id: () => String(i), get_name: () => i < 7 ? 'Alpha' : 'Beta'}));
 const appButtons = new Map(apps.map(app => [app.get_id(), {...actor(),
     meta: {set_property(name, value) { this[name] = this[name.replace('-', '_')] = value; }}}]));
-const result = actor();
+const result = actor(), parked = actor();
 const fade = {};
 const scrollView = {...actor(), get_effect: name => name === 'andromeda-drawer-scroll-fade' ? fade : undefined};
 const drawer = {...geometry, _columns: 6, _monitorIndex: 0, _openProgress: 1, _layoutSorted: true,
     _gridEntries: apps.map(app => ({app: app.get_id()})), _appsById: new Map(apps.map(app => [app.get_id(), app])),
+    _parkedRows: new Map([['applications:parked', parked]]),
     _appButtons: appButtons, _resultRows: new Map([['applications:fixture', result]]),
     _entry: actor(), _searchBox: actor(), _searchGap: actor(), _scroll: scrollView, _body: actor(),
     _panel: {...actor(), get_text_direction: () => Number(rtl)},
@@ -79,6 +80,7 @@ for (const [width, height, physicalScale, expectedHeight] of [
                 assert.equal(button.width, 106 * uiScale);
             }
             assert.equal(result.width, 106 * uiScale);
+            assert.equal(parked.width, result.width);
         }
     }
 }

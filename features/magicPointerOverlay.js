@@ -41,12 +41,19 @@ const fadeOut = cubicBezier(...STANDARD_ACCELERATE);
 const burstEase = cubicBezier(0.2, 0, 0, 1);
 const PREFIX = 'andromeda-magic';
 const MAX_SELECTIONS = 10;
+const ENERGY_OUTSET = 80;
 const SPARKLE_ANGLE = -180;
 const SPARKLE_LAND_DELAY = 33;
 const SPARKLE_GLOW_FADE = 400;
 
 function contains(rect, x, y) {
     return rect && x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
+}
+
+function paddedRect(rect, pad) {
+    const x = Math.round(rect.x) - pad, y = Math.round(rect.y) - pad;
+    return {x, y, width: Math.round(rect.x + rect.width) + pad - x,
+        height: Math.round(rect.y + rect.height) + pad - y};
 }
 
 export class MagicPointerOverlay {
@@ -63,6 +70,7 @@ export class MagicPointerOverlay {
         this._webHelper = this._localHelper = null;
         this._chipKey = 0;
         this._classifications = new Map();
+        this._actorsBySelection = new Map();
     }
 
     async open() {
@@ -70,7 +78,7 @@ export class MagicPointerOverlay {
         const serial = ++this._serial;
         const [x, y] = global.get_pointer();
         const monitor = Main.layoutManager.monitors.find(m => contains(m, x, y));
-        if (!monitor)
+        if (!monitor || monitor.inFullscreen)
             return false;
         this._monitor = {...monitor};
         this._scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -81,6 +89,11 @@ export class MagicPointerOverlay {
             const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
             if (serial !== this._serial)
                 return false;
+            if (Main.layoutManager.monitors[monitor.index]?.inFullscreen) {
+                this._cancellable.cancel();
+                this._cancellable = null;
+                return false;
+            }
             if (this._visionMissing) {
                 this._visionMissing = false;
                 this._visionUnavailable = false;
@@ -101,7 +114,6 @@ export class MagicPointerOverlay {
             this._selections = this._draft?.selections ?? [];
             this._anchor = this._draft?.anchor ?? {x, y};
             this._selectionDim = this._draft?.dim ?? false;
-            this._selectionRings = [];
             this._build(content, scale, needsSetup);
             this._settings.connectObject('changed::magic-pointer-assistant', () => this._syncAssistant(), this);
             this._startEnergy();
@@ -332,17 +344,21 @@ export class MagicPointerOverlay {
                 width: area.width - 2 * inset, height: area.height - 2 * inset, radius: 12});
             return actor;
         });
+        this._selectionCutouts = stable(new St.Widget({width, height}));
+        this._root.add_child(this._selectionCutouts);
         this._hover = stable(new St.Widget({visible: false}));
         this._root.add_child(this._hover);
         const cutout = captureClone(this._background, content, captureScale, this._scale);
         this._cutout = cutout.actor;
         this._cutoutEffect = cutout.effect;
         this._hover.add_child(this._cutout);
-        const outset = 64 * this._scale;
+        const outset = ENERGY_OUTSET * this._scale;
         this._hoverLight = stable(new St.Widget({x: -outset, y: -outset}));
         this._hover.add_child(this._hoverLight);
         this._hoverEnergy = this._addEnergy(this._hoverLight, {kind: 'hover', x: outset, y: outset,
             width: 0, height: 0, radius: 12, depth: 64, band: true});
+        this._selectionHairlines = stable(new St.Widget({width, height}));
+        this._root.add_child(this._selectionHairlines);
         this._hint = stable(new St.Widget({style_class: `${PREFIX}-hint-slot`, visible: !needsSetup,
             layout_manager: new Clutter.BinLayout()}));
         this._hintSurface = stable(new St.Widget({style_class: `${PREFIX}-hint`, x_expand: true, y_expand: true}));
@@ -357,6 +373,24 @@ export class MagicPointerOverlay {
         // Paint the energy over the existing fill and below the text.
         this._hintEnergy = this._addEnergy(this._hintSurface, {kind: 'chip', radius: 18});
         this._root.connect('captured-event', (_root, event) => this._event(event));
+        const root = this._root;
+        const monitor = this._monitor.index;
+        global.display.connectObject('in-fullscreen-changed', () => {
+            if (!Main.layoutManager.monitors[monitor]?.inFullscreen)
+                return;
+            if (this._exitRoot === root)
+                this._finishExit();
+            else if (this._root === root && !this._tearingDown)
+                this.close(true, false);
+        }, root);
+        // A monitor change can move another (fullscreen) monitor under this overlay's old area,
+        // and the index above may no longer name it: end without animation.
+        Main.layoutManager.connectObject('monitors-changed', () => {
+            if (this._exitRoot === root)
+                this._finishExit();
+            else if (this._root === root && !this._tearingDown)
+                this.close(true, false);
+        }, root);
         this._syncAssistant();
         this._buildSparkle();
     }
@@ -630,13 +664,16 @@ export class MagicPointerOverlay {
             edge.visible = visible;
     }
 
-    _addEnergy(actor, geometry) {
-        const effect = new EnergyEffect(this._provider, {...geometry, scale: this._scale});
-        effect.state.enter(this._energyElapsed(), geometry.kind ? 0 : ENERGY_FIRST_DELAY_MS);
-        effect.state.sample(this._energyElapsed(), St.Settings.get().enable_animations);
+    _addEnergy(actor, geometry, state) {
+        const effect = new EnergyEffect(this._provider, {...geometry, scale: this._scale}, state);
+        if (!state) {
+            effect.state.enter(this._energyElapsed(), geometry.kind ? 0 : ENERGY_FIRST_DELAY_MS);
+            effect.state.sample(this._energyElapsed(), St.Settings.get().enable_animations);
+        }
         actor.add_effect_with_name('andromeda-energy', effect);
-        this._energy.add(effect);
-        actor.connect('destroy', () => this._energy?.delete(effect));
+        const energy = this._energy;
+        energy.add(effect);
+        actor.connect('destroy', () => energy.delete(effect));
         return effect;
     }
 
@@ -686,9 +723,13 @@ export class MagicPointerOverlay {
         if (this._exitRoot) {
             const now = this._energyElapsed();
             for (const effect of this._exitEffects) {
-                effect.state.sample(now);
                 const actor = effect.get_actor();
-                if (actor?.mapped)
+                if (!actor) {
+                    this._exitEffects.delete(effect);
+                    continue;
+                }
+                effect.state.sample(now);
+                if (actor.mapped)
                     actor.queue_redraw();
             }
             if (now - this._exitStarted >= ENERGY_EXIT_MS)
@@ -821,6 +862,7 @@ export class MagicPointerOverlay {
             this._root.remove_style_class_name(`${PREFIX}-neutral-light`);
         if (this._hintSurface)
             this._hintSurface.style = null;
+        this._selectionHairlines.visible = this._provider.id === 'chatgpt';
         for (const effect of this._energy ?? []) {
             const actor = effect.get_actor();
             if (!actor) {
@@ -1011,13 +1053,12 @@ export class MagicPointerOverlay {
             rect.x + rect.width >= previous.x + previous.width && rect.y + rect.height >= previous.y + previous.height;
         this._hoverRect = {...rect};
         this._hover.remove_all_transitions();
-        const pad = 8 * this._scale;
-        const width = rect.width + 2 * pad, height = rect.height + 2 * pad;
-        this._hover.set_position(rect.x - this._monitor.x - pad, rect.y - this._monitor.y - pad);
+        const {x, y, width, height} = paddedRect(rect, 8 * this._scale);
+        this._hover.set_position(x - this._monitor.x, y - this._monitor.y);
         this._hover.set_size(width, height);
         this._cutout.set_size(width, height);
-        this._cutoutEffect.setRect(rect.x - pad, rect.y - pad, width, height);
-        const outset = 64 * this._scale;
+        this._cutoutEffect.setRect(x, y, width, height);
+        const outset = ENERGY_OUTSET * this._scale;
         this._hoverLight.set_size(width + 2 * outset, height + 2 * outset);
         this._hoverEnergy.geometry.width = width;
         this._hoverEnergy.geometry.height = height;
@@ -1214,6 +1255,52 @@ export class MagicPointerOverlay {
         this.close(true, true, true);
     }
 
+    get _selectionRings() {
+        return [...this._actorsBySelection.values()].map(({ring}) => ring);
+    }
+
+    _syncSelectionRings() {
+        for (const [item, {ring, cutout, hairline}] of this._actorsBySelection) {
+            if (!this._selections.includes(item)) {
+                ring.destroy();
+                cutout.destroy();
+                hairline.destroy();
+                this._actorsBySelection.delete(item);
+            }
+        }
+        const pad = 8 * this._scale;
+        const outset = ENERGY_OUTSET * this._scale;
+        const hairlineOutset = 2 * this._scale;
+        const radius = 12;
+        let below = this._selectionRings.at(-1) ?? this._hover;
+        for (const item of this._selections) {
+            if (this._actorsBySelection.has(item))
+                continue;
+            const {x, y, width, height} = paddedRect(item.rect, pad);
+            const left = x - this._monitor.x, top = y - this._monitor.y;
+            const ring = stable(new St.Widget({x: left, y: top, width, height}));
+            const cutout = captureClone(this._background, this._background.content, this._captureScale, this._scale);
+            // Opaque cutouts must paint below every confirmed selection light.
+            cutout.actor.set_position(left, top);
+            cutout.actor.set_size(width, height);
+            cutout.effect.setRect(x, y, width, height);
+            this._selectionCutouts.add_child(cutout.actor);
+            const light = stable(new St.Widget({x: -outset, y: -outset,
+                width: width + 2 * outset, height: height + 2 * outset}));
+            ring.add_child(light);
+            const glow = this._addEnergy(light, {kind: 'selected', x: outset, y: outset, width, height, radius, band: true});
+            this._root.insert_child_above(ring, below);
+            below = ring;
+            // Composite the dark outlines after every glow, including newer selections.
+            const hairline = stable(new St.Widget({x: left - hairlineOutset, y: top - hairlineOutset,
+                width: width + 2 * hairlineOutset, height: height + 2 * hairlineOutset}));
+            this._selectionHairlines.add_child(hairline);
+            this._addEnergy(hairline, {x: hairlineOutset, y: hairlineOutset, width, height,
+                radius, depth: radius, band: true, hairline: true}, glow.state);
+            this._actorsBySelection.set(item, {ring, cutout: cutout.actor, hairline});
+        }
+    }
+
     _refreshPrompt(draftText = null) {
         this._cancelChipWait();
         for (const item of this._classifications.keys()) {
@@ -1237,22 +1324,7 @@ export class MagicPointerOverlay {
             child: new PointerDrawing('add', 80, this._scale)});
         add.connect('clicked', () => this._startAdding());
         this._thumbnails.add_child(add);
-        for (const ring of this._selectionRings)
-            ring.destroy();
-        this._selectionRings = this._selections.map(({rect}) => {
-            // After a selection, including a drag, retain only the undimmed
-            // capture under the scrim.
-            const pad = 8 * this._scale;
-            const ring = stable(new St.Widget({x: rect.x - this._monitor.x - pad,
-                y: rect.y - this._monitor.y - pad, width: rect.width + 2 * pad, height: rect.height + 2 * pad}));
-            const cutout = captureClone(this._background, this._background.content, this._captureScale, this._scale);
-            cutout.actor.set_size(ring.width, ring.height);
-            cutout.effect.setRect(rect.x - pad, rect.y - pad, ring.width, ring.height);
-            ring.add_child(cutout.actor);
-            this._root.insert_child_below(ring, this._hover);
-            this._raiseSparkle();
-            return ring;
-        });
+        this._syncSelectionRings();
         stableTree(this._chips);
         this._chips.destroy_all_children();
         const labels = chipLabels(null, this._provider.id, this._selections.length);
@@ -2726,6 +2798,7 @@ export class MagicPointerOverlay {
             }
         };
         ++this._serial;
+        this._tearingDown = true;
         step(() => this._cancelChipWait());
         this._classifications.clear();
         if (!keepDraft)
@@ -2748,7 +2821,6 @@ export class MagicPointerOverlay {
         this._interfaceSettings = this._textScaleId = null;
         step(() => this._cancelHoverDelay());
         step(() => this._hint?.remove_all_transitions());
-        this._tearingDown = true;
         for (const later of [this._promptLayoutLater, this._promptCursorLater, this._sparkleLater]) {
             if (later)
                 step(() => global.compositor.get_laters().remove(later));
@@ -2823,8 +2895,10 @@ export class MagicPointerOverlay {
             let fading = false;
             if (animate && clean && !this._disposed) {
                 step(() => {
-                    if (!St.Settings.get().enable_animations || !this._energyTimeline?.is_playing())
+                    const monitor = Main.layoutManager.monitors[this._monitor.index];
+                    if (monitor?.inFullscreen || !St.Settings.get().enable_animations || !this._energyTimeline?.is_playing())
                         return;
+                    const rings = this._selectionRings;
                     for (const child of root.get_children()) {
                         if (child === this._prompt) {
                             child.set_pivot_point(0.5, 0.5);
@@ -2832,7 +2906,7 @@ export class MagicPointerOverlay {
                             pointerEase(child, {scale_x: 0.9, scale_y: 0.9, duration: 200});
                         } else if (child === this._hover && child.visible) {
                             this._cutout.hide();
-                        } else if (!this._edges?.includes(child)) {
+                        } else if (child !== this._selectionHairlines && !rings.includes(child) && !this._edges.includes(child)) {
                             child.hide();
                         }
                     }
@@ -2867,7 +2941,7 @@ export class MagicPointerOverlay {
             step(() => this._stopEnergyTimeline());
         }
         this._root = this._capture = this._windows = this._point = this._hoverItem = this._hoverRect = null;
-        this._background = this._cutout = this._cutoutEffect = null;
+        this._background = this._selectionCutouts = this._selectionHairlines = this._cutout = this._cutoutEffect = null;
         this._fan = this._chips = null;
         this._sparkle = this._cursorSettings = this._cursorUnit = null;
         this._sparkleGlow = this._sparkleBurst = this._sparkleBurstTimeline = null;
@@ -2882,7 +2956,8 @@ export class MagicPointerOverlay {
         this._captureScale = null;
         this._thumbnails = null;
         this._setup = this._setupFlow = this._drag = this._lastQueryKey = this._hintText = null;
-        this._selections = this._selectionRings = [];
+        this._selections = [];
+        this._actorsBySelection.clear();
         this._adding = this._promptHiding = false;
         this._tearingDown = false;
         if (notify)

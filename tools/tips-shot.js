@@ -8,7 +8,6 @@ import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
 import {loadSettings} from '../tips/session.js';
-import {RELEASES} from '../lib/whatsNew.js';
 import {NEWEST_RELEASE, updateReleases} from '../tips/model.js';
 import {createTipsWindow, installTipsStyle} from '../tips/window.js';
 
@@ -84,14 +83,14 @@ app.connect('activate', () => {
     if (view === 'detail' || view === 'dictation') {
         showTip(view === 'detail' ? 'glint' : 'dictation');
     } else if (view === 'update') {
-        // Notes of a fictional update two releases ahead, as the worker's JSON would carry them.
+        // A fictional update carries a newer release and extra notes for the installed version.
+        const addedItem = {title: 'One more change for this version'};
         const releases = updateReleases({schema: 1, target: 'a'.repeat(40), releases: [
-            {version: '1.0 Beta 99', date: 'January 1, 2027', items: RELEASES[0].items},
-            {version: '1.0 Beta 98', items: RELEASES[1].items},
-            RELEASES[0],
+            {version: 'nightly-12312099', date: 'December 31, 2099', items: NEWEST_RELEASE.items},
+            {...NEWEST_RELEASE, items: [...NEWEST_RELEASE.items, addedItem]},
         ]});
-        if (releases?.length !== 2)
-            throw new Error('Update notes keep only the releases newer than the installed one');
+        if (releases?.length !== 2 || releases[1].items.length !== 1 || releases[1].items[0] !== addedItem)
+            throw new Error('Update notes keep new items from the installed version alongside newer releases');
         tips.showWhatsNew(releases);
         if (window.content.visible_page.tag !== 'new' || settings.get_string('tips-seen-version'))
             throw new Error('Update notes open What’s new without marking a release seen');

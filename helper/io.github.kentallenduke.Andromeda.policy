@@ -2,7 +2,18 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
   "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <action id="io.github.kentallenduke.Andromeda.admin">
+  <action id="io.github.kentallenduke.Andromeda.login-screen-install">
+    <description>Show Andromeda on the login screen</description>
+    <message>Authentication is required to show Andromeda on the login screen</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.login-screen">
     <description>Update the Andromeda login screen</description>
     <message>Authentication is required to update the login screen</message>
     <defaults>
@@ -10,11 +21,78 @@
       <allow_inactive>no</allow_inactive>
       <allow_active>auth_admin</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">configure</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.login-screen-remove">
+    <description>Restore the stock login screen</description>
+    <message>Authentication is required to restore the stock login screen</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">remove</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.boot-animation-on">
+    <description>Turn on the Andromeda boot animation</description>
+    <message>Authentication is required to turn on the boot animation</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">plymouth-enable</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.boot-animation-off">
+    <description>Turn off the Andromeda boot animation</description>
+    <message>Authentication is required to turn off the boot animation</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">plymouth-disable</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.firewall">
+    <description>Open the firewall for Phone Link and Swoop Share</description>
+    <message>Authentication is required to open the firewall for Phone Link and Swoop Share</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">firewall-allow</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.purge">
+    <description>Finish uninstalling Andromeda</description>
+    <message>Authentication is required to uninstall Andromeda</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">purge</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.wifi-direct-install">
+    <description>Set up fast Swoop Share transfers</description>
+    <message>Authentication is required to set up fast Swoop Share transfers</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">wifi-direct-install</annotate>
   </action>
   <action id="io.github.kentallenduke.Andromeda.setup">
     <description>Set up Andromeda</description>
-    <message>Authentication is required to set up Andromeda, including the login screen, boot animation, required apps and Swoop Share Wi-Fi Direct access</message>
+    <message>Authentication is required to set up Andromeda, including the login screen, required apps and Swoop Share Wi-Fi Direct access</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

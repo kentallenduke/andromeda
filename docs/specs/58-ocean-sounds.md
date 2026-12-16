@@ -724,3 +724,31 @@ Levels unchanged from Rev 21 (max momentary -10.2 / -11.2 LUFS, peaks -2.5 / -3.
 and 650690ace90799d617358fff4b1fb25c); Rev 21's are the AndromedaOS theme's
 `accepted/history/power-{plug,unplug}.louder-2026-12-09.oga`. No code change. The system/GDM copy
 (`/usr/share/sounds`) follows with the next packaged install.
+
+## *Rev 23* A switch for the volume-change sound (user, 2026-12-12)
+User: "Add a toggle to remove sound adjustment sound". Supersedes Rev 2's "none" in the Volume change row.
+
+**Row.** Sounds page, after Alert sounds and before Sound when signing in and out: **Volume change sound**, subtitle
+"Plays when you press a volume key or move a volume slider". Key `volume-sound-enabled` (b, default true); the schema
+summary is the subtitle. Indexed for settings search. Live, no sign-out needed.
+
+**One mechanism for keys and sliders.** The volume keys are gsd-media-keys' sound, not Andromeda's, so a check in the
+Quick Settings slider alone would leave them beeping. `SoundThemeFeature` owns the key instead: while it is off, the
+feature's `soundThemeWrapper` client supplies `audio-volume-change.disabled` (a link to `/dev/null`), which libcanberra
+reads as "sound disabled" for every player: the keys, both Quick Settings sliders and GNOME Settings. While it is on,
+the client map is empty, as before. No GNOME setting besides the wrapper's own `theme-name` is written, and turning the
+switch on, `disable()` and uninstalling restore the theme through the wrapper's existing paths. Not on the login screen.
+
+**Two caches would keep the sound alive** (both measured with libcanberra 0.30 on PipeWire 1.6.12):
+1. gsd-media-keys plays with `canberra.cache-control=permanent`: the sound server keeps a sample named
+   `audio-volume-change` and plays it without looking at the theme again. After the wrapper has the marker, the feature
+   runs `pactl remove-sample audio-volume-change` once per switch-off and once on an enable with the key off. "No such
+   entity" is normal. Without `pactl` the sound stops after the sound server's next start; the failure is not logged as
+   an error and nothing else depends on it.
+2. libcanberra remembers theme + event → path on disk and rechecks the folders only every 10 s. This matters only when
+   the wrapper is already selected before the switch changes, that is with a `__custom` base (guard D). So the guard
+   also links the volume sound its base resolves to into the wrapper, even when the user did not pick one: switching off
+   removes the remembered path, and libcanberra looks again at once. A client override replaces every custom link for
+   the same event, whatever the extension. Sync leaves correct links in place and installs new links, including the mute
+   marker, before removing obsolete ones. After a link changes, sync updates the data directory’s `sounds` folder mtime so
+   libcanberra drops older cached paths when it rechecks the folders.

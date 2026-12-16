@@ -9,7 +9,7 @@ import Meta from 'gi://Meta';
 import NM from 'gi://NM';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -23,9 +23,16 @@ import {currentApp, watchAppIdentity} from '../lib/appIdentity.js';
 import {needsWifiPassword, openWifiDialog, wifiDialogEnabled, trackWifiFeedback} from '../lib/wifiDialogBridge.js';
 import {appVolumeStream, audioDeviceName, streamPort} from '../lib/audioDevice.js';
 import {symbolicAudioIcon} from '../lib/audioIcons.js';
+import {unmuteOnRelease} from '../lib/mutedLevel.js';
+import {trackMirrorDrag} from '../lib/sliderDrag.js';
+import {GLASS_INK_CLASS} from '../lib/glassRegistration.js';
+import {watchBluetoothActivity} from '../lib/bluetoothQuiet.js';
 import {setTimelineBezier} from '../lib/easing.js';
+import {kickFrame} from '../lib/frameKick.js';
 import {tileLabelsBox} from '../lib/labelMarquee.js';
 import {activateTile} from '../lib/qsTileWatch.js';
+import {sleepUsageText} from '../lib/batteryCare.js';
+import {batteryCare} from './batteryCare.js';
 
 import {QrCode, QrSegment} from '../lib/qrcodegen/qrcodegen.js';
 import {motionTime} from '../lib/motion.js';
@@ -225,13 +232,16 @@ export class QSDetails {
         // Keep allocating every visible tile, including its descendants. An empty
         // row left mapped actors dirty forever. One zero-height row reserves only
         // the overlay height while the transparent grid remains nonreactive.
+        // stock: ui/quickSettings.js QuickSettingsLayout
         layout._getRows = container => {
             const rows = this._getRows.call(layout, container);
             return this._collapsed && !this._destroying ? [rows.flat()] : rows;
         };
+        // stock: ui/quickSettings.js QuickSettingsLayout
         layout._getRowHeight = children => this._collapsed && !this._destroying
             ? [0, 0] : this._getRowHeight.call(layout, children);
         this._dim = menu._setDimmed;
+        // stock: ui/quickSettings.js QuickSettingsMenu
         menu._setDimmed = dim => {
             if (!this._active || this._destroying)
                 this._dim.call(menu, dim);
@@ -405,6 +415,7 @@ export class QSDetails {
         this._hooks.set(item, forget);
         item.connectObject('destroy', forget, owner);
         menu.actor.connectObject('destroy', forget, owner);
+        // stock: ui/quickSettings.js QuickToggleMenu
         menu.open = (params = {}) => {
             if (this._destroying)
                 return open.call(menu, params);
@@ -412,8 +423,9 @@ export class QSDetails {
             this._add(item);
             return menu.open(params);
         };
+        // stock: ui/quickSettings.js QuickToggleMenu
         menu.close = (params = {}) => this._destroying
-            ? close.call(menu, params) : PopupMenu.PopupMenuBase.prototype.close.call(menu, params);
+            ? close.call(menu, params) : this._setMenuOpen(menu, false, params);
     }
 
     _add(item) {
@@ -459,7 +471,8 @@ export class QSDetails {
         menu.box.insert_child_at_index(header, 0);
         created.add(header);
         if (subtitle) {
-            const label = new St.Label({text: subtitle, style_class: 'chromeos-details-subtitle', opacity: 191});
+            const label = new St.Label({text: subtitle, style_class: 'chromeos-details-subtitle'});
+            this._fadeSubtitle(label);
             label.clutter_text.line_wrap = true;
             menu.box.insert_child_at_index(label, 1);
             created.add(label);
@@ -481,8 +494,11 @@ export class QSDetails {
         this._pages.set(item, page);
         if (item.constructor.name === 'PowerProfilesToggle' && menu._headerSubtitle)
             this._mirrorPowerSubtitle(page);
+        if (item.constructor.name === 'PowerProfilesToggle')
+            this._batteryCare(page);
         this._guardSeparators(menu, page);
         const setSettingsVisibility = menu._setSettingsVisibility;
+        // stock: ui/quickSettings.js QuickToggleMenu
         menu._setSettingsVisibility = visible => {
             for (const action of Object.values(menu._settingsActions)) {
                 if (!this._hidden.has(action.actor ?? action))
@@ -497,7 +513,7 @@ export class QSDetails {
             page.dead = true;
             page.actorDestroyed = actor === menu.actor;
             if (!page.actorDestroyed) {
-                PopupMenu.PopupMenuBase.prototype.close.call(menu);
+                this._setMenuOpen(menu, false);
                 this._restorePageFocus(page, {triggerEvent: null});
             }
             this._cancelDeferred(page.updateId);
@@ -549,6 +565,49 @@ export class QSDetails {
         this._styleTree(menu.box, page);
     }
 
+    _batteryCare(page) {
+        const once = new PopupMenu.PopupSwitchMenuItem('Charge to 100% once', batteryCare.once);
+        once.add_style_class_name('chromeos-details-toggle');
+        const sleep = new St.Label({style_class: 'chromeos-details-subtitle chromeos-details-sleep'});
+        this._fadeSubtitle(sleep);
+        sleep.clutter_text.line_wrap = true;
+        for (const row of [once, sleep]) {
+            page.menu.box.add_child(row);
+            page.created.add(row);
+        }
+        let syncing = false;
+        const sync = () => {
+            once.visible = batteryCare.available;
+            // The switch reports this change as well.
+            syncing = true;
+            once.setToggleState(batteryCare.once);
+            syncing = false;
+            sleep.visible = !!batteryCare.lastSleep;
+            if (batteryCare.lastSleep)
+                sleep.text = sleepUsageText(batteryCare.lastSleep);
+        };
+        sync();
+        once.connectObject('toggled', (_item, state) => {
+            if (!syncing)
+                batteryCare.setOnce(state).catch(error => console.warn(`andromeda: changing the charge limit: ${error.message}`));
+        }, this);
+        const unwatch = batteryCare.watch(sync);
+        this._scope(page, [once, sleep], unwatch);
+    }
+
+    // Subtitles on the page are 75% opaque. On glass they show the stronger gray in full.
+    _fadeSubtitle(label, isFull = () => false) {
+        const sync = () => {
+            let ink = label.get_parent();
+            while (ink && !(ink instanceof St.Widget && ink.has_style_class_name(GLASS_INK_CLASS)))
+                ink = ink.get_parent();
+            label.opacity = ink || isFull() ? 255 : 191;
+        };
+        sync();
+        label.connect('style-changed', sync);
+        return sync;
+    }
+
     _mirrorPowerSubtitle(page) {
         const {menu} = page;
         const {box} = menu;
@@ -560,10 +619,7 @@ export class QSDetails {
             label.visible = source.visible;
         };
         sync();
-        const syncOpacity = () => {
-            label.opacity = box.has_style_class_name('axb35-power-qs-menu') ? 255 : 191;
-        };
-        syncOpacity();
+        const syncOpacity = this._fadeSubtitle(label, () => box.has_style_class_name('axb35-power-qs-menu'));
         // Below the header so readings can appear without moving the title.
         menu.box.insert_child_at_index(label, 1);
         page.created.add(label);
@@ -709,6 +765,7 @@ export class QSDetails {
         this._separatorMenus.add(menu);
         const own = Object.hasOwn(menu, '_updateSeparatorVisibility');
         const update = menu._updateSeparatorVisibility;
+        // stock: ui/quickSettings.js QuickToggleMenu
         menu._updateSeparatorVisibility = separator => {
             // Stock calls this on both open and close. Never show a separator
             // owned by the details layout, even transiently during unmap.
@@ -846,10 +903,15 @@ export class QSDetails {
         menu.emit('menu-closed');
     }
 
+    _setMenuOpen(menu, open, params = {}) {
+        return PopupMenu.PopupMenuBase.prototype[open ? 'open' : 'close'].call(menu, params);
+    }
+
     _pageTransitions(page) {
         const {menu} = page;
         page.open = menu.open;
         page.close = menu.close;
+        // stock: ui/quickSettings.js QuickToggleMenu
         menu.open = (params = {}) => {
             if (this._destroying || page.dead)
                 return page.open.call(menu, params);
@@ -863,7 +925,7 @@ export class QSDetails {
             // Set layout and opacity before PopupMenuBase maps the actor.
             this._show(page);
             page.returnFocus = opener;
-            const opened = PopupMenu.PopupMenuBase.prototype.open.call(menu, params);
+            const opened = this._setMenuOpen(menu, true, params);
             // A pointer open over a tile that kept keyboard focus would leave that hidden,
             // still-allocated tile focused; move focus to QS itself (no ring, no activation).
             const event = Clutter.get_current_event();
@@ -873,6 +935,7 @@ export class QSDetails {
                 this._menu.actor.grab_key_focus();
             return opened;
         };
+        // stock: ui/quickSettings.js QuickToggleMenu
         menu.close = (params = {}) => {
             if (this._destroying || page.dead)
                 return page.close.call(menu, params);
@@ -893,7 +956,7 @@ export class QSDetails {
             } else if (this._panelClosing) {
                 // The shade keeps QS logically open until its reverse ends.
                 // The page remains painted as part of that frozen panel.
-            } else if (params.animate === false) {
+            } else if (params === 0 || params.animate === false) {
                 this._stopView(page);
                 this._stopTransition();
                 page.closeId = this._defer(() => {
@@ -913,7 +976,7 @@ export class QSDetails {
 
     _stockClose(page, params) {
         if (!this._motionTrace)
-            return PopupMenu.PopupMenuBase.prototype.close.call(page.menu, params);
+            return this._setMenuOpen(page.menu, false, params);
         return this._traceStockClose(page, params);
     }
 
@@ -1105,11 +1168,16 @@ export class QSDetails {
         try {
             // Main is an ES module namespace, so popModal itself is read-only.
             // These calls split its native grab work from key-focus restoration.
+            // stock: gi://Clutter Grab
             hook(page.item._menuManager?._grab, 'dismiss', 'grab-dismiss');
+            // stock: gi://Clutter Stage
             hook(global.stage, 'set_key_focus', 'key-focus-restore', null,
                 (invoke, target) => this._traceKeyFocus(page, target, invoke));
+            // stock: gi://Clutter Actor
             hook(menu.actor, 'remove_action', 'remove-controller', action => ({controller: action.constructor.name}));
+            // stock: gi://Clutter Stage
             hook(global.stage, 'get_actor_at_pos', 'pick');
+            // stock: ui/quickSettings.js QuickSettingsLayout
             hook(this._menu._grid.layout_manager, '_getRows', 'grid-rows');
             for (const [id, connection] of Object.entries(menu._signalConnections ?? {})) {
                 if (connection.name !== 'open-state-changed')
@@ -1130,7 +1198,7 @@ export class QSDetails {
                         connection.callback = callback;
                 });
             }
-            return PopupMenu.PopupMenuBase.prototype.close.call(menu, params);
+            return this._setMenuOpen(menu, false, params);
         } finally {
             for (const restore of undo.reverse())
                 restore();
@@ -1361,17 +1429,17 @@ export class QSDetails {
             this._startId = this._defer(() => {
                 this._startId = 0;
                 start();
-                global.stage.queue_redraw();
+                kickFrame();
             }, grid, GLib.PRIORITY_HIGH_IDLE);
         });
-        global.stage.queue_redraw();
+        kickFrame();
     }
 
     _closePages() {
         // _active is a layout hint, not the authoritative menu-open state.
         for (const page of this._pages.values()) {
             if (this._destroying) {
-                if (PopupMenu.PopupMenuBase.prototype.close.call(page.menu))
+                if (this._setMenuOpen(page.menu, false))
                     page.closing = true;
                 this._finishClose(page);
             } else {
@@ -1644,9 +1712,15 @@ export class QSDetails {
         };
         if (client) {
             const owner = {};
-            const pulse = () => {
+            const clearPulse = () => {
                 if (pulseId)
                     GLib.source_remove(pulseId);
+                pulseId = 0;
+            };
+            const pulse = () => {
+                if (!menu.isOpen)
+                    return;
+                clearPulse();
                 pulseId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
                     pulseId = 0;
                     syncScan();
@@ -1654,25 +1728,21 @@ export class QSDetails {
                 });
                 syncScan();
             };
-            client.connectObject('notify::adapter-state', syncScan,
-                'devices-changed', pulse, owner);
+            client.connectObject('notify::adapter-state', syncScan, owner);
             menu.connectObject('open-state-changed', () => {
                 if (menu.isOpen) {
                     pulse();
                 } else {
-                    if (pulseId)
-                        GLib.source_remove(pulseId);
-                    pulseId = 0;
+                    clearPulse();
                     syncScan();
                 }
             }, owner);
-            this._scope(page, [scan], () => {
+            const stopActivity = watchBluetoothActivity(client, pulse, () => {
                 client.disconnectObject(owner);
                 menu.disconnectObject(owner);
-                if (pulseId)
-                    GLib.source_remove(pulseId);
-                pulseId = 0;
+                clearPulse();
             });
+            this._scope(page, [scan], stopActivity);
         }
         const scanOwner = {};
         menu.connectObject('open-state-changed', syncScan, scanOwner);
@@ -1842,7 +1912,8 @@ export class QSDetails {
         header.add_child(new St.Widget({width: 36 * St.ThemeContext.get_for_stage(global.stage).scale_factor}));
         view.add_child(header);
         const subtitle = new St.Label({text: `Scan this QR code to join “${ssid}”`,
-            style_class: 'chromeos-details-subtitle', opacity: 191});
+            style_class: 'chromeos-details-subtitle'});
+        this._fadeSubtitle(subtitle);
         subtitle.clutter_text.line_wrap = true;
         view.add_child(subtitle);
         const status = new St.Label({text: 'Loading…', x_align: Clutter.ActorAlign.CENTER});
@@ -2207,7 +2278,7 @@ export class QSDetails {
                     this._bindPlaceholder(true);
                     this._onLayoutSettled?.();
                 }, grid);
-                global.stage.queue_redraw();
+                kickFrame();
             });
         }
     }
@@ -2329,6 +2400,7 @@ export class QSDetails {
         tile.connectObject('clicked', () => this.openPage('Active apps'), owner);
         this._hide(page.item);
         const syncVisibility = page.item._syncVisibility;
+        // stock: ui/status/backgroundApps.js BackgroundAppsToggle
         page.item._syncVisibility = () => {
             if (this._destroying || page.dead)
                 syncVisibility.call(page.item);
@@ -2540,6 +2612,7 @@ export class QSDetails {
             queueReconcile();
             return result;
         };
+        // stock: ui/popupMenu.js PopupMenuSection
         source.moveMenuItem = move;
         source.box.connectObject('child-added', queueReconcile,
             'child-removed', queueReconcile, 'queue-relayout', queueReconcile,
@@ -2640,7 +2713,7 @@ export class QSDetails {
             const sliderBox = new St.BoxLayout({style_class: 'quick-slider chromeos-details-slider'});
             const slider = new Slider(0);
             slider.set({x_expand: true, maximum_value: 1});
-            const {SliderFill, SliderOverlayLayout} = this._sliderTypes;
+            const {SliderFill, SliderOverlayLayout, setSliderMuted} = this._sliderTypes;
             const fill = new SliderFill({style_class: 'chromeos-qs-slider-fill'});
             const rest = new St.Widget({style_class: 'chromeos-qs-slider-rest'});
             const thumb = new St.Widget({style_class: 'chromeos-qs-slider-thumb'});
@@ -2665,10 +2738,12 @@ export class QSDetails {
             box.add_child(row);
             rows.set(stream.get_id(), {stream, row, slider, updateIdentity});
             let syncing = false;
+            let pressed = false;
             slider.connectObject('notify::value', () => {
                 fill.progress = slider.value;
                 if (syncing)
                     return;
+                pressed = false;
                 const volume = slider.value * control.get_vol_max_norm();
                 const muted = stream.is_muted;
                 const changed = stream.set_volume(volume < 1 ? 0 : volume);
@@ -2678,12 +2753,16 @@ export class QSDetails {
                     stream.change_is_muted(false);
                 if (changed)
                     stream.push_volume();
+            }, 'drag-begin', () => (pressed = true), 'drag-end', () => {
+                // Only a press that wrote nothing: a late level must not unmute a drag that ended at 0.
+                if (pressed)
+                    unmuteOnRelease(stream, slider);
             }, row);
             const sync = () => {
                 syncing = true;
-                slider.value = stream.is_muted ? 0
-                    : Math.max(0, Math.min(stream.volume / control.get_vol_max_norm(), 1));
+                slider.value = Math.max(0, Math.min(stream.volume / control.get_vol_max_norm(), 1));
                 syncing = false;
+                setSliderMuted([fill, thumb, icon], stream.is_muted);
             };
             stream.connectObject('notify::volume', sync, 'notify::is-muted', sync, row);
             sync();
@@ -2770,7 +2849,7 @@ export class QSDetails {
         const sliderItem = new PopupMenu.PopupBaseMenuItem({activate: false});
         sliderItem.add_style_class_name('chromeos-details-slider');
         const slider = new Slider(0);
-        const {SliderFill, SliderOverlayLayout} = this._sliderTypes;
+        const {SliderFill, SliderOverlayLayout, setSliderMuted} = this._sliderTypes;
         const fill = new SliderFill({style_class: 'chromeos-qs-slider-fill'});
         const rest = new St.Widget({style_class: 'chromeos-qs-slider-rest'});
         const thumb = new St.Widget({style_class: 'chromeos-qs-slider-thumb'});
@@ -2785,8 +2864,8 @@ export class QSDetails {
         for (const child of [rest, fill, thumb, slider, icon])
             overlay.add_child(child);
         const owner = {};
-        slider.connectObject('drag-begin', () => source.slider.emit('drag-begin'),
-            'drag-end', () => source.slider.emit('drag-end'), owner);
+        const drag = trackMirrorDrag(slider, source, () => unmuteOnRelease(source.stream, slider));
+        slider.connectObject('drag-begin', () => drag.begin(), 'drag-end', () => drag.end(), owner);
         slider.x_expand = true;
         slider.connectObject('notify::value', () => {
             fill.progress = Math.min(slider.value / slider.maximum_value, 1);
@@ -2810,6 +2889,7 @@ export class QSDetails {
             deviceName.text = audioDeviceName(stream?.get_description() ?? 'No device',
                 stream?.get_name(), streamPort(stream));
             slider.reactive = !!stream;
+            setSliderMuted([fill, thumb, icon], !!stream?.is_muted);
             slider.value = source.slider.value;
             fill.progress = Math.min(slider.value / slider.maximum_value, 1);
             overlay.queue_relayout();
@@ -2840,6 +2920,7 @@ export class QSDetails {
             source._control.disconnectObject(owner);
             Main.sessionMode.disconnectObject(owner);
             slider.disconnectObject(owner);
+            drag.destroy();
             binding.unbind();
             maximumBinding.unbind();
             if (page.audioView?.source === source)

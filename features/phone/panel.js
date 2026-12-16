@@ -552,7 +552,8 @@ export class PhonePanel {
     }
 
     _nearbyPhone(phone, failed, canPair = true) {
-        const row = box({style_class: 'andromeda-phone-device'});
+        const row = new TextRow({style_class: 'andromeda-phone-device'});
+        row.add_accessible_state(Atk.StateType.HORIZONTAL);
         row.add_child(icon(phone.type === 'tablet' ? 'tablet-symbolic' : 'phone-symbolic'));
         const name = label(phone.name, 'device-name');
         if (failed) {

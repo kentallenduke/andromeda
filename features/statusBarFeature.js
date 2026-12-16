@@ -5,7 +5,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
@@ -112,6 +112,7 @@ export class StatusBarFeature {
             'active-workspace-changed', () => this._queueSync(), this);
         Main.overview.connectObject(
             'showing', () => this._sync(),
+            'hiding', () => this._sync(),
             'hidden', () => this._sync(), this);
         // Adding/removing the desks wallpaper backdrop also changes the overview's ink.
         Main.layoutManager.overviewGroup.connectObject('style-changed', () => this._queueSync(),
@@ -151,7 +152,7 @@ export class StatusBarFeature {
             let state = this._states.get(surface);
             if (!state) {
                 state = {surface, monitorIndex: monitor.index, darkText: false, busy: false,
-                    opaque: false, fill: new BarFill(), fillTimeline: null, switchScrims: new Set()};
+                    opaque: false, fill: new BarFill(), fillTimeline: null, fillHold: null, switchScrims: new Set()};
                 state.scrim = this._createScrim(state);
                 this._states.set(surface, state);
                 surface.add_style_class_name('chromeos-status-bar');
@@ -175,6 +176,7 @@ export class StatusBarFeature {
     _removeState(state, surfaceDestroyed = false) {
         const {surface, scrim, switchScrims, fill} = state;
         this._states.delete(surface);
+        this._releaseFillHold(state);
         stopMotionTimeline(state.fillTimeline, state);
         state.fillTimeline = null;
         for (const copy of switchScrims)
@@ -197,8 +199,10 @@ export class StatusBarFeature {
             state.scrim.set_position(monitor.x, monitor.y);
             state.scrim.set_size(monitor.width, height);
         }
-        for (const scrim of state.switchScrims)
-            scrim.height = height;
+        for (const scrim of state.switchScrims) {
+            scrim.set_size(scale_factor, height);
+            scrim.scale_x = (monitor ? monitor.width : state.scrim.width) / scale_factor;
+        }
     }
 
     _createScrim(state) {
@@ -217,7 +221,12 @@ export class StatusBarFeature {
             if (!background)
                 continue;
             const scrim = this._createScrim(state);
-            scrim.set_size(...state.scrim.get_size());
+            const [width, height] = state.scrim.get_size();
+            const {scale_factor} = this._themeContext;
+            // The gradient is constant along x, so rasterize one logical column.
+            scrim.set_size(scale_factor, height);
+            scrim.set_pivot_point(0, 0);
+            scrim.scale_x = width / scale_factor;
             const binding = state.scrim.bind_property('opacity', scrim, 'opacity', GObject.BindingFlags.SYNC_CREATE);
             state.switchScrims.add(scrim);
             scrim.connect('destroy', () => {
@@ -280,7 +289,7 @@ export class StatusBarFeature {
             return;
         // The desks wallpaper uses the desktop's dark-text hint; dynamic color
         // can also request dark ink over its light overview backdrop.
-        const overview = Main.overview.visible;
+        const {visible: overview, visibleTarget: overviewTarget} = Main.overview;
         const lightOverview = Main.layoutManager.overviewGroup.has_style_class_name('chromeos-light-overview');
         const desks = this._extension._features.get('desks');
         const desksOverview = desks?._enabled && desks._overview?._enabled ? desks._overview : null;
@@ -289,12 +298,14 @@ export class StatusBarFeature {
         for (const state of this._states.values()) {
             const monitor = Main.layoutManager.monitors[state.monitorIndex];
             if (monitor && topBarSurface(monitor.index) === state.surface)
-                this._syncMonitor(state, monitor, overview, lightOverview, desksOverviewBackdropActive, half);
+                this._syncMonitor(state, monitor, overview, overviewTarget, lightOverview, desksOverviewBackdropActive, half);
         }
     }
 
-    _syncMonitor(state, monitor, overview, lightOverview, desksOverviewBackdropActive, half) {
-        const opaque = half?.monitor === monitor.index || !overview && this._windowTouchesBar(monitor);
+    _syncMonitor(state, monitor, overview, overviewTarget, lightOverview, desksOverviewBackdropActive, half) {
+        // The fill starts with the closing motion. A fullscreen window covers the bar once the overview is gone.
+        const open = monitor.inFullscreen ? overview : overviewTarget;
+        const opaque = half?.monitor === monitor.index || !open && this._windowTouchesBar(monitor);
         const light = !opaque && (overview
             ? lightOverview || (desksOverviewBackdropActive && state.darkText)
             : state.darkText);
@@ -334,6 +345,7 @@ export class StatusBarFeature {
         const alpha = opaque ? 1 : 0;
         // Reversing at the starting alpha would move Clutter's playhead to the far end at time zero.
         if (immediate || fill.alpha === alpha) {
+            this._releaseFillHold(state);
             stopMotionTimeline(fillTimeline, state);
             state.fillTimeline = null;
             fill.alpha = alpha;
@@ -362,7 +374,33 @@ export class StatusBarFeature {
                 state.fillTimeline = null;
                 fill.alpha = state.opaque ? 1 : 0;
             }, state);
-        timeline.start();
+
+        // Keep the window's first resized frame out of the fade's clock.
+        const start = () => {
+            this._releaseFillHold(state);
+            timeline.start();
+        };
+        const hold = state.fillHold = {paintId: 0, timeoutId: 0};
+        hold.paintId = global.stage.connect('after-paint', (_stage, view) => {
+            if (surface.mapped && surface.peek_stage_views().includes(view))
+                start();
+        });
+        hold.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
+            hold.timeoutId = 0;
+            start();
+            return GLib.SOURCE_REMOVE;
+        });
+        surface.queue_redraw();
+    }
+
+    _releaseFillHold(state) {
+        const {fillHold} = state;
+        if (!fillHold)
+            return;
+        state.fillHold = null;
+        global.stage.disconnect(fillHold.paintId);
+        if (fillHold.timeoutId)
+            GLib.source_remove(fillHold.timeoutId);
     }
 
     _setClass(surface, name, enabled) {

@@ -1337,6 +1337,9 @@ class Chip extends Actor {
     setSensitive(sensitive) {
         this.reactive = this.can_focus = this.track_hover = sensitive;
     }
+
+    get_text_direction() { return this.textDirection; }
+    vfunc_allocate(box) { this.allocation = box; }
 }
 class Spinner extends Actor {
     play() { this.playing = true; }
@@ -1346,6 +1349,7 @@ const eventFilters = new Map();
 let filterId = 0, pickedActor = null;
 const clutter = {
     Orientation: {VERTICAL: 1, HORIZONTAL: 0}, ActorAlign: {START: 0, CENTER: 1, END: 2, FILL: 3},
+    TextDirection: {LTR: 0, RTL: 1},
     PickMode: {REACTIVE: 1}, EventType: {BUTTON_PRESS: 1, TOUCH_BEGIN: 2, KEY_PRESS: 3, KEY_RELEASE: 4}, BUTTON_PRIMARY: 1,
     EVENT_PROPAGATE: 0, EVENT_STOP: 1, KEY_Escape: 65307, KEY_Return: 65293, KEY_KP_Enter: 65421, KEY_space: 32,
     KEY_Left: 65361, KEY_Right: 65363, KEY_Up: 65362, KEY_Down: 65364, KEY_Tab: 65289, KEY_ISO_Left_Tab: 65056,
@@ -3119,7 +3123,8 @@ const receiveTransfer = (id, state, info = {}) => secondService.emit('transfer',
     assert(panel.actor.visible && panel._blocks.has('incoming-two'), 'the canceled block waits for the daemon result');
     receiveTransfer('incoming-two', 'canceled');
     assert(panel.actor.visible && panel._blocks.size === 1 && panel._chipLabel.text === 'Received' &&
-        posts().length === postCount + 1 && !feature._receiveTimeout, 'local cancel leaves only the existing result');
+        !panel._chipWidthLabel.visible && posts().length === postCount + 1 && !feature._receiveTimeout,
+    'local cancel leaves only the existing result and releases the percentage reserve');
     advance(10000);
     assert(panel.actor.visible, 'the result timeout waits for the focused panel to close');
     panel.hide();
@@ -3138,7 +3143,8 @@ const receiveTransfer = (id, state, info = {}) => secondService.emit('transfer',
     const panel = feature._receivePanel;
     const postCount = posts().length;
     receiveTransfer('hidden', 'canceled');
-    assert(!panel.actor.visible && panel._chipLabel.text === "Didn't receive" && posts().length === postCount + 1 &&
+    assert(!panel.actor.visible && panel._chipLabel.text === "Didn't receive" && !panel._chipWidthLabel.visible &&
+        posts().length === postCount + 1 &&
         posts().at(-1).body === '<Phone> canceled.', 'a hidden phone cancellation leaves a result chip and a quiet card');
     advance(10000);
 }
@@ -3681,6 +3687,86 @@ assert(!quickShareAvailable() && !feature._sendPanel && !timers.size, 'registry 
         object[key] = previous;
     }
 
+    for (const [direction, result] of [['Receiving', 'Received'], ['Sending', 'Swoop Share']]) {
+        const panel = new QuickSharePanelBase(null, direction);
+        panel.attach();
+        const {_chip: chip, _chipLabel: label, _chipWidthLabel: twin} = panel;
+        const {container} = chip;
+        const labels = label.get_parent();
+        assert(labels.get_n_children() === 2 && twin.get_parent() === labels && !twin.visible && twin.opacity === 0 &&
+            label.x_expand && labels.x_expand === false && label.x_align === clutter.ActorAlign.START,
+        `${direction}: the label aligns beside the icon and shares its bin with one hidden twin`);
+        const widths = {'Swoop Share': 100.3, 'Received': 86.4, "Didn't receive": 119};
+        Object.defineProperty(chip, 'naturalWidth', {get: () => twin.visible ? 149.6 : widths[label.text]});
+        const setLabel = (percent, text) => panel._setChipLabel(percent, 'Swoop Share', text);
+        const released = () => container.width === -1 && !container.clip_to_allocation && !container.get_transition('width');
+        const checkEase = (from, to, sensitive = true) => {
+            const ease = container.get_transition('width');
+            assert(ease?.target === to && ease.duration === 250 && container.width === from && container.clip_to_allocation &&
+                chip.opacity === 255 && !chip.get_transition('opacity') && chip.reactive === sensitive &&
+                chip.can_focus === sensitive && chip.track_hover === sensitive,
+            `${direction}: settled chip eases from ${from} to ${to} with its opacity and input preserved`);
+            same(ease.curve, standardCurve, 'settled width uses the STANDARD curve');
+        };
+
+        setLabel(null);
+        shellGlobal.stage.paint();
+        advance(250);
+        advance(100);
+        assert(label.text === 'Swoop Share' && !twin.visible && released(), `${direction}: the ordinary chip sizes to its label`);
+        setLabel(9);
+        assert(twin.text === `${direction} 100%` && twin.visible, `${direction}: progress shows the width twin`);
+        checkEase(100, 150);
+        for (const [textDirection, x1, x2] of [['LTR', 60, 210], ['RTL', 10, 160]]) {
+            chip.textDirection = clutter.TextDirection[textDirection];
+            chip.vfunc_allocate({x1: 60, x2: 160, y1: 0, y2: 36});
+            same(chip.allocation, {x1, x2, y1: 0, y2: 36}, `${direction}: the growing ${textDirection} chip keeps its icon edge`);
+        }
+        advance(250);
+        assert(released(), `${direction}: growing releases the fixed width and clip`);
+        for (const percent of [10, 100]) {
+            setLabel(percent);
+            assert(label.text === `${direction} ${percent}%` && twin.visible && released(),
+                `${direction}: an equal-width percentage step needs no width ease`);
+        }
+        setLabel(null, result);
+        assert(label.text === result && !twin.visible, `${direction}: the result hides the width twin`);
+        checkEase(150, Math.round(widths[result]));
+        advance(250);
+        assert(released(), `${direction}: shrinking releases the fixed width and clip`);
+
+        for (const [setting, value] of [['enable_animations', false], ['reducedMotion', reducedMotion.REDUCE]]) {
+            const previous = animationSettings[setting];
+            animationSettings[setting] = value;
+            setLabel(45);
+            assert(twin.visible && released(), `${direction}: ${setting} applies the wider label immediately`);
+            setLabel(null, result);
+            assert(!twin.visible && released(), `${direction}: ${setting} applies the narrower label immediately`);
+            animationSettings[setting] = previous;
+        }
+
+        chip.setSensitive(false);
+        setLabel(45);
+        checkEase(Math.round(widths[result]), 150, false);
+        container.width = 129; // A partial allocation during the ease.
+        setLabel(null, result);
+        checkEase(129, Math.round(widths[result]), false);
+        container.remove_transition('width');
+        assert(released() && chip.opacity === 255 && !chip.reactive && !chip.can_focus && !chip.track_hover,
+            `${direction}: interruption releases the width and preserves the overflow input state`);
+
+        setLabel(45);
+        const ease = container.get_transition('width');
+        container.width = 131;
+        panel.destroy();
+        ease.onStopped(false);
+        assert(!chip.dead && container.width === 131 && container.clip_to_allocation &&
+            container.get_transition('width')?.target === 0, `${direction}: removal starts the leave from the current width`);
+        advance(250);
+        assert(chip.dead && container.dead && released() && !timers.size,
+            `${direction}: removal releases the width, clip and timers`);
+    }
+
     service.emit('incoming', 'auto-open-slide', {kind: 'files', deviceName: 'Pixel', totalSize: 100,
         files: [{name: 'Photo.jpg', size: 100}]});
     const autoOpen = feature._receivePanel;
@@ -3722,16 +3808,27 @@ assert(!quickShareAvailable() && !feature._sendPanel && !timers.size, 'registry 
         fadeIn.target === 255 && fadeIn.duration === 100 && fadeIn.mode === clutter.AnimationMode.LINEAR,
     'arrival releases fixed width at the end of the grow, then fades in linearly');
     assert(!oldChip.reactive && !oldChip.can_focus && !oldChip.track_hover, 'arrival keeps input disabled during the fade');
+    // Keep the previous allocation until the label change queues the next one.
+    const oldAllocation = oldBin.allocation;
+    oldBin.allocation = {get_width: () => 156};
+    oldChip.naturalWidth = 164;
+    service.emit('transfer', 'slide-old', 'transferring', {done: 15, total: 100});
+    oldBin.allocation = oldAllocation;
+    const fadeResize = oldBin.get_transition('width');
+    assert(fadeResize?.target === 164 && oldBin.width === 156 && oldChip.get_transition('opacity') === fadeIn &&
+        !oldChip.reactive && !oldChip.can_focus && !oldChip.track_hover,
+    'a label width change during the fade leaves the fade and input state alone');
     advance(100);
-    assert(oldChip.opacity === 255 && oldChip.reactive && oldChip.can_focus && oldChip.track_hover,
-        'arrival restores input after the fade');
+    assert(oldChip.opacity === 255 && oldChip.reactive && oldChip.can_focus && oldChip.track_hover &&
+        oldBin.get_transition('width') === fadeResize, 'arrival restores input after the fade while the width ease continues');
+    advance(150);
 
     cancelReceive('slide-old');
     const fadeOut = oldChip.get_transition('opacity');
     const shrink = oldBin.get_transition('width');
     assert(oldPanel.actor.dead && !oldChip.dead && oldBin.parent === rightBox &&
         !oldChip.reactive && !oldChip.can_focus && !main.panel.statusArea[receiveRole] &&
-        oldBin.width === 156 && oldBin.clip_to_allocation && shrink.target === 0 && shrink.duration === 250 &&
+        oldBin.width === 164 && oldBin.clip_to_allocation && shrink.target === 0 && shrink.duration === 250 &&
         fadeOut.target === 0 && fadeOut.duration === 100 && fadeOut.mode === clutter.AnimationMode.LINEAR,
     'cancel releases the role and input immediately while the container shrinks and the chip fades');
     same(shrink.curve, standardCurve, 'departure uses the STANDARD curve');

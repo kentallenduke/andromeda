@@ -1,4 +1,5 @@
 // No Shell, session bus, sounds or real trash: gjs -m tools/trash-test.js
+import {unregisterGlassProvider} from '../lib/glassRegistration.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {enumerate, io} from '../lib/desktopStore.js';
@@ -95,11 +96,12 @@ function featureOwner(context) {
         ? '        this._panelInsetStyles' : '        this.isOpen')[0];
     const disable = method('disable').split(context === 'taskbar'
         ? '        this._phoneOffSource' : '        this._touchClose')[0];
-    const Feature = new Function('isUserSession', 'Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen',
-        `return class {${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(
-        isUserSession, {Cancellable: Token}, {sessionMode}, confirmEmptyTrash, () => {});
+    const Feature = new Function('isUserSession', 'Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen', 'unregisterGlassProvider',
+        `return class {\n    _disableLaunchFeedback() {}\n${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(
+        isUserSession, {Cancellable: Token}, {sessionMode}, confirmEmptyTrash, () => {}, unregisterGlassProvider);
     const feature = new Feature();
     feature.enable();
+    feature._glass = {update: null};
     return feature;
 }
 const menuSource = read('features/taskbar.js');

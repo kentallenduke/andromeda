@@ -8,17 +8,25 @@ Mutter or GJS code. Linked from AGENTS.md.
   Dim with actor `opacity` from JS (e.g. on `notify::reactive` for `:insensitive`) or with an
   alpha in `color`/`background-color`. `tools/css-opacity-test.js` fails on the property.
 - Setting `-arrow-background-color` on a BoxPointer paints square corners behind popups.
+- A `Shell.Screenshot` taken while a relayout is queued clips a soft shadow to its actor's box: the paint volume is NULL until
+  the layout runs. The screen itself is fine. One painted frame isn't enough after a theme change, because that frame can queue
+  another relayout; wait until the actor's `has_allocation()` is true.
 - Stock `Dialog._dialog` is `ALWAYS` offscreen, so effects painting outside its box are cropped;
   set the surface to `AUTOMATIC_FOR_OPACITY`.
 - A blurred `box-shadow` (inset or outer) is a CPU Cairo blur of the actor's whole surface,
   redone on every resize: on a full-monitor actor it stalled Magic Pointer for 5 s. Use
   gradient strips, bordered rings or `lib/softShadow.js` on large or resized actors.
+- St skips an inset `box-shadow` on a transparent, borderless actor. Use a real border on an
+  overlay such as Stash's capture outline.
 - `St.BoxLayout` ignores a `layout_manager` passed to it; use a plain `St.Widget`.
 - St reapplies CSS margins on every restyle (map, style class change, theme rebuild), so a
   `margin_top` etc. set from JS on an St widget silently drops back to the CSS value (often 0).
   Use an inline `set_style('margin-top: 8px;')` or a CSS rule that actually matches.
 - Those margins arrive with the style pass, so `get_preferred_height()` on rows added in the same turn misses them.
   Call `ensure_style()` on the new widgets before you measure.
+- An unmapped `PanelMenu.Button` keeps its old padding, and an unmapped `St.Icon` its old size, after a scale or text
+  size change: both read them in `style-changed`, which waits for the map. Call `ensure_style()` on the hidden button
+  and on its icon once the change has settled; it doesn't reach the children.
 - Setting a new child's fixed `height` twice around a parent's `get_preferred_height()` leaves the parent's old height
   cached: a fixed size never clears the child's own request flags, so its relayout stops there. Call
   `queue_relayout()` on the parent before you measure again. (The Rewrite card's buttons hung out of the card.)
@@ -40,6 +48,11 @@ Mutter or GJS code. Linked from AGENTS.md.
   A later surrounding-text request (such as on a layout switch) can crash Shell with a SIGSEGV.
   Drop key focus first, or clear editability in an AFTER blur handler so the class handler releases IM focus.
   Use `editWhileFocused()` from `lib/entryFocus.js` for fields that only toggle editability on focus.
+- A CSS `min-height` REPLACES an St actor's minimum height, even when the content is taller. `St.ScrollView` and
+  `St.Viewport` use the child's minimum for the bar and the scroll range, so a list of such rows can't reach its end
+  (the tray reported 204 px for 1519 px of rows). Let the list's layout manager report the height it really allocates.
+- St caches a style's rounded corners from its first paint. An actor first painted a few px tall gets square ends back on
+  every later hover. Lay it out at full size and scale it with its transform; stock's `ScaleLayout` squeezes the allocation.
 - Never size or restyle actors from `notify::width`/allocation; it relayouts in allocation
   (journal: "Can't update stage views"). Defer to a Meta later or idle.
 - Never touch stock actors inside a map/unmap or while a popup is still unmapping; defer it.
@@ -82,6 +95,8 @@ Mutter or GJS code. Linked from AGENTS.md.
   *sprite*, and Clutter re-picks sprites only after a relayout or transform change. Making an actor
   pickable with `Shell.util_set_hidden_from_pick`, a clip or opacity change leaves a still pointer on
   the old actor: `queue_relayout()` when pickability changes. A fresh `get_actor_at_pos` hides this.
+  A client changing its Wayland input region doesn't re-pick either, and motion inside the last pick's clear
+  area is skipped, so the surface can miss the pointer and the next press until something relayouts.
 - Mutter's stack sync lowers every window actor below the non-window children of `global.window_group`
   on any restack, so a plain actor inserted just above `_backgroundGroup` ends up above all windows.
   Re-stack it on `global.display` `restacked`.
@@ -122,6 +137,10 @@ Mutter or GJS code. Linked from AGENTS.md.
   size: a box sized from a hidden label at show time came out 8 px short at scale 2 after a logical→physical scale
   switch (spec 109 tooltip date wrapped into a one-line box). Re-measure on the text's `resource-scale-changed`,
   connected with `GObject.ConnectFlags.AFTER` so its own handler drops the stale layouts first.
+- St CSS `min-height` replaces the measured minimum height and gives the natural height a floor.
+  `StViewport` uses the minimum for overflowing content, so rows can shrink below their text at Large Text.
+  For a row that must keep its natural height, return that height for both values from
+  `vfunc_get_preferred_height()` (see Stash's `ShelfBox`).
 - A preferred width whose natural is below its minimum is a fatal `Clutter-ERROR` in `ClutterBoxLayout` (the
   whole Shell aborts). Setting `natural_width = 0` on an ellipsizing label does exactly that; to keep a label
   from widening its parent, override `vfunc_get_preferred_width` and return `[minimum, minimum]`.
@@ -132,3 +151,33 @@ Mutter or GJS code. Linked from AGENTS.md.
   writing and restoring an icon-theme alias to reload app icons restyled the whole Shell twice per light/dark
   switch (spec 23 Rev 2026-12-10, 100-350 ms each). Block the St.Settings `notify::gtk-icon-theme` handlers for
   the synchronous write only (unblock in `finally`), and rescan once when icons really changed.
+- A `Clutter.ClickGesture` with `n_clicks_required: 2` stays active for about 400 ms after the first click. If its actor
+  is destroyed in that time, the Shell aborts when the timer fires (`clutter-gesture.c:647`, `assertion failed: (removed)`),
+  because the detached gesture has no list to leave. Cancel it on the actor's `destroy`, and connect that handler
+  **before** `add_action()`: the gesture detaches in a `destroy` handler of its own, and `cancel()` after that aborts at once.
+  `CLUTTER_DEBUG=gestures G_MESSAGES_DEBUG=Clutter` logs every gesture's state changes; give gestures a `name` first.
+- Stock Mutter 51.1 saves the size and retains the last saved position (initially 0,0) if
+  `maximize()` runs while a focus configure is unacknowledged, so unmaximize returns there.
+  This can happen in the same tick as `activate()`, on an instant click on an unfocused window's
+  maximize button, or when the client is slow to draw its next frame (one took 200 ms).
+  A `move_resize_frame()` to a different size sends a configure with a position.
+  In tests, wait for the client to draw between `activate()` and `maximize()`.
+- Mutter 51 aborts in `clutter_cursor_type_to_name` (clutter-cursor.c:464) when the seat's last pointer device goes away
+  and comes back: `meta_wayland_pointer_disable()` can leave the cursor source on "shape" with no shape, and the next window
+  the pointer enters draws it. A laptop's touchpad always stays; a headless test shell loses its only virtual pointer after
+  each step, so the probe holds one for the whole run.
+- A JS wrapper keeps its GObject or paint node alive until the next major collection, which the GC pacer can hold back for
+  minutes without input. Never fetch an object that changes every frame in a paint path: `paintContext.get_framebuffer()`
+  inside an offscreen paint kept one popup-sized texture per resized frame (gigabytes in an unattended shell, spec 23
+  Rev 2026-12-13). First look up the parents for `get_opacity_override() >= 0`, which Clutter sets around offscreen and
+  clone paints, and take sizes from `get_target_size()`, not `get_texture()`. GJS does not count graphics memory, and the
+  driver returns it only a second or two after a collection, so read `drm-total-gtt` in `/proc/PID/fdinfo` later than that.
+  A JS vfunc that receives a paint node keeps that node alive until collection, including the offscreen, texture and
+  pipeline added below it. Leave the paint path native for reveal effects that allocate new textures.
+  Removing or disabling an offscreen effect frees its framebuffer but not its last texture, which lives as long as the
+  effect's JS object: reuse one effect instead of making a new one for each animation.
+- An effect that changes an actor's paint volume needs `actor.invalidate_paint_volume()` after it is added and after it is removed: Mutter caches the
+  volume, and without it the actor is cut off at its old box.
+- `Clutter.DeformEffect` always tests depth, and `Shell.Screenshot`'s buffer never has its depth cleared, so the actor is missing in screenshots
+  (Mutter 51). Forcing `gl_FragDepth` leaves holes. Bend with a `Clutter.ShaderEffect` that looks pixels up backward instead (`lib/lampEffect.js`).
+- `Mtk.Region.get_extents()` on the region from `paint-view` segfaults the Shell from GJS. Use `contains_rectangle()`.

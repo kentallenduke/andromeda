@@ -30,21 +30,36 @@ assert(matchesSearch('top QUARTER', 'Maximize', 'From a half: its top quarter'),
 assert(!matchesSearch('top quarter', 'Maximize', ''), 'Search excludes subtitles that are hidden');
 
 const newest = NEWEST_RELEASE.version;
+const newTip = {newIn: newest};
 assert(releaseShortName('nightly-12112026') === 'nightly-12112026' && releaseShortName('1.0 Beta 11') === 'Beta 11' && releaseShortName('1.2') === '1.2', 'Short release names');
-assert(isNewTip({newIn: newest}, ''), 'A tip introduced in the latest release starts with a New badge');
-assert(isNewTip({newIn: newest}, '1.0 Beta 5.0.3'), 'An older seen release leaves the New badge visible');
-assert(!isNewTip(tip('dictation'), newest) && !isNewTip(tip('dictation'), 'nightly-01052099'), 'Seen and newer release badges hide');
+assert(isNewTip(newTip, ''), 'A tip introduced in the latest release starts with a New badge');
+assert(isNewTip(newTip, '1.0 Beta 5.0.3'), 'An older seen release leaves the New badge visible');
+assert(!isNewTip(newTip, newest) && !isNewTip(newTip, 'nightly-01052099'), 'Seen and newer release badges hide');
 assert(!isNewTip({newIn: '1.0 Beta 5.0.3'}, '') && !isNewTip(tip('glint'), ''), 'Only current release items can be New');
 assert(!shouldMarkReleaseSeen(newest) && !shouldMarkReleaseSeen('nightly-01052099'), 'Opening the page needs no redundant write');
 
 const release = (version, items = [{title: 'A change'}]) => ({version, items});
 const notes = (...releases) => ({schema: 1, target: 'a'.repeat(40), releases});
-const offered = updateReleases(notes(release('nightly-12242026'), release('1.0 Beta 11'), release('nightly-12112026'),
+const offered = updateReleases(notes(release('nightly-12242026'), release('1.0 Beta 11'),
     release('nightly-01052027')), 'nightly-12112026');
 assert(offered.map(({version}) => version).join() === 'nightly-01052027,nightly-12242026',
     'Update notes include newer releases in date order across a new year');
-assert(updateReleases(notes(release('nightly-12242026')), 'nightly-12242026') === null,
-    'Update notes are absent when nothing is newer than the installed release');
+assert(updateReleases(notes(release('nightly-12242026-1'), release('nightly-12252026')),
+    'nightly-12242026').map(({version}) => version).join() === 'nightly-12252026,nightly-12242026-1',
+'A second nightly of a day is newer than the first and older than the next day');
+const knownItem = NEWEST_RELEASE.items[0];
+const addedItem = {title: 'A newly documented change'};
+const changedItem = {...knownItem, subtitle: 'New details about this change'};
+const sameVersion = updateReleases(notes({...NEWEST_RELEASE, items: [knownItem, addedItem, changedItem]}));
+assert(sameVersion.length === 1 && sameVersion[0].version === newest && sameVersion[0].date === NEWEST_RELEASE.date &&
+    sameVersion[0].items.length === 2 && sameVersion[0].items[0] === addedItem && sameVersion[0].items[1] === changedItem,
+    'The installed version keeps new titles and changed subtitles');
+assert(updateReleases(notes({...NEWEST_RELEASE, items: [{...knownItem, icon: 'replacement-icon'}]})) === null,
+    'The installed version is omitted when title and subtitle already match');
+const newer = release('nightly-01052027', [knownItem]);
+const mixed = updateReleases(notes(release(newest, [addedItem]), newer));
+assert(mixed.map(({version}) => version).join() === `${newer.version},${newest}` && mixed[0].items[0] === knownItem,
+    'A newer release keeps its items even if they appeared in the installed notes');
 for (const json of [null, {...notes(release('nightly-12242026')), schema: 2}, {...notes(), target: 'invalid'},
     {...notes(), releases: {}}, notes(release(11)), notes({...release('nightly-12242026'), date: false}),
     notes(release('nightly-12242026', [])), notes(release('nightly-12242026', [{subtitle: 'Missing title'}])),
@@ -106,7 +121,7 @@ for (const [name, content, expected] of [
     ['at the byte limit', releaseJson.padEnd(releaseLimit), true],
     ['over the byte limit', releaseJson.padEnd(releaseLimit + 100), 'exceed 256 KiB'],
     ['malformed JSON', '{', ''],
-    ['without newer releases', JSON.stringify(notes(release(newest))), 'contain no newer release'],
+    ['without new items', JSON.stringify(notes(NEWEST_RELEASE)), 'contain no new items'],
     ['missing file', null, 'File not found'],
 ]) {
     const bytes = new TextEncoder().encode(content ?? '');

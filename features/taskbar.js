@@ -10,7 +10,7 @@ import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import {AppMenu} from 'resource:///org/gnome/shell/ui/appMenu.js';
@@ -23,6 +23,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {WorkspaceSwitcherPopup} from 'resource:///org/gnome/shell/ui/workspaceSwitcherPopup.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {registerShader} from '../lib/shaderEffect.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {appIcon, appIsCustomized} from '../lib/appIconOverrides.js';
 import {currentApp, watchAppIdentity} from '../lib/appIdentity.js';
@@ -31,15 +32,28 @@ import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {IconPlate, setIconCircles, setIconShape, setThemedIcons} from '../lib/iconPlate.js';
 import {DeskIcon} from '../lib/deskIcon.js';
 import {iconShapeRadii} from '../lib/iconShapeGeometry.js';
+import {activationFeedback, DIP_DURATION, HOP_DURATION, HOP_LANDING, hopFrame, LAUNCH_WAIT, launchState, launchTarget,
+    LINE_DELAY, LINE_GROW, RING_FADE, STOP_GRACE} from '../lib/launchFeedback.js';
+import {LampEffect} from '../lib/lampEffect.js';
+import {lampSheet} from '../lib/lampSheet.js';
+import {LaunchRing} from '../lib/launchRing.js';
+import {LaunchCard, prepareLaunchShadows} from '../lib/launchCard.js';
+import {WindowSizeStore} from '../lib/windowSizeStore.js';
+import {MotionTrace} from '../lib/motionTrace.js';
+import {PendingLaunches} from '../lib/pendingLaunches.js';
+import {acquireWindowEffects, isIconMotionWindow, WindowIconMotion} from '../lib/windowEffects.js';
 import {appDragActive, guardAppDrag} from '../lib/appDrag.js';
+import {saveFavorite} from '../lib/favoriteOrder.js';
 import {APP_MENU_EDGE_MARGIN, appIconMenuPosition, appMenuIcon,
     FILES_USER_DIRECTORIES, filesMenuPlaces, filesMenuTrash} from '../lib/appIconMenu.js';
 import {appMenuRunning, appWindows as menuAppWindows, canFavoriteApp, canOpenAppWindow, canShowAppDetails, closeApp,
-    customizeApp, EXTENSIONS_APP_ID, getWindowApp as menuWindowApp, hasDesktopEntry, newAppWindow, setAppFavorite,
+    customizeApp, EXTENSIONS_APP_ID, getWindowApp as menuWindowApp, hasDesktopEntry, newAppWindow,
     SETTINGS_APP_ID, showAppDetails} from '../lib/appMenuActions.js';
 import {addGroupedMenuShadow, GroupedMenu, menuItemHasIcon, setMenuItemIcon} from '../lib/groupedMenu.js';
 import {MenuTray} from '../lib/menuTray.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
+import {setOffscreenRedirect} from '../lib/offscreenRedirect.js';
 import {queueMappedDeferredWork} from '../lib/desktopStartup.js';
 import {deskPillAccessibleName, deskPillArrowOpacity, deskPillCanSwitch, deskPillLayout, deskPillMetrics, deskPillMotion,
     deskPillScroll, deskPillSlotLength, deskPillSlotStep, deskPillTarget, deskPillTrackLength, deskPinOffset, DESK_PILL_APPEAR_DURATION,
@@ -48,7 +62,7 @@ import {deskPillAccessibleName, deskPillArrowOpacity, deskPillCanSwitch, deskPil
     DESK_PILL_HOVER_DWELL, DESK_PILL_INERT_OPACITY, DESK_PILL_NAME_MAX_WIDTH, DESK_PILL_SIZING_NUMBERS, DESK_PILL_SLIDE_CURVE,
     DESK_PILL_TOOLTIP_DELAY, DESK_PILL_TOUCH_HOLD} from '../lib/deskPill.js';
 import {DeskSwipeFollower} from '../lib/deskSwipe.js';
-import {deskName, effectiveDeskSwitcherPlacement} from '../lib/desksSettings.js';
+import {deskName} from '../lib/desksSettings.js';
 import {desktopHost, io, watchDesktop} from '../lib/desktopStore.js';
 import {confirmEmptyTrash, queryTrashCount} from '../lib/trash.js';
 import {sessionExit} from '../lib/sessionExit.js';
@@ -58,7 +72,7 @@ import {notificationSourceAppId, rememberTaskbarNotificationRemoval, taskbarDotG
     taskbarNotificationCounts, taskbarNotificationGlowAllowed, taskbarNumberGeometry, taskbarPhoneGlowAllowed,
     taskbarShortcutNumbers} from '../lib/taskbarDots.js';
 import {COMPACT, TASKBAR_START_INSET, barRestingRect, edgeHitZones, taskbarEdge, taskbarPlateOffset,
-    taskbarTable} from '../lib/taskbarGeometry.js';
+    taskbarTable, tilesFillArea} from '../lib/taskbarGeometry.js';
 import {DESK_NUMBER_ROLL, deskNumberRoll, draw as drawPillIcon,
     MOTIONS as PILL_ICON_MOTIONS} from '../lib/taskbarIconMotion.js';
 import {overflowFrame, overflowPositions, overflowLayout} from '../lib/taskbarOverflow.js';
@@ -83,15 +97,17 @@ const LABEL_MORPH_DURATION = 200;
 const LABEL_TEXT_OUT_DURATION = 90;
 const LABEL_TEXT_IN_DURATION = 120;
 const LABEL_TEXT_IN_DELAY = 60;
-const GRID_ICON = new Gio.FileIcon({
+const APPS_ICON = new Gio.FileIcon({
     file: Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
-        .get_child('icons').get_child('apps-grid-symbolic.svg'),
+        .get_child('icons').get_child('apps-search-symbolic.svg'),
 });
 const APP_ADD_DURATION = 250;
 const APP_REMOVE_DURATION = 200;
 const ALIGNMENT_DURATION = 500;
+const LAMP_DURATION = 400;
 const SHORTCUT_NUMBER_HOLD = 500;
 const SHORTCUT_NUMBER_FADE = 150;
+const LAUNCH_BINDING_MODES = Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW;
 const NOTIFICATION_DOT_DURATION = 300;
 const NOTIFICATION_GLOW_IN = 250;
 const NOTIFICATION_GLOW_HOLD = 350;
@@ -109,23 +125,13 @@ function snapIconPlate(plate, scale, x, y) {
         (Math.round(plateY) - plateY) / phaseScale);
 }
 
-let overflowTintSnippet = null;
-const OverflowTint = GObject.registerClass(
-class OverflowTint extends Clutter.ShaderEffect {
-    vfunc_get_static_snippet() {
-        if (!overflowTintSnippet) {
-            overflowTintSnippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT,
-                'uniform sampler2D tex; uniform vec4 overflowTint;', null);
-            // SRC_ATOP preserves the plate/artwork's alpha, including full icons.
-            overflowTintSnippet.set_replace(`
+// SRC_ATOP preserves the plate/artwork's alpha, including full icons.
+const OverflowTint = registerShader(
+class OverflowTint extends Clutter.ShaderEffect {}, 'uniform sampler2D tex; uniform vec4 overflowTint;', `
                 vec4 pixel = texture2D(tex, cogl_tex_coord_in[0].xy);
                 pixel.rgb = mix(pixel.rgb, overflowTint.rgb * pixel.a, overflowTint.a);
                 cogl_color_out = cogl_color_in * pixel;
             `);
-        }
-        return overflowTintSnippet;
-    }
-});
 
 const overflowStandard = cubicBezier(...STANDARD);
 const overflowAccelerate = cubicBezier(...EMPHASIZED_ACCELERATE);
@@ -269,7 +275,7 @@ let shortcutsExpanded = false;
 
 export class TaskbarAppMenu extends AppMenu {
     constructor(sourceActor, side, {context = 'taskbar', onEmptyTrash = null, getAppUninstall = () => null,
-        isEnabled = () => true, settings = null, ...params} = {}) {
+        isEnabled = () => true, settings = null, launchNewWindow = null, ...params} = {}) {
         super(sourceActor, side, params);
         this._context = context;
         this._onEmptyTrash = onEmptyTrash;
@@ -288,7 +294,11 @@ export class TaskbarAppMenu extends AppMenu {
             if (!canOpenAppWindow(this._app, settingsWindowTitle))
                 return;
             this._animateLaunch();
-            newAppWindow(this._app, settingsWindowTitle);
+            const activate = () => newAppWindow(this._app, settingsWindowTitle);
+            if (launchNewWindow)
+                launchNewWindow(this._app, activate);
+            else
+                activate();
         });
         this._detailsItem.destroy();
         this._detailsItem = this.addAction('App info', () => {
@@ -297,10 +307,14 @@ export class TaskbarAppMenu extends AppMenu {
         });
         this._toggleFavoriteItem.destroy();
         this._toggleFavoriteItem = this.addAction('', () => {
-            if (!this._menuActive() || !this._enableFavorites || !canFavoriteApp(this._app, this._parentalControlsManager))
+            if (!this._menuActive() || !this._enableFavorites || !this._app)
                 return;
             const id = this._app.get_id();
-            setAppFavorite(this._appFavorites, id, !this._appFavorites.isFavorite(id));
+            const app = this._appSystem.lookup_app(id);
+            if (!canFavoriteApp(app, this._parentalControlsManager))
+                return;
+            const position = this._appFavorites.isFavorite(id) ? null : -1;
+            saveFavorite(global.settings, this._appFavorites, app, position);
         });
         this._desktopItem = this.addAction('Add to home screen', () => {
             if (this._menuActive() && hasDesktopEntry(this._app))
@@ -442,13 +456,13 @@ export class TaskbarAppMenu extends AppMenu {
         }
     }
 
-    _onKeyPress() {
-        const [, symbol] = this._keyController.get_key();
+    _onKeyPress(...args) {
+        const symbol = this._keyController.get_key()[1];
         // A cached stock menu otherwise steals the icon's Enter/Space activation.
         if (this._context === 'taskbar' && !this.isOpen &&
             [Clutter.KEY_Return, Clutter.KEY_space].includes(symbol))
             return Clutter.EVENT_PROPAGATE;
-        return super._onKeyPress();
+        return super._onKeyPress(...args);
     }
 
     _updateWindowsSection() {
@@ -539,6 +553,7 @@ export class TaskbarAppMenu extends AppMenu {
         const pointer = this._boxPointer;
         const saved = this._positionMethod = {original: pointer._reposition, own: Object.hasOwn(pointer, '_reposition')};
         const menu = this;
+        // stock: ui/boxpointer.js BoxPointer
         pointer._reposition = function (box, ...args) {
             const result = saved.original.call(this, box, ...args);
             if (!menu._menuActive())
@@ -806,6 +821,10 @@ class TaskbarAppButton extends St.Button {
         this._dragging = false;
         this._runningState = null;
         this._bounceTimeline = null;
+        this._hopTimeline = null;
+        this._launchRing = null;
+        this._launchLine = null;
+        this._launchLineTimeline = null;
         this._iconPlate = new IconPlate(app, sizes.iconPlate, {themable: true,
             edgeStyleClass: 'andromeda-icon-plate-edge'});
         if (!inOverflow) {
@@ -884,7 +903,13 @@ class TaskbarAppButton extends St.Button {
         if (this._side && sizes === COMPACT)
             content.set_text_direction(Clutter.TextDirection.LTR); // The screen edge is physical.
         content.add_accessible_state(bar._orientation);
-        content.add_child(this._iconPlate);
+        this._launchContent = content;
+        this._launchVisual = new Clutter.Actor({layout_manager: new Clutter.BinLayout(),
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+            width: iconSize, height: iconSize});
+        this._launchVisual.set_pivot_point(0.5, 0.5);
+        this._launchVisual.add_child(this._iconPlate);
+        content.add_child(this._launchVisual);
         // BinLayout centers children that don't expand; y_expand lets END apply.
         this._indicator = new St.Widget({style_class: 'andromeda-taskbar-indicator',
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.END, y_expand: true,
@@ -894,6 +919,7 @@ class TaskbarAppButton extends St.Button {
                 y_align: Clutter.ActorAlign.CENTER, x_expand: true, y_expand: false,
                 translation_y: 0, translation_x: (bar._edgeName === 'left' ? -1 : 1) * sizes.indicator.offset * scale});
         }
+        this._indicator.set_pivot_point(0.5, 0.5);
         content.add_child(this._indicator);
         if (window) {
             // Give the icon stack the full button height so its END-aligned
@@ -906,7 +932,8 @@ class TaskbarAppButton extends St.Button {
         } else {
             this.set_child(content);
         }
-        const resetPressSquish = addPressSquish(this, this._iconPlate);
+        const resetPressSquish = addPressSquish(this, this._iconPlate, () => this._stopLaunchHop(false));
+        this._pressSquish = resetPressSquish;
         this._windows = new Set();
         this.setApp(app);
         watchAppIdentity(this, app, ({name}) => this._syncAppName(name));
@@ -917,8 +944,11 @@ class TaskbarAppButton extends St.Button {
                 bar.feature.queueTooltipHide(this);
         });
         this.connectObject('notify::mapped', () => {
+            if (bar.feature._launchFeedback.size)
+                bar.feature.queueIconGeometry();
             if (this.mapped)
                 return;
+            this._stopLaunchHop();
             this._stopNotificationGlow();
             if (this._bounceTimeline || this._indicator.get_transition('scale-x'))
                 this._finishBounce();
@@ -941,6 +971,7 @@ class TaskbarAppButton extends St.Button {
         this._draggable.connectObject('drag-begin', () => {
             // Shell reads the source plate's transformed bounds after this signal.
             this._dragStartScale = this._iconPlate.scale_x;
+            this._stopLaunchHop(false);
             resetPressSquish();
             this.remove_transition('opacity');
             this.opacity = 0;
@@ -969,7 +1000,12 @@ class TaskbarAppButton extends St.Button {
         }, this);
         this.connect('destroy', () => {
             // Children may already be disposed; stopping needs no actor access.
+            bar.feature._launchRingButtons.delete(this);
+            bar.feature._launchLineButtons.delete(this);
+            stopMotionTimeline(this._launchLineTimeline, this);
             this._stopBounce();
+            stopMotionTimeline(this._hopTimeline, this);
+            this._hopTimeline = null;
             this._stopDragSpring?.();
             longPress.disconnectObject(this);
             bar.feature.hideTooltip(this);
@@ -988,6 +1024,9 @@ class TaskbarAppButton extends St.Button {
     }
 
     _syncIconShape(enabled, shape) {
+        this._launchInset = this._sizes === COMPACT || !enabled || shape !== 'circle';
+        if (this._launchRing)
+            this._launchVisual.set_scale(this._launchInset ? 0.9 : 1, this._launchInset ? 0.9 : 1);
         if (!enabled)
             shape = 'circle';
         this._shortcutNumberShape = shape;
@@ -1199,10 +1238,12 @@ class TaskbarAppButton extends St.Button {
     sync(interactive, bounce = true) {
         if (!this._window)
             this._syncWindows();
+        this._syncLaunchLine();
         const running = !!this._window || (this._windows.size > 0 &&
             (this.app.state === Shell.AppState.RUNNING || this.app.get_id() === SETTINGS_APP_ID));
         const state = running
-            ? ((this._window?.minimized ?? [...this._windows].every(window => window.minimized)) ? 'minimized' : 'running')
+            ? ((this._window ? [this._window] : [...this._windows]).every(window => this._bar.feature.windowLanded(window))
+                ? 'minimized' : 'running')
             : 'stopped';
         if (state !== this._runningState) {
             const previous = this._runningState;
@@ -1216,7 +1257,7 @@ class TaskbarAppButton extends St.Button {
             else
                 this._indicator.remove_style_class_name('andromeda-taskbar-minimized');
             this._indicator.visible = running;
-            if (bounce && !this._bar.feature._rebuilding && ((previous === 'running' && state === 'minimized') ||
+            if (bounce && !this._hopTimeline && !this._bar.feature._rebuilding && ((previous === 'running' && state === 'minimized') ||
                 (previous === 'minimized' && state === 'running') ||
                 (previous === null && state === 'running' &&
                     !this._bar.feature._favorites.isFavorite(this.app.get_id()))))
@@ -1238,30 +1279,19 @@ class TaskbarAppButton extends St.Button {
     _finishBounce(animateIndicator = false) {
         this._stopBounce();
         const offset = this._sizes.indicator.offset * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        this._setIconTravel(0);
         if (this._side) {
-            for (const actor of [this._icon, this._plateLayer, this._iconShadow, this._notificationDot, this._notificationGlow,
-                this._shortcutNumber]) {
-                if (actor)
-                    actor.translation_x = 0;
-            }
             this._indicator.translation_x = this._bar._edgeName === 'left' ? -offset : offset;
             this._indicator.height = -1;
             return;
         }
-        this._icon.translation_y = 0;
-        this._plateLayer.translation_y = 0;
-        this._iconShadow.translation_y = 0;
-        this._notificationDot.translation_y = 0;
-        if (this._shortcutNumber)
-            this._shortcutNumber.translation_y = 0;
-        this._notificationGlow.translation_y = 0;
         this._indicator.translation_y = offset;
         if (this._window) {
             const indicator = this._indicator;
             const from = indicator.scale_x;
-            const target = this._restingIndicatorScale();
+            const target = this._restingIndicatorScale() * (this._launchLine ?? 1);
             indicator.remove_transition('scale-x');
-            if (animateIndicator && from !== target && this.mapped && this._bar._canAnimateApps()) {
+            if (this._launchLine == null && animateIndicator && from !== target && this.mapped && this._bar._canAnimateApps()) {
                 // The fixed-width indicator scales around its center under the plate.
                 indicator.scale_x = from;
                 easeActor(indicator, {scale_x: target, duration: 200}, STANDARD);
@@ -1274,7 +1304,7 @@ class TaskbarAppButton extends St.Button {
     }
 
     _startBounce(fromWidth) {
-        if (this._bar._alignmentFrom || this._bar._alignmentTimeline)
+        if (this._hopTimeline || this._launchLine != null || this._bar._alignmentFrom || this._bar._alignmentTimeline)
             return;
         const settings = St.Settings.get();
         if (!this.mapped || !settings.enable_animations || settings.reducedMotion === St.ReducedMotion.REDUCE)
@@ -1299,23 +1329,12 @@ class TaskbarAppButton extends St.Button {
             const translation = phaseOne ? offset * progress : offset * (1 - progress);
             const width = phaseOne ? fromWidth + (peakWidth - fromWidth) * progress
                 : peakWidth + (toWidth - peakWidth) * progress;
+            this._setIconTravel(translation);
             if (this._side) {
-                for (const actor of [this._icon, this._plateLayer, this._iconShadow, this._notificationDot, this._notificationGlow,
-                    this._shortcutNumber]) {
-                    if (actor)
-                        actor.translation_x = translation;
-                }
                 this._indicator.translation_x = indicatorOffset + translation;
                 this._indicator.height = width;
                 return;
             }
-            this._icon.translation_y = translation;
-            this._plateLayer.translation_y = translation;
-            this._iconShadow.translation_y = translation;
-            this._notificationDot.translation_y = translation;
-            if (this._shortcutNumber)
-                this._shortcutNumber.translation_y = translation;
-            this._notificationGlow.translation_y = translation;
             this._indicator.translation_y = indicatorOffset + translation;
             if (this._window)
                 this._indicator.scale_x = width / allocatedWidth;
@@ -1331,6 +1350,89 @@ class TaskbarAppButton extends St.Button {
             }, this);
         frame(0);
         timeline.start();
+    }
+
+    _setIconTravel(translation) {
+        const axis = this._side ? 'translation_x' : 'translation_y';
+        for (const actor of [this._icon, this._plateLayer, this._iconShadow, this._notificationDot,
+            this._notificationGlow, this._shortcutNumber]) {
+            if (actor)
+                actor[axis] = translation;
+        }
+    }
+
+    _playLaunchHop(kind, fromPress) {
+        const axis = this._side ? 'translation_x' : 'translation_y';
+        const translation = (this._hopTimeline ? this._launchVisual : this._icon)[axis];
+        const scale = this._iconPlate.scale_x;
+        stopMotionTimeline(this._hopTimeline, this);
+        this._finishBounce();
+        this._pressSquish.hold();
+        this._hopTimeline = playLaunchHop(this, kind, fromPress, scale, translation, (s, offset) => {
+            this._iconPlate.set_scale(s, s);
+            this._launchVisual[axis] = offset;
+        });
+    }
+
+    _stopLaunchHop(settle = true, resumePress = false) {
+        if (!this._hopTimeline)
+            return;
+        stopMotionTimeline(this._hopTimeline, this);
+        this._hopTimeline = null;
+        this._launchVisual.set_translation(0, 0, 0);
+        this._pressSquish.release(settle, resumePress);
+    }
+
+    _syncLaunchLine() {
+        const {feature} = this._bar;
+        const record = feature._launchFeedback.get(this.app.get_id());
+        const mapped = record?.closeEvent === 'mapped';
+        // Shell can list the new window before it maps. Hold both representations
+        // so a newly built or newly visible slot starts with the right scale.
+        const hold = !this._inOverflow && record?.animateLine && record.state !== 'ended' &&
+            (record.state !== 'closing' || mapped) &&
+            (this._window ? !record.existingWindows.has(this._window) && (!mapped || record.mappedWindow === this._window)
+                : !record.existingWindows.size);
+        if (!hold) {
+            if (feature._launchLineButtons.delete(this))
+                this._stopLaunchLine();
+            return;
+        }
+        if (!feature._launchLineButtons.has(this)) {
+            feature._launchLineButtons.add(this);
+            this._setLaunchLine(0);
+            this._finishBounce();
+        }
+        if (mapped && !this._launchLineTimeline)
+            this._startLaunchLine(record);
+    }
+
+    _setLaunchLine(progress) {
+        if (this._launchLine === progress)
+            return;
+        if (this._launchLine === null)
+            this._indicator.remove_transition(this._side ? 'scale-y' : 'scale-x');
+        this._launchLine = progress;
+        const axis = this._side ? 'scale_y' : 'scale_x';
+        this._indicator[axis] = (this._window ? this._restingIndicatorScale() : 1) * (progress ?? 1);
+    }
+
+    _startLaunchLine(record) {
+        const elapsed = () => (GLib.get_monotonic_time() - record.closingAt) / 1000 / record.ringRate;
+        const update = () => this._setLaunchLine(Math.clamp((elapsed() - LINE_DELAY) / LINE_GROW, 0, 1));
+        update();
+        const duration = Math.ceil((LINE_DELAY + LINE_GROW - elapsed()) * record.ringRate);
+        if (this.mapped && duration > 0) {
+            const timeline = this._launchLineTimeline = new Clutter.Timeline({actor: this, duration});
+            timeline.connectObject('new-frame', update, this);
+            timeline.start();
+        }
+    }
+
+    _stopLaunchLine() {
+        stopMotionTimeline(this._launchLineTimeline, this);
+        this._launchLineTimeline = null;
+        this._setLaunchLine(null);
     }
 
     _onButtonPress(event) {
@@ -1374,19 +1476,12 @@ class TaskbarAppButton extends St.Button {
         feature.hideTooltip(null, {fadePreview: multiWindow && ownPreview && !previews.pinned});
         if (button === Clutter.BUTTON_MIDDLE) {
             if (this.app.can_open_new_window())
-                this.app.open_new_window(-1);
+                feature._activateWithFeedback(this.app, 'new-window', this, () => this.app.open_new_window(-1));
         } else if (focused) {
             for (const window of appWindows(this.app))
                 window.minimize();
-        } else if (this.app.get_windows().some(isHiddenPlayerWindow)) {
-            const window = appWindows(this.app)[0];
-            if (window)
-                Main.activateWindow(window);
-            else if (this.app.can_open_new_window())
-                this.app.open_new_window(-1);
         } else {
-            // Shell.App.activate() launches or activates the most recent window.
-            this.app.activate();
+            feature.activateApp(this.app, this);
         }
         Main.overview.hide();
         if (this._inOverflow)
@@ -1420,6 +1515,7 @@ class TaskbarAppButton extends St.Button {
             this._menu = new TaskbarAppMenu(this._inOverflow ? this._bar._overflow : this, this._bar._menuSide,
                 {onEmptyTrash: () => feature.confirmEmptyTrash(), isEnabled: () => feature._enabled,
                     getAppUninstall: () => feature._extension._features.get('app-uninstall'), settings: feature._settings,
+                    launchNewWindow: (app, activate) => feature.launchNewWindowFromMenu(app, activate, this),
                     favoritesSection: true, showSingleWindows: true});
             this._menu.setApp(this.app);
             this._menu.actor.add_style_class_name('andromeda-desktop-menu');
@@ -1451,7 +1547,6 @@ class TaskbarWindowButton extends TaskbarAppButton {
         super._init(bar, app, false, window);
         this.x_align = Clutter.ActorAlign.FILL;
         this.add_style_class_name('andromeda-taskbar-window');
-        this._indicator.set_pivot_point(0.5, 0.5);
         this._titleLabel = new St.Label({style_class: 'andromeda-taskbar-window-label',
             x_expand: true, y_align: Clutter.ActorAlign.CENTER, min_width: 0});
         this._titleLabel.clutter_text.single_line_mode = true;
@@ -1556,13 +1651,13 @@ class TaskbarWindowButton extends TaskbarAppButton {
         feature.hideTooltip();
         if (button === Clutter.BUTTON_MIDDLE) {
             if (this.app.can_open_new_window())
-                this.app.open_new_window(-1);
+                feature._activateWithFeedback(this.app, 'new-window', this, () => this.app.open_new_window(-1));
         } else if (global.display.focus_window?.find_root_ancestor() === this._window &&
             !this._window.minimized && this._window.showing_on_its_workspace() &&
             this._window.located_on_workspace(global.workspace_manager.get_active_workspace())) {
             this._window.minimize();
         } else {
-            Main.activateWindow(this._window);
+            feature._activateWithFeedback(this.app, 'click', this, () => Main.activateWindow(this._window));
         }
         Main.overview.hide();
     }
@@ -1583,6 +1678,8 @@ class TaskbarOverflowButton extends St.Button {
         this._timeline = null;
         this._colorIdle = 0;
         this._minis = [];
+        this._hopTimeline = null;
+        this._launchRing = null;
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const iconBox = this._sizes.overflow.iconBox * scale;
         const {x: shiftX, y: shiftY} = bar._plateOffset;
@@ -1590,7 +1687,12 @@ class TaskbarOverflowButton extends St.Button {
             translation_x: shiftX, translation_y: shiftY,
             layout_manager: new Clutter.BinLayout()});
         this._stack.add_accessible_state(bar._orientation);
-        this.set_child(this._stack);
+        this._stack.set_pivot_point(0.5, 0.5);
+        this._launchVisual = this._stack;
+        const content = this._launchContent = new St.Widget({layout_manager: new Clutter.BinLayout()});
+        content.add_accessible_state(bar._orientation);
+        content.add_child(this._stack);
+        this.set_child(content);
         this._dot = new St.DrawingArea({width: iconBox, height: iconBox});
         this._dot.add_accessible_state(bar._orientation);
         this._dot.connect('repaint', () => this._paintCircle(this._dot, null));
@@ -1605,9 +1707,18 @@ class TaskbarOverflowButton extends St.Button {
         });
         this.connect('style-changed', () => this._queueColors());
         this.connect('notify::text-direction', () => this._applyFrame());
+        this.connectObject('notify::mapped', () => {
+            if (bar.feature._launchFeedback.size)
+                bar.feature.queueIconGeometry();
+            if (!this.mapped)
+                this._stopLaunchHop();
+        }, this);
         St.Settings.get().connectObject('notify::enable-animations', () => this._syncMotion(),
             'notify::reduced-motion', () => this._syncMotion(), this);
         this.connect('destroy', () => {
+            bar.feature._launchRingButtons.delete(this);
+            stopMotionTimeline(this._hopTimeline, this);
+            this._hopTimeline = null;
             this._stopTimeline();
             if (this._colorIdle)
                 GLib.source_remove(this._colorIdle);
@@ -1616,6 +1727,26 @@ class TaskbarOverflowButton extends St.Button {
             bar.feature.hideTooltip(this);
         });
         this._queueColors();
+    }
+
+    _playLaunchHop(kind) {
+        const {x, y} = this._bar._plateOffset;
+        const translation = this._bar._side ? this._stack.translation_x - x : this._stack.translation_y - y;
+        stopMotionTimeline(this._hopTimeline, this);
+        this._hopTimeline = playLaunchHop(this, kind, false, this._stack.scale_x, translation, (scale, offset) => {
+            this._stack.set_scale(scale, scale);
+            this._stack.set_translation(x + (this._bar._side ? offset : 0), y + (this._bar._side ? 0 : offset), 0);
+        });
+    }
+
+    _stopLaunchHop() {
+        if (!this._hopTimeline)
+            return;
+        stopMotionTimeline(this._hopTimeline, this);
+        this._hopTimeline = null;
+        const {x, y} = this._bar._plateOffset;
+        this._stack.set_translation(x, y, 0);
+        this._stack.set_scale(1, 1);
     }
 
     get _restLength() {
@@ -1804,7 +1935,52 @@ function springPressScale(target, from, size, clockActor = target) {
     return stop;
 }
 
-function addPressSquish(button, target) {
+function launchAnimationsEnabled() {
+    const settings = St.Settings.get();
+    return settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+}
+
+function playLaunchHop(button, kind, fromPress, fromScale, translation, apply) {
+    const uiScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const direction = button._bar._edgeName === 'left' ? 1 : -1;
+    const {thickness, iconPlate} = button._sizes;
+    const lift = (thickness - iconPlate) / 2;
+    const duration = kind === 'dip' ? DIP_DURATION : HOP_DURATION;
+    const frame = elapsed => {
+        const motion = hopFrame(elapsed, {kind, fromPress, fromScale, fromLift: translation / (direction * uiScale), lift});
+        const offset = Math.sign(motion.lift) * Math.round(Math.abs(motion.lift) * uiScale);
+        apply(motion.scale, offset * direction);
+    };
+    const timeline = motionTimeline(button, {duration, to: duration, update: frame,
+        complete: () => button._stopLaunchHop(true, true)}, button);
+    frame(0);
+    timeline.start();
+    return timeline;
+}
+
+function syncButtonLaunchRing(button, record, reduced) {
+    if (button._launchRing && button._launchRing._record !== record) {
+        button._launchRing.destroy();
+        button._launchRing = null;
+        button._launchVisual.set_scale(1, 1);
+    }
+    if (!record)
+        return;
+    if (!button._launchRing) {
+        const {x, y} = button._bar._plateOffset;
+        const plate = button === button._bar._overflow ? button._sizes.overflow.iconBox : button._sizes.iconPlate;
+        const ring = button._launchRing = new LaunchRing({plate, compact: button._sizes === COMPACT, x, y, record,
+            titled: button._bar._showTitles});
+        ring.sync(reduced);
+        if (button._launchInset)
+            button._launchVisual.set_scale(0.9, 0.9);
+        button._launchContent.insert_child_below(ring, button._launchVisual);
+    } else {
+        button._launchRing.sync(reduced);
+    }
+}
+
+function addPressSquish(button, target, onPress = null) {
     const settings = St.Settings.get();
     const owner = {};
     target.pivot_point = new Graphene.Point({x: 0.5, y: 0.5});
@@ -1813,6 +1989,7 @@ function addPressSquish(button, target) {
     let stopSpring = null;
     let unmapId = 0;
     let destroyed = false;
+    let held = false;
 
     const stopMotion = () => {
         target.remove_transition('scale-x');
@@ -1833,6 +2010,7 @@ function addPressSquish(button, target) {
         if (destroyed)
             return;
         cancelUnmap();
+        held = false;
         pressed = button.has_style_pseudo_class('active');
         endScale = 1;
         finish();
@@ -1854,6 +2032,10 @@ function addPressSquish(button, target) {
             return;
         pressed = active;
         endScale = active ? 0.92 : 1;
+        if (held && !active)
+            return;
+        if (held)
+            onPress();
         if (!settings.enable_animations) {
             finish();
             return;
@@ -1882,10 +2064,22 @@ function addPressSquish(button, target) {
     }, 'destroy', destroy, owner);
     target.connectObject('destroy', destroy, owner);
     settings.connectObject('notify::enable-animations', () => {
-        if (!settings.enable_animations && button.mapped && target.mapped && !unmapId)
+        if (!held && !settings.enable_animations && button.mapped && target.mapped && !unmapId)
             finish();
     }, owner);
-    return reset;
+    return Object.assign(reset, {
+        hold() {
+            stopMotion();
+            held = true;
+        },
+        release(settle, resumePress) {
+            held = false;
+            if (resumePress && pressed && target.scale_x !== endScale)
+                easeActor(target, {scale_x: endScale, scale_y: endScale, duration: 100}, STANDARD_DECELERATE);
+            else if (settle)
+                finish();
+        },
+    });
 }
 
 const PillIconMotion = GObject.registerClass(
@@ -2744,7 +2938,10 @@ class TaskbarDeskPill extends St.Widget {
 
     setInteractive(interactive) {
         this._interactive = interactive;
-        this.reactive = interactive;
+        if (this.reactive !== interactive) {
+            setReactiveQuiet(this, interactive);
+            this.sync_hover();
+        }
         this._syncInput();
         if (!interactive)
             this.queueSnap();
@@ -3106,7 +3303,7 @@ class TaskbarDeskPill extends St.Widget {
         this._menuOpen = false;
         if (this._stopped)
             return;
-        // Not while the pill is leaving (the menu closes first when the placement moves to the top bar).
+        // Skip the close motion while the pill is leaving.
         if (this._shown && !this._blocked() && isUserSession(Main.sessionMode) &&
             this._bar.feature.canShowDeskPill(this._bar.monitorIndex)) {
             for (const face of this._faces)
@@ -3181,6 +3378,7 @@ class Taskbar extends St.Widget {
         if (sizes === COMPACT)
             this.add_style_class_name('andromeda-taskbar-compact');
         this._shortcutNumberCount = 0;
+        this._launchForced = false;
         this._side = this._edgeName !== 'bottom';
         this._length = this._side ? 'height' : 'width';
         this._rowTranslation = this._side ? 'translation_y' : 'translation_x';
@@ -3229,6 +3427,7 @@ class Taskbar extends St.Widget {
         this.buttons = new Map();
         this._windowButtons = new Map();
         this._removingButtons = new Map();
+        this._glassEffect = null;
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         this._plateOffset = taskbarPlateOffset(sizes, this._edgeName, scale);
         const height = sizes.thickness * scale;
@@ -3277,7 +3476,7 @@ class Taskbar extends St.Widget {
         this._content.add_accessible_state(this._orientation);
         this.add_child(this._content);
         this._launcherGlyph = new DeskIcon({style_class: 'andromeda-taskbar-launcher-glyph',
-            gicon: GRID_ICON,
+            gicon: APPS_ICON,
             icon_size: sizes.pillGlyph,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         const launcherFace = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
@@ -3541,6 +3740,7 @@ class Taskbar extends St.Widget {
         }
         this.connect('destroy', () => {
             this._destroying = true;
+            unregisterGlassProvider(this._glass);
             this._finishAlignmentSlide();
             this._cancelPhoneAlertTimeout();
             const phone = feature._extension._features.get('phone');
@@ -3568,9 +3768,32 @@ class Taskbar extends St.Widget {
             this._restingStrut?.destroy();
             this._restingStrut = null;
         });
+        this._glass = registerGlassProvider(update => update(this._background, () => ({
+            anchor: this, sources: [{actor: this._surface, edge: false}],
+            solid: this._screenFilled(global.display.list_all_windows()),
+            onAttach: effect => this._trackGlassWindows(effect),
+            onDetach: () => this._untrackGlassWindows(),
+        })));
         this.syncDeskPill();
         // Labels are measured in the feature's idle, once this bar has its style.
         feature._queueDeskPills();
+    }
+
+    // Shell reads these bounds to find the monitor and strut even while the bar is hidden.
+    get_transformed_position() {
+        if (!this.has_allocation()) {
+            const {x, y} = this._restingRect;
+            return [x, y];
+        }
+        return super.get_transformed_position();
+    }
+
+    get_transformed_size() {
+        if (!this.has_allocation()) {
+            const {width, height} = this._restingRect;
+            return [width, height];
+        }
+        return super.get_transformed_size();
     }
 
     // The desk pill can yield key focus to the bar. Skip St's subtree restyle.
@@ -3859,32 +4082,50 @@ class Taskbar extends St.Widget {
         // after allocation, without sizing children inside the layout pass.
         this._overflowLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._overflowLater = 0;
-            if (!Main.layoutManager.monitors[this.monitorIndex] || this._rowFitPaintId)
-                return GLib.SOURCE_REMOVE;
-            if (this._showTitles ? this.feature._dragging || this.feature._overviewDragging || this._dropSource
-                : [...this._allButtons(), ...this._removingButtons.values()].some(appDragActive)) {
-                if (this._dropSlot)
-                    this._syncDropBudget();
-                return GLib.SOURCE_REMOVE;
-            }
-            if (this._showTitles &&
-                (this._titleLayoutDirty || this._titleBudget() !== this._titlesBudget)) {
-                const previousMode = this._titleMode;
-                const offsets = this._titleOffsets ?? this._rowOffsets(true);
-                const removing = this._titleRemoving;
-                this._titleOffsets = null;
-                this._titleRemoving = false;
-                this._titleLayoutDirty = false;
-                const animate = this._canAnimateApps();
-                const motion = this._syncOverflow(removing, true, animate);
-                this._animateRowOffsets(offsets, removing, animate && (motion === 'fade' || this._titleMode === previousMode));
-                return GLib.SOURCE_REMOVE;
-            }
-            const capacity = this._rowCapacity(this._dividerWidth(this._dropReserve));
-            if (capacity !== this._overflowCapacity)
-                this._syncOverflow();
+            this._flushOverflow();
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _flushOverflow() {
+        if (this._overflowLater) {
+            global.compositor.get_laters().remove(this._overflowLater);
+            this._overflowLater = 0;
+        }
+        if (!Main.layoutManager.monitors[this.monitorIndex] || this._rowFitPaintId)
+            return;
+        if (this._showTitles ? this.feature._dragging || this.feature._overviewDragging || this._dropSource
+            : [...this._allButtons(), ...this._removingButtons.values()].some(appDragActive)) {
+            if (this._dropSlot)
+                this._syncDropBudget();
+            return;
+        }
+        if (this._showTitles && (this._titleLayoutDirty || this._titleBudget() !== this._titlesBudget)) {
+            const previousMode = this._titleMode;
+            const offsets = this._titleOffsets ?? this._rowOffsets(true);
+            const removing = this._titleRemoving;
+            this._titleOffsets = null;
+            this._titleRemoving = false;
+            this._titleLayoutDirty = false;
+            const animate = this._canAnimateApps();
+            const motion = this._syncOverflow(removing, true, animate);
+            this._animateRowOffsets(offsets, removing, animate && (motion === 'fade' || this._titleMode === previousMode));
+            return;
+        }
+        const capacity = this._rowCapacity(this._dividerWidth(this._dropReserve));
+        if (capacity !== this._overflowCapacity)
+            this._syncOverflow();
+    }
+
+    // Everything queued on this bar that can still move an icon.
+    flushLayout() {
+        if (this._appsLater) {
+            GLib.source_remove(this._appsLater);
+            this._appsLater = 0;
+            this._finishAppAnimations();
+        }
+        if (this._overflowLater)
+            this._flushOverflow();
     }
 
     // Stock hides trackFullscreen chrome over a fullscreen window but still reads its struts
@@ -4640,7 +4881,7 @@ class Taskbar extends St.Widget {
             const {edgeInset, gap: cellGap} = this._sizes.overflow;
             this._overflowMenu = new PopupMenu.PopupMenu(this._overflow, 0.5, this._menuSide);
             // Paint snapped plates directly once the popup reaches full opacity.
-            this._overflowMenu.actor.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
+            setOffscreenRedirect(this._overflowMenu.actor, Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
             for (const name of ['andromeda-desktop-menu', 'andromeda-taskbar-menu', 'andromeda-taskbar-overflow-menu'])
                 this._overflowMenu.actor.add_style_class_name(name);
             this._overflowMenu.actor.set_style(`-boxpointer-gap: ${this._sizes.popupGap}px;`);
@@ -4654,6 +4895,7 @@ class Taskbar extends St.Widget {
             // The menu is ours, so its own instance method is overridden and goes with it.
             const reposition = this._overflowMenu._boxPointer._reposition;
             const side = this._side;
+            // stock: ui/boxpointer.js BoxPointer
             this._overflowMenu._boxPointer._reposition = function (box, ...args) {
                 const result = reposition.call(this, box, ...args);
                 const area = this._workArea, parent = this.get_parent();
@@ -4773,7 +5015,7 @@ class Taskbar extends St.Widget {
         });
     }
 
-    // Auto-hide follows overlapping windows.
+    // Auto-hide follows overlapping windows. Glass also needs to know when windows fill the screen.
     _trackWindows() {
         global.display.connectObject('window-created', (_display, window) => this._trackWindow(window),
             'window-entered-monitor', () => this._queueOverlap(),
@@ -4784,6 +5026,56 @@ class Taskbar extends St.Widget {
             'hidden', () => this._queueOverlap(), this);
         for (const window of global.display.list_all_windows())
             this._trackWindow(window);
+    }
+
+    _trackGlassWindows(effect) {
+        this._glassEffect = effect;
+        if (this._alwaysShow)
+            this._trackWindows();
+        else
+            for (const window of this._windows)
+                this._watchGlassWindow(window);
+    }
+
+    _watchGlassWindow(window) {
+        window.connectObject('notify::maximized-horizontally', () => this._queueOverlap(),
+            'notify::maximized-vertically', () => this._queueOverlap(), this._glassEffect);
+    }
+
+    _untrackGlassWindows() {
+        for (const window of this._windows)
+            window.disconnectObject(this._glassEffect);
+        this._glassEffect = null;
+        if (this._alwaysShow) {
+            global.display.disconnectObject(this);
+            global.workspace_manager.disconnectObject(this);
+            Main.overview.disconnectObject(this);
+            for (const window of this._windows)
+                window.disconnectObject(this);
+            this._windows.clear();
+            if (this._overlapId)
+                global.compositor.get_laters().remove(this._overlapId);
+            this._overlapId = 0;
+        }
+    }
+
+    // A maximized window, or tiled windows that fill the screen together, leave no desktop for the glass to show.
+    _screenFilled(windows) {
+        if (Main.overview.visible)
+            return false;
+        const workspace = global.workspace_manager.get_active_workspace();
+        const shown = [...windows].filter(window => window.get_monitor() === this.monitorIndex && !window.minimized &&
+            window.located_on_workspace(workspace) && window.showing_on_its_workspace());
+        if (shown.some(window => window.is_maximized()))
+            return true;
+        const tiling = this.feature._extension._features.get('window-tiling');
+        return tiling ? tilesFillArea(shown.map(window => tiling.getHeldTile(window)))
+            : shown.some(window => shown.includes(window.get_tile_match()));
+    }
+
+    windowTileSettled() {
+        if (this._glassEffect)
+            this._queueOverlap();
     }
 
     _enableAutohide() {
@@ -4821,12 +5113,16 @@ class Taskbar extends St.Widget {
             'notify::minimized', () => this._queueOverlap(),
             'notify::skip-taskbar', () => this._queueOverlap(),
             'unmanaged', () => this._untrackWindow(window), this);
+        if (this._glassEffect)
+            this._watchGlassWindow(window);
         this._queueOverlap();
     }
 
     _untrackWindow(window) {
         if (this._windows.delete(window)) {
             window.disconnectObject(this);
+            if (this._glassEffect)
+                window.disconnectObject(this._glassEffect);
             this._queueOverlap();
         }
     }
@@ -4836,7 +5132,10 @@ class Taskbar extends St.Widget {
             return;
         this._overlapId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._overlapId = 0;
-            this.syncVisibility();
+            if (this._glassEffect)
+                this._glassEffect.setSolid(this._screenFilled(this._windows));
+            if (!this._alwaysShow)
+                this.syncVisibility();
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -4897,12 +5196,15 @@ class Taskbar extends St.Widget {
             return;
         }
         const [px, py] = global.get_pointer();
-        const [x, y] = this.get_transformed_position();
-        const pointerOver = this.visible && px >= x && px < x + this.width && py >= y && py < y + this.height;
+        // Follow the slide from the resting rect: the actor's own x and y read 0 while a relayout is pending.
+        const {width, height} = this._restingRect;
+        const x = this._restingRect.x + this.translation_x, y = this._restingRect.y + this.translation_y;
+        const pointerOver = this.visible && px >= x && px < x + width && py >= y && py < y + height;
         const focus = global.stage.key_focus;
         // The drawer keeps the bars shown until its sheet finishes closing.
         const drawerRevealsBars = (this.feature._drawer()?.launcherMonitor ?? -1) >= 0;
-        const forced = this._shortcutNumberCount > 0 || Main.overview.visible || Main.overview.visibleTarget ||
+        const forced = (this._launchForced && !this._monitor.inFullscreen) ||
+            this._shortcutNumberCount > 0 || Main.overview.visible || Main.overview.visibleTarget ||
             this.feature._launcherExpanded || drawerRevealsBars || this.feature._drawerTracking() ||
             (this.feature._extension._features.get('phone')?.panelOpen &&
                 this.feature._extension._features.get('phone')._panel.button === this.phone) ||
@@ -4937,9 +5239,7 @@ class Taskbar extends St.Widget {
         if (hidden && this._alwaysShow && !this._strut) {
             // LayoutManager measures transformed chrome for struts. Keep the
             // resting rect reserved while the visible bar slides off screen.
-            const rect = this._side ? this._restingRect
-                : {x: this.x, y: this.y, width: this.width, height: this.height};
-            this._strut = new St.Widget({...rect, reactive: false, opacity: 0});
+            this._strut = new St.Widget({...this._restingRect, reactive: false, opacity: 0});
             Main.layoutManager.addChrome(this._strut, {affectsStruts: true, trackFullscreen: true});
             // Only the stationary placeholder contributes struts during motion;
             // the translated bar could otherwise reserve space on a monitor below.
@@ -5052,7 +5352,8 @@ class Taskbar extends St.Widget {
         const participating = this._dropSlots.includes(button._slot);
         const squeezed = this._dropSqueeze?.delete(button._slot);
         this._heldSqueeze?.delete(button._slot);
-        const rebuildDrop = this._dropSlot && (squeezed || (participating && button._window));
+        const rebuildDrop = this._dropSlot &&
+            (squeezed || (participating && (button._window || this._dropWaitingForRelease())));
         const removing = button._removing;
         if (rebuildDrop) {
             this._stopDropMotion();
@@ -5060,6 +5361,8 @@ class Taskbar extends St.Widget {
         } else if (participating || squeezed) {
             this.clearDrop(true);
         }
+        if (this._dropButton === button)
+            this._dropButton = null;
         if (button._window) {
             this._windowButtons.delete(button._window.get_stable_sequence());
         } else {
@@ -5280,7 +5583,12 @@ class Taskbar extends St.Widget {
         const desk = global.workspace_manager.get_active_workspace();
         const alive = new Set();
         for (const app of apps) {
-            const appButton = this.buttons.get(app.get_id());
+            const id = app.get_id();
+            const launch = this.feature._launchFeedback.get(id);
+            // The tracker can list a window before it is ready to take the ring.
+            if (launch?.temporary && !launch.mappedWindow)
+                continue;
+            const appButton = this.buttons.get(id);
             let previous = appButton._titleFadeAnchor ?? appButton._slot;
             const windows = appWindows(app).sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
             for (const window of windows) {
@@ -5410,13 +5718,15 @@ class Taskbar extends St.Widget {
         super.destroy();
     }
 
-    iconGeometry(button, plate = false) {
-        if (button._overflowed || (!button._slot.visible && this._overflowSlot.get_parent())) {
+    iconGeometry(button, plate = false, followSlide = true) {
+        if (button === this._overflow) {
+            button._slot = this._overflowSlot;
+        } else if (button._overflowed || (!button._slot.visible && this._overflowSlot.get_parent())) {
             this._overflow._slot = this._overflowSlot;
             button = this._overflow;
             plate = false;
         }
-        const bounds = this._iconBounds(button, plate || this._sizes === COMPACT);
+        const bounds = this._iconBounds(button, plate || this._sizes === COMPACT, followSlide);
         return bounds ? new Mtk.Rectangle({x: Math.round(bounds.x), y: Math.round(bounds.y),
             width: Math.round(bounds.width), height: Math.round(bounds.height)}) : null;
     }
@@ -5428,6 +5738,13 @@ class Taskbar extends St.Widget {
         if (button._slot.visible && !button._titleHiding)
             return button;
         return this._appSlots(button)[0]?.child ?? button;
+    }
+
+    _launchTarget(id, window) {
+        if (this._monitor.inFullscreen)
+            return null;
+        return launchTarget(this.buttons.get(id), window, (app, target) => this.windowIconTarget(app, target),
+            this._overflowSlot.get_parent() ? this._overflow : null);
     }
 
     _iconBounds(button, plate = false, followSlide = true) {
@@ -5450,15 +5767,27 @@ class Taskbar extends St.Widget {
         const size = Math.round(diameter * scale);
         const inset = Math.floor((appButton - diameter) * scale / 2);
         const {x: shiftX, y: shiftY} = this._plateOffset;
+        const slots = this.row.get_children().filter(slot => slot.visible);
+        const length = slot => {
+            if (!followSlide) {
+                const child = slot.child;
+                if (child?._removing || child?._titleHiding)
+                    return 0;
+                if (child?._slotAnimating || child?._titleSlotAnimating)
+                    return child._restLength;
+                if (slot._targetWidth !== undefined)
+                    return slot._targetWidth;
+            }
+            return this._side ? slot.get_preferred_height(-1)[1] : slot.get_preferred_width(-1)[1];
+        };
+        const restingLength = () => slots.reduce((sum, slot) => sum + length(slot), 0);
         if (this._side) {
-            const [, rowHeight] = this.row.get_preferred_height(-1);
+            const rowHeight = followSlide ? this.row.get_preferred_height(-1)[1] : restingLength();
             const [, width] = button.get_preferred_width(-1);
             const [, height] = button.get_preferred_height(width);
             let offset = 0;
-            for (const slot of this.row.get_children()) {
-                if (!slot.visible)
-                    continue;
-                const [, slotHeight] = slot.get_preferred_height(-1);
+            for (const slot of slots) {
+                const slotHeight = length(slot);
                 if (slot === button._slot) {
                     const x = this._restingRect.x + this._content.translation_x + Math.floor((this.width - width) / 2);
                     const y = this._restingRect.y + this._content.translation_y + this._rowLead(rowHeight) +
@@ -5470,17 +5799,15 @@ class Taskbar extends St.Widget {
             }
             return null;
         }
-        const [, rowWidth] = this.row.get_preferred_width(-1);
+        const rowWidth = followSlide ? this.row.get_preferred_width(-1)[1] : restingLength();
         const [, width] = button.get_preferred_width(-1);
         const [, height] = button.get_preferred_height(width);
         const rtl = this.row.get_text_direction() === Clutter.TextDirection.RTL;
         const lead = this._rowLead(rowWidth);
         const rowLeft = Math.floor(rtl ? this.width - rowWidth - lead : lead);
         let offset = 0;
-        for (const slot of this.row.get_children()) {
-            if (!slot.visible)
-                continue;
-            const [, slotWidth] = slot.get_preferred_width(-1);
+        for (const slot of slots) {
+            const slotWidth = length(slot);
             if (slot === button._slot) {
                 const left = rtl ? rowWidth - offset - slotWidth : offset;
                 // Clutter floors CENTER alignment offsets at each parent, not
@@ -5543,22 +5870,33 @@ class Taskbar extends St.Widget {
     }
 
     _updateInput(interactive = this.feature.interactive) {
+        const setButtonReactive = (button, reactive) => {
+            if (button.reactive === reactive)
+                return;
+            // App and title syncs can leave the stock pseudo-class in place.
+            if (reactive && button.has_style_pseudo_class('insensitive')) {
+                button.reactive = true;
+            } else {
+                setReactiveQuiet(button, reactive);
+                button.sync_hover();
+            }
+        };
         interactive &&= !this._hidden && !this.feature._startupPending && !this.feature.held &&
             !this.feature._endingSession;
         setReactiveQuiet(this, interactive);
         if (!interactive)
             this._resetPointerInside();
         this.can_focus = interactive;
-        this.launcher.reactive = interactive;
+        setButtonReactive(this.launcher, interactive);
         this.launcher.can_focus = interactive;
-        this.phone.reactive = interactive;
+        setButtonReactive(this.phone, interactive);
         this.phone.can_focus = interactive;
         this.syncPhone();
         this.deskPill.setInteractive(interactive);
-        this._overflow.reactive = interactive;
+        setButtonReactive(this._overflow, interactive);
         this._overflow.can_focus = interactive;
         for (const button of this._allButtons()) {
-            button.reactive = interactive && !button._titleHiding;
+            setButtonReactive(button, interactive && !button._titleHiding);
             button.can_focus = button.reactive;
         }
     }
@@ -5834,7 +6172,9 @@ class Taskbar extends St.Widget {
     }
 
     _showDrop(source, position) {
-        if (this._dropSource === source && this._dropPositionIndex === position)
+        // Stock can dispatch a queued hover while the accepted drag is returning.
+        if (this.feature._pendingDrop?.source === source ||
+            (this._dropSource === source && this._dropPositionIndex === position))
             return;
         if (this._dropSource && this._dropSource !== source)
             this.clearDrop(true);
@@ -5889,7 +6229,14 @@ class Taskbar extends St.Widget {
         this._syncOverflow();
     }
 
+    _dropWaitingForRelease() {
+        const drop = this.feature._pendingDrop;
+        return this._dropAccepted && !this._destroying && drop?.bar === this && appDragActive(drop.source);
+    }
+
     clearDrop(immediate = false, resync = true) {
+        if (this._dropWaitingForRelease())
+            return;
         const accepted = immediate && this._dropAccepted && !this._destroying && this.mapped;
         if (immediate && !accepted && this._heldSqueeze) {
             for (const slot of this._heldSqueeze.keys())
@@ -5968,6 +6315,8 @@ class Taskbar extends St.Widget {
     }
 
     acceptDrop(source, _actor, x, y) {
+        if (this.feature._pendingDrop)
+            return false;
         const position = this._dropPosition(source, this._side ? y : x);
         if (position === null) {
             this.clearDrop();
@@ -5975,7 +6324,7 @@ class Taskbar extends St.Widget {
         }
         this._dropAccepted = true;
         // Do not reparent/destroy the drag source inside the drop dispatch.
-        this.feature.dropFavorite(getAppFromSource(source).get_id(), position, this);
+        this.feature.dropFavorite(getAppFromSource(source).get_id(), position, this, source);
         return true;
     }
 });
@@ -6003,7 +6352,7 @@ export class TaskbarFeature {
         this._startupPending = Main.layoutManager._startingUp &&
             (!this._extension._startupChrome || this.held);
         this._startupShowingId = 0;
-        this._endingSession = sessionExit.ending;
+        this._endingSession = false;
         this._runningApps = new Map();
         if (this._startupPending) {
             this._startupHasOverview = Main.sessionMode.hasOverview;
@@ -6025,6 +6374,7 @@ export class TaskbarFeature {
         this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         this._mutterSettings.connectObject('changed::workspaces-only-on-primary', () => this._queueDeskPills(), this);
         global.workspace_manager.connectObject('active-workspace-changed', () => {
+            this._dismissLaunchCard();
             // Before the row follows the new desk's windows.
             for (const bar of this._bars)
                 bar.pinDeskPill();
@@ -6035,7 +6385,7 @@ export class TaskbarFeature {
         'notify::n-workspaces', () => this._queueDeskPills(), this);
         this._syncIconCircles();
         this._pending = 0;
-        this._dropLater = 0;
+        this._pendingDrop = null;
         this._rebuildLater = 0;
         this._alignmentChangePending = false;
         this._sizeChangePending = false;
@@ -6047,6 +6397,12 @@ export class TaskbarFeature {
         this._pendingWindowTitles = new Set();
         this._windowTitleLater = 0;
         this._minimizeTransitions = new Map();
+        this._lampSelected = false;
+        this._idleLamp = null;
+        this._stockUnminimizeId = 0;
+        this._unminimizeId = 0;
+        this._interruptedLamp = null;
+        this._landingWindow = null;
         this._tooltipId = 0;
         this._tooltipAfterAlignment = null;
         this._dragging = false;
@@ -6066,11 +6422,13 @@ export class TaskbarFeature {
         // overviewControls.js:174-183 measures even a hidden dash. Override just that
         // instance's measurement so its allocation and reserved height are both zero.
         const preferredHeight = dash.get_preferred_height;
+        // stock: ui/dash.js Dash
         dash.get_preferred_height = (...args) => this._enabled ? [0, 0] : preferredHeight.apply(dash, args);
         // Stock redisplay can run on a timeout even while the dash is hidden.
         this._dashRedisplayDescriptor = Object.getOwnPropertyDescriptor(dash, '_queueRedisplay');
         const queueRedisplay = dash._queueRedisplay;
         this._dashDirty = false;
+        // stock: ui/dash.js Dash
         Object.defineProperty(dash, '_queueRedisplay', {
             configurable: this._dashRedisplayDescriptor?.configurable ?? true,
             enumerable: this._dashRedisplayDescriptor?.enumerable ?? true,
@@ -6140,8 +6498,15 @@ export class TaskbarFeature {
         this._previews = new TaskbarPreviews(() => this.syncVisibility());
         this._enableNotificationDots();
         this._enableShortcutNumbers();
+        this._enableLaunchFeedback();
+        this._windowSizes = new WindowSizeStore(this._tracker);
+        this._windowSizes.enable();
+        this._releaseLaunchShadows = prepareLaunchShadows();
         this._favorites.connectObject('changed', () => this.queueApps(), this);
-        this._appSystem.connectObject('app-state-changed', (_system, app) => this._appStateChanged(app),
+        this._appSystem.connectObject('app-state-changed', (_system, app) => {
+            this._launchAppStateChanged(app);
+            this._appStateChanged(app);
+        },
             'installed-changed', () => {
                 this._queueNotificationDots(true);
                 this.queueApps();
@@ -6162,21 +6527,32 @@ export class TaskbarFeature {
             this.queueApps();
             this.queueIconGeometry();
         });
-        for (const window of global.display.list_all_windows())
+        for (const window of global.display.list_all_windows()) {
             this._windowParents.watch(window);
+            this._windowSizes.watch(window);
+        }
         global.display.connectObject('window-created', (_display, window) => {
             this._windowParents.watch(window);
+            this._windowSizes.watch(window);
+            this._watchLaunchWindow(window);
             this.queueApps();
             this.queueIconGeometry();
         }, 'window-entered-monitor', () => this.queueIconGeometry(),
         'window-left-monitor', () => this.queueIconGeometry(),
         'in-fullscreen-changed', () => {
+            if (this._launchCard?.monitor.inFullscreen)
+                this._launchCard.finish();
+            this._launchWindowMotion.finishFullscreen();
             for (const bar of this._bars) {
-                if (bar._monitor.inFullscreen)
+                if (bar._monitor.inFullscreen) {
                     bar._finishAlignmentSlide();
+                    this._stopBarLaunchHops(bar);
+                }
                 if (this._shortcutNumbersShown || bar._monitor.inFullscreen)
                     bar.syncShortcutNumbers();
             }
+            this.queueIconGeometry();
+            this.syncVisibility();
         },
         'workareas-changed', () => {
             this.queueApps();
@@ -6186,6 +6562,7 @@ export class TaskbarFeature {
             }
         }, this);
         Main.layoutManager.connectObject('monitors-changed', () => {
+            this._resetLaunchCard();
             // The rebuild syncs the new bars before later monitors-changed handlers run.
             this._extension._features.get('burn-in-shift')?.monitorLayoutChanged();
             this._rebuild(null, true);
@@ -6195,9 +6572,13 @@ export class TaskbarFeature {
                 this.syncVisibility();
             }, this);
         sessionExit.acquire(this);
+        // Read after acquire(): it ends an exit that was canceled while no feature held it,
+        // and that signal comes before this feature listens.
+        this._endingSession = sessionExit.ending;
         sessionExit.connectObject('session-exit-motion', (_exit, ending) => {
             this._endingSession = ending;
             if (ending) {
+                this._clearLaunchFeedback();
                 this._drawer()?.close(false);
                 this.hideTooltip();
                 this.closeMenus();
@@ -6206,10 +6587,19 @@ export class TaskbarFeature {
             }
             this.syncVisibility();
         }, this);
-        this._themeContext.connectObject('notify::scale-factor', () => this._rebuild(null, true),
+        this._themeContext.connectObject('notify::scale-factor', () => {
+            this._resetLaunchCard();
+            this._rebuild(null, true);
+        },
             // Large Text changes the desk pill's label width.
             'changed', () => this._queueDeskPills(), this);
         let alignmentOrigins = null;
+        // Also run ahead of its later by _flushLayout(); _rebuild() removes the later.
+        this._runRebuild = () => {
+            const previous = alignmentOrigins;
+            alignmentOrigins = null;
+            this._rebuild(previous);
+        };
         const queueRebuild = origins => {
             // A switch can change this inside menu dispatch; rebuild afterwards.
             if (!this._rebuildLater || alignmentOrigins)
@@ -6217,9 +6607,7 @@ export class TaskbarFeature {
             if (!this._rebuildLater) {
                 this._rebuildLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
                     this._rebuildLater = 0;
-                    const previous = alignmentOrigins;
-                    alignmentOrigins = null;
-                    this._rebuild(previous);
+                    this._runRebuild();
                     return GLib.SOURCE_REMOVE;
                 });
             }
@@ -6245,6 +6633,7 @@ export class TaskbarFeature {
                 queueRebuild(origins);
             },
             'changed::taskbar-position', rebuild,
+            'changed::minimize-effect', () => this._syncMinimizeEffect(this._settings.get_string('minimize-effect')),
             'changed::bar-size', () => {
                 this._sizeChangePending = true;
                 rebuild();
@@ -6252,8 +6641,6 @@ export class TaskbarFeature {
             'changed::app-icon-circles', () => this._syncIconCircles(),
             'changed::app-icon-shape', () => this._syncIconCircles(),
             'changed::themed-icons', () => this._syncIconCircles(),
-            'changed::desk-switcher-placement', () => this._queueDeskPills(),
-            'changed::desk-label-enabled', () => this._queueDeskPills(),
             'changed::taskbar-desk-pill-always-show', () => this._queueDeskPills(),
             'changed::taskbar-desk-pill-show-name', () => this._queueDeskPills(),
             'changed::taskbar-enabled', () => this._queueDeskPills(),
@@ -6261,6 +6648,8 @@ export class TaskbarFeature {
         connectShellStyle(() => this._syncStyle(), this);
         Main.sessionMode.connectObject('updated', () => {
             this._syncSession();
+            if (!this._canShowLaunchFeedback())
+                this._clearLaunchFeedback();
             if (!Main.sessionMode.hasOverview || !this.interactive)
                 this._hideShortcutNumbers();
             this._queueNotificationDots();
@@ -6275,6 +6664,7 @@ export class TaskbarFeature {
             this.clearDropTargets();
         };
         Main.overview.connectObject('showing', () => {
+            this._dismissLaunchCard();
             // Sync before hiding tooltips or updating the launcher, which can reveal stashed bars.
             this._syncDeskPills();
             this.hideTooltip();
@@ -6328,6 +6718,7 @@ export class TaskbarFeature {
         } else {
             console.warn('Andromeda taskbar: no stock minimize handler found; keeping GNOME\'s minimize effect');
         }
+        this._syncMinimizeEffect(this._settings.get_string('minimize-effect'));
     }
 
     _enableNotificationDots() {
@@ -6459,7 +6850,7 @@ export class TaskbarFeature {
             this._seenTaskbarNotifications.add(notification);
             if (notifications.includes(notification))
                 notification.connectObject('notify::title', queue,
-                    'notify::body', queue, 'notify::is-transient', queue, this);
+                    'notify::body', queue, this);
             if (taskbarNotificationArrived(notification, {added, seen, notifications, removed, now: GLib.get_monotonic_time()}))
                 this._queueNotificationGlows(source);
         };
@@ -6551,6 +6942,9 @@ export class TaskbarFeature {
     }
 
     notificationDotCount(id) {
+        const launch = this._launchFeedback.get(id);
+        if (launch?.temporary && !launch.mappedWindow)
+            return 0;
         const count = this._notificationCounts.get(id) ?? 0;
         return this._enabled && this.interactive &&
             taskbarDotShown(count, this._notificationDotEnabled, this._showBanners, this._focusEndTime) ? count : 0;
@@ -6602,7 +6996,11 @@ export class TaskbarFeature {
     }
 
     _minimizeWindow(shellwm, actor) {
-        if (isHiddenPlayerWindow(actor.meta_window)) {
+        const window = actor.meta_window;
+        // The icon waited for this signal to know which effect runs.
+        if (this._lampSelected)
+            this.queueApps();
+        if (isHiddenPlayerWindow(window)) {
             shellwm.completed_minimize(actor);
             return;
         }
@@ -6623,14 +7021,28 @@ export class TaskbarFeature {
         actor.set_pivot_point(0, 0);
         Main.wm._minimizing.add(actor);
 
-        const window = actor.meta_window;
-        // App sync and geometry normally run later. A new window, monitor move
-        // or row re-centering can minimize before either deferred pass runs.
-        if (this._pending)
-            this._syncApps();
-        this._refreshIconGeometry(window);
+        // This can sync the icons before the lamp below is registered.
+        this._landingWindow = this._lampSelected ? window : null;
+        let bar = null;
+        try {
+            bar = this._refreshIconGeometry(window);
+        } catch (error) {
+            // Mutter waits for this minimize to complete, so go on with the icon's last place.
+            console.error(`Andromeda taskbar: icon position failed: ${error.message}\n${error.stack}`);
+        }
+        this._landingWindow = null;
         const [hasIcon, geometry] = window.get_icon_geometry();
         const frame = window.get_frame_rect();
+        if (this._lampSelected && hasIcon) {
+            const interrupted = this._takeInterruptedLamp(actor);
+            const sheet = interrupted?.sheet ?? this._lampSheet(bar, frame, geometry);
+            if (sheet) {
+                this._pourWindow(shellwm, actor, sheet, interrupted?.progress ?? 0, 1);
+                return;
+            }
+        }
+        if (this._lampSelected)
+            this.queueApps();
         const buffer = window.get_buffer_rect();
         const dx = frame.x - buffer.x;
         const dy = frame.y - buffer.y;
@@ -6652,15 +7064,6 @@ export class TaskbarFeature {
         setTimelineBezier(transition, ...STANDARD_ACCELERATE);
         transition.set_from(1);
         transition.set_to(scale);
-        const animation = {transition, hasIcon, paintId: 0, later: 0, working: false};
-        this._minimizeTransitions.set(actor, animation);
-        animation.destroyId = actor.connect('destroy', () => this._finishMinimize(shellwm, actor, true));
-        // As in Shell's ease(), removal is a completion path too: a paused
-        // transition can be removed without emitting Timeline::stopped.
-        animation.removedId = actor.connect('transition-removed', (_actor, removed) => {
-            if (removed === transition)
-                this._finishMinimize(shellwm, actor);
-        });
         transition.connectObject('new-frame', () => {
             const t = Math.min(1, transition.get_elapsed_time() / transition.duration);
             const s = 1 + (scale - 1) * transition.get_progress();
@@ -6673,7 +7076,42 @@ export class TaskbarFeature {
                 y + (yDest - y) * p - dy * s);
             if (!hasIcon)
                 actor.opacity = Math.round(255 * (1 - fade(t * duration / 100)));
-        }, 'stopped', () => this._finishMinimize(shellwm, actor), this);
+        }, this);
+        this._startWindowTransition(shellwm, actor, {transition, hasIcon, lamp: null, restoring: false});
+    }
+
+    // Runs a minimize, or Magic Lamp's restore, and finishes it once however it ends.
+    _startWindowTransition(shellwm, actor, animation) {
+        Object.assign(animation, {paintId: 0, later: 0, working: false});
+        const {transition, lamp, restoring} = animation;
+        const running = restoring ? Main.wm._unminimizing : Main.wm._minimizing;
+        this._minimizeTransitions.set(actor, animation);
+        const fail = error => {
+            console.error(`Andromeda taskbar: window animation failed: ${error.message}\n${error.stack}`);
+            this._finishMinimize(shellwm, actor);
+        };
+        animation.destroyId = actor.connect('destroy', () => this._finishMinimize(shellwm, actor, true));
+        // As in Shell's ease(), removal is a completion path too: a paused
+        // transition can be removed without emitting Timeline::stopped.
+        animation.removedId = actor.connect('transition-removed', (_actor, removed) => {
+            if (removed === transition)
+                this._finishMinimize(shellwm, actor);
+        });
+        transition.connectObject('stopped', () => this._finishMinimize(shellwm, actor), this);
+        // The sheet bends the window from its first frame, so whoever ends the animation before
+        // its clock starts has to find the transition too.
+        if (lamp) {
+            try {
+                lamp.pour(actor, animation.sheet, actor.meta_window.get_buffer_rect());
+                lamp.setProgress(animation.progress);
+                actor.show();
+                actor.add_transition('andromeda-lamp', transition);
+                transition.pause();
+            } catch (error) {
+                fail(error);
+                return;
+            }
+        }
         // Paint the untransformed window once before starting its clock, then
         // leave the paint stack before installing the transition.
         animation.paintId = global.stage.connect('after-paint', () => {
@@ -6681,14 +7119,21 @@ export class TaskbarFeature {
             animation.paintId = 0;
             animation.later = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
                 animation.later = 0;
-                if (Main.wm._minimizing.has(actor)) {
+                if (running.has(actor)) {
                     // A hand-installed transition bypasses Shell's ease() work
                     // accounting. Keep the compositor and JS runtime animating
                     // until the final frame or an interrupted completion.
                     global.compositor.disable_unredirect();
                     global.begin_work();
                     animation.working = true;
-                    actor.add_transition('scale-y', transition);
+                    try {
+                        if (lamp)
+                            transition.start();
+                        else
+                            actor.add_transition('scale-y', transition);
+                    } catch (error) {
+                        fail(error);
+                    }
                 } else {
                     this._finishMinimize(shellwm, actor);
                 }
@@ -6708,15 +7153,23 @@ export class TaskbarFeature {
         if (animation.later)
             global.compositor.get_laters().remove(animation.later);
         actor.disconnect(animation.destroyId);
-        actor.disconnect(animation.removedId);
+        if (animation.removedId)
+            actor.disconnect(animation.removedId);
         animation.transition.disconnectObject(this);
         if (animation.working) {
             global.compositor.enable_unredirect();
             global.end_work();
         }
+        if (animation.lamp)
+            this._finishLamp(actor, animation, destroyed);
         // Stock kill-window-effects deletes from _minimizing before removing
         // transitions. In that case it already owns completion and actor reset.
-        if (destroyed) {
+        if (animation.restoring) {
+            if (!destroyed)
+                Main.wm._unminimizeWindowDone(shellwm, actor);
+            else if (Main.wm._unminimizing.delete(actor))
+                shellwm.completed_unminimize(actor);
+        } else if (destroyed) {
             if (Main.wm._minimizing.delete(actor))
                 shellwm.completed_minimize(actor);
         } else {
@@ -6727,6 +7180,125 @@ export class TaskbarFeature {
             if (Main.wm._minimizing.has(actor))
                 Main.wm._minimizeWindowDone(shellwm, actor);
         }
+    }
+
+    // Shrink keeps GNOME's restore, so only Magic Lamp takes over unminimize.
+    _syncMinimizeEffect(effect) {
+        const selected = effect === 'magic-lamp' && this._stockMinimizeId > 0;
+        if (selected === this._lampSelected)
+            return;
+        this._lampSelected = selected;
+        if (selected) {
+            this._stockUnminimizeId = GObject.signal_handler_find(global.window_manager, {signalId: 'unminimize'});
+            if (this._stockUnminimizeId) {
+                GObject.signal_handler_block(global.window_manager, this._stockUnminimizeId);
+                this._unminimizeId = global.window_manager.connect('unminimize', (shellwm, actor) =>
+                    this._unminimizeWindow(shellwm, actor));
+            } else {
+                console.warn('Andromeda taskbar: no stock unminimize handler found; keeping GNOME\'s restore effect');
+            }
+            return;
+        }
+        this._idleLamp = null;
+        if (this._stockUnminimizeId) {
+            global.window_manager.disconnect(this._unminimizeId);
+            GObject.signal_handler_unblock(global.window_manager, this._stockUnminimizeId);
+        }
+        this._unminimizeId = 0;
+        this._stockUnminimizeId = 0;
+    }
+
+    _unminimizeWindow(shellwm, actor) {
+        const window = actor.meta_window;
+        const settings = St.Settings.get();
+        const interrupted = this._takeInterruptedLamp(actor);
+        const [hasIcon, geometry] = window.get_icon_geometry();
+        const animate = hasIcon && !isHiddenPlayerWindow(window) && settings.enable_animations &&
+            settings.reducedMotion !== St.ReducedMotion.REDUCE;
+        // Restore can start inside a click on the taskbar, so don't rebuild it here as minimize does.
+        const sheet = animate ? interrupted?.sheet ??
+            this._lampSheet(this._windowBar(window.get_monitor()), window.get_frame_rect(), geometry) : null;
+        if (!sheet) {
+            Main.wm._unminimizeWindow(shellwm, actor);
+            return;
+        }
+        const types = [Meta.WindowType.NORMAL, Meta.WindowType.MODAL_DIALOG, Meta.WindowType.DIALOG];
+        if (!Main.wm._shouldAnimateActor(actor, types)) {
+            shellwm.completed_unminimize(actor);
+            return;
+        }
+        // GNOME's own minimize, used while animations were off, leaves the actor at the icon.
+        const buffer = window.get_buffer_rect();
+        actor.remove_all_transitions();
+        actor.set_position(buffer.x, buffer.y);
+        actor.set_scale(1, 1);
+        actor.set_opacity(255);
+        actor.set_pivot_point(0, 0);
+        Main.wm._unminimizing.add(actor);
+        this._pourWindow(shellwm, actor, sheet, interrupted?.progress ?? 1, 0);
+    }
+
+    _lampSheet(bar, frame, icon) {
+        const monitor = Main.layoutManager.monitors[bar?.monitorIndex];
+        return monitor ? lampSheet({edge: bar._edgeName, monitor, frame, icon}) : null;
+    }
+
+    // Progress 0 is the window at rest, 1 is all of it in the icon.
+    _pourWindow(shellwm, actor, sheet, from, to) {
+        const lamp = this._idleLamp ?? new LampEffect();
+        this._idleLamp = null;
+        const transition = new Clutter.TransitionGroup({remove_on_complete: true,
+            duration: Math.max(1, adjustAnimationTime(motionTime(LAMP_DURATION * Math.abs(to - from))))});
+        const animation = {transition, lamp, sheet, progress: from, restoring: to === 0, hasIcon: true};
+        transition.connectObject('new-frame', () => {
+            animation.progress = from + (to - from) * Math.min(1, transition.get_elapsed_time() / transition.duration);
+            lamp.setProgress(animation.progress);
+        }, this);
+        this._startWindowTransition(shellwm, actor, animation);
+    }
+
+    _finishLamp(actor, {lamp, sheet, progress, restoring}, destroyed) {
+        lamp.release();
+        // The icon waited for the window to land.
+        this.queueApps();
+        if (!this._lampSelected)
+            return;
+        this._idleLamp ??= lamp;
+        if (destroyed || progress === (restoring ? 0 : 1))
+            return;
+        // Mutter stops a window that turns back and starts it the other way in the same frame.
+        this._dropInterruptedLamp();
+        this._interruptedLamp = {actor, sheet, progress,
+            later: global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                this._interruptedLamp = null;
+                return GLib.SOURCE_REMOVE;
+            })};
+    }
+
+    _takeInterruptedLamp(actor) {
+        const interrupted = this._interruptedLamp;
+        if (interrupted?.actor !== actor)
+            return null;
+        this._dropInterruptedLamp();
+        return interrupted;
+    }
+
+    _dropInterruptedLamp() {
+        if (this._interruptedLamp)
+            global.compositor.get_laters().remove(this._interruptedLamp.later);
+        this._interruptedLamp = null;
+    }
+
+    // A window that still has to pour into its icon isn't minimized yet as far as the taskbar shows.
+    windowLanded(window) {
+        if (!window.minimized || window === this._landingWindow)
+            return false;
+        const actor = window.get_compositor_private();
+        const animation = this._minimizeTransitions.get(actor);
+        if (animation)
+            return !animation.lamp || animation.restoring;
+        // Of several windows minimized together, Mutter starts one at a time.
+        return !this._lampSelected || !actor?.visible || Main.wm._minimizing.has(actor);
     }
 
     _restoreStartupOverview() {
@@ -6783,8 +7355,11 @@ export class TaskbarFeature {
         this._extension._features.get('fullscreen-front')?.setRevealMonitors('taskbar', this.getRevealMonitors());
         if (this.held && (this._launcherExpanded || this._drawerTracking()))
             this._extension._startupChrome.cancel();
-        for (const bar of this._bars ?? [])
+        const launches = [...this._launchFeedback.values()];
+        for (const bar of this._bars) {
+            bar._launchForced = launches.some(record => record.monitor === null || record.monitor === bar.monitorIndex);
             bar.syncVisibility();
+        }
     }
 
     getRevealMonitors() {
@@ -6943,7 +7518,7 @@ export class TaskbarFeature {
             const runningApps = new Map(this._appSystem.get_running()
                 .filter(app => app.state === Shell.AppState.RUNNING).map(app => [app.get_id(), app]));
             for (const id of this._runningApps.keys()) {
-                if (!runningApps.has(id))
+                if (!runningApps.has(id) && !this._launchFeedback.has(id))
                     this._runningApps.delete(id);
             }
             // Map.set keeps the launch position of existing app and window IDs.
@@ -7067,6 +7642,7 @@ export class TaskbarFeature {
     }
 
     _syncStyle() {
+        this._launchCard?.syncStyle();
         const light = wantsLightClass();
         const actors = [...this._bars, this._tooltip, this._previews];
         for (const bar of this._bars) {
@@ -7086,7 +7662,6 @@ export class TaskbarFeature {
     // only when desks span all displays.
     canShowDeskPill(monitorIndex) {
         return this._settings.get_boolean('desks-enabled') &&
-            effectiveDeskSwitcherPlacement(this._settings) === 'taskbar' &&
             (monitorIndex === Main.layoutManager.primaryIndex ||
                 !this._mutterSettings.get_boolean('workspaces-only-on-primary'));
     }
@@ -7117,6 +7692,672 @@ export class TaskbarFeature {
             this._syncDeskPills(true);
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _enableLaunchFeedback() {
+        this._launchCard = this._pendingCardLaunch = null;
+        this._launchTraces = new Set();
+        this._launchMapWatches = new Set();
+        this._launchFeedback = new Map();
+        this._newSlotHops = new Map();
+        this._restoreLaunch = null;
+        this._restoreHopId = 0;
+        this._launchRingButtons = new Set();
+        this._launchLineButtons = new Set();
+        this._pendingLaunches = new PendingLaunches(15000, record => this._endLaunch(record, 'timeout'));
+        this._launchWindowMotion = new WindowIconMotion();
+        this._launchWindowEffects = acquireWindowEffects({
+            map: (wm, actor, stock) => this._mapLaunch(wm, actor, stock),
+            mapClaimed: actor => this._mapLaunch(null, actor, null),
+            kill: actor => this._launchWindowMotion.finish(actor, false, 'killed'),
+        });
+        if (!this._launchWindowEffects.hasMap)
+            global.window_manager.connectObject('map', (wm, actor) => this._mapLaunch(wm, actor, null), this);
+        global.display.connectObject('notify::focus-window', () => this._launchFocusChanged(), this);
+        Main.screenShield?.connectObject('locked-changed', () => {
+            if (Main.screenShield.locked)
+                this._clearLaunchFeedback();
+        }, this);
+        const motionChanged = () => {
+            if (!launchAnimationsEnabled()) {
+                this._clearRestoreHops();
+                this._dismissLaunchCard('done');
+                for (const record of this._launchFeedback.values()) {
+                    record.animateLine = false;
+                    if (record.state === 'closing')
+                        this._endLaunch(record, 'closed');
+                }
+                this._syncLaunchLines();
+                for (const bar of this._bars)
+                    this._stopBarLaunchHops(bar);
+                this._launchWindowMotion.finishAll();
+            }
+            this.queueIconGeometry();
+        };
+        St.Settings.get().connectObject('notify::enable-animations', motionChanged,
+            'notify::reduced-motion', motionChanged, this);
+
+        // Shell.App creates its launch context in C. Observe its synchronous
+        // launched signal around the stock action to get the pid it reports.
+        const context = new Gio.AppLaunchContext();
+        this._appLaunchedSignal = GObject.signal_lookup('launched', context.constructor.$gtype);
+
+        this._launchBindings = new Map();
+        const bindings = [
+            ['switch-to-application', 'shortcut', Main.wm._switchToApplication.bind(Main.wm)],
+            ['open-new-window-application', 'new-window', Main.wm._openNewApplicationWindow.bind(Main.wm)],
+        ];
+        for (const [prefix, action, stock] of bindings) {
+            for (let i = 1; i <= 9; i++) {
+                const name = `${prefix}-${i}`;
+                this._launchBindings.set(name, stock);
+                Main.wm.setCustomKeybindingHandler(name, LAUNCH_BINDING_MODES, (...args) => {
+                    const app = this._enabled && Main.wm._getNthFavoriteApp(i - 1);
+                    const activate = () => stock(...args);
+                    if (!app)
+                        return activate();
+                    if (action === 'shortcut' && hasOnlyHiddenPlayerWindows(app)) {
+                        Main.overview.hide();
+                        if (app.can_open_new_window())
+                            return this._activateWithFeedback(app, 'new-window', null, () => app.open_new_window(-1));
+                        return;
+                    }
+                    return this._activateWithFeedback(app, action, null, activate);
+                });
+            }
+        }
+    }
+
+    _canShowLaunchFeedback() {
+        return this._enabled && this.interactive && !this._endingSession &&
+            isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked && !Main.screenShield?.locked;
+    }
+
+    activateApp(app, source = null) {
+        if (app.get_windows().some(isHiddenPlayerWindow)) {
+            const window = appWindows(app)[0];
+            if (window)
+                return this._activateWithFeedback(app, 'click', source, () => Main.activateWindow(window));
+            if (app.can_open_new_window())
+                return this._activateWithFeedback(app, 'new-window', source, () => app.open_new_window(-1));
+            return;
+        }
+        return this._activateWithFeedback(app, 'click', source, () => app.activate());
+    }
+
+    launchNewWindowFromMenu(app, activate, source = null) {
+        return this._activateWithFeedback(app, 'new-window', source, activate, true);
+    }
+
+    _recordLaunch(app, windows, window, source, restore = false) {
+        const id = app.get_id();
+        const closing = this._launchFeedback.get(id);
+        if (closing)
+            this._endLaunch(closing, 'cancel');
+        const record = this._pendingLaunches.record(id, {
+            app, restore, state: 'started', monitor: source ? source._bar.monitorIndex : null,
+            temporary: !this._favorites.isFavorite(id) && !windows.length,
+            anchorWindow: window, mappedWindow: null,
+            existingWindows: new Set(windows), startingApp: app.state === Shell.AppState.STARTING ? app : null,
+            ringSince: null, ringRate: 1, closingAt: 0, closeEvent: null, delayId: 0, stopId: 0,
+            animateLine: launchAnimationsEnabled(),
+        });
+        this._launchFeedback.set(id, record);
+        if (record.temporary)
+            this._queueNotificationDots();
+        // Reserve the position before Shell reports RUNNING. A later launch can map first.
+        if (!this._runningApps.has(id))
+            this._runningApps.set(id, app);
+        if (!restore) {
+            this._dismissLaunchCard('fade', true);
+            this._pendingCardLaunch = record;
+        }
+        record.delayId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LAUNCH_WAIT, () => {
+            record.delayId = 0;
+            record.state = launchState(record.state, 'delay');
+            this.queueIconGeometry();
+            this._showPendingLaunchCard();
+            return GLib.SOURCE_REMOVE;
+        });
+        return record;
+    }
+
+    sessionRestoreFeedback() {
+        if (!this._canShowLaunchFeedback())
+            return {};
+        this._clearRestoreHops();
+        const restore = {apps: new Set(), windows: new WeakSet(), hops: new Map(), finished: false, hook: 0};
+        this._restoreLaunch = restore;
+        restore.hook = GObject.signal_add_emission_hook(this._appLaunchedSignal, 0, (_hint, [_context, info, data]) => {
+            const record = this._pendingLaunches.get(info.get_id());
+            const pid = data?.lookup_value('pid', null)?.unpack();
+            if (record?.restore && !record.pid && pid > 0)
+                record.pid = pid;
+            return true;
+        });
+        return {
+            onLaunch: app => {
+                if (this._restoreLaunch !== restore)
+                    return;
+                const id = app.get_id();
+                restore.apps.add(id);
+                if (this._pendingLaunches.has(id))
+                    return;
+                const record = this._recordLaunch(app, appWindows(app), null, null, true);
+                this.queueApps();
+                if (launchAnimationsEnabled()) {
+                    restore.hops.set(id, record);
+                    this._queueRestoreHops();
+                }
+            },
+            onLaunchFailed: app => {
+                if (this._restoreLaunch !== restore)
+                    return;
+                const id = app.get_id();
+                restore.apps.delete(id);
+                const record = this._pendingLaunches.get(id);
+                if (record?.restore)
+                    this._endLaunch(record, 'failed');
+            },
+            // The restore can end before the idle in _watchLaunchWindow() has matched its last window.
+            onPlaced: window => {
+                if (this._restoreLaunch === restore)
+                    this._matchOffDeskLaunch(window);
+            },
+            onEnd: cancelled => {
+                if (this._restoreLaunch !== restore)
+                    return;
+                GObject.signal_remove_emission_hook(this._appLaunchedSignal, restore.hook);
+                restore.hook = 0;
+                restore.finished = true;
+                for (const id of restore.apps) {
+                    const record = this._pendingLaunches.get(id);
+                    if (record?.restore)
+                        this._endLaunch(record, 'failed');
+                }
+                if (cancelled || !restore.hops.size)
+                    this._clearRestoreHops();
+            },
+        };
+    }
+
+    _queueRestoreHops() {
+        if (this._restoreHopId)
+            return;
+        this._restoreHopId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 60, () => {
+            const restore = this._restoreLaunch;
+            const {hops} = restore;
+            if (!this._bars.some(bar => bar.mapped && bar._titleLayoutDirty)) {
+                // All bars share the same app order, including the apps in overflow.
+                const order = [...this._favorites.getFavorites().map(app => app.get_id()), ...this._runningApps.keys()];
+                const id = order.find(key => hops.has(key)) ?? hops.keys().next().value;
+                const record = hops.get(id);
+                hops.delete(id);
+                if (record) {
+                    this._playLaunchHops(id, record.mappedWindow, 'launch');
+                    this.queueIconGeometry();
+                }
+            }
+            if (hops.size)
+                return GLib.SOURCE_CONTINUE;
+            this._restoreHopId = 0;
+            if (restore.finished)
+                this._restoreLaunch = null;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _clearRestoreHops() {
+        if (this._restoreHopId)
+            GLib.source_remove(this._restoreHopId);
+        this._restoreHopId = 0;
+        if (this._restoreLaunch) {
+            this._restoreLaunch.hops.clear();
+            if (this._restoreLaunch.finished)
+                this._restoreLaunch = null;
+        }
+    }
+
+    _playLaunchHops(id, window, kind, source = null) {
+        for (const bar of this._bars) {
+            const target = bar._launchTarget(id, window);
+            if (target?.mapped)
+                target._playLaunchHop(kind, target === source);
+        }
+    }
+
+    _activateWithFeedback(app, action, source, activate, fromMenu = false) {
+        if (!this._canShowLaunchFeedback())
+            return activate();
+        const id = app.get_id();
+        const windows = appWindows(app);
+        const focus = global.display.focus_window;
+        const ownWindow = fromMenu ? null : source?._window;
+        const focused = ownWindow ? focus?.find_root_ancestor() === ownWindow : getWindowApp(focus)?.get_id() === id;
+        const kind = activationFeedback({action, hasWindows: windows.length > 0, focused});
+        if (kind === 'nothing')
+            return activate();
+        const stockWindows = app.get_windows();
+        const stockSwitch = action === 'shortcut' || (action === 'click' && !stockWindows.some(isHiddenPlayerWindow));
+        const window = ownWindow || (stockSwitch ? stockWindows[0] : windows[0]);
+        const animate = launchAnimationsEnabled();
+        let record = null;
+        if (kind === 'launch') {
+            record = this._pendingLaunches.get(id);
+            // The app quit and this starts it anew.
+            if (record?.stopId && this._launchProcessGone(record)) {
+                this._endLaunch(record, 'cancel');
+                record = null;
+            }
+            if (!record) {
+                record = this._recordLaunch(app, windows, window, source);
+                this.syncVisibility();
+            }
+        }
+        const needsSlot = record && this._bars.some(bar => !bar.buttons.has(id));
+        if (needsSlot && animate)
+            this._newSlotHops.set(id, record);
+        else if (animate) {
+            for (const bar of this._bars) {
+                const target = bar._launchTarget(id, record ? record.anchorWindow : window);
+                if (target?.mapped) {
+                    if (record && target !== bar._overflow)
+                        target._syncLaunchLine();
+                    target._playLaunchHop(kind, target === source && !fromMenu);
+                }
+            }
+        }
+        if (!record)
+            return activate();
+
+        // An already pending request keeps its first clock and known pid.
+        const signal = this._appLaunchedSignal;
+        const hook = GObject.signal_add_emission_hook(signal, 0, (_hint, [_context, info, data]) => {
+            const pid = data?.lookup_value('pid', null)?.unpack();
+            if (!record.pid && info.get_id() === id && pid > 0)
+                record.pid = pid;
+            return true;
+        });
+        try {
+            if (this._settings.get_boolean('debug-motion-trace') && !record.traceMap)
+                this._traceLaunch(record);
+            return activate();
+        } catch (error) {
+            this._endLaunch(record, 'failed');
+            throw error;
+        } finally {
+            GObject.signal_remove_emission_hook(signal, hook);
+            if (needsSlot && this._launchFeedback.get(id) === record)
+                this._syncApps();
+        }
+    }
+
+    _traceLaunch(record) {
+        const trace = new MotionTrace({path: this._extension.path,
+            markers: ['launch.activation', 'launch.map', 'launch.first-frame']});
+        const app = record.key;
+        trace.start('taskbar-launch');
+        trace.mark('launch.activation', {app});
+        let actor = null;
+        let timer = 0;
+        const stop = () => {
+            this._launchTraces.delete(stop);
+            actor?.disconnectObject(trace);
+            if (timer)
+                GLib.source_remove(timer);
+            trace.stop();
+        };
+        const end = () => {
+            timer = 0;
+            stop();
+            return GLib.SOURCE_REMOVE;
+        };
+        // Bound the trace even when the window never paints on this desk.
+        timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16000, end);
+        this._launchTraces.add(stop);
+        record.traceMap = mapped => {
+            actor = mapped;
+            trace.mark('launch.map', {app, card: !!record.card});
+            const finish = () => {
+                actor.disconnectObject(trace);
+                actor = null;
+                GLib.source_remove(timer);
+                timer = GLib.idle_add(GLib.PRIORITY_LOW, end);
+            };
+            actor.connectObject('first-frame', () => {
+                trace.mark('launch.first-frame', {app});
+                finish();
+            }, 'destroy', finish, trace);
+        };
+    }
+
+    _launchAppStateChanged(app) {
+        const record = this._pendingLaunches.get(app.get_id());
+        if (!record)
+            return;
+        if (app.state === Shell.AppState.STARTING)
+            record.startingApp = app;
+        if (record.stopId)
+            GLib.source_remove(record.stopId);
+        record.stopId = 0;
+        if (app.state !== Shell.AppState.STOPPED || record.startingApp !== app)
+            return;
+        // Shell also reports STOPPED when the client completes its startup sequence. GTK does
+        // that on activation, which can be seconds before the first window, so the launch only
+        // ends here once its process is gone. Otherwise the 15 s limit applies.
+        record.stopId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, STOP_GRACE, () => {
+            if (!this._launchProcessGone(record))
+                return GLib.SOURCE_CONTINUE;
+            record.stopId = 0;
+            this._endLaunch(record, 'stopped');
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _launchProcessGone(record) {
+        return !!record.pid && !GLib.file_test(`/proc/${record.pid}`, GLib.FileTest.EXISTS);
+    }
+
+    _launchFocusChanged() {
+        const focus = global.display.focus_window;
+        if ((!this._pendingLaunches.size && !this._launchCard) || !focus)
+            return;
+        const id = getWindowApp(focus)?.get_id();
+        const record = this._pendingLaunches.get(id) ?? this._pendingLaunches.lookup(focus);
+        const current = this._pendingCardLaunch ?? this._launchCard?.record;
+        const otherApp = current && current.key !== id && current.mappedWindow !== focus;
+        if (otherApp && id)
+            this._dismissLaunchCard('fade', true);
+        if (!isIconMotionWindow(focus))
+            return;
+        if (otherApp && !id && current !== record)
+            this._dismissLaunchCard('fade', true);
+        const restore = this._restoreLaunch;
+        if (record?.restore || restore?.apps.has(id) || restore?.windows.has(focus))
+            return;
+        if (record?.existingWindows.has(focus))
+            this._endLaunch(record, 'existing-focus');
+    }
+
+    _resetLaunchCard() {
+        this._dismissLaunchCard('done');
+        this._releaseLaunchShadows();
+        this._releaseLaunchShadows = prepareLaunchShadows();
+    }
+
+    _dismissLaunchCard(exit = 'fade', keepGlide = false) {
+        this._pendingCardLaunch = null;
+        if (!keepGlide || !this._launchCard?.gliding)
+            this._launchCard?.finish(exit);
+    }
+
+    _launchPlate(record, monitor, followSlide = false) {
+        const bar = this._bars.find(candidate => candidate.monitorIndex === (record.monitor ?? monitor)) ??
+            this._bars.find(candidate => candidate.monitorIndex === Main.layoutManager.primaryIndex);
+        const target = bar?._launchTarget(record.key, record.anchorWindow);
+        const plate = target ? bar.iconGeometry(target, true, followSlide) : null;
+        // A window grows from the plate on screen, not from where a sliding row will rest.
+        const offset = plate && followSlide ? bar._slideOffset() : 0;
+        if (!offset || !bar.row.contains(target))
+            return plate;
+        return bar._side ? {...plate, y: plate.y + offset} : {...plate, x: plate.x + offset};
+    }
+
+    _showPendingLaunchCard() {
+        const record = this._pendingCardLaunch;
+        if (record?.state !== 'waiting' || this._bars.some(bar => bar.mapped && bar._titleLayoutDirty))
+            return;
+        this._pendingCardLaunch = null;
+        this._showLaunchCard(record, record.app);
+    }
+
+    _showLaunchCard(record, app) {
+        if (!this._canShowLaunchFeedback() || !launchAnimationsEnabled() || Main.overview.visibleTarget)
+            return;
+        const monitor = Main.layoutManager.monitors[global.display.get_current_monitor()];
+        if (!monitor || monitor.inFullscreen)
+            return;
+        const plate = this._launchPlate(record, monitor.index);
+        if (!plate || plate.width <= 0 || plate.height <= 0)
+            return;
+        this._launchCard?.finish();
+        this._launchCard = record.card = new LaunchCard(record, monitor, this._launchWindowMotion, () => {
+            this._launchCard = null;
+            this._releaseLaunchSlot(record);
+        });
+        record.card.show(app, plate, this._windowSizes.get(record.key));
+    }
+
+    _watchLaunchWindow(window) {
+        if (!this._canShowLaunchFeedback() || !this._pendingLaunches.size || window.is_override_redirect())
+            return;
+        const watches = this._launchMapWatches;
+        let idle = 0;
+        const stop = () => {
+            window.disconnectObject(watches);
+            watches.delete(stop);
+            if (idle)
+                GLib.source_remove(idle);
+        };
+        const ready = () => {
+            if (!window.mapped || idle)
+                return;
+            // Meta.Window becomes mapped before Mutter starts the compositor effect.
+            // Let active-desk maps in this visibility batch claim their launches first.
+            if (window.located_on_workspace(global.workspace_manager.get_active_workspace())) {
+                stop();
+                return;
+            }
+            idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                idle = 0;
+                stop();
+                this._matchOffDeskLaunch(window);
+                return GLib.SOURCE_REMOVE;
+            });
+        };
+        watches.add(stop);
+        window.connectObject('notify::mapped', ready, 'unmanaging', stop, watches);
+        ready();
+    }
+
+    _matchOffDeskLaunch(window) {
+        if (!this._canShowLaunchFeedback() || !this._pendingLaunches.size || !window.mapped ||
+            window.located_on_workspace(global.workspace_manager.get_active_workspace()) || !isIconMotionWindow(window))
+            return;
+        const record = this._pendingLaunches.match(window);
+        if (!record)
+            return;
+        if (record.restore)
+            this._restoreLaunch?.windows.add(window);
+        record.mappedWindow = window;
+        this._endLaunch(record, 'mapped');
+        record.card?.finish('fade');
+    }
+
+    _mapLaunch(wm, actor, stock) {
+        const window = actor.meta_window;
+        if (!this._canShowLaunchFeedback() || !this._pendingLaunches.size)
+            return false;
+        if (!isIconMotionWindow(window)) {
+            const types = Meta.WindowType;
+            if (![types.MENU, types.DROPDOWN_MENU, types.POPUP_MENU, types.COMBO].includes(window.get_window_type())) {
+                const pending = this._pendingLaunches.lookup(window);
+                if (pending && (pending.card || pending === this._pendingCardLaunch))
+                    this._dismissLaunchCard();
+            }
+            return false;
+        }
+        const record = this._pendingLaunches.match(window);
+        if (!record)
+            return false;
+        if (record.restore) {
+            this._restoreLaunch?.windows.add(window);
+            record.mappedWindow = window;
+            this._endLaunch(record, 'mapped');
+            return false;
+        }
+        record.traceMap?.(actor);
+        // Read the plate that launched the app before the titled slot takes over.
+        const plate = stock && !record.card && this._launchPlate(record, window.get_monitor(), true);
+        record.mappedWindow = window;
+        this._endLaunch(record, 'mapped');
+        if (record.card)
+            return record.card.map(wm, actor, stock);
+        return !!plate && this._launchWindowMotion.start(wm, actor, 'map', plate, stock);
+    }
+
+    _endLaunch(record, event) {
+        const state = launchState(record.state, event, {animate: launchAnimationsEnabled(),
+            ringShown: record.ringSince !== null, wasStarting: !!record.startingApp});
+        if (state === record.state)
+            return;
+        if (this._pendingCardLaunch === record)
+            this._pendingCardLaunch = null;
+        this._pendingLaunches.forget(record);
+        if (record.delayId)
+            GLib.source_remove(record.delayId);
+        if (record.stopId)
+            GLib.source_remove(record.stopId);
+        record.delayId = record.stopId = 0;
+        record.state = state;
+        if (event !== 'mapped' && !record.mappedWindow)
+            this._newSlotHops.delete(record.key);
+        if (record.restore && event !== 'mapped' && !record.mappedWindow)
+            this._restoreLaunch?.hops.delete(record.key);
+        if (record.card && event !== 'mapped') {
+            if (event === 'existing-focus')
+                record.card.finish('fade');
+            else
+                record.card.finish('shrink', this._launchPlate(record, record.card.monitor.index));
+        }
+        if (state === 'closing') {
+            record.closingAt = GLib.get_monotonic_time();
+            record.closeEvent = event;
+            if (event === 'mapped' && record.temporary && this._bars.some(bar => bar._showTitles))
+                this.queueApps();
+            const duration = event === 'mapped' ? LINE_DELAY + LINE_GROW : RING_FADE;
+            record.delayId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.ceil(duration * record.ringRate), () => {
+                record.delayId = 0;
+                this._endLaunch(record, 'closed');
+                return GLib.SOURCE_REMOVE;
+            });
+        } else {
+            this._releaseLaunchSlot(record, event === 'cancel');
+        }
+        if (record.temporary)
+            this._queueNotificationDots();
+        this._syncLaunchLines();
+        this.queueIconGeometry();
+    }
+
+    _releaseLaunchSlot(record, replaced = false) {
+        if (record.state !== 'ended' || this._launchFeedback.get(record.key) !== record ||
+            (!replaced && this._launchCard?.record === record))
+            return;
+        this._launchFeedback.delete(record.key);
+        this.queueApps();
+        this.syncVisibility();
+    }
+
+    _syncLaunchLines() {
+        for (const button of this._launchLineButtons)
+            button._syncLaunchLine();
+    }
+
+    _syncLaunchIndicators() {
+        this._syncLaunchLines();
+        this._showPendingLaunchCard();
+        const reduced = !launchAnimationsEnabled();
+        if (this._newSlotHops.size && (reduced || !this._bars.some(bar => bar.mapped && bar._titleLayoutDirty))) {
+            if (!reduced) {
+                for (const record of this._newSlotHops.values())
+                    this._playLaunchHops(record.key, record.anchorWindow ?? record.mappedWindow, 'launch');
+            }
+            this._newSlotHops.clear();
+        }
+        if (!this._launchFeedback.size && !this._launchRingButtons.size)
+            return;
+        const targets = new Map();
+        for (const record of this._launchFeedback.values()) {
+            if (record.state === 'started' || record.state === 'ended')
+                continue;
+            // The ring follows a hop that is still queued.
+            if (record.ringSince === null && (this._newSlotHops.has(record.key) || this._restoreLaunch?.hops.has(record.key)))
+                continue;
+            for (const bar of this._bars) {
+                const button = bar._launchTarget(record.key, record.anchorWindow ?? record.mappedWindow);
+                if (button?.mapped) {
+                    // Several launches can share the overflow button. Show the latest.
+                    targets.set(button, record);
+                }
+            }
+        }
+        for (const button of this._launchRingButtons) {
+            if (!targets.has(button))
+                syncButtonLaunchRing(button, null, reduced);
+        }
+        for (const [button, record] of targets) {
+            if (record.ringSince === null) {
+                // A new slot hops later than the launch. Its ring starts once the icon has landed.
+                const hop = button._hopTimeline;
+                const landing = hop ? Math.max(0, hop.get_duration() * HOP_LANDING / HOP_DURATION - hop.get_elapsed_time()) : 0;
+                record.ringSince = GLib.get_monotonic_time() + Math.round(landing * 1000);
+                record.ringRate = Math.max(1, adjustAnimationTime(motionTime(1000))) / 1000;
+            }
+            syncButtonLaunchRing(button, record, reduced);
+        }
+        this._launchRingButtons = new Set(targets.keys());
+    }
+
+    _stopBarLaunchHops(bar) {
+        bar._overflow._stopLaunchHop();
+        for (const button of bar._allButtons())
+            button._stopLaunchHop();
+        for (const button of bar._removingButtons.values())
+            button._stopLaunchHop();
+    }
+
+    _clearLaunchFeedback() {
+        const hadLaunches = this._launchFeedback.size > 0;
+        this._newSlotHops.clear();
+        this._clearRestoreHops();
+        if (this._restoreLaunch?.hook)
+            GObject.signal_remove_emission_hook(this._appLaunchedSignal, this._restoreLaunch.hook);
+        this._restoreLaunch = null;
+        this._dismissLaunchCard('done');
+        for (const stop of this._launchTraces)
+            stop();
+        for (const stop of this._launchMapWatches)
+            stop();
+        this._pendingLaunches.clear();
+        for (const record of this._launchFeedback.values()) {
+            record.state = 'ended';
+            if (record.delayId)
+                GLib.source_remove(record.delayId);
+            if (record.stopId)
+                GLib.source_remove(record.stopId);
+        }
+        this._launchFeedback.clear();
+        this._syncLaunchIndicators();
+        for (const bar of this._bars)
+            this._stopBarLaunchHops(bar);
+        this._launchWindowMotion.finishAll();
+        if (hadLaunches && this._enabled)
+            this._syncApps();
+        this.syncVisibility();
+    }
+
+    _disableLaunchFeedback() {
+        this._windowSizes.disable();
+        this._releaseLaunchShadows();
+        for (const [name, stock] of this._launchBindings)
+            Main.wm.setCustomKeybindingHandler(name, LAUNCH_BINDING_MODES, stock);
+        this._launchBindings.clear();
+        St.Settings.get().disconnectObject(this);
+        Main.screenShield?.disconnectObject(this);
+        this._clearLaunchFeedback();
+        this._launchWindowEffects.release();
+        this._launchWindowEffects = this._launchWindowMotion = this._pendingLaunches = null;
     }
 
     _appStateChanged(app) {
@@ -7152,28 +8393,36 @@ export class TaskbarFeature {
             return;
         this._windowTitleLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._windowTitleLater = 0;
-            if (this._dragging || this._overviewDragging || this._bars.some(bar => bar._showTitles && bar._dropSource))
-                return GLib.SOURCE_REMOVE;
-            const buttons = this._pendingWindowTitles;
-            this._pendingWindowTitles = new Set();
-            const bars = new Map();
-            for (const target of buttons) {
-                const bar = target._bar;
-                if (!bars.has(bar))
-                    bars.set(bar, bar._rowOffsets(true));
-                if (!target.syncTitle())
-                    continue;
-                const previewOpen = this._previews.button === target;
-                if (previewOpen)
-                    this._previews._queueSync();
-                if (this._tooltipButton === target || (previewOpen && target.hover))
-                    this.queueTooltip(target);
-                bar._titleOffsets ??= bars.get(bar);
-                bar._queueOverflow(true);
-            }
-            this.queueIconGeometry();
+            this._flushWindowTitles();
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _flushWindowTitles() {
+        if (this._windowTitleLater) {
+            global.compositor.get_laters().remove(this._windowTitleLater);
+            this._windowTitleLater = 0;
+        }
+        if (this._dragging || this._overviewDragging || this._bars.some(bar => bar._showTitles && bar._dropSource))
+            return;
+        const buttons = this._pendingWindowTitles;
+        this._pendingWindowTitles = new Set();
+        const bars = new Map();
+        for (const target of buttons) {
+            const bar = target._bar;
+            if (!bars.has(bar))
+                bars.set(bar, bar._rowOffsets(true));
+            if (!target.syncTitle())
+                continue;
+            const previewOpen = this._previews.button === target;
+            if (previewOpen)
+                this._previews._queueSync();
+            if (this._tooltipButton === target || (previewOpen && target.hover))
+                this.queueTooltip(target);
+            bar._titleOffsets ??= bars.get(bar);
+            bar._queueOverflow(true);
+        }
+        this.queueIconGeometry();
     }
 
     _stopWindowTitleUpdates() {
@@ -7194,29 +8443,42 @@ export class TaskbarFeature {
             return;
         this._pending = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._pending = 0;
-            if (this._enabled && (this.interactive || this._playerWindowsChanged) && !this._dragging) {
-                if (this._dragEndPending) {
-                    this._dragEndPending = false;
-                    const desk = global.workspace_manager.get_active_workspace();
-                    for (const bar of this._bars) {
-                        // Shell releases its drag actor and grab after drag-end.
-                        // A drop gap belongs to the old desk's group of slots.
-                        if (!bar._dropAccepted)
-                            bar.clearDrop(bar._showTitles && bar._titlesDesk !== desk, false);
-                    }
-                }
-                this._playerWindowsChanged = false;
-                if (this._bars.some(bar => bar._showTitles))
-                    this._queueWindowTitle();
-                this._syncApps();
-            }
+            this._runQueuedApps();
             return GLib.SOURCE_REMOVE;
         });
     }
 
+    // The queued app sync, from its idle or ahead of it from _flushLayout().
+    _runQueuedApps() {
+        if (!this._enabled || this._dragging)
+            return;
+        const drop = this._pendingDrop;
+        if (!drop && !this.interactive && !this._playerWindowsChanged)
+            return;
+        // Shell releases its drag actor and grab after emitting drag-end.
+        if (drop && appDragActive(drop.source))
+            return;
+        if (this._dragEndPending) {
+            this._dragEndPending = false;
+            const desk = global.workspace_manager.get_active_workspace();
+            for (const bar of this._bars) {
+                // A drop gap belongs to the old desk's group of slots.
+                if (!bar._dropAccepted)
+                    bar.clearDrop(bar._showTitles && bar._titlesDesk !== desk, false);
+            }
+        }
+        this._playerWindowsChanged = false;
+        if (this._bars.some(bar => bar._showTitles))
+            this._queueWindowTitle();
+        if (drop)
+            this._commitDrop();
+        else
+            this._syncApps();
+    }
+
     _syncApps(rowFits = null) {
         for (const [id, app] of this._runningApps) {
-            if (app.state !== Shell.AppState.RUNNING)
+            if (app.state !== Shell.AppState.RUNNING && !this._launchFeedback.has(id))
                 this._runningApps.delete(id);
         }
         const prefs = this._appSystem.lookup_app(EXTENSIONS_APP_ID);
@@ -7238,8 +8500,15 @@ export class TaskbarFeature {
         const candidates = new Map(this._runningApps);
         if (settingsApp && appWindows(settingsApp).length)
             candidates.set(SETTINGS_APP_ID, settingsApp);
-        const running = [...candidates.values()].filter(app => !ids.has(app.get_id()) && visibleApp(app) && runningApp(app));
-        const apps = [...favorites, ...running];
+        const unpinned = [...candidates].flatMap(([id, app]) => {
+            if (ids.has(id))
+                return [];
+            if (visibleApp(app) && runningApp(app))
+                return [app];
+            const launching = this._launchFeedback.get(id)?.app;
+            return launching && visibleApp(launching) ? [launching] : [];
+        });
+        const apps = [...favorites, ...unpinned];
         if (this._bars.some(bar => bar._showTitles)) {
             const tracked = new Set(apps.flatMap(app => appWindows(app, null, true)));
             for (const [window, id] of this._windowTitleWindows) {
@@ -7253,6 +8522,8 @@ export class TaskbarFeature {
                     this._windowTitleWindows.set(window, window.connect('notify::skip-taskbar', () => this.queueApps()));
             }
         }
+        if (this._restoreLaunch)
+            this.syncVisibility();
         for (const bar of this._bars)
             bar.sync(apps, favorites.length, rowFits?.get(bar.monitorIndex));
         this.queueIconGeometry();
@@ -7269,6 +8540,7 @@ export class TaskbarFeature {
     }
 
     _syncIconGeometry() {
+        this._syncLaunchIndicators();
         const windows = new Set();
         const primary = this._bars.find(bar => bar.monitorIndex === Main.layoutManager.primaryIndex);
         for (const button of (primary ?? this._bars[0])?.buttons.values() ?? []) {
@@ -7305,15 +8577,61 @@ export class TaskbarFeature {
         }
     }
 
-    _refreshIconGeometry(window) {
-        const monitor = window.get_monitor();
-        const bar = this._bars.find(candidate => candidate.monitorIndex === monitor) ??
+    // The minimize animation reads its target once, and a new window, a title change,
+    // a desk switch or a setting can minimize before the passes they queued have run.
+    // Run them in frame order: a bar rebuild, the drop commit and app sync, desk pill
+    // sizes and window titles, then the bar's slots and fit. A drag or a row held for
+    // its first frame stays held, as it would in those passes.
+    _flushLayout(monitor) {
+        if (this._rebuildLater)
+            this._runRebuild();
+        const pendingApps = this._pending;
+        if (pendingApps) {
+            GLib.source_remove(pendingApps);
+            this._pending = 0;
+        }
+        if (this._pendingDrop || pendingApps)
+            this._runQueuedApps();
+        if (this._deskPillIdle) {
+            GLib.source_remove(this._deskPillIdle);
+            this._deskPillIdle = 0;
+            this._syncDeskPills(true);
+        }
+        if (this._pendingWindowTitles.size)
+            this._flushWindowTitles();
+        const bar = this._windowBar(monitor);
+        bar?.flushLayout();
+        return bar;
+    }
+
+    _windowBar(monitor) {
+        return this._bars.find(candidate => candidate.monitorIndex === monitor) ??
             this._bars.find(candidate => candidate.monitorIndex === Main.layoutManager.primaryIndex);
+    }
+
+    // No layout runs between the flush and this read. A button the flush set sliding
+    // still has its old allocation, and a rebuilt bar has none, so the target is the
+    // slot's resting place, which needs neither.
+    _refreshIconGeometry(window) {
+        const bar = this._flushLayout(window.get_monitor());
         const button = bar?.buttons.get(getWindowApp(window)?.get_id());
         if (button) {
             const icon = bar.windowIconTarget(button, window);
-            this._setIconGeometry(window, bar.iconGeometry(icon, !!icon._window));
+            this._setIconGeometry(window, bar.iconGeometry(icon, !!icon._window, false));
         }
+        // The geometry pass follows sliding buttons by their allocation. Minimize is a
+        // CALC_SHOWING later, so a pass queued by now would run in this frame's
+        // BEFORE_REDRAW, still before the layout. Queue it again from there.
+        if (this._iconGeometryLater) {
+            const laters = global.compositor.get_laters();
+            laters.remove(this._iconGeometryLater);
+            this._iconGeometryLater = laters.add(Meta.LaterType.BEFORE_REDRAW, () => {
+                this._iconGeometryLater = 0;
+                this.queueIconGeometry();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+        return bar;
     }
 
     _clearIconGeometry() {
@@ -7327,34 +8645,52 @@ export class TaskbarFeature {
         this._iconWindows.clear();
     }
 
-    dropFavorite(id, position, bar) {
-        if (this._dropLater)
-            global.compositor.get_laters().remove(this._dropLater);
-        this._dropLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
-            this._dropLater = 0;
-            if (this.interactive && global.settings.is_writable('favorite-apps')) {
-                if (this._favorites.isFavorite(id))
-                    this._favorites.moveFavoriteToPos(id, position);
-                else
-                    this._favorites.addFavoriteAtPos(id, position);
-            }
-            this.clearDropTargets(true);
-            this._syncApps();
-            // A rebuild can retire the drop slot before the accepted pin is saved.
-            const appButton = this._bars.includes(bar) ? bar.buttons.get(id) : null;
-            if (appButton && !appButton._overflowed) {
-                // Replace the full ghost slot with the real icon without closing
-                // and reopening the neighbors' gap.
-                for (const slot of bar._appSlots(appButton)) {
-                    const button = slot.child;
-                    slot[bar._length] = button._restLength;
-                    button.set_scale(0.6, 0.6);
-                    button.opacity = 0;
-                    bar._animateButton(button, true, bar._canAnimateApps());
-                }
-            }
+    dropFavorite(id, position, bar, source) {
+        const laters = global.compositor.get_laters();
+        const restoreDrag = source.metaWindow ? guardAppDrag(source._draggable, null, {untilRelease: true}) : null;
+        const drop = {id, position, bar, source, restoreDrag, later: 0};
+        this._pendingDrop = drop;
+        const commit = () => {
+            drop.later = 0;
+            this._runQueuedApps();
+            // The return animation can outlast this frame and the drag-end signal.
+            if (this._pendingDrop === drop)
+                drop.later = laters.add(Meta.LaterType.BEFORE_REDRAW, commit);
             return GLib.SOURCE_REMOVE;
-        });
+        };
+        drop.later = laters.add(Meta.LaterType.BEFORE_REDRAW, commit);
+    }
+
+    // disable() saves an accepted drop too: GNOME also disables Andromeda for a moment, for example at lock.
+    _saveDrop() {
+        const {id, position, restoreDrag, later} = this._pendingDrop;
+        this._pendingDrop = null;
+        restoreDrag?.();
+        if (later)
+            global.compositor.get_laters().remove(later);
+        const app = this._appSystem.lookup_app(id);
+        if (canFavoriteApp(app, this._favorites._parentalControlsManager))
+            saveFavorite(global.settings, this._favorites, app, position);
+    }
+
+    _commitDrop() {
+        const {id, bar} = this._pendingDrop;
+        this._saveDrop();
+        this.clearDropTargets(true);
+        this._syncApps();
+        // A rebuild can retire the drop slot before the accepted pin is saved.
+        const appButton = this._bars.includes(bar) ? bar.buttons.get(id) : null;
+        if (appButton && !appButton._overflowed) {
+            // Replace the full ghost slot with the real icon without closing
+            // and reopening the neighbors' gap.
+            for (const slot of bar._appSlots(appButton)) {
+                const button = slot.child;
+                slot[bar._length] = button._restLength;
+                button.set_scale(0.6, 0.6);
+                button.opacity = 0;
+                bar._animateButton(button, true, bar._canAnimateApps());
+            }
+        }
     }
 
     clearDropTargets(immediate = false) {
@@ -7783,6 +9119,7 @@ export class TaskbarFeature {
 
     disable() {
         this._enabled = false;
+        this._disableLaunchFeedback();
         this._trashCancellable?.cancel();
         this._trashCancellable = null;
         this._trashRequest?.destroy();
@@ -7809,6 +9146,8 @@ export class TaskbarFeature {
         this._touchSwipe = null;
         DND.removeDragMonitor(this._dragMonitor);
         this._dragMonitor = null;
+        this._syncMinimizeEffect(null);
+        this._dropInterruptedLamp();
         global.window_manager.disconnectObject(this);
         if (this._stockMinimizeId) {
             GObject.signal_handler_unblock(global.window_manager, this._stockMinimizeId);
@@ -7854,12 +9193,12 @@ export class TaskbarFeature {
         if (this._pending)
             GLib.source_remove(this._pending);
         this._pending = 0;
-        if (this._dropLater)
-            global.compositor.get_laters().remove(this._dropLater);
-        this._dropLater = 0;
+        if (this._pendingDrop)
+            this._saveDrop();
         if (this._rebuildLater)
             global.compositor.get_laters().remove(this._rebuildLater);
         this._rebuildLater = 0;
+        this._runRebuild = null;
         this._alignmentChangePending = false;
         this._sizeChangePending = false;
         this._extension._features.get('fullscreen-front')?.setRevealMonitors('taskbar', []);

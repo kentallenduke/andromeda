@@ -70,11 +70,13 @@ const flushLaters = () => {
         callback();
     }
 };
-const workspaces = Array.from({length: 4}, (_, i) => ({index: () => i,
-    get active() { return manager.active === i; }, activate() { manager.active = i; }}));
+const newDesk = () => ({index() { return workspaces.indexOf(this); },
+    get active() { return manager.active === this.index(); }, activate() { manager.active = this.index(); }});
+const workspaces = Array.from({length: 4}, newDesk);
 const manager = Object.assign(new Signals(), {active: 0, layout_rows: 1,
     get_workspace_by_index: index => workspaces[index], get_active_workspace: () => workspaces[manager.active],
     get_active_workspace_index: () => manager.active});
+Object.defineProperty(manager, 'n_workspaces', {get: () => workspaces.length});
 const global = {stage: Object.assign(new Signals(), {get_grab_actor: () => null}),
     workspace_manager: manager, get_current_time: () => 0,
     compositor: {get_laters: () => compositorLaters}};
@@ -126,6 +128,7 @@ class Group extends Actor {
         super();
         this.index = index;
         this._vertical = manager.layout_rows === -1;
+        this._sign = !this._vertical && Clutter.get_default_text_direction() === Clutter.TextDirection.RTL ? -1 : 1;
         this._monitor = {width: 1000 + index * 200, height: 800 + index * 100};
         this._workspaceGroups = indices.map((i, position) => {
             const wallpaper = new Meta.BackgroundGroup();
@@ -133,7 +136,7 @@ class Group extends Actor {
             const desktop = new Actor();
             const children = [wallpaper, icons, desktop];
             return {workspace: workspaces[i],
-                x: this._vertical ? 0 : position * this.baseDistance,
+                x: this._vertical ? 0 : this._sign * position * this.baseDistance,
                 y: this._vertical ? position * this.baseDistance : 0,
                 _background: {get_first_child: () => children[0], get_children: () => children}};
         });
@@ -146,7 +149,7 @@ class Group extends Actor {
             }, get_transition() { return this.transition; }});
         this._workspacesAdjustment = {value: manager.active};
         this.synchronous = synchronous;
-        this.progress = manager.active;
+        this.progress = this.getWorkspaceProgress(manager.get_active_workspace());
     }
     get baseDistance() { return (this._vertical ? this._monitor.height : this._monitor.width) + 100; }
     get progress() { this.alive(); return this._progress; }
@@ -154,7 +157,7 @@ class Group extends Actor {
         this.alive();
         this._progress = value;
         const axis = this._vertical ? 'y' : 'x';
-        this._container[axis] = -value * this.baseDistance;
+        this._container[axis] = -this._sign * value * this.baseDistance;
         this.emit('notify::progress');
     }
     alive() { assert(!this.destroyed, 'never touch a disposed monitor group'); }
@@ -203,7 +206,8 @@ const {WorkspaceWallFeature, SWITCH_TIME, DECELERATE} = new Function('Clutter', 
     return {WorkspaceWallFeature, SWITCH_TIME, DECELERATE};`)(Clutter, Graphene, Meta, Shell, St, Main, global, Group);
 const DesksAnimation = new Function('Clutter', 'GLib', 'Meta', 'St', 'InjectionManager', 'Main', 'global',
     'DECELERATE', 'SWITCH_TIME', 'WorkspaceGroup',
-    `${plain(read('lib/hiddenWindows.js'))}\n${plain(read('features/desksAnimation.js'))}\nreturn DesksAnimation;`)(
+    `${plain(read('lib/hiddenWindows.js'))}\n${plain(read('lib/deskSwitch.js'))}
+    ${plain(read('features/desksAnimation.js'))}\nreturn DesksAnimation;`)(
     Clutter, GLib, Meta, St, InjectionManager, Main, global, DECELERATE, SWITCH_TIME, WorkspaceGroup);
 // Model stock's teardown, including the fact that cancellation does not call
 // animateSwitch's completion (Mutter's kill handler completes the WM operation).
@@ -321,7 +325,7 @@ controller.movingWindow = movingWindow;
 let data = start(0, 3);
 checkLag(data);
 assert.equal(parallax._groups.size, 2, 'lag works on every monitor');
-assert.deepEqual(controller.preparations.at(-1), [], 'prepare all desks without an index list');
+assert.deepEqual(controller.preparations.at(-1), [[0, 1, 2, 3]]);
 assert(data.inProgress && !data.gestureActivated);
 assert.equal(controller._swipeTracker.enabled, false);
 for (const group of data.monitors) {
@@ -347,9 +351,11 @@ assert(data.monitors.every(group => group.destroyed && group._workspacesAdjustme
 assert.equal(controller._swipeTracker.enabled, true);
 assert.equal(idles.size, 1);
 data = start(3, 2, Meta.MotionDirection.LEFT);
+assert.deepEqual(controller.preparations.at(-1), [[1, 2, 3]], 'keep the visible part of the old strip');
 assert.equal(idles.size, 0, 'replacement consumes and removes the expiry source');
 data.monitors.forEach((group, i) => {
-    assert.equal(group.transition.from, progress[i], 'no desk-edge jump');
+    assert.equal(group.transition.from, progress[i] - 1, 'no desk-edge jump');
+    assert.equal(group.transition.to, 1);
     assert.equal(group._container.translation_x, -12 - i, 'retain an unfinished wall carry');
     assert.equal(group._container.transition.to, 0);
     assert.equal(group._container.transition.duration, scaledSwitchTime);
@@ -367,8 +373,10 @@ assert.equal(controller._grab, null);
 
 // Direct callers also continue smoothly while completing their previous request.
 data = start(2, 1, Meta.MotionDirection.LEFT);
-data.monitors.forEach(group => { group.progress = 1.65; });
+assert.deepEqual(controller.preparations.at(-1), [[1, 2]]);
+data.monitors.forEach(group => { group.progress = 0.65; });
 data = start(1, 0, Meta.MotionDirection.LEFT);
+assert.deepEqual(controller.preparations.at(-1), [[0, 1, 2]], 'retarget outside the old strip');
 assert.equal(completions, 2);
 assert(data.monitors.every(group => group.transition.from === 1.65));
 controller.cancelSwitchAnimation();
@@ -401,9 +409,35 @@ controller.cancelSwitchAnimation();
 for (const position of animation._resume.monitors.values())
     position.anchor = NaN;
 data = start(1, 2);
-assert(data.monitors.every(group => group.transition.from === 1), 'no anchor: start at the desk');
+assert.deepEqual(controller.preparations.at(-1), [[1, 2]]);
+assert(data.monitors.every(group => group.transition.from === 0), 'no anchor: start at the desk');
 controller.cancelSwitchAnimation();
 flushIdles();
+
+// RTL reverses placement, not the indices. Insert a desk ahead of the
+// destination, then remove it during the resumed move.
+Clutter.get_default_text_direction = () => Clutter.TextDirection.RTL;
+data = start(1, 2, Meta.MotionDirection.LEFT);
+assert.deepEqual(controller.preparations.at(-1), [[1, 2]]);
+data.monitors.forEach((group, i) => {
+    assert(group._workspaceGroups[1].x < 0 && group.transition.from === 0 && group.transition.to === 1);
+    group.progress = i ? 0.75 : 1;
+});
+checkLag(data);
+controller.cancelSwitchAnimation();
+workspaces.unshift(newDesk());
+data = start(3, 4, Meta.MotionDirection.LEFT);
+assert.deepEqual(controller.preparations.at(-1), [[2, 3, 4]], 'include the second monitor still crossing a desk');
+assert.deepEqual(data.monitors.map(group => group.transition.from), [1, 0.75]);
+checkLag(data);
+controller.cancelSwitchAnimation();
+workspaces.shift();
+data = start(3, 2, Meta.MotionDirection.RIGHT);
+assert.deepEqual(controller.preparations.at(-1), [[1, 2, 3]]);
+assert.deepEqual(data.monitors.map(group => group.transition.from), [1, 0.75]);
+controller.cancelSwitchAnimation();
+flushIdles();
+Clutter.get_default_text_direction = () => 0;
 
 // Stock move-and-follow assigns its window before activation cancels the old
 // switch. Its destination distinguishes a new move from an old moving window.
@@ -415,6 +449,7 @@ movingWorkspace = workspaces[2];
 controller.movingWindow = repeatedMove;
 controller.cancelSwitchAnimation();
 data = start(1, 2);
+assert.deepEqual(controller.preparations.at(-1), [[0, 1, 2]], 'move-and-follow includes the unfinished first move');
 assert(data.monitors.every(group => group.stickyWindow === repeatedMove), 'repeated move stays sticky after cancellation');
 controller.cancelSwitchAnimation();
 data = start(2, 3);

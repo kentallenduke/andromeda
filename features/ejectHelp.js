@@ -1,6 +1,6 @@
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 

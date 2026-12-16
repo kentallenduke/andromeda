@@ -14,10 +14,12 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import pwd
 import re
 import runpy
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -46,11 +48,12 @@ DEST = Path(PATHS.get('extension', f'/usr/share/gnome-shell/extensions/{UUID}'))
 DCONF = Path('/etc/dconf/db/gdm.d/90-andromeda')
 DCONF_LOCKS = Path('/etc/dconf/db/gdm.d/locks/90-andromeda')
 DCONF_PROFILE_PATH = Path('/etc/dconf/profile/gdm')
-DCONF_PROFILE_PATHS = (DCONF_PROFILE_PATH, Path('/usr/share/dconf/profile/gdm'),
-                       Path('/usr/local/share/dconf/profile/gdm'))
+DCONF_PROFILE_PATHS = (DCONF_PROFILE_PATH, Path('/usr/local/share/dconf/profile/gdm'),
+                       Path('/usr/share/dconf/profile/gdm'))
 DCONF_PROFILE_MARKER = '# Created by Andromeda. Removed when Andromeda is uninstalled.'
 DCONF_PROFILE_CONTENTS = (f'{DCONF_PROFILE_MARKER}\nuser-db:user\nsystem-db:gdm\n'
                           'file-db:/usr/share/gdm/greeter-dconf-defaults\n')
+GDM_DATABASE = b'system-db:gdm'
 GREETER_ASSETS = Path(PATHS.get('greeter-assets', '/usr/share/andromeda/greeter'))
 GREETER_LIVE = Path('/var/lib/andromeda/greeter')
 GREETER_USERS = Path('/var/lib/andromeda/greeter-users')
@@ -79,6 +82,12 @@ BRANDING_DROP_INS = (
 MAX_CURSOR_BYTES = 64 * 1024 * 1024
 MAX_CURSOR_MEMBERS = 2000
 PLYMOUTH_THEMES = Path('/usr/share/plymouth/themes')
+PLYMOUTH_CONFIG = Path('/etc/plymouth/plymouthd.conf')
+PLYMOUTH_THEME_TOOL = 'plymouth-set-default-theme'
+PLYMOUTH_ALTERNATIVE = Path('/var/lib/dpkg/alternatives/default.plymouth')
+PLYMOUTH_REQUIREMENTS = 'Plymouth requires a theme selector, the spinner theme and the two-step plugin'
+PLYMOUTH_CONFIG_OVERRIDE = ('/etc/plymouth/plymouthd.conf selects a theme. '
+                            'Remove its Theme line to use the boot animation.')
 PLYMOUTH_PREVIOUS = Path('/var/lib/andromeda/plymouth-previous-theme')
 PLYMOUTH_SHUTDOWN = Path('/usr/share/andromeda/plymouth-shutdown')
 PLYMOUTH_TMPFILES = Path('/etc/tmpfiles.d/andromeda-plymouth.conf')
@@ -87,6 +96,12 @@ PLYMOUTH_UNITS = Path('/etc/systemd/system')
 PLYMOUTH_TMPFILES_CONTENTS = b'''# Written by Andromeda's boot animation.
 C /run/plymouth/themes/andromeda - - - - /usr/share/andromeda/plymouth-shutdown
 '''
+PLYMOUTH_RUN_DEFAULTS = Path('/run/plymouth/plymouthd.defaults')
+# Ubuntu's selector opens its theme file directly, so plymouthd never looks in /run for the looping variant.
+# Naming the theme makes it look there. This file replaces Ubuntu's defaults, so keep their other values.
+PLYMOUTH_UBUNTU_DEFAULTS = b'[Daemon]\nTheme=andromeda\nShowDelay=0\nDeviceTimeout=8\nUseSimpledrm=1\n'
+PLYMOUTH_UBUNTU_TMPFILES_CONTENTS = PLYMOUTH_TMPFILES_CONTENTS + (
+    b'f+ /run/plymouth/plymouthd.defaults 0644 root root - ' + PLYMOUTH_UBUNTU_DEFAULTS.replace(b'\n', rb'\n') + b'\n')
 PLYMOUTH_UPDATE_UNIT = 'andromeda-update-done.service'
 PLYMOUTH_UPDATE_CONTENTS = b'''# Written by Andromeda's boot animation.
 [Unit]
@@ -105,12 +120,16 @@ ExecStart=-/usr/bin/plymouth --wait
 WantedBy=reboot.target kexec.target poweroff.target halt.target
 '''
 PLYMOUTH_PLUGINS = [Path('/usr/lib64/plymouth'), Path('/usr/lib/plymouth')]
+PLYMOUTH_UBUNTU_PLUGINS = [Path(f'/usr/lib/{arch}-linux-gnu/plymouth') for arch in ('x86_64', 'aarch64')]
 PLYMOUTH_FILES = ['andromeda.plymouth',
                   *(f'progress-{i:04d}.png' for i in range(1, 232)),
                   *(f'startup-animation-{i:04d}.png' for i in range(1, 16))]
 PLYMOUTH_LOOP_FILES = ['andromeda.plymouth', *(f'throbber-{i:04d}.png' for i in range(1, 61))]
 PLYMOUTH_SPINNER = ['watermark.png', 'bullet.png', 'entry.png', 'lock.png',
                     'keyboard.png', 'keymap-render.png', 'capslock.png', 'animation-*']
+# The stock theme and bottom logo of distributions whose own theme isn't bgrt or whose spinner has another logo.
+PLYMOUTH_STOCK_THEMES = {'cachyos': 'cachyos-bootanimation'}
+PLYMOUTH_WATERMARKS = {'cachyos': 'watermark-cachyos.png'}
 PLYMOUTH_BAR_WIDTH = 238
 PLYMOUTH_BAR_HEIGHT = 9
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
@@ -137,6 +156,14 @@ WIFI_DIRECT_RULE = '49-andromeda-wifi-direct.rules'
 WIFI_DIRECT_BUNDLE = {WIFI_DIRECT_HELPER: 0o755, WIFI_DIRECT_ACCESS: 0o755, WIFI_DIRECT_RULE: 0o644}
 WIFI_DIRECT_DROP_IN = Path('/etc/NetworkManager/conf.d/50-andromeda-quickshare.conf')
 QUICKSHARE_ZONE = Path('/etc/firewalld/zones/andromeda-quickshare.xml')
+UFW_PROFILE = Path('/etc/ufw/applications.d/andromeda')
+UFW_PROFILES = {
+    'phone': ('Andromeda Phone Link', 'Phones connecting to Andromeda Phone Link', '1716:1764/tcp|1716/udp'),
+    'share': ('Andromeda Swoop Share', 'Files sent to Andromeda Swoop Share', '24860:24867/tcp|53317:53320/tcp|53317/udp'),
+}
+UFW_FAMILIES = {'ipv4': '0.0.0.0/0', 'ipv6': '::/0'}
+# Where ufw's build looks for the iptables it runs, in its order.
+UFW_IPTABLES_PATH = '/usr/sbin:/sbin:/usr/bin:/bin:/usr/local/sbin:/usr/local/bin'
 WIFI_DIRECT_GRANT_VERSION = rb'// Andromeda Wi-Fi Direct grant version [0-9]+\n'
 WIFI_DIRECT_CLEANUP_PENDING = Path('/run/andromeda-wifi-direct-cleanup-pending')
 WIFI_DIRECT_GRANT_WARNING = 'Quick Share fast transfers need permission: allow them in Settings'
@@ -148,6 +175,8 @@ SOUND_THEME = Path('sounds/andromeda-os')
 SOUND_MARKER = '.andromeda-managed'
 SOUND_FILES = re.compile(r'[\w-]+\.(oga|disabled)', re.ASCII)
 INSTALL_MANIFEST = 'install-manifest.json'
+SHELL_MALLOC_DROP_IN = Path('/usr/lib/systemd/user/org.gnome.Shell@.service.d/50-andromeda-malloc.conf')
+SHELL_MALLOC_MARKER = b'# Andromeda managed: return freed GNOME Shell memory to the system.\n'
 FIREFOX_POLICY = Path('/etc/firefox/policies/policies.json')
 # Keep these roles in sync with lib/greeterTheme.js.
 GREETER_ROLES = {'primary', 'onPrimary', 'onSurface', 'onSurfaceVariant', 'surfaceContainerHigh', 'error'}
@@ -228,8 +257,8 @@ def reject_linked_parents(path):
             raise ValueError(f'Refusing to follow a symlink: {parent}')
 
 
-def run_command(command, *, stdout=None):
-    result = subprocess.run(command, stdout=stdout, stderr=subprocess.PIPE, text=True, check=False)
+def run_command(command, *, stdout=None, env=None):
+    result = subprocess.run(command, stdout=stdout, stderr=subprocess.PIPE, text=True, check=False, env=env)
     if result.returncode:
         reason = result.stderr.strip() or f'exited with status {result.returncode}'
         raise RuntimeError(f'{command[0]}: {reason}')
@@ -1065,6 +1094,75 @@ def read_key(path, key):
 def current(key):
     file = next((path for path in [DCONF, *LEGACY_DCONFS] if path.exists()), DCONF)
     return read_key(file, key) or 'true'
+
+
+def read_dconf_profile(path):
+    resolved = path.resolve(strict=True)
+    with open_directory_path(resolved.parent, trusted=True) as directory:
+        with open_regular_at(directory, resolved.name) as (profile, info):
+            readable = bool(info.st_mode & stat.S_IROTH)
+            if path != DCONF_PROFILE_PATH and not readable:
+                raise PermissionError(f'The packaged dconf profile is not publicly readable: {path}')
+            return profile.read(), readable
+
+
+def effective_dconf_profile(paths):
+    for path in paths:
+        try:
+            contents, readable = read_dconf_profile(path)
+            return path, contents, readable
+        except FileNotFoundError:
+            continue
+    return None, None, False
+
+
+def dconf_profile_sources(contents):
+    return [line.partition(b'#')[0].strip() for line in contents.splitlines()]
+
+
+def has_dconf_profile_marker(contents):
+    return contents.partition(b'\n')[0].removesuffix(b'\r') == DCONF_PROFILE_MARKER.encode()
+
+
+def gdm_profile_ready():
+    try:
+        _, contents, readable = effective_dconf_profile(DCONF_PROFILE_PATHS)
+        return readable and GDM_DATABASE in dconf_profile_sources(contents)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def stage_login_profile(transaction):
+    try:
+        path, contents, readable = effective_dconf_profile(DCONF_PROFILE_PATHS)
+        owned = path == DCONF_PROFILE_PATH and regular_file(path) and has_dconf_profile_marker(contents)
+        if path == DCONF_PROFILE_PATH and not owned and not readable:
+            return f'The login screen cannot use Andromeda because {path} is not world-readable.'
+        if not owned and contents is not None and GDM_DATABASE in dconf_profile_sources(contents):
+            return None
+        if not owned and (path == DCONF_PROFILE_PATH or DCONF_PROFILE_PATH.is_symlink()):
+            return f'The login screen cannot use Andromeda because {DCONF_PROFILE_PATH} is missing system-db:gdm.'
+        if owned:
+            _, packaged, _ = effective_dconf_profile(DCONF_PROFILE_PATHS[1:])
+        else:
+            packaged = contents
+        reject_linked_parents(DCONF_PROFILE_PATH)
+    except (OSError, ValueError, RuntimeError) as error:
+        return f'The login screen dconf profile could not be prepared. {error}'
+    if packaged is None:
+        updated = DCONF_PROFILE_CONTENTS.encode()
+    else:
+        lines = packaged.splitlines(keepends=True)
+        sources = dconf_profile_sources(packaged)
+        if GDM_DATABASE not in sources:
+            after_user = next((i + 1 for i, source in enumerate(sources) if source.startswith(b'user-db:')), 0)
+            if after_user and not lines[after_user - 1].endswith(b'\n'):
+                lines[after_user - 1] += b'\n'
+            lines.insert(after_user, GDM_DATABASE + b'\n')
+        updated = DCONF_PROFILE_MARKER.encode() + b'\n' + b''.join(lines)
+    if updated != contents or not readable:
+        transaction.stage_file(DCONF_PROFILE_PATH, updated)
+    return None
 
 
 def dconf_contents(hide_volume, cursor=(None, None), *, test_mode=False):
@@ -2169,12 +2267,155 @@ def command_output(command):
         return ''
 
 
-def plymouth_status(themes):
+def plymouth_program(name, test_mode):
+    tool = shutil.which(name)
+    # The unprivileged fixture uses its own PATH and never calls the system selector.
+    if tool is None and not test_mode:
+        tool = shutil.which(name, path='/usr/sbin:/usr/bin')
+    return tool
+
+
+def plymouth_theme_tool(test_mode):
+    return plymouth_program(PLYMOUTH_THEME_TOOL, test_mode)
+
+
+class PlymouthSelector:
+    def __init__(self, tool, themes, config, *, initramfs=None, query=None):
+        self.tool = tool
+        self.config = config
+        self.initramfs = initramfs
+        self.link = themes / 'default.plymouth'
+        self.andromeda = themes / 'andromeda/andromeda.plymouth'
+        if initramfs:
+            lines = query.splitlines()
+            self.mode = next((line[7:].strip() for line in lines if line.startswith('Status:')), '')
+            self.value = next((line[6:].strip() for line in lines if line.startswith('Value:')), '')
+            self.options = {line[12:].strip() for line in lines if line.startswith('Alternative:')}
+            self.registered = str(self.andromeda) in self.options
+
+    def current_theme(self):
+        if not self.initramfs:
+            return command_output([self.tool])
+        name = Path(self.value).name
+        return name.removesuffix('.plymouth') if name.endswith('.plymouth') else ''
+
+    def configured_theme(self):
+        value = b''
+        if self.initramfs:
+            for key, setting in plymouth_daemon_settings(self.config):
+                if key == b'Theme':
+                    value = setting.partition(b'#')[0].rstrip()
+        return os.fsdecode(value)
+
+    def active(self):
+        return (self.configured_theme() or self.current_theme()) == 'andromeda'
+
+    def selected(self):
+        return self.value == str(self.andromeda)
+
+    def alternatives(self, action, *paths):
+        run_command([self.tool, action, 'default.plymouth', *map(str, paths)], env=plymouth_locale())
+
+    def register(self):
+        run_command([self.tool, '--install', str(self.link), 'default.plymouth', str(self.andromeda), '50'],
+                    env=plymouth_locale())
+
+    @contextmanager
+    def change_alternative(self, *, selecting=False, fallback=None):
+        changing_selection = selecting or self.selected()
+        if not changing_selection and not self.registered:
+            yield
+            return
+        if self.mode not in ('auto', 'manual') or not Path(self.value).is_absolute():
+            raise ValueError('Invalid Plymouth alternative selection')
+        try:
+            if selecting:
+                self.register()
+                self.alternatives('--set', self.andromeda)
+            else:
+                if fallback:
+                    self.alternatives('--set', fallback)
+                self.alternatives('--remove', self.andromeda)
+            yield
+        except BaseException:
+            try:
+                if self.registered and not selecting:
+                    self.register()
+                if changing_selection and self.mode == 'manual':
+                    self.alternatives('--set', self.value)
+                if selecting and not self.registered:
+                    self.alternatives('--remove', self.andromeda)
+                if changing_selection and self.mode == 'auto':
+                    self.alternatives('--auto')
+            except (OSError, RuntimeError, UnicodeError) as error:
+                with suppress(OSError, UnicodeError):
+                    print(f'Cannot restore Plymouth default: {error}', file=sys.stderr)
+            raise
+
+
+def plymouth_locale():
+    return {**os.environ, 'LC_ALL': 'C'}
+
+
+def plymouth_selector(themes, config, test_mode):
+    if tool := plymouth_theme_tool(test_mode):
+        return PlymouthSelector(tool, themes, config)
+    alternatives = plymouth_program('update-alternatives', test_mode)
+    initramfs = plymouth_program('update-initramfs', test_mode)
+    if not alternatives or not initramfs:
+        return None
+    # Even on a host with both tools installed, test mode runs only the fixture.
+    if test_mode and any(Path(tool).resolve().parent != themes.with_name(f'{themes.name}-bin')
+                         for tool in (alternatives, initramfs)):
+        return None
+    try:
+        query = subprocess.run([alternatives, '--query', 'default.plymouth'], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, check=False, env=plymouth_locale())
+        if query.returncode == 0:
+            return PlymouthSelector(alternatives, themes, config, initramfs=initramfs, query=query.stdout)
+    except (OSError, UnicodeError) as error:
+        raise RuntimeError(f'Cannot query the Plymouth alternative: {error}') from error
+    group = PLYMOUTH_ALTERNATIVE
+    if test_mode:
+        group = themes.with_name(f'{themes.name}-alternatives') / group.name
+    try:
+        group.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise RuntimeError(f'Cannot check the Plymouth alternative: {error}') from error
+    raise RuntimeError('Cannot query the Plymouth alternative.')
+
+
+def plymouth_status(themes, test_mode=False, config=PLYMOUTH_CONFIG):
+    try:
+        selector = plymouth_selector(themes, config, test_mode)
+    except RuntimeError:
+        selector = None
+    return plymouth_selector_status(themes, selector, test_mode, tolerate_unreadable_config=True)
+
+
+def plymouth_selector_status(themes, selector, test_mode, *, tolerate_unreadable_config=False):
+    if selector is None:
+        return {'available': False, 'active': False}
     plugin_path = command_output(['plymouth', '--get-splash-plugin-path'])
     plugins = ([Path(plugin_path)] if plugin_path else []) + PLYMOUTH_PLUGINS
-    return {'available': shutil.which('plymouth-set-default-theme') is not None and
-            (themes / 'spinner').is_dir() and any((path / 'two-step.so').is_file() for path in plugins),
-            'active': command_output(['plymouth-set-default-theme']) == 'andromeda'}
+    if selector.initramfs and not test_mode:
+        plugins += PLYMOUTH_UBUNTU_PLUGINS
+    available = (themes / 'spinner').is_dir() and any((path / 'two-step.so').is_file() for path in plugins)
+    try:
+        active = selector.active()
+    except OSError:
+        if not tolerate_unreadable_config:
+            raise
+        active = selector.current_theme() == 'andromeda'
+    return {'available': available, 'active': active}
+
+
+def distribution_id():
+    with suppress(OSError):
+        return platform.freedesktop_os_release()['ID']
+    return 'linux'
 
 
 def theme_name(value):
@@ -2211,6 +2452,9 @@ def plymouth_files(source, themes):
             if name not in contents and any(fnmatch.fnmatchcase(name, pattern) for pattern in PLYMOUTH_SPINNER) and \
                     stat.S_ISREG(os.lstat(name, dir_fd=directory).st_mode):
                 contents[name] = read_plymouth_file(directory, spinner / name)
+    if watermark := PLYMOUTH_WATERMARKS.get(distribution_id()):
+        with open_directory(theme) as directory:
+            contents['watermark.png'] = read_plymouth_file(directory, theme / watermark)
     validate_plymouth_descriptor(contents['andromeda.plymouth'], b'/usr/share/plymouth/themes/andromeda')
     return contents
 
@@ -2374,21 +2618,29 @@ def read_plymouth_forced_scale(sysfs, test_mode):
         if option.startswith(b'plymouth.force-scale='):
             return plymouth_number(option.split(b'=', 1)[1], 'Plymouth scale', 1, 16384)
     # plymouthd reads its configuration first, then the distribution's defaults.
-    for name, path in (('plymouthd.conf', '/etc/plymouth/plymouthd.conf'),
-                       ('plymouthd.defaults', '/usr/share/plymouth/plymouthd.defaults')):
-        group = b''
+    for path in (PLYMOUTH_CONFIG, Path('/usr/share/plymouth/plymouthd.defaults')):
         scale = None
-        for line in read_plymouth_text(sysfs / name if test_mode else Path(path)).splitlines():
-            line = line.strip()
-            if line.startswith(b'[') and line.endswith(b']'):
-                group = line[1:-1]
-            elif group == b'Daemon':
-                key, _, value = line.partition(b'=')
-                if key.rstrip() == b'DeviceScale':
-                    scale = plymouth_number(value.strip(), 'Plymouth scale', 1, 16384)
+        for key, value in plymouth_daemon_settings(sysfs / path.name if test_mode else path):
+            if key == b'DeviceScale':
+                scale = plymouth_number(value, 'Plymouth scale', 1, 16384)
         if scale is not None:
             return scale
     return None
+
+
+def plymouth_config_path(sysfs, test_mode):
+    return sysfs / PLYMOUTH_CONFIG.name if test_mode else PLYMOUTH_CONFIG
+
+
+def plymouth_daemon_settings(path):
+    group = b''
+    for line in read_plymouth_text(path).splitlines():
+        line = line.strip()
+        if line.startswith(b'[') and line.endswith(b']'):
+            group = line[1:-1]
+        elif group == b'Daemon':
+            key, _, value = line.partition(b'=')
+            yield key.rstrip(), value.strip()
 
 
 def plymouth_edid_scale(w, h, mm_w, mm_h):
@@ -2604,24 +2856,99 @@ def fitted_plymouth_files(source, themes, sysfs, test_mode):
         return contents
 
 
-def restore_plymouth_theme(previous):
+def restore_plymouth_theme(tool, previous):
     try:
         # A failed rebuild leaves the old initramfs in place. Only restore the
         # default selection; rebuilding again would hide the original error.
-        run_command(['plymouth-set-default-theme', previous])
+        run_command([tool, previous])
     except (OSError, RuntimeError) as error:
         print(f'Cannot restore Plymouth default: {error}', file=sys.stderr)
 
 
+class PlymouthBootImage:
+    stage_prefix = '.andromeda-initrd.'
+
+    def __init__(self, boot, directory):
+        self.boot = boot
+        self.directory = directory
+        try:
+            target = os.readlink('initrd.img', dir_fd=directory)
+        except FileNotFoundError:
+            image = boot / f'initrd.img-{os.uname().release}'
+        else:
+            image = (boot / target).resolve()
+        version = re.fullmatch(r'initrd\.img-([A-Za-z0-9.+~_-]+)', image.name)
+        if image.parent != boot or version is None or version[1] == 'all':
+            raise ValueError('Expected /boot/initrd.img to point to a versioned image in /boot.')
+        self.version = version[1]
+        self.image = image.name
+        self.original = self.live_info()
+        self.remove_stages()
+        space = os.fstatvfs(directory)
+        if space.f_bavail * space.f_frsize < 2 * self.original.st_size:
+            raise RuntimeError('Not enough space in /boot to rebuild the boot image.')
+
+    def live_info(self):
+        try:
+            info = os.stat(self.image, dir_fd=self.directory, follow_symlinks=False)
+        except FileNotFoundError as error:
+            raise ValueError(f'No usable boot image at /boot/{self.image}.') from error
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f'/boot/{self.image} is not a regular file.')
+        if not info.st_size:
+            raise ValueError(f'No usable boot image at /boot/{self.image}.')
+        return info
+
+    def remove_stages(self):
+        for name in os.listdir(self.directory):
+            if name.startswith(self.stage_prefix):
+                info = os.lstat(name, dir_fd=self.directory)
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid():
+                    shutil.rmtree(name, dir_fd=self.directory)
+
+    def rebuild(self, tool):
+        stage = Path(tempfile.mkdtemp(prefix=self.stage_prefix, dir=self.boot))
+        try:
+            stage.chmod(0o700)
+            run_command([tool, '-c', '-k', self.version, '-b', str(stage)], env=plymouth_locale())
+            with open_directory(stage) as directory, ExitStack() as files:
+                try:
+                    image, info = files.enter_context(open_regular_at(directory, self.image))
+                except (OSError, ValueError) as error:
+                    raise RuntimeError('The boot image was not rebuilt.') from error
+                if not info.st_size:
+                    raise RuntimeError('The boot image was not rebuilt.')
+                os.fchown(image.fileno(), self.original.st_uid, self.original.st_gid)
+                os.fchmod(image.fileno(), stat.S_IMODE(self.original.st_mode))
+                os.fsync(image.fileno())
+                live = self.live_info()
+                if (live.st_ino, live.st_mtime_ns) != (self.original.st_ino, self.original.st_mtime_ns):
+                    raise RuntimeError('The boot image changed during the rebuild. Try again.')
+                os.replace(self.image, self.image, src_dir_fd=directory, dst_dir_fd=self.directory)
+            # The rename committed the image. A sync error must not roll back the theme.
+            try:
+                os.fsync(self.directory)
+            except OSError as error:
+                with suppress(OSError, UnicodeError):
+                    print(f'Cannot sync /boot: {error}', file=sys.stderr)
+        finally:
+            with suppress(OSError, UnicodeError):
+                Transaction.cleanup(stage)
+
+
 def plymouth_update_paths(destination, test_mode):
+    contents = PLYMOUTH_TMPFILES_CONTENTS if plymouth_theme_tool(test_mode) else PLYMOUTH_UBUNTU_TMPFILES_CONTENTS
     if not test_mode:
-        return SimpleNamespace(shutdown=PLYMOUTH_SHUTDOWN, tmpfiles=PLYMOUTH_TMPFILES,
-                               units=PLYMOUTH_UNITS, run=PLYMOUTH_RUN)
+        return SimpleNamespace(shutdown=PLYMOUTH_SHUTDOWN, tmpfiles=PLYMOUTH_TMPFILES, tmpfiles_contents=contents,
+                               units=PLYMOUTH_UNITS, run=PLYMOUTH_RUN, defaults=PLYMOUTH_RUN_DEFAULTS, boot=Path('/boot'))
     sibling = destination.with_name
     return SimpleNamespace(shutdown=sibling(f'{destination.name}-plymouth-shutdown'),
                            tmpfiles=sibling(f'{destination.name}-plymouth-tmpfiles') / PLYMOUTH_TMPFILES.name,
+                           tmpfiles_contents=contents,
                            units=sibling(f'{destination.name}-plymouth-units'),
-                           run=sibling(f'{destination.name}-plymouth-run') / PLYMOUTH_RUN.name)
+                           run=sibling(f'{destination.name}-plymouth-run') / PLYMOUTH_RUN.name,
+                           defaults=sibling(f'{destination.name}-plymouth-run') / PLYMOUTH_RUN_DEFAULTS.name,
+                           boot=sibling(f'{destination.name}-boot'))
 
 
 @contextmanager
@@ -2633,7 +2960,7 @@ def plymouth_operation_lock(paths, test_mode):
 
 
 def plymouth_update_files(paths):
-    entries = {paths.tmpfiles: PLYMOUTH_TMPFILES_CONTENTS, paths.units / PLYMOUTH_UPDATE_UNIT: PLYMOUTH_UPDATE_CONTENTS}
+    entries = {paths.tmpfiles: paths.tmpfiles_contents, paths.units / PLYMOUTH_UPDATE_UNIT: PLYMOUTH_UPDATE_CONTENTS}
     for target in ('reboot', 'kexec', 'poweroff', 'halt'):
         entries[paths.units / f'{target}.target.wants' / PLYMOUTH_UPDATE_UNIT] = f'../{PLYMOUTH_UPDATE_UNIT}'
     return entries
@@ -2790,10 +3117,13 @@ def recreate_plymouth_run_copy(paths, variant, test_mode):
         rollback.pop_all()
 
 
-def install_plymouth_update_screen(paths, variant, test_mode, *, refreshing=False):
+def install_plymouth_update_screen(paths, variant, test_mode, *, refreshing=False,
+                                   themes=PLYMOUTH_THEMES, config=PLYMOUTH_CONFIG):
     # The default may have changed while refresh compared the installed files.
-    if refreshing and command_output(['plymouth-set-default-theme']) != 'andromeda':
-        return
+    if refreshing:
+        selector = plymouth_selector(themes, config, test_mode)
+        if selector is None or not selector.active() or selector.configured_theme():
+            return
     with redirect_stderr(io.StringIO()) as diagnostics:
         try:
             with ExitStack() as directories, ExitStack() as rollback, ExitStack() as changes:
@@ -2842,6 +3172,15 @@ def remove_plymouth_update_screen(paths, test_mode):
                                                     link=isinstance(entries.get(path), str))
         except (OSError, ValueError) as error:
             failures.append(f'{path}: {error}')
+    try:
+        with open_directory_path(paths.defaults.parent, trusted=True, test_mode=test_mode) as directory:
+            # Another program may have written its own defaults there.
+            if plymouth_update_file_matches(directory, paths.defaults, PLYMOUTH_UBUNTU_DEFAULTS, test_mode):
+                os.unlink(paths.defaults.name, dir_fd=directory)
+    except (FileNotFoundError, ValueError):
+        pass
+    except OSError as error:
+        failures.append(f'{paths.defaults}: {error}')
     rpm = shutil.which('rpm')
     parents = [(path, paths.units) for path in entries if path.parent.parent == paths.units]
     if not test_mode:
@@ -2861,27 +3200,46 @@ def remove_plymouth_update_screen(paths, test_mode):
 
 
 def plymouth_enable(source, themes, previous, test_mode, sysfs, update_paths):
-    if not plymouth_status(themes)['available']:
-        raise RuntimeError('Plymouth requires plymouth-set-default-theme, the spinner theme and the two-step plugin')
+    config = plymouth_config_path(sysfs, test_mode)
+    selector = plymouth_selector(themes, config, test_mode)
+    if not plymouth_selector_status(themes, selector, test_mode)['available']:
+        if selector and not selector.initramfs:
+            raise RuntimeError('Plymouth requires plymouth-set-default-theme, the spinner theme and the two-step plugin')
+        raise RuntimeError(PLYMOUTH_REQUIREMENTS)
+    if selector.configured_theme():
+        raise RuntimeError(PLYMOUTH_CONFIG_OVERRIDE)
     contents = fitted_plymouth_files(source, themes, sysfs, test_mode)
     variant = plymouth_loop_files(source, contents)
-    install_plymouth(contents, variant, themes, previous, test_mode, update_paths)
+    install_plymouth(contents, variant, themes, previous, test_mode, update_paths, config)
 
 
-def install_plymouth(contents, variant, themes, previous, test_mode, update_paths, *, refreshing=False):
-    current_theme = command_output(['plymouth-set-default-theme'])
-    if refreshing and current_theme != 'andromeda':
+def install_plymouth(contents, variant, themes, previous, test_mode, update_paths, config, *, refreshing=False):
+    selector = plymouth_selector(themes, config, test_mode)
+    if selector is None:
+        raise RuntimeError(PLYMOUTH_REQUIREMENTS)
+    current_theme = selector.current_theme()
+    selected = selector.selected() if selector.initramfs else current_theme == 'andromeda'
+    if refreshing and not selected:
         return
-    current_theme = theme_name(current_theme)
+    if selector.configured_theme():
+        if refreshing:
+            return
+        raise RuntimeError(PLYMOUTH_CONFIG_OVERRIDE)
+    if not selector.initramfs:
+        current_theme = theme_name(current_theme)
     if previous.parent.is_symlink():
         raise ValueError('The Plymouth state directory must not be a symlink')
     if previous.is_symlink() or (previous.exists() and not previous.is_file()):
         raise ValueError('The saved Plymouth theme must be a regular file (no symlinks)')
-    previous.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    previous.parent.chmod(0o755)
-    if not test_mode:
-        os.chown(previous.parent, 0, 0)
-    with Transaction() as transaction:
+    with ExitStack() as directories, Transaction() as transaction:
+        if selector.initramfs:
+            boot = directories.enter_context(open_directory_path(update_paths.boot, trusted=True, test_mode=test_mode))
+            image = PlymouthBootImage(update_paths.boot, boot)
+        else:
+            previous.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            previous.parent.chmod(0o755)
+            if not test_mode:
+                os.chown(previous.parent, 0, 0)
         stage = transaction.stage_directory(themes / 'andromeda')
         if not test_mode:
             os.chown(stage, 0, 0)
@@ -2891,21 +3249,31 @@ def install_plymouth(contents, variant, themes, previous, test_mode, update_path
             target.chmod(0o644)
             if not test_mode:
                 os.chown(target, 0, 0)
-        if current_theme != 'andromeda':
-            transaction.stage_file(previous, f'{current_theme}\n')
+        if not selected:
+            if not selector.initramfs:
+                transaction.stage_file(previous, f'{current_theme}\n')
+            elif selector.mode == 'manual':
+                transaction.stage_file(previous, f'{selector.value}\n')
+            else:
+                transaction.delete(previous)
         transaction.apply()
-        if previous.exists():
+        if not selector.initramfs and previous.exists():
             previous.chmod(0o644)
             if not test_mode:
                 os.chown(previous, 0, 0)
         if not test_mode and shutil.which('restorecon'):
             run_command(['restorecon', '-R', str(themes / 'andromeda')])
-        try:
-            run_command(['plymouth-set-default-theme', '-R', 'andromeda'])
-        except (OSError, RuntimeError):
-            restore_plymouth_theme(current_theme)
-            raise
-    install_plymouth_update_screen(update_paths, variant, test_mode, refreshing=refreshing)
+        if selector.initramfs:
+            with selector.change_alternative(selecting=True):
+                image.rebuild(selector.initramfs)
+        else:
+            try:
+                run_command([selector.tool, '-R', 'andromeda'])
+            except (OSError, RuntimeError):
+                restore_plymouth_theme(selector.tool, current_theme)
+                raise
+    install_plymouth_update_screen(update_paths, variant, test_mode, refreshing=refreshing,
+                                   themes=themes, config=config)
 
 
 def plymouth_matches(path, contents, *, trusted=False):
@@ -2933,8 +3301,10 @@ def refresh_boot_animation(source, themes, previous, test_mode, sysfs, update_pa
     with redirect_stderr(io.StringIO()) as diagnostics:
         try:
             with plymouth_operation_lock(update_paths, test_mode):
-                status = plymouth_status(themes)
-                if not status['available'] or not status['active']:
+                config = plymouth_config_path(sysfs, test_mode)
+                selector = plymouth_selector(themes, config, test_mode)
+                status = plymouth_selector_status(themes, selector, test_mode)
+                if not status['available'] or not status['active'] or selector.configured_theme():
                     return 0
                 source = source.resolve(strict=True)
                 contents = fitted_plymouth_files(source, themes, sysfs, test_mode)
@@ -2942,11 +3312,13 @@ def refresh_boot_animation(source, themes, previous, test_mode, sysfs, update_pa
                 if not plymouth_matches(themes / 'andromeda', contents):
                     with suppress(OSError, UnicodeError):
                         print('Updating the boot animation, this takes about a minute…', flush=True)
-                    install_plymouth(contents, variant, themes, previous, test_mode, update_paths, refreshing=True)
+                    install_plymouth(contents, variant, themes, previous, test_mode, update_paths, config, refreshing=True)
                 elif not plymouth_update_matches(update_paths, variant, test_mode):
-                    install_plymouth_update_screen(update_paths, variant, test_mode, refreshing=True)
+                    install_plymouth_update_screen(update_paths, variant, test_mode, refreshing=True,
+                                                   themes=themes, config=config)
                 elif (not test_mode and not plymouth_matches(update_paths.run, variant, trusted=True) and
-                      command_output(['plymouth-set-default-theme']) == 'andromeda'):
+                      (selector := plymouth_selector(themes, config, test_mode)) and selector.active() and
+                      not selector.configured_theme()):
                     with recreate_plymouth_run_copy(update_paths, variant, test_mode):
                         pass
         except Exception as error:
@@ -2956,8 +3328,8 @@ def refresh_boot_animation(source, themes, previous, test_mode, sysfs, update_pa
     return 0
 
 
-def disable_plymouth_theme(themes, previous):
-    current_theme = theme_name(command_output(['plymouth-set-default-theme']))
+def disable_plymouth_theme(themes, previous, tool):
+    current_theme = theme_name(command_output([tool]))
     fallback = None
     if current_theme == 'andromeda':
         if previous.is_symlink() or (previous.exists() and not previous.is_file()):
@@ -2967,41 +3339,95 @@ def disable_plymouth_theme(themes, previous):
                          if name and name != 'andromeda' and (themes / name / f'{name}.plymouth').is_file()), None)
         if fallback is None:
             raise ValueError('No saved Plymouth theme, bgrt or spinner theme is available')
-    remove_plymouth_theme(themes, previous, current_theme, fallback)
+    remove_plymouth_theme(themes, previous, tool, current_theme, fallback)
 
 
-def remove_plymouth_theme(themes, previous, current_theme, fallback):
+def remove_plymouth_theme(themes, previous, tool=None, current_theme=None, fallback=None):
+    reject_linked_parents(themes / 'andromeda')
+    reject_linked_parents(previous)
     with Transaction() as transaction:
         transaction.delete(themes / 'andromeda')
         transaction.delete(previous)
         try:
             if fallback:
-                run_command(['plymouth-set-default-theme', '-R', fallback])
+                run_command([tool, '-R', fallback])
             transaction.apply()
         except (OSError, RuntimeError):
             if fallback:
-                restore_plymouth_theme(current_theme)
+                restore_plymouth_theme(tool, current_theme)
             raise
 
 
-def plymouth_disable(themes, previous, update_paths, test_mode):
-    disable_plymouth_theme(themes, previous)
+def check_plymouth_daemon_theme(config):
+    if any(key == b'Theme' and value.partition(b'#')[0].rstrip() == b'andromeda'
+           for key, value in plymouth_daemon_settings(config)):
+        raise RuntimeError(f'{config} selects the andromeda theme. Select another theme before removing Andromeda, '
+                           f'or install {PLYMOUTH_THEME_TOOL} to restore the default theme.')
+
+
+def remove_plymouth_theme_without_tool(themes, previous, config):
+    check_plymouth_daemon_theme(config)
+    remove_plymouth_theme(themes, previous)
+
+
+def remove_ubuntu_plymouth_theme(themes, previous, selector, update_paths, test_mode):
+    check_plymouth_daemon_theme(selector.config)
+    reject_linked_parents(themes / 'andromeda')
+    reject_linked_parents(previous)
+    fallback = None
+    selected = selector.selected()
+    if selected:
+        if previous.is_symlink() or (previous.exists() and not previous.is_file()):
+            raise ValueError('The saved Plymouth theme must be a regular file (no symlinks)')
+        if previous.exists():
+            saved = previous.read_text(encoding='utf-8').strip()
+            # --set fails for a theme that is no longer registered.
+            if saved in selector.options and saved != str(selector.andromeda) and Path(saved).is_file():
+                fallback = saved
+    with ExitStack() as directories:
+        if selected:
+            boot = directories.enter_context(open_directory_path(update_paths.boot, trusted=True, test_mode=test_mode))
+            image = PlymouthBootImage(update_paths.boot, boot)
+        # Restore the theme directory before re-registering it on rollback.
+        with selector.change_alternative(fallback=fallback), Transaction() as transaction:
+            transaction.delete(themes / 'andromeda')
+            transaction.delete(previous)
+            transaction.apply()
+            if selected:
+                image.rebuild(selector.initramfs)
+
+
+def plymouth_disable(themes, previous, update_paths, test_mode, config):
+    if selector := plymouth_selector(themes, config, test_mode):
+        if selector.initramfs:
+            remove_ubuntu_plymouth_theme(themes, previous, selector, update_paths, test_mode)
+        else:
+            disable_plymouth_theme(themes, previous, selector.tool)
+    else:
+        remove_plymouth_theme_without_tool(themes, previous, config)
     remove_plymouth_update_screen(update_paths, test_mode)
 
 
-def plymouth_purge(themes, previous, update_paths, test_mode, *, package_erase=False):
+def plymouth_purge(themes, previous, update_paths, test_mode, config, *, package_erase=False):
+    selector = plymouth_selector(themes, config, test_mode)
+    if selector is None:
+        remove_plymouth_theme_without_tool(themes, previous, config)
+        remove_plymouth_update_screen(update_paths, test_mode)
+        return
+    if selector.initramfs:
+        remove_ubuntu_plymouth_theme(themes, previous, selector, update_paths, test_mode)
+        remove_plymouth_update_screen(update_paths, test_mode)
+        return
     if package_erase:
         # The RPM fallback only cleans up GDM if the initramfs rebuild fails.
         remove_plymouth_update_screen(update_paths, test_mode)
-    if not (themes / 'bgrt/bgrt.plymouth').is_file():
-        # A machine with no Plymouth installation can still have GDM state.
-        if (shutil.which('plymouth-set-default-theme') or
-                (themes / 'andromeda').exists() or (themes / 'andromeda').is_symlink() or
-                previous.exists() or previous.is_symlink()):
-            disable_plymouth_theme(themes, previous)
+    stock = next((name for name in (PLYMOUTH_STOCK_THEMES.get(distribution_id()), 'bgrt')
+                  if name and (themes / name / f'{name}.plymouth').is_file()), None)
+    if stock is None:
+        disable_plymouth_theme(themes, previous, selector.tool)
     else:
-        current_theme = theme_name(command_output(['plymouth-set-default-theme']))
-        remove_plymouth_theme(themes, previous, current_theme, 'bgrt' if current_theme != 'bgrt' else None)
+        current_theme = theme_name(selector.current_theme())
+        remove_plymouth_theme(themes, previous, selector.tool, current_theme, stock if current_theme != stock else None)
     if not package_erase:
         remove_plymouth_update_screen(update_paths, test_mode)
 
@@ -3062,7 +3488,7 @@ def wifi_direct_status(destination, test_mode):
             'shippedVersion': shipped_version, 'reason': reason}
 
 
-def login_configured(paths):
+def login_files_installed(paths):
     return paths.dconf.is_file() and paths.locks.is_file() and paths.assets.is_dir()
 
 
@@ -3138,6 +3564,324 @@ def remove_quickshare_zone(destination, test_mode):
             greeter_warning(f'Warning: cannot remove {path}', error)
 
 
+def ufw_profile_path(destination, test_mode):
+    if test_mode:
+        return destination.with_name(f'{destination.name}-system') / UFW_PROFILE.relative_to('/')
+    return UFW_PROFILE
+
+
+def ufw_sections(directory, name):
+    try:
+        with open_regular_at(directory, name) as (contents, _):
+            lines = {line.strip() for line in contents}
+    except FileNotFoundError:
+        return None
+    return {key for key, (title, _, _) in UFW_PROFILES.items() if f'[{title}]'.encode() in lines}
+
+
+def ufw_executable(test_mode):
+    return shutil.which('ufw') or (None if test_mode else shutil.which('ufw', path='/usr/sbin:/usr/bin'))
+
+
+def run_ufw(ufw, *args, deleting=False, lock=None):
+    # A call that changes rules inherits the lock, which then lasts until ufw exits even if the helper is killed.
+    result = subprocess.run([ufw, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            env={**os.environ, 'LC_ALL': 'C', 'LANGUAGE': 'C'}, errors='replace',
+                            pass_fds=() if lock is None else (lock,))
+    if result.returncode:
+        output = (result.stdout + '\n' + result.stderr).strip()
+        if not (deleting and output and all(re.fullmatch(
+                r'(?:ERROR: )?Could not delete non-existent rule(?: \(v6\))?', line.strip())
+                for line in output.splitlines() if line.strip())):
+            reason = result.stderr.strip() or result.stdout.strip() or f'exited with status {result.returncode}'
+            raise RuntimeError(f'ufw: {reason}')
+    return result.stdout.splitlines()
+
+
+def ufw_port_rule(title, family, port, logging=()):
+    # One rule that only Andromeda adds: a delete with a comment removes nothing but the same comment.
+    number, protocol = port.split('/')
+    return ('allow', *logging, 'proto', protocol, 'from', UFW_FAMILIES[family], 'to', 'any', 'port', number,
+            'comment', title)
+
+
+def ufw_running(family, test_mode):
+    # ufw saves a rule before it changes the running chains, and its status only reports the saved rules.
+    name, chain = ('ip6tables', 'ufw6-user-input') if family == 'ipv6' else ('iptables', 'ufw-user-input')
+    iptables = shutil.which(name, path=None if test_mode else UFW_IPTABLES_PATH)
+    if not iptables:
+        raise RuntimeError(f'{name} was not found, so the running firewall could not be checked')
+    result = subprocess.run([iptables, '-w', '-S', chain], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            errors='replace')
+    if result.returncode:
+        raise RuntimeError(f'{name}: {result.stderr.strip() or f"exited with status {result.returncode}"}')
+    # One rule per line, but a quoted comment can contain line breaks.
+    return re.findall(r'(?:[^\n"\\]|\\.|"(?:[^"\\]|\\.)*")+', result.stdout, re.DOTALL)
+
+
+def ufw_port_state(status, running, title, family, port):
+    """Decide one port group of one IP family from ufw's saved rules and its running input chain.
+
+    The first rule for exactly this traffic decides in each list. The saved rules also tell which port rule is
+    Andromeda's own and may be repaired. Returns allowed, held or unsaved (with the reason), stale or missing.
+    """
+    suffix, chain = (' (v6)', 'ufw6-user-input') if family == 'ipv6' else ('', 'ufw-user-input')
+    number, protocol = port.split('/')
+    # The application's rules and the port rule, logged and commented or not. The abbreviated reports collapse
+    # an application's ports or IP families.
+    saved = [match for line in status if (match := re.fullmatch(
+        rf'{re.escape(port)}( \({re.escape(title + suffix)}\)|{re.escape(suffix)})'
+        rf'\s+([A-Z]+) IN\s+Anywhere{re.escape(suffix)}'
+        r'(?:\s+\((log(?:-all)?)\))?(?:\s+# (.*)|\s*)', line))]
+    traffic = ['-A', chain, '-p', protocol, '-m',
+               *(('multiport', '--dports') if ':' in number else (protocol, '--dport')), number]
+    live = None
+    for line in running:
+        rule = shlex.split(line)
+        target = rule[len(traffic):]
+        if target[:3] == ['-m', 'comment', '--comment']:
+            target = target[4:]
+        # Any other match before the target narrows the rule to part of the traffic. A logged rule first jumps to the
+        # logging chain, which returns.
+        if rule[:len(traffic)] == traffic and target[:1] in (['-j'], ['-g']) and \
+                target != ['-j', chain.replace('input', 'logging-input')]:
+            live = target == ['-j', 'ACCEPT']
+            break
+    if saved and saved[0][2] != 'ALLOW':
+        # An allowance that still runs over the saved rule would be dropped by any change that loads the saved rules.
+        return 'unsaved' if live else 'held', \
+            f'ufw has its own {saved[0][2].lower()} rule for {port}, so the firewall was left as it is'
+    if saved and live:
+        return 'allowed', None
+    port_rule = next((match for match in saved if match[1] == suffix), None)
+    if port_rule and port_rule.group(2, 3, 4) == ('ALLOW', None, title):
+        # Andromeda's own rule is saved, but ufw does not run what it saved.
+        return 'stale', None
+    reload = f"ufw isn't running its saved rules for {port}. Run sudo ufw reload, then try again."
+    if port_rule or live is False:
+        # Adding the port rule would replace the saved one or would not come first.
+        return 'held', reload
+    if live:
+        # The allowance only runs: any change that makes ufw load its saved rules, such as a rollback, drops it.
+        return 'unsaved', reload
+    return 'missing', None
+
+
+def ufw_state(ufw, families, test_mode):
+    status = run_ufw(ufw, 'status', 'verbose')
+    if 'Status: active' not in status:
+        raise ValueError("ufw isn't turned on")
+    state = {}
+    for family in families:
+        running = ufw_running(family, test_mode)
+        for key, (title, _, ports) in UFW_PROFILES.items():
+            for port in ports.split('|'):
+                state[key, family, port] = ufw_port_state(status, running, title, family, port)
+    return state
+
+
+def ufw_families(ufw):
+    return tuple(UFW_FAMILIES) if '> Checking ip6tables' in run_ufw(ufw, '--dry-run', 'status') else ('ipv4',)
+
+
+def ufw_complete(state, key, family):
+    return all(state.get((key, family, port), ('',))[0] == 'allowed' for port in UFW_PROFILES[key][2].split('|'))
+
+
+def ufw_profile_contents(keys, state):
+    sections = []
+    for key, (title, description, ports) in UFW_PROFILES.items():
+        if key in keys:
+            families = ','.join(family for family in UFW_FAMILIES if ufw_complete(state, key, family))
+            sections.append(f'[{title}]\ntitle={title}\ndescription={description}\nports={ports}\n'
+                            f'# andromeda-allowed={families}\n')
+    return '\n'.join(sections)
+
+
+def record_ufw_allowances(directory, name, keys, rules):
+    # ufw skips hidden files, and one rename leaves the old or the new profile, each with every port.
+    temporary = f'.{name}.stage-profile'
+    with suppress(FileNotFoundError):
+        os.unlink(temporary, dir_fd=directory)
+    if not keys:
+        with suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=directory)
+        os.fsync(directory)
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with os.fdopen(os.open(temporary, flags, 0o600, dir_fd=directory), 'w', encoding='utf-8') as output:
+        output.write(ufw_profile_contents(keys, rules))
+        os.fchmod(output.fileno(), 0o644)
+        # The rename must never expose an empty profile after a power loss.
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+    # ufw saves its rules durably, so the section that lets purge find them has to be on disk first.
+    os.fsync(directory)
+
+
+def firewall_allow(features, destination, test_mode):
+    if not test_mode and OSTREE_BOOTED.exists():
+        raise ValueError('Firewall changes are not available on atomic systems.')
+    ufw = ufw_executable(test_mode)
+    if not ufw:
+        raise ValueError("ufw isn't turned on")
+    profile = ufw_profile_path(destination, test_mode)
+    with open_directory_path(profile.parent, trusted=True, test_mode=test_mode) as directory:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        existing = ufw_sections(directory, profile.name) or set()
+        try:
+            families = ufw_families(ufw)
+            state = ufw_state(ufw, families, test_mode)
+        except (OSError, RuntimeError):
+            # An earlier confirmation can't be checked. A ufw that is off (ValueError) changes nothing.
+            if existing:
+                record_ufw_allowances(directory, profile.name, existing, {})
+            raise
+        wanted = [(key, family, port) for key in features for family in families
+                  for port in UFW_PROFILES[key][2].split('|')]
+        keys = existing
+        saved = False
+        added = set()
+        repaired = set()
+        failure = None
+        try:
+            while True:
+                for step in wanted:
+                    if state[step][0] == 'held':
+                        raise ValueError(state[step][1])
+                step = next((step for step in wanted if state[step][0] != 'allowed'), None)
+                if step is None:
+                    keys = existing.union(features)
+                    break
+                # A change for one feature can load the saved rules for all of them.
+                for name, reason in state.values():
+                    if name == 'unsaved':
+                        raise ValueError(reason)
+                stale = state[step][0] == 'stale'
+                if step in added or stale and step in repaired:
+                    raise RuntimeError('ufw did not install all requested firewall rules')
+                if not added and not repaired:
+                    # The sections are saved before the rules, so purge also finds the rules of an unfinished run.
+                    saved = True
+                    record_ufw_allowances(directory, profile.name, existing.union(features), state)
+                    keys = existing.union(features)
+                rule = ufw_port_rule(UFW_PROFILES[step[0]][0], *step[1:])
+                if stale:
+                    # ufw skips a rule it has saved. Deleting it makes ufw load its saved rules again.
+                    repaired.add(step)
+                    run_ufw(ufw, 'delete', *rule, deleting=True, lock=directory)
+                else:
+                    # Each call adds one rule.
+                    added.add(step)
+                    run_ufw(ufw, *rule, lock=directory)
+                # Any ufw call can load the saved rules again, so both lists are read before the next step.
+                state = ufw_state(ufw, families, test_mode)
+                # Nothing more is added over a step that did not take effect.
+                if state[step][0] == 'stale' or not stale and state[step][0] == 'missing':
+                    raise RuntimeError('ufw did not install all requested firewall rules')
+        except (OSError, ValueError, RuntimeError) as error:
+            # Nothing is undone: a delete makes ufw load its saved rules again, which can change other rules. The added
+            # rules carry the section's title, so the next run adds only what is missing and purge removes them.
+            failure = error
+            try:
+                state = ufw_state(ufw, ufw_families(ufw), test_mode)
+            except (OSError, ValueError, RuntimeError) as error:
+                # Only what the last read shows counts as allowed.
+                greeter_warning('Warning: cannot verify firewall rules', error)
+                state = {}
+        # Without a section to keep, only a save of this run is taken back.
+        if keys or saved:
+            record_ufw_allowances(directory, profile.name, keys, state)
+        if failure is not None:
+            raise failure
+
+
+def ufw_saved_rules(ufw, keys):
+    # The saved rules are visible even if the firewall is inactive.
+    added = run_ufw(ufw, 'show', 'added')
+    if len(added) < 2 or added[0] != "Added user rules (see 'ufw status' for running firewall):":
+        raise RuntimeError('ufw did not list its saved rules')
+    saved = []
+    for key in keys:
+        title, _, ports = UFW_PROFILES[key]
+        title = re.escape(title)
+        ports = '|'.join(re.escape(port) for port in ports.split('|'))
+        # Andromeda's rules: the application's from an earlier version, or a port with the feature as its comment.
+        saved += [(key, match[2], (match[1],) if match[1] else ()) for line in added[1:] if (match := re.fullmatch(
+            rf"ufw allow(?: (log|log-all))? (?:'{title}'(?: comment .*)?|({ports}) comment '{title}')", line))]
+    return saved
+
+
+def ufw_ipv6_sections(profile, keys, test_mode):
+    """Return the sections that still have a rule in ufw's IPv6 file, which ufw doesn't list while IPv6 support is off."""
+    applications = {UFW_PROFILES[key][0].replace(' ', '%20').encode(): key for key in keys}
+    comments = {(UFW_PROFILES[key][0].encode().hex().encode(), port): key
+                for key in keys for port in UFW_PROFILES[key][2].encode().split(b'|')}
+    found = set()
+    with suppress(FileNotFoundError), \
+            open_directory_path(profile.parent.parent, trusted=True, test_mode=test_mode) as config, \
+            open_regular_at(config, 'user6.rules') as (rules, _):
+        for line in rules:
+            match = re.fullmatch(rb'### tuple ### allow(?:_log(?:-all)?)? (\S+) (\S+) ::/0 any ::/0 '
+                                 rb'(?:(\S+) -(?: in)?(?: comment=\S+)?|in comment=(\S+))\s*', line)
+            if match:
+                found.add(applications.get(match[3]) or comments.get((match[4], match[2] + b'/' + match[1])))
+    return found - {None}
+
+
+def verify_ufw_purge(ufw, profile, keys, families, test_mode):
+    saved = ufw_saved_rules(ufw, keys)
+    if saved:
+        raise RuntimeError(f'ufw still has rules for {UFW_PROFILES[saved[0][0]][0]}')
+    if 'ipv6' not in families and ufw_ipv6_sections(profile, keys, test_mode):
+        raise RuntimeError('ufw still has Andromeda rules saved with IPv6 support disabled')
+
+
+def firewall_purge(destination, test_mode):
+    profile = ufw_profile_path(destination, test_mode)
+    try:
+        with open_directory_path(profile.parent, trusted=True, test_mode=test_mode) as directory:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            sections = ufw_sections(directory, profile.name)
+            ufw = ufw_executable(test_mode)
+            if sections and ufw:
+                keys = [key for key in UFW_PROFILES if key in sections]
+                families = ufw_families(ufw)
+                for key, port, logging in ufw_saved_rules(ufw, keys):
+                    title = UFW_PROFILES[key][0]
+                    for family in families:
+                        rule = ufw_port_rule(title, family, port, logging) if port else \
+                            ('allow', *logging, 'from', UFW_FAMILIES[family], 'to', 'any', 'app', title)
+                        run_ufw(ufw, 'delete', *rule, deleting=True, lock=directory)
+                verify_ufw_purge(ufw, profile, keys, families, test_mode)
+            record_ufw_allowances(directory, profile.name, set(), {})
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, RuntimeError) as error:
+        greeter_warning('Warning: firewall cleanup', error)
+
+
+def remove_shell_malloc_drop_in(path, test_mode):
+    with suppress(FileNotFoundError), \
+            open_directory_path(path.parent.parent, trusted=True, test_mode=test_mode) as unit_dir:
+        if not stat.S_ISDIR(os.lstat(path.parent.name, dir_fd=unit_dir).st_mode):
+            return
+        with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as drop_in_dir, \
+                suppress(FileNotFoundError):
+            if not stat.S_ISREG(os.lstat(path.name, dir_fd=drop_in_dir).st_mode):
+                return
+            with open_regular_at(drop_in_dir, path.name) as (contents, _):
+                if contents.readline(len(SHELL_MALLOC_MARKER)) != SHELL_MALLOC_MARKER:
+                    return
+            os.unlink(path.name, dir_fd=drop_in_dir)
+        try:
+            os.rmdir(path.parent.name, dir_fd=unit_dir)
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+
+
 def uninstall_reload(command):
     try:
         if command[0] == 'firewall-cmd' and command_output(['firewall-cmd', '--state']) != 'running':
@@ -3189,6 +3933,9 @@ def erase_install(destination, test_mode):
             logical = Path(entry)
             path = root / entry[1:]
             if any(path.is_relative_to(tree) for tree in (*trees, *retained_trees)):
+                continue
+            if logical == SHELL_MALLOC_DROP_IN:
+                remove_shell_malloc_drop_in(path, test_mode)
                 continue
             firefox = logical == FIREFOX_POLICY
             if not (firefox or 'andromeda' in entry.lower() or logical.name == f'{CHROMIUM_ID}.json'):
@@ -3302,21 +4049,24 @@ def uninstall_session(destination, test_mode, install_lock):
     return 0
 
 
-def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False):
+def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False, config=PLYMOUTH_CONFIG):
     installed = destination.is_dir()
     helper_owned = installed and (destination / COPY_MARKER).is_file()
     paths = greeter_paths(destination, test_mode)
-    gdm_configured = login_configured(paths)
+    gdm_files_installed = login_files_installed(paths)
+    gdm_configured = gdm_files_installed and (test_mode or gdm_profile_ready())
     version = None
     if installed:
         try:
             version = json.loads((destination / 'metadata.json').read_text(encoding='utf-8')).get('version')
         except (OSError, ValueError, UnicodeError, AttributeError):
             pass
-    result = {'installed': installed, 'gdmConfigured': gdm_configured, 'helperOwned': helper_owned,
+    result = {'installed': installed, 'gdmFilesInstalled': gdm_files_installed,
+              'gdmConfigured': gdm_configured, 'helperOwned': helper_owned,
               'version': version,
               'treeHash': tree_hash(destination) if installed else None, 'path': str(destination),
-              'plymouth': {'available': False, 'active': False} if paths.layered else plymouth_status(themes)}
+              'plymouth': ({'available': False, 'active': False} if paths.layered
+                           else plymouth_status(themes, test_mode, config))}
     if as_json:
         result['wifiDirect'] = wifi_direct_status(destination, test_mode)
         result['directInstall'] = not paths.layered and direct_install_manifest(destination, test_mode) is not None
@@ -3325,7 +4075,8 @@ def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False):
         print(json.dumps(result))
     else:
         print(f'{destination}: ' + (f'installed (version {version})' if installed else 'not installed') +
-              f'; GDM {"configured" if gdm_configured else "not configured"}; helper-owned: {helper_owned}; '
+              f'; GDM {"configured" if gdm_configured else "not configured"}, files installed: {gdm_files_installed}; '
+              f'helper-owned: {helper_owned}; '
               f'Plymouth available: {result["plymouth"]["available"]}, active: {result["plymouth"]["active"]}')
 
 
@@ -3428,7 +4179,7 @@ def setup(args, destination, test_mode, bootstrap):
     if test_mode:
         common += ['--dest', str(destination), '--no-dconf', '--no-greeter']
     bundle_ready = False
-    for name, selected in [('wifi-direct', args.wifi_direct), ('login', args.login),
+    for name, selected in [('wifi-direct', args.wifi_direct), ('login', args.login), ('firewall', args.firewall),
                            ('packages', args.packages), ('plymouth', args.plymouth)]:
         if not selected:
             continue
@@ -3444,7 +4195,9 @@ def setup(args, destination, test_mode, bootstrap):
                 login_result = {}
                 main(['install', *common, *args.settings], login_result=login_result,
                      bundle_ready=bundle_ready, skip_wifi_migration=args.wifi_direct)
-                warning = login_result.get('sound_warning')
+                warning = login_result.get('profile_warning') or login_result.get('sound_warning')
+            elif name == 'firewall':
+                firewall_allow(args.firewall, destination, test_mode)
             elif name == 'packages':
                 try:
                     packages_result(args.packages, test_mode, destination)
@@ -3564,10 +4317,10 @@ def refresh_login(destination, test_mode):
     with redirect_stderr(io.StringIO()) as diagnostics:
         try:
             paths = greeter_paths(destination, test_mode)
-            if not login_configured(paths):
+            if not login_files_installed(paths):
                 return 0
             with greeter_operation_lock(paths.operation_lock, test_mode):
-                if not login_configured(paths):
+                if not login_files_installed(paths):
                     return 0
                 try:
                     prepare_user_directories(paths.users, test_mode)
@@ -3575,19 +4328,22 @@ def refresh_login(destination, test_mode):
                     greeter_warning('Greeter user directories', error)
                 uid = installing_uid(paths.live, owner_fallback=True, test_mode=test_mode)
                 user = display_cursor_user(destination, test_mode, uid=uid) if uid else None
-                if user is None:
-                    return 0
                 if test_mode:
                     reject_linked_parents(paths.locks)
-                source = destination.resolve(strict=True)
                 with ExitStack() as cursor_locks, Transaction(update_dconf=not test_mode) as transaction:
-                    displays = prepare_login_settings(transaction, cursor_locks, paths, source, user, test_mode,
-                                                      refreshing=True)
-                    apply_login_settings(transaction, paths, test_mode)
-                if displays is not None:
-                    update_greeter_monitors(paths.state, paths.monitors, test_mode, displays)
-                if not paths.layered:
-                    install_greeter_sound_theme(source, sound_data_roots(destination, test_mode), test_mode)
+                    if not test_mode and (warning := stage_login_profile(transaction)):
+                        print(warning, file=sys.stderr)
+                    if user is not None:
+                        source = destination.resolve(strict=True)
+                        displays = prepare_login_settings(transaction, cursor_locks, paths, source, user, test_mode,
+                                                          refreshing=True)
+                    if transaction.replacements:
+                        apply_login_settings(transaction, paths, test_mode)
+                if user is not None:
+                    if displays is not None:
+                        update_greeter_monitors(paths.state, paths.monitors, test_mode, displays)
+                    if not paths.layered:
+                        install_greeter_sound_theme(source, sound_data_roots(destination, test_mode), test_mode)
         except Exception as error:
             print(str(error) or type(error).__name__, file=diagnostics)
     if warning := diagnostics.getvalue().strip():
@@ -3607,9 +4363,9 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
                         choices=('install', 'configure', 'uninstall', 'remove', 'purge', 'status',
                                  'plymouth-enable', 'plymouth-disable', 'refresh-boot-animation', 'setup', 'packages-install',
                                  'migrate-wifi-direct', 'wifi-direct-install', 'browser', 'install-update',
-                                 'refresh-login', 'uninstall-session'))
+                                 'refresh-login', 'uninstall-session', 'firewall-allow'))
     parser.add_argument('settings', nargs='*', metavar='ARG',
-                        help='Package ids for packages-install, or KEY=true|false settings')
+                        help='Package ids for packages-install, features for firewall-allow, or KEY=true|false settings')
     parser.add_argument('--source', type=Path,
                         default=DEST if PATHS or HELPER.parent.name != 'helper' else HELPER.parent.parent)
     parser.add_argument('--json', action='store_true', help='print status as JSON')
@@ -3621,6 +4377,7 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         parser.add_argument(f'--{flag}', action='store_true', help=f'Include {flag} in setup')
     parser.add_argument('--grant', action='store_true', help='Grant Wi-Fi Direct to the requesting account')
     parser.add_argument('--packages', help='Comma-separated package ids to include in setup')
+    parser.add_argument('--firewall', help='Comma-separated firewall features to include in setup (phone, share)')
     args = parser.parse_intermixed_args(argv)
     if args.action == 'install-update':
         if argv != ['install-update']:
@@ -3628,6 +4385,17 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         return install_update()
     if args.package_erase and args.action != 'purge':
         parser.error('--package-erase is only valid with purge')
+    if args.firewall is not None and args.action != 'setup':
+        parser.error('--firewall is only valid with setup')
+    features = args.firewall.split(',') if args.firewall is not None else []
+    if args.action == 'firewall-allow':
+        if not args.settings:
+            parser.error('firewall-allow requires phone or share')
+        features, args.settings = args.settings, []
+    for feature in features:
+        if feature not in UFW_PROFILES:
+            parser.error(f'Unknown firewall feature: {feature}')
+    args.firewall = [feature for feature in UFW_PROFILES if feature in features]
     is_root = os.geteuid() == 0
     has_test_flags = args.dest is not None or args.no_dconf or args.no_greeter
     if is_root and has_test_flags:
@@ -3691,6 +4459,7 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         settings[key] = value
     themes = destination.with_name(f'{destination.name}-plymouth-themes') if test_mode else PLYMOUTH_THEMES
     plymouth_sysfs = destination.with_name(f'{destination.name}-plymouth-sysfs') if test_mode else Path('/sys')
+    plymouth_config = plymouth_config_path(plymouth_sysfs, test_mode)
     previous = (destination.with_name(f'{destination.name}-plymouth-state') / 'plymouth-previous-theme'
                 if test_mode else PLYMOUTH_PREVIOUS)
     update_paths = plymouth_update_paths(destination, test_mode)
@@ -3704,7 +4473,7 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         if browser_action:
             browser_status(browser_paths(destination, test_mode), test_mode, args.json)
         else:
-            status(destination, args.json, themes, test_mode)
+            status(destination, args.json, themes, test_mode, plymouth_config)
         return 0
     if args.json:
         parser.error('--json is only valid with status')
@@ -3712,6 +4481,11 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         raise PermissionError('Administrator privileges are required (run as root through pkexec or sudo)')
     if has_test_flags and not test_mode:
         parser.error('Test mode requires --dest DIR --no-dconf --no-greeter together')
+    if args.action == 'firewall-allow':
+        firewall_allow(args.firewall, destination, test_mode)
+        return 0
+    if args.action == 'setup' and args.firewall and not (args.wifi_direct or args.login or args.packages or args.plymouth):
+        return setup(args, destination, test_mode, bootstrap=False)
     if not install_locked and args.action in ('uninstall-session', 'uninstall', 'remove', 'purge'):
         lock = destination.with_name(f'{destination.name}-install.lock') if test_mode else INSTALL_OPERATION_LOCK
         try:
@@ -3767,6 +4541,9 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
     paths = greeter_paths(destination, test_mode)
     purging = args.action == 'purge'
     if purging:
+        if args.package_erase:
+            # RPM falls back to remove if any later purge step fails.
+            firewall_purge(destination, test_mode)
         if args.package_erase or paths.layered:
             # RPM falls back to remove if any later purge step fails, so clear the zone overrides first.
             remove_quickshare_zone(destination, test_mode)
@@ -3787,11 +4564,12 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
             reject_linked_parents(path)
         if previous.parent.is_symlink():
             raise ValueError('The Plymouth state directory must not be a symlink')
-        # Rebuilding the initramfs is the slow, fallible part. Leave all GDM and
-        # user-owned live state in place if it fails or authentication is canceled.
+        # Keep GDM and user-owned live state in place if Plymouth fails.
         if not paths.layered:
             with plymouth_operation_lock(update_paths, test_mode):
-                plymouth_purge(themes, previous, update_paths, test_mode, package_erase=args.package_erase)
+                plymouth_purge(themes, previous, update_paths, test_mode, plymouth_config, package_erase=args.package_erase)
+        if not args.package_erase:
+            firewall_purge(destination, test_mode)
         args.action = 'uninstall'
     if args.action in ('plymouth-enable', 'plymouth-disable'):
         if not test_mode and OSTREE_BOOTED.exists():
@@ -3800,7 +4578,7 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
             if args.action == 'plymouth-enable':
                 plymouth_enable(args.source.resolve(strict=True), themes, previous, test_mode, plymouth_sysfs, update_paths)
             else:
-                plymouth_disable(themes, previous, update_paths, test_mode)
+                plymouth_disable(themes, previous, update_paths, test_mode, plymouth_config)
         print('Done. The boot animation change applies on the next boot.')
         return 0
     sound_roots = sound_data_roots(destination, test_mode)
@@ -3863,11 +4641,12 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
             if not args.no_dconf:
                 transaction.delete(DCONF_LOCKS)
                 try:
+                    reject_linked_parents(DCONF_PROFILE_PATH)
                     with os.fdopen(os.open(DCONF_PROFILE_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
-                                   'r', encoding='utf-8') as profile:
+                                   'rb') as profile:
                         owned_profile = stat.S_ISREG(os.fstat(profile.fileno()).st_mode) and (
-                            profile.readline().rstrip('\n') == DCONF_PROFILE_MARKER)
-                except (OSError, UnicodeError):
+                            has_dconf_profile_marker(profile.readline()))
+                except (OSError, ValueError):
                     owned_profile = False
                 if owned_profile:
                     transaction.delete(DCONF_PROFILE_PATH)
@@ -3914,8 +4693,11 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
                 # A complete live export takes precedence over the installed assets.
                 reset_live = not (assets / 'wallpaper').is_file()
             prepare_live_directory(transaction, paths.live, test_mode, reset=reset_live)
-            if not test_mode and not any(path.exists() or path.is_symlink() for path in DCONF_PROFILE_PATHS):
-                transaction.stage_file(DCONF_PROFILE_PATH, DCONF_PROFILE_CONTENTS)
+            if not test_mode and (warning := stage_login_profile(transaction)):
+                if login_result is None:
+                    print(f'Warning: {warning}', file=sys.stderr)
+                else:
+                    login_result['profile_warning'] = warning
             if bootstrap:
                 stage_bundle(transaction, helper_paths, test_mode)
         if not test_mode:

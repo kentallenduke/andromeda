@@ -23,7 +23,7 @@ function trayStatusGeometry(size, neighbourSize, buttonBox, neighbourBox, role, 
             Math.abs(buttonBox[2] - expectedButtonWidth) <= 1};
 }
 
-export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featureReady}) {
+export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featureReady}, inspect = null) {
     if (Main.sessionMode.currentMode !== 'user')
         return;
     const settings = ext.stateObj._settings;
@@ -254,6 +254,8 @@ export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featur
             await until(`${id} registered`, () => !!find(id));
         }
         await until('four visible items', () => feature._visible?.length === 4);
+        if (inspect)
+            return await inspect(feature);
         check('system-tray: stable category and registration order',
             ids().join(',') === 'Steam,Telegram,Signal,Syncthing', ids());
         check('system-tray: Passive Discord hidden', find('Discord')?.item.properties.Status === 'Passive' &&

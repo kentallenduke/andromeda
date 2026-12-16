@@ -61,8 +61,8 @@ The seek track and thumb use the same progress position.
   (Compose's `animateDpAsState` default: damping 1, stiffness 1500), not snapped.
 - Taper: a segment whose middle is d past the progress point gets A·(1 − d/λ), 0 beyond λ.
 - Motion: while playing (and not scrubbing) the path's phase loops 0 → λ linearly, restarting
-  every λ / 8dp/s = 2.5 s, and the path is drawn shifted left by the phase, so the wave
-  travels toward the start. The taper and clip stay fixed on screen. Paused: the phase stops.
+  every λ / 8dp/s = 2.5 s, and the path is drawn shifted right by the phase, so the wave
+  travels toward the end (user, 2026-12-14; AOSP drifts toward the start). The taper and clip stay fixed on screen. Paused: the phase stops.
 - Played part: the path stroked 2dp, round caps, clipped to 0…progress (clip height ±2·3dp).
 - Rest: seekable player → a straight 2dp line, butt caps, progress…end; otherwise the same
   path (already flat after one λ) clipped to the full width, under the played part.

@@ -3593,9 +3593,8 @@ for (const action of ['rename', 'drag', 'scroll']) {
     assert.equal(backgrounds.size, 0);
 }
 
-// Run the probe's rename sequence through the real editor filter and chip key
-// handler. ShadeReveal keeps isOpen and the grab until its reverse animation
-// finishes; a 105 ms key tap alone cannot wait out that 300 ms close.
+// Run the probe's rename sequence through the real editor filter and menu key handler.
+// Defer completing the close to exercise the focus handoff after the menu grab.
 (async () => {
     setCount(3);
     manager.active = 1;
@@ -3604,7 +3603,6 @@ for (const action of ['rename', 'drag', 'scroll']) {
     const label = new DeskLabelFeature({}, {});
     label._enabled = true;
     label._desks = editedFeature._desks;
-    label._content = {label: new Actor({text: 'B'})};
     label._hideTooltip = () => {};
     label._row = new Actor();
     const menuActor = new Actor();
@@ -3612,7 +3610,7 @@ for (const action of ['rename', 'drag', 'scroll']) {
     let finishClose = null;
     const button = new Actor({mapped: true});
     button.get_text_direction = () => 0;
-    button.menu = {actor: menuActor, isOpen: true, close() {
+    button.menu = {actor: menuActor, sourceActor: button, _boxPointer: {visible: false}, isOpen: true, close() {
         assert(!finishClose, 'one Escape requests one close');
         finishClose = () => {
             this.isOpen = false;
@@ -3621,10 +3619,9 @@ for (const action of ['rename', 'drag', 'scroll']) {
         };
     }};
     label._panel = button;
-    label._update = () => {
-        label._content.label.text = label._desks.getName(manager.active);
-        label._sheet?.update(manager.active);
-    };
+    label._taskbarPlacement = {edge: 'bottom', monitor: monitors[0], rect: {y: 600}};
+    label._taskbarKeyOpened = true;
+    label._update = () => label._sheet?.update(manager.active);
     label._menuChanged(true);
     const sheet = label._sheet;
     sheet.focusCard(manager.active);
@@ -3652,7 +3649,7 @@ for (const action of ['rename', 'drag', 'scroll']) {
             assert(finishClose, `${name}: waiting for the reverse animation`);
             finishClose();
             finishClose = null;
-            flushIdles(); // Includes the chip focus idle after the menu grab is released.
+            flushIdles(); // Includes the pill focus idle after the menu grab is released.
         }
         assert(predicate(), name);
     };
@@ -3660,26 +3657,26 @@ for (const action of ['rename', 'drag', 'scroll']) {
     const start = probe.indexOf('        await click(sheet.items[1].nameButton);', probe.indexOf('async function deskLabel('));
     const end = probe.indexOf("        desks.renameDesk(1, 'B');", start);
     assert(start >= 0 && end > start);
-    const scenario = new Function('sheet', 'button', 'feature', 'wm', 'desks', 'click', 'selectName', 'typeName',
+    const scenario = new Function('sheet', 'button', 'feature', 'primaryPill', 'wm', 'desks', 'click', 'selectName', 'typeName',
         'tapBouncerKey', 'until', 'check', 'Clutter', 'global', 'log', `return (async () => {${probe.slice(start, end)}})();`);
-    await scenario(sheet, button, () => label, {get_strv: () => deskNames}, label._desks,
+    await scenario(sheet, button, () => label, () => button, {get_strv: () => deskNames}, label._desks,
         async actor => actor.emit('clicked'), async () => {}, async text => { sheet._editing.entry.text = text; },
         tapBouncerKey, until, (name, result) => assert(result, name), Clutter, global, () => {});
     assert.equal(capturedEscapes, 1, 'only the second Escape reaches the menu capture handler');
     assert(!button.menu.isOpen && !label._sheet && sheet._destroyed);
-    assert.equal(global.stage.get_key_focus(), button, 'second Escape returns focus to the chip after close');
+    assert.equal(global.stage.get_key_focus(), button, 'second Escape returns focus to the pill after close');
     assert.equal(filters.size, 0);
     assert.equal(sources.size, 0);
     assert.equal(backgrounds.size, 0);
     menuActor.destroy();
     button.destroy();
-    console.log('desk-label rename probe: PASS (Enter stays open, Escape filter/capture routing, release pairing, deferred close and chip focus)');
+    console.log('desk-label rename probe: PASS (Enter stays open, Escape filter/capture routing, release pairing, deferred close and pill focus)');
 
     // Replay the failing probe boundary: reorder A/B, combine C into A, then
     // click A. The virtual press can still be queued when a fixed 30 ms timer
     // wakes; release it only after the editor has actually armed that card.
     Clutter.ButtonState = {PRESSED: 1, RELEASED: 0};
-    const clickStart = probe.indexOf('    const click = async (actor, top = false)', probe.indexOf('async function deskLabel('));
+    const clickStart = probe.indexOf('    const click = async actor =>', probe.indexOf('async function deskLabel('));
     const clickEnd = probe.indexOf('    const active = async index =>', clickStart);
     assert(clickStart >= 0 && clickEnd > clickStart);
     for (const delivered of [true, false]) {

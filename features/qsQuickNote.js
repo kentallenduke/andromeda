@@ -5,7 +5,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';

@@ -137,10 +137,10 @@ function fixture(animations = true) {
                 actor.transitions.set('scale-y', params);
             }, curve, helpers.spring, helpers.springDuration, ms => ms, ms => 2 * ms, stiffness => stiffness / 4,
             IconPlate, {stage});
-    const reset = addPressSquish(button, target);
+    const reset = addPressSquish(button, target, () => reset.release(false));
     const feature = {syncVisibility() {}, hideTooltip() {}, closeMenus() {}, clearDropTargets() {}, queueApps() {}};
     const {getDragActor, getDragActorSource} = dragDelegate;
-    Object.assign(button, {_iconPlate: target, getDragActor, getDragActorSource});
+    Object.assign(button, {_iconPlate: target, getDragActor, getDragActorSource, _stopLaunchHop() {}});
     dragDelegate.connectDrag.call(button, {feature}, reset);
     const press = active => {
         button.active = active;
@@ -206,6 +206,32 @@ function fixture(animations = true) {
     press(false);
     assert.equal(timelines.length, 2, 'drag reset leaves the plate still until the next press');
     press(true);
+    button.emit('destroy');
+    clean();
+}
+
+{
+    const {button, target, timelines, reset, press, scaleIs, clean} = fixture();
+    press(true);
+    target.set_scale(0.96, 0.96);
+    reset.hold();
+    scaleIs(0.96);
+    press(false);
+    assert.equal(target.transitions.size, 0, 'release cannot take scale back from a hop');
+    assert.equal(timelines.length, 0);
+    target.set_scale(1.05, 1.05);
+    press(true);
+    scaleIs(1.05);
+    assert.equal(target.transitions.size, 2, 'a new press eases from the last hop frame');
+    target.finishEase();
+    scaleIs(0.92);
+    reset.hold();
+    target.set_scale(1, 1);
+    reset.release(true, true);
+    scaleIs(1);
+    assert.equal(target.transitions.size, 2, 'a held press resumes smoothly when the hop ends');
+    target.finishEase();
+    scaleIs(0.92);
     button.emit('destroy');
     clean();
 }

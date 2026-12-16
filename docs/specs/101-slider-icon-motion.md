@@ -329,3 +329,7 @@ On the first fractional-scale Quick Settings open, tile text can request a new a
 Clutter updates stage views. The stock bindings forward that request to the submenu overlay
 and its grid placeholder during the traversal. Read the grid's width and the popup's position
 from their stored allocations, use stock's deferred offsets, and restore the bindings on disable.
+
+## Rev — One press animates, over 100% is drawn (2026-12-15)
+Spec 137 §4 replaces "an OSD that appears shows the current icon at rest", and `audio-volume-overamplified-symbolic` is state 4 of
+`VolumeMotion` (two bars grow as the waves fold away) instead of a pass-through name, also in Quick Settings.

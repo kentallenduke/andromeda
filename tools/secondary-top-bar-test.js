@@ -28,7 +28,7 @@ assert(secondaryMonitors().length === 1 && secondaryMonitors()[0] === secondary,
 assert(topBarActor(0) === panelBox, 'the primary uses stock panelBox');
 assert(JSON.stringify(topBarRect(0)) === JSON.stringify(panelBox), 'primary rect comes from stock chrome');
 assert(topBarRect(1) === null, 'a secondary monitor without a registered bar has no rect');
-const bar = {height: 36, visible: false, surface: {translation_y: -36}, onStage: true,
+const bar = {get_transformed_size: () => [1152, 36], visible: false, surface: {translation_y: -36}, onStage: true,
     get_stage() {
         assert(!this.destroyed, 'no stage lookup on a disposed actor');
         return this.onStage;

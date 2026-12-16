@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -15,15 +16,16 @@ import time
 import uuid
 
 HERE = Path(__file__).resolve().parent
-SCHEMA = 'org.gnome.shell.extensions.andromeda'
 DEV_REPO = 'kentallenduke/andromeda-dev'
 PUBLIC_REPO = 'kentallenduke/andromeda'
 MASTER = 'refs/heads/master'
 STABLE = 'refs/heads/stable'
 LANES = {'s1', 's1667', 's2', 'lt'}
+SOAK_DAYS = 3
+MAX_RELEASES = 4
 IDENTITY = 'Kent Duke <10662332+kentallenduke@users.noreply.github.com>'
 SHA = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
-VERSION = re.compile(r'nightly-\d{8}')
+VERSION = re.compile(r'nightly-\d{8}(?:-\d+)?')
 FOOTER = 'Log out and log back in after updating.'
 HOLD_BACK = {
     'README.md': r"(?m)^  I've spent hundreds of hours testing it myself[^\n]*\n(?:  [^\n]+\n)*",
@@ -225,27 +227,16 @@ class Promotion:
         except FileNotFoundError:
             return None
 
-    def setting(self, name):
-        if self.test:
-            return {'promote-soak-days': 3, 'promote-interval-days': 7}[name]
-        value = int(self.command('gsettings', '--schemadir', '/usr/share/gnome-shell/extensions/andromeda@kent/schemas',
-                                 'get', SCHEMA, name))
-        return 7 if name == 'promote-interval-days' and value != 14 else value
-
-    def notify(self, title, body='', token=''):
-        print(title, body, flush=True)
-        if not self.test:
-            self.command('gjs', '-m', HERE / 'promotion-notify.js', 'notify', title, body, token, check=False)
-
     def ready(self, plan):
-        lines = [line[2:] for line in plan['notes'].splitlines() if line.startswith('- ')]
-        self.notify(f'{plan["version"]} is ready', '\n'.join(lines[:3]), plan['token'])
+        print(f'{plan["version"]} is ready')
+        print(f'Draft: {self.plan_file}')
+        print(f'Token: {plan["token"]}', flush=True)
 
     def last_tag(self, candidate):
         # Public and Dev histories differ. Use only Dev tags reachable from the candidate.
         tags = 'refs/andromeda-promote/dev-tags/'
         for ref in self.git('for-each-ref', '--sort=-creatordate', '--format=%(refname)', tags).splitlines():
-            if re.fullmatch(r'nightly-\d{8}|v1\.0-beta[\d.]+', ref.removeprefix(tags)):
+            if re.fullmatch(r'nightly-\d{8}(?:-\d+)?|v1\.0-beta[\d.]+', ref.removeprefix(tags)):
                 try:
                     commit = self.tip(f'{ref}^{{commit}}')
                 except ValueError:
@@ -287,12 +278,25 @@ class Promotion:
         if notes:
             path = 'lib/whatsNew.js'
             source = self.text_at(base, path)
-            marker = 'export const RELEASES = [\n'
-            if marker not in source:
-                raise ValueError('Could not add the nightly to the release catalog.')
+            error = 'Could not add the nightly to the release catalog.'
+            catalog = re.fullmatch(r'(export const RELEASES = \[\n)((?:    \{\n.*?^    \},\n)*)(\];\n)', source,
+                                   re.MULTILINE | re.DOTALL)
+            if catalog is None:
+                raise ValueError(error)
             entry = json.dumps(notes, indent=4, ensure_ascii=False)
             entry = '\n'.join(f'    {line}' for line in entry.splitlines())
-            edits[path] = source.replace(marker, f'{marker}{entry},\n', 1)
+            older = re.findall(r'^    \{\n.*?^    \},\n', catalog[2], re.MULTILINE | re.DOTALL)
+            kept = [f'{entry},\n', *older[:MAX_RELEASES - 1]]
+            result = f'{catalog[1]}{"".join(kept)}{catalog[3]}'
+            # The update worker refuses a catalog its strict parser can't read.
+            parse_releases = runpy.run_path(str(HERE.parent / 'helper/andromeda-update'))['parse_releases']
+            try:
+                valid = len(parse_releases(result)) == len(kept)
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError(error)
+            edits[path] = result
         return self.tree_with(base, edits)
 
     def prepare(self):
@@ -309,7 +313,7 @@ class Promotion:
         self.fetch(self.public, f'+{STABLE}:{public_ref}')
         master, stable = self.tip(dev_ref), self.tip(public_ref)
         if self.remote_tag(self.dev, version) or self.remote_tag(self.public, version):
-            self.notify('No nightly today', f'{version} already exists.')
+            print(f'No nightly today: {version} already exists.', flush=True)
             return
         previous = read_json(self.state / 'promoted.json')
         stop = previous['candidate'] if previous and self.ancestor(previous['candidate'], master) else self.last_tag(master)
@@ -318,10 +322,10 @@ class Promotion:
             commits = [sha for sha in commits if sha not in (previous.get('bump'), previous.get('restore'))]
         candidate, reason = select_candidate(commits, self.state / 'sweeps',
                                              install_history(self.state / 'installs.jsonl'), now,
-                                             self.setting('promote-soak-days'), self.hold(),
+                                             SOAK_DAYS, self.hold(),
                                              self.tree(stable), self.tree, self.ancestor)
         if candidate is None:
-            self.notify(f'No nightly this week: {reason}')
+            print(f'No nightly was prepared: {reason}', flush=True)
             return
         if prior and prior['status'] == 'ready' and all(prior[key] == value for key, value in (
                 ('candidate', candidate['candidate']), ('master', master), ('stable', stable))):
@@ -470,7 +474,7 @@ class Promotion:
         if plan['status'] == 'ready':
             candidate, reason = select_candidate([plan['candidate']], self.state / 'sweeps',
                                                  install_history(self.state / 'installs.jsonl'),
-                                                 datetime.now(timezone.utc), self.setting('promote-soak-days'),
+                                                 datetime.now(timezone.utc), SOAK_DAYS,
                                                  self.hold(), self.tree(plan['stable']), self.tree, self.ancestor)
             if candidate is None:
                 raise ValueError(reason)
@@ -494,12 +498,12 @@ class Promotion:
         plan.pop('restoreAttempt', None)
         write_json(self.state / 'promoted.json', {key: plan[key] for key in ('candidate', 'bump', 'restore', 'version')})
         write_json(self.plan_file, dict(plan, status='published'))
-        self.notify(f'{version} was published')
+        print(f'{version} was published', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', nargs='?', default='prepare', choices=('prepare', 'scheduled', 'revise', 'publish'))
+    parser.add_argument('action', nargs='?', default='prepare', choices=('prepare', 'revise', 'publish'))
     parser.add_argument('token', nargs='?')
     options = parser.parse_args()
     test_path = os.environ.get('ANDROMEDA_PROMOTE_TEST_DIRECTORY')
@@ -522,25 +526,17 @@ def main():
                     locks.enter_context(lock_file(promotion.runtime / 'andromeda-push.lock', 0))
                     promotion.publish(options.token)
                 else:
-                    if options.action == 'scheduled':
-                        marker = promotion.state / 'promotion-scheduled.json'
-                        today = datetime.now().astimezone().date()
-                        last = read_json(marker)
-                        if last and today < datetime.fromisoformat(last).date() + timedelta(days=promotion.setting('promote-interval-days')):
-                            return 0
                     deadline = time.monotonic() + 7200
                     for name in ('andromeda-sweep.lock', 'andromeda-heavy.lock', 'andromeda-heavy.lock.2'):
                         locks.enter_context(lock_file(promotion.runtime / name,
                                                       max(0, deadline - time.monotonic())))
-                    if options.action == 'scheduled':
-                        write_json(marker, today.isoformat())
                     promotion.prepare()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             message = f'{promotion.step} failed: {error}'
             print(message, file=promotion.log, flush=True)
             print(message, file=sys.stderr, flush=True)
             if options.action != 'revise':
-                promotion.notify(message, f'Log: {promotion.log_path}')
+                print(f'Log: {promotion.log_path}', file=sys.stderr, flush=True)
             return 1
     return 0
 

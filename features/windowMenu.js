@@ -17,6 +17,7 @@ import {liveAppIcon, watchAppIdentity} from '../lib/appIdentity.js';
 import {appMenuIcon} from '../lib/appIconMenu.js';
 import {MenuMotion} from '../lib/menuMotion.js';
 import {MenuCardShadows} from '../lib/menuCardShadows.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {TrayRowsLayout} from '../lib/menuTray.js';
 import {RevealBounds} from '../lib/roundedClip.js';
 import {windowMenuDeskLayout, windowMenuDesks, windowMenuFitY, windowMenuItems,
@@ -113,6 +114,10 @@ export class WindowMenuFeature {
     enable() {
         this._enabled = true;
         this._menus = new Map();
+        this._glass = registerGlassProvider(update => {
+            for (const data of this._menus.values())
+                this._registerGlass(data, update);
+        });
         this._idles = new Set();
         this._paints = new Set();
         this._laters = new Set();
@@ -171,6 +176,7 @@ export class WindowMenuFeature {
         data.destroy = menu.destroy;
         data.hadDestroy = Object.hasOwn(menu, 'destroy');
         const feature = this;
+        // stock: ui/windowMenu.js WindowMenu
         menu.destroy = function () {
             if (!feature._enabled)
                 return data.destroy.call(this);
@@ -188,6 +194,10 @@ export class WindowMenuFeature {
     _installMotion(data) {
         data.motion = new MenuMotion(data.menu, {
             enabled: () => this._enabled && this._menus.get(data.menu) === data,
+            beforeOpen: () => {
+                if (this._glass.update)
+                    this._registerGlass(data, this._glass.update);
+            },
             afterClose: () => {
                 if (data.destroyPending)
                     this._finishDestroy(data);
@@ -195,10 +205,16 @@ export class WindowMenuFeature {
         });
     }
 
+    _registerGlass({menu, pills, surface}, update) {
+        update(menu._boxPointer, () => ({flatten: true,
+            sources: pills.map(({actor}, i) => ({actor, shadow: surface._shadows.actors[i]}))}));
+    }
+
     _installPositioning(data) {
         const pointer = data.menu._boxPointer;
         const saved = data.reposition = {original: pointer._reposition, own: Object.hasOwn(pointer, '_reposition')};
         const feature = this;
+        // stock: ui/boxpointer.js BoxPointer
         pointer._reposition = function (box, ...args) {
             const result = saved.original.call(this, box, ...args);
             if (!feature._enabled || feature._menus.get(data.menu) !== data)
@@ -293,8 +309,7 @@ export class WindowMenuFeature {
         const keyboard = event?.type() === Clutter.EventType.KEY_PRESS ||
             event?.type() === Clutter.EventType.KEY_RELEASE;
         const data = {menu, window, pills: [], gaps: [], focus: [], windowing: [],
-            actorClass: menu.actor.style_class, boxClass: menu.box.style_class,
-            redirect: menu.actor.offscreen_redirect};
+            actorClass: menu.actor.style_class, boxClass: menu.box.style_class};
         this._menus.set(menu, data);
         menu.actor.connectObject('destroy', () => {
             this._restorePositioning(data);
@@ -434,6 +449,8 @@ export class WindowMenuFeature {
         menu._boxPointer.bin.set_child(null);
         data.surface = new WindowMenuSurface(data);
         menu._boxPointer.bin.set_child(data.surface);
+        if (this._glass.update)
+            this._registerGlass(data, this._glass.update);
     }
 
     _pill(data, name) {
@@ -493,6 +510,7 @@ export class WindowMenuFeature {
             hadNeedsScrollbar: Object.hasOwn(item.menu, '_needsScrollbar')};
         const feature = this;
         // Stock otherwise resets the policy after open-state-changed, using the whole menu.
+        // stock: ui/popupMenu.js PopupSubMenu
         item.menu._needsScrollbar = function () {
             return feature._enabled ? desks.length > state.visibleRows : state.needsScrollbar.call(this);
         };
@@ -678,6 +696,7 @@ export class WindowMenuFeature {
 
     disable() {
         this._enabled = false;
+        unregisterGlassProvider(this._glass);
         if (WindowMenu.prototype._buildMenu === this._buildMenu)
             WindowMenu.prototype._buildMenu = this._original;
         for (const id of this._idles ?? [])
@@ -724,7 +743,6 @@ export class WindowMenuFeature {
             menu.removeAll();
             menu.actor.style_class = data.actorClass;
             menu.box.style_class = data.boxClass;
-            menu.actor.set_offscreen_redirect(data.redirect);
             this._original.call(menu, window);
             if (menu.isOpen)
                 menu.actor.navigate_focus(null, St.DirectionType.TAB_FORWARD, false);

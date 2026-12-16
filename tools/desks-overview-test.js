@@ -55,7 +55,8 @@ const OVERVIEW_SNAP_KEY = 'window-tiling-overview-snap';
 const settings = {enable_animations: true, slow_down_factor: 1};
 const St = {Widget: class {}, Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}};
 const Clutter = {EVENT_STOP: 1, EVENT_PROPAGATE: 0,
-    AnimationMode: {EASE_OUT_QUAD: 'ease-out-quad', EASE_OUT_CUBIC: 'ease-out-cubic'}};
+    AnimationMode: {EASE_OUT_QUAD: 'ease-out-quad', EASE_OUT_CUBIC: 'ease-out-cubic'},
+    OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}};
 const STOCK_OVERVIEW_ANIMATION_TIME = 250;
 const Main = {overview: {visible: true, visibleTarget: true}, layoutManager: {_startingUp: false}, wm: {}};
 const global = {workspace_manager: {get_active_workspace_index: () => active,
@@ -223,6 +224,7 @@ Main.overview.visible = true;
 feature._gesture = state.gestureInProgress = false;
 state.value = 0;
 feature._heldPaintId = feature._heldLater = 0;
+feature._thumbnailClips = new Set();
 feature._holdFirstFrame = function (transition) {
     transition.pause();
     this._heldTransition = transition;
@@ -420,6 +422,7 @@ print('desks-overview: PASS (opening interruption, held-frame continuity, shortc
         _moveToWorkspace() { assert.fail('stock navigation should accept the picker'); }};
     let leaves = 0, settlements = 0, stockEnds = 0, lastDuration;
     const gestureControls = {_workspacesDisplay: workspaceDisplay,
+        _thumbnailsBox: {_unqueueUpdateStates() {}, _destroyThumbnails() {}},
         gestureBegin(gestureTracker) {
             gestureTracker.confirmSwipe(1000, [0, 1, 2], adjustment.value, Math.round(adjustment.value));
             workspaceDisplay.show();
@@ -484,6 +487,7 @@ print('desks-overview: PASS (opening interruption, held-frame continuity, shortc
     vertical.connect('end', () => earlyEnds++);
     const recovery = new DesksOverview({}, {}, {});
     Object.assign(recovery, {_enabled: true, _controls: gestureControls, _adjustment: adjustment,
+        _prebuildWarmup: {queue() {}},
         _scroll: new Adjustment(active), _fill: new Adjustment(1), _patches: [],
         _injections: {overrideMethod(target, name, create) { target[name] = create(target[name]); }},
         _finishHide() {}, _stopClips() {}, _releaseFirstFrame() {}, _hideChrome() {},
@@ -860,7 +864,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     const controls = new Actor({_searchController: controller, _thumbnailsBox: box,
         _searchEntry: new Actor(), _searchEntryBin: {}, dash: {}, queue_relayout() {},
         _workspacesDisplay: new Actor({_workspacesViews: [], _swipeTracker: new Signals()}), _updateThumbnailsBox() {}});
-    Object.assign(p, {_enabled: true, _controls: controls, _adjustment: {value: 1}, _chrome: {value: 1},
+    Object.assign(p, {_enabled: true, _prebuildWarmup: {remove() {}}, _controls: controls, _adjustment: {value: 1}, _chrome: {value: 1},
         _cards: new Map(), _pendingCards: new Set(), _hoverCards: new Set(), _deskExits: new Map(),
         _deskNames: ['One', 'Two'], _geometry: new Map(), _workAreas: new Map(), _thumbnailHeights: new Map(),
         _thumbnailScales: new Map(), _thumbnailMembership: new Map(), _thumbnailClips: new Set(),
@@ -1007,7 +1011,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     }
     p._clipFrame = 0;
     p._hoverFrame = p._hoverSampleId = 0;
-    wire("        global.stage.connectObject('before-update'", '        // Each open rebuilds');
+    wire("        global.stage.connectObject('before-update'", '        this._adjustment = this._controls._stateAdjustment;');
     const beforeFrame = p.cardGeometry(0);
     stage.emit('before-update');
     assert.equal(p.cardGeometry(0), beforeFrame, 'stage updates retain endpoint caches');
@@ -1496,7 +1500,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     'disable disconnects the new settings, monitor, stage and membership signals');
 
     const destroyed = Object.assign(new PerfOverview(desks, p._extension, routing), {
-        _enabled: true, _adjustment: {value: 1}, _closing: false, _hoverSampleId: 0,
+        _enabled: true, _prebuildWarmup: {remove() {}}, _adjustment: {value: 1}, _closing: false, _hoverSampleId: 0,
         _controls: new Actor({_workspacesDisplay: new Actor({_swipeTracker: new Signals()})}),
         _theme: new Signals(), _interfaceSettings: new Signals(), _dragPeek: null, _windowDrags: new Map(), _deskExits: new Map(),
         _deskEntries: new Set(), _removalGlides: new Set(),
@@ -2426,6 +2430,8 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     const attachThumbnail = ui => {
         const actor = {metaWorkspace: workspace, add_effect_with_name(_name, clip) { this.clip = clip; }, connectObject() {}};
         ui._clipThumbnail(actor);
+        assert.equal(actor.offscreen_redirect, Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY,
+            'a desk preview fades as one image');
         return actor.clip;
     };
     const settle = ui => {
@@ -2436,11 +2442,19 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     };
     const fixture = () => {
         const ui = Object.assign(new UI({}, {}, {}), {_enabled: true, _adjustment: new Adjustment(1),
-            _scroll: new Adjustment(0), _controls: {_workspacesDisplay: {_gestureActive: false}},
+            _scroll: new Adjustment(0), _controls: {_workspacesDisplay: {_gestureActive: false}, _updateThumbnailsBox() {}},
             _gnomeSearchActive: () => false, _removalGlides: new Set(), _clips: new Map(), _thumbnailClips: new Set(),
             _clipFrame: 0, _clipBatchFrame: -1, _appGridActive: () => false, _releaseFirstFrame() {}, _queueRefresh() {},
             _patch(target, name, create) { target[name] = create(target[name]); }});
         const thumbnail = attachThumbnail(ui), window = new Clip();
+        const [preview] = ui._thumbnailClips;
+        ui._heldTransition = {};
+        ui._syncFlattening();
+        assert.equal(preview.offscreen_redirect, 0, 'the held first frame warms the preview unflattened');
+        ui._heldPaintId = ui._heldLater = ui._heldTimeout = 0;
+        UI.prototype._releaseFirstFrame.call(ui, false);
+        assert.equal(preview.offscreen_redirect, Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY,
+            'releasing the first frame flattens the preview again');
         ui._trackClip(window, workspace);
         settle(ui);
         assert(thumbnail.enabled && window.enabled && !ui._clipLater, 'picker starts with both clips enabled');
@@ -2505,6 +2519,17 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     ui._clipFrame++;
     dispatch(laters, ui._clipLater);
     assert(addedDuringBatch.enabled && !ui._clipLater, 'a clip added by a batch notification joins the next frame');
+}
+
+{
+    const transform = new Function(`${plain(read('lib/windowResize.js'))}\nreturn landingTransform;`)();
+    const actor = {x: -120, y: 40, width: 400, height: 300};
+    const target = {x: -800, y: 20, width: 500, height: 600};
+    const identity = t => t.x === 0 && t.y === 0 && t.scaleX === 1 && t.scaleY === 1;
+    const t = transform(actor, target);
+    assert(t.x === -680 && t.y === -20 && t.scaleX === 1.25 && t.scaleY === 2);
+    assert(identity(transform(target, target)));
+    assert(identity(transform({...actor, width: 0}, target)) && identity(transform({...actor, height: 0}, target)));
 }
 
 // A snap executes after stock releases the drag, and only one tile request
@@ -2585,6 +2610,7 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     const identity = {};
     const tiling = {
         dividerGap: 10, getSnapMonitor: () => identity, getTile: window => window.side, getSplit: () => 0.6,
+        isTileAwaiting: (window, side, monitor) => window.awaiting?.side === side && window.awaiting.monitor === monitor,
         canSnap: window => !window.oversized,
         snapGeometry(_window, side, _monitor, split = 0.6) {
             const middle = 1000 * split;
@@ -2597,8 +2623,13 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
             preview?.reveal();
             if (window.configureError)
                 throw window.configureError;
-            if (window.done && !await window.done)
-                return false;
+            const done = window.done ? await window.done : true;
+            if (!done)
+                return done;
+            if (window.slow) {
+                window.awaiting = {side, monitor: index};
+                return true;
+            }
             window.side = side;
             window.frame = this.snapGeometry(window, side, index, split).rect;
             return true;
@@ -2607,7 +2638,9 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     left.frame = {x: 210, y: 60, width: 400, height: 300};
     right.frame = {x: 420, y: 90, width: 420, height: 300};
     const overviewGroup = {add_child(actor) { actor.parent = this; }};
-    const main = {overview, panel: {}, layoutManager: {monitors: [monitor], overviewGroup, primaryIndex: 0},
+    const windowManager = {emit() { throw new Error('picker setup broadcast an effect kill'); }};
+    const sessionMode = new Signals();
+    const main = {overview, sessionMode, panel: {}, layoutManager: {monitors: [monitor], overviewGroup, primaryIndex: 0},
         activateWindow: w => activated.push(w)};
     const GestureState = {RECOGNIZING: 1};
     const SpriteRole = {POINTER: 1};
@@ -2615,7 +2648,7 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     const GrabOp = {MOVING: 1};
     const deps = {...bindings, Main: main,
         Clutter: {...Clutter, Clone, ClickGesture: Signals, PanGesture: Signals, GestureState, SpriteRole, ModifierType},
-        global: {...global, workspace_manager: {get_active_workspace: () => workspace}, display, stage,
+        global: {...global, workspace_manager: {get_active_workspace: () => workspace}, display, stage, window_manager: windowManager,
             get_pointer: () => [50, 60, ModifierType.BUTTON1_MASK],
             compositor: {get_laters: () => ({add(_type, callback) { laters.set(++nextLater, callback); return nextLater; },
                 remove: id => laters.delete(id)})}},
@@ -2638,6 +2671,7 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
         Shell: {util_set_hidden_from_pick: (actor, hidden) => { actor.hiddenFromPick = hidden; }},
         easeAdjustment() {}, STANDARD_DECELERATE: [],
         halfPackBounds, halfSessionRegion, oppositeSide, snapAssistCandidates, visibleTiles, isHiddenPlayerWindow,
+        isUserSession: () => true,
         matches: (frame, target, tolerance) => Object.keys(target).every(key => Math.abs(frame[key] - target[key]) <= tolerance)};
     const UI = new Function(...Object.keys(deps), `${plain(source)}
 return DesksOverview;`)(...Object.values(deps));
@@ -2658,11 +2692,14 @@ return DesksOverview;`)(...Object.values(deps));
         _clearHalfSession() {
             this._half?.window.disconnectObject(this._half);
             this._half?.outline?.destroy();
+            if (this._half?.clone)
+                this._half.clone.destroyed = true;
             this._half = null;
             reverted++;
         },
         _showSnapNotice: (index, desktop) => notices.push({index, desktop}),
         _releaseFirstFrame() {}, _stopClips() {}, _hideChrome() {}, _ensureThumbnails() {}, _syncSearch() {},
+        _clearSnapFeedback() {},
         _adjustment: new Adjustment(1), _fill: new Adjustment(1),
         _patches: [], _injections: {overrideMethod(target, name, wrap) { target[name] = wrap(target[name]); }},
     });
@@ -2670,6 +2707,9 @@ return DesksOverview;`)(...Object.values(deps));
     const showingStart = source.indexOf("        Main.overview.connectObject('showing', () => {");
     const showingEnd = source.indexOf('        Main.layoutManager.overviewGroup.connectObject', showingStart);
     new Function('Main', source.slice(showingStart, showingEnd)).call(ui, main);
+    const sessionStart = source.indexOf("        Main.sessionMode.connectObject('updated', () => {");
+    const sessionEnd = source.indexOf('        this._windowParents =', sessionStart);
+    new Function('Main', 'isUserSession', source.slice(sessionStart, sessionEnd)).call(ui, main, deps.isUserSession);
 
     let configure;
     left.done = new Promise(resolve => { configure = resolve; });
@@ -2717,6 +2757,21 @@ return DesksOverview;`)(...Object.values(deps));
 
     ui._half = {...started};
     overview.visible = overview.visibleTarget = true;
+    const {snap} = tiling;
+    tiling.snap = () => Promise.resolve(null);
+    assert(ui._pickHalfWindow(activeDesk, pick, 0) && activated.pop() === right);
+    await flush();
+    assert(!notices.length, 'a picked window that closes or moves away shows no refusal notice');
+    ui._half = {...started};
+    overview.visible = overview.visibleTarget = true;
+    tiling.snap = () => { throw new Error('snap failed'); };
+    assert(ui._pickHalfWindow(activeDesk, pick, 0) && activated.pop() === right);
+    await flush();
+    assert(notices.pop()?.desktop && errors.pop()?.message === 'snap failed', 'a snap that fails at once shows the notice');
+    tiling.snap = snap;
+
+    ui._half = {...started};
+    overview.visible = overview.visibleTarget = true;
     right.configureError = new Error('configure failed');
     assert(ui._pickHalfWindow(activeDesk, pick, 0));
     await flush();
@@ -2750,9 +2805,9 @@ return DesksOverview;`)(...Object.values(deps));
         'an unsnappable preview keeps ordinary activation');
     left.side = null;
     ui.syncOverviewSnap(left, tiling);
-    assert(!ui._half && !ui._workspaceScrollLocked && reverted === 4, 'untile restores the full overview');
+    assert(!ui._half && !ui._workspaceScrollLocked && reverted === 6, 'untile restores the full overview');
 
-    for (const outcome of ['keyboard', 'drop', 'refused', 'throw', 'cancelled',
+    for (const outcome of ['keyboard', 'drop', 'refused', 'ended', 'throw', 'cancelled',
         'destroyed preview before callback', 'destroyed preview during exit', 'instant hide']) {
         overview.visible = overview.visibleTarget = true;
         left.side = null;
@@ -2814,7 +2869,7 @@ return DesksOverview;`)(...Object.values(deps));
         }
         if (destroyedDuringExit)
             destroyPreview();
-        configure(outcome !== 'refused' && outcome !== 'cancelled');
+        configure(outcome === 'ended' ? null : outcome !== 'refused' && outcome !== 'cancelled');
         await flush();
         assert(!notices.length, 'a refused tile waits until the overview is hidden to show its notice');
         if (!instant && outcome !== 'cancelled' && !destroyedDuringExit && !destroyedBeforeCallback)
@@ -2844,8 +2899,13 @@ return DesksOverview;`)(...Object.values(deps));
     assert(failed);
     const refusedOutline = attachOutline(failed);
     await flush();
-    assert(!ui._half && refusedOutline.destroyed && notices.length === 1,
+    assert(!ui._half && refusedOutline.destroyed && notices.pop()?.index === 0 && !notices.length,
         'a refused configure destroys the outline, restores the full grid and shows the notice');
+    left.done = Promise.resolve(null);
+    assert(ui._queueOverviewSnap(tiling, left, 'left', 0));
+    await flush();
+    assert(!ui._half && !notices.length, 'a snap that something else ended restores the full grid without the notice');
+    left.done = Promise.resolve(false);
     const cancelled = ui._queueOverviewSnap(tiling, left, 'left', 0);
     assert(cancelled);
     const cancelledOutline = attachOutline(cancelled);
@@ -2853,16 +2913,108 @@ return DesksOverview;`)(...Object.values(deps));
     assert(!laters.size && !left.signals.size && cancelledOutline.destroyed,
         'cancellation removes the later, outline and unmanaged handler');
 
+    left.done = null;
+    left.slow = true;
+    right.oversized = false;
+    for (const outcome of ['match', 'refusal', 'refusal during exit', 'pick', 'cancel', 'leave', 'lock']) {
+        overview.visible = overview.visibleTarget = true;
+        left.side = right.side = null;
+        const floating = left.frame;
+        const action = ui._queueOverviewSnap(tiling, left, 'left', 0);
+        assert(action);
+        const outline = attachOutline(action);
+        await flush();
+        const half = ui._half;
+        ui.syncOverviewSnap(left, tiling);
+        assert(half?.clone && ui._half === half && half.targetFrame === action.rect &&
+            !ui._snapAction && !notices.length && !tiling.getTile(left), 'the timed-out snap keeps the picker at its target');
+        if (outcome === 'pick') {
+            right.slow = true;
+            main.activateWindow = window => {
+                assert.equal(window, right);
+                overview.visible = overview.visibleTarget = false;
+                overview.emit('hidden');
+            };
+            assert(ui._pickHalfWindow(activeDesk, pick, 0), 'the picker accepts a partner while the anchor awaits');
+            await flush();
+            assert(tiling.isTileAwaiting(right, 'right', 0) && !ui._half && !notices.length,
+                'a timed-out partner closes the overview without showing a notice');
+            const awaiting = right.awaiting;
+            right.awaiting = null;
+            right.slow = false;
+            ui.syncOverviewSnap(right, tiling, awaiting, true);
+            assert.equal(notices.length, 1);
+            const notice = notices.pop();
+            assert(notice.index === 0 && notice.desktop, 'a late refusal on the desktop shows a desktop snackbar');
+        } else if (outcome === 'match' || outcome.startsWith('refusal')) {
+            const awaiting = left.awaiting;
+            left.awaiting = null;
+            left.side = 'left';
+            const refused = outcome !== 'match';
+            const exiting = outcome === 'refusal during exit';
+            if (exiting)
+                overview.visibleTarget = false;
+            ui.syncOverviewSnap(left, tiling, refused ? awaiting : null, refused);
+            assert.equal(ui._half, refused ? null : half,
+                'only the late match keeps the session, even if the refused frame looks like a stock half');
+            if (exiting) {
+                assert(!notices.length, 'an in-progress exit defers the notice until hidden');
+                overview.visible = false;
+                overview.emit('hidden');
+            }
+            assert.equal(notices.length, Number(refused));
+            if (refused) {
+                const notice = notices.pop();
+                assert(notice.index === 0 && notice.desktop === exiting, 'the late refusal shows the notice on the current surface');
+            }
+            if (ui._half)
+                ui._clearHalfSession();
+        } else if (outcome === 'cancel') {
+            ui.cancelOverviewSnap();
+        } else if (outcome === 'leave') {
+            overview.visible = overview.visibleTarget = false;
+            overview.emit('hidden');
+        } else {
+            sessionMode.isLocked = true;
+            sessionMode.emit('updated');
+            sessionMode.isLocked = false;
+        }
+        assert(!ui._half && !ui._snapAction && half.clone.destroyed && outline.destroyed &&
+            !laters.size && !timeouts.size && !left.signals.size && !notices.length, `${outcome} cleans up the picker`);
+        if (outcome !== 'match' && !outcome.startsWith('refusal')) {
+            assert(tiling.isTileAwaiting(left, 'left', 0));
+            assert.equal(left.frame, floating, 'the unanswered request has not moved the window');
+        }
+    }
+    left.awaiting = null;
+    left.slow = false;
+
     ui._enabled = true;
     overview.visible = overview.visibleTarget = false;
     left.side = null;
     const geometry = tiling.snapGeometry(left, 'left', 0);
     left.frame = {x: 200, y: 80, width: 400, height: 300};
     left.buffer = {x: 193, y: 78, width: 415, height: 309};
+    ui._setHalfSession = half => {
+        ui._half = half;
+        ui._watchHalfWindow(half);
+    };
     ui._showHalfClone = UI.prototype._showHalfClone;
-    let pending = ui.startHalfSession(left, 'left', 0, geometry);
+    const sourceActor = {scale_x: 0.8, scale_y: 0.8, translation_x: 0, translation_y: 0};
+    left.get_compositor_private = () => sourceActor;
+    let sizeCompletions = 0;
+    main.wm = {
+        _sizeChangeWindowDone(manager, actor) {
+            assert(manager === windowManager && actor === sourceActor);
+            sizeCompletions++;
+        },
+        _unminimizeWindowDone() { throw new Error('picker setup ended an unminimize effect'); },
+    };
+    let pending = ui.startHalfSession(left, 'left', 0, geometry, () => {});
     assert(pending?.clone && pending.pending && pending.targetFrame === geometry.rect,
         'a desktop tile prepares the picker before it has been configured');
+    assert(sizeCompletions === 1 && sourceActor.scale_x === 0.8 && !pending.cancelLanding,
+        'only the native size effect completes and the foreign transform keeps the picker synchronous');
     assert(pending.clone.x === geometry.rect.x - 7 && pending.clone.y === geometry.rect.y - 2 &&
         pending.clone.width === geometry.rect.width + 15 && pending.clone.height === geometry.rect.height + 9,
     'the first clone expands the target frame by the current buffer margins');

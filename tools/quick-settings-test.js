@@ -3,11 +3,14 @@ import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
 import {runningBuildLabel} from '../lib/buildLabel.js';
+import {quietBluetoothDevices, watchBluetoothActivity} from '../lib/bluetoothQuiet.js';
 import {marqueeMotion} from '../lib/labelMarqueeMath.js';
-import {trackSliderDrag} from '../lib/sliderDrag.js';
+import {trackMirrorDrag, trackSliderDrag} from '../lib/sliderDrag.js';
+import {unmuteOnRelease} from '../lib/mutedLevel.js';
 import {taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
 import {plain as plainSource} from './widget-test-utils.js';
 import {isUserSession} from '../lib/sessionMode.js';
+import {glassFor, registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 
 const activateTile = new Function(`${plainSource('lib/qsTileWatch.js')}\nreturn activateTile;`)();
 const smoothWheelScroll = new Function(`${plainSource('lib/smoothScroll.js')}\nreturn smoothWheelScroll;`)();
@@ -266,7 +269,7 @@ function load(path, name, bindings) {
         .replace('export class', 'return class'))(isUserSession, ...Object.values(bindings));
 }
 const main = {layoutManager: Object.assign(new Signals(), {
-    primaryIndex: 0, workAreaHeight: 868, getWorkAreaForMonitor() { return {height: this.workAreaHeight}; },
+    primaryIndex: 0, monitors: [], workAreaHeight: 868, getWorkAreaForMonitor() { return {height: this.workAreaHeight}; },
     modalEnded() { return this.primaryIndex; },
 }), uiGroup: new PlainActor(),
     sessionMode: new Signals(), overview: new Signals(), modalCount: 0,
@@ -274,7 +277,6 @@ const main = {layoutManager: Object.assign(new Signals(), {
 const pending = new Map();
 const timeouts = new Map();
 const warmups = new Map();
-const styleWarmHolds = new Set();
 let warmTime = 0;
 let nextId = 0;
 let editConstructions = 0, noteConstructions = 0;
@@ -372,6 +374,9 @@ class ScrollView extends Actor {
 }
 const labelSettings = new Signals();
 const themeContext = Object.assign(new Signals(), {scale_factor: 1});
+const warmup = new Function('GLib', 'Meta', 'St', 'Main', 'global',
+    `${plainSource('lib/styleWarmup.js')}\nreturn {addIdleWarmup, warmStyleSlice, WarmupOrder};`)(
+    glib, meta, {Widget: StyledActor, ThemeContext: {get_for_stage: () => themeContext}}, main, shell);
 const marqueeClutter = {
     ShaderEffect: class { setGeometry() {} set_uniform_float() {} },
     ActorBox: class {},
@@ -387,7 +392,8 @@ const marqueeClutter = {
 };
 const {wrapTileLabel, restoreTileLabel, tileLabelsBox} = new Function(
     'Atk', 'Clutter', 'GObject', 'RevealBounds', 'St', 'Pango', 'global', 'GLib', 'Meta', 'animationsEnabled', 'marqueeMotion', 'isDisposed',
-    `${plainSource('lib/labelMarquee.js')}\nreturn {wrapTileLabel, restoreTileLabel, tileLabelsBox};`)(
+    `${plainSource('lib/shaderEffect.js')}
+${plainSource('lib/labelMarquee.js')}\nreturn {wrapTileLabel, restoreTileLabel, tileLabelsBox};`)(
     {StateType: {HORIZONTAL: 0}, Role: {REDUNDANT_OBJECT: 0}}, marqueeClutter,
     {registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}}, class {},
     {Widget, Label, Settings: {get: () => labelSettings}, ThemeContext: {get_for_stage: () => themeContext}},
@@ -412,8 +418,7 @@ const AllocationBindConstraint = new Function('GObject', 'Clutter',
 const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSliderDrag, activateTile, Pango,
     Gio, stable: actor => actor, holdStable: () => () => {}, smoothWheelScroll, AllocationBindConstraint, ...qsOpener,
     runningBuildLabel,
-    holdStyleWarmup: owner => styleWarmHolds.add(owner),
-    releaseStyleWarmup: owner => assert(styleWarmHolds.delete(owner), 'release a live style warm-up hold'),
+    ...warmup,
     batteryModel: {ref: () => () => peripheralBatteryReleases++},
     connectShellStyle: (callback, owner) => shellStyleListeners.set(owner, callback),
     disconnectShellStyle: owner => shellStyleListeners.delete(owner),
@@ -437,7 +442,7 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
     ThemeContext: {get_for_stage: () => themeContext}},
     Clutter: {Actor: PlainActor, ActorAlign: {CENTER: 0}, Orientation: {HORIZONTAL: 0}, TextDirection: {RTL: 1},
         BindCoordinate, BindConstraint},
-    SliderGlyph, SliderFill: Actor, SliderOverlayLayout: class {
+    SliderGlyph, setSliderMuted() {}, SliderFill: Actor, SliderOverlayLayout: class {
         constructor(_actors, onIconPlaced) { this.onIconPlaced = onIconPlaced; }
     },
     GObject: {signal_handler_find: () => 1, signal_handler_block() {}, signal_handler_unblock() {},
@@ -477,7 +482,8 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
         enable() {}
         destroy() { this.menu.emit('menu-closed'); }
     },
-    quietFocus, configureShadeReveal: (_menu, options) => ({options, destroy() {}}), addSoftShadow: actor => (actor.shadow = true),
+    quietBluetoothDevices, quietFocus,
+    configureShadeReveal: (_menu, options) => ({options, destroy() {}}), addSoftShadow: actor => (actor.shadow = true),
     removeSoftShadow: actor => (actor.shadow = false), Meta: meta, global: shell};
 const QuickSettingsFeature = load('features/quickSettings.js', 'QuickSettingsFeature', bindings);
 {
@@ -606,6 +612,96 @@ function redraw() {
                 callback();
         }
     }
+}
+
+{
+    const {feature, grid} = fixture();
+    const devices = [];
+    const store = {get_n_items: () => devices.length, get_item: i => devices[i]};
+    const BluetoothClient = GObject.registerClass({
+        Signals: {
+            'devices-changed': {},
+            'device-removed': {param_types: [GObject.TYPE_STRING]},
+        },
+    }, class BluetoothClient extends GObject.Object {});
+    const client = Object.assign(new BluetoothClient(), {_adapter: '/adapter', active: true,
+        _client: {get_devices: () => store}});
+    const stockEmit = client.emit;
+    const rows = new Map();
+    let syncs = 0;
+    // Stock _sync sorts the store, but only appends rows it has never seen.
+    client.connect('devices-changed', () => {
+        syncs++;
+        const sorted = devices.filter(device => device.paired || device.trusted).sort((a, b) =>
+            b.connected - a.connected || a.alias.localeCompare(b.alias));
+        for (const device of sorted) {
+            if (!rows.has(device.get_object_path()))
+                rows.set(device.get_object_path(), device);
+        }
+    });
+    client.connect('device-removed', (_client, path) => rows.delete(path));
+    main.panel.statusArea.quickSettings._bluetooth = {_client: client};
+    grid.add_child(new Actor());
+    const add = (path, alias, paired) => {
+        devices.push({get_object_path: () => path, alias, paired, trusted: false, connected: false});
+        client.emit('devices-changed');
+    };
+    client.emit('devices-changed');
+    client.emit('devices-changed');
+    assert(syncs === 1, 'the first update is synchronous and an identical update is suppressed');
+    add('/z', 'Z', true);
+    add('/a', 'A', true);
+    assert([...rows.keys()].join() === '/z,/a' && syncs === 3,
+        'paired arrivals keep stock append order before either emitter returns');
+    // Stock can announce removal before the store reflects it.
+    client.emit('device-removed', '/z');
+    assert(!rows.has('/z'), 'device-removed is delivered immediately');
+    client.emit('devices-changed');
+    assert(rows.get('/z') === devices[0] && syncs === 4,
+        'an unchanged store after device-removed must still rebuild the row');
+    devices.shift();
+    client.emit('device-removed', '/z');
+    client.emit('devices-changed');
+    add('/z', 'Z', true);
+    assert(rows.get('/z') === devices[1] && syncs === 6, 'a returning device gets a new row');
+    for (let i = 0; i < 50; i++)
+        add(`/scan/${i}`, 'Scan', false);
+    assert(syncs === 6, '50 unpaired scan arrivals do not run stock _sync');
+    const first = devices[0];
+    first.trusted = true;
+    client.emit('devices-changed');
+    first.connected = true;
+    client.emit('devices-changed');
+    first.alias = 'New alias';
+    client.emit('devices-changed');
+    first.paired = false;
+    client.emit('devices-changed');
+    devices.reverse();
+    client.emit('devices-changed');
+    client._adapter = '/other';
+    client.emit('devices-changed');
+    client.active = false;
+    client.emit('devices-changed');
+    assert(syncs === 13, 'each signature field and store order can trigger an update');
+    let activities = 0;
+    let activityStops = 0;
+    watchBluetoothActivity(client, () => activities++, () => activityStops++);
+    client.emit('devices-changed');
+    const patched = client.emit;
+    feature._pullDown.destroy = () => grid.add_child(new Actor());
+    feature.disable();
+    assert(client.emit === stockEmit && !Object.hasOwn(client, 'emit'),
+        'disable removes the instance override even when teardown adds a tile');
+    patched.call(client, 'devices-changed');
+    client.emit('devices-changed');
+    assert(syncs === 15, 'stock and cached methods both emit normally after disable');
+    assert(activities === 1 && activityStops === 1,
+        'Quick Settings disable stops scan activity before restoring normal emission');
+    const restore = quietBluetoothDevices(client);
+    const replacement = client.emit = () => {};
+    restore();
+    assert(client.emit === replacement, 'cleanup leaves a newer override in place');
+    redraw();
 }
 
 {
@@ -948,17 +1044,15 @@ for (const [name, block, clear] of warmupBlockers) {
     finishWarmup();
     f.actor.invalidateStyle();
     block(f);
-    const owner = f.feature._styleOwner;
     f.feature._queueStyleWarmup();
-    assert(styleWarmHolds.has(owner), 'scheduling Quick Settings warm-up holds the shared queue');
     finishWarmup();
     const path = f.feature._styleWarmStack;
-    assert(path && !f.actor.styleEnsured && !f.feature._styleWarmId && !timeouts.size && !styleWarmHolds.has(owner),
-        `${name}: keep work pending and release the hold when the source stops`);
+    assert(path && !f.actor.styleEnsured && !warmups.size && !timeouts.size,
+        `${name}: keep work pending when the source stops`);
     clear(f);
     finishWarmup();
-    assert(f.feature._styleWarmStack === null && f.actor.styleEnsured && !styleWarmHolds.has(owner),
-        `${name}: clearing the blocker alone finishes pending work and releases the hold`);
+    assert(f.feature._styleWarmStack === null && f.actor.styleEnsured,
+        `${name}: clearing the blocker alone finishes pending work`);
     f.feature.disable();
 }
 
@@ -990,7 +1084,7 @@ for (const resetDuringSlice of [false, true]) {
     finishWarmup();
     setIdleTime(1000);
     finishWarmup();
-    const firedWatch = feature._styleIdleWatch;
+    const [firedWatch] = idleWatches.keys();
     assert(idleWatches.get(firedWatch).armed === false, 'the idle watch has already fired');
 
     // Releasing an inhibitor resets idle time without rearming the fired watch.
@@ -1004,7 +1098,7 @@ for (const resetDuringSlice of [false, true]) {
     finishWarmup();
     delete actor.onWarm;
 
-    const newWatch = feature._styleIdleWatch;
+    const [newWatch] = idleWatches.keys();
     assert(feature._styleWarmStack && !warmups.size && !timeouts.size &&
         idleWatches.size === 1 && !idleWatches.has(firedWatch) && idleWatches.get(newWatch)?.armed,
     'low idle leaves pending style work with one replacement watch and no retry source');
@@ -1021,10 +1115,11 @@ for (const resetDuringSlice of [false, true]) {
 {
     const {feature, overlay} = fixture();
     finishWarmup();
-    const owner = feature._styleOwner;
+    const page = new Actor({visible: false, show_on_set_parent: false});
+    overlay.add_child(page);
     const edit = feature._edit = {
-        _needsPrebuild: false, _canPrebuild: true,
-        _prebuildSlice() { this._needsPrebuild = false; },
+        _page: page, _needsPrebuild: false, _canPrebuild: true,
+        _prebuildSlice() { page.ensure_style(); this._needsPrebuild = false; },
     };
     // The final style pass can synchronously dirty the editor while the idle is live.
     overlay.add_child(new Actor({onWarm: () => {
@@ -1033,10 +1128,11 @@ for (const resetDuringSlice of [false, true]) {
     }}));
     feature._queueStyleWarmup();
     warmSlice();
-    assert(feature._styleWarmStack === null && edit._needsPrebuild && warmups.size === 1 && styleWarmHolds.has(owner),
-        'a completed style walk hands its idle and hold to a prebuild requested during the slice');
+    assert(feature._styleWarmStack === null && !page.styleEnsured && edit._needsPrebuild && warmups.size === 1,
+        'the main style walk leaves the parked editor for a prebuild requested during the slice');
     finishWarmup();
-    assert(!edit._needsPrebuild && !styleWarmHolds.has(owner), 'the new prebuild finishes and releases the hold');
+    assert(page.styleEnsured && !edit._needsPrebuild && !warmups.size,
+        'the editor styles its parked page and releases the source');
     feature._edit = null;
     feature.disable();
 }
@@ -1716,14 +1812,14 @@ print('quick settings teardown: PASS (menu close, tile restore, slider reparent,
 for (const target of ['menu', 'grid', 'brightness', 'night-light']) {
     const dying = fixture(true);
     redraw();
-    const styleOwner = dying.feature._styleOwner;
+    const handle = dying.feature._styleWarmup;
     const button = dying.feature._nightLight.button;
     dying.feature._queueEdit();
     const actor = {menu: dying.actor, grid: dying.grid, brightness: dying.slider, 'night-light': dying.night}[target];
     actor.destroy();
     dying.feature.disable();
-    assert(button.dead && !pending.size && !styleWarmHolds.has(styleOwner),
-        `${target}: teardown releases the side button and the warm-up hold and cancels deferred work`);
+    assert(button.dead && !pending.size && !handle.pending,
+        `${target}: teardown releases the side button and cancels deferred work`);
     assert(!!dying.night.dead === ['menu', 'grid', 'night-light'].includes(target),
         `${target}: teardown must release an orphaned Night Light tile without readding it during destruction`);
 }
@@ -1779,6 +1875,56 @@ for (const kind of ['brightness', 'volume']) {
     assert(slider.value === 0.9, `${kind}: a retained wrapper delegates after disable`);
 }
 
+// The Sound page's slider is bound both ways to the item's own, which has the guard above.
+{
+    const BoundSlider = GObject.registerClass({
+        Properties: {value: GObject.ParamSpec.double('value', null, null, GObject.ParamFlags.READWRITE, 0, 2, 0)},
+    }, class BoundSlider extends GObject.Object {
+        get value() { return this._value ?? 0; }
+        set value(value) {
+            if (this._value === value)
+                return;
+            this._value = value;
+            this.notify('value');
+        }
+        _moveHandle(value) { this.value = value; }
+        block_signal_handler(id) { GObject.signal_handler_block(this, id); }
+        unblock_signal_handler(id) { GObject.signal_handler_unblock(this, id); }
+    });
+    const source = new BoundSlider(), row = new BoundSlider();
+    source.value = 0.6;
+    const writes = [];
+    let released = 0, notified = 0;
+    const item = {slider: source, stream: {}, _inDrag: false, _notifyVolumeChange() { notified++; }};
+    item._sliderChangedId = source.connect('notify::value', () => writes.push(source.value));
+    trackSliderDrag(source, item, () => {});
+    source.bind_property('value', row, 'value', GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.BIDIRECTIONAL);
+    let onRelease = () => {};
+    const drag = trackMirrorDrag(row, item, () => { released++; onRelease(); });
+    drag.begin();
+    assert(item._inDrag, 'a Sound page drag marks the stock item');
+    row._moveHandle(0.5);
+    const echo = value => {
+        source.block_signal_handler(item._sliderChangedId);
+        source.value = value;
+        source.unblock_signal_handler(item._sliderChangedId);
+    };
+    echo(0.55);
+    assert(row.value === 0.5, 'a late backend level cannot move a dragged Sound page slider');
+    row._moveHandle(0);
+    assert(writes.join() === '0.5,0' && source.value === 0, `each Sound page drag step reaches the volume: ${writes}`);
+    onRelease = () => assert(row.value === 0, 'release reads the dragged level before a late one lands');
+    drag.end();
+    onRelease = () => {};
+    assert(row.value === 0 && source.value === 0 && !item._inDrag && released === 1 && notified === 1,
+        'release keeps the dragged level and notifies once');
+    echo(0.3);
+    assert(row.value === 0.3, 'backend levels reach the Sound page after release');
+    drag.begin();
+    drag.destroy();
+    assert(!item._inDrag && !Object.hasOwn(row, 'value'), 'teardown during a drag releases the stock item');
+}
+
 // Use real GObject signal metadata: the permissive actor mocks cannot catch a
 // stream-updated connection on a plain QuickSlider (the headless probe regression).
 const NativeSliderTarget = GObject.registerClass({
@@ -1799,11 +1945,13 @@ const NativeVolumeTarget = GObject.registerClass({
     Signals: {'stream-updated': {}},
 }, class NativeVolumeTarget extends NativeSliderTarget {});
 const osdSource = new TextDecoder().decode(root.resolve_relative_path('features/osd.js').load_contents(null)[1]);
+const osdPosition = osdSource.match(/^export function bottomOsdPosition\([\s\S]*?^}/m)[0];
 const Osd = new Function('isUserSession', 'GObject', 'global', 'GLib', 'Meta', 'Main', 'St', 'taskbarEdge', 'taskbarTable',
-    `${osdSource.slice(osdSource.indexOf('export function bottomOsdPosition'), osdSource.indexOf('export class OsdFeature'))
-        .replace('export function', 'function')}
+    'unmuteOnRelease', 'osdMotionTime', 'stopMotionTimeline',
+    `${osdPosition.replace('export function', 'function')}
+    ${osdSource.slice(osdSource.indexOf('class Osd {'), osdSource.indexOf('const POWER_ICONS'))}
     return Osd;`)(isUserSession, GObject, shell, glib, meta, main,
-    {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, taskbarEdge, taskbarTable);
+    {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, taskbarEdge, taskbarTable, unmuteOnRelease, () => 0, () => {});
 const osd = Object.create(Osd.prototype);
 osd.stock = new Set();
 let hides = 0, values = 0, streams = 0;
@@ -1832,7 +1980,7 @@ volumeTarget.disconnectObject(osd);
 
 osd.slider = new DragSlider();
 let glyphLevel;
-osd.glyph = {setLevel(level) { glyphLevel = level; }};
+osd.glyph = {setLevel(level) { glyphLevel = level; }, freeze() {}};
 osd._progress = () => {};
 osd.kind = 'volume';
 osd._pendingLevel = {value: 0.2, maxLevel: 1};
@@ -1845,6 +1993,18 @@ osd._endDrag(true);
 assert(osd.slider.value === 0.2 && glyphLevel === 0.2 && !backendWrites && !streamItem._inDrag && notifications === 1,
     'OSD release must update the slider and glyph from backend feedback and notify the volume stream once without writing back');
 
+const mutedStream = {is_muted: true, change_is_muted(muted) { this.is_muted = muted; }};
+osd._dragItem = {...streamItem, stream: mutedStream};
+osd._endDrag(true);
+assert(!mutedStream.is_muted, 'releasing a muted OSD slider above zero unmutes even when its value did not change');
+
+mutedStream.is_muted = true;
+osd.slider.value = 0;
+osd._dragItem = {...streamItem, stream: mutedStream};
+osd._pendingLevel = {value: 0.3, maxLevel: 1};
+osd._endDrag(true);
+assert(mutedStream.is_muted, 'a late level cannot unmute an OSD drag that ended at zero');
+
 osd._setLevel(0.4, 1.5);
 for (let step = 0; step < 3; step++) {
     const previousLevel = glyphLevel;
@@ -1856,8 +2016,23 @@ osd._setLevel(1.2, 1.5);
 assert(glyphLevel === 1, 'the volume glyph level must stop at 100%');
 
 {
-    const OsdFeature = load('features/osd.js', 'OsdFeature', {Main: main, GLib: glib, Meta: meta, global: shell,
-        AsyncProxy: class { destroy() {} }, Gio: {DBus: {session: {}}}, KeyboardProxy: {}, ...qsOpener});
+    const banners = {'show-banners': true};
+    const allowed = {};
+    const keyMeta = {...meta, KeyBindingFlags: {IGNORE_AUTOREPEAT: 1}, KeyBindingAction: {NONE: 0},
+        external_binding_name_for_action: action => `external-${action}`};
+    const display = Object.assign(new Signals(), {
+        grab_accelerator(accelerator) { this.grabbed = accelerator; return 7; },
+        ungrab_accelerator(action) { assert(action === 7, 'release the grabbed action'); this.grabbed = null; },
+    });
+    const OsdFeature = load('features/osd.js', 'OsdFeature', {Main: main, GLib: glib, Meta: keyMeta, global: {...shell, display},
+        Shell: {ActionMode: {NORMAL: 1, OVERVIEW: 2, POPUP: 16}}, mediaKeyIcon: () => null,
+        AsyncProxy: class { destroy() {} }, Gio: {DBus: {session: {}}, ThemedIcon: class { constructor({name}) { this.name = name; } },
+            Settings: class {
+                get_boolean(key) { return banners[key]; }
+                set_boolean(key, value) { banners[key] = value; }
+            }}, KeyboardProxy: {}, osdMotionTime: () => 0,
+        St: {Widget: Actor, Settings: {get: () => new Signals()}, ThemeContext: {get_for_stage: () => new Signals()}},
+        glassFor, registerGlassProvider, unregisterGlassProvider, ...qsOpener});
     const settings = new Signals();
     let size = 'normal';
     settings.get_boolean = () => true;
@@ -1865,7 +2040,10 @@ assert(glyphLevel === 1, 'the volume glyph level must stop at 100%');
     const {osdWindowManager} = main;
     const {currentMode} = main.sessionMode;
     const {monitors} = main.layoutManager;
+    main.layoutManager.uiGroup = main.uiGroup;
     main.osdWindowManager = {hideAll() {}};
+    const {wm} = main;
+    main.wm = {_allowedKeybindings: allowed, allowKeybinding(name, modes) { allowed[name] = modes; }};
     main.sessionMode.currentMode = 'user';
     main.layoutManager.monitors = [{x: 0, y: 0, width: 1280, height: 800}, {x: 1280, y: 0, width: 1600, height: 960}];
     const feature = new OsdFeature({}, settings);
@@ -1874,11 +2052,11 @@ assert(glyphLevel === 1, 'the volume glyph level must stop at 100%');
         ['brightness', true, 0], ['generic', false, 0], ['generic', true, 0],
     ].map(([kind, visible, monitor]) => {
         const moves = [];
-        const actor = {visible, moves, get_preferred_width: () => [80, 80], get_preferred_height: () => [40, 40],
-            set_position(_x, y) { moves.push(y); },
+        const actor = {visible, moves, set y(y) { moves.push(y); },
             hide() { this.visible = false; }, remove_all_transitions() {}, destroy_all_children() {},
             disconnectObject() {}, destroy() {}};
-        return Object.assign(Object.create(Osd.prototype), {actor, kind, monitor, feature, laters: new Set(), stock: new Set()});
+        return Object.assign(Object.create(Osd.prototype), {actor, kind, monitor, feature,
+            _measure: () => [80, 40], laters: new Set(), stock: new Set()});
     });
     feature._rebuild = () => { feature._windows = windows; };
     feature.enable();
@@ -1894,9 +2072,27 @@ assert(glyphLevel === 1, 'the volume glyph level must stop at 100%');
     assert(generic.actor.moves.join() === '692,712' && keyboard.actor.moves.join() === '852,852',
         'a visible OSD follows its monitor’s new bar size');
     assert(windows.slice(2).every(window => !window.actor.moves.length), 'top and hidden OSDs keep their positions');
+    assert(display.grabbed === 'XF86DoNotDisturb' && allowed['external-7'] === 19, 'a Do Not Disturb key works in the session only');
+    const pills = [];
+    main.osdWindowManager.showAll = (icon, label) => pills.push(`${icon.name}:${label}`);
+    display.emit('accelerator-activated', 3);
+    assert(!pills.length && banners['show-banners'], 'other shortcuts leave Do Not Disturb alone');
+    for (const mode of ['unlock-dialog', 'gdm']) {
+        main.sessionMode.currentMode = mode;
+        display.emit('accelerator-activated', 7);
+        assert(!pills.length && banners['show-banners'], 'the key does nothing on the lock and login screens');
+    }
+    main.sessionMode.currentMode = 'user';
+    display.emit('accelerator-activated', 7);
+    assert(!banners['show-banners'], 'the key turns Do Not Disturb on');
+    display.emit('accelerator-activated', 7);
+    assert(banners['show-banners'] && pills.join() === 'notifications-disabled-symbolic:Do Not Disturb Enabled,' +
+        'preferences-system-notifications-symbolic:Do Not Disturb Disabled', 'the key says what it did');
     size = 'compact';
     settings.emit('changed::bar-size');
     feature.disable();
+    assert(!display.grabbed && !Object.keys(allowed).length, 'disabling releases the Do Not Disturb key');
+    main.wm = wm;
     assert(!settings.signals.length && !pending.size, 'disabling disconnects bar size and cancels queued layouts');
     main.osdWindowManager = osdWindowManager;
     main.sessionMode.currentMode = currentMode;
@@ -2055,7 +2251,9 @@ for (const scenario of ['menu', 'grid', 'partial']) {
     const stockModalEnded = main.layoutManager.modalEnded;
     const f = fixture();
     const modalEnded = main.layoutManager.modalEnded;
-    const {_styleOwner: owner, _styleWarmId: idle, _styleIdleWatch: watch} = f.feature;
+    const {_styleOwner: owner, _styleWarmup: handle} = f.feature;
+    const [idle] = warmups.keys();
+    const [watch] = idleWatches.keys();
     if (scenario === 'menu') {
         const sentinels = f.feature._styleSentinels;
         assert(warmups.has(idle) && idleWatches.has(watch), 'the actor-destroy case starts with a pending idle');
@@ -2076,7 +2274,7 @@ for (const scenario of ['menu', 'grid', 'partial']) {
     assert(!warmups.has(idle) && !idleWatches.has(watch) && main.layoutManager.modalEnded === stockModalEnded &&
         [main.uiGroup, main.layoutManager, main.sessionMode, main.overview, themeContext, shell.display, f.menu, f.pointer]
             .every(emitter => emitter.signals.every(signal => signal.owner !== owner)) &&
-        modalEnded.call(main.layoutManager) === 0 && !f.feature._styleWarmId,
+        modalEnded.call(main.layoutManager) === 0 && !handle.pending,
     `${scenario}: teardown disconnects the warmup, restores the stock hook and makes stale callbacks harmless`);
     assert(!pending.size, `${scenario}: disable must cancel pending layout work`);
     if (scenario !== 'partial')
@@ -2118,6 +2316,7 @@ const colorSource = read('features/dynamicColor.js');
 const colors = new Function('rule', 'bubbleColors', 'popupInk', 'hex', 'layer', 'hover', 'pressed',
     'rgba', 'eventDot', 'overviewBackdrop', 'argbOf',
     colorSource.slice(colorSource.indexOf('const tileStateOpacity'), colorSource.indexOf('const hover =')) +
+    colorSource.slice(colorSource.indexOf('function glassInkRule'), colorSource.indexOf('// GNOME marks days')) +
     colorSource.slice(colorSource.indexOf('function shellRoleRules'), colorSource.indexOf('// The neutral style')) +
     colorSource.slice(colorSource.indexOf('function qsSmallRules'), colorSource.indexOf('function extensionRoleRules')) +
     'return [shellRoleRules, qsEditRules];')(
@@ -2181,8 +2380,8 @@ const panelSurfaces = [
     ['quick-settings', '36px', '16px'],
     ['chromeos-notifications-menu', '36px', '16px'],
     ['chromeos-calendar-menu', '28px', '6px'],
-    ['chromeos-clipboard-card', '36px', '14px 16px 16px'],
-    ['chromeos-tote-menu', '36px', '14px 16px 16px'],
+    ['andromeda-clipboard-panel andromeda-menu-panel', '36px', '14px 0'],
+    ['chromeos-tote-menu andromeda-menu-panel', '36px', '14px 0'],
     ['chromeos-media-pill-menu', '28px', '0'],
     ['andromeda-system-tray', '24px', '12px'],
     ['andromeda-window-menu-column', '0', '4px 6px 6px'],
@@ -2204,6 +2403,24 @@ for (const dynamic of [false, true]) {
                     actual.spacing === (classes.startsWith('chromeos-popup') ? '8px' : '0'),
                 `panel surface unchanged: ${classes}/${dynamic}/${light}: ${JSON.stringify(actual)}`);
             }
+            const stash = cssActor('popup-menu-content andromeda-menu-panel chromeos-tote-menu', runtime);
+            const itemMenu = cssActor('popup-menu-content chromeos-tote-item-menu', runtime);
+            const entry = cssActor('popup-menu-item chromeos-tote-item-action', itemMenu);
+            const surface = computed(itemMenu, rules);
+            const item = computed(entry, rules);
+            assert(computed(stash, rules).width === '376px' && surface.padding === '6px' &&
+                surface['border-radius'] === '22px' && surface.border.startsWith('1px solid') &&
+                surface['box-shadow'] === 'none',
+            'Stash uses the fixed shared frame and its item menu has one outlined surface');
+            assert(item['min-height'] === '32px' && item.padding === '4px 14px 4px 12px' &&
+                item['border-radius'] === '16px' && item.spacing === '12px',
+            'Stash item menu entries start at 40px including padding');
+            const clipboard = cssActor('popup-menu-content andromeda-clipboard-panel andromeda-menu-panel', runtime);
+            const header = computed(cssActor('popup-menu-item andromeda-panel-header', clipboard), rules);
+            const group = computed(cssActor('andromeda-clipboard-group-title', clipboard), rules);
+            assert(computed(clipboard, rules).width === '376px' && header.padding === '0 14px 0 30px' &&
+                group.padding === '6px 16px' && group['font-size'] === '9pt' && group['font-weight'] === '600',
+            'Clipboard uses the shared start-aligned header and compact group headings');
             const foreignTheme = parseCss(`
                 .popup-menu-content { border-radius: 12px; padding: 4px; border-width: 1px; spacing: 6px; }
                 .popup-menu-item { min-height: 0; padding: 4px 12px; color: stock-ink; }

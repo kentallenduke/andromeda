@@ -13,7 +13,7 @@ const schema = new TextDecoder().decode(root.resolve_relative_path(
     `schemas/${metadata['settings-schema']}.gschema.xml`).load_contents(null)[1]);
 const settingsKeys = new Map([...schema.matchAll(/<key name="([^"]+)" type="([^"]+)">/g)]
     .map(([, key, type]) => [key, type]));
-const THEMED_ICONS = ['system-search-symbolic', 'x-office-calendar-symbolic'];
+const THEMED_ICONS = ['audio-volume-high-symbolic', 'system-search-symbolic', 'x-office-calendar-symbolic', 'application-x-firmware-symbolic'];
 const shortcutRows = SHORTCUT_GROUPS.flatMap(group => group.rows);
 const nonEmpty = value => typeof value === 'string' && value.trim().length > 0;
 const assert = (value, message) => { if (!value) throw new Error(message); };
@@ -68,6 +68,8 @@ assert(isTipVisible(dictation, settings) && !isTipVisible(desks, settings),
     'Tips with no feature key are visible and a disabled feature is hidden');
 enabledKeys.add('desks-enabled');
 assert(isTipVisible(desks, settings), 'Desks is visible when enabled');
+assert(desks.steps[0].text === 'Add a desk from the overview, or from the desk switcher on the taskbar.',
+    'Desks points to the overview and taskbar');
 enabledKeys.add('app-drawer-enabled');
 assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when only the drawer is enabled');
 enabledKeys.add('drawer-web-suggestions');
@@ -75,6 +77,7 @@ assert(isTipVisible(webSuggestions, settings), 'Web suggestions are visible when
 enabledKeys.delete('app-drawer-enabled');
 assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when the drawer is disabled');
 
+assert(RELEASES.length <= 4, 'Drop the oldest entry from the catalog when adding a fifth release');
 const versions = RELEASES.map(release => release.version);
 const compare = (a, b) => a.localeCompare(b, 'en', {numeric: true});
 assert(versions.every((version, index) => index === 0 || compare(versions[index - 1], version) > 0),

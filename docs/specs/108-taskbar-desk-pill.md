@@ -466,3 +466,27 @@ added (Beta 11 release confirmation, taskbarDeskPill "two desks in overview"). T
   `ControlsState.HIDDEN`, so the Disappear runs alongside the overview's own motion.
 - Any other target (overview hiding, a reversal, a forced snap, teardown) drops the wait and runs as before.
 - `tools/desk-pill-test.js` pins the order, reversal and forced snap.
+
+## Rev 5 (2026-12-15): the taskbar is the only place for the desk switcher
+User: "remove the ability to add button to the top bar", clarified as the setting that puts the desk name and desk switcher in the
+top bar. Picked **Taskbar only**: both "Top bar" and "GNOME desk dots" go, and so does the setting. The overview does not change.
+Supersedes Part 2 items 1-3 and 5 here, the top bar label of spec 69 and the secondary labels of spec 84.
+
+- **Settings:** the "Desk switcher" row (Top Bar > Bar) and its search entry are removed. "Always show virtual desks" and "Show virtual
+  desk name" in the taskbar's right-click menu stay. No migration: a stored `top-bar` or `gnome` is ignored, so those users get the taskbar pill.
+- **Schema:** `desk-switcher-placement` and `desk-label-enabled` stay in the schema but nothing reads them. After an update the old
+  code runs until sign-out, and an extension restart in that time loads the new schema: reading a missing key aborts the Shell.
+- **Top bar:** Andromeda never adds a desk label, on any monitor. GNOME's Activities button is hidden while both
+  `desks-enabled` and `taskbar-enabled` are true, and is stock otherwise (there is no pill then, so the top bar must keep a way into
+  the overview). This follows both keys live.
+- **Desk menu:** unchanged. `features/deskLabel.js` (feature id `desk-label`) now only owns the menu the taskbar pill opens:
+  cards, rename, combine, close, New desk, keyboard, tooltips on the menu's own buttons, motion and focus return. Its
+  `andromeda-desk-label-*` menu class names stay.
+- **Pill eligibility:** `desks-enabled`, and the primary monitor or `workspaces-only-on-primary` off. No placement check.
+- **Tips and nudge:** the Desks tip's first step reads "Add a desk from the overview, or from the desk switcher on the taskbar."
+  The Desks nudge always points at the taskbar.
+- **Known limit:** with `taskbar-enabled` false (no settings row turns it off), "Try it" on the Desks tip in Explore does nothing,
+  because there is no pill to open. Its steps still name the overview.
+- **Known limit (older than Rev 5):** with two or more desks and a centered taskbar, the pill returns while the overview closes and
+  moves the icons by half its slot (42 px). A minimized window's preview still flies to the icon's place from before that; it is
+  almost fully faded by then.

@@ -2,6 +2,7 @@
 import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
 import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES as schemeRoles} from '../lib/greeterScheme.js';
 import {isUserSession} from '../lib/sessionMode.js';
+import {buttonSide} from '../lib/buttonLayout.js';
 
 /* global process */
 if (typeof process !== 'undefined' && process.versions?.node) {
@@ -17,7 +18,9 @@ const {default: GLib} = await import('gi://GLib');
 const {default: GdkPixbuf} = await import('gi://GdkPixbuf');
 const {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, colorWrites, deleteFile, identitySync, io,
     readText, readTextWithEtag, stripAppBlocks, syncAdwaitaTint, writeText} = await import('../lib/appColors.js');
-const {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss} = await import('../lib/appWindowShape.js');
+const {ACCENT_PORTAL_CONFIG, ACCENT_PORTAL_FILE, installAccentPortalFiles, removeAccentPortalFiles} =
+    await import('../lib/accentPortal.js');
+const {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg} = await import('../lib/appWindowShape.js');
 const {parseShellManifest, SHELL_SNAPSHOT_VERSION} = await import('../lib/dynamicColorManifest.js');
 const {getAppMotionSettings, repairMotionJournal} = await import('../lib/motionJournal.js');
 const {hueDiff} = await import('../lib/widgets/imagePalette.js');
@@ -32,8 +35,9 @@ const system = {high_contrast: false};
 let installedLight = null;
 let unreadableSheet = null;
 let stylesheetLoads = 0;
+let themesBuilt = 0;
 class Theme {
-    constructor(properties) { Object.assign(this, properties); this.sheets = []; }
+    constructor(properties) { Object.assign(this, properties); this.sheets = []; themesBuilt++; }
     get_custom_stylesheets() { return [...this.sheets]; }
     load_stylesheet(file) {
         if (unreadableSheet?.equal(file))
@@ -41,17 +45,32 @@ class Theme {
         stylesheetLoads++;
         this.sheets.push(file);
     }
+    unload_stylesheet(file) { this.sheets = this.sheets.filter(sheet => !sheet.equal(file)); }
+}
+class TestAccentPortal {
+    constructor() { this.active = false; this.colors = []; }
+    start() {
+        if (this.active)
+            return false;
+        this.active = true;
+        return true;
+    }
+    announcement(color) { return {color}; }
+    stop(color) { this.active = false; this.stoppedWith = color; }
 }
 // Run the color/CSS builders and theme swaps without loading Shell.
 const deps = {Gio, GLib, isUserSession, colorWrites, identitySync, io, parseShellManifest, createScheme, GOOGLE_BLUE, MIN_CHROMA,
-    GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, WINDOW_FILE, RESTORE_FILE, gtk4WindowCss,
+    GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, WINDOW_FILE, WINDOW_GLYPH_FILES,
+    buttonSide, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg,
     deleteFile, readTextWithEtag, stripAppBlocks, writeText, hueDiff,
     ROLES: schemeRoles,
     Main: {extensionManager: {lookup: () => ({stylesheet: ownSheet})}}, St: {Theme, Settings: {get: () => system}},
     Config: {PACKAGE_VERSION: '51'}, global: {}, LoginManager: {}, LiveGreeterExport: class { disable() {} },
-    readGreeterTheme: () => ({}), cancelImage: cancellable => cancellable?.cancel(),
+    AccentPortal: TestAccentPortal, installAccentPortalFiles() {}, removeAccentPortalFiles() {},
+    syncAppColorIcons: async () => false, syncAdwaitaTint: async () => false,
+    whenStored: () => null, readGreeterTheme: () => ({}), cancelImage: cancellable => cancellable?.cancel(),
     watchStockSlideshow() {}, unwatchStockSlideshow() {}, removeReloadIconTheme() {}, setDynamicShell() {},
-    holdReducedMotion() {}, releaseReducedMotion() {}, getAppMotionSettings, repairMotionJournal,
+    holdReducedMotion() {}, releaseReducedMotion() {}, endApplyWaits() {}, expectSettingsAnswer() {}, getAppMotionSettings, repairMotionJournal,
     wantsLightShell: () => false,
     setShellVariant(light) { installedLight = light; }};
 for (const [, names, path] of source.matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/g)) {
@@ -121,26 +140,144 @@ for (const hue of [0, 140, 269, 359]) {
     const seed = 0xffb95870;
     const {roles: light} = buildScheme(seed, false, 'standard', 'standard');
     const {roles: dark} = buildScheme(seed, true, 'standard', 'standard');
-    const accent = nearestAccent(light.primary);
-    assert(accent !== nearestAccent(dark.primary), 'The seed has different nearest accents in its two palettes');
+    const accent = nearestAccent(deps.Hct.fromInt(light.primary));
+    assert(accent !== nearestAccent(deps.Hct.fromInt(dark.primary)), 'The seed has different nearest accents in its two palettes');
 
     const fixture = GLib.dir_make_tmp('andromeda-app-accent-XXXXXX');
     const directory = Gio.File.new_for_path(fixture);
+    const gtk4 = directory.get_child('gtk-4.0');
     const gtk3 = directory.get_child('gtk-3.0');
     const accents = [];
+    const reloads = [];
     const feature = new DynamicColorFeature({}, null);
     feature._current = () => true;
-    feature._gtkDirs = () => [directory.get_child('gtk-4.0'), gtk3];
-    feature._applyAppIcons = async (_inputs, value) => { accents.push(value); return false; };
-    feature._reloadRunningApps = () => {};
+    feature._gtkDirs = () => [gtk4, gtk3];
+    feature._applyAppIcons = async (_inputs, value, color) => {
+        accents.push(value);
+        feature._accentPortal.colors.push(color);
+        return false;
+    };
+    feature._reloadRunningApps = changes => reloads.push(changes);
     try {
         for (const gtk3Dark of [false, true]) {
-            await feature._applyApps(light, dark, {gtk3Dark, windowShape: false});
+            await feature._applyApps(light, dark, {gtk3Dark, windowShape: false, leftButtons: false});
             assert(await readText(gtk3.get_child(GTK_FILE)) === gtk3Css(gtk3Dark ? dark : light, gtk3Dark),
                 'GTK 3 CSS follows the selected scheme');
         }
         assert(accents.length === 2 && accents.every(value => value === accent), 'Both schemes use the light palette’s accent');
+        assert(feature._accentPortal.colors.join() === [light.primary, light.primary].join(),
+            'The portal receives the exact light primary in both schemes');
+
+        const inputs = {gtk3Dark: true, windowShape: true, leftButtons: false};
+        for (const leftButtons of [false, true, false]) {
+            const options = {leftButtons};
+            reloads.length = 0;
+            await feature._applyApps(light, dark, {...inputs, ...options});
+            for (const [dir, css] of [[gtk4, gtk4WindowCss(options)], [gtk3, gtk3WindowCss(true, options)]]) {
+                assert(await readText(dir.get_child(WINDOW_FILE)) === css, 'Both app sheets use the selected button side');
+                for (const file of WINDOW_GLYPH_FILES)
+                    assert(await readText(dir.get_child(file)) === windowGlyphSvg(file), `Writes ${file} beside the stylesheet`);
+            }
+            assert(reloads.length === 1 && reloads[0].gtk4Changed && !reloads[0].iconsChanged,
+                'A changed window sheet reloads running GTK 4 apps once');
+        }
+        await feature._applyApps(light, dark, inputs);
+        assert(reloads.length === 1, 'Reapplying identical shape files skips the GTK reload');
+        await feature._applyApps(light, dark, {...inputs, windowShape: false});
+        for (const dir of [gtk4, gtk3]) {
+            for (const file of [WINDOW_FILE, ...WINDOW_GLYPH_FILES])
+                assert(await readText(dir.get_child(file)) === null, `Disabling window shape deletes ${file}`);
+            assert(!(await readText(dir.get_child('gtk.css'))).includes(WINDOW_FILE), 'Disabling shape removes the window import');
+        }
+        assert(reloads.length === 2 && reloads[1].gtk4Changed, 'Removing the window sheets reloads running GTK 4 apps');
+        await feature._applyApps({...light, primary: 0xff777777}, dark, {...inputs, windowShape: false});
+        assert(accents.at(-1) === 'slate' && feature._accentPortal.colors.at(-1) === 0xff6f8396,
+            'The named and portal accents both use slate for low-chroma primaries');
+        const saturatedSlate = deps.Hct.from(244, 28, 55);
+        assert(saturatedSlate.chroma >= 16 && nearestAccent(saturatedSlate) === 'slate',
+            'The palette can also select the named slate accent by hue');
+        await feature._applyApps({...light, primary: saturatedSlate.toInt()}, dark, {...inputs, windowShape: false});
+        assert(feature._accentPortal.colors.at(-1) === saturatedSlate.toInt(),
+            'A chromatic primary near the named slate hue keeps its exact color');
     } finally {
+        Gio.Subprocess.new(['rm', '-rf', '--', fixture], Gio.SubprocessFlags.NONE).wait_check(null);
+    }
+}
+
+{
+    const fixture = GLib.dir_make_tmp('andromeda-accent-portal-lifecycle-XXXXXX');
+    const config = Gio.File.new_for_path(`${fixture}/config`);
+    const data = Gio.File.new_for_path(`${fixture}/data`);
+    const {get_user_config_dir: configDir, get_user_data_dir: dataDir} = GLib;
+    GLib.get_user_config_dir = () => config.get_path();
+    GLib.get_user_data_dir = () => data.get_path();
+    const signals = {disconnectObject() {}};
+    const settings = {...signals, apps: true, get_boolean(key) { return key === 'dynamic-color-apps' && this.apps; },
+        get_string: key => key === 'accent-color' ? settings.accent ?? 'green' : ''};
+    const extension = {_shuttingDown: false};
+    const {DynamicColorFeature: Feature} = loadColor(...Object.values({...deps, installAccentPortalFiles, removeAccentPortalFiles,
+        Main: {...deps.Main, sessionMode: signals, layoutManager: signals}, St: {...deps.St, Settings: {get: () => signals}}}));
+    const feature = new Feature(extension, settings);
+    Object.assign(feature, {_enabled: true, _seed: null, _interface: settings, _wmPreferences: settings,
+        _themeContext: {...signals, get_theme: () => ({})}, _publish: () => true,
+        _shellInputs: () => ({customHue: null}), _style: () => 'standard', _queueAppReach: async () => {}});
+    const portal = data.resolve_relative_path(ACCENT_PORTAL_FILE);
+    const override = data.resolve_relative_path(ACCENT_PORTAL_CONFIG);
+    try {
+        portal.make_directory_with_parents(null);
+        await feature._apply();
+        assert(!feature._accentPortal.active && await readText(override) === null, 'A failed install leaves the portal stopped');
+        portal.delete(null);
+        await feature._apply();
+        assert(feature._accentPortal.active && await readText(portal) && await readText(override),
+            'The next apply retries the install and starts the portal before a palette is ready');
+        settings.apps = false;
+        await feature._apply();
+        assert(!feature._accentPortal.active && await readText(portal) === null && await readText(override) === null,
+            'Turning app colors off drops the portal and removes its two files');
+        assert(feature._accentPortal.stoppedWith === 0xff3a944a, 'Stopping uses the current named desktop accent');
+        settings.apps = true;
+        await feature._apply();
+        settings.accent = 'brown';
+        settings.apps = false;
+        await feature._apply();
+        assert(feature._accentPortal.stoppedWith === 0xffb39169, 'Stopping knows Ubuntu’s own brown accent');
+        delete settings.accent;
+        settings.apps = true;
+        await feature._apply();
+        settings.apps = false;
+        feature._queueApply();
+        extension._shuttingDown = true;
+        await feature.whenIdle();
+        assert(!feature._accentPortal.active && await readText(portal) === null && await readText(override) === null,
+            'Queued app-off removal still runs after Shell shutdown starts');
+        for (const [shuttingDown, apps] of [[false, true], [true, true], [true, false]]) {
+            extension._shuttingDown = false;
+            settings.apps = feature._enabled = true;
+            await feature._apply();
+            assert(await readText(portal) && await readText(override), 'Both portal files exist before disable');
+            settings.apps = apps;
+            if (!apps)
+                feature._queueApply();
+            extension._shuttingDown = shuttingDown;
+            feature.disable();
+            extension._shuttingDown = true;
+            await feature.whenIdle();
+            const keep = shuttingDown && apps;
+            assert(!feature._accentPortal.active && Boolean(await readText(portal)) === keep &&
+                Boolean(await readText(override)) === keep,
+            `Disable keeps the portal files only during shutdown with app colors on (shutdown ${shuttingDown}, apps ${apps})`);
+        }
+        extension._shuttingDown = false;
+        settings.apps = feature._enabled = true;
+        await writeText(override, '[preferred]\ndefault=gnome;\n');
+        await feature._apply();
+        override.delete(null);
+        await feature._apply();
+        assert(!feature._accentPortal.active && await readText(portal) === null, 'The next apply does not retry after an unowned config');
+    } finally {
+        GLib.get_user_config_dir = configDir;
+        GLib.get_user_data_dir = dataDir;
         Gio.Subprocess.new(['rm', '-rf', '--', fixture], Gio.SubprocessFlags.NONE).wait_check(null);
     }
 }
@@ -269,6 +406,19 @@ function computed(actor, sheet) {
 }
 const actor = (classes, parent = null, id = null, type = null) => ({classes: new Set(classes.split(' ')), parent, id, type});
 
+function assertStashFocusRings(parent, sheet, accent) {
+    for (const target of [actor('chromeos-tote-row test-focus', parent),
+        actor('chromeos-tote-action test-focus', actor('chromeos-tote-row', parent)),
+        actor('chromeos-tote-action test-focus', actor('chromeos-tote-capture', parent)),
+        actor('chromeos-tote-download-action test-focus', parent),
+        actor('popup-menu-item chromeos-tote-item-action test-focus', actor('chromeos-tote-item-menu', parent))]) {
+        const style = computed(target, sheet);
+        assert(style['background-color'] && style['background-color'] !== 'transparent' &&
+            style['box-shadow'] === `inset 0 0 0 2px ${accent}`,
+        `${[...target.classes]} paints its inset focus ring on a background`);
+    }
+}
+
 for (const light of [false, true]) {
     const greeter = rules(greeterStylesheet(read('stylesheet.css'), light));
     const panel = actor('login-screen andromeda-compact', actor('andromeda-runtime'), 'panel');
@@ -279,8 +429,45 @@ for (const light of [false, true]) {
 const seed = 0xff408b40;
 const fallback = read('stylesheet.css');
 
+function assertIconHoverRules(sheet, label) {
+    const removed = new Map([
+        ['andromeda-drawer-app', /:(hover|active)\b/],
+        ['andromeda-desktop-item', /:(hover|active)\b/],
+        ['andromeda-desktop-folder-app', /:hover\b/],
+        ['andromeda-taskbar-app', /:(hover|active)\b/],
+        ['andromeda-taskbar-window', /:(hover|active)\b/],
+        ['andromeda-taskbar-overflow', /:(hover|active)\b/],
+    ]);
+    for (const [name, state] of removed) {
+        const part = new RegExp(`\\.${name}(?![\\w-])`);
+        assert(!sheet.some(({selector}) => selector.split(/\s+/).some(token => part.test(token) && state.test(token))),
+            `${label} removes the ${name} state selectors`);
+    }
+    for (const [part, property] of [
+        ['.andromeda-drawer-app:focus', 'background-color'],
+        ['.andromeda-drawer-app:focus', 'box-shadow'],
+        ['.andromeda-drawer-result:hover', 'background-color'],
+        ['.andromeda-drawer-result:active', 'background-color'],
+        ['.andromeda-desktop-item:selected', 'background-color'],
+        ['.andromeda-desktop-item:focus .andromeda-desktop-focus-ring', 'border-color'],
+        ['.andromeda-desktop-folder-app:focus', 'background-color'],
+        ['.andromeda-taskbar-app:focus', 'box-shadow'],
+        ['.andromeda-taskbar-app:drop', 'box-shadow'],
+        ['.andromeda-taskbar-window.window-focused', 'background-color'],
+        ['.andromeda-taskbar-overflow', '-overflow-ring-color'],
+        ['.andromeda-taskbar-overflow', '-overflow-dot-color'],
+        ['.andromeda-taskbar-launcher:hover .andromeda-taskbar-launcher-pill', 'background-color'],
+        ['.andromeda-taskbar-desk-pill:hover .andromeda-taskbar-desk-hover', 'background-color'],
+        ...['hover', 'active', 'selected'].map(state =>
+            [`.andromeda-desktop-item-widget:${state} .andromeda-desktop-widget-surface`, 'background-color']),
+    ]) {
+        assert(sheet.some(({selector, declarations}) => selector.endsWith(part) && declarations[property] &&
+            declarations[property] !== 'transparent'), `${label} keeps ${property} for ${part}`);
+    }
+}
+
 {
-    const feature = new DynamicColorFeature({uuid: 'fixture'}, null);
+    const feature = new DynamicColorFeature({uuid: 'fixture', _features: new Map()}, null);
     const seed = 0xff327f0e;
     const light = buildScheme(seed, false, 'standard', 'standard');
     const dark = buildScheme(seed, true, 'standard', 'standard');
@@ -288,6 +475,7 @@ const fallback = read('stylesheet.css');
         'andromeda-menus-light', 'andromeda-quick-switch-light', 'andromeda-taskbar-light',
         'andromeda-themed-icons-light', 'andromeda-widget-light', 'chromeos-calendar-light'];
     const staticRules = rules(fallback);
+    assertIconHoverRules(staticRules, 'The fallback stylesheet');
     const ownCss = fallback + '\n.andromeda-widget-light, .andromeda-widget-light-test { padding: 1px; }';
     const inputs = {seed, shellStyle: 'standard', contrast: 'standard', config: {}};
     for (const palette of [light, dark]) {
@@ -311,6 +499,7 @@ const fallback = read('stylesheet.css');
         assert(!parsed.some(({selector}) => /\.andromeda-static-(light|dark)\b/.test(selector)),
             'The session sheet omits static selectors in both variants');
         const generatedRules = [...rules(result.value.shell), ...parsed];
+        assertIconHoverRules(generatedRules, `The generated ${palette.scheme.isDark ? 'dark' : 'light'} stylesheet`);
         for (const name of lightClasses) {
             const pattern = new RegExp(`\\.${name}(?![\\w-])`);
             const hasClass = ({selector}) => pattern.test(selector);
@@ -338,7 +527,7 @@ const fallback = read('stylesheet.css');
     }
 
     const stock = root.get_child('stock.css');
-    const other = root.get_child('other.css');
+    const other = root.resolve_relative_path('tools/andromeda-test/stylesheet.css');
     const application = root.get_child('application.css');
     const set = {...shellSet({id: 'a'.repeat(64), variant: 'dark', dots: []}), shell: ownSheet};
     const contrast = root.get_child('high-contrast.css');
@@ -402,6 +591,29 @@ const fallback = read('stylesheet.css');
     } finally {
         unreadableSheet = null;
     }
+
+    for (const difference of [null, 'default stylesheet', 'custom stylesheet order', 'installed theme']) {
+        const previous = new Theme({application_stylesheet: application, default_stylesheet: stock});
+        for (const file of difference === 'custom stylesheet order' ? [ownSheet, other] : [other, ownSheet])
+            previous.load_stylesheet(file);
+        theme = previous;
+        Object.assign(feature, {_installedTheme: difference === 'installed theme' ? previous : null,
+            _installedSet: set, _shellReload: previous, _shellKey: 'previous'});
+        feature._readyThemes.set('dark', {theme: previous, set});
+        feature._preparedSets.clear();
+        installedLight = false;
+        const before = themesBuilt;
+        const defaultSheet = difference === 'default stylesheet' ? contrast : stock;
+        assert(feature._publish(null, defaultSheet), 'Publishing the raw theme succeeds');
+        assert(themesBuilt - before === Number(!!difference) && (theme === previous) === !difference,
+            `Raw fallback only builds a theme for a mismatch (${difference ?? 'no mismatch'})`);
+        assert(feature._liveTheme === theme && feature._sameSheets(feature._liveSheets, [other, ownSheet]) &&
+            theme.default_stylesheet.equal(defaultSheet) && theme.application_stylesheet.equal(application) &&
+            installedLight === null && feature._installedTheme === (difference ? theme : null) &&
+            feature._installedSet === null && feature._shellReload === null && feature._shellKey === null &&
+            !feature._installing && !feature._readyThemes.size && feature._preparedSets.get('dark') === set,
+        'The raw fallback updates all publication state, including when it reuses the live theme');
+    }
 }
 
 async function assertReadyThemes(fixture) {
@@ -454,7 +666,7 @@ async function assertReadyThemes(fixture) {
         wantsLightShell: () => wanted === 'light',
     };
     const {DynamicColorFeature: Feature, shellSet: makeSet, stockIdentity} = loadColor(...Object.values(fixtureDeps));
-    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}};
+    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}, _features: new Map()};
     const makeTheme = (file, sheets, app = application) => {
         const theme = new Theme({default_stylesheet: file, application_stylesheet: app});
         for (const sheet of sheets)
@@ -484,6 +696,21 @@ async function assertReadyThemes(fixture) {
         ...feature._shellInputs(), generation: feature._applyGeneration,
     }, isLight, cancellable);
     try {
+        const missing = write('missing.css', '.missing { color: red; }');
+        open('user', [other, missing, ownSheet]);
+        const previous = stage.get_theme();
+        assert(feature._publish(null, stock.light) && stage.get_theme() === previous,
+            'The live theme is reusable while all its custom sheets are readable');
+        missing.delete(null);
+        unreadableSheet = missing;
+        try {
+            assert(feature._publish(null, stock.light) && stage.get_theme() !== previous &&
+                feature._sameSheets(stage.get_theme().get_custom_stylesheets(), [other, ownSheet]),
+            'A custom sheet that became unreadable is dropped instead of reusing the live theme');
+        } finally {
+            unreadableSheet = null;
+        }
+        await close();
         open();
         const directory = `${fixture}/andromeda`;
         const snapshot = `${directory}/dynamic-color`;
@@ -501,6 +728,58 @@ async function assertReadyThemes(fixture) {
             GLib.file_set_contents(set.extension.get_path(), css);
         }
         const darkManifest = write('andromeda/dynamic-color/dynamic-color-dark.json', JSON.stringify(sets.dark.data));
+
+        const requests = [];
+        const pacer = {collectAtIdle(canCollect, done) {
+            const request = {canCollect, done, cancelled: false};
+            requests.push(request);
+            return () => { request.cancelled = true; };
+        }};
+        const pacing = {pacer};
+        extension._features.set('gc-pacing', pacing);
+        assert(feature._publish(null, stock.light) && stage.calls.length === 0 && requests.length === 0,
+            'Leaving the live theme in place does not request a collection');
+        assert(feature._publish(sets.light, sets.light.shell) && stage.calls.length === 1 &&
+            requests.length === 1 && requests[0].canCollect(), 'A theme swap requests one idle collection');
+        assert(feature._publish(null, stock.light) && stage.calls.length === 2 && requests.length === 1,
+            'A second swap shares the pending collection');
+        requests[0].done();
+        feature._publish(sets.light, sets.light.shell);
+        assert(requests.length === 2, 'A later swap can request another collection after completion');
+        requests[1].done(true);
+        assert(!feature._collectCancel && !requests[1].cancelled, 'Pacer shutdown clears the request without a fallback');
+        pacing.pacer = null;
+        feature._publish(null, stock.light);
+        extension._features.delete('gc-pacing');
+        feature._publish(sets.light, sets.light.shell);
+        assert(requests.length === 2 && !feature._collectCancel, 'Swaps work with a missing or disabled pacer');
+        pacing.pacer = {collectAtIdle: () => null};
+        extension._features.set('gc-pacing', pacing);
+        assert(feature._publish(null, stock.light) && !feature._collectCancel, 'A pacer that declines the request is harmless');
+        feature._publish(sets.light, sets.light.shell);
+        pacing.pacer = pacer;
+        await prepare(false);
+        assert(feature._readyThemes.has('dark') && requests.length === 3,
+            'Preparing the opposite theme requests collection without swapping');
+        requests[2].done(false);
+        await prepare(false);
+        assert(requests.length === 3, 'Reusing a ready theme does not request a collection');
+        Object.assign(feature, {_findShellSet: () => null, _ownIdentity: async () => null,
+            _extractSeed: async () => ({seed: 1, wallpaper: sets.dark.data.wallpaper}),
+            _buildShell: async () => ({}), _writeShellSet: async () => {
+                assert(requests.length === 4, 'Building the CSS requests collection before writing it');
+                return sets.dark;
+            }});
+        system.high_contrast = true;
+        await prepare(false);
+        assert(requests.length === 4, 'Preparation also requests collection when it generates CSS and returns early');
+        await close();
+        feature._queueCollect();
+        assert(requests.length === 4 && requests[3].cancelled && feature._collectCancel === null,
+            'Disabling cancels the pending request and stops further requests');
+        extension._features.delete('gc-pacing');
+        open();
+
         const warm = async () => {
             assert(feature._publish(sets.light, sets.light.shell), 'The initial generated theme is verified and installed');
             stage.calls.length = priorities.length = 0;
@@ -718,6 +997,9 @@ function assertTaskbarLabels(sheet, light, colors, tag) {
     const button = actor('andromeda-taskbar-app andromeda-taskbar-window', bar);
     const label = actor('andromeda-taskbar-window-label', button);
     const line = actor('andromeda-taskbar-indicator', button);
+    const ringClass = 'andromeda-taskbar-launch-ring';
+    const titledRingClass = `${ringClass} andromeda-taskbar-launch-ring-titled`;
+    const titledRing = actor(titledRingClass, button);
     const tone = color => deps.lstarFromArgb(parseInt(color.slice(1), 16));
     const contrast = (fg, bg) => deps.Contrast.ratioOfTones(tone(fg), tone(bg));
     for (const [color, weight, indicator] of [
@@ -731,6 +1013,8 @@ function assertTaskbarLabels(sheet, light, colors, tag) {
             `${tag}: taskbar label weight ${weight} keeps 4.5:1 contrast on ${bg}`);
         assert(stroke.width === '24px' && stroke['background-color'] === indicator,
             `${tag}: taskbar line at weight ${weight} keeps its allocation and uses its state color`);
+        assert(computed(titledRing, sheet).color === colors.accent,
+            `${tag}: the titled ring keeps the focused line color at weight ${weight}`);
     }
     const fill = computed(button, sheet)['background-color'];
     assert(fill === colors.fill && contrast(colors.active, fill) >= 4.5,
@@ -739,9 +1023,17 @@ function assertTaskbarLabels(sheet, light, colors, tag) {
     const minimized = computed(line, sheet);
     assert(minimized.width === '24px' && minimized['background-color'] === colors.outline,
         `${tag}: minimized labeled line keeps its allocation and outline color`);
-    const iconOnly = computed(actor('andromeda-taskbar-indicator', actor('andromeda-taskbar-app', bar)), sheet);
+    const appButton = actor('andromeda-taskbar-app', bar);
+    const iconOnly = computed(actor('andromeda-taskbar-indicator', appButton), sheet);
     assert(iconOnly.width === '12px' && iconOnly['background-color'] === colors.icon,
         `${tag}: running icon-only line keeps its width and color`);
+    assert(computed(actor(ringClass, appButton), sheet).color === colors.icon,
+        `${tag}: the combined ring matches the running line`);
+    assert(computed(actor(titledRingClass, appButton), sheet).color === colors.accent,
+        `${tag}: a closed app in titles mode starts with the focused line color`);
+    const overflow = actor('andromeda-taskbar-app andromeda-taskbar-overflow', bar);
+    assert(computed(actor(titledRingClass, overflow), sheet).color === colors.accent,
+        `${tag}: a titled launch in the overflow uses the focused line color`);
 }
 assertTaskbarLabels(fallbackRules, false, {surface: '#222129', label: '#cac5ce', active: '#e8def8', fill: '#4a4458',
     outline: '#939099', accent: '-st-accent-color', icon: '#e2bada'}, 'static dark');
@@ -816,6 +1108,43 @@ for (const isDark of [false, true]) {
         .replaceAll('.andromeda-runtime', scope))), `${variant} fallback matches the generated Google Blue keyboard rules`);
 }
 
+for (const [isDark, frame, toolbar, field] of [
+    [false, '#ffdbc8', '#fff8f5', '#faebe4'],
+    [true, '#301b0d', '#4f3626', '#684c3b'],
+]) {
+    const {roles} = buildScheme(4293835419, isDark, 'standard', 'standard');
+    const mode = isDark ? 'dark' : 'light';
+    assert(deps.hexFromArgb(roles.chromiumFrame) === frame, `${mode} brown Chromium tab strip is ${frame}`);
+    assert(deps.hexFromArgb(roles.chromiumToolbar) === toolbar, `${mode} brown Chromium toolbar is ${toolbar}`);
+    assert(deps.hexFromArgb(roles.chromiumField) === field, `${mode} brown Chromium address bar is ${field}`);
+}
+
+function assertChromiumSelectionContrast({onSurface, chromiumSelection}, variant) {
+    const {Contrast, lstarFromArgb} = deps;
+    const ratio = Contrast.ratioOfTones(lstarFromArgb(onSurface), lstarFromArgb(chromiumSelection));
+    assert(ratio >= 4.5, `${variant} Chromium selection keeps at least 4.5:1 contrast with onSurface ink (got ${ratio.toFixed(2)})`);
+}
+
+function assertGtk4ChromiumSelectionContrast(selection, palette, inks, mode) {
+    const adaptiveFill = /^color-mix\(in srgb, (#[a-f0-9]{6}) (\d+)%, hsl\(from currentColor 0 0 calc\((\d+) - l \* ([\d.]+)\)\)\)$/;
+    const match = selection?.['background-color'].match(adaptiveFill);
+    assert(selection?.color === 'inherit' && match?.[1] === palette,
+        `GTK 4 ${mode} Chromium selection follows its parent text ink and keeps the primary tint`);
+    const [, , tintPercent, highlight, slope] = match;
+    const channels = color => color.slice(1).match(/../g).map(channel => parseInt(channel, 16));
+    for (const [state, ink] of inks) {
+        const rgb = channels(ink);
+        const lightness = (Math.max(...rgb) + Math.min(...rgb)) / 5.1;
+        const gray = (highlight - lightness * slope) * 2.55;
+        const tint = tintPercent / 100;
+        const fill = channels(palette).reduce((argb, channel) =>
+            (argb << 8) | Math.round(channel * tint + gray * (1 - tint)), 0xff);
+        const {Contrast, lstarFromArgb} = deps;
+        const ratio = Contrast.ratioOfTones(lstarFromArgb(fill), lstarFromArgb(parseInt(ink.slice(1), 16)));
+        assert(ratio >= 4.5, `GTK 4 ${mode} Chromium selection with ${state} ink is ${ratio.toFixed(2)}:1`);
+    }
+}
+
 {
     const olive = 0xff233b03;
     const light = buildScheme(olive, false, 'standard', 'standard');
@@ -824,6 +1153,7 @@ for (const isDark of [false, true]) {
     const darkCss = darkMedia?.match(/^\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*$/)?.[1];
     assert(darkCss, 'GTK 4 CSS wraps the dark palette in a dark media query');
     const tone = color => deps.lstarFromArgb(parseInt(color.slice(1), 16));
+    const selectionSelector = '.background.chromium textview.view text selection';
     for (const isDark of [false, true]) {
         const mode = isDark ? 'dark' : 'light';
         const {sidebar, page, card, secondary, dialog, popover, overview, ink} = isDark
@@ -831,54 +1161,73 @@ for (const isDark of [false, true]) {
                 dialog: '#23271d', popover: '#23271d', overview: '#181b13', ink: '#e4e7d7'}
             : {sidebar: '#edefe2', page: '#fafaf0', card: '#ffffff', secondary: '#f3f5e9',
                 dialog: '#e7eadb', popover: '#edefe2', overview: '#edefe2', ink: '#303429'};
-        const {scheme, roles} = isDark ? dark : light;
+        const {roles} = isDark ? dark : light;
         const bright = isDark ? card : page;
         assert(deps.hexFromArgb(roles.surfaceContainer) === overview, `${mode} olive surfaceContainer is ${overview}`);
         assert(deps.hexFromArgb(roles.surfaceBright) === bright, `${mode} olive surfaceBright is ${bright}`);
         const gtk4Rules = rules(isDark ? darkCss : lightCss);
         const gtk4 = gtk4Rules.find(({selector}) => selector === ':root')?.declarations;
-        const chromium = gtk4Rules.find(({selector}) => selector === '.background.chromium textview.view')?.declarations;
-        const chromiumRole = isDark ? 'surfaceContainerLow' : 'surfaceContainerHigh';
-        const chromiumColor = isDark ? '#12140e' : '#e7eadb';
-        assert(chromium?.['background-color'] === chromiumColor && deps.hexFromArgb(roles[chromiumRole]) === chromiumColor,
-            `GTK 4 ${mode} Chromium text fields use ${chromiumRole} (${chromiumColor})`);
-        const chromiumHeaderbar = gtk4Rules.find(({selector}) => selector === '.background.chromium headerbar')?.declarations;
-        const chromiumHeaderbarColor = chromiumHeaderbar?.['background-color'];
-        const frameTone = isDark ? 30 : 90;
-        const frameColor = isDark ? '#3b4c25' : '#d0ecab';
-        assert(chromiumHeaderbarColor === frameColor &&
-            chromiumHeaderbarColor === deps.hexFromArgb(scheme.primaryPalette.tone(frameTone)),
-        `GTK 4 ${mode} Chromium tab strip uses primary tone ${frameTone} (${frameColor})`);
-        assert(chromiumHeaderbarColor !== gtk4?.['--window-bg-color'],
-            `GTK 4 ${mode} Chromium tab strip differs from the window background`);
-        assert(chromiumHeaderbarColor !== chromium?.['background-color'],
-            `GTK 4 ${mode} Chromium tab strip differs from the location bar`);
-        assert(chromiumHeaderbar?.['background-image'] === 'none',
-            `GTK 4 ${mode} Chromium tab strip clears the headerbar gradient`);
+        const menuColor = isDark ? sidebar : page;
+        const gtk4Menu = gtk4Rules.find(({selector}) => selector === '.background.chromium popover.background.menu contents');
+        assert(gtk4Menu?.declarations['background-color'] === menuColor && gtk4Menu.declarations['background-image'] === 'none',
+            `GTK 4 ${mode} Chromium menus use ${menuColor} and clear the theme background image`);
+        const frameColor = isDark ? '#1a220f' : '#dce7c8';
+        // Chromium samples toolbar ink from a plain label: it follows the toolbar, not a High Contrast light fallback.
+        const toolbarInk = gtk4Rules.find(({selector}) => selector === 'window.background.chromium:not(.popup) > label:not(:disabled):not(.link)')?.declarations.color;
+        assert(toolbarInk === deps.hexFromArgb(roles.onSurface) &&
+            deps.Contrast.ratioOfTones(tone(toolbarInk), deps.lstarFromArgb(roles.chromiumToolbar)) >= 4.5,
+        `GTK 4 ${mode} Chromium toolbar label uses onSurface with at least 4.5:1`);
+        const gtk4Selection = gtk4Rules.find(({selector}) => selector === selectionSelector)?.declarations;
+        const selectionColor = deps.hexFromArgb((isDark ? dark : light).scheme.primaryPalette.tone(isDark ? 30 : 90));
+        const selectionInk = deps.hexFromArgb(roles.onSurface);
+        assertGtk4ChromiumSelectionContrast(gtk4Selection, selectionColor, [
+            ['themed', selectionInk],
+            ['light GTK, focused', '#000000'],
+            ['light GTK, backdrop', '#333333'],
+            ['dark GTK, focused', '#ffffff'],
+            ['dark GTK, backdrop', '#dddddd'],
+        ], mode);
+        assertChromiumSelectionContrast(roles, mode);
         const headerbarInk = gtk4?.['--headerbar-fg-color'];
         assert(headerbarInk === deps.hexFromArgb(roles.onSurface) &&
-            deps.Contrast.ratioOfTones(tone(headerbarInk), tone(chromiumHeaderbarColor)) >= 4.5,
+            deps.Contrast.ratioOfTones(tone(headerbarInk), tone(frameColor)) >= 4.5,
         `GTK 4 ${mode} Chromium tab strip keeps at least 4.5:1 contrast with onSurface ink`);
+        // Chromium can keep the light base theme under the dark strip, so the strip names its own ink.
+        const stripInk = selector => gtk4Rules.find(rule => rule.selector === selector && rule.declarations.color)?.declarations.color;
+        for (const part of ['headerbar', 'headerbar label', 'windowcontrols > button']) {
+            assert(stripInk(`.background.chromium ${part}`) === headerbarInk,
+                `GTK 4 ${mode} Chromium ${part} uses onSurface`);
+        }
+        assert(stripInk('.background.chromium windowcontrols > button:backdrop') === `color-mix(in srgb, ${headerbarInk} 50%, transparent)`,
+            `GTK 4 ${mode} Chromium window buttons dim when the window is unfocused`);
+        for (const [state, percent] of [['hover', 8], ['active', 16]]) {
+            const fill = gtk4Rules.find(({selector}) =>
+                selector === `.background.chromium windowcontrols > button:${state} > image`)?.declarations.background;
+            assert(fill === `color-mix(in srgb, currentColor ${percent}%, transparent)`,
+                `GTK 4 ${mode} Chromium window button ${state} fill follows its ink`);
+        }
         const gtk3Sheet = gtk3Css(roles, isDark);
         const defineColor = /^@define-color (\w+) (#[0-9a-f]{6});$/gm;
         const gtk3 = Object.fromEntries([...gtk3Sheet.matchAll(defineColor)]
             .map(([, name, color]) => [name, color]));
         const gtk3Rules = rules(gtk3Sheet.replace(defineColor, ''));
-        const gtk3Chromium = gtk3Rules.find(({selector}) => selector === '.background.chromium textview.view')?.declarations;
-        const gtk3ChromiumColor = gtk3Chromium?.['background-color'];
-        assert(gtk3ChromiumColor === chromiumColor && gtk3ChromiumColor === chromium?.['background-color'],
-            `GTK 3 ${mode} Chromium text fields match the GTK 4 color (${chromiumColor})`);
-        assert(gtk3ChromiumColor !== gtk3.window_bg_color,
-            `GTK 3 ${mode} Chromium location bar differs from the window background`);
-        const gtk3Headerbar = gtk3Rules.find(({selector}) => selector === '.background.chromium headerbar')?.declarations;
-        const gtk3HeaderbarColor = gtk3Headerbar?.['background-color'];
-        assert(gtk3HeaderbarColor === deps.hexFromArgb(scheme.primaryPalette.tone(frameTone)) &&
-            gtk3HeaderbarColor === chromiumHeaderbarColor,
-        `GTK 3 ${mode} Chromium tab strip matches the GTK 4 primary tone ${frameTone} (${frameColor})`);
-        assert(gtk3HeaderbarColor !== gtk3.window_bg_color,
-            `GTK 3 ${mode} Chromium tab strip differs from the window background`);
-        assert(gtk3Headerbar?.['background-image'] === 'none',
-            `GTK 3 ${mode} Chromium tab strip clears the headerbar gradient`);
+        const gtk3Menu = gtk3Rules.find(({selector}) => selector === '.background.chromium menu.chromium');
+        assert(gtk3Menu?.declarations['background-color'] === menuColor && gtk3Menu.declarations['background-image'] === 'none',
+            `GTK 3 ${mode} Chromium menus use ${menuColor} and clear the theme background image`);
+        for (const [selector, fill] of [
+            ['.background.chromium headerbar', frameColor],
+            ['window.background.chromium:not(.popup)', isDark ? '#353f28' : page],
+            ['.background.chromium textview.view', isDark ? '#4c563e' : '#eeeee5'],
+        ]) {
+            for (const [version, sheet] of [[3, gtk3Rules], [4, gtk4Rules]]) {
+                const style = sheet.find(rule => rule.selector === selector)?.declarations;
+                assert(style?.['background-color'] === fill && style['background-image'] === 'none',
+                    `GTK ${version} ${mode} ${selector} samples a solid ${fill}`);
+            }
+        }
+        const gtk3Selection = gtk3Rules.find(({selector}) => selector === selectionSelector)?.declarations;
+        assert(gtk3Selection?.['background-color'] === selectionColor && gtk3Selection.color === selectionInk,
+            `GTK 3 ${mode} Chromium selection matches the GTK 4 background and ink`);
         const backgrounds = {
             'window-bg': page, 'view-bg': page, 'headerbar-bg': page, 'headerbar-backdrop': page,
             'sidebar-bg': sidebar, 'sidebar-backdrop': sidebar, 'popover-bg': popover,
@@ -910,6 +1259,7 @@ for (const isDark of [false, true]) {
                 const variant = `${style} ${contrast} ${isDark ? 'dark' : 'light'}`;
                 assert(scheme.specVersion === '2025' && scheme.platform === 'phone' && scheme.contrastLevel === level,
                     `${variant} uses the 2025 phone scheme at contrast ${level}`);
+                assertChromiumSelectionContrast(roles, variant);
                 for (const role of ROLES) {
                     const color = roles[role];
                     assert(Number.isInteger(color) && (color >>> 24) === 0xff, `${variant} resolves ${role} to opaque ARGB`);
@@ -978,7 +1328,60 @@ function assertWindowPopupParts(previews, quickSwitch, sheet, {panel, tile, text
     assert((surface['border-color'] ?? surface.border?.replace(/^1px solid /, '')) === divider,
         'Quick Switch uses the popup divider for its stroke');
 }
-const popupFallbacks = rules(fallback.replace(/:(active|checked|hover|focus|small-hover|small-active)\b/g, '.test-$1'));
+function assertClipboardColors(sheet, clipboard, stash, transparent, tag) {
+    const fill = target => computed(target, sheet)['background-color'];
+    const stashRow = actor('chromeos-tote-row', stash);
+    const fileIcon = actor('chromeos-tote-file-icon', actor('chromeos-tote-content', stashRow));
+    const empty = actor('andromeda-clipboard-empty', clipboard);
+    assert(fill(empty) === fill(stashRow) && fill(actor('andromeda-clipboard-empty-icon', empty)) === fill(fileIcon),
+        `${tag}: Clipboard's empty tile and icon match Stash's resting colors`);
+    for (const [state, stashState] of [['', ''], ['test-hover', 'test-hover'], ['test-highlighted', 'test-focus'],
+        ['test-active', 'test-active'], ['test-hover test-active', 'test-hover test-active'],
+        ['test-highlighted test-active', 'test-focus test-active']]) {
+        const row = actor(`andromeda-clipboard-row ${state}${state ? ' test-actions' : ''}`, clipboard);
+        const comparedRow = actor(`chromeos-tote-row ${stashState}`, stash);
+        const rowFill = fill(comparedRow);
+        const iconFill = fill(actor('chromeos-tote-file-icon', actor('chromeos-tote-content', comparedRow)));
+        assert(fill(row) === rowFill && ['lead', 'number', 'newest'].every(name =>
+            fill(actor(`andromeda-clipboard-${name}`, row)) === iconFill),
+        `${tag}: Clipboard's ${state || 'resting'} row and icon fills match Stash`);
+        if (state) {
+            const ltr = computed(actor('andromeda-clipboard-fade', row), sheet);
+            const rtl = computed(actor('andromeda-clipboard-fade test-rtl', row), sheet);
+            assert(fill(actor('andromeda-clipboard-actions', row)) === rowFill &&
+                ltr['background-gradient-end'] === rowFill && rtl['background-gradient-start'] === rowFill &&
+                ltr['background-gradient-start'] === transparent(rowFill) && rtl['background-gradient-end'] === transparent(rowFill),
+            `${tag}: Clipboard's ${state} strip and both fade directions use the row color`);
+        }
+    }
+}
+const popupFallbacks = rules(fallback.replace(/:(active|checked|hover|focus|drag-hover|small-hover|small-active|actions|highlighted|rtl)\b/g, '.test-$1'));
+function assertNotificationGroupPaint(sheet, menu, card, hover, pressed, tag) {
+    const group = actor('andromeda-notification-group', menu);
+    const child = actor('message andromeda-notification test-hover', group);
+    const fill = target => computed(target, sheet)['background-color'];
+    assert(fill(group) === card && fill(child) === 'transparent', `${tag}: the collapsed group paints its card`);
+    group.classes.add('test-hover');
+    group.classes.add('andromeda-notification-hover');
+    assert(fill(group) === hover && fill(child) === 'transparent', `${tag}: only the collapsed group paints hover`);
+    group.classes.add('test-active');
+    group.classes.add('andromeda-notification-active');
+    child.classes.add('test-active');
+    assert(fill(group) === pressed && fill(child) === 'transparent', `${tag}: only the collapsed group paints the press`);
+
+    group.classes.add('andromeda-notification-group-expanded');
+    child.classes.add('andromeda-notification-row');
+    const header = actor('message-group-header test-hover test-active', group);
+    const sibling = actor('message andromeda-notification andromeda-notification-row', group);
+    assert(fill(group) === 'transparent' && fill(child) === pressed && fill(header) === card && fill(sibling) === card,
+        `${tag}: native active on a hovered row paints only that row`);
+    child.classes.delete('test-active');
+    assert(fill(group) === 'transparent' && fill(header) === card && fill(sibling) === card && fill(child) === hover,
+        `${tag}: only the hovered row paints hover, even if group state classes are still held`);
+    child.classes.add('andromeda-notification-active');
+    assert(fill(child) === pressed && fill(header) === card && fill(sibling) === card,
+        `${tag}: the pressed row paints above hover without tinting its header or sibling`);
+}
 const snippetFallback = actor('quick-insert-snippet-editor high-contrast', actor('quick-insert-sheet'));
 const snippetFallbackField = computed(actor('quick-insert-snippet-entry quick-insert-snippet-field test-focus', snippetFallback),
     popupFallbacks);
@@ -1011,8 +1414,8 @@ for (const light of [false, true]) {
     const owned = actor('andromeda-owned-menu', menu);
     const qs = actor('popup-menu-content quick-settings', owned);
     const notification = actor('popup-menu-content chromeos-notifications-menu', owned);
-    const stash = actor('popup-menu-content chromeos-tote-menu', owned);
-    const clipboard = actor('popup-menu-content chromeos-clipboard-card', owned);
+    const stash = actor('popup-menu-content andromeda-menu-panel chromeos-tote-menu', owned);
+    const clipboard = actor('popup-menu-content andromeda-menu-panel andromeda-clipboard-panel', owned);
     const power = actor('andromeda-qs-power-menu', owned);
     const [previews, quickSwitch] = windowPopups(light, menu);
     const surfaces = [qs, notification, stash, clipboard, actor('popup-menu-content andromeda-unified-menu', owned),
@@ -1034,9 +1437,7 @@ for (const light of [false, true]) {
         computed(checkedIcon, popupFallbacks)['background-color'] === '-st-accent-color',
     'Dual-target icons use the neutral icon container and the checked accent');
     const menuButton = actor('quick-toggle-menu-button', dual);
-    for (const target of [toggle, menuButton, actor('andromeda-notification-group', notification),
-        actor('chromeos-tote-row', stash), actor('chromeos-clipboard-row', clipboard),
-        actor('chromeos-clipboard-clear', clipboard)]) {
+    for (const target of [toggle, menuButton]) {
         const fill = () => computed(target, popupFallbacks)['background-color'];
         assert(fill() === tile, `${[...target.classes]} uses the neutral tile`);
         target.classes.add('test-hover');
@@ -1044,6 +1445,50 @@ for (const light of [false, true]) {
         target.classes.add('test-active');
         assert(fill() === pressed, `${[...target.classes]} uses the neutral pressed fill`);
     }
+    const cardHover = layer(tile, ink, 0.11);
+    assertNotificationGroupPaint(popupFallbacks, notification, tile, cardHover, pressed, `${mode} fallback`);
+    const card = actor('message andromeda-notification test-hover', menu);
+    assert(computed(card, popupFallbacks)['background-color'] === cardHover, `${mode}: static standalone card hover uses 11%`);
+    card.classes.add('test-active');
+    assert(computed(card, popupFallbacks)['background-color'] === pressed, `${mode}: static standalone card press wins over hover`);
+    const stashRow = actor('chromeos-tote-row', stash);
+    const capture = actor('chromeos-tote-capture', stash);
+    const outline = actor('chromeos-tote-outline', capture);
+    const restingOutline = computed(outline, popupFallbacks);
+    assert(restingOutline.border === '1px solid rgba(227, 227, 227, 0.14)' &&
+        restingOutline['border-color'] === (light ? 'rgba(31, 31, 31, 0.18)' : undefined) && !restingOutline['box-shadow'],
+    `Stash's ${mode} capture outline uses a real 1px border`);
+    capture.classes.add('test-focus');
+    const focusedOutline = computed(outline, popupFallbacks);
+    assert(focusedOutline['border-width'] === '2px' && focusedOutline['border-color'] === '-st-accent-color' &&
+        !focusedOutline['box-shadow'], `Stash's ${mode} capture focus widens the border and uses the accent`);
+    assertStashFocusRings(stash, popupFallbacks, '-st-accent-color');
+    const stashTile = light ? '#e2e2e2' : '#474747';
+    const stashHover = `st-mix(${stashTile}, ${ink}, 92%)`;
+    const stashIcon = light ? '#EBEBEB' : `st-mix(${stashTile}, ${ink}, 85%)`;
+    const fileIcon = actor('chromeos-tote-file-icon', actor('chromeos-tote-content', stashRow));
+    const stashMenu = light ? stashIcon : `st-mix(${stashIcon}, ${ink}, 92%)`;
+    const fill = target => computed(target, popupFallbacks)['background-color'];
+    assert(fill(stashRow) === stashTile && fill(actor('chromeos-tote-capture', stash)).toLowerCase() === stashTile,
+        `Stash uses the shared ${mode} panel's neutral tile color`);
+    assert(fill(fileIcon) === stashIcon && fill(actor('popup-menu-content chromeos-tote-item-menu', owned)) === stashMenu,
+    `Stash's ${mode} icon container and item menu remain distinct from the tile`);
+    for (const state of ['test-hover', 'test-focus', 'test-drag-hover']) {
+        stashRow.classes.add(state);
+        assert(fill(fileIcon) === `st-mix(${stashIcon}, ${ink}, 92%)`, `Stash's ${mode} ${state} icon uses an 8% layer`);
+        stashRow.classes.add('test-active');
+        assert(fill(fileIcon) === `st-mix(${stashIcon}, ${ink}, 88%)`, `Stash's ${mode} pressed icon uses a 12% layer`);
+        stashRow.classes.delete('test-active');
+        stashRow.classes.delete(state);
+    }
+    stashRow.classes.add('test-hover');
+    assert(fill(stashRow) === stashHover, `Stash uses the shared ${mode} hover fill`);
+    stashRow.classes.add('test-active');
+    assert(fill(stashRow) === `st-mix(${stashTile}, ${ink}, 88%)`, `Stash uses the shared ${mode} pressed fill`);
+    assertClipboardColors(popupFallbacks, clipboard, stash, fill => `st-transparentize(${fill}, 1)`, `Fallback ${mode}`);
+    const newest = computed(actor('andromeda-clipboard-newest', clipboard), popupFallbacks);
+    assert(newest['margin-top'] === '4px' && newest.padding === '1px 6px',
+        'The Ctrl+V keycap has a 4px gap and 1px by 6px padding');
     const grid = actor('quick-settings-grid', qs);
     const unavailable = actor('chromeos-qs-tile andromeda-qs-small andromeda-qs-unavailable', grid);
     const unavailableIcon = actor('quick-toggle-icon', unavailable);
@@ -1069,17 +1514,6 @@ for (const light of [false, true]) {
     const sharePage = actor('andromeda-quick-share-page', qs);
     const accent = '-st-accent-color';
     const accentInk = '-st-accent-fg-color';
-    for (const barInk of ['', 'chromeos-status-bar-light']) {
-        const bars = [actor(barInk, menu, 'panel'), actor(`andromeda-secondary-bar-surface ${barInk}`, menu)];
-        for (const bar of bars) {
-            const button = actor('panel-button andromeda-desk-label', bar, 'andromeda-desk-label');
-            const chip = actor('andromeda-desk-label-content andromeda-desk-label-single', button);
-            const label = actor('andromeda-desk-label-name test-checked test-hover', chip);
-            const style = computed(label, popupFallbacks);
-            assert(style['background-color'] === accent && style.color === accentInk,
-                `The ${mode} open desk pill uses the accent on either bar and with either wallpaper ink`);
-        }
-    }
     const accentHover = 'st-mix(-st-accent-color, -st-accent-fg-color, 92%)';
     const accentPressed = 'st-mix(-st-accent-color, -st-accent-fg-color, 88%)';
     const foreground = target => {
@@ -1251,10 +1685,11 @@ for (const wallpaper of [seed, 0xff4285f4, 0xfffbbc04, 0xff6750a4, 0xff993333, 0
         const light = buildScheme(wallpaper, false, style, 'standard');
         const dark = buildScheme(wallpaper, true, style, 'standard');
         for (const {scheme, roles} of [light, dark]) {
-            const {panel, tile} = bubbleColors(roles, scheme);
+            const {panel, tile, iconContainer} = bubbleColors(roles, scheme);
             const tag = `${deps.hexFromArgb(wallpaper)} ${style} ${scheme.isDark ? 'dark' : 'light'}`;
+            assertChromiumSelectionContrast(roles, tag);
             const css = shellRoleRules(roles, scheme, style) + extensionRoleRules(roles, scheme, light.roles, dark.roles);
-            const sheet = rules(css.replace(/:(checked|hover|active)\b/g, '.test-$1'));
+            const sheet = rules(css.replace(/:(checked|hover|active|focus|drag-hover|actions|highlighted|rtl)\b/g, '.test-$1'));
             const {hexFromArgb: hex} = deps;
             assertTaskbarLabels([...fallbackRules, ...sheet], !scheme.isDark,
                 {surface: layer(roles.surface, roles.primary, 0.08),
@@ -1268,8 +1703,47 @@ for (const wallpaper of [seed, 0xff4285f4, 0xfffbbc04, 0xff6750a4, 0xff993333, 0
                 computed(actor(`${classes} test-${state}`, parent), sheet)['background-color'];
             const hovered = tileFill('quick-toggle', menu, 'hover');
             const pressed = tileFill('quick-toggle', menu, 'active');
+            const cardHover = layer(tile, roles.onSurface, 0.11);
+            const cardPress = layer(tile, roles.onSurface, scheme.isDark ? 0.16 : 0.12);
+            assert(cardPress !== cardHover, `${tag}: the pressed and hovered card colors are distinct`);
+            assertNotificationGroupPaint(sheet, actor('chromeos-notifications-menu'), tile, cardHover, cardPress, tag);
+            for (const [classes, parent] of [
+                ['message notification-banner', actor('chromeos-notifications-tray')],
+                ['message andromeda-notification', actor('andromeda-phone-notification-cards')],
+                ['message critical', actor('unlock-dialog-notifications-container', actor('unlock-dialog chromeos-lock'))],
+            ]) {
+                assert(tileFill(classes, parent, 'hover') === cardHover && tileFill(classes, parent, 'active') === cardPress,
+                    `${tag}: ${classes} uses an 11% hover layer and its existing pressed layer`);
+            }
+            const stashRoot = actor(scheme.isDark ? '' : 'andromeda-menus-light');
+            const capture = actor('chromeos-tote-capture', stashRoot);
+            const outline = actor('chromeos-tote-outline', capture);
+            const outlineColor = scheme.isDark ? 'rgba(227, 227, 227, 0.14)' : 'rgba(31, 31, 31, 0.18)';
+            const restingOutline = computed(outline, sheet);
+            assert(restingOutline['border-color'] === outlineColor && !restingOutline['box-shadow'],
+                `${tag}: the capture border uses translucent text ink`);
+            capture.classes.add('test-focus');
+            const focusedOutline = computed(outline, sheet);
+            assert(focusedOutline['border-color'] === hex(roles.primary) && !focusedOutline['box-shadow'],
+                `${tag}: the focused capture border uses the palette accent`);
+            assertStashFocusRings(stashRoot, sheet, hex(roles.primary));
+            assertClipboardColors([...popupFallbacks, ...sheet], actor('andromeda-clipboard-panel', stashRoot),
+                actor('chromeos-tote-menu', stashRoot), fill => rgba(parseInt(fill.slice(1), 16), 0), tag);
+            const stashMenu = computed(actor('popup-menu-content chromeos-tote-item-menu', stashRoot), sheet)['background-color'];
+            const {text: ink} = popupInk(scheme);
+            assert(stashMenu === (scheme.isDark ? layer(iconContainer, ink, 0.08) : iconContainer),
+                `${tag}: the Stash item menu uses the icon container with an 8% layer in dark mode`);
+            for (const [state, alpha] of [['hover', 0.08], ['focus', 0.08], ['drag-hover', 0.08],
+                ['active', 0.12], ['hover test-active', 0.12], ['focus test-active', 0.12], ['drag-hover test-active', 0.12]]) {
+                const row = actor(`chromeos-tote-row test-${state}`, stashRoot);
+                const icon = actor('chromeos-tote-file-icon', actor('chromeos-tote-content', row));
+                assert(computed(icon, sheet)['background-color'] === layer(iconContainer, ink, alpha),
+                    `${tag}: the Stash icon container uses its own ${state} layer`);
+            }
             if (scheme.isDark) {
                 const tone = color => deps.lstarFromArgb(parseInt(color.slice(1), 16));
+                assert([panel, tile, iconContainer].every(fill => tone(stashMenu) > tone(fill)),
+                    `${tag}: the Stash item menu is lighter than the panel, tile and icon container`);
                 const [panelTone, hoverTone, pressTone] = [panel, hovered, pressed].map(tone);
                 const minDelta = style === 'vivid' ? 1.5 : 2;
                 assert(hoverTone - panelTone >= minDelta && pressTone - panelTone >= minDelta && pressTone - hoverTone >= 2,
@@ -1283,8 +1757,6 @@ for (const wallpaper of [seed, 0xff4285f4, 0xfffbbc04, 0xff6750a4, 0xff993333, 0
                 `${tag}: split buttons and checked dual toggles share the tile ${state} layer`);
                 for (const [classes, parent] of [
                     ['quick-toggle chromeos-qs-tile andromeda-qs-small', grid],
-                    ['message notification-banner', actor('chromeos-notifications-tray')],
-                    ['chromeos-clipboard-row', null],
                     ['chromeos-tote-row', null],
                     ['andromeda-quick-share-tile', null],
                     ['chromeos-details-entry', actor('chromeos-details')],
@@ -1312,6 +1784,15 @@ for (const style of ['standard', 'vivid', 'neutral']) {
         const dotFiles = new Map();
         const generated = extensionRoleRules(roles, scheme, light.roles, dark.roles, dotFiles);
         const emitted = rules(generated);
+        const card = actor('andromeda-launch-card');
+        const page = deps.hexFromArgb(roles === dark.roles ? roles.surfaceContainerHigh : roles.surfaceBright);
+        for (const lightClass of [false, true]) {
+            // The generated sheet picks the variant; the light class stays on in dark mode too.
+            if (lightClass)
+                card.classes.add('andromeda-launch-card-light');
+            assert(computed(card, [...fallbackRules, ...emitted])['background-color'] === page,
+                `The launch card uses the ${roles === dark.roles ? 'dark' : 'light'} app background, light class ${lightClass}`);
+        }
         const topBarRules = emitted.filter(({selector}) =>
             /#panel\b|\.andromeda-secondary-(?:bar-surface|status)\b/.test(selector));
         assert(topBarRules.length > 0 && topBarRules.every(({declarations}) =>
@@ -1361,17 +1842,6 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                             clock[`margin-${side}`] === closed[`margin-${side}`]), 'the clock pill keeps the same insets while open');
                     }
                 }
-                const chip = actor('panel-button andromeda-desk-label', panel, 'andromeda-desk-label');
-                const closed = computed(chip, sheet);
-                chip.classes.add('test-active');
-                chip.classes.add('test-hover');
-                const open = computed(chip, sheet);
-                assert(open.color === closed.color && open['box-shadow'] === closed['box-shadow'],
-                    'the desk chip keeps the same ink and fill while open in either bar variant and stylesheet order');
-                const name = computed(actor('andromeda-desk-label-name test-checked', chip), sheet);
-                assert(name['background-color'] === deps.hexFromArgb(barRoles.primaryContainer) &&
-                    name.color === deps.hexFromArgb(barRoles.onPrimaryContainer),
-                    'the open desk name pill uses live primaryContainer roles in both bar variants and stylesheet orders');
                 const sharePill = actor('andromeda-share-chip-pill', actor('panel-button andromeda-share-chip', panel));
                 const shareChip = computed(sharePill, sheet);
                 assert(shareChip['background-color'] === deps.hexFromArgb(barRoles.primary) &&
@@ -1558,7 +2028,7 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 }
                 for (const icon of ['andromeda-desks-thumbnail-add-icon', 'andromeda-desk-label-add-icon'])
                     assert(computed(actor(icon, ancestor), pillSheet)['icon-size'] === '18px',
-                        'strip and desk label New desk icons use 18 CSS px in every scheme and stylesheet order');
+                        'strip and desk menu New desk icons use 18 CSS px in every scheme and stylesheet order');
                 for (const [state, alpha] of [['', 0], ['hover', 0.08], ['active', 0.12], ['focus', 0]]) {
                     const values = computed(actor(`andromeda-desks-thumbnail-add ${state ? `test-${state}` : ''}`, ancestor), pillSheet);
                     assert(values['background-color'] === layer(roles.primary, roles.onPrimary, alpha) &&
@@ -1637,6 +2107,18 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     (scheme.isDark || frameStyle['border-color'] === deps.hexFromArgb(roles.onSurface)),
                 'widget frame keeps a transparent center and the light onSurface border');
                 const ink = popupInk(scheme), {panel, tile, iconContainer} = bubbleColors(roles, scheme);
+                const detail = actor('quick-toggle-menu chromeos-details', actor('andromeda-owned-menu andromeda-glass-ink', runtime));
+                const detailSubtitle = computed(actor('chromeos-details-subtitle', detail), sheet);
+                const glassInk = layer(ink.textVariant, ink.text, 0.7);
+                assert(detailSubtitle.color === glassInk, 'overlay details use the stronger gray with glass ink');
+                const appMenu = actor('andromeda-desktop-menu andromeda-taskbar-app-menu', runtime);
+                const row = actor('andromeda-desktop-menu-card test-insensitive', actor('andromeda-glass-ink', appMenu));
+                assert(computed(row, rules(css.replaceAll(':insensitive', '.test-insensitive'))).color === glassInk,
+                    'grouped menu rows use stronger gray over glass');
+                const glassPanel = actor('popup-menu-content andromeda-glass', ownedMenu);
+                const notification = actor('message', glassPanel);
+                assert(computed(actor('message-header', notification), sheet).color === ink.textVariant,
+                    'notification card headers retain their stock gray over a glass panel');
                 const snippetEditor = actor('quick-insert-snippet-editor', actor('quick-insert-sheet', runtime));
                 const snippetName = computed(actor('quick-insert-snippet-entry quick-insert-snippet-field test-focus', snippetEditor), sheet);
                 const snippetBody = computed(actor('quick-insert-snippet-field test-focus', snippetEditor), sheet);
@@ -1749,7 +2231,7 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 }
                 const otherName = computed(actor('andromeda-desk-switcher-name', desks), popupStates);
                 assert(otherName['font-weight'] === '500' && !otherName['background-color'] && !otherName.color,
-                    'other desk label names retain neutral inherited ink, weight 500 and no fill');
+                    'other names in the desk menu retain neutral inherited ink, weight 500 and no fill');
                 for (const name of ['new', 'merge', 'close']) {
                     for (const [pseudo, alpha] of [['', 0], [' test-hover', 0.08], [' test-active', 0.12], [' test-hover test-active', 0.12]]) {
                         const button = computed(actor(`andromeda-desk-label-${name}${pseudo}`, desks), popupStates);

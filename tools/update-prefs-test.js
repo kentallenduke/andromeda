@@ -20,6 +20,7 @@ assert(!checkedBranch('stable', 'stable\n', false), 'a failing Git subprocess mu
 
 const head = 'a'.repeat(40);
 const old = 'b'.repeat(40);
+const publicTarget = 'd'.repeat(40);
 const status = {branch: 'master', head, origin: '/tmp/test.git', upstream: old, commits: ['A "subject"'],
     dirty: false, blocked: null};
 assert(JSON.stringify(parsePublishStatus(JSON.stringify(status))) === JSON.stringify(status), 'status JSON keeps raw subjects');
@@ -54,6 +55,10 @@ assert(parsePublishLine('result\tundone').type === 'undone', 'successful undo');
 const root = GLib.dir_make_tmp('andromeda-update-prefs-test-XXXXXX');
 const worker = `${root}/worker`;
 const argv = `${root}/argv`;
+const publicOffer = {schema: 1, phase: 'available', channel: 'stable', target: publicTarget, ancestor: false};
+const devOffer = {schema: 1, phase: 'available', channel: 'branch', branch: 'master', target: head};
+const fixture = state => GLib.file_set_contents(`${root}/next-state.json`, JSON.stringify(state));
+const writeState = state => GLib.file_set_contents(`${root}/state.json`, JSON.stringify(state));
 GLib.setenv('ANDROMEDA_UPDATE_TESTING', '1', true);
 GLib.setenv('ANDROMEDA_UPDATE_FORCE_RECEIVE', '1', true);
 GLib.setenv('ANDROMEDA_UPDATE_WORKER', worker, true);
@@ -62,7 +67,15 @@ try {
     GLib.file_set_contents(worker, `#!/bin/sh
 printf "%s\\n" "$@" > "$ANDROMEDA_UPDATE_STATE_DIR/argv"
 if [ "$1" = check ]; then
-    exit 0
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        [ -f "$ANDROMEDA_UPDATE_STATE_DIR/hold-check" ] || break
+        sleep 0.1
+    done
+    if [ -f "$ANDROMEDA_UPDATE_STATE_DIR/next-state.json" ]; then
+        mv "$ANDROMEDA_UPDATE_STATE_DIR/next-state.json" "$ANDROMEDA_UPDATE_STATE_DIR/state.json"
+    fi
+    [ ! -f "$ANDROMEDA_UPDATE_STATE_DIR/fail-check" ]
+    exit $?
 fi
 exit 1
 `);
@@ -79,33 +92,33 @@ exit 1
         assert(prefs.rendered === head && prefs.pending === null && prefs.error, 'Refusal refreshes the target for review');
     }
 
-    for (const [channel, devAccess, expected] of [
-        ['stable', false, 'check\n--channel=stable\n'],
-        ['dev', false, 'check\n--channel=stable\n'],
-        ['dev', true, 'check\n--channel=stable\n'],
-        ['branch', false, 'check\n--channel=stable\n'],
-        ['branch', true, 'check\n--channel=branch\n--branch=release/new\n'],
-    ]) {
-        const storedSettings = {'update-channel': channel, 'update-branch': 'release/new'};
-        prefs.devAccess = devAccess;
-        prefs.settings = {get_string: key => storedSettings[key]};
-        prefs.error = null;
-        await UpdatesPreferences.prototype._activate.call(prefs, 'check');
-        assert(!prefs.error, `Check Now succeeds for ${channel} with Dev access ${devAccess}`);
-        assert(new TextDecoder().decode(GLib.file_get_contents(argv)[1]) === expected,
-            `Check Now sends the effective channel for ${channel} with Dev access ${devAccess}`);
-    }
+    prefs._check = UpdatesPreferences.prototype._check;
+    prefs.error = null;
+    await UpdatesPreferences.prototype._activate.call(prefs, 'check');
+    assert(!prefs.error && new TextDecoder().decode(GLib.file_get_contents(argv)[1]) === 'check\n',
+        'Check Now lets the worker read the saved channel and branch');
 
     GLib.file_set_contents(`${root}/build-info.json`, JSON.stringify({commit: head}));
     GLib.file_set_contents(`${root}/metadata.json`, JSON.stringify({'version-name': '1.0 Beta 4.1'}));
+    const settingHandlers = new Map();
+    const saved = {'update-channel': 'branch', 'update-branch': ''};
     const updates = Object.assign(Object.create(UpdatesPreferences.prototype), {
         path: root, metadata: {'version-name': '1.0 Beta 4'}, cancel: new Gio.Cancellable(),
-        rows: [], signals: [], group: {add() {}, remove() {}},
-        settings: {get_boolean: () => false, get_string: () => 'stable', connect() {}, disconnect() {}},
+        rows: [], signals: [], group: {add() {}, remove() {}}, devAccess: false, channelChoice: true,
+        settings: {
+            get_string: key => saved[key],
+            set_string(key, value) {
+                saved[key] = value;
+                settingHandlers.get(`changed::${key}`)?.();
+            },
+            connect(signal, handler) { settingHandlers.set(signal, handler); return signal; },
+            disconnect(signal) { settingHandlers.delete(signal); },
+        },
         _build() {
             const widget = {};
             return {widget, sync: data => Object.assign(widget, data)};
         },
+        _error(message) { this.error = message; },
     });
     const busGet = Gio.bus_get;
     const busGetFinish = Gio.bus_get_finish;
@@ -118,25 +131,87 @@ exit 1
     });
     Gio.bus_get_finish = result => result;
     try {
+        updates.suspend();
         await updates._open();
-        const subtitle = id => updates.rows.find(row => row.id === id)?.widget.subtitle;
-        assert(subtitle('running') === `1.0 Beta 4 · ${old.slice(0, 7)}`, 'Running now shows the running build');
-        assert(subtitle('installed') === `1.0 Beta 4.1 · ${head.slice(0, 7)}`,
+        assert(!settingHandlers.size, 'An About section that finishes opening during uninstall leaves its listeners suspended');
+        updates.resume();
+        const row = id => updates.rows.find(item => item.id === id)?.widget;
+        const subtitle = id => row(id)?.subtitle;
+        assert(subtitle('running') === `1.0 Beta 4 · ${old.slice(0, 9)}`, 'Running now shows the running build');
+        assert(subtitle('installed') === `1.0 Beta 4.1 · ${head.slice(0, 9)}`,
             'After you log out shows the version installed before Preferences opened');
 
-        const waitForInstalled = async (expected, message) => {
+        const waitFor = async (condition, message) => {
             const deadline = GLib.get_monotonic_time() + 3 * GLib.USEC_PER_SEC;
-            while (subtitle('installed') !== expected && GLib.get_monotonic_time() < deadline)
+            while (!condition() && GLib.get_monotonic_time() < deadline)
                 await new Promise(resolve => GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, 10, resolve));
-            assert(subtitle('installed') === expected, message);
+            assert(condition(), message);
         };
         const next = 'c'.repeat(40);
         GLib.file_set_contents(`${root}/build-info.json`, JSON.stringify({commit: next}));
-        await waitForInstalled(`1.0 Beta 4.1 · ${next.slice(0, 7)}`,
+        await waitFor(() => subtitle('installed') === `1.0 Beta 4.1 · ${next.slice(0, 9)}`,
             'After you log out shows the new commit before metadata is installed');
         GLib.file_set_contents(`${root}/metadata.json`, JSON.stringify({'version-name': '1.0 Beta 4.2'}));
-        await waitForInstalled(`1.0 Beta 4.2 · ${next.slice(0, 7)}`,
+        await waitFor(() => subtitle('installed') === `1.0 Beta 4.2 · ${next.slice(0, 9)}`,
             'After you log out updates the version name when metadata arrives for the same commit');
+
+        updates.runningCommit = next;
+        writeState(devOffer);
+        updates._render();
+        assert(row('update-status').actions[0].target === head, 'About initially offers the Dev target');
+        const channel = row('update-channel');
+        assert(channel.value === 'branch' && channel.options.map(({id}) => id).join('|') === 'stable|branch' &&
+            !row('update-branch'), 'Failed Dev access leaves the saved Dev value selected so Public beta can be chosen');
+        fixture(publicOffer);
+        // Keep the fast fake worker from publishing the new offer before the first render.
+        GLib.file_set_contents(`${root}/hold-check`, '');
+        updates.settings.set_string('update-channel', channel.options[0].id);
+        assert(row('update-status').busy && !row('changes') && !row('update-status').actions.some(action => action.target),
+            'Changing channels immediately removes the Dev offer while checking');
+        GLib.unlink(`${root}/hold-check`);
+        await waitFor(() => !updates.checking, 'The new channel check finishes');
+        assert(saved['update-channel'] === 'stable' && row('update-channel').options.length === 1,
+            'Choosing Public beta saves it and removes Dev when access is unavailable');
+        assert(row('update-status').actions[0].label === 'Switch' && row('update-status').actions[0].target === publicTarget,
+            'About offers Switch to the Public beta target');
+
+        updates.devAccess = true;
+        fixture({...devOffer, phase: 'ready-to-install'});
+        updates.settings.set_string('update-channel', 'branch');
+        await waitFor(() => !updates.checking, 'The Dev channel check finishes');
+        assert(row('update-status').actions[0].id === 'install', 'The selected Dev branch has an install offer');
+        const branch = 'release/new';
+        fixture({schema: 1, phase: 'idle', channel: 'branch', branch, error: 'network', checked: new Date().toISOString()});
+        GLib.file_set_contents(`${root}/fail-check`, '');
+        updates.settings.set_string('update-branch', branch);
+        assert(row('update-status').busy && !row('update-status').actions.some(action => action.target),
+            'Applying a Dev branch immediately hides the old install offer and checks the new branch');
+        await waitFor(() => !updates.checking, 'The Dev branch check finishes');
+        assert(row('update-status').title === 'Could not check for updates.' &&
+            row('update-status').title === updates.error && row('update-status').actions[0].label === 'Check Now' &&
+            !row('update-status').subtitle.includes('checked'),
+        'A failed branch check leaves the existing error status and Check Now');
+        GLib.unlink(`${root}/fail-check`);
+
+        GLib.unlink(argv);
+        updates.suspend();
+        updates.settings.set_string('update-branch', '');
+        updates.settings.set_string('update-channel', 'stable');
+        assert(!settingHandlers.size && !updates.checking, 'Uninstall resets the Dev branch and channel without starting a check');
+        updates.resume();
+        assert(settingHandlers.size === 2 && !updates.checking, 'Resuming watches both settings without checking the reset values');
+
+        GLib.file_set_contents(`${root}/hold-check`, '');
+        fixture(devOffer);
+        updates.settings.set_string('update-channel', 'branch');
+        const checking = updates.checking;
+        await waitFor(() => GLib.file_test(argv, GLib.FileTest.EXISTS), 'The settings check starts before About closes');
+        assert(updates.state.read().target === null, 'The queued check has not published its result yet');
+        updates.destroy();
+        GLib.unlink(`${root}/hold-check`);
+        assert(await checking, 'The queued check finishes after About closes');
+        const completed = JSON.parse(new TextDecoder().decode(GLib.file_get_contents(`${root}/state.json`)[1]));
+        assert(completed.target === head, 'The settings check still publishes the new offer after About closes');
     } finally {
         Gio.bus_get = busGet;
         Gio.bus_get_finish = busGetFinish;
@@ -145,11 +220,17 @@ exit 1
 } finally {
     GLib.unlink(`${root}/metadata.json`);
     GLib.unlink(`${root}/build-info.json`);
+    GLib.unlink(`${root}/state.json`);
+    GLib.unlink(`${root}/next-state.json`);
+    GLib.unlink(`${root}/fail-check`);
+    GLib.unlink(`${root}/hold-check`);
     GLib.unlink(argv);
     GLib.unlink(worker);
     GLib.rmdir(root);
 }
 print('PASS: preferences validate branches, parse publishing output, and dispatch the reviewed update');
-    print('PASS: Check Now dispatches Public beta or Dev according to channel and repository access');
+print('PASS: Check Now uses the saved source and channel checks can finish after About closes');
+print('PASS: uninstall suspends About channel and branch listeners while settings reset');
+print('PASS: switching to Public beta without Dev access and applying a branch both replace stale offers');
 print('PASS: preferences show the distinct running and installed versions on open');
 print('PASS: preferences refresh the installed version name when metadata arrives after the commit');

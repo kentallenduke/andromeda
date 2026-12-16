@@ -739,3 +739,163 @@ middle lines up with the icon's. The top bar shows nothing (user, 2026-12-10).
 - **Test:** `tools/build-label-test.js` covers the text. The qsEdit probe checks that only a nightly has the row, that it is the grid's last visible child and below
   every tile, after a late tile is added, and that the icon's and text's middles match and the pair is centered in the grid, within 1px,
   and that the gaps above and below the text match within 1px.
+
+## Rev — Default tile layout (user, 2026-12-14)
+The user's own layout becomes the default for new installs and for Reset. The `qs-tiles` default stays `''` ("not customized");
+`resetTiles()` in `lib/qsTiles.js` builds it. Two columns, as the user sees it on the laptop:
+
+| | |
+|---|---|
+| Wi-Fi | Bluetooth |
+| Power Mode | Dark Mode |
+| Swoop Share | Focus |
+| Do Not Disturb (small) + Keep awake (small) | Screenshot |
+| Active apps | Quick note |
+
+- Order, absent tiles included so a device tile that appears later takes its place: wired, wifi, mobile, nm-bluetooth, bluetooth,
+  power-mode, night-light, dark-mode, quick-share, focus, dnd (small), keyboard-brightness, rotation, keep-display-on (small),
+  screenshot, background-apps, quick-note. Everything else is wide.
+- VPN and Airplane Mode start in the add list (in `known`, not in `order`); the user confirmed this. Both can be added in Edit tiles.
+- Other present tiles (extension tiles, `ext:*`) go wide in stock order before Active apps and Quick note, which stay last (rule
+  from the earlier Rev).
+- The default catalog includes present tiles, every listed tile, and VPN and Airplane Mode. Reset also keeps previously removed
+  tiles in the catalog.
+- A tile discovered later in a saved layout (`discoverTiles` / `insertTile`) goes wide before the run of Active apps and Quick note
+  that ends the order, so the two stay last after Reset, after Undo and in any layout where the user left them last. Once the
+  user puts another tile after them, new tiles are appended. Undo snapshots take a discovered tile by the same rule.
+- No migration (rule until Public Beta 1). The user already has this layout saved, so nothing changes for them.
+- Airplane Mode's top-bar icon follows native rfkill availability and the on/off state while the tile is in the add list. The
+  `_sync` patch and the rfkill callback end with the tile or with the indicator, whichever is destroyed first. Disabling Edit
+  tiles restores stock indicator behavior.
+- Reset always saves a normal layout (order + known), also when nothing was saved and the order already matched; there is no
+  "reset but not customized" state. Undo restores the previous layout and keeps newly discovered tiles.
+- The Edit tiles probe checks the two small tiles after Reset and checks that tiles discovered during a drag, in the default
+  layout and in a saved one, appear before Active apps and Quick note.
+- Owed: a look at 1.667 and with Large Text, for the small pair.
+
+### Default layout, review 3 (2026-12-14)
+
+- The first edit refreshes the unsaved default from the current tile inventory before taking its Undo snapshot. If an extension
+  tile leaves before the edit or during its first drag, the first save and Undo snapshot both omit it, even while reconciliation
+  is queued.
+- Reset forgets absent extension tiles that were in the grid. When one returns, it joins the grid as a wide tile before Active
+  apps and Quick note. An absent tile the user previously removed stays in the add list when it returns.
+- Undo Reset restores the previous order, sizes and catalog. If a tile returned after Reset, Undo keeps its old slot and size
+  when it had one and keeps any newly discovered tile in the layout.
+
+## Rev — A dragged tile never flips back and forth (user, 2026-12-15)
+User (screencast): in Edit tiles, a small tile held over a wide one swaps with it continuously.
+Cause: each motion event moved the dragged tile to the other side of the tile under the pointer. A wide tile that makes room for
+a small one can stay under the pointer, so the next event moved it back.
+1. The drop place comes from the pointer's grid cell (`dropAnchor` in `lib/qsTiles.js`), not from the drag direction alone. The dragged
+   tile moves to the slot nearest the target that covers that cell. Equal tiles still swap on entry; a small tile passes
+   a wide neighbor in its row once the pointer is past the neighbor's middle, and returns by the same rule. Across rows the
+   tile takes the slot under the pointer at once, also when that is the near half of a wide tile that moves away.
+2. If no slot covers the cell, the tile goes before or after the target by which half the pointer is on, and only when asking again
+   at the same cell gives the same answer. Otherwise the order stays.
+3. Right-to-left layouts mirror the column; a tile owns its logical start edge, and its end edge belongs to the gap. The cell is matched against the current order, so a second event before the next
+   allocation cannot flip the tile either.
+4. While a tile is held, Current tiles keeps its tallest height (`heldHeight` in its layout, as minimum and natural height, released on drop or cancel). A reorder that saves a row
+   would otherwise leave a still pointer outside the container, and the release would remove the tile.
+
+Tests: `tools/qs-edit-test.js` runs every size mix of five tiles, each dragged tile, reachable order and pointer cell, and checks that a
+still pointer moves a tile at most once. The qsEdit probe shakes the pointer on both halves of a wide tile.
+
+## Rev — A drop commits against the live tiles (review 3, 2026-12-15)
+Review: a drop could save a reorder against a tile that had already left. While a grid refresh was still queued, the dragged tile's
+provisional place leaned on the departed tile's stale preview: the visible order stayed the same, yet `qs-tiles` and Undo changed.
+1. A release first runs the queued refresh (`_flushApply` in `features/qsEdit.js`): the same apply and page render the next frame
+   would run. A release before the refresh therefore ends like a release after it. A tile that arrived is on the page, in the saved
+   order and in the Undo snapshot. A move that only crossed a departed tile is no move: the default layout stays unsaved, and a saved
+   layout gets no Undo step.
+2. Only the tile inventory is brought up to date. The pointer is still matched against the last allocation, the frame the user saw, so
+   a release on a slot places the tile among the tiles that are left, and a release outside the painted card still removes the tile.
+3. Delete, Backspace, Ctrl+Left/Right and Ctrl+Space run the queued refresh first as well. If the selected tile has left, the key is
+   spent without an edit.
+4. The Remove hint follows the card under a still pointer. A discovered tile can add a row under a tile held just below Current tiles;
+   after that allocation a later tests the last pointer position again and updates the hint and the ghost, as a release there would
+   keep the tile. Allocation itself restyles nothing.
+
+5. Review 4: every input that edits the layout passes one gate, `_editInput`: the Remove, Undo and Reset buttons, an add-list entry,
+   the resize handle, the edit keys and a drag's release (reorder, resize and drag-out). It runs the queued refresh, then checks
+   that the tile the input names is still on the page as the same preview or add-list button. If not, the input is spent: Remove,
+   resize or add of a tile whose extension just unloaded edits nothing, so the tile keeps its slot for when it returns.
+6. Review 4: the edit grid's layout keeps the slots of its last allocation (`slots`) apart from the preview actors, and the pointer's
+   cell is read from them. A release over the slot a departed tile was painted in still has a cell; the refreshed order decides which
+   tile holds it, and the dragged tile takes its place.
+7. Review 5-6: when no tile holds that cell in the refreshed order (the departed tile was last in its row, or alone in the last row),
+   the drop leaves the order alone, exactly like a release in empty space. That is also what a release after the refresh does, since
+   the new allocation has no slot there, so the result never depends on which ran first. An add-list click names a tile by its ID:
+   a refresh that rebuilt the add list still lets the click add that ID if the list still offers it, including a new instance of the
+   same extension tile, which is the same tile in the saved layout.
+8. Review 7: a release reads the slots the refreshed children will get (`pendingSlots`: the same packing as the allocation, in the
+   last allocation's box), not the painted ones. A release before the refresh is allocated and one after it are the same calculation,
+   including a release in a gap that a departed wide tile opened. Motion keeps reading the painted slots; whether a release is outside
+   the card (and removes the tile) is still decided by the painted card.
+9. Review 8: a slot only says which row was hit and that the pointer is on a tile, not in a gap; the fractional column comes from the
+   grid (`grid`: start, column width and gap of the last allocation), so a still pointer reads one column from the painted and from
+   the refreshed slots and a release never moves a tile a second time. A release locates the pointer in the card before it runs the
+   refresh: on Mutter 51.1 the transform can allocate a card the refresh just grew, and a release outside the painted card must
+   still remove the tile.
+10. Review 9: a column runs from its start edge (exactly its index) to the centre of the gap after it (the next index), so a small
+   tile passes a wide one exactly at the wide tile's middle, the centre of its inner gap, in both directions. A drag keeps the card
+   it last saw (`drag.frame`: the ScrollView's stage offset, the viewport, Current tiles' place and size and the scroll value),
+   taken at each motion and after each settled allocation; a release is judged against that frame and never transforms the pointer
+   after the refresh, so a card the refresh grew can't take in a release below the painted card.
+11. Review 10: the frame is sampled at the press, at every motion (also below the drag threshold), after a settled allocation and
+   when the scroll value changes (St scrolls without reallocating), always from the last pointer position. It keeps the ScrollView's
+   inverse transform with its scale (two sample points), so a release elsewhere during the 0.92-to-1 entry maps correctly. A motion
+   reads its point from the frame it just sampled. Ending a drag drops its queued hint update and its scroll watch. The column scale
+   is one linear map whose integer boundaries are the centres of the gaps (`(along + gap / 2) / (column + gap)`, clamped to the hit
+   tile's columns), so each side of a wide tile's middle reads as that side in both directions.
+12. Review 11-20: the drag judges the card as last painted. While the editor is open it keeps one snapshot (`_painted`): the
+   ScrollView's inverse transform, the viewport and card bounds with the scroll value, and the tile slots and columns. The
+   stage's `after-paint` replaces it, only when the card is mapped, laid out and on the painted view (the stage paints one
+   monitor at a time, and a parked page keeps its old views). The slots carry the text direction they were packed in. The press,
+   the motions and the release's inside/outside test read only the snapshot, so a scroll, a grown card, a moved slot or the
+   entry scale counts once it is on screen; a release still picks its slot from the packing the queued refresh leaves, in the
+   painted grid. A display scale (also a fractional one), monitor layout or text direction that changes while Edit tiles is open
+   ends it: a drag moves nothing, no click or key edits the layout any more, Quick Settings shows its tiles again, and the next
+   visit lays the page out anew. Before the editor's first paint a press starts no drag. Nothing restyles on a signal, the
+   allocation stack or the paint: when a new snapshot changes whether the held pointer is outside, a tracked later updates the
+   Remove hint (only then, so a still drag doesn't keep frames coming). Leaving the editor, or losing the grid or menu, ends the
+   paint watch; ending a drag drops its later.
+
+Tests: `tools/qs-edit-test.js` runs each race twice, with the release before and after the refresh, and compares the page, order,
+Undo and saved value: arrival, departure of the neighbor, and both, on the default and on a saved layout. It also allocates the card
+from its preferred height after a row came and went, releases in the retained strip, and checks the hint after a row grows the card.
+For the gate it selects, resizes and adds an extension tile, unloads the extension, and activates each control before the refresh.
+
+## Rev — A muted volume slider keeps its level (user, 2026-12-15)
+
+Muting no longer drops the meter to 0. Like ChromeOS, it stays at the volume unmuting returns to and turns gray.
+
+1. Applies to every slider of a stream that can be muted: Quick Settings output and microphone, the volume OSD (spec 04), the
+   Sound page's Output, Input and app rows (spec 02) and the Volume mixer widget (spec 61).
+2. Fill and thumb: onSurface at 38% over the tile color (`mutedTrack`; `rgba(128,128,128,0.6)` without dynamic color). The inactive
+   track doesn't change. An icon on the gray fill uses the popup text color. Nothing moves or eases on mute or unmute.
+3. The slider's value is the stream's volume while muted. `lib/mutedLevel.js` replaces the 0 stock passes to
+   `StreamSlider._changeSlider`, and restores stock on disable. The OSD also reads `getLevel()` itself, because a mute request can
+   carry level 0 or arrive before the sink reports the mute, and because the Quick Settings feature can be off.
+4. Moving a muted slider unmutes at the new value, as before; dragging it to 0 mutes. A press that leaves the value alone (a muted
+   slider at 100% pulled further) unmutes on release. A drag that ended at 0 never does, whatever level arrives late.
+5. The Sound page's Output and Input rows write while dragged. They forwarded their drag to the stock slider, whose drag guard
+   (2026-11-11) took the pointer values for backend echoes and dropped them, so a drag there never changed the volume.
+   `trackMirrorDrag` in `lib/sliderDrag.js` guards the row's own slider and marks the drag on the stock item instead.
+
+Known limit: scrolling up, or the Right key, on a muted slider already at its maximum changes nothing, so it stays muted. The mute
+button, a press on the slider, or any step down unmutes it.
+Known limit: with the Quick Settings feature off, dragging the muted OSD slider to exactly 0 keeps the sink's old volume, which
+comes back on unmute (stock's hidden slider already reads 0, so it doesn't write).
+Known limit: stock's Slider sends no `drag-end` for a canceled touch drag, so the slider can ignore new levels until the next drag
+(also before this change).
+Known limit: if an app quits while its Volume mixer slider is held, the row can pass to the next app, and the release acts on that
+app (the drag already did before this change).
+Known limit: if a nonzero level reaches the mixer in the last moments of a Sound page Output or Input drag that ends at 0, the release
+applies that level and unmutes. Drag to 0 again, or use the mute button.
+Known limit: pressing the zero end of an already muted app slider (Sound page or Volume mixer) unmutes the app if another program changes
+its volume during the press.
+Known limit: pressing mute within the 100 ms after a volume key restarts the OSD's fill animation, so it ends slightly later.
+
+Tests: `tools/media-widgets-test.js` (level helper, mixer widget) and `tools/quick-settings-test.js` (OSD release, Sound page drag). Probe: `osds`
+and `sliderIconMotion`.

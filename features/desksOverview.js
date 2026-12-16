@@ -7,7 +7,7 @@ import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 import System from 'system';
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -30,6 +30,8 @@ import {DeskNameContents, watchDeskName} from '../lib/deskNameContents.js';
 import {DESK_NAME_PENCIL_SIZE, deskNameWidth} from '../lib/deskNameGeometry.js';
 import {defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
 import {editWhileFocused} from '../lib/entryFocus.js';
+import {canPrebuildOverview, canReuseOverview, overviewSignature} from '../lib/overviewPrebuild.js';
+import {addIdleWarmup, warmStyleSlice, WarmupOrder} from '../lib/styleWarmup.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {RoundedBoxClip} from '../lib/roundedClip.js';
 import {setTimelineBezier} from '../lib/easing.js';
@@ -43,7 +45,7 @@ import {halfPackBounds, halfSessionRegion, halfSetupPosition, oppositeSide, snap
 import {SNAP_OUTLINE_TIME, SnapZoneLayer} from '../lib/overviewSnapLayer.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {markUsed} from '../lib/tipsUsage.js';
-import {matches} from '../lib/windowResize.js';
+import {landingTransform, matches} from '../lib/windowResize.js';
 import {DeskAi} from './deskAi.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 import {WindowTilingFeature} from './windowTiling.js';
@@ -185,9 +187,11 @@ export class DesksOverview {
         this._changedParents = new Set();
         this._adoptedWorkspaceSignals = new Set();
         this._thumbnailDropTargets = new Map();
+        this._retired = [];
         this._half = null;
         this._snapAction = null;
         this._snapNotice = null;
+        this._snapNoticeOnHidden = null;
     }
 
     enable() {
@@ -195,8 +199,14 @@ export class DesksOverview {
         this._deskAi = new DeskAi(this._feature, this._extension, this._settings);
         this._deskAi.enable();
         Main.sessionMode.connectObject('updated', () => {
-            if (this._editing?.suggestChip && (!isUserSession(Main.sessionMode) || Main.sessionMode.isLocked))
-                this._finishRename(this._editing, false);
+            if (!isUserSession(Main.sessionMode) || Main.sessionMode.isLocked) {
+                if (this._editing?.suggestChip)
+                    this._finishRename(this._editing, false);
+                if (this._half || this._snapAction) {
+                    this.cancelOverviewSnap();
+                    this._cancelHalfSettling();
+                }
+            }
         }, this);
         this._windowParents = new WindowParentWatch(window => {
             this._changedParents.add(window);
@@ -279,11 +289,6 @@ export class DesksOverview {
             this._cancelHoverSample();
             this._sampleHover();
         }, this);
-        // Each open rebuilds the stock workspaces, thumbnails and previews. Collect the
-        // previous overview's wrappers while idle after closing; otherwise the GC lands in
-        // the second frame of the next open (measured: 50-150 ms paint, 0.07 -> 0.65 jump).
-        Main.overview.connectObject('hidden', () => this._queueCollect(),
-            'showing', () => this._cancelCollect(), this);
         this._adjustment = this._controls._stateAdjustment;
         this._scroll = this._controls._workspaceAdjustment;
         this._chrome = new St.Adjustment({actor: this._controls, lower: 0, upper: 1, value: 0});
@@ -298,6 +303,7 @@ export class DesksOverview {
 
         // ControlsManagerLayout._computeWorkspacesBoxForState: change only the
         // picker endpoint. Stock still interpolates boxes and allocates the view.
+        // stock: ui/overviewControls.js ControlsManagerLayout
         this._patch(Object.getPrototypeOf(this._controls.layout_manager), '_computeWorkspacesBoxForState', original => function (state, ...args) {
             return state === 1 ? feature.cardGeometry(Main.layoutManager.primaryIndex).box.copy() : original.call(this, state, ...args);
         });
@@ -344,6 +350,7 @@ export class DesksOverview {
                 // if we restored its current value afterwards. Suppress just that
                 // setter while stock updates stateAdjustment, then restore it.
                 owned.set(card, Object.getOwnPropertyDescriptor(card, 'set_scale'));
+                // stock: ui/workspace.js Workspace
                 card.set_scale = () => {};
             }
             let result;
@@ -543,6 +550,11 @@ export class DesksOverview {
             this._patch(ThumbnailsBox.prototype, method, original => function (...args) {
                 const hasThumbnails = this._thumbnails.length > 0;
                 if (hasThumbnails === (method === '_destroyThumbnails')) {
+                    // The primary box's monitors-changed handler runs before ours.
+                    if (hasThumbnails && !feature._ensuringThumbnails && feature._prebuilt?.thumbnails === this) {
+                        feature._invalidatePrebuild();
+                        return;
+                    }
                     feature._cancelDeskDrag(true);
                     feature._invalidateThumbnails(this);
                 }
@@ -604,6 +616,7 @@ export class DesksOverview {
             return original.call(this, source, ...args);
         });
         // ControlsManager._getThumbnailsBoxParams: slide in with the state adjustment.
+        // stock: ui/overviewControls.js ControlsManager
         this._patch(this._controls, '_getThumbnailsBoxParams', original => function () {
             const index = Main.layoutManager.primaryIndex;
             if (!Main.layoutManager.monitors[index])
@@ -715,6 +728,7 @@ export class DesksOverview {
         });
         // Keep stock key navigation; route typing to the drawer when enabled.
         // _syncSearch keeps stock's interceptor when the drawer isn't in use.
+        // stock: ui/searchController.js SearchController
         this._patch(this._controls._searchController, '_onStageKeyPress', original => function (...args) {
             if (feature._half)
                 return original.apply(this, args);
@@ -745,7 +759,7 @@ export class DesksOverview {
                 return original.apply(this, args);
             if (feature._editing)
                 return Clutter.EVENT_PROPAGATE;
-            const [, symbol] = this._stageKeyController.get_key();
+            const symbol = this._stageKeyController.get_key()[1];
             const character = Clutter.keysym_to_unicode(symbol);
             if (character >= 32 && character !== 127)
                 return Clutter.EVENT_STOP;
@@ -762,6 +776,8 @@ export class DesksOverview {
                     feature._releaseFirstFrame();
                 if (name === 'hide' && feature._instantHalfExit && this._shownState === 'SHOWING')
                     feature._adjustment.remove_transition('value');
+                if (name === 'show' && feature._landingHalf)
+                    feature._clearHalfSession();
                 const half = name === 'show' ? feature._half : null;
                 if (half) {
                     args = [1];
@@ -778,7 +794,7 @@ export class DesksOverview {
                 }
                 if (this.visibleTarget)
                     feature._ensureThumbnails();
-                else if (half && feature._half === half)
+                else if (half && feature._half === half && !half.cancelLanding)
                     feature._clearHalfSession(); // Stock can refuse the grab without emitting hidden.
                 return result;
             });
@@ -852,9 +868,10 @@ export class DesksOverview {
         // ControlsManager.prepareToEnterOverview rebuilds the stock workspaces.
         // Defer chrome only within a timed open's synchronous construction, never
         // for standalone workspaces, live additions or finger-driven opens.
+        // stock: ui/overviewControls.js ControlsManager
         this._patch(this._controls, 'prepareToEnterOverview', original => function (...args) {
             const previous = feature._deferSetup;
-            feature._deferSetup = !feature._gesture && !feature._adjustment.gestureInProgress &&
+            feature._deferSetup = !feature._prebuilt && !feature._gesture && !feature._adjustment.gestureInProgress &&
                 feature._adjustment.value === 0 && St.Settings.get().enable_animations &&
                 St.Settings.get().slow_down_factor > 0;
             if (feature._deferSetup)
@@ -871,6 +888,7 @@ export class DesksOverview {
                 feature._syncHalfChrome();
             }
         });
+        // stock: ui/overviewControls.js ControlsManager
         this._patch(this._controls, '_updateThumbnailsBox', original => function (animate = false) {
             // Visibility updates can follow a stock destroy without another show.
             // Validate the dirty generation before stock lays out the first frame.
@@ -905,6 +923,7 @@ export class DesksOverview {
                 box.restore_easing_state();
             }
         });
+        // stock: ui/overviewControls.js ControlsManager
         this._patch(this._controls, '_onShowAppsButtonToggled', original => function (...args) {
             if (!feature._half)
                 return original.apply(this, args);
@@ -915,7 +934,10 @@ export class DesksOverview {
         // ControlsManager.gestureBegin/Progress/End: retain stock finger tracking,
         // including downward swipes from the picker. A stock-dock swipe keeps 2.
         // Stock prepareToEnterOverview also resets search when a gesture begins.
+        // stock: ui/overviewControls.js ControlsManager
         this._patch(this._controls, 'gestureBegin', original => function (tracker) {
+            if (feature._landingHalf)
+                feature._clearHalfSession();
             if (feature._half)
                 return;
             feature._finishHide();
@@ -936,9 +958,11 @@ export class DesksOverview {
                 feature._preparingGesture = false;
             }
         });
+        // stock: ui/overviewControls.js ControlsManager
         this._patch(this._controls, 'gestureProgress', original => function (progress) {
             return original.call(this, feature._gesturePickerOnly ? Math.min(progress, 1) : progress);
         });
+        // stock: ui/overviewControls.js ControlsManager
         this._patch(this._controls, 'gestureEnd', original => function (target, duration, onComplete) {
             const owner = feature._workspaceScrollOwner;
             let ending = true, completed = false;
@@ -985,6 +1009,7 @@ export class DesksOverview {
         // Workspace Wall connects (also works when desks is toggled after it).
         // A desktop swipe that never shows Overview must skip HIDDEN -> HIDING,
         // but still emit end so Workspace Wall and other listeners can settle.
+        // stock: ui/swipeTracker.js SwipeTracker
         this._patch(Main.overview._swipeTracker, '_endGesture', original => {
             const stockEndId = GObject.signal_handler_find(Main.overview._swipeTracker, {signalId: 'end'});
             if (!stockEndId)
@@ -999,12 +1024,16 @@ export class DesksOverview {
                     // otherwise _leavingOverview keeps its swipe tracker disabled
                     // on the next open (there is no normal hide to reset it).
                     feature._controls._workspacesDisplay.hide();
+                    const box = feature._controls._thumbnailsBox;
+                    box._unqueueUpdateStates();
+                    box._destroyThumbnails();
                     GObject.signal_handler_block(this, stockEndId);
                     try {
                         this.emit('end', 0, 0);
                     } finally {
                         GObject.signal_handler_unblock(this, stockEndId);
                     }
+                    feature._prebuildWarmup.queue();
                     return result;
                 }
                 return original.call(this, velocity, distance, isTouchpad);
@@ -1013,6 +1042,7 @@ export class DesksOverview {
         // SwipeTracker._getEndProgress runs before _reset and the overview's end
         // signal. Choose here so Overview._gestureEnd selects the matching
         // show/hide callback; changing only ControlsManager's target is too late.
+        // stock: ui/swipeTracker.js SwipeTracker
         this._patch(Main.overview._swipeTracker, '_getEndProgress', original => function (velocity, distance, isTouchpad) {
             if (!isTouchpad || !feature._gesturePickerOnly)
                 return original.call(this, velocity, distance, isTouchpad);
@@ -1031,12 +1061,15 @@ export class DesksOverview {
                 this._queueHoverSample();
             return this._filterSwipe(event);
         });
+        // stock: ui/overviewControls.js OverviewAdjustment
         this._wrapStateEase('ease');
         // ControlsManager.runStartupAnimation calls easeAsync, not ease.
+        // stock: ui/overviewControls.js OverviewAdjustment
         this._wrapStateEase('easeAsync');
         // WorkspacesView._scrollToActive and WorkspacesDisplay._activeWorkspaceChanged
         // share this adjustment. _switchWorkspaceEnd uses it too: preserve its
         // velocity-derived duration while the display is in a touch gesture.
+        // stock: gi://St Adjustment
         this._patch(this._scroll, 'ease', original => function (target, params) {
             const exit = feature._exitScroll || feature._exitScrollTarget === target || Main.overview._shownState === 'HIDING';
             // Stock's display and views can all ease to the same target in the
@@ -1082,6 +1115,7 @@ export class DesksOverview {
         const display = this._controls._workspacesDisplay;
         // Stock bound its begin callback at construction. This dynamic tracker
         // entry is shared by touchpad, scroll and pan recognition.
+        // stock: ui/swipeTracker.js SwipeTracker
         this._patch(display._swipeTracker, '_beginGesture', original => function (...args) {
             if (!feature._workspaceScrollLocked) {
                 feature._releaseFirstFrame();
@@ -1091,6 +1125,7 @@ export class DesksOverview {
         });
         // Page Up/Down normally wait for exactly WINDOW_PICKER. Use the same
         // action during entry, including the held zero frame of a timed open.
+        // stock: ui/workspacesView.js WorkspacesDisplay
         this._patch(display, '_moveToWorkspace', original => function (direction) {
             if (feature._workspaceScrollLocked)
                 return Clutter.EVENT_STOP;
@@ -1108,6 +1143,7 @@ export class DesksOverview {
                 return original.apply(this, args);
             return undefined;
         });
+        // stock: ui/workspacesView.js WorkspacesDisplay
         this._patch(display, '_switchWorkspaceBegin', original => function (...args) {
             feature._stopClips(feature._thumbnailClipsAtRest());
             const result = original.apply(this, args);
@@ -1127,6 +1163,7 @@ export class DesksOverview {
             this._syncClips();
             this._syncCardButtons();
         }, this);
+        // stock: ui/workspacesView.js WorkspacesDisplay
         this._patch(display, '_endTouchGesture', original => function (...args) {
             const result = original.apply(this, args);
             feature._syncClips();
@@ -1185,7 +1222,10 @@ export class DesksOverview {
                 this._settleChrome();
         }, this);
         Main.overview.connectObject('showing', () => {
+            if (this._landingHalf)
+                this._clearHalfSession();
             this._instantHalfExit = false;
+            this._snapNoticeOnHidden = null;
             if (this._snapAction?.finishExit)
                 this._cancelPendingSnap();
             if (!this._gesture && !this._adjustment.gestureInProgress)
@@ -1254,6 +1294,9 @@ export class DesksOverview {
             this._closing = false;
             this._hideChrome();
             this._fill.value = 1;
+            const showNotice = this._snapNoticeOnHidden;
+            this._snapNoticeOnHidden = null;
+            showNotice?.();
         }, this);
         Main.layoutManager.overviewGroup.connectObject('button-release-event', (_group, event) => {
             if (event.get_button() !== Clutter.BUTTON_PRIMARY || this._adjustment.value !== 1 ||
@@ -1385,6 +1428,8 @@ export class DesksOverview {
         this._controls.connectObject('destroy', () => {
             this._cancelDeskDrag(true, this._deskDrag?.box);
             this._removeDeskDragFilter();
+            this._stopPrebuild();
+            Main.sessionMode.disconnectObject(this);
             this._enabled = false;
             this._cancelHoverSample();
             this._syncMotionTrace();
@@ -1433,15 +1478,18 @@ export class DesksOverview {
         this._dashVisible = this._extension._features.get('taskbar')?._dashVisible ?? this._controls.dash.visible;
         this._releaseDashIconScales = deferIconScales(this._controls.dash);
         // ControlsManagerLayout.vfunc_allocate measures these even when hidden.
+        // stock: gi://St Bin
         this._patch(this._controls._searchEntryBin, 'get_preferred_height', original => function (...args) {
             return feature._appGridActive() || feature._gnomeSearchActive() ? original.apply(this, args) : [0, 0];
         });
         // Taskbar owns an instance override. Put ours on the Dash prototype so
         // either feature can toggle without restoring the other's stale method.
         // When the taskbar is off, leave both stock measurement and visibility.
+        // stock: ui/dash.js Dash
         this._patch(Object.getPrototypeOf(this._controls.dash), 'get_preferred_height', original => function (...args) {
             return feature._taskbarEnabled ? [0, 0] : original.apply(this, args);
         });
+        // stock: gi://Clutter Text
         this._patch(this._controls._searchController._text, 'set_input_interceptor', original => function (target) {
             if (feature._half)
                 target = null;
@@ -1476,6 +1524,371 @@ export class DesksOverview {
         if (Main.overview.visibleTarget)
             this._ensureThumbnails();
         this._settleChrome();
+        this._enablePrebuild(display);
+    }
+
+    _enablePrebuild(display) {
+        const feature = this;
+        const buildViews = display._updateWorkspacesViews.bind(display);
+        this._prebuilt = null;
+        this._assembling = null;
+        // Stock calls _updateWorkspaces in the constructor. Seed its array so
+        // it only has to set state, visibility and the active card's z-order.
+        this._patch(WorkspacesView.prototype, '_updateWorkspaces', original => function () {
+            if (feature._assembling) {
+                this._workspaces = feature._assembling.get(this._monitorIndex);
+                for (const workspace of this._workspaces)
+                    this.add_child(workspace);
+            }
+            return original.call(this);
+        });
+        this._patch(SecondaryMonitorDisplay.prototype, '_updateWorkspacesView', original => function () {
+            if (!feature._assembling || !feature._workspacesOnlyOnPrimary)
+                return original.call(this);
+            [this._workspacesView] = feature._assembling.get(this._monitorIndex);
+            this.add_child(this._workspacesView);
+        });
+        // stock: ui/workspacesView.js WorkspacesDisplay
+        this._patch(display, '_updateWorkspacesViews', original => function () {
+            feature._prebuildWarmup.cancel();
+            feature._cancelCollect();
+            const build = feature._prebuilt;
+            if (!build)
+                return original.call(this);
+            if (!canReuseOverview(build, this._workspacesViews, feature._prebuildSignature())) {
+                feature._retirePrebuild(build);
+                return original.call(this);
+            }
+
+            // Gestures prepare before showing. Hand ownership to stock here,
+            // even for snap assist, whose layout already filters the anchor.
+            feature._prebuilt = null;
+            build.signals.destroy();
+            for (const _step of build.steps) {
+                // Drain only the unfinished slices before the first frame.
+            }
+            const indices = {};
+            global.get_window_actors().forEach((actor, i) => {
+                indices[actor.get_meta_window().get_stable_sequence()] = i;
+            });
+            this._onRestacked(Main.overview, indices);
+        });
+
+        // Collect the last open's wrappers after construction, so GC doesn't
+        // interrupt the slices or land in the next opening animation.
+        let collect = false;
+        this._prebuildWarmup = addIdleWarmup(this._controls, () => canPrebuildOverview({
+            user: isUserSession(Main.sessionMode), locked: Main.sessionMode.isLocked,
+            monitors: Main.layoutManager.monitors.length,
+            gesture: this._gesture || this._adjustment.gestureInProgress || display._gestureActive ||
+                Main.wm._workspaceAnimation.gestureActive,
+            dragging: this._deskDrag || Main.overview._inWindowDrag,
+            half: this._half, snap: this._snapAction, hiding: this._pendingHideDone,
+        }), canContinue => {
+            if (this._retired.length) {
+                this._destroyRetiredPiece();
+                return true;
+            }
+            if (!this._prebuilt)
+                this._startPrebuild(display, buildViews);
+            const build = this._prebuilt;
+            if (!build.steps.next().done)
+                return true;
+            if (build.styleRoot <= build.views.length) {
+                const root = build.styleRoot === build.views.length ? build.thumbnails : build.views[build.styleRoot];
+                // The app grid shows distant cards. Only stock preview chrome
+                // stays hidden behind our own header on every entry path.
+                if (warmStyleSlice(root, build.stylePath, canContinue, {
+                    skipHidden: actor => {
+                        const preview = actor.get_parent();
+                        return preview instanceof WindowPreview &&
+                            (actor === preview._title || actor === preview._closeButton || actor === preview._icon);
+                    },
+                }))
+                    return true;
+                build.stylePath = [];
+                build.styleRoot++;
+                if (build.styleRoot <= build.views.length)
+                    return true;
+            }
+            if (collect) {
+                collect = false;
+                this._queueCollect();
+            }
+            return false;
+        }, WarmupOrder.OVERVIEW);
+        Main.overview.connectObject('hidden', () => {
+            collect = true;
+            this._prebuildWarmup.queue();
+        }, this);
+        Main.layoutManager.connectObject('monitors-changed', () => {
+            if (this._prebuilt || this._prebuildWarmup.pending)
+                this._invalidatePrebuild();
+            // ShellWorkspaceBackground also has a native workareas-changed
+            // handler which requires a valid monitor even when off stage.
+            for (const [actor] of this._retired) {
+                if (actor instanceof Workspace && actor._background && !Main.layoutManager.monitors[actor.monitorIndex]) {
+                    actor._background.destroy();
+                    actor._background = null;
+                }
+            }
+        }, this);
+        // A programmatic desk switch can release its modal without input.
+        global.stage.connectObject('notify::is-grabbed', () => {
+            if (this._prebuildWarmup.pending)
+                this._prebuildWarmup.queue();
+        }, this);
+        Main.sessionMode.connectObject('updated', () => {
+            if (Main.sessionMode.isLocked || !isUserSession(Main.sessionMode)) {
+                this._prebuildWarmup.cancel();
+                this._dropPrebuild();
+            } else if (!this._prebuilt) {
+                this._prebuildWarmup.queue();
+            }
+        }, this);
+        this._prebuildWarmup.queue();
+    }
+
+    _prebuildSignature() {
+        const manager = global.workspace_manager;
+        const layout = Main.layoutManager;
+        return overviewSignature({
+            count: manager.n_workspaces, active: manager.get_active_workspace_index(), names: this._deskNames,
+            primary: layout.primaryIndex, primaryOnly: this._workspacesOnlyOnPrimary,
+            monitors: layout.monitors, workAreas: layout.monitors.map(({index}) => layout.getWorkAreaForMonitor(index)),
+            width: global.stage.width, height: global.stage.height,
+            scale: this._theme.scale_factor, textScale: this._interfaceSettings.get_double('text-scaling-factor'),
+        });
+    }
+
+    _startPrebuild(display, buildViews) {
+        this._feature._windows.finishHeaders();
+        const signals = new TransientSignalHolder(this);
+        const build = this._prebuilt = {signals, display, thumbnails: this._controls._thumbnailsBox,
+            signature: this._prebuildSignature(), views: display._workspacesViews, pending: new Map(),
+            styleRoot: 0, stylePath: []};
+        build.steps = this._buildOverview(build, buildViews);
+
+        // Listen before the stock workspaces do. The first change disconnects
+        // the whole set, so a burst only queues one replacement.
+        const invalidate = () => this._invalidatePrebuild();
+        const manager = global.workspace_manager;
+        manager.connectObject('notify::n-workspaces', invalidate, 'workspaces-reordered', invalidate,
+            'active-workspace-changed', invalidate, signals);
+        for (let i = 0; i < manager.n_workspaces; i++) {
+            manager.get_workspace_by_index(i).connectObject('window-added', invalidate,
+                'window-removed', invalidate, signals);
+        }
+        global.display.connectObject('window-created', invalidate, 'window-entered-monitor', invalidate,
+            'window-left-monitor', invalidate, 'workareas-changed', invalidate, signals);
+        global.window_manager.connectObject('destroy', invalidate, 'minimize', invalidate, 'unminimize', invalidate, signals);
+        for (const actor of global.get_window_actors())
+            actor.meta_window.connectObject('notify::minimized', invalidate, 'notify::skip-taskbar', invalidate, signals);
+        this._feature._wmSettings.connectObject('changed::workspace-names', invalidate, signals);
+        this._feature._mutterSettings.connectObject('changed::workspaces-only-on-primary', invalidate, signals);
+        this._theme.connectObject('notify::scale-factor', invalidate, signals);
+        this._interfaceSettings.connectObject('changed::text-scaling-factor', invalidate, signals);
+    }
+
+    *_buildOverview(build, buildViews) {
+        // Keep partial lists private. No display or layout can see a view
+        // that lacks its active workspace between idle dispatches.
+        const manager = global.workspace_manager;
+        for (const {index} of Main.layoutManager.monitors) {
+            const cards = [];
+            build.pending.set(index, cards);
+            if (this._workspacesOnlyOnPrimary && index !== Main.layoutManager.primaryIndex) {
+                cards.push(new ExtraWorkspaceView(index, this._adjustment));
+                yield;
+                continue;
+            }
+            for (let i = 0; i < manager.n_workspaces; i++) {
+                const workspace = new Workspace(manager.get_workspace_by_index(i), index, this._adjustment);
+                cards.push(workspace);
+                this._queueCard(workspace);
+                yield;
+            }
+        }
+        this._assembling = build.pending;
+        try {
+            buildViews();
+        } finally {
+            this._assembling = null;
+        }
+        build.pending.clear();
+        build.views = build.display._workspacesViews;
+        yield;
+        for (const box of this._thumbnailBoxes()) {
+            this._ensureThumbnails([box]);
+            yield;
+        }
+    }
+
+    _invalidatePrebuild() {
+        if (this._prebuilt)
+            this._retirePrebuild(this._prebuilt);
+        this._prebuildWarmup.queue();
+    }
+
+    _retirePrebuild(build) {
+        this._prebuilt = null;
+        build.signals.destroy();
+        for (const cards of build.pending.values()) {
+            for (const card of cards) {
+                if (card instanceof ExtraWorkspaceView)
+                    this._retireView(card);
+                else
+                    this._retireCard(card);
+            }
+        }
+        if (build.views !== build.display._workspacesViews)
+            return;
+        build.display._workspacesViews = [];
+        for (const view of build.views) {
+            // Unparent the entire subtree, including secondary displays in
+            // overviewGroup. A hidden child would still be in the ATK tree.
+            view.get_parent().remove_child(view);
+            this._retireView(view);
+        }
+        this._retireThumbnails(build.thumbnails);
+    }
+
+    _retireView(root) {
+        const view = root._workspacesView ?? root;
+        if (view !== root) {
+            this._adjustment.disconnectObject(root);
+            // Stock's private settings use plain connect(), not connectObject().
+            root._settings.run_dispose();
+            root._settings = null;
+            this._retireThumbnails(root._thumbnails);
+        }
+        Main.overview.disconnectObject(view);
+        this._adjustment.disconnectObject(view);
+        if (view._workspaces) {
+            global.workspace_manager.disconnectObject(view);
+            global.window_manager.disconnectObject(view);
+            view._fitModeAdjustment.disconnectObject(view);
+            view._scrollAdjustment.disconnectObject(view);
+            for (const card of view._workspaces)
+                this._retireCard(card);
+        } else {
+            this._retireCard(view._workspace);
+        }
+        this._retired.push([root]);
+    }
+
+    _retireCard(card) {
+        this._cards.delete(card);
+        this._pendingCards.delete(card);
+        card.metaWorkspace?.disconnectObject(card);
+        global.display.disconnectObject(card);
+        card._clearSkipTaskbarSignals();
+        global.display.disconnectObject(card._background);
+        const layout = card._container.layout_manager;
+        global.display.disconnect(layout._workareasChangedId);
+        layout._workareasChangedId = 0;
+        this._feature._windows.retireLayout(layout);
+        for (const preview of card._windows) {
+            this._windowDrags.delete(preview);
+            this._adjustment.disconnectObject(preview);
+            preview.metaWindow.disconnectObject(preview);
+            if (preview.metaWindow._delegate === preview)
+                preview.metaWindow._delegate = null;
+            // ShellWindowPreviewLayout removes its own clone on source
+            // destruction. Don't let stock destroy the whole preview too.
+            preview._windowActor.disconnectObject(preview);
+        }
+        this._retired.push([card]);
+    }
+
+    _retireThumbnails(box) {
+        box._unqueueUpdateStates();
+        const primary = box === this._controls._thumbnailsBox;
+        if (!primary) {
+            Main.overview.disconnectObject(box);
+            Main.layoutManager.disconnectObject(box);
+            global.display.disconnectObject(box);
+            box._scrollAdjustment.disconnectObject(box);
+            box._settings.run_dispose();
+            box._settings = null;
+            this._strips.get(box).signals.destroy();
+            this._strips.delete(box);
+            this._thumbnailAdds.delete(box);
+            this._thumbnailMembership.delete(box);
+            this._thumbnails.delete(box);
+        }
+        // Mirror ThumbnailsBox._destroyThumbnails, leaving the primary box
+        // ready for _createThumbnails in this very turn.
+        const thumbnails = box._thumbnails;
+        if (!thumbnails.length)
+            return;
+        box._transientSignalHolder.destroy();
+        delete box._transientSignalHolder;
+        box._thumbnails = [];
+        box._indicator.hide();
+        if (primary)
+            this._invalidateThumbnails(box);
+        for (const thumbnail of thumbnails) {
+            thumbnail.workspaceRemoved();
+            for (const clone of thumbnail._windows) {
+                // Clutter clears the window or attached dialog source on destroy.
+                for (const child of clone)
+                    child.source?.disconnectObject(clone);
+                this._thumbnailDrags.delete(clone);
+            }
+            this._thumbnailClips.delete(thumbnail);
+            this._untrackClip(thumbnail.get_effect(`${PREFIX}-thumbnail-clip`));
+            // The thumbnail's destroy handler owns these four siblings.
+            const {button, close, merge, drop} = this._names.get(thumbnail);
+            thumbnail.metaWorkspace.disconnectObject(button);
+            this._names.delete(thumbnail);
+            if (primary) {
+                for (const actor of [thumbnail, button, close, merge, drop])
+                    box.remove_child(actor);
+            }
+        }
+        this._retired.push(thumbnails);
+    }
+
+    _destroyRetiredPiece() {
+        for (const actor of this._retired.shift()) {
+            // Shutdown can drain a retired card during a fresh open. Stock
+            // WindowPreview._onDestroy unconditionally clears the delegate.
+            const delegates = actor instanceof Workspace
+                ? actor._windows.map(({metaWindow}) => [metaWindow, metaWindow._delegate]) : [];
+            actor.destroy();
+            for (const [window, delegate] of delegates) {
+                if (delegate)
+                    window._delegate = delegate;
+            }
+        }
+    }
+
+    _dropPrebuild() {
+        while (this._retired.length)
+            this._destroyRetiredPiece();
+        const build = this._prebuilt;
+        if (!build)
+            return;
+        this._prebuilt = null;
+        build.signals.destroy();
+        for (const cards of build.pending.values()) {
+            for (const card of cards)
+                card.destroy();
+        }
+        const {display} = build;
+        if (build.views === display._workspacesViews) {
+            for (const view of build.views)
+                view.destroy();
+            display._workspacesViews = [];
+            build.thumbnails._unqueueUpdateStates();
+            build.thumbnails._destroyThumbnails();
+        }
+    }
+
+    _stopPrebuild() {
+        this._prebuildWarmup.remove();
+        this._dropPrebuild();
     }
 
     _patch(target, name, create) {
@@ -1957,7 +2370,7 @@ export class DesksOverview {
     _filterSwipe(event) {
         if (!this._enabled || event.type() !== Clutter.EventType.TOUCHPAD_SWIPE)
             return Clutter.EVENT_PROPAGATE;
-        if (this._half || Main.overview._inWindowDrag)
+        if (this._half && !this._landingHalf || Main.overview._inWindowDrag)
             return Clutter.EVENT_STOP;
         if (event.get_touchpad_gesture_finger_count() !== 4 || !this._settings.get_boolean('taskbar-enabled'))
             return Clutter.EVENT_PROPAGATE;
@@ -2064,7 +2477,7 @@ export class DesksOverview {
     }
 
     get _workspaceScrollLocked() {
-        return !!(this._gestureScrollLocked || this._half);
+        return !!(this._gestureScrollLocked || this._half && !this._landingHalf);
     }
 
     get canSwitchDesk() {
@@ -2258,15 +2671,18 @@ export class DesksOverview {
         }
     }
 
-    _ensureThumbnails() {
+    _thumbnailBoxes() {
+        return [this._controls._thumbnailsBox,
+            ...this._controls._workspacesDisplay._workspacesViews.map(display => display._thumbnails)].filter(Boolean);
+    }
+
+    _ensureThumbnails(boxes = null) {
         if (!this._enabled || this._ensuringThumbnails)
             return;
         this._ensuringThumbnails = true;
         try {
             const manager = global.workspace_manager;
-            const boxes = [this._controls._thumbnailsBox,
-                ...this._controls._workspacesDisplay._workspacesViews.map(display => display._thumbnails)].filter(Boolean);
-            for (const box of boxes) {
+            for (const box of boxes ?? this._thumbnailBoxes()) {
                 if (!this._thumbnailMembership.has(box))
                     this._invalidateThumbnails(box);
                 const record = this._thumbnailMembership.get(box);
@@ -2293,6 +2709,7 @@ export class DesksOverview {
         transition.pause();
         transition.rewind();
         this._heldTransition = transition;
+        this._syncFlattening();
         if (scroll) {
             // Stock starts the scroll during desk activation, before starting
             // the zoom. Let the click's layout and restyles paint before both.
@@ -2360,6 +2777,8 @@ export class DesksOverview {
         const transition = this._heldTransition;
         const scroll = this._heldScrollTransition;
         this._heldTransition = this._heldScrollTransition = null;
+        if (transition)
+            this._syncFlattening();
         try {
             if (transition && !scroll && this._enabled)
                 this._controls._updateThumbnailsBox();
@@ -2480,6 +2899,7 @@ export class DesksOverview {
         draggable._dragActorMaxSize = undefined;
         const updateCursor = draggable._updateCursor;
         const {NO_DROP, MOVE, GRABBING} = Clutter.CursorType;
+        // stock: ui/dnd.js _Draggable
         draggable._updateCursor = cursor => {
             if (this._enabled && data.drag && (cursor === MOVE || (cursor === NO_DROP && !data.drag.refused)))
                 cursor = GRABBING;
@@ -2785,8 +3205,14 @@ export class DesksOverview {
         return region ? {window, side, monitor, workspace, split, rect: region.rect, clone: null, chrome: new Map()} : null;
     }
 
+    // Until our own show(), the desktop still owns gestures and another
+    // overview request must open the full grid.
+    get _landingHalf() {
+        return !!this._half?.cancelLanding && !this._half.opening;
+    }
+
     // Desktop snaps prepare the picker with the intended frame, before requesting it.
-    startHalfSession(window, side, monitor = window.get_monitor(), geometry = null) {
+    startHalfSession(window, side, monitor = window.get_monitor(), geometry = null, cancelLanding = null) {
         const tiling = this._extension._features.get('window-tiling');
         if (!this._enabled || !oppositeSide(side) || this._half || this._snapAction || this._closing ||
             !tiling || window.minimized ||
@@ -2799,16 +3225,50 @@ export class DesksOverview {
             return false;
         half.pending = !!geometry;
         half.targetFrame = geometry?.rect;
+        if (cancelLanding) {
+            const actor = window.get_compositor_private();
+            // End only the native size effect so we open synchronously if another effect owns the transform.
+            Main.wm._sizeChangeWindowDone(global.window_manager, actor);
+            if (actor.scale_x === 1 && actor.scale_y === 1 && actor.translation_x === 0 && actor.translation_y === 0) {
+                half.landing = actor;
+                half.cancelLanding = cancelLanding;
+            }
+        }
         this._setHalfSession(half, null);
-        this._showHalfClone(half);
+        if (half.cancelLanding)
+            this._showHalfLanding(half);
+        else
+            this._showHalfClone(half);
         return this._half;
+    }
+
+    openHalfSession(half) {
+        this._prepareHalfPicker(half, null);
+        half.opening = true;
+        Main.overview.show();
+        half.opening = false;
+        if (!Main.overview.visibleTarget || this._half !== half)
+            return false;
+        this._finishHalfLanding(half);
+        this._showHalfClone(half);
+        this._syncHalfChrome();
+        return this._half === half;
+    }
+
+    _finishHalfLanding(half) {
+        const actor = half.landing;
+        half.cancelLanding = null;
+        half.landing = null;
+        actor.disconnectObject(half);
+        actor.set_scale(1, 1);
+        actor.translation_x = actor.translation_y = 0;
     }
 
     finishPendingHalfSession(half, accepted) {
         if (this._half !== half)
             return;
         const run = this._snapTrace;
-        if (run?.desktop) {
+        if (run?.desktop && !run.tileDone) {
             run.trace.mark('tile.done', {tiled: accepted});
             run.tileDone = true;
         }
@@ -2816,7 +3276,7 @@ export class DesksOverview {
             half.pending = false;
             if (half.targetFrame) {
                 half.targetFrame = null;
-                this._placeHalfClone(half);
+                this._placeHalfWindow(half);
             }
             this._announceHalfSetup();
         } else {
@@ -3049,10 +3509,15 @@ export class DesksOverview {
     _setHalfSession(half, preview) {
         this._half = half;
         this._syncHalfSessionBars();
-        this._createHalfSetup(half);
         this._snapTrace?.trace.mark('half.set');
-        this._pauseHalfClips(true);
         this._watchHalfWindow(half);
+        if (!half.cancelLanding)
+            this._prepareHalfPicker(half, preview);
+    }
+
+    _prepareHalfPicker(half, preview) {
+        this._createHalfSetup(half);
+        this._pauseHalfClips(true);
         this._hideTooltip();
         this._halfOpacity.value = Main.overview.visibleTarget ? 1 : 0;
         this._syncSearch(true);
@@ -3075,15 +3540,15 @@ export class DesksOverview {
         easeAdjustment(this._halfOpacity, 0, {duration: HALF_SETTLE_TIME}, STANDARD_DECELERATE);
     }
 
-    _placeHalfClone(half) {
-        const {window, clone} = half;
-        if (!clone)
+    _placeHalfWindow(half) {
+        const {window, landing, clone} = half;
+        if (!landing && !clone)
             return;
         let {x, y, width, height} = window.get_buffer_rect();
         if (half.targetFrame) {
             const frame = window.get_frame_rect();
             const target = half.targetFrame;
-            if (matches(frame, target, 1)) {
+            if (window.get_monitor() === half.monitor && matches(frame, target, 1)) {
                 half.targetFrame = null;
             } else {
                 x += target.x - frame.x;
@@ -3092,8 +3557,24 @@ export class DesksOverview {
                 height += target.height - frame.height;
             }
         }
+        if (landing) {
+            const transform = landingTransform(landing, {x, y, width, height});
+            landing.set_scale(transform.scaleX, transform.scaleY);
+            landing.translation_x = transform.x;
+            landing.translation_y = transform.y;
+            return;
+        }
         clone.set_position(Math.round(x), Math.round(y));
         clone.set_size(Math.round(width), Math.round(height));
+    }
+
+    _showHalfLanding(half) {
+        const actor = half.landing;
+        actor.set_pivot_point(0, 0);
+        const place = () => this._placeHalfWindow(half);
+        actor.connectObject('notify::position', place, 'notify::size', place, 'destroy', () => this._clearHalfSession(), half);
+        place();
+        this._snapTrace?.trace.mark('half.clone', {landing: true});
     }
 
     _showHalfClone(half, fade = false) {
@@ -3105,9 +3586,7 @@ export class DesksOverview {
         }
         const clone = half.clone = new Clutter.Clone({source, reactive: true, opacity: fade ? 0 : 255});
         clone.connectObject('destroy', () => { half.clone = null; }, half);
-        const place = () => this._placeHalfClone(half);
-        place();
-        window.connectObject('position-changed', place, 'size-changed', place, half);
+        this._placeHalfWindow(half);
         const click = new Clutter.ClickGesture({required_button: Clutter.BUTTON_PRIMARY});
         click.connectObject('recognize', () => {
             if (this._half === half && Main.overview.visibleTarget && !Main.overview.animationInProgress)
@@ -3231,6 +3710,11 @@ export class DesksOverview {
         if (!half)
             return;
         this._half = null;
+        if (half.cancelLanding) {
+            const cancel = half.cancelLanding;
+            this._finishHalfLanding(half);
+            cancel();
+        }
         if (half.dragLater) {
             global.compositor.get_laters().remove(half.dragLater);
             half.dragLater = 0;
@@ -3270,11 +3754,12 @@ export class DesksOverview {
 
     _watchHalfWindow(half) {
         const {window} = half;
+        const place = () => this._placeHalfWindow(half);
         const revert = () => {
             this._cancelPendingSnap();
             this._clearHalfSession();
         };
-        window.connectObject('unmanaged', revert, 'notify::minimized', () => {
+        window.connectObject('position-changed', place, 'size-changed', place, 'unmanaged', revert, 'notify::minimized', () => {
             if (window.minimized)
                 revert();
         }, 'workspace-changed', () => {
@@ -3283,12 +3768,26 @@ export class DesksOverview {
         }, half);
     }
 
-    syncOverviewSnap(window, tiling) {
+    syncOverviewSnap(window, tiling, refusedTile, lateRefusal = false) {
         const half = this._half;
         if (half?.window === window && half.clone && !half.pending && !half.dragOut &&
-            (window.get_monitor() !== half.monitor || tiling.getTile(window) !== half.side)) {
+            !tiling.isTileAwaiting(window, half.side, half.monitor) &&
+            (refusedTile?.side === half.side && refusedTile.monitor === half.monitor ||
+                window.get_monitor() !== half.monitor || tiling.getTile(window) !== half.side)) {
             this._cancelPendingSnap();
             this._clearHalfSession();
+        }
+        if (lateRefusal && this._enabled) {
+            const {monitor} = refusedTile;
+            if (Main.overview.visible && !Main.overview.visibleTarget) {
+                const identity = tiling.getSnapMonitor(monitor);
+                this._snapNoticeOnHidden = () => {
+                    if (tiling.getSnapMonitor(monitor) === identity)
+                        this._showSnapNotice(monitor, true);
+                };
+            } else {
+                this._showSnapNotice(monitor, !Main.overview.visibleTarget);
+            }
         }
     }
 
@@ -3360,6 +3859,7 @@ export class DesksOverview {
             snapped = tiling.snap(window, side, monitor, split, identity, {source, reveal});
         } catch (error) {
             logError(error);
+            snapped = false;
         } finally {
             reveal();
         }
@@ -3367,7 +3867,7 @@ export class DesksOverview {
             logError(error);
             return false;
         }).then(done => {
-            if (!done && this._enabled && tiling.getSnapMonitor(monitor) === identity)
+            if (done === false && this._enabled && tiling.getSnapMonitor(monitor) === identity)
                 this._showSnapNotice(monitor, true);
         });
         return true;
@@ -3439,7 +3939,8 @@ export class DesksOverview {
             this._clearHalfSession();
         this._cancelPendingSnap(half && snapped);
         if (!snapped) {
-            this._showSnapNotice(monitor);
+            if (snapped !== null)
+                this._showSnapNotice(monitor);
         } else if (half && Main.overview.visibleTarget) {
             if (minimized && window.minimized)
                 window.unminimize();
@@ -3479,6 +3980,7 @@ export class DesksOverview {
             snapped = tiling.snap(window, side, monitor, split, identity, motion);
         } catch (error) {
             logError(error);
+            snapped = false;
         } finally {
             reveal();
         }
@@ -3489,7 +3991,7 @@ export class DesksOverview {
         if (done && action.fromKeyboard)
             markUsed(this._settings, 'keyboard-quarters');
         await hidden;
-        if (!done && this._snapAction === action && this._enabled && tiling.getSnapMonitor(monitor) === identity)
+        if (done === false && this._snapAction === action && this._enabled && tiling.getSnapMonitor(monitor) === identity)
             this._showSnapNotice(monitor, true);
     }
 
@@ -3538,7 +4040,8 @@ export class DesksOverview {
                     run.trace.mark('tile.done', {tiled: tiled === true});
                     run.tileDone = true;
                 }
-                if (feature._snapTrace === run && (!run.showing || !Main.overview.visibleTarget || run.shown && run.firstFrame))
+                if (feature._snapTrace === run && !feature._half?.cancelLanding &&
+                    (!run.showing || !Main.overview.visibleTarget || run.shown && run.firstFrame))
                     feature._stopSnapTrace();
             };
             done.then(finish, () => finish(false));
@@ -3679,6 +4182,7 @@ export class DesksOverview {
                 this._endSnapPreview(data);
         }
         this._setDragPeek(null);
+        this._snapNoticeOnHidden = null;
         this._snapNotice?.destroy();
     }
 
@@ -4498,7 +5002,8 @@ export class DesksOverview {
             const dropBinding = thumbnail.bind_property('translation-x', drop, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
             const opacityBinding = thumbnail.bind_property('opacity', button, 'opacity', GObject.BindingFlags.SYNC_CREATE);
             thumbnail.connectObject('destroy', () => {
-                this._invalidateThumbnails(box);
+                if (this._names.has(thumbnail))
+                    this._invalidateThumbnails(box);
                 if (this._editing === data) {
                     this._removeSuggestChip(data);
                     this._editing = null;
@@ -4617,10 +5122,19 @@ export class DesksOverview {
         this._trackClip(clip, actor.metaWorkspace, true);
         actor.add_effect_with_name(`${PREFIX}-thumbnail-clip`, clip);
         this._thumbnailClips.add(actor);
+        this._syncFlattening([actor]);
         actor.connectObject('destroy', () => {
             this._thumbnailClips.delete(actor);
             this._untrackClip(clip);
         }, this);
+    }
+
+    // The strip fades with the overview. Fade each desk as one image, or the windows behind its top
+    // one show through until the strip is opaque. The held first frame stays unflattened: flattened,
+    // it doesn't warm the windows' textures, and the first opening stalls after the motion instead.
+    _syncFlattening(actors = this._thumbnailClips) {
+        for (const actor of actors)
+            actor.offscreen_redirect = this._heldTransition ? 0 : Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
     }
 
     _trackClip(clip, workspace, thumbnail = false) {
@@ -5600,6 +6114,7 @@ export class DesksOverview {
     disable() {
         this._cancelDeskDrag(true);
         this._removeDeskDragFilter();
+        this._stopPrebuild();
         this._enabled = false;
         Main.sessionMode.disconnectObject(this);
         this._deskAi.disable();
@@ -5722,6 +6237,7 @@ export class DesksOverview {
         for (const actor of this._thumbnailClips) {
             actor.disconnectObject(this);
             actor.remove_effect_by_name(`${PREFIX}-thumbnail-clip`);
+            actor.offscreen_redirect = 0;
         }
         this._thumbnailClips.clear();
         for (const [clone, enabled] of this._thumbnailDrags ?? []) {

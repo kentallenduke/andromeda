@@ -68,6 +68,10 @@ class Actor extends Emitter {
         this.emit('child-removed', child);
     }
     get_children() { return [...this.children]; }
+    destroy_all_children() {
+        for (const child of [...this.children])
+            child.destroy();
+    }
     get_first_child() { return this.children[0]; }
     get_parent() { return this.parent; }
     get_child() { return this.child; }
@@ -96,7 +100,7 @@ class Actor extends Emitter {
         this.destroyed = true;
     }
 }
-class Icon extends Actor {}
+class Icon extends Actor { update() {} }
 class Message extends Actor {
     constructor() {
         super();
@@ -128,6 +132,7 @@ let nextId = 0;
 let now = 0;
 const glib = {PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 1, SOURCE_REMOVE: false, SOURCE_CONTINUE: true,
     get_monotonic_time: () => now * 1000,
+    get_user_name: () => 'alex',
     timeout_add(_priority, interval, callback) {
         const id = ++nextId;
         sources.set(id, {interval, deadline: now + interval, callback});
@@ -176,6 +181,7 @@ class EndDialog extends Modal {
         this.state = State.CLOSED;
         this.dialogLayout = new Actor();
         this.dialogLayout._dialog = new Actor();
+        this.dialogLayout._buttonKeys = {};
         this.dialogLayout._setInitialKeyFocus = actor => { this.dialogLayout.initialKeyFocus = actor; };
         this.buttonLayout = new Actor();
         this.contentLayout = new Actor();
@@ -192,6 +198,8 @@ class EndDialog extends Modal {
         for (const child of [this._messageDialogContent, this._applicationSection, this._sessionSection])
             this.contentLayout.add_child(child);
         this._applications = [];
+        this._sessions = [];
+        this._userManager = {get_user: name => accounts.get(name)};
         this._user = Object.assign(new Emitter(), {is_loaded: true, get_real_name: () => 'Alex'});
         this._lightbox = new Actor();
         this._lightbox.get_effect = () => null;
@@ -210,6 +218,7 @@ class EndDialog extends Modal {
         this._messageDialogContent.title = 'Stock title';
         this._messageDialogContent.description = 'Stock countdown';
         this._applicationSection.visible = this._applications.length > 0;
+        this._sessionSection.visible = this._sessions.length > 0;
     }
     _updateButtons() {
         for (const child of this.buttonLayout.get_children())
@@ -242,7 +251,18 @@ class EndDialog extends Modal {
             description: inhibitor.GetReasonSync()[0], icon_actor: app.create_icon_texture(64)}));
         this._sync();
     }
-    async _loadSessions() { this._sync(); }
+    async _loadSessions() {
+        this.stockLoads = (this.stockLoads ?? 0) + 1;
+        if (this.stockPeople) {
+            const people = await this.stockPeople;
+            // GNOME reads the dialog's current array and list after the lookup.
+            for (const person of people) {
+                this._sessions.push(person);
+                this._sessionSection.list.add_child(new Item({title: person.username, icon_actor: new Icon()}));
+            }
+        }
+        this._sync();
+    }
     _fadeOutDialog() { this._hasModal = false; this.dialogLayout.opacity = 0; }
     async _confirm() { this.confirmed++; }
     close() { this._hasModal = false; this.hide(); this.state = State.CLOSED; this.emit('closed'); }
@@ -304,13 +324,22 @@ const {EndSessionDialogFeature} = new Function('Atk', 'Clutter', 'GLib', 'GObjec
     'Main', 'ModalDialog', 'Dialog', 'CloseDialog', 'addDialogShadow', 'removeDialogShadow',
     'EndSessionDialog', 'sessionExit', 'sessionExitWindowAllowed', 'wifiDialogEnabled', 'global', 'currentApp', 'liveAppIcon',
     'watchAppIdentity', 'setLabelLineHeight',
-    'isHiddenPlayerWindow', 'hasOnlyHiddenPlayerWindows', executable('features/endSessionDialog.js') + '\nreturn {EndSessionDialogFeature};')(
+    'isHiddenPlayerWindow', 'hasOnlyHiddenPlayerWindows', 'otherSessions', 'Avatar', 'logError', executable('features/endSessionDialog.js') + '\nreturn {EndSessionDialogFeature};')(
     {StateType: {HORIZONTAL: 0}}, Clutter, glib, {ConnectFlags: {AFTER: 1}}, Shell, St,
     {AttrList: class { insert() {} }, attr_line_height_new_absolute() {}, SCALE: 1024, EllipsizeMode: {END: 3}},
     main, {ModalDialog: Modal, State}, {ListSectionItem: Item}, class { _initDialog() {} }, () => {}, () => {},
     EndDialog, sessionExit, sessionExitWindowAllowed, () => false, shell, app => app,
     (app, size) => app?.create_icon_texture(size) ?? new Icon({icon_size: size}), () => {},
-    () => () => {}, isHiddenPlayerWindow, hasOnlyHiddenPlayerWindows);
+    () => () => {}, isHiddenPlayerWindow, hasOnlyHiddenPlayerWindows, () => loadOthers(), class extends Icon { constructor() { super(); } },
+    error => errors.push(error));
+// What logind answers, and the accounts behind it.
+let loadOthers = async () => [];
+const accounts = new Map();
+const account = (name, realName) => {
+    const user = Object.assign(new Emitter(), {realName, get_real_name() { return this.realName; }});
+    accounts.set(name, user);
+    return user;
+};
 function fixture(type = 0) {
     const dialog = main.endSessionDialog = new EndDialog();
     const feature = new EndSessionDialogFeature();
@@ -705,5 +734,154 @@ assert(customRow.destroyed && !refusingWindow.signals.size && dialog.visible && 
 dialog._stopTimer();
 dialog.close();
 managed.clear();
+// Other people signed in (Rev 17).
+const settle = async () => {
+    for (let i = 0; i < 5; i++)
+        await Promise.resolve();
+};
+// The stock OpenAsync order: reset, load, buttons, open, countdown, sync.
+const openAsync = (dialog, type, others = []) => {
+    loadOthers = typeof others === 'function' ? others : async () => others;
+    dialog._type = type;
+    dialog._sessions = [];
+    dialog._sessionSection.list.destroy_all_children();
+    if (type)
+        dialog._loadSessions().catch(error => errors.push(error));
+    dialog._updateButtons();
+    dialog.open();
+    dialog._startTimer();
+    dialog._sync();
+};
+const titles = dialog => dialog._sessionSection.list.get_children().map(row => row.title);
+const person = (username, type = 'wayland', remote = false) => ({username, type, remote});
+for (const nextType of [1, 0]) {
+    const dialog = main.endSessionDialog = new EndDialog();
+    const feature = new EndSessionDialogFeature();
+    account('owned', 'Andromeda Row');
+    let answer;
+    dialog.stockPeople = new Promise(resolve => { answer = resolve; });
+    openAsync(dialog, 1);
+    loadOthers = async () => [person('owned')];
+    feature.enable();
+    if (!nextType) {
+        dialog.cancel();
+        openAsync(dialog, nextType);
+    }
+    await settle();
+    answer([person('stock')]);
+    await settle();
+    assert(titles(dialog).join() === (nextType ? 'Andromeda Row' : '') &&
+        dialog._sessions.length === nextType && Boolean(dialog._timerId) === !nextType,
+    'an in-flight stock lookup cannot add rows to Andromeda’s Power off or a subsequent Sign out');
+    cleanup({dialog, feature});
+}
+for (const [type, text] of [[1, 'Powering off'], [2, 'Restarting'], [3, 'Restarting to install updates']]) {
+    f = fixture(type);
+    dialog = f.dialog;
+    const lou = account('lou', null);
+    account('sam', 'Sam Lee');
+    account('kim', 'Kim');
+    openAsync(dialog, type);
+    assert(!dialog._timerId && dialog._messageDialogContent.description.includes('60 seconds'),
+        'no countdown runs until logind has answered, and the text shows the full time');
+    await settle();
+    assert(dialog._timerId && dialog._secondsLeft === 60 && !dialog._sessionSection.visible, 'alone, the countdown runs');
+    openAsync(dialog, type, [person('sam'), person('kim', 'tty'), person('lou', 'wayland', true)]);
+    await settle();
+    assert(dialog._sessionSection.visible && titles(dialog).join() === 'Sam Lee,Kim (console),lou (remote)',
+        'other people show full names, with the login name as fallback');
+    assert(!dialog._timerId && !dialog._andromedaBlocked &&
+        dialog._messageDialogContent.description === `${text} signs everyone out. Unsaved work may be lost.`,
+    'other people stop the countdown and the text says what happens');
+    advance(120000);
+    assert(!dialog._timerId && !dialog.confirmed, 'the dialog never confirms by itself while others are signed in');
+    lou.realName = 'Lou';
+    lou.emit('notify::is-loaded');
+    assert(titles(dialog)[2] === 'Lou (remote)', 'a name that loads late replaces the login name');
+    openAsync(dialog, type, Array(7).fill(person('sam')));
+    await settle();
+    assert(titles(dialog).length === 5, 'the list keeps stock\'s five rows');
+
+    // A slow answer for a canceled Power off arrives after Sign out opened.
+    let answer;
+    openAsync(dialog, type, () => new Promise(resolve => { answer = resolve; }));
+    dialog.cancel();
+    openAsync(dialog, 0);
+    assert(dialog._timerId && dialog._messageDialogContent.description.includes('signed out automatically'),
+        'Sign out counts down while an older question is still out');
+    answer([person('sam')]);
+    await settle();
+    assert(dialog._timerId && !dialog._sessions.length && !titles(dialog).length, 'a late answer is dropped');
+
+    const ray = account('ray', 'Ray');
+    openAsync(dialog, type, [person('ray')]);
+    await settle();
+    assert(ray.signals.size === 2, 'the row follows its account');
+    const list = dialog._sessionSection.list;
+    assert(Object.hasOwn(list, 'add_child'), 'the active feature intercepts stock appends on this list');
+    f.feature.disable();
+    const prototype = Object.getPrototypeOf(list);
+    const original = prototype.add_child;
+    const replacement = () => {};
+    prototype.add_child = replacement;
+    assert(!Object.hasOwn(list, 'add_child') && list.add_child === replacement,
+        'disabling restores inherited dispatch to the singleton list');
+    prototype.add_child = original;
+    assert(list.add_child === original, 'the list sees the inherited implementation again');
+    assert(dialog._timerId && !dialog.stockLoads && titles(dialog).length === 1 && !ray.signals.size,
+        'disable restores the stock countdown and disconnects the accounts');
+    dialog._stopTimer();
+    dialog.close();
+    managed.clear();
+
+    f = fixture(type);
+    dialog = f.dialog;
+    openAsync(dialog, type, () => new Promise(resolve => { answer = resolve; }));
+    f.feature.disable();
+    assert(dialog._timerId && !dialog.stockLoads, 'disable before the answer runs the stock countdown');
+    answer([person('sam')]);
+    await settle();
+    assert(!titles(dialog).length, 'an answer after disable adds nothing');
+    loadOthers = async () => [person('sam')];
+    dialog._secondsLeft = 7;
+    const ownList = dialog._sessionSection.list;
+    const ownAddChild = ownList.add_child.bind(ownList);
+    Object.defineProperty(ownList, 'add_child', {value: ownAddChild, configurable: true, writable: true});
+    f.feature.enable();
+    assert(!dialog._timerId && dialog._messageDialogContent.description.includes('60 seconds'),
+        're-enabling with the dialog open stops the countdown, shows the full time and asks again');
+    await settle();
+    assert(!dialog._timerId && titles(dialog).join() === 'Sam Lee', 'the people show after a re-enable');
+    f.feature.disable();
+    const ownDescriptor = Object.getOwnPropertyDescriptor(ownList, 'add_child');
+    assert(ownDescriptor.value === ownAddChild && ownDescriptor.configurable && ownDescriptor.writable &&
+        !ownDescriptor.enumerable, 'disable restores a pre-existing own method descriptor');
+    f.feature.enable();
+    await settle();
+    assert(!dialog._timerId && titles(dialog).length === 1, 'a loaded list is rebuilt without duplicates');
+    accounts.get('sam').realName = 'Sam Li';
+    accounts.get('sam').emit('changed');
+    assert(titles(dialog).join() === 'Sam Li', 'a rebuilt row still follows its account');
+    f.feature.disable();
+    dialog._stopTimer();
+    dialog.close();
+    managed.clear();
+}
+f = fixture(1);
+dialog = f.dialog;
+openAsync(dialog, 1, [person('sam')]);
+await settle();
+const bothWindow = new Window(editor, 'Unsaved');
+dialog._andromedaShowBlocked([bothWindow], new Set());
+assert(dialog._andromedaBlocked && dialog._messageDialogContent.title === 'Apps are blocking power off',
+    'blocking apps keep their own title and text');
+bothWindow.unmanage();
+advance(1);
+assert(!dialog._andromedaBlocked && !dialog._timerId && dialog._messageDialogContent.description.startsWith('Powering off signs'),
+    'the countdown stays off when the apps are gone but other people are not');
+openAsync(dialog, 1, async () => { throw new Error('logind is gone'); });
+await settle();
+assert(dialog._timerId && !dialog._sessions.length && errors.splice(0).length === 1, 'without logind the stock countdown runs');
+cleanup(f);
 assert(!errors.length && !sources.size, 'dialog tests leave no unexpected errors or GLib sources');
 print(`End-session dialog: ${checks} checks PASS`);

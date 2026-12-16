@@ -74,6 +74,7 @@ export class LowSpaceActionFeature {
         }
 
         this._hook = {daemon, original, ownMethod, notify, cancellable, watchers, actions, unhook};
+        // stock: ui/notificationDaemon.js FdoNotificationDaemon
         daemon.NotifyAsync = notify;
     }
 

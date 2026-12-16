@@ -6,6 +6,7 @@ import Graphene from 'gi://Graphene';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
+import {buttonSide} from '../lib/buttonLayout.js';
 import {compareNames} from '../lib/drawerLayout.js';
 import {parseRequirements, requirementsMet, SETTINGS_INDEX, settingsSearchItems} from '../lib/settingsIndex.js';
 import {matchIndex} from '../lib/textMatch.js';
@@ -48,14 +49,19 @@ class SettingsWindow extends Adw.ApplicationWindow {
         this._searchIdle = 0;
 
         const preferences = pages.createPreferencesPages(settings);
-        this._contentStack = new Gtk.Stack({transition_type: Gtk.StackTransitionType.NONE});
+        // In the collapsed layout, each page can use its own minimum width.
+        this._contentStack = new Gtk.Stack({hhomogeneous: false, transition_type: Gtk.StackTransitionType.NONE});
         for (const page of preferences)
             this._contentStack.add_named(page, page.name);
         const contentView = new Adw.ToolbarView({content: this._contentStack});
         contentView.add_top_bar(new Adw.HeaderBar());
-        this._contentPage = new Adw.NavigationPage({title: preferences[0].title, tag: 'content', child: contentView});
+        this._contentPage = new Adw.NavigationPage({title: preferences[0].title, tag: 'settings-page', child: contentView});
+        this._contentNavigation = new Adw.NavigationView();
+        this._contentNavigation.add(this._contentPage);
+        const content = new Adw.NavigationPage({tag: 'content', child: this._contentNavigation});
+        this._contentPage.bind_property('title', content, 'title', GObject.BindingFlags.SYNC_CREATE);
         this._split = new Adw.NavigationSplitView({
-            sidebar: this._buildSidebar(preferences), content: this._contentPage,
+            sidebar: this._buildSidebar(preferences), content,
             min_sidebar_width: 260, max_sidebar_width: 300, sidebar_width_fraction: 0.25,
         });
         this._overlay = new Adw.ToastOverlay({child: this._split});
@@ -71,15 +77,21 @@ class SettingsWindow extends Adw.ApplicationWindow {
             settings.connect('changed::prefs-initial-page', () => this._showRequestedPage()),
             settings.connect('changed::prefs-initial-search', () => this._showRequestedSearch()),
         ];
+        const gtkSettings = Gtk.Settings.get_default();
+        const layoutSignal = gtkSettings.connect('notify::gtk-decoration-layout', () => this._syncSidebarTitle(gtkSettings));
+        this._syncSidebarTitle(gtkSettings);
         for (const key of SEARCH_REQUIREMENT_KEYS)
             this._settingsSignals.push(settings.connect(`changed::${key}`, () => this._refreshSearch()));
         const cancellable = new Gio.Cancellable();
         this.connect('close-request', () => {
+            if (pages.refuseFirmwareClose())
+                return true;
             this._closed = true;
             cancellable.cancel();
             for (const signal of this._settingsSignals)
                 settings.disconnect(signal);
             this._settingsSignals = [];
+            gtkSettings.disconnect(layoutSignal);
             this._cancelFocus();
             this._cancelSearch();
             pages.destroy();
@@ -95,6 +107,13 @@ class SettingsWindow extends Adw.ApplicationWindow {
 
     add_toast(toast) {
         this._overlay.add_toast(toast);
+    }
+
+    // Window buttons on the left share the sidebar's header, where the full title doesn't fit.
+    _syncSidebarTitle(gtkSettings) {
+        const left = buttonSide(gtkSettings.gtk_decoration_layout) === 'left';
+        this._split.sidebar.title = left ? 'Settings' : TITLE;
+        this._split.min_sidebar_width = left ? 290 : 260;
     }
 
     _buildSidebar(preferences) {
@@ -134,7 +153,12 @@ class SettingsWindow extends Adw.ApplicationWindow {
                 this._navigateTo(row._destination);
         });
         const search = Gio.SimpleAction.new_stateful('search', null, new GLib.Variant('b', false));
-        search.connect('activate', () => this._searchBar.search_mode_enabled = !this._searchBar.search_mode_enabled);
+        search.connect('activate', () => {
+            if (!this._pages.refuseFirmwareClose()) {
+                this._pages.closeFirmwarePage();
+                this._searchBar.search_mode_enabled = !this._searchBar.search_mode_enabled;
+            }
+        });
         this.add_action(search);
         this._searchBar.connect('notify::search-mode-enabled', () => {
             const searching = this._searchBar.search_mode_enabled;
@@ -180,7 +204,10 @@ class SettingsWindow extends Adw.ApplicationWindow {
     _showPage(name) {
         if (name === this._contentStack.visible_child_name)
             return;
+        if (this._pages.refuseFirmwareClose())
+            return;
         this._cancelFocus();
+        this._pages.closeFirmwarePage();
         if (name === 'about' && !this._about) {
             this._about = this._pages.createAboutPage();
             this._contentStack.add_named(this._about, 'about');
@@ -242,6 +269,8 @@ class SettingsWindow extends Adw.ApplicationWindow {
         const [name, rowId] = initial.split('/');
         if (!this._pageRows.has(name))
             return;
+        if (this._pages.refuseFirmwareClose())
+            return;
         if (clearSearchRequest)
             this._settings.reset('prefs-initial-search');
         this._cancelFocus();
@@ -250,6 +279,11 @@ class SettingsWindow extends Adw.ApplicationWindow {
         this._selectPage(name);
         const page = this._contentStack.visible_child;
         const entry = SETTINGS_INDEX.find(candidate => candidate.id === rowId && candidate.page === name);
+        if (entry?.aboutSection === 'firmware') {
+            void this._pages.openFirmwarePage();
+            return;
+        }
+        this._pages.closeFirmwarePage();
         if (!entry)
             return;
         if (entry.aboutSection) {
@@ -259,12 +293,7 @@ class SettingsWindow extends Adw.ApplicationWindow {
                 if (!active)
                     return;
                 this._cancelRowWait = null;
-                if (entry.id === 'promotion-review') {
-                    this._pages.reviewPromotion();
-                    return;
-                }
-                const target = entry.aboutSection === 'promotion' ? findRow(entry.id, page, [], true)
-                    : entry.aboutSection === 'updates'
+                const target = entry.aboutSection === 'updates'
                     ? findRow(entry.title, page) ?? findRow('update-status', page, [], true)
                     : findRow('publish-update', page, [], true) ?? findRow('Developer mode', page);
                 this._focusTarget(target);
@@ -346,6 +375,9 @@ class SettingsWindow extends Adw.ApplicationWindow {
         if (!query)
             return;
         this._settings.reset('prefs-initial-search');
+        if (this._pages.refuseFirmwareClose())
+            return;
+        this._pages.closeFirmwarePage();
         this._cancelFocus();
         this._cancelSearch();
         const searchWhenMapped = () => {

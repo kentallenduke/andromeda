@@ -1,5 +1,6 @@
 //! A session-local WIFI_LAN offer on an accepted Bluetooth receive.
 use super::{
+    bind_share_port,
     session::Reader,
     upgrade::{
         active_lan_interfaces, LanInterface, NextSocket, Preparation, Prepared, MIN_PROPOSAL_BYTES,
@@ -397,11 +398,14 @@ pub(super) async fn eligible_interfaces() -> io::Result<Vec<LanInterface>> {
 }
 
 fn bind(nic: &LanInterface) -> io::Result<TcpListener> {
-    let socket = TcpSocket::new_v4()?;
-    // Source subnet alone cannot identify the arrival interface on Linux.
-    SockRef::from(&socket).bind_device(Some(nic.name.as_bytes()))?;
-    socket.bind((nic.address, 0).into())?;
-    socket.listen(MAX_SOCKETS as u32)
+    bind_share_port(None, |port| {
+        let socket = TcpSocket::new_v4()?;
+        socket.set_reuseaddr(true)?;
+        // Source subnet alone cannot identify the arrival interface on Linux.
+        SockRef::from(&socket).bind_device(Some(nic.name.as_bytes()))?;
+        socket.bind((nic.address, port).into())?;
+        socket.listen(MAX_SOCKETS as u32)
+    })
 }
 
 async fn read_introduction(socket: NextSocket, peer_id: String) -> Result<Prepared> {

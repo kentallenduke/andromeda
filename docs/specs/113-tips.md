@@ -85,7 +85,7 @@ Bodies and steps (detail page):
   "Your phone's battery and notifications show up in the top bar." Check against spec 39/60.
 - web-suggestions: body = setup's text. Steps: 1 "Open the app drawer and start typing."; 2 "Suggestions from your
   search engine show under your apps."
-- keyboard-quarters (`newIn: '1.0 Beta 6'`): body "Put windows side by side without dragging." Steps: 1 "Press
+- keyboard-quarters: body "Put windows side by side without dragging." Steps: 1 "Press
   Super+Left or Super+Right to fill half the screen."; 2 "From a half, Super+Up or Super+Down makes it a quarter.";
   3 "Super+Up on a top quarter maximizes it."
 - clipboard: body "Everything you copy is kept, so you can paste something from earlier." Steps: 1 "Press Super+C
@@ -94,7 +94,7 @@ Bodies and steps (detail page):
   and choose New desk."; 2 "Ctrl+Super+[ and ] move between desks." 3 "Shift+Super+[ and ] take the window along."
 - drop-in: body "Insert emoji, symbols, math and more into any text field." Step: 1 "Press Super+Q in a text field and
   search." (Super+Q)
-- dictation (`newIn: '1.0 Beta 6'`, `prefsPage: 'top-bar'`, so the detail has a "Dictation settings" button that
+- dictation (`prefsPage: 'top-bar'`, so the detail has a "Dictation settings" button that
   opens prefs at the Dictation row): body "Talk the way you talk, and clean text is typed into the focused field. It
   all runs on this computer." Steps: 1 "Click in a text field."; 2 "Hold Super+D and talk, then let go." (Super+D);
   3 "Or pick Dictate in Drop-in, talk, and press Enter." (Super+Q).
@@ -108,7 +108,8 @@ Any feature that turns out to behave differently from these sentences: fix the s
 
 ### `lib/whatsNew.js` (pure data)
 `export const RELEASES = [{version, date, items: [{title, subtitle, icon, tip?}]}]`, newest first. Each release bump
-(spec 37) adds its entry from now on. Initial content:
+(spec 37) adds its entry from now on and drops the oldest, so the list holds at most 4 (see "What's New keeps the
+last three updates" below). Initial content:
 - `1.0 Beta 6`, date of the release bump: "Snap windows to quarters from the keyboard" / "Super+Left or Right fills a
   half; Super+Up or Down from there makes it a quarter" (tip `keyboard-quarters`); "Top bar tooltips match the
   taskbar" / "Light tooltips in light mode, dark in dark mode"; "Uninstall shows its progress" / "A window with a
@@ -304,7 +305,7 @@ Nudge triggers:
 ## Tests
 - `tools/tips-catalog-test.js` (gjs, no display): every tip has the required fields; every `scene` exists in
   `ILLUSTRATIONS`; every `icon` file exists; every `featureKey` and `shortcut` exists in the schema / 112 catalog;
-  every `tryIt` is one of the D-Bus actions; every `tip` in `whatsNew.js` exists; versions are newest first.
+  every `tryIt` is one of the D-Bus actions; every `tip` in `whatsNew.js` exists; versions are newest first and at most 4.
 - `tools/tips-usage-test.js`: `markUsed` appends once and writes nothing when the id is present.
 - `tools/nudges-test.js` (plain gjs with fakes): the three triggers; 3-shows cap; stop once used; one per day (and the
   day rolling over); off when `tips-nudges` is false, in fullscreen, DND, lock screen; skipped with an unset shortcut.
@@ -353,3 +354,16 @@ The Tips model test uses its temporary directory as the XDG data directory, wher
 Cleanup now removes the entire directory on success or failure, including the metadata and compiled schemas.
 The test includes a stand-in metadata file so local-only GIO runs exercise the same cleanup.
 The logout sound test uses the same cleanup for its temporary XDG data directory.
+
+## Rev (2026-12-11): What's New keeps the last three updates (user request)
+User: "For What's new, only track the previous 3 updates."
+
+- `RELEASES` holds the current version and the 3 before it, at most 4 entries. Older entries are deleted from
+  `lib/whatsNew.js`; the git history and the GitHub releases keep them. The file stays a plain
+  `export const RELEASES = [...]` literal, because the update worker parses it strictly (spec 95 Rev 8). So the limit
+  is applied to the data, never by code in that file or by a slice in the app.
+- Every bump adds its entry at the top and deletes the oldest. `tools/promote.py` does both. The catalog test fails
+  when the list has more than 4 entries.
+- A tip's `newIn` must name a listed release, so it is removed at the latest when that release drops off. The two
+  `'1.0 Beta 6'` values (keyboard-quarters, dictation) go now; the New badge itself stays for future tips.
+- Accepted: someone more than 3 updates behind sees only the newest 4 in the update card's What's New.

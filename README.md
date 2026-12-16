@@ -146,6 +146,9 @@ in Files. It needs the KDE Connect app on the phone. **Swoop Share** sends and r
 nearby devices. It works with Quick Share on Android phones and Windows PCs, and with LocalSend on iPhone.
 See the [Andromeda Connect guide](connect/README.md).
 
+With your permission, setup can open ufw for Phone Link (TCP `1716–1764`, UDP `1716`) and Swoop Share
+(TCP `24860–24867` and `53317–53320`, UDP `53317`).
+
 On Android 15 or later, your phone hides sign-in codes from KDE Connect. To let KDE Connect and
 this computer read those codes, enable USB debugging once and run
 `adb shell appops set org.kde.kdeconnect_tp RECEIVE_SENSITIVE_NOTIFICATIONS allow`.
@@ -187,7 +190,7 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 
 | | |
 |---|---|
-| **GNOME Shell** | 51. Version 50 loads, but it's untested and some things may not work. |
+| **GNOME Shell** | 51 or later. This release lists GNOME 51 in its extension metadata. |
 | **Login manager** | GDM. Andromeda turns itself off under another login manager. |
 | **Distribution** | Fedora 45 is what it's tested on. Others may work, and setup tells you what isn't available. |
 | **Language** | Tested in English (US). Andromeda's own text is English only. Right-to-left languages such as Arabic, Hebrew and Persian are supported and mirror the layout. See the [FAQ](FAQ.md#does-it-work-in-my-language). |
@@ -196,38 +199,44 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 
 Glint works best with a Chromium-based browser installed as a system package or Flatpak, such as
 Chromium, Google Chrome, Brave, Microsoft Edge or Vivaldi. Snap versions can't be used,
-and neither can Firefox. On Ubuntu, use Google Chrome or Chromium from Flathub for Glint. Where
+and neither can Firefox. On Ubuntu, setup can install Chromium from Flathub for Glint. Where
 WebKit is available as a fallback, Glint uses a basic window that may have trouble with some sites.
 
 ## Install
 
-Fedora 45 is the tested system. You can also install Andromeda on Ubuntu 26.04 or later and on
-Arch-based systems like CachyOS. These are in testing and haven't been verified yet.
+Fedora 45 is the tested system. Ubuntu 26.10 ships GNOME 51 and is supported. Ubuntu 26.04 LTS
+ships GNOME 50 and is unsupported. CachyOS works in a virtual machine but is still in testing on real
+computers, and other Arch-based systems are untested.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash
 ```
 
 For source installs, the installer uses `dnf`, `pacman` or `apt-get` to install the build packages. On Fedora it also
-tries to install OpenVINO for on-device vision. It checks out the `stable` branch in
+tries to install OpenVINO for on-device vision, and on Ubuntu it tries to install Flatpak so setup can get Chromium for
+Glint. It checks out the `stable` branch in
 `~/.local/share/andromeda-source`, builds Andromeda and installs it to `/usr` with `sudo`.
 The installer ends by asking you to log out and back in. After a first install, Andromeda's
 setup walks you through the rest and offers a restart at the end.
 Run the same command again to update. To undo it, see [Uninstall](#uninstall).
 
+The optional boot animation is available on Fedora, Ubuntu 26.10 or later, and CachyOS with Plymouth installed.
+
 On atomic Fedora systems such as Silverblue and Bazzite, the same command layers a matching release RPM and asks you to restart.
-Atomic Fedora support is in testing and hasn't been verified yet, and the boot animation is unavailable.
+Atomic Fedora support works in virtual machines but is still in testing on real computers, and the boot animation is unavailable.
 
 ### From a checkout
 
 ```sh
+bash install.sh --check-version &&
 sudo dnf install meson glib2-devel python3 gjs cargo rust gcc \
-    python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow
-sudo dnf install python3-openvino   # optional: on-device vision for Magic Pointer and Glint
-tools/vendor-connect.sh
-meson setup build --prefix=/usr
+    python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow &&
+tools/vendor-connect.sh &&
+meson setup build --prefix=/usr &&
 sudo meson install -C build
 ```
+
+After the version check passes, you can also install `python3-openvino` for on-device vision in Magic Pointer and Glint.
 
 Log out and back in, because GNOME on Wayland can't load a new extension in place. Then enable
 **Andromeda** in the Extensions app, or run:
@@ -274,6 +283,8 @@ window button and wallpaper defaults, rebuild the system schema cache with
 `/usr/share/backgrounds/andromeda/andromeda-outline.xml` and the rest of
 `/usr/share/gnome-shell/extensions/andromeda@kent` and `/usr/share/icons/Andromeda`.
 The install scripts create these files.
+If `/usr/lib/systemd/user/org.gnome.Shell@.service.d/50-andromeda-malloc.conf` starts with
+`# Andromeda managed`, remove it too.
 
 If you delete the installed files without using **Uninstall**, each account keeps its Andromeda
 settings and files. RPM removal through DNF also restores the login screen and boot animation. Reinstalling

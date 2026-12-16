@@ -280,13 +280,18 @@ function surfaceMode(capture = false, desktop = false) {
     let snapshotSize = '';
     let frameClock = null;
     let flushEventsId = 0;
+    let afterPaintId = 0;
+    let updateId = 0;
+    let inputOpen = null;
+    // Where the input region is on its way to the compositor: null, 'set', 'drawn' or 'committed'.
+    let inputPending = null;
     let remapId = 0;
     const report = (event, fields = {}) => output.write_all(new TextEncoder().encode(
         `${JSON.stringify({event, uri: item?.uri ?? null, seq, ...fields})}\n`), null);
     const surfaceState = reason => {
         const surface = window.get_surface();
         return {reason, visible: window.visible, mapped: window.get_mapped(),
-            inputEnabled: !!item,
+            inputEnabled: !!item && !inputPending,
             width: area.get_width(), height: area.get_height(),
             surfaceMapped: surface?.get_mapped() ?? false,
             scale: surface?.get_scale_factor() ?? 1,
@@ -295,14 +300,25 @@ function surfaceMode(capture = false, desktop = false) {
     // GDK applies a Wayland input region only on the surface's next commit. Re-arming
     // at an unchanged size commits nothing on its own, so the compositor would keep the
     // empty disarmed region and the press would go to Shell: draw a frame to commit it.
+    // Shell re-picks the pointer once, when inputEnabled arrives, so that report waits for the
+    // frame callback, which proves that the compositor applied the region. An in-place re-arm
+    // keeps its open region and has nothing to wait for.
     const syncInput = () => {
-        window.get_surface()?.set_input_region(item && !(desktop && dragging) ? null : new Cairo.Region());
+        const open = !!item && !(desktop && dragging);
+        if (open !== inputOpen || inputPending)
+            inputPending = 'set';
+        inputOpen = open;
+        window.get_surface()?.set_input_region(open ? null : new Cairo.Region());
         area.queue_draw();
     };
     const disconnectFrameClock = () => {
         if (flushEventsId)
             frameClock.disconnect(flushEventsId);
-        flushEventsId = 0;
+        if (afterPaintId)
+            frameClock.disconnect(afterPaintId);
+        if (updateId)
+            frameClock.disconnect(updateId);
+        flushEventsId = afterPaintId = updateId = 0;
         frameClock = null;
     };
     window.connect('realize', () => {
@@ -314,6 +330,20 @@ function surfaceMode(capture = false, desktop = false) {
         // Finish that cycle's bookkeeping, including while we're unmapped.
         flushEventsId = frameClock.connect('flush-events', clock =>
             clock.request_phase(Gdk.FrameClockPhase.AFTER_PAINT));
+        // GDK freezes the clock after a commit until its frame callback arrives.
+        afterPaintId = frameClock.connect('after-paint', clock => {
+            if (inputPending !== 'drawn')
+                return;
+            inputPending = 'committed';
+            clock.request_phase(Gdk.FrameClockPhase.UPDATE);
+        });
+        updateId = frameClock.connect('update', () => {
+            if (inputPending !== 'committed')
+                return;
+            inputPending = null;
+            if (item)
+                report('surface-state', surfaceState('input'));
+        });
     });
     window.connect('unrealize', disconnectFrameClock);
     window.connect('map', () => {
@@ -322,6 +352,8 @@ function surfaceMode(capture = false, desktop = false) {
     });
     window.connect('unmap', () => report('surface-state', surfaceState('unmap')));
     area.onSnapshot = (width, height) => {
+        if (inputPending)
+            inputPending = 'drawn';
         const size = `${width}x${height}`;
         if (size === snapshotSize)
             return;

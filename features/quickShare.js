@@ -242,6 +242,7 @@ export class QuickShareFeature {
         const descriptor = Object.getOwnPropertyDescriptor(toggle, '_shouldShowDevice');
         const isStation = device => device.get_iface() === 'aqsd0';
         let active = true;
+        // stock: ui/status/network.js NMWirelessToggle
         toggle._shouldShowDevice = function (device) {
             if (active && isStation(device))
                 return false;
@@ -339,6 +340,7 @@ export class QuickShareFeature {
     _source() {
         if (!this._notificationSource) {
             const source = new MessageTray.Source({title: 'Swoop Share', icon: this._gicon});
+            // stock: ui/messageTray.js NotificationPolicy
             Object.defineProperty(source.policy, 'enableSound', {get: () => false});
             source.connectObject('destroy', () => {
                 if (this._notificationSource === source)

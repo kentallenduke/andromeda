@@ -97,7 +97,7 @@ export class MagicPointerFeature {
                 if (this._enabled && !this._active)
                     this._setActive(true);
             }, () => this._queueDesktopEntry());
-        Main.wm.addKeybinding('magic-pointer-shortcut', this._settings, Meta.KeyBindingFlags.NONE,
+        Main.wm.addKeybinding('magic-pointer-shortcut', this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
             Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP, () => this.toggle());
         this._settings.connectObject('changed::magic-pointer-sensitivity', () =>
             this._detector.setSensitivity(this._settings.get_int('magic-pointer-sensitivity')),

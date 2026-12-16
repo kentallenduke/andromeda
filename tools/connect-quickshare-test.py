@@ -471,7 +471,7 @@ def main():
 
             check_direction(bus, b, signals, b_events, b_name)
             check_direction(b, bus, b_events, signals, a_name)
-            b_downloads = b_root / 'Downloads'
+            b_downloads = b_root / 'Downloads' / 'Swoop Share'
             (b_downloads / 'Photos').mkdir()
             result = exchange(bus, b, signals, b_events, b_name, tree)
             expected = b_downloads / 'Photos (1)'
@@ -637,7 +637,7 @@ def main():
         daemon = start([binary], 'daemon')
         wait('QuickShare interface', lambda: prop('Visibility') == 'hidden')
         download = Path(prop('DownloadDir'))
-        assert download == Path(env['HOME']) / 'Downloads'
+        assert download == Path(env['HOME']) / 'Downloads' / 'Swoop Share'
         assert prop('VisibleUntil') == 0
         assert prop('Features', IFACE) == []
         assert prop('BluetoothScan') is True

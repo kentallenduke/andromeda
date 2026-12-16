@@ -27,7 +27,7 @@ import {ContactsSource, contactActions, contactLayout, contactTileLayout, contac
 import * as contactsData from '../lib/widgets/contactsData.js';
 import {decodeImage, imagePixels} from '../lib/widgets/imageData.js';
 import {quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.js';
-import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
+import {pixbufFromImage, withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {greeterDimensionsFit} from '../lib/greeterTheme.js';
 import {cookiePoints} from '../lib/focusProgress.js';
 import {glanceTexts} from '../lib/glance.js';
@@ -593,10 +593,11 @@ let focusEnabled = false;
 let pickerTextDirection = 0;
 const helpLaunches = [], helpResults = [], focusScrolls = [];
 const launchContext = {};
+class TextRow extends Scrollable {}
 const pickerModule = new Function('isUserSession', 'registryStub', 'Gio', 'St', 'Clutter', 'GLib', 'GObject', 'Atk', 'Pango', 'Shell', 'Main', 'global',
     'weatherClient', 'addSoftShadow', 'ClockWidget', 'BatteryWidget', 'CalendarWidget', 'WeatherWidget', 'weatherAvailable',
     'NotesWidget', 'ChronographWidget', 'IconPlate', 'setTimelineBezier', 'contactsSource', 'contactsAvailable', 'missingWidget',
-    'focusAvailability', 'focusFeature', 'ensureActorVisibleInScrollView',
+    'focusAvailability', 'focusFeature', 'ensureActorVisibleInScrollView', 'TextRow',
     `${shellStyleBindings}\nconst CalendarView = CalendarWidget;
     const BallWidget = ClockWidget, EyesWidget = ClockWidget, FlyWidget = ClockWidget, CatWidget = ClockWidget;
     const DiskSpaceWidget = ClockWidget, SystemMonitorWidget = ClockWidget, NetworkMonitorWidget = ClockWidget;
@@ -638,7 +639,7 @@ const pickerModule = new Function('isUserSession', 'registryStub', 'Gio', 'St', 
     () => client, () => {}, LiveWidget, LiveWidget, LiveWidget, LiveWidget, () => weather, LiveWidget, LiveWidget,
     class extends Actor { _init(app, diameter) { super._init({app, diameter}); } },
     (transition, ...points) => { transition.bezier = points; }, pickerContacts, () => contactBookState.available, missingWidget,
-    focusAvailability, () => focusEnabled, (view, actor) => focusScrolls.push({view, actor}));
+    focusAvailability, () => focusEnabled, (view, actor) => focusScrolls.push({view, actor}), TextRow);
 const flushIdles = () => {
     for (const [id, callback] of [...idles]) {
         idles.delete(id);
@@ -1252,12 +1253,16 @@ for (const [selector, values] of [
     ['preview-title', ['font-size: 10.5pt']], ['detail', ['font-size: 10.5pt']],
     ['preview-content', ['spacing: 8px']], ['preview-details', ['padding: 0 4px']],
     ['add', ['padding: 11px 8px', 'border-radius: 50px']], ['add-content', ['spacing: 8px']],
-    ['install-tile', ['min-height: 76px', 'padding: 0 20px 0 14px', 'border-radius: 24px']],
+    ['create', ['min-height: 52px']],
+    ['install-tile', ['padding: 0 20px 0 14px', 'border-radius: 24px']],
     ['install-note', ['padding: 0 4px']], ['install-link-label', ['font-size: 10.5pt', 'font-weight: 500']],
 ]) {
     const rule = css.match(new RegExp(`\\.andromeda-widget-${selector} \\{([^}]+)\\}`))[1];
     assert(values.every(value => rule.includes(value)), `${selector}: source sizes/padding/type are applied`);
 }
+assert(/\.andromeda-widget-install-tile > \.andromeda-widget-app-content\s*\{\s*-andromeda-row-min-height: 76px;/u.test(css) &&
+    !/\.andromeda-widget-install-tile\s*\{[^}]*\bmin-height:/u.test(css),
+'the Install tile gets its 76 px floor from the content row');
 for (const [category, glyph] of [['battery', 'bolt'], ['note', 'sticky_note_2']]) {
     const svg = read(`icons/andromeda-${category}-category-symbolic.svg`);
     const upstream = read(`tools/icons/vendor/material-symbols-svg-400-0.48.3/outlined/${glyph}-fill.svg`);
@@ -1383,7 +1388,8 @@ for (const [direction, linkIndex, page] of [[0, 0, 'INSTALL.md'], [1, 1, 'README
         [folder, 'Widget folder', 'A folder with manifest.json, for widgets you’re making', 'folder-symbolic'],
     ]) {
         const [circle, names, arrow] = tile.child.children;
-        assert(tile.can_focus && tile.x_expand && tile.has_style_class_name('andromeda-widget-create') &&
+        assert(tile.can_focus && tile.x_expand && tile.style_class === 'andromeda-widget-install-tile' &&
+            tile.child instanceof TextRow && tile.child.style_class === 'andromeda-widget-app-content' &&
             circle.style_class === 'andromeda-widget-featured-icon' && circle.child.icon_name === glyph && circle.child.icon_size === 24 &&
             names.children[0].text === title && names.children[1].text === subtitle && names.children[1].clutter_text.line_wrap &&
             arrow.icon_name === 'go-next-symbolic' && arrow.icon_size === 16, `${title} has the correct focusable tile, text and icons`);
@@ -3932,7 +3938,9 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
         insert_child_below(child, sibling) { this.insert_child_at_index(child, this.children.indexOf(sibling)); }
         add_effect() {}
         set_allocation(box) { this.box = box; }
+        has_allocation() { return !!this.box; }
         allocate(box) { this.box = box; }
+        get_preferred_width() { return [0, 0]; }
         get_preferred_height() { return [0, 16 * scale]; }
         set_clip() {}
         get_theme_node() { assert(this.mapped, 'contact avatar theme lookup requires a mapped actor'); return {}; }
@@ -3970,7 +3978,7 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
             load_gicon() { throw new Error('Contacts must use circular avatar actors'); }})}};
     const clutter = {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0, FILL: 1}, TextDirection: {RTL: 1}, BinLayout: class {},
         ActorBox: class {constructor(props) {Object.assign(this, props);}}, AnimationMode: {EASE_IN_OUT_QUAD: 0}};
-    const gobject = {registerClass: klass => klass}, atk = {StateType: {HORIZONTAL: 0}};
+    const gobject = {registerClass: klass => klass}, atk = {StateType: {HORIZONTAL: 0}, Role: {REDUNDANT_OBJECT: 1}};
     const shell = {panel: {statusArea: {}}, getStyleVariant: () => 'dark', layoutManager: {primaryMonitor: {x: 0, y: 0, width: 2560, height: 1600},
         uiGroup: new LocalActor(), findMonitorForActor: () => null}};
     shell.layoutManager.uiGroup.set_child_above_sibling = () => {};
@@ -4382,6 +4390,9 @@ print(JSON.stringify(counts));
     const glancePreview = new dashboard.GlanceWidget({...context, preview: true, eventSource});
     assert(glance._temperature.text === 'Set Weather location' && !glance._icon.visible,
         'desktop At a Glance retains its missing-location line');
+    assert(glance._shortDay.accessible_role === atk.Role.REDUNDANT_OBJECT &&
+        glance._day.accessible_role !== atk.Role.REDUNDANT_OBJECT,
+    'only the abbreviated date label is redundant for screen readers');
     assert(glancePreview._temperature.text === '21°' && glancePreview._icon.visible &&
         glancePreview._weatherButton.accessible_name === 'Sample weather',
     'At a Glance preview displays sample weather before mapping');
@@ -5008,6 +5019,12 @@ print(JSON.stringify(counts));
         Pixbuf: {
             get_file_info: () => metadata,
             new: (...args) => GdkPixbuf.Pixbuf.new(...args),
+            new_from_bytes(...args) {
+                const image = GdkPixbuf.Pixbuf.new_from_bytes(...args);
+                return {save_to_streamv(output, format, keys, values) {
+                    output.write_all({image, format, keys, values});
+                }};
+            },
             new_from_stream: () => cropSource,
             new_from_stream_at_scale(_stream, width, height) { return scaled(width, height); },
             new_from_file_at_scale(_path, width, height, preserve) {
@@ -5068,6 +5085,10 @@ print(JSON.stringify(counts));
                 assert(code === 1, 'The child reports rejected input with exit status 1');
                 throw new Error(stderr);
             }});
+        if (mode[0] === 'cover-jpeg') {
+            assert(writes.length === 1, 'cover export sends only the encoder output');
+            return writes[0];
+        }
         const header = JSON.parse(new TextDecoder().decode(writes[0]));
         return writes.length === 1 ? header : {...header, bytes: new GLib.Bytes(writes[1])};
     };
@@ -5109,11 +5130,18 @@ print(JSON.stringify(counts));
     assert(squareCover.width === 7680 && squareCover.height === 4320 && cropRect.join() === '0,896,4096,2304',
         'a 7680×7680 intermediate within the edge limit is center-cropped when it exceeds the pixel budget');
 
+    const checkEncoder = (width, height, cover) => {
+        const {image, format, keys, values} = helperDecode(width, 'cover-jpeg', String(height));
+        assert(format === 'jpeg' && keys.join() === 'quality' && values.join() === '92' &&
+            image.width === cover.width && image.height === cover.height && image.read_pixel_bytes().equal(cover.bytes),
+        'the quality-92 encoder receives exactly the old cover dimensions and pixels');
+    };
     metadata = ['png', 1024, 4096];
     cropSource = pixbuf(1024, 4096);
     const portraitCover = helperDecode(2560, 'cover', '1600', 'raw');
     assert(portraitCover.width === 2560 && portraitCover.height === 1600,
         'a 1024×4096 portrait is center-cropped before scaling to cover 2560×1600');
+    checkEncoder(2560, 1600, portraitCover);
     cropSource = null;
     metadata = ['png', 40, 20];
     // Beta 9.0.1 media and wallpaper callers send the same raw sample request.
@@ -5135,6 +5163,7 @@ print(JSON.stringify(counts));
     assert(normalCover.width === 600 && normalCover.height === 300 &&
         normalCover.bytes.equal(rawNormalCover.bytes),
         'a normal greeter cover keeps the same uncropped dimensions and pixels');
+    checkEncoder(400, 300, normalCover);
     metadata = ['png', 3000, 60];
     cropSource = pixbuf(3000, 60);
     cropSource.new_subpixbuf(1440, 0, 120, 60).fill(0x00ff00ff);
@@ -5162,7 +5191,9 @@ print(JSON.stringify(counts));
     cropSource = null;
     const assertSize = (image, width, height) => assert(image.width === width && image.height === height,
         `expected ${width}×${height}, got ${image.width}×${image.height}`);
-    assertSize(helperDecode(400, 'cover', '200'), 400, 711);
+    const orientedCover = helperDecode(400, 'cover', '200');
+    assertSize(orientedCover, 400, 711);
+    checkEncoder(400, 200, orientedCover);
     assertSize(helperDecode(400, 'cover', '200', 'raw'), 400, 225);
     assertSize(helperDecode(400, 'box', '200', 'orient', '400'), 113, 200);
     assertSize(helperDecode(400, 'box', '-1', 'orient', '400'), 400, 711);
@@ -5210,9 +5241,9 @@ print(JSON.stringify(counts));
     assert(['shrink', 'greeter-shrink', 'info', 'sample', 'box', 'png', 'cover-crop'].every(mode => !withinImageBounds(mode)) && !withinImageBounds(),
         'all non-cover helper modes reject images above 40 MiB');
     inputBytes = 128 * 1024 * 1024;
-    assert(withinImageBounds('cover'), 'cover mode accepts an image at the 128 MiB greeter export limit');
+    assert(withinImageBounds('cover') && withinImageBounds('cover-jpeg'), 'both cover modes accept the 128 MiB export limit');
     inputBytes++;
-    assert(!withinImageBounds('cover'), 'cover mode rejects images above the greeter export limit');
+    assert(!withinImageBounds('cover') && !withinImageBounds('cover-jpeg'), 'both cover modes reject images over the export limit');
     inputBytes = null;
     metadata = ['png', 100000, 250];
     assertSize(helperDecode(400, 'cover-crop', '200', 'orient', '304'), 400, 200);
@@ -5397,6 +5428,11 @@ print(JSON.stringify(counts));
         const exifCover = await exifDecode(400, {mode: 'cover', height: 200});
         assert(exifCover.width === 400 && Math.abs(exifCover.height - 711) <= 1,
             'an EXIF 90° JPEG covers both target dimensions after rotation');
+        const output = Gio.MemoryOutputStream.new_resizable();
+        pixbufFromImage(exifCover).save_to_streamv(output, 'jpeg', ['quality'], ['92'], null);
+        output.close(null);
+        const {jpeg} = await exifDecode(400, {mode: 'cover-jpeg', height: 200});
+        assert(jpeg.equal(output.steal_as_bytes()), 'the helper JPEG matches the former quality-92 export byte for byte');
         const exifCrop = await exifDecode(400, {mode: 'cover-crop', height: 200});
         assert(exifCrop.width === 400 && exifCrop.height === 200 &&
             pixelBytes(exifCrop, 0, 0)[0] > 200 && pixelBytes(exifCrop, 0, 199)[2] > 200,
@@ -5467,6 +5503,8 @@ if (!seedMode || name === 'seedWithPayload')
     const cover = await transportDecode(file, 1920, new Gio.Cancellable(), {mode: 'cover', height: 1080});
     assert(cover.width === 2160 && cover.height === 1080 && firstPixel(cover)[1] === 2 && !('pixels' in cover),
         'the cover response can exceed the ordinary 2048-pixel limit');
+    const rawReply = await transportDecode(file, 8, new Gio.Cancellable(), {mode: 'cover-jpeg'}).catch(error => error);
+    assert(rawReply.message === 'Invalid cover JPEG', 'an old helper pixel reply cannot become cover.jpg');
     for (const [minWidth, expected] of [[undefined, 200], [151.2, 152], [201, 200], [0, 1]]) {
         const crop = await transportDecode(file, 200, new Gio.Cancellable(), {mode: 'cover-crop', height: 100, minWidth});
         assert(firstPixel(crop)[2] === expected, 'the transport passes the bounded minimum crop width as the sixth argument');
@@ -5512,7 +5550,8 @@ if (!seedMode || name === 'seedWithPayload')
     assert(failedDecode.message.includes('Fixture failed after copying input') && !tempDir('fail').query_exists(null) &&
         warnings.length === 2 && warnings[1].includes(cleanupFailure), 'a cleanup failure warns and preserves the original decode error');
     const runningToken = new Gio.Cancellable();
-    const running = noisy.decodeImage(file.get_parent().get_child('cancel'), 8, runningToken).catch(error => error);
+    const running = noisy.decodeImage(file.get_parent().get_child('cancel'), 2560, runningToken,
+        {mode: 'cover-jpeg', height: 1600}).catch(error => error);
     let cancelDir, cancelledDecode;
     try {
         const deadline = GLib.get_monotonic_time() + 5000000;
@@ -5662,7 +5701,87 @@ if (!seedMode || name === 'seedWithPayload')
         return new Function(...Object.keys(scope), `${plain(read(path)).replaceAll('import.meta.url',
             JSON.stringify(root.resolve_relative_path(path).get_uri()))}; return {${exports}};`)(...Object.values(scope));
     };
-    const {widgetContentScale} = load('lib/widgets/resizeLayout.js', 'widgetContentScale');
+    const {widgetContentScale, glanceRowLayout} = load('lib/widgets/resizeLayout.js', 'widgetContentScale, glanceRowLayout');
+    {
+        const layout = (fullDate, weatherNeed, eventNeed, eventMin = 0) =>
+            glanceRowLayout({width: 344, gap: 8, shortDate: 80, fullDate, weatherNeed, eventNeed, eventMin});
+        const usualWeather = 219 * 23 / 68;
+        const fits = layout(109, 74, 124);
+        assert(!fits.short && fits.date === 109 && fits.gap === 8 && fits.weather === usualWeather &&
+            fits.event === 219 - usualWeather, 'At a Glance preserves every section width when both needs fit');
+        const cold = layout(109, 77, 124);
+        assert(!cold.short && cold.date === 109 && cold.weather === 77 && cold.event === 142,
+            'At a Glance lends about 3 px to the temperature beside Fri, Dec 11');
+        const time = layout(142, 60, 124);
+        assert(!time.short && time.date === 142 && time.weather === 62 && time.event === 124,
+            'At a Glance lends spare weather width to the status beside Wed, Sep 30');
+        const narrow = layout(92, 76, 152);
+        assert(!narrow.short && narrow.date === 100 && narrow.gap === 8 && narrow.weather === 76 && narrow.event === 152,
+            'At a Glance gives up part of the usual date share and keeps the weekday with 8 px to spare');
+        const wide = layout(142, 63, 124);
+        assert(wide.short && wide.date === 80 && wide.gap === 8 && wide.weather === 248 * 23 / 68 &&
+            wide.event === 248 - wide.weather, 'At a Glance drops the weekday when 2h 10m left cannot fit beside it');
+        const tight = glanceRowLayout({width: 344, gap: 8, fullDate: 142, shortDate: 84,
+            weatherNeed: 81, eventNeed: 165, eventMin: 0});
+        assert(tight.short && tight.date === 84 && tight.gap === 7 && tight.weather === 81 && tight.event === 165,
+            'At a Glance gives each gap 7 px to fit the short date, temperature and status');
+        const meeting = layout(142, 77, 180, 90);
+        const reserve = layout(142, 77, 218, 190);
+        assert(meeting.short && meeting.weather === 77 && meeting.event === 179 &&
+            reserve.short && reserve.weather === 66 && reserve.event === 190,
+        'At a Glance gives weather its need when the meeting status cannot fit and preserves the Join reserve');
+        const missing = layout(142, null, 124);
+        assert(missing.short && missing.date === 80 && missing.weather >= 186 * 23 / 68 && missing.event >= 124,
+            'At a Glance keeps the placeholder share and drops the weekday when the usual shares fall just short');
+        const missingWithLongStatus = layout(145, null, 152);
+        assert(missingWithLongStatus.short && missingWithLongStatus.date === 80 &&
+            missingWithLongStatus.weather >= 183 * 23 / 68 && missingWithLongStatus.event >= 152,
+        'At a Glance keeps room for the weather placeholder beside a long status');
+        // The spec's rules hold over a grid of widths, so no other edge case can jump or cut a number that fits.
+        const keys = ['date', 'gap', 'weather', 'event'], broken = [];
+        const sweep = (fullDate, shortDate, weatherNeed, eventMin) => {
+            const usual = {date: Math.min(344 - eventMin, Math.max(fullDate, 328 * 0.32))};
+            usual.gap = Math.min(8, (344 - usual.date - eventMin) / 4);
+            const usualRest = 344 - usual.date - usual.gap * 2;
+            usual.weather = Math.min(usualRest - eventMin, usualRest * 23 / 68);
+            usual.event = usualRest - usual.weather;
+            const need = weatherNeed ?? usual.weather, full = Math.min(fullDate, usual.date);
+            const fullGap = Math.min(8, (344 - full - eventMin) / 4), shortWidth = Math.min(shortDate, full),
+                halfGap = Math.min(4, (344 - shortWidth - eventMin) / 4);
+            const rest = 344 - shortWidth - halfGap * 2;
+            let last = null, switches = 0;
+            for (let eventNeed = Math.max(eventMin, 40); eventNeed <= 340; eventNeed++) {
+                const row = glanceRowLayout({width: 344, gap: 8, fullDate, shortDate, weatherNeed, eventNeed, eventMin});
+                const off = (key, value) => Math.abs(row[key] - value) > 1e-9;
+                const fits = rest >= need + eventNeed;
+                const wrong = [
+                    need <= usual.weather && eventNeed <= usual.event &&
+                        (row.short || keys.some(key => row[key] !== usual[key])) && 'usual shares',
+                    row.short !== (full + fullGap * 2 + need + eventNeed > 344) && 'weekday',
+                    !row.short && off('gap', Math.min(8, (344 - row.date - eventMin) / 4)) && 'gaps before weekday',
+                    fits && (row.weather < need - 1e-9 || row.event < eventNeed - 1e-9) && 'cut',
+                    !fits && (off('date', shortWidth) || off('gap', halfGap) ||
+                        off('weather', Math.min(need, rest - eventMin))) && 'rest',
+                    off('event', 344 - row.date - row.gap * 2 - row.weather) && 'sum',
+                    last?.short === row.short && keys.some(key => Math.abs(row[key] - last[key]) > 2) && 'jump',
+                ].filter(Boolean);
+                if (wrong.length)
+                    broken.push(`${fullDate}/${shortDate}/${weatherNeed}/${eventNeed}/${eventMin}: ${wrong.join(', ')}`);
+                if (last && last.short !== row.short)
+                    switches++;
+                last = row;
+            }
+            if (switches > 1)
+                broken.push(`${fullDate}/${shortDate}/${weatherNeed}/${eventMin}: ${switches} weekday switches`);
+        };
+        for (const fullDate of [92, 109, 142, 160]) {
+            for (const shortDate of [fullDate - 58, 84]) {
+                for (const weatherNeed of [null, 12, 60, 77, 81, 110])
+                    [0, 90, 190, 230, 264, 300].forEach(eventMin => sweep(fullDate, shortDate, weatherNeed, eventMin));
+            }
+        }
+        assert(!broken.length, `At a Glance row rules hold over the grid (${broken.length} broken): ${broken.slice(0, 3).join('; ')}`);
+    }
     const {chronographLayout} = load('lib/widgets/chronograph.js', 'chronographLayout');
     const {AlarmWidget: Alarm, alarmLayout} = load('lib/widgets/alarm.js', 'AlarmWidget, alarmLayout');
     const {BatteryWidget: Battery, batteryRows} = load('lib/widgets/battery.js', 'BatteryWidget, batteryRows');
@@ -5887,14 +6006,15 @@ if (!seedMode || name === 'seedWithPayload')
         requestRange(begin, end) { this._curRequestBegin = begin; this._curRequestEnd = end; this.emit(); },
         getEvents(begin, end) { return this.events.filter(event => event.date < end && event.end > begin); }});
     const original = source.requestRange;
-    const env = {St: st, GObject: gobject, Atk: {StateType: {HORIZONTAL: 0}},
-        Clutter: {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0}}, Pango,
+    const env = {St: st, GObject: gobject, Atk: {StateType: {HORIZONTAL: 0}, Role: {REDUNDANT_OBJECT: 1}},
+        Clutter: {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0}, BinLayout: class {}}, Pango,
         GLib: {DateTime: {new_now_local: () => now, new_from_unix_local: GLib.DateTime.new_from_unix_local},
             idle_add: () => 0},
         Shell: {util_get_week_start: () => 0}, Main: {panel: {statusArea: {dateMenu: {_eventSource: source}}}},
         GioUnix: {DesktopAppInfo: {new: () => null}}, global: {stage: {}}, ...clock,
         addDays, dayStart, eventsOnDay, monthCells, monthLayout, sameDay,
-        LocalCard: Actor, column: props => new Scrollable(props), label: (value, style_class) => new Actor({text: value, style_class}),
+        LocalCard: Actor, column: props => new Scrollable(props),
+        label: (value, style_class) => new Actor({text: value, style_class, opacity: 255}),
         accessible: actor => actor, button: (name, child, action, active) => {
             const actor = new Button({accessible_name: name, child, reactive: active});
             actor.connect('clicked', () => { if (active) action(); });
@@ -5950,15 +6070,49 @@ if (!seedMode || name === 'seedWithPayload')
     {
         let scale = 1;
         st.ThemeContext = {get_for_stage: () => ({scale_factor: scale})};
-        env.Clutter.ActorBox = class {constructor(props) { Object.assign(this, props); }};
+        env.Clutter.ActorBox = class {
+            constructor(props) { Object.assign(this, props); }
+            get_width() { return this.x2 - this.x1; }
+            get_height() { return this.y2 - this.y1; }
+        };
         glance.set_allocation = () => {};
         for (const actor of [glance._dateButton, glance._weatherButton, glance._eventButton])
             actor.allocate = box => { actor.box = box; };
+        const {_dayRow: row, _day: day, _shortDay: shortDay} = glance;
+        const [fullLabel, shortLabel] = row.get_children();
+        assert(row.layout_manager instanceof env.Clutter.BinLayout && fullLabel === day && shortLabel === shortDay &&
+            day.opacity === 255 && shortDay.opacity === 0,
+        'At a Glance puts both dates in the same bin and starts with the full date painted');
+        let opacityWrites = 0;
+        for (const actor of [day, shortDay]) {
+            let {opacity} = actor;
+            Object.defineProperty(actor, 'opacity', {
+                get: () => opacity,
+                set(value) { opacity = value; opacityWrites++; },
+            });
+        }
+        const eventText = glance._eventButton.child;
+        glance._eventTime.parent = eventText;
+        let statusWidth = 0;
+        for (const actor of [glance._eventButton, eventText, glance._eventTime])
+            actor.get_preferred_width = () => [0, statusWidth];
+        glance._dateButton.get_preferred_width = () => [0, 142];
+        shortDay.get_preferred_width = () => [0, 80];
+        const box = new env.Clutter.ActorBox({x1: 0, y1: 0, x2: 368, y2: 80});
+        for (const [width, short, writes] of [[0, false, 0], [130, true, 2], [130, true, 2], [0, false, 4]]) {
+            statusWidth = width;
+            glance.vfunc_allocate(box);
+            assert(day.opacity === (short ? 0 : 255) && shortDay.opacity === (short ? 255 : 0) &&
+                day.visible && shortDay.visible && opacityWrites === writes,
+            'At a Glance switches the painted date only when needed and keeps both labels visible to layout');
+        }
         const layout = Pango.Layout.new(PangoCairo.FontMap.get_default().create_context());
-        glance._dateButton.get_preferred_width = () => {
-            layout.set_text(glance._day.text, -1);
+        const preferred = actor => {
+            layout.set_text(actor.text, -1);
             return [0, layout.get_pixel_size()[0]];
         };
+        glance._shortDay.get_preferred_width = () => preferred(glance._shortDay);
+        glance._dateButton.get_preferred_width = () => preferred(glance._day);
         const typography = read('stylesheet.css').match(/\.andromeda-widget-local-title \{ font-size: ([\d.]+)pt; [^}]*font-weight: (\d+);/);
         const fontSize = Number(typography[1]) * 4 / 3;
         assert(glance._temperature.style_class === glance._day.style_class && fontSize >= 16 &&
@@ -6232,7 +6386,7 @@ if (!seedMode || name === 'seedWithPayload')
 // Rev 26: timer header/preset geometry is shared by allocation and painting,
 // including a repaint between a span write and the following allocation.
 {
-    let scale = 1, painted = [];
+    let scale = 1, painted = [], now = 1000000;
     class TimerActor extends Actor {
         allocate(box) { this.box = box; }
         set_allocation(box) { this.box = box; }
@@ -6255,13 +6409,42 @@ if (!seedMode || name === 'seedWithPayload')
         `${plain(read('lib/widgets/chronograph.js')).replaceAll('import.meta.url',
             JSON.stringify(root.resolve_relative_path('lib/widgets/chronograph.js').get_uri()))}; return {ChronographWidget, chronographLayout};`)(
         st, {registerClass: klass => klass}, {StateType: {HORIZONTAL: 0}}, Gio,
-        {get_real_time: () => 1000000000}, {ActorBox: Box}, Pango, TimerState, elapsedText, helpers.ink, helpers.rounded,
+        {get_real_time: () => now * 1000}, {ActorBox: Box}, Pango, TimerState, elapsedText, helpers.ink, helpers.rounded,
         (...args) => { const b = helpers.text(...args); painted.push({value: args[2], ...b}); return b; },
         {stage: {}}, class { destroy() {} });
     const separate = (a, b) => a.x + a.width <= b.x + 1e-6 || b.x + b.width <= a.x + 1e-6 ||
         a.y + a.height <= b.y + 1e-6 || b.y + b.height <= a.y + 1e-6;
     const visual = actor => ({x: actor.box.x1 / scale, y: actor.box.y1 / scale,
         width: actor.box.get_width() * actor.scale_x / scale, height: actor.box.get_height() * actor.scale_y / scale});
+
+    const timer = new Timer({kind: 'clock-timer', noteItem: {w: 2, h: 2},
+        config: {state: {duration: 1000, deadline: now + 1000}}});
+    const box = new Box({x1: 0, y1: 0, x2: 176, y2: 176});
+    timer.vfunc_allocate(box);
+    const runningWidth = timer._cardLayout.digits.width;
+    const drawing = timer._drawing;
+    const paint = () => { timer._paintedLayout = timer._cardLayout; };
+    paint();
+    let repaints = 0;
+    drawing.queue_repaint = () => { repaints++; paint(); };
+    now += 1000;
+    assert(timer.state.finish(), 'the running timer reaches its deadline');
+    timer.vfunc_allocate(box);
+    assert(timer._cardLayout.digits.width > runningWidth && repaints === 1,
+        'allocating the finished timer repaints its wider digits at the same size');
+    timer.vfunc_allocate(box);
+    assert(repaints === 1, 'an identical timer allocation does not repaint');
+    drawing.allocate = resized => {
+        const changed = drawing.box.get_width() !== resized.get_width() || drawing.box.get_height() !== resized.get_height();
+        drawing.box = resized;
+        if (changed)
+            paint();
+    };
+    timer.vfunc_allocate(new Box({x1: 0, y1: 0, x2: 200, y2: 176}));
+    assert(timer._paintedLayout === timer._cardLayout && repaints === 1,
+        'a timer resize that paints during allocation does not queue a second repaint');
+    timer.destroy();
+
     const definition = widgetDefinition('clock-timer');
     for (scale of [1, 1.667, 2]) {
         for (let cols = definition.minSpans[0]; cols <= definition.maxSpans[0]; cols++) {
@@ -6534,6 +6717,12 @@ if (!seedMode || name === 'seedWithPayload')
             'Rev 27: landscape, portrait and square thumbnails cover-crop centrally inside their rounded tile');
             thumb.destroy();
         }
+        const glanceForSpan = (w, h) => Object.assign(Object.create(GlanceWidget.prototype), {
+            _context: {noteItem: {w, h}}, _dateButton: new QAActor(),
+            _day: new QAActor({opacity: 255}), _shortDay: new QAActor({opacity: 0}),
+            _weatherButton: new QAActor(), _icon: {visible: false}, _eventButton: new QAActor({preferredWidth: 0}),
+            _eventTime: new QAActor({parent: new QAActor()}),
+        });
         for (const pitch of [96, DESKTOP_PITCH, 128, 160]) {
             const w = 80 + 7 * pitch, h = 80 + 3 * pitch;
             const weather = Object.create(WeatherWidget.prototype);
@@ -6544,9 +6733,7 @@ if (!seedMode || name === 'seedWithPayload')
                 Math.abs(group.y + group.height / 2 - h / 2) < 1e-6 && group.width <= 368 * factor &&
                 labels.find(label => label.value === 'Your city').size === 16 * factor && icons[0][2] === 30 * factor,
             'Rev 27: large Weather centers a bounded composition and doubles its text and icons on loose grids');
-            const glance = Object.create(GlanceWidget.prototype);
-            Object.assign(glance, {_context: {noteItem: {w: 8, h: 2}}, _dateButton: new QAActor(),
-                _weatherButton: new QAActor(), _eventButton: new QAActor()});
+            const glance = glanceForSpan(8, 2);
             glance.vfunc_allocate(new Box({x1: 0, y1: 0, x2: w * scale, y2: (80 + pitch) * scale}));
             const first = glance._dateButton.box, last = glance._eventButton.box;
             const right = last.x1 + last.get_width() * 2;
@@ -6555,9 +6742,7 @@ if (!seedMode || name === 'seedWithPayload')
                 Math.abs(first.y1 + first.get_height() - (80 + pitch) * scale / 2) < 1e-6 && right - first.x1 <= 736 * scale,
             'Rev 27: large At a Glance keeps its three scaled sections together in the card center');
         }
-        const glance = Object.create(GlanceWidget.prototype);
-        Object.assign(glance, {_context: {noteItem: {w: 4, h: 1}}, _dateButton: new QAActor(),
-            _weatherButton: new QAActor(), _eventButton: new QAActor()});
+        const glance = glanceForSpan(4, 1);
         const box = new Box({x1: 0, y1: 0, x2: 368 * scale, y2: 80 * scale});
         for (const [preferred, expected] of [[80, 328 * 0.32 * scale], [160, Math.ceil(160 * scale)], [400, 344 * scale]]) {
             glance._dateButton.preferredWidth = preferred * scale;

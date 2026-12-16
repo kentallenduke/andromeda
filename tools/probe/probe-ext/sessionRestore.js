@@ -42,6 +42,7 @@ export async function sessionRestore(ext, check, {featureReady, wait, paintFrame
     await feature.ready;
     const {io} = await import(`file://${ext.path}/lib/appColors.js`);
     const {captureRecords, validRecord} = await import(`file://${ext.path}/lib/deskLauncher.js`);
+    const {matches} = await import(`file://${ext.path}/lib/windowResize.js`);
     const {sessionExit: exit} = await import(`file://${ext.path}/lib/sessionExit.js`);
     const settings = state._settings;
     const savedDesks = settings.get_user_value('desks-enabled');
@@ -115,9 +116,19 @@ export async function sessionRestore(ext, check, {featureReady, wait, paintFrame
         app.launch(0, 0, Shell.AppLaunchGpu.APP_PREF);
         check('session-restore: two fixture windows', await created);
         await wait(500);
-        await paintFrame();
         const normal = ownWindows().find(window => window.get_title() === 'Restore normal');
         const maximized = ownWindows().find(window => window.get_title() === 'Restore maximized');
+        const fixtureWindows = [normal, maximized];
+        const framesReady = await until(fixtureWindows.map(window => [window, 'size-changed']), () =>
+            fixtureWindows.every(window => {
+                const {width, height} = window.get_frame_rect();
+                return width > 0 && height > 0;
+            }));
+        check('session-restore: both fixture windows have a non-empty frame', framesReady);
+        if (!framesReady)
+            return;
+        await paintFrame();
+        const defaultFrame = normal.get_frame_rect();
         const area = Main.layoutManager.getWorkAreaForMonitor(normal.get_monitor());
         normal.change_workspace_by_index(0, false);
         normal.move_resize_frame(true, area.x + 80, area.y + 70, 440, 310);
@@ -220,6 +231,54 @@ export async function sessionRestore(ext, check, {featureReady, wait, paintFrame
                     current.desk === record.desk && current.state === record.state &&
                     (record.state !== 'normal' || ['x', 'y', 'width', 'height'].every(key =>
                         Math.abs(current.frame[key] - record.frame[key]) <= 2)))), restoredExternal);
+            await closeWindows();
+        }
+        const monitor = Main.layoutManager.monitors[unplugged.monitor.index];
+        const restoreArea = global.workspace_manager.get_workspace_by_index(0)
+            .get_work_area_for_monitor(unplugged.monitor.index);
+        const right = restoreArea.x + restoreArea.width - defaultFrame.width;
+        const bottom = restoreArea.y + restoreArea.height - defaultFrame.height;
+        const sameSize = {
+            x: defaultFrame.x > (restoreArea.x + right) / 2 ? restoreArea.x : right,
+            y: defaultFrame.y > (restoreArea.y + bottom) / 2 ? restoreArea.y : bottom,
+            width: defaultFrame.width, height: defaultFrame.height,
+        };
+        const width = sameSize.width - 60, height = sameSize.height - 40;
+        const differentSize = {
+            ...sameSize,
+            width: width > sameSize.width / 2 ? width : sameSize.width,
+            height: height > sameSize.height / 2 ? height : sameSize.height,
+        };
+        for (const [label, mode, frame, nativeFrame] of [
+            ['maximized with the default size', 'maximized', sameSize, restoreArea],
+            ['maximized with the smaller frame', 'maximized', differentSize, restoreArea],
+            ['fullscreen with the smaller frame', 'fullscreen', differentSize, monitor],
+        ]) {
+            const isMaximized = mode === 'maximized';
+            const inMode = window => isMaximized ? window.is_maximized() : window.is_fullscreen();
+            launch = feature._restore({windows: [{...unplugged, desk: 0, state: mode, frame, minimized: false}]});
+            const placed = await launch.done;
+            const window = ownWindows().find(inMode);
+            check(`session-restore: fixture restored ${label}`, placed.placed === 1 && !!window, placed);
+            if (!window) {
+                await closeWindows();
+                continue;
+            }
+            const geometrySignals = [[window, 'size-changed'], [window, 'position-changed']];
+            check(`session-restore: ${label} frame applied`, await until(geometrySignals, () =>
+                matches(window.get_frame_rect(), nativeFrame)), window.get_frame_rect());
+            if (isMaximized) {
+                const captured = captureRecords(state._features.get('window-tiling')).find(record =>
+                    record.app === desktopId && record.state === mode);
+                check(`session-restore: ${label} capture keeps the floating frame within two pixels`,
+                    !!captured && matches(captured.frame, frame), {captured, frame});
+                window.unmaximize();
+            } else {
+                window.unmake_fullscreen();
+            }
+            check(`session-restore: leaving ${label} keeps the floating frame within two pixels`,
+                await until(geometrySignals, () => !inMode(window) && matches(window.get_frame_rect(), frame)),
+                {actual: window.get_frame_rect(), expected: frame});
             await closeWindows();
         }
         launch = feature._restore({windows: records});

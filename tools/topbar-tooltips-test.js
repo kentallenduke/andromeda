@@ -68,6 +68,14 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
     const layoutManager = {
         findMonitorForPoint: () => ({index: 0}),
         getWorkAreaForMonitor: () => workArea,
+        uiGroup: {
+            children: [],
+            get_children() { return [...this.children]; },
+            set_child_above_sibling(child, sibling) {
+                this.children.splice(this.children.indexOf(child), 1);
+                this.children.splice(this.children.indexOf(sibling) + 1, 0, child);
+            },
+        },
     };
     const Tooltip = loadTooltip('HoverTooltip', {
         easeActor() { throw new Error('The tooltip eased with animations disabled'); },
@@ -114,7 +122,15 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
             set_position(x, y) { position = [x, y]; },
             set_size(width, height) { dimensions = [width, height]; },
         };
+        const other = {contains: () => false}, owner = {contains: child => child === actor};
+        tooltip._container.contains = () => false;
+        const group = layoutManager.uiGroup;
+        group.children = [tooltip._container, other, owner, other];
         tooltip._show({actor, text: 'Tooltip text', wrap: true});
+        equal(group.children.indexOf(tooltip._container), 2, `${description}: the tooltip moves just above the menu that owns its button`);
+        group.children = [owner, other, tooltip._container];
+        tooltip._show({actor, text: 'Tooltip text', wrap: true});
+        equal(group.children.indexOf(tooltip._container), 2, `${description}: a tooltip already above its button stays put`);
         const gap = 8 * scale;
         equal(widthForHeight, expectedWidth, `${description}: height measured at the final outer width`);
         equal(dimensions, [expectedWidth, 37], `${description}: whole-pixel dimensions`);

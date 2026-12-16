@@ -1,7 +1,7 @@
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -131,19 +131,21 @@ export class FullscreenBarsFeature {
                 this._armSlides(state, wm._shellwm);
                 continue;
             }
-            let zoom;
-            for (const actor of windows) {
-                if (!wm?._resizing?.has(actor))
-                    continue;
-                const transition = actor.get_transition('scale-x') ?? actor.get_transition('scale-y');
-                if (transition?.is_playing()) {
-                    zoom = transition;
-                    break;
-                }
-            }
+            const zoom = this._runningZoom(windows);
             for (const slide of state.slides.values())
                 this._startSlide(state, slide, {zoom, waitForPaint: slide.clone && !zoom});
         }
+    }
+
+    _runningZoom(windows) {
+        for (const actor of windows) {
+            if (!Main.wm?._resizing?.has(actor))
+                continue;
+            const transition = actor.get_transition('scale-x') ?? actor.get_transition('scale-y');
+            if (transition?.is_playing())
+                return transition;
+        }
+        return null;
     }
 
     _slideOut(state, kind, rect, offset) {
@@ -209,9 +211,7 @@ export class FullscreenBarsFeature {
         slide.destroyId = source.connect('destroy', () => this._stopSlide(state, kind, true));
         state.slides.set(kind, slide);
         timeline.connectObject('new-frame', () => {
-            // The first tick has zero delta. Catch up to the window's tick on that frame too.
             slide.syncZoom?.();
-            slide.syncZoom = null;
             slide.update();
         }, 'completed', () => this._stopSlide(state, kind), this);
     }
@@ -227,9 +227,15 @@ export class FullscreenBarsFeature {
                     if (zoom.is_playing())
                         timeline.advance(Math.min(zoom.get_elapsed_time(), duration));
                 };
-                slide.syncZoom();
-                // advance() moves the clock without emitting new-frame.
-                slide.update();
+                const follow = () => {
+                    slide.syncZoom();
+                    // advance() moves the clock without emitting new-frame.
+                    slide.update();
+                };
+                // A window that spans two monitors can zoom on the other monitor's clock, or tick after the bars.
+                slide.zoom = zoom;
+                zoom.connectObject('new-frame', follow, slide);
+                follow();
             }
         };
         if (waitForPaint) {
@@ -249,15 +255,15 @@ export class FullscreenBarsFeature {
 
     _armSlides(state, shellwm) {
         state.shellwm = shellwm;
-        const start = () => {
+        const start = (zoom = null) => {
             this._disarmSlides(state);
             for (const slide of state.slides.values())
-                this._startSlide(state, slide);
+                this._startSlide(state, slide, {zoom});
         };
         // Stock's handler has already started the window zoom on this signal.
         shellwm.connectObject('size-changed', (_wm, actor) => {
             if (actor.meta_window?.get_monitor() === state.monitor.index && Main.wm?._resizing?.has(actor))
-                start();
+                start(this._runningZoom([actor]));
         }, state);
         state.resizeTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
             state.resizeTimeoutId = 0;
@@ -284,6 +290,7 @@ export class FullscreenBarsFeature {
         if (slide.paintId)
             global.stage.disconnect(slide.paintId);
         timeline.disconnectObject(this);
+        slide.zoom?.disconnectObject(slide);
         timeline.stop();
         timeline.set_actor(null);
         source.disconnect(slide.destroyId);

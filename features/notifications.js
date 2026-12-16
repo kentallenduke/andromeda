@@ -1,5 +1,5 @@
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
-import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -7,14 +7,16 @@ import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageList from 'resource:///org/gnome/shell/ui/messageList.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 
+import {registerShader} from '../lib/shaderEffect.js';
 import {IconChip} from './iconChip.js';
 import {NotificationBanner} from './notificationBanner.js';
 import {makeSwipeDismissable} from './swipeDismiss.js';
@@ -28,11 +30,12 @@ import {PullDownMenu} from '../lib/pullDownMenu.js';
 import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {PopupHeightMotion, popupHeightDuration} from '../lib/popupResize.js';
 import {addSoftShadow, removeSoftShadow, BANNER_SHADOW} from '../lib/softShadow.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {notificationEdge} from '../lib/notificationEdge.js';
 import {NotificationTitleLayout} from '../lib/notificationTitle.js';
 import {clearTextAlignment, syncTextAlignment} from '../lib/textDirection.js';
-import {NotificationCompletion, NotificationHeightMotion, NotificationRemovalMotion, notificationDuration, notificationPill,
-    syncNotificationPill, reserveNotificationPill, rotateNotificationChevron} from '../lib/notificationMotion.js';
+import {NotificationActionLayout, NotificationCompletion, NotificationHeightMotion, NotificationRemovalMotion, notificationDuration,
+    notificationPill, syncNotificationPill, reserveNotificationPill, rotateNotificationChevron} from '../lib/notificationMotion.js';
 import {easeActor} from '../lib/motion.js';
 import {NotificationCardContent, NotificationIconLayout, notificationDismissButton, notificationIconCircle,
     styleNotificationCardAction, watchNotificationDismissButton} from '../lib/notificationCardContent.js';
@@ -65,6 +68,7 @@ export function watchPeripheralPowerNotifications() {
             if (sources.has(source) && !source.notifications.length)
                 source.destroy();
         };
+        // stock: ui/notificationDaemon.js FdoNotificationDaemonSource
         Object.defineProperty(source, 'processNotification', {
             configurable: descriptor?.configurable ?? true,
             enumerable: descriptor?.enumerable ?? false,
@@ -110,8 +114,7 @@ let unread = false;
 const cardScale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 const CARD_RADII = [28, 28, 28, 28];
 
-let swipeCornerSnippet = null;
-const NotificationSwipeCorners = GObject.registerClass(
+const NotificationSwipeCorners = registerShader(
 class NotificationSwipeCorners extends Clutter.ShaderEffect {
     constructor(getDismissButton) {
         super();
@@ -172,11 +175,7 @@ class NotificationSwipeCorners extends Clutter.ShaderEffect {
         }));
         super.vfunc_paint_target(node, context);
     }
-
-    vfunc_get_static_snippet() {
-        if (swipeCornerSnippet)
-            return swipeCornerSnippet;
-        const snippet = swipeCornerSnippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, `
+}, `
             uniform sampler2D tex;
             uniform vec2 swipeTextureSize;
             uniform vec4 swipeBox;
@@ -185,8 +184,7 @@ class NotificationSwipeCorners extends Clutter.ShaderEffect {
             float cornerDistance(vec2 p, float radius) {
                 return radius > 0.0 ? length(max(vec2(radius) - p, vec2(0.0))) - radius : -1.0;
             }
-        `, null);
-        snippet.set_replace(`
+        `, `
             vec2 uv = cogl_tex_coord_in[0].xy;
             vec2 pixel = uv * swipeTextureSize;
             vec2 p = pixel - swipeBox.xy;
@@ -207,9 +205,6 @@ class NotificationSwipeCorners extends Clutter.ShaderEffect {
             }
             cogl_color_out = cogl_color_in * texture2D(tex, uv) * coverage;
         `);
-        return snippet;
-    }
-});
 
 export class NotificationCorners {
     constructor(getDismissButton = null) {
@@ -283,43 +278,25 @@ export function updateNotificationStack(corners, cards) {
 }
 
 // St's border radius rounds the background, not an icon's image texture.
-let imageSnippet = null;
-const NotificationImageEffect = GObject.registerClass(
-class NotificationImageEffect extends Clutter.ShaderEffect {
-    vfunc_get_static_snippet() {
-        if (imageSnippet)
-            return imageSnippet;
-        const snippet = imageSnippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, 'uniform sampler2D tex;', null);
-        snippet.set_replace(`
+const NotificationImageEffect = registerShader(
+class NotificationImageEffect extends Clutter.ShaderEffect {}, 'uniform sampler2D tex;', `
             vec2 uv = cogl_tex_coord_in[0].xy;
             vec2 edge = abs(uv - vec2(0.5)) - vec2(0.5 - 8.0 / 48.0);
             float edgeDistance = length(max(edge, vec2(0.0))) - 8.0 / 48.0;
             float mask = 1.0 - smoothstep(-1.0 / 48.0, 0.0, edgeDistance);
             cogl_color_out = cogl_color_in * texture2D(tex, uv) * mask;
         `);
-        return snippet;
-    }
-});
 
-let circleSnippet = null;
-const NotificationCircleEffect = GObject.registerClass(
-class NotificationCircleEffect extends Clutter.ShaderEffect {
-    vfunc_get_static_snippet() {
-        if (circleSnippet)
-            return circleSnippet;
-        const snippet = circleSnippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, 'uniform sampler2D tex;', null);
-        snippet.set_replace(`
+const NotificationCircleEffect = registerShader(
+class NotificationCircleEffect extends Clutter.ShaderEffect {}, 'uniform sampler2D tex;', `
             vec2 uv = cogl_tex_coord_in[0].xy;
             float edgeDistance = length(uv - vec2(0.5)) - 0.5;
             float mask = 1.0 - smoothstep(-1.0 / 40.0, 0.0, edgeDistance);
             cogl_color_out = cogl_color_in * texture2D(tex, uv) * mask;
         `);
-        return snippet;
-    }
-});
 
-// Measure the stock ScaleLayout wrappers so add/remove animations still shrink
-// the list, but allocate natural heights: expanded bodies have much smaller minima.
+// Measure the stock ScaleLayout wrappers so animating rows still shrink.
+// St.Viewport uses the minimum for its scroll range, so both heights match the rounded row allocations.
 const NotificationListLayout = GObject.registerClass(
 class NotificationListLayout extends Clutter.LayoutManager {
     constructor(gutter = 0) {
@@ -337,6 +314,10 @@ class NotificationListLayout extends Clutter.LayoutManager {
         if (row.child?.has_style_class_name?.('andromeda-notification-content-group'))
             return Math.max(0, Math.round(Math.min(width - gutter / 2, 376 * scale)));
         return Math.max(0, width - gutter);
+    }
+
+    _rowHeight(row, width) {
+        return Math.round(row.get_preferred_height(width)[1]);
     }
 
     _rows(view) {
@@ -362,10 +343,9 @@ class NotificationListLayout extends Clutter.LayoutManager {
     }
 
     vfunc_get_preferred_height(container, forWidth) {
-        return this._rows(container).reduce(([min, nat], row) => {
-            const [rowMin, rowNat] = row.get_preferred_height(this._rowWidth(row, forWidth));
-            return [min + rowMin, nat + rowNat];
-        }, [0, 0]);
+        const height = this._rows(container).reduce((sum, row) =>
+            sum + this._rowHeight(row, this._rowWidth(row, forWidth)), 0);
+        return [height, height];
     }
 
     vfunc_allocate(container, box) {
@@ -376,7 +356,7 @@ class NotificationListLayout extends Clutter.LayoutManager {
         let y = box.y1;
         for (const row of rows) {
             const width = this._rowWidth(row, box.x2 - box.x1);
-            const height = Math.round(row.get_preferred_height(width)[1]);
+            const height = this._rowHeight(row, width);
             const x = rtl ? box.x2 - width : box.x1;
             row.allocate(new Clutter.ActorBox({x1: x, x2: x + width, y1: y, y2: y + height}));
             y += height;
@@ -425,6 +405,7 @@ export class NotificationsFeature {
             return;
         }
         this._disabling = false;
+        this._emptyViewFadeIdleId = 0;
         this._dirtyGroups = new Set();
         this._dirtyInteractions = new Set();
         this._dirtyMessages = new Set();
@@ -455,7 +436,7 @@ export class NotificationsFeature {
         this._panel.accessible_name = 'Notifications';
         addCompactButton(this._panel, Main.panel, St.ThemeContext.get_for_stage(global.stage));
         this._panel.add_style_class_name('chromeos-notifications-button');
-        this._icons = Object.fromEntries(['bell', 'bell-dot', 'bell-off'].map(name => [name,
+        this._icons = Object.fromEntries(['bell', 'bell-dot', 'bell-off', 'trophy'].map(name => [name,
             new Gio.FileIcon({file: Gio.File.new_for_path(`${this._extension.path}/icons/${name}-symbolic.svg`)})]));
         this._icon = new St.Icon({style_class: 'system-status-icon', pivot_point: new Graphene.Point({x: 0.5, y: 0.15})});
         this._panel.add_child(this._icon);
@@ -472,6 +453,8 @@ export class NotificationsFeature {
                     this._chip.destroy();
                     this._chip = new IconChip(this._panel, this._icon);
                 }
+            } else {
+                this._settleEmptyViewFade();
             }
             this._syncTimestampTimer(open);
             this._queueSync();
@@ -490,7 +473,8 @@ export class NotificationsFeature {
         this._shadeReveal = configureShadeReveal(this._panel.menu,
             {floating: false, fades: () => [[this._list, 0.33, 0.50]],
                 beforeReveal: opening => {
-                    if (!opening)
+                    this._settleEmptyViewFade();
+                    if (!opening && this._panel.mapped)
                         this._popupMotion._cancel();
                 },
                 settled: () => this._popupMotion.stop()});
@@ -505,6 +489,9 @@ export class NotificationsFeature {
             // shutdown destroys the list. Never restore it from that timeout.
             this._disableWait?.destroy();
             this._disableWait = null;
+            this._emptyViewState = null;
+            this._emptyViewFade = null;
+            this._endEmptyViewFade();
             this._notificationSettings.disconnectObject(this);
             this._injections.clear();
             if (disablingFeature === this)
@@ -526,6 +513,7 @@ export class NotificationsFeature {
         for (const player of [...view._playerToMessage.keys()])
             view._removePlayer(player);
         this._view = view;
+        global.stage.connectObject('notify::key-focus', () => this._scrollToFocus(), this);
         this._viewLayout = view.layout_manager;
         view.layout_manager = new NotificationListLayout(16);
         this._viewExpandedGroup = view.expandedGroup;
@@ -540,14 +528,17 @@ export class NotificationsFeature {
             view.get_effect('highlight').highlightActor = null;
             view.notify('expanded-group');
         }
+        // stock: ui/messageList.js MessageView
         this._injections.overrideMethod(view, '_setExpandedGroup', original => async (...args) => {
             if (this._disabling || !this._messages)
                 return original.apply(view, args);
         });
         // A newly registered source may already contain notifications.
+        // stock: ui/messageList.js MessageView
         this._injections.overrideMethod(view, '_addMessageAtIndex', original => (...args) =>
             this._disabling || !this._messages || this._phoneSections?.syncing ? original.apply(view, args)
                 : this._resizeTray(() => original.apply(view, args)));
+        // stock: ui/messageList.js MessageView
         this._injections.overrideMethod(view, '_moveMessage', original => (message, index) => {
             if (this._disabling || !this._messages || !(message instanceof MessageList.NotificationMessageGroup) ||
                 message._expanded)
@@ -564,12 +555,14 @@ export class NotificationsFeature {
                 this._queueSync();
             }
         });
+        // stock: ui/messageList.js MessageView
         this._injections.overrideMethod(view, '_removeMessage', original => (message, ...args) => {
             if (this._disabling || !this._messages)
                 return original.call(view, message, ...args);
             const item = message.get_parent();
             return this._removeItem(item, () => original.call(view, message, ...args));
         });
+        // stock: ui/messageList.js MessageView
         this._injections.overrideMethod(view, 'clear', original => (...args) => {
             if (this._disabling || !this._messages)
                 return original.apply(view, args);
@@ -591,6 +584,7 @@ export class NotificationsFeature {
             }, this);
         Main.messageTray.add_style_class_name('chromeos-notifications-tray');
         this._bannerBin = Main.messageTray._bannerBin;
+        this._glass = registerGlassProvider(update => this._registerBannerGlass(Main.messageTray._banner, update));
         this._phoneSections = new PhoneNotificationSections(this);
         this._bannerBin.connectObject('child-added', (_bin, banner) => {
             if (this._messages && !this._disabling && banner === Main.messageTray._banner &&
@@ -603,7 +597,10 @@ export class NotificationsFeature {
             }
             this._queueSync();
         },
-            'child-removed', () => this._queueSync(),
+            'child-removed', () => {
+                this._glass.update?.(this._bannerBin, null);
+                this._queueSync();
+            },
             'notify::x-align', () => this._queueBannerPosition(), this);
         Main.layoutManager.panelBox.connectObject('notify::visible',
             () => this._queueBannerPosition(), this);
@@ -621,6 +618,8 @@ export class NotificationsFeature {
         parent.remove_child(indicator);
 
         this._buildFooter();
+        this._animationSettings = St.Settings.get();
+        this._buildEmptyView();
         this._notificationSettings.connectObject('changed::show-banners', () => this._syncDnd(), this);
         this._syncDnd();
         this._syncNotifications();
@@ -638,7 +637,6 @@ export class NotificationsFeature {
             'changed', () => this._queueSync(), this);
 
 
-        this._animationSettings = St.Settings.get();
         this._animationSettings.connectObject('notify::enable-animations', () => this._settleMotion(),
             'notify::reduced-motion', () => this._settleMotion(), this);
         let tries = 0;
@@ -653,10 +651,30 @@ export class NotificationsFeature {
         }
     }
 
+    // Stock scrolls only when a row itself gains focus, and not when the same row regains it.
+    _scrollToFocus() {
+        const focus = global.stage.get_key_focus();
+        if (!focus || !this._panel.menu.isOpen || !this._view.contains(focus) ||
+            Clutter.get_current_event()?.type() === Clutter.EventType.BUTTON_PRESS)
+            return;
+        let row = focus;
+        while (row !== this._view && !this._messages.has(row))
+            row = row.get_parent();
+        if (row === this._view)
+            return;
+        const scrollView = this._list._scrollView;
+        const adjustment = scrollView.vadjustment;
+        // The helper leaves an earlier ease running when the target is already visible.
+        adjustment.remove_transition('value');
+        ensureActorVisibleInScrollView(scrollView,
+            row.allocation.get_height() > adjustment.page_size ? focus : row);
+    }
+
     _settleMotion() {
         if (this._disabling || (this._animationSettings.enable_animations &&
             this._animationSettings.reducedMotion !== St.ReducedMotion.REDUCE))
             return;
+        this._endEmptyViewFade();
         this._bannerBehavior.settleMotion();
         for (const state of this._groups.values())
             state.motion.finish();
@@ -707,12 +725,140 @@ export class NotificationsFeature {
         controls.add_child(this._settingsButton);
     }
 
+    _buildEmptyView() {
+        const {_placeholder: placeholder, _clearButton: clear} = this._list;
+        const {_icon: icon, _label: label} = placeholder;
+        const text = label.clutter_text;
+        const state = {
+            gicon: icon.gicon, iconAlign: icon.x_align, text: label.text,
+            xExpand: placeholder.x_expand, opacity: placeholder.opacity,
+            clearVisible: clear.visible, visibilityNotified: false,
+            wrap: {line_wrap: text.line_wrap, line_wrap_mode: text.line_wrap_mode, ellipsize: text.ellipsize},
+        };
+        this._emptyViewState = state;
+        this._emptyViewFade = null;
+        placeholder.x_expand = true;
+        icon.x_align = Clutter.ActorAlign.CENTER;
+        text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR, ellipsize: Pango.EllipsizeMode.NONE});
+        placeholder.connectObject('notify::visible', () => {
+            state.visibilityNotified = true;
+            this._fadeEmptyView();
+        }, this);
+        // Stock hides Clear all only once the first notification has come and gone.
+        clear.visible = !placeholder.visible;
+    }
+
+    _syncEmptyView(dnd) {
+        const placeholder = this._list._placeholder;
+        const update = () => {
+            placeholder._icon.gicon = this._icons[dnd ? 'bell-off' : 'trophy'];
+            placeholder._label.text = dnd ? 'Notifications paused by Do Not Disturb' : "You're all caught up";
+        };
+        if (placeholder.visible)
+            this._resizeTray(update);
+        else
+            update();
+    }
+
+    _fadeEmptyView() {
+        if (!this._emptyViewState || this._disabling)
+            return;
+        const placeholder = this._list._placeholder;
+        const opacity = placeholder.opacity;
+        this._endEmptyViewFade();
+        const {menu} = this._panel;
+        if (!menu.isOpen || !this._list.mapped || this._shadeReveal.running || this._shadeReveal.closing ||
+            menu.actor.get_transition('opacity') ||
+            !this._animationSettings.enable_animations || this._animationSettings.reducedMotion === St.ReducedMotion.REDUCE)
+            return;
+
+        const duration = 200;
+        const mode = Clutter.AnimationMode.EASE_OUT_QUAD;
+        if (placeholder.visible) {
+            placeholder.opacity = 0;
+            placeholder.ease({opacity: 255, duration, mode});
+            return;
+        }
+
+        const {x1, x2, y1, y2} = placeholder.allocation;
+        if (!opacity || !Number.isFinite(x1) || !Number.isFinite(y1))
+            return;
+        // Keep the last allocation for paint, with zero preferred size in the list's BinLayout.
+        const holder = new Clutter.Actor({width: 0, height: 0, x_expand: true,
+            y_expand: true, y_align: Clutter.ActorAlign.START, layout_manager: new Clutter.FixedLayout()});
+        const copy = new St.BoxLayout({style_class: 'message-list-placeholder', x: x1, y: y1,
+            width: x2 - x1, height: y2 - y1, opacity, orientation: Clutter.Orientation.VERTICAL});
+        copy.set_text_direction(placeholder.get_text_direction());
+        // Closing the tray can hide the copy before it is destroyed.
+        copy.add_accessible_state(Atk.StateType.HORIZONTAL);
+        copy.add_child(new St.Icon({gicon: placeholder._icon.gicon, x_align: Clutter.ActorAlign.CENTER}));
+        const label = new St.Label({text: placeholder._label.text, x_align: Clutter.ActorAlign.CENTER});
+        const text = placeholder._label.clutter_text;
+        label.clutter_text.set({line_wrap: text.line_wrap, line_wrap_mode: text.line_wrap_mode, ellipsize: text.ellipsize});
+        copy.add_child(label);
+        holder.add_child(copy);
+        this._emptyViewFade = holder;
+        this._list.add_child(holder);
+        copy.ease({opacity: 0, duration, mode, onComplete: () => {
+            if (this._emptyViewFade === holder) {
+                this._emptyViewFade = null;
+                holder.destroy();
+            }
+        }});
+    }
+
+    _settleEmptyViewFade() {
+        if (this._disabling || !this._emptyViewState)
+            return;
+        if (this._panel.mapped) {
+            this._endEmptyViewFade();
+        } else if (!this._emptyViewFadeIdleId) {
+            // Stock can close the menu from the bell's notify::mapped handler.
+            this._emptyViewFadeIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this._emptyViewFadeIdleId = 0;
+                this._endEmptyViewFade();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    _endEmptyViewFade() {
+        if (this._emptyViewFadeIdleId) {
+            GLib.source_remove(this._emptyViewFadeIdleId);
+            this._emptyViewFadeIdleId = 0;
+        }
+        const holder = this._emptyViewFade;
+        this._emptyViewFade = null;
+        holder?.destroy();
+        if (this._emptyViewState) {
+            const placeholder = this._list._placeholder;
+            placeholder.remove_transition('opacity');
+            placeholder.opacity = 255;
+        }
+    }
+
+    _restoreEmptyView() {
+        const {_placeholder: placeholder, _clearButton: clear} = this._list;
+        const state = this._emptyViewState;
+        placeholder.disconnectObject(this);
+        placeholder._icon.gicon = state.gicon;
+        placeholder._icon.x_align = state.iconAlign;
+        placeholder._label.text = state.text;
+        placeholder._label.clutter_text.set(state.wrap);
+        placeholder.x_expand = state.xExpand;
+        placeholder.opacity = state.opacity;
+        if (!state.visibilityNotified)
+            clear.visible = state.clearVisible;
+        this._emptyViewState = null;
+    }
+
     _watchSource(source) {
         if (this._sources.has(source))
             return;
         this._sources.add(source);
         // Capture the tray allocation before stock inserts a card or swaps the
         // newest collapsed row. Its scale ease still belongs to the row.
+        // stock: ui/messageTray.js Source
         this._injections.overrideMethod(source, 'addNotification', original => (...args) => {
             if (this._disabling || !this._sources)
                 return original.apply(source, args);
@@ -724,6 +870,7 @@ export class NotificationsFeature {
             // without changing global settings or the notification's urgency.
             const policy = source.policy;
             const saved = Object.getOwnPropertyDescriptor(policy, 'showBanners');
+            // stock: ui/messageTray.js NotificationPolicy
             Object.defineProperty(policy, 'showBanners', {configurable: true, get: () => true});
             try {
                 return this._resizeTray(() => original.apply(source, args));
@@ -1151,10 +1298,12 @@ export class NotificationsFeature {
         // Count only computer rows while mirrored rows have their own section views.
         state.expandedProperty = Object.getOwnPropertyDescriptor(group, 'expanded');
         const expandedGetter = Object.getOwnPropertyDescriptor(MessageList.NotificationMessageGroup.prototype, 'expanded').get;
+        // stock: ui/messageList.js NotificationMessageGroup
         Object.defineProperty(group, 'expanded', {configurable: true, get: () =>
             this._disabling || !this._messages || !group.source.notifications.some(notification => this._phoneSections?.device(notification))
                 ? expandedGetter.call(group)
                 : group._expanded || this._computerNotifications(group).length === 1});
+        // stock: ui/messageList.js NotificationMessageGroup
         this._injections.overrideMethod(group, 'close', original => (...args) => {
             if (this._disabling || !this._messages || this._clearingItems.has(group.get_parent()) ||
                 !group.source.notifications.some(notification => this._phoneSections?.device(notification)))
@@ -1204,12 +1353,13 @@ export class NotificationsFeature {
         state.pill = notificationPill();
         button.child = state.pill.box;
         button.x_expand = false;
-        button.connectObject('notify::hover', () => this._queueInteraction(group),
-            'notify::pressed', () => this._queueInteraction(group), this);
+        // stock: ui/messageList.js NotificationMessageGroup
         this._injections.overrideMethod(group, 'expand', original => async (...args) => this._disabling || !this._messages
             ? original.apply(group, args) : this._setGroupExpanded(group, true));
+        // stock: ui/messageList.js NotificationMessageGroup
         this._injections.overrideMethod(group, 'collapse', original => async (...args) => this._disabling || !this._messages
             ? original.apply(group, args) : this._setGroupExpanded(group, false));
+        // stock: ui/messageList.js NotificationMessageGroup
         this._injections.overrideMethod(group, '_removeNotification', original => (notification, ...args) => {
             if (this._disabling || !this._messages)
                 return original.call(group, notification, ...args);
@@ -1282,9 +1432,11 @@ export class NotificationsFeature {
             bodyEllipsize: message._bodyLabel.clutter_text.ellipsize,
             expandLines: bodyLayout._expandLines,
             expanded: message.expanded, targetExpanded: message.expanded,
-            bodyClip: message._bodyBin.clip_to_allocation, actionButtons: new Map(), trackHover: message.track_hover,
+            bodyClip: message._bodyBin.clip_to_allocation, actionLayout: message._actionBin.layout_manager,
+            actionButtons: new Map(), trackHover: message.track_hover,
             vboxExpand: vbox.y_expand};
         this._messages.set(message, state);
+        message._actionBin.layout_manager = new NotificationActionLayout();
         this._ownHover(message);
         message.add_style_class_name('andromeda-notification');
         // The controls overlay the whole card, including a phone banner's
@@ -1332,7 +1484,7 @@ export class NotificationsFeature {
                 message.unexpand(true);
             else
                 message.expand(true);
-        }, 'notify::hover', () => this._queueInteraction(group), 'notify::pressed', () => this._queueInteraction(group), this);
+        }, 'notify::hover', () => this._queueInteraction(group), 'notify::pseudo-class', () => this._queueInteraction(group), this);
         for (const actor of [message.titleLabel, sourceIcon, message._icon, content])
             state.positions.push(this._detach(actor));
         state.line.add_child(message.titleLabel);
@@ -1382,6 +1534,7 @@ export class NotificationsFeature {
         state.pill.chevron.rotation_angle_z = state.targetExpanded ? 180 : 0;
         // Keep stock expansion/action behavior, but change wrapping outside allocation.
         for (const name of ['expand', 'unexpand']) {
+            // stock: ui/messageList.js Message
             this._injections.overrideMethod(message, name, original => (animate = false) => {
                 if (this._disabling || !this._messages?.has(message))
                     return original.call(message, animate);
@@ -1642,7 +1795,8 @@ export class NotificationsFeature {
             const button = notificationDismissButton('Dismiss notification', false);
             const sync = watchNotificationDismissButton(surface, button);
             const dismiss = state.dismiss = {button, target, surface, sync};
-            button.connectObject('clicked', () => {
+            button.connectObject('notify::pseudo-class', () => this._queueInteraction(group),
+                'notify::visible', () => this._queueInteraction(group), 'clicked', () => {
                 const swipe = this._extension._features.get('notification-swipe')?.dismissHelper(target);
                 if (swipe) {
                     if (swipe.dismiss())
@@ -1749,15 +1903,35 @@ export class NotificationsFeature {
             if (state.thumbnail.style !== null)
                 state.thumbnail.style = null;
         }
-        for (const button of message._buttonBox?.get_children() ?? []) {
-            if (!state.actionButtons.has(button)) {
-                state.actionButtons.set(button, {xExpand: button.x_expand, yAlign: button.y_align});
-                button.connectObject('destroy', () => state.actionButtons.delete(button),
-                    'notify::hover', () => this._queueInteraction(state.group),
-                    'notify::pressed', () => this._queueInteraction(state.group), this);
+        this._syncActionButtons(message, state);
+    }
+
+    *_actionButtons(actor, visibleOnly = false) {
+        if (visibleOnly && !actor.visible)
+            return;
+        if (actor instanceof St.Button)
+            yield actor;
+        else
+            for (const child of actor.get_children())
+                yield* this._actionButtons(child, visibleOnly);
+    }
+
+    _syncActionButtons(message, state) {
+        const stockChildren = message._buttonBox?.get_children() ?? [];
+        const queueInteraction = () => this._queueInteraction(state.group);
+        for (const button of new Set([...stockChildren, ...this._actionButtons(message._actionBin)])) {
+            if (state.actionButtons.has(button))
+                continue;
+            const layout = stockChildren.includes(button) ? {xExpand: button.x_expand, yAlign: button.y_align} : null;
+            state.actionButtons.set(button, layout);
+            button.connectObject('destroy', () => {
+                state.actionButtons.delete(button);
+                queueInteraction();
+            }, 'notify::pseudo-class', queueInteraction, this);
+            if (layout) {
                 button.x_expand = false;
                 // The 48px row centers each 40px pill; its 6px end margin stays
-                // inside the stock ScaleLayout so all 54px animate together.
+                // inside the action bin so all 54px animate together.
                 button.y_align = Clutter.ActorAlign.CENTER;
             }
         }
@@ -1829,23 +2003,31 @@ export class NotificationsFeature {
             this._groups.get(group).interactionHeld = true;
             return;
         }
-        const controls = group._expanded ? [group._unexpandButton] : [];
+        const expanded = group.has_style_class_name('andromeda-notification-group-expanded');
+        const activeClass = 'andromeda-notification-active';
+        let hover = !expanded && group.hover;
+        let pressed = false;
         for (const message of group._notificationToMessage.values()) {
-            if (!message.notification || !message.get_parent().visible)
+            const state = this._messages.get(message);
+            if (!state)
                 continue;
-            controls.push(message, this._messages.get(message)?.expand);
-            if (message.expanded)
-                controls.push(...(message._buttonBox?.get_children() ?? []));
+            let rowPressed = false;
+            if (message.notification && message.visible && message.get_parent().visible) {
+                const controls = [state.expand, state.dismiss?.button, ...this._actionButtons(message._actionBin, true)];
+                const visibleControls = controls.filter(control => control?.visible);
+                rowPressed = message.pressed || visibleControls.some(control => control.has_style_pseudo_class('active'));
+                if (!expanded) {
+                    hover ||= message.hover || visibleControls.some(control => control.hover);
+                    pressed ||= rowPressed;
+                }
+            }
+            const active = expanded && rowPressed;
+            if (message.has_style_class_name(activeClass) !== active)
+                message[active ? 'add_style_class_name' : 'remove_style_class_name'](activeClass);
         }
-        const visibleControls = controls.filter(control => control?.visible);
-        for (const [name, active] of [
-            ['andromeda-notification-hover', group.hover || visibleControls.some(control => control.hover)],
-            ['andromeda-notification-active', visibleControls.some(control => control.pressed)],
-        ]) {
-            if (active)
-                group.add_style_class_name(name);
-            else
-                group.remove_style_class_name(name);
+        for (const [name, active] of [['andromeda-notification-hover', hover], [activeClass, pressed]]) {
+            if (group.has_style_class_name(name) !== active)
+                group[active ? 'add_style_class_name' : 'remove_style_class_name'](name);
         }
     }
 
@@ -1951,6 +2133,15 @@ export class NotificationsFeature {
         this._phoneSections.syncBanner(banner, state);
         this._corners.setBase(banner, [28, 28, 28, 28]);
         this._positionBanner(banner);
+        if (this._glass.update)
+            this._registerBannerGlass(banner, this._glass.update);
+    }
+
+    _registerBannerGlass(banner, update) {
+        const bin = this._bannerBin;
+        if (banner instanceof MessageList.NotificationMessage && banner.get_parent() === bin)
+            update(bin, () => ({flatten: true, lifetime: banner, sources: [{actor: banner, moving: true}],
+                hostOffset: () => ({x: bin.translation_x, y: 0})}));
     }
 
     _notificationEdge(area, rtl, width) {
@@ -1985,6 +2176,7 @@ export class NotificationsFeature {
                 box.set_origin(Math.round(x - (rtl ? left : right)), box.y1);
             return result;
         };
+        // stock: ui/boxpointer.js BoxPointer
         pointer._reposition = reposition;
         this._releaseTrayAnchor = () => {
             active = false;
@@ -2089,6 +2281,7 @@ export class NotificationsFeature {
             this._chip?.reset();
         this._dndButton.checked = dnd;
         this._syncIcon();
+        this._syncEmptyView(dnd);
     }
 
     _syncIcon() {
@@ -2115,7 +2308,6 @@ export class NotificationsFeature {
             state.circle.destroy();
             state.title.text = group.source.title ?? '';
             const button = group._unexpandButton;
-            button.disconnectObject(this);
             button.child = null;
             state.pill.box.destroy();
             state.saved.child = null;
@@ -2199,14 +2391,17 @@ export class NotificationsFeature {
             state.vbox.remove_style_class_name('andromeda-notification-content');
             message.child = state.vbox;
             state.overlay.destroy();
-            for (const [button, {xExpand, yAlign}] of state.actionButtons) {
+            for (const [button, layout] of state.actionButtons) {
                 button.disconnectObject(this);
-                button.x_expand = xExpand;
-                button.y_align = yAlign;
+                if (layout) {
+                    button.x_expand = layout.xExpand;
+                    button.y_align = layout.yAlign;
+                }
             }
             for (const name of ['andromeda-notification', 'andromeda-notification-row',
-                'andromeda-notification-row-first', 'andromeda-notification-with-image'])
+                'andromeda-notification-row-first', 'andromeda-notification-with-image', 'andromeda-notification-active'])
                 message.remove_style_class_name(name);
+            message._actionBin.layout_manager = state.actionLayout;
             message.unexpand(false);
             if (state.expanded)
                 message.expand(false);
@@ -2235,6 +2430,9 @@ export class NotificationsFeature {
         if (this._disabling)
             return;
         this._disabling = true;
+        unregisterGlassProvider(this._glass);
+        global.stage.disconnectObject(this);
+        this._endEmptyViewFade();
         for (const message of this._messages.keys()) {
             for (const label of [message.titleLabel, message._bodyLabel])
                 label.clutter_text.disconnectObject(label);
@@ -2289,6 +2487,7 @@ export class NotificationsFeature {
 
     _finishDisable() {
         this._list.disconnectObject(this);
+        this._restoreEmptyView();
         this._restoreNotifications();
         const clear = this._list._clearButton;
         clear.get_parent().remove_style_class_name('chromeos-notifications-controls');

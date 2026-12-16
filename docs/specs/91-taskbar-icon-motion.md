@@ -177,3 +177,36 @@ Not clipped (it stays inside the 40 dp pill). N1/R1 and any other text change st
 - Probe `taskbarDeskPill`: switch, open/close the menu, add and remove a desk with the pill shown; each plays
   (the overlay is visible mid-motion and hidden after), the number ends at rest (translation 0, opacity 255), no
   CRITICALs.
+
+## Rev 3 (2026-12-13): apps and search glyph
+
+User request: "check the googlebook/android 17 and look for the app drawer button icon", then, from four live
+options (canvas https://claude.ai/artifact/Dp4rX7PdtBJskXpuhby1L8): "lets do gather, yes replace". Android 17's
+taskbar button shows three dots and a magnifying glass; a Googlebook shows Google's logo there, which we can't ship.
+The Apps pill's nine dots become three dots and a lens, our own drawing. B Look around, C Zoom in and D Grid turns
+into search are **not** shipped. Pill, colors, triggers, durations and the tooltip stay. No key, no settings row.
+
+### Glyph
+New `icons/apps-search-symbolic.svg` (24-unit grid, fill only, `#bebebe`, since St's symbolic loader ignores strokes):
+- Dots: radius 3.5 at (5.7, 5.7), (16.3, 5.7) and (5.7, 16.3).
+- Lens at (16.3, 16.3): a ring, outer radius 3.5 and inner radius 1.8 (even-odd).
+- Handle: a capsule 1.9 wide with round caps, its center line from (18.174, 18.174) to (21.2, 21.2).
+
+`features/taskbar.js` uses it for the launcher in place of `apps-grid-symbolic.svg`; rename `GRID_ICON` to
+`APPS_ICON`. `icons/apps-grid-symbolic.svg` stays: What's New uses it. The glyph isn't mirrored in RTL, like the
+drawer's own search icon.
+
+### L1 frames (replace the old ones)
+`t` in ms; `std`, `accel`, `seg`, `bump`, `backOut` as in this spec. A frame is `{k, h}`: every part's center sits at
+`12 + (rest - 12) * k` on both axes, radii and stroke never change, and `h` is how much of the handle is drawn, from
+the ring outward (its length is `h` times the rest length; nothing at `h` <= 0.03).
+- **open, 520 ms:** `k = t < 180 ? 1 - 0.34 * accel(seg(t, 0, 180)) : 0.66 + 0.34 * backOut(seg(t, 180, 520), 2.2)`;
+  `h = t < 180 ? 1 - accel(seg(t, 0, 150)) : backOut(seg(t, 260, 520), 1.6)`.
+- **close, 320 ms:** `k = 1 - 0.12 * bump(std(seg(t, 0, 320)))`; `h = 1`.
+
+### Checks
+- `tools/taskbar-icon-motion-test.js`: the L1 rows use `apps-search`; the rest frame matches the new SVG at 24, 40
+  and 48 px. Also check that the frame math itself lands on rest at both ends (like the desk transitions), and that
+  the handle is gone at 200 ms of `open`.
+- Probe step `taskbarIconMotion`, light and dark, at scales 1, 1.667 and 2.
+- What's New gets one item in the current version.

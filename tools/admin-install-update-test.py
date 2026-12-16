@@ -191,12 +191,13 @@ class LayeredGreeterTest(unittest.TestCase):
         local = root / 'usr/local'
         local.symlink_to(usrlocal)
         dconf = root / 'etc/dconf/db/gdm.d/90-andromeda'
+        profile = root / 'etc/dconf/profile/gdm'
         changes = {'OSTREE_BOOTED': ostree, 'RPM_MARKER': marker,
                    'DEST': extension, 'PATHS': {'extension': str(extension)},
                    'GREETER_ASSETS': old_assets, 'GREETER_LIVE': var / 'greeter', 'GREETER_USERS': var / 'users',
                    'GDM_STATE': root / 'gdm', 'GREETER_MONITORS': var / 'monitors', 'GREETER_OPERATION_LOCK': root / 'greeter.lock',
                    'DCONF': dconf, 'DCONF_LOCKS': dconf.parent / 'locks' / dconf.name,
-                   'DCONF_PROFILE_PATH': root / 'etc/dconf/profile/gdm', 'DCONF_PROFILE_PATHS': (),
+                   'DCONF_PROFILE_PATH': profile, 'DCONF_PROFILE_PATHS': (profile,),
                    'SYSTEM_DATA': root / 'usr/share', 'LOCAL_DATA': local / 'share',
                    'INSTALL_OPERATION_LOCK': root / 'install.lock', 'PLYMOUTH_PREVIOUS': var / 'plymouth-previous-theme',
                    'LEGACY_DESTS': [], 'LEGACY_DCONFS': []}

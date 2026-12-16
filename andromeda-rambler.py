@@ -583,15 +583,19 @@ class Rambler:
             if code:
                 raise Failure('engine-install-failed')
             self._prepare_progress(lock, 'engine', 0.25)
+            # /tmp is RAM, and pip leaves its downloads there when it is killed.
+            downloads = venv / 'tmp'
+            downloads.mkdir()
             code, output = await self._run_install_command(
                 [str(venv_python()), '-I', '-B', '-m', 'pip', 'install', '--require-hashes', '--no-deps',
                  '--only-binary=:all:', '--disable-pip-version-check', '-r', str(REQUIREMENTS)], lock,
-                env=os.environ | {'PIP_NO_CACHE_DIR': '1'})
+                env=os.environ | {'PIP_NO_CACHE_DIR': '1', 'TMPDIR': str(downloads)})
             if code:
                 network_error = PIP_NETWORK_ERROR.search(output)
                 raise Failure('no-network' if network_error else 'engine-install-failed')
             if not await self._engine_available(lock):
                 raise Failure('engine-install-failed')
+            shutil.rmtree(downloads)
             fingerprint.write_bytes(requirements_hash)
             installed = True
         finally:

@@ -8,7 +8,8 @@ import {captureWorkArea, clampPosition, cleanOcrText, collisionOpacity, intersec
     shutterPlacement, toolbarModel, windowShutterPlacement, shelfActionTranslation, shelfAdjustedVelocity,
     shelfDismissalDistance, shelfDismissalFrame, shelfDismissDirection, shelfGesture, shelfOutsideMonitor, shelfPreviewFrame,
     shelfScrollTravel, shelfSwipeTranslation, parseOcrTsv, selectWords, nearestWord,
-    wordSelectionRange, textSelectionRects, assembleOcrText, textShutterModel, textToolbarOpacity} from '../lib/screenCapture.js';
+    wordSelectionRange, textSelectionRects, assembleOcrText, textShutterModel, textToolbarOpacity, viewerOnly} from '../lib/screenCapture.js';
+import {launchInfo} from '../lib/gradia.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 import {Contrast, Hct, SchemeNeutral, SchemeTonalSpot, SchemeVibrant, argbFromRgb, hexFromArgb,
@@ -147,8 +148,10 @@ for (const [x, y, outside] of [
 equal(shelfOutsideMonitor(0, 0, null), false, 'null monitor bounds keep the gesture inside');
 equal(shelfOutsideMonitor(0, 0), false, 'missing monitor bounds keep the gesture inside');
 const installed = new Set(['org.gimp.GIMP.desktop', 'org.gnome.Drawing.desktop', 'org.mypaint.MyPaint.desktop',
-    'com.github.PintaProject.Pinta.desktop']);
-equal(preferredEditor(id => installed.has(id) ? id : null, () => 'default'), 'com.github.PintaProject.Pinta.desktop', 'Pinta first');
+    'com.github.PintaProject.Pinta.desktop', 'be.alexandervanhee.gradia.desktop']);
+equal(preferredEditor(id => installed.has(id) ? id : null, () => 'default'), 'be.alexandervanhee.gradia.desktop', 'Gradia first');
+installed.delete('be.alexandervanhee.gradia.desktop');
+equal(preferredEditor(id => installed.has(id) ? id : null, () => 'default'), 'com.github.PintaProject.Pinta.desktop', 'Pinta before MyPaint');
 installed.delete('com.github.PintaProject.Pinta.desktop');
 equal(preferredEditor(id => installed.has(id) ? id : null, () => 'default'), 'org.mypaint.MyPaint.desktop', 'MyPaint before Drawing');
 installed.delete('org.mypaint.MyPaint.desktop');
@@ -176,6 +179,23 @@ equal(preferredEditor(id => id === 'org.gnome.Drawing.desktop' ? drawing : null,
     () => { throw new Error('preferred editor must precede MIME defaults'); }), drawing, 'installed editor avoids fallback lookups');
 const genericApp = {get_supported_types: () => null};
 equal(preferredEditor(noEditor, () => genericApp), genericApp, 'generic Gio.AppInfo needs no desktop categories');
+equal([null, pngApp('viewer', [], 'GNOME;Graphics;Viewer;'), pngApp('krita', [], 'Graphics;RasterGraphics;'), genericApp].map(viewerOnly),
+    [true, true, false, false], 'only a missing app or an image viewer leaves Edit without drawing tools');
+
+const gradiaDirectory = GLib.dir_make_tmp('andromeda-gradia-XXXXXX');
+const gradiaEntry = GLib.build_filenamev([gradiaDirectory, 'be.alexandervanhee.gradia.desktop']);
+try {
+    GLib.file_set_contents(gradiaEntry, '[Desktop Entry]\nType=Application\nName=Gradia\nDBusActivatable=true\n' +
+        'Exec=true --file-forwarding be.alexandervanhee.gradia @@u %U @@\n');
+    const commandLine = launchInfo({get_id: () => 'be.alexandervanhee.gradia.desktop', get_filename: () => gradiaEntry});
+    equal([commandLine.get_boolean('DBusActivatable'), commandLine.get_commandline()],
+        [false, 'true --file-forwarding be.alexandervanhee.gradia @@u %U @@'], 'Gradia opens files through its command line');
+} finally {
+    GLib.unlink(gradiaEntry);
+    GLib.rmdir(gradiaDirectory);
+}
+const otherApp = {get_id: () => 'org.gnome.Loupe.desktop'};
+assert(launchInfo(otherApp) === otherApp, 'other apps launch as they are');
 
 equal(clampPosition({x: -400, y: 900}, button, bounds, 16), {x: 16, y: 748}, 'two-axis desktop clamp');
 equal(pillPlacement({x: 0, y: 770, width: 10, height: 30}, pill, bounds),
@@ -273,8 +293,13 @@ for (const radius of [16, 20, 28]) {
 const [, bytes] = root.resolve_relative_path('features/screenCapture.js').load_contents(null);
 const source = new TextDecoder().decode(bytes);
 const a11ySource = new TextDecoder().decode(root.resolve_relative_path('lib/a11y.js').load_contents(null)[1]);
-const isDisposed = new Function(a11ySource.slice(a11ySource.indexOf('export function isDisposed'),
-    a11ySource.indexOf('// Keep a state')).replace('export function', 'return function'))();
+const isDisposed = new Function('GObject', a11ySource.slice(a11ySource.indexOf('export function isDisposed'),
+    a11ySource.indexOf('// Keep a state')).replace('export function', 'return function'))(GObject);
+const described = new GObject.Object();
+// Shell's Clutter.Actor.toString asks St.describe_actor(), which never names a disposed actor.
+described.toString = () => '[StLabel]';
+described.run_dispose();
+assert(isDisposed(described), "native disposal is detected through Shell's own toString");
 const disposed = new GObject.Object();
 assert(!isDisposed(disposed), 'a live GObject is safe to use');
 disposed.run_dispose();
@@ -545,10 +570,10 @@ let allocated = false, projected = {x: NaN, y: NaN, width: 0, height: 0}, projec
 const pendingWindow = {checked: true, has_allocation: () => allocated,
     get_transformed_position() { projectionReads++; return [projected.x, projected.y]; },
     get_transformed_size: () => [projected.width, projected.height]};
-const positioning = new Feature(null, null);
+const positioning = new Feature({_features: new Map()}, null);
 const shutter = positionedActor();
 Object.assign(positioning, {_buttons: new Map(toolbarModel().map(item => [item.id, positionedActor()])),
-    _typeGroup: {}, _regionGroup: {}, _toolbar: positionedActor(), _toolbarViewport: positionedActor(),
+    _typeGroup: {}, _regionGroup: {}, _glintGroup: {}, _toolbar: positionedActor(), _toolbarViewport: positionedActor(),
     _shutterLabel: {}, _shutterIcon: {}, _pill: positionedActor(), _grips: [], _menu: {visible: false}, _drag: 'none',
     _captureMonitor: () => 0, _workArea: () => bounds, _syncGroups() {},
     _ui: {visible: true, _castButton: {checked: false, visible: true}, _windowButton: {checked: true},
@@ -849,14 +874,16 @@ assert(paintReturned && !paintDemo._sources.size && !paintDemo._paintResolve,
 const shelfSource = new TextDecoder().decode(root.resolve_relative_path('features/screenCaptureShelf.js').load_contents(null)[1]);
 const chromeSize = new Function('return ' + shelfSource.slice(shelfSource.indexOf('function chromeSize'),
     shelfSource.indexOf('const animations')))();
-let defaultPng = browserHttp, pngHandlers = [browserHttp, loupe], launchFails = false, dismissedActions = 0;
+let defaultPng = browserHttp, pngHandlers = [browserHttp, loupe], launchFails = false, dismissedActions = 0, offers = 0, offering = false;
 const launchedApps = [], snackbarMessages = [];
-const EditShelf = new Function('isUserSession', 'GObject', 'St', 'Gio', 'GioUnix', 'preferredEditor', 'showCaptureSnackbar', 'io', 'global',
+const EditShelf = new Function('isUserSession', 'GObject', 'St', 'Gio', 'GioUnix', 'preferredEditor', 'showCaptureSnackbar',
+    'viewerOnly', 'offerGradia', 'launchInfo', 'io', 'global',
     shelfSource.slice(shelfSource.indexOf('export const CaptureShelf'), shelfSource.indexOf('async function restoreScreenshot'))
         .replace('export const CaptureShelf =', 'return'))(
     isUserSession, {registerClass: cls => cls}, {BoxLayout: class {}},
     {AppInfo: {get_default_for_type: () => defaultPng, get_all_for_type: () => pngHandlers}}, {DesktopAppInfo: {new: () => null}},
     preferredEditor, (_feature, message) => snackbarMessages.push(message),
+    viewerOnly, () => { offers++; return offering; }, app => app,
     async (app, _method, _finish, uris) => {
         equal(uris, ['file:///tmp/capture.png'], 'Edit launches the exact saved screenshot URI');
         if (launchFails)
@@ -876,11 +903,30 @@ editShelf._edit();
 await editWork;
 equal(snackbarMessages, ['No image editor installed'], 'browser-only profile gets the Andromeda snackbar');
 equal([launchedApps.length, dismissedActions], [1, 1], 'missing editor launches no app and retains the shelf');
+equal(offers, 1, 'a missing editor offers Gradia');
+offering = true;
+editShelf._edit();
+await editWork;
+equal([offers, snackbarMessages.length], [2, 1], 'the Gradia offer replaces the missing-editor message');
+defaultPng = pngApp('viewer', ['image/png'], 'Graphics;Viewer;');
+editShelf._edit();
+await editWork;
+equal([offers, launchedApps.length, dismissedActions], [3, 2, 2], 'an image viewer still opens along with the offer');
 defaultPng = loupe;
 launchFails = true;
 editShelf._edit();
 try { await editWork; } catch (error) { equal(error.message, 'Launch failed', 'launch failure is passed to shelf error handling'); }
-equal(dismissedActions, 1, 'failed app launch retains the shelf');
+equal([offers, dismissedActions], [3, 2], 'failed app launch retains the shelf, and an editor needs no offer');
+const queuedShelf = Object.assign(new EditShelf(), {_live: true, _resetTimeout() {}});
+let queuedRuns = 0;
+queuedShelf._run(() => queuedRuns++);
+queuedShelf._live = false;
+await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { resolve(); return GLib.SOURCE_REMOVE; }));
+equal([queuedRuns, queuedShelf._busy], [0, false], 'an action queued before disposal never runs');
+queuedShelf._live = true;
+queuedShelf._run(() => queuedRuns++);
+await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { resolve(); return GLib.SOURCE_REMOVE; }));
+equal(queuedRuns, 1, 'a live shelf runs its queued action');
 
 // Replay two interactive captures through enable/_prepare and the original
 // constructor-connected shutter, then Share -> chooser close -> thumbnail pan.
@@ -970,6 +1016,7 @@ class CaptureActor {
     queue_relayout() {}
     get_allocation_box() {}
     grab_key_focus() { captureGlobal.stage.key_focus = this; }
+    has_key_focus() { return captureGlobal.stage.key_focus === this; }
     set_key_focus(actor) { this.key_focus = actor; }
     destroy_all_children() { for (const actor of [...this.children]) actor.destroy(); }
     destroy() {
@@ -1062,7 +1109,7 @@ const captureEnv = {...captureStyle, GObject: {registerClass: cls => cls}, Previ
     SHELF_TIMEOUT, shelfDismisses, shelfDismissDirection, shelfSwipeTranslation, shelfScrollTravel,
     SCROLL_END_DELAY: 150, SCROLL_VELOCITY_WINDOW: 100,
     size: actor => ({width: actor.get_preferred_width(-1)[1]}),
-    animations: () => false, scale: () => 1, preferredEditor,
+    animations: () => false, scale: () => 1, preferredEditor, viewerOnly, launchInfo: app => app,
     easeActor(actor, {translation_x, onComplete}) { actor.translation_x = translation_x; onComplete?.(); },
     async io(app, _method, _finish, uris) {
         assert(app === loupe, 'demo Edit opens the non-browser PNG default in this profile');
@@ -1102,7 +1149,7 @@ Object.assign(captureEnv, {CaptureShelf: LifecycleShelf, isDisposed, isHiddenPla
     shutterPlacement, clampPosition, windowShutterPlacement, _: text => text});
 const LifecycleFeature = new Function(...Object.keys(captureEnv),
     source.slice(source.indexOf('export class ScreenCaptureFeature')).replace('export class', 'return class'))(...Object.values(captureEnv));
-const repeated = new LifecycleFeature(null, new CaptureActor());
+const repeated = new LifecycleFeature({_features: new Map()}, new CaptureActor());
 Object.assign(repeated, {_hideNativeRecording() {}, _installRecordingArea() {},
     _windowSources: () => new Map(), _repairWindowContents() {}, _workArea: () => bounds,
     _animate(actor, _stiffness, update) { update(1); }, _queueSync() { this._syncPending = true; }});
@@ -1289,7 +1336,7 @@ teardownShelf.get_allocation_box = () => {
 for (const actor of [teardownShelf, teardownShelf._chooser])
     actor.connect('destroy', () => assert(!pendingShelfLayouts, 'drain duplicate relayouts before destroying chrome'));
 let finishTaskbar;
-repeated._extension = {featureReady: () => new Promise(resolve => { finishTaskbar = resolve; })};
+repeated._extension = {_features: new Map(), featureReady: () => new Promise(resolve => { finishTaskbar = resolve; })};
 repeated._settings.get_boolean = () => true;
 repeated._settings.emit('changed::taskbar-enabled');
 assert(teardownShelf._positionSource && finishTaskbar, 'taskbar enable queues placement and waits for its feature import');
@@ -1907,7 +1954,7 @@ assert(lateCompositeError?.message === 'late composite failure' && !repeated._ca
 
 // Rev 13: actual enable/prepare, recognition/selection and teardown, with
 // real memory streams and cancellables but no compositor, subprocess or session.
-async function textFixture({available = true, supported = true, monitors = [bounds], animated = false} = {}) {
+async function textFixture({available = true, supported = true, monitors = [bounds], animated = false, features = new Map()} = {}) {
     const idles = new Map(), timers = new Map(), laters = new Map(), processes = [], copied = [], snacks = [], errors = [], composites = [];
     const effects = {save: 0, sound: 0, image: 0, notification: 0, taken: 0, record: 0};
     let programLookups = 0, spawnError = null, composition = null, motionEnabled = animated, monotonicTime = 120000;
@@ -2041,7 +2088,7 @@ async function textFixture({available = true, supported = true, monitors = [boun
         }};
     const TextFeature = new Function(...Object.keys(env),
         source.slice(source.indexOf('export class ScreenCaptureFeature')).replace('export class', 'return class'))(...Object.values(env));
-    const adapter = new TextFeature(null, null);
+    const adapter = new TextFeature({_features: features}, null);
     Object.assign(adapter, {_hideNativeRecording() {}, _installRecordingArea() {}, _themeActor() {},
         _windowSources: () => new Map(), _repairWindowContents() {}, _workArea: () => bounds,
         _animate(actor, _stiffness, update) { update(1); }, _queueSync() { this._syncPending = true; }});
@@ -2199,6 +2246,66 @@ windowToggle.reactive = false;
 windowToggle.emit('notify::reactive');
 assert(windowToggle.opacity === 255, 'disable restores stock toggle opacity and releases the dimming handler');
 textUi.ui.destroy();
+
+// Glint button: closes the capture UI, then opens Glint once that UI is hidden.
+let glintOpens = 0, hiddenAtOpen = false;
+const glintFeatures = new Map([['magic-pointer', {openForTips() { glintOpens++; hiddenAtOpen = !glintUi.ui.visible; }}]]);
+const glintUi = await textFixture({features: glintFeatures});
+const glintButton = glintUi.adapter._glintButton;
+await glintUi.ui.open();
+await glintUi.flush();
+const toolbarOrder = glintUi.adapter._toolbar.get_children();
+assert(glintUi.adapter._glintGroup.visible && toolbarOrder.indexOf(glintUi.adapter._glintGroup) === toolbarOrder.length - 2 &&
+    toolbarOrder.at(-1) === glintUi.ui._closeButton, 'Glint sits between the type group and Close');
+equal(glintButton.accessible_name, 'Open Glint', 'Glint tooltip and accessible name');
+glintButton.emit('clicked');
+await glintUi.flush();
+assert(glintOpens === 1 && hiddenAtOpen, 'Glint opens once, after the capture UI is hidden');
+equal(Object.values(glintUi.effects), [0, 0, 0, 0, 0, 0], 'opening Glint takes no screenshot');
+await glintUi.ui.open();
+glintUi.ui.close();
+await glintUi.flush();
+equal(glintOpens, 1, 'an ordinary close never opens Glint');
+await glintUi.ui.open();
+const closeNow = glintUi.ui.close;
+glintUi.ui.close = () => {};
+glintButton.emit('clicked');
+glintUi.ui.close = closeNow;
+await glintUi.ui.open();
+glintUi.ui.close();
+await glintUi.flush();
+equal(glintOpens, 1, 'reopening during the closing fade drops the pending Glint');
+await glintUi.openText();
+glintUi.processes[0].complete({text: tsv});
+await glintUi.flush();
+glintButton.grab_key_focus();
+for (const symbol of [65293, 32])
+    equal(glintUi.key(symbol), false, 'Enter and Space reach the focused Glint button in Text mode');
+assert(!glintUi.copied.length && glintUi.ui.visible, 'activating Glint from the keyboard copies no text');
+captureGlobal.stage.key_focus = null;
+glintUi.ui.close = () => {};
+glintButton.emit('clicked');
+glintUi.ui.close = closeNow;
+glintUi.ui.close(true);
+await glintUi.flush();
+equal(glintOpens, 1, 'a forced close during the fade never opens Glint');
+await glintUi.ui.open(2);
+await glintUi.flush();
+assert(!glintUi.adapter._glintGroup.visible, 'an app screenshot request has no Glint button');
+glintUi.ui.close();
+bounds.inFullscreen = true;
+await glintUi.ui.open();
+await glintUi.flush();
+assert(!glintUi.adapter._glintGroup.visible, 'no Glint button over fullscreen');
+delete bounds.inFullscreen;
+glintUi.ui.close();
+glintFeatures.clear();
+await glintUi.ui.open();
+await glintUi.flush();
+assert(!glintUi.adapter._glintGroup.visible, 'no Glint button while Glint is off');
+glintUi.ui.close();
+await glintUi.disable();
+assert(glintButton.destroyed && !glintUi.adapter._glintButton, 'disable destroys the Glint button');
 
 const noEngine = await textFixture({available: false, supported: false});
 await noEngine.openText();
@@ -3108,10 +3215,13 @@ let rtl = false;
 const group = children => ({get_children: () => children, get_text_direction: () => rtl ? 1 : 0});
 feature._regionGroup = group(regions);
 feature._typeGroup = group(types);
+const glint = groupedButton();
+feature._glintGroup = group([glint]);
 const positions = children => children.map(actor => [...actor.classes].sort());
 feature._syncGroups();
 equal(positions(regions), [['first'], ['middle'], ['last']], 'LTR region position classes');
 equal(positions(types), [['first'], ['last']], 'LTR type position classes');
+equal(positions([glint]), [['first', 'last']], 'the lone Glint button is a full capsule');
 rtl = true;
 feature._syncGroups();
 equal(positions(regions), [['last'], ['middle'], ['first']], 'RTL uses physical left/right ends');

@@ -64,7 +64,8 @@ In `../wt-promote`, from the candidate:
 1. Bump: `metadata.json` version +1, version-name "1.0 Beta N" (N = the current beta + 1).
 2. Release notes draft from the spec Revs and merge subjects since the last release tag, grouped as Added, Changed
    and Fixed. Lines come from each Rev's first sentence. Commits marked `tools:`, `docs:` and spec-only commits are
-   left out. The same text becomes the What's New entry (`lib/whatsNew.js`, max 6 lines) and the GitHub release
+   left out. The same text becomes the What's New entry (`lib/whatsNew.js`, max 6 lines; the oldest
+   entry is dropped so at most 4 remain, spec 113) and the GitHub release
    notes, which end with "Log out and log back in after updating."
 3. Version tests updated, then the unit suite and lint under the heavy lock. A failure stops the job with a
    notification and the log path.
@@ -192,3 +193,27 @@ Draft notifications say “nightly.” The owner controls have no What's New ite
   name included.
 - From Public Beta 1 on, a public build never has a `nightly-` version-name, or it would show the build name and bug icon
   (spec 01). Until then Prepare and Publish give both repositories the nightly name; **change that before Public Beta 1**.
+
+## Rev 5 (2026-12-11) — No Dev section in About (user request)
+User request: "none of the Dev options should exist." Publishing stays a manual manager step
+(`tools/publish-dev.sh`, `tools/release-stable.sh`), as for nightly-12112026 and nightly-12122026.
+
+- **About:** remove the whole **Dev** section: Prepare a nightly every week, Preparation interval, Hold promotion and
+  Nightly draft (`lib/promotionPreferences.js` and its use in `prefsPages.js`), its Settings search entries
+  (`lib/settingsIndex.js`) and its probe/test coverage. The **Dev channel** itself (spec 95: Update channel = Dev,
+  Branch row, private-repository access check) stays.
+- **Promotion job:** the About switch was the only thing that enabled the timer (Rev 3), so stop shipping it: drop
+  `andromeda-promote.service`/`.timer`, the promotion notifier (`promotion-notify.js`, its `.desktop` and D-Bus
+  service) and the `/usr/libexec/andromeda/promote.sh`, `promote.py`, `release-notes.py` installs from `meson.build`,
+  `packaging/andromeda.spec` and the installer, unless something still in use needs one of them (check: the updater's
+  What's New notes, spec 95 Rev 8, may use `release-notes.py`; keep what is used and say so). The repository keeps
+  `tools/promote.*` and their tests as manual tools.
+- **Schema:** remove `promote-interval-days` and `promote-soak-days` and anything else only the Dev section used (no
+  migrations before Public Beta 1). Keep metadata/schema in sync.
+- **Uninstall** keeps removing an old promote timer enrollment, state and hold file, so machines that had it end
+  clean.
+- Tests: update every test that referenced the removed pieces; add a check that About has no Dev section rows.
+
+## Rev 6 (2026-12-11): Public beta is on hold
+User 2026-12-11: only Dev for now, which is `master` and no other branch. Public beta is staged later and becomes the
+channel users are on. The channel code stays, and About hides the choice until then (spec 95 Rev 11).

@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -144,7 +145,7 @@ class ProbeRunnerTest(unittest.TestCase):
 
     def test_taskbar_title_selection(self):
         self.tracked = ['features/taskbar.js']
-        broad = 'PROBE_STEPS=startupModules,shadeReveals,qsEdit,overviewStateRace,taskbar,overviewSnap PROBE_MODE= '
+        broad = 'PROBE_STEPS=startupModules,shadeReveals,qsEdit,overviewStateRace,taskbar,iconHoverGrow,overviewSnap PROBE_MODE= '
         titles = 'PROBE_STEPS=taskbarWindowTitles PROBE_MODE=taskbar-titles '
         plain = 'PROBE_STEPS=taskbarPosition,taskbarAlignment PROBE_MODE= '
         motion = 'PROBE_STEPS=taskbarWindowTitlesMotion PROBE_MODE=motion '
@@ -352,6 +353,20 @@ class ProbeRunnerTest(unittest.TestCase):
             self.assertGreaterEqual(width / scale, 1600)
             self.assertGreaterEqual(height / scale, 900)
 
+    def test_quarter_work_area_has_its_own_two_monitor_run(self):
+        self.changed = ['lib/windowResize.js']
+        status, output = self.cli('select', 'base', '--scales', 's1,s1667,s2,lt')
+        self.assertEqual(status, 0, output)
+        for lane in probe_plan.LANES:
+            with self.subTest(lane=lane):
+                runs = [dict(field.split('=', 1) for field in line.split() if '=' in field)
+                        for line in output.splitlines() if line.startswith(f'{lane} ') and 'PROBE_STEPS=' in line]
+                quarter, = [run for run in runs if 'quarterWorkArea' in run['PROBE_STEPS'].split(',')]
+                self.assertEqual(quarter['PROBE_STEPS'], 'quarterWorkArea')
+                self.assertEqual(quarter['MONITOR2'], '1920x1080')
+                normal, = [run for run in runs if 'windowTilingKeyboard' in run['PROBE_STEPS'].split(',')]
+                self.assertNotIn('MONITOR2', normal)
+
     def test_only_text_scale_steps_without_checks_are_skipped(self):
         log = self.out / 'log.txt'
         log.write_text('extension: state=1 error=\nlargeTextSurfaces: START\nlargeTextSurfaces: SKIP text-scaling-factor=1\n'
@@ -420,6 +435,75 @@ class ProbeRunnerTest(unittest.TestCase):
                 rows[scenario, sub] = tuple(values)
         return rows
 
+    def test_first_use_report_groups_delay_and_uses_only_rep_zero(self):
+        paths = []
+        for name, delay, total in [('stock-qs-1', 2000, 10), ('stock-qs-2', 2000, 14), ('stock-qs-3', 30000, 20)]:
+            path = self.out / name
+            paths.append(path)
+            start = 100_000
+            paint = start + total * 1000
+            event = dict(scenario='quick-settings', sub='open', rep=0, t0_us=start, paint_us=paint,
+                         requested_delay_ms=delay, delay_ms=delay + 2, unstyled=total, style_changed=7)
+            self.write_perf_run(path, [event, dict(event, rep=1, unstyled=999)],
+                                [dict(t_us=paint, frame_start_us=paint - 4000)],
+                                log='warmup: quick-settings-styles done 600\n')
+            if name != 'stock-qs-2':
+                mark = struct.Struct('<HhiqI4xq24s40s')
+                with (path / 'mutter.syscap').open('ab') as capture:
+                    for offset, duration, label in [
+                        (0, 3000, b'Meta::Display::handle_event()'),
+                        (1000, 1000, b'Clutter::Stage::process_event()'),
+                    ]:
+                        capture.write(mark.pack(mark.size, 0, 1, (start + offset) * 1000, 10, duration * 1000,
+                                                b'Compositor', label))
+
+        report = self.perf_report('--first', *paths)
+        self.assertIn('stock-qs quick-settings 2000 ms open (n=2)   actual delay 2002.00', report)
+        self.assertIn('total 12.00 [10.00, 14.00]   input handler 3.00 [3.00, 3.00] (1/2 recorded)', report)
+        self.assertIn('frame 4.00 [4.00, 4.00]   unstyled 12.0 [10.0, 14.0]   style-changed 7.0 [7.0, 7.0]', report)
+        self.assertIn('stock-qs quick-settings 30000 ms open (n=1)', report)
+        self.assertIn('quick-settings-styles   done 600.00 [600.00, 600.00] ms', report)
+
+    def test_first_use_reports_drawer_prep_and_visible_paint(self):
+        path = self.out / 'search-1'
+        event = dict(scenario='search', sub='open', rep=0, t0_us=2_000_000, paint_us=2_080_000,
+                     requested_delay_ms=2000, delay_ms=2000, opened_ms=2080, prep_ms=20)
+        self.write_perf_run(path, [event], [dict(t_us=2_080_000, frame_start_us=2_070_000)])
+        report = self.perf_report('--first', path)
+        self.assertIn('drawer visible 2080.00 [2080.00, 2080.00]', report)
+        self.assertIn('total 80.00 [80.00, 80.00]', report)
+        self.assertIn('prep 20.00 [20.00, 20.00]', report)
+
+    def test_first_use_reports_search_echo_and_results_paint(self):
+        path = self.out / 'search-1'
+        event = dict(scenario='search', sub='key:1', rep=0, t0_us=2_700_000, paint_us=2_780_000,
+                     requested_delay_ms=2000, delay_ms=2700, echo_ms=20)
+        self.write_perf_run(path, [event], [dict(t_us=2_780_000, frame_start_us=2_770_000)])
+        report = self.perf_report('--first', path)
+        self.assertIn('total 80.00 [80.00, 80.00]', report)
+        self.assertIn('echo 20.00 [20.00, 20.00]', report)
+
+    def test_first_use_deadline_allows_at_most_250_ms_lateness(self):
+        source = (probe_lanes.HERE / 'probe-ext/interactionPerf.js').read_text()
+        check = source[source.index('function checkFirstDeadline('):source.index('\nfunction drawerSurfaceVisible(')]
+        script = check + '''
+const deadline = 3_000_000;
+for (const late of [-1000, 0, 249_999, 250_000])
+    checkFirstDeadline(deadline + late, deadline);
+let rejected = false;
+try {
+    checkFirstDeadline(deadline + 250_001, deadline);
+} catch (error) {
+    if (!error.message.includes('250.001 ms after its deadline'))
+        throw error;
+    rejected = true;
+}
+if (!rejected)
+    throw new Error('A late first action was accepted');
+'''
+        result = subprocess.run(['gjs', '-c', script], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_probe_report_uses_a_common_frame_cost_per_row(self):
         left, right = self.out / 'left', self.out / 'right'
         interactions, left_frames, right_frames = [], [], []
@@ -451,6 +535,19 @@ class ProbeRunnerTest(unittest.TestCase):
                 else:
                     self.assertEqual(rows['(scenario)'], ('stage-update', '50.00 / 50.00', zero, '+50.00 / +50.00'))
                     self.assertEqual(rows['release'], ('stage-update', zero, zero, '+0.00 / +0.00'))
+
+    def test_probe_report_with_only_close_subevent(self):
+        run = self.out / 'close'
+        name = 'overview-close-idle'
+        events = [dict(scenario=name, rep=rep, sub=sub, t0_us=start, t1_us=start + 40_000)
+                  for rep, start in enumerate((10_000, 100_000)) for sub in (None, 'close')]
+        frames = [dict(t_us=13_000, stage_update_us=4_000), dict(t_us=105_000, stage_update_us=4_000)]
+        self.write_perf_run(run, events, frames)
+        report = self.perf_report(run)
+        self.assertIn('Input→paint by sub-event (ms): close 3.00/5.00\n', report)
+        comparison = self.perf_report(run, '--compare', run)
+        rows = [re.split(r' {2,}', line)[:2] for line in comparison.splitlines() if line.startswith(name)]
+        self.assertEqual(rows, [[name, '(scenario)'], [name, 'close']])
 
     def test_probe_report_matches_warm_reps_and_chooses_each_frame_cost(self):
         left, right = self.out / 'left', self.out / 'right'
@@ -627,6 +724,9 @@ sys.exit(probe_lanes.run_selected([('s2', runs, []), ('s1', runs, [])], root))
         self.assertIn('notifications', full_env['s2']['PROBE_SKIP'].split(','))
         for lane, env in full_env.items():
             self.assertEqual('largeTextSurfaces' in env['PROBE_SKIP'].split(','), lane != 'lt')
+            self.assertEqual(env.get('MONITOR2'), os.environ.get('MONITOR2'))
+            quarter = next(env for path, env in self.launches if path == f'{lane}-quarter-work-area')
+            self.assertEqual((quarter['PROBE_STEPS'], quarter['MONITOR2']), ('quarterWorkArea', '1920x1080'))
 
         self.failure = False
         self.incomplete = True
@@ -757,6 +857,109 @@ except probe_lanes.ProbeInterrupted as error:
                     if process.poll() is None:
                         process.terminate()
                         process.wait(timeout=25)
+
+    def test_shell_environment_accepts_only_allowed_assignments(self):
+        source = (probe_lanes.HERE / 'runprobe.sh').read_text()
+        start = source.index(r"IFS=$' \t\n' read")
+        validate = source[start:source.index('if [[ "${PROBE_STEPS', start)]
+        script = 'set -e\n' + validate + 'printf "%s\\n" "${shell_env[@]}"'
+        allowed = ['MALLOC_TRIM_THRESHOLD_=131072', 'GLIBC_TUNABLES=glibc.malloc.trim_threshold=131072',
+                   'G_MESSAGES_DEBUG=', 'GJS_TRACE_FD=9', 'CLUTTER_DEBUG=gestures', 'COGL_DEBUG=winsys',
+                   'MUTTER_DEBUG_DUMMY_MODE_SPECS=2560x1600', 'MESA_DEBUG=context', 'LD_PRELOAD=/tmp/lib*.so']
+        accepted = subprocess.run(['bash', '-c', script], env=dict(os.environ, PROBE_SHELL_ENV=' \t\n'.join(allowed)),
+                                  capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(accepted.stdout.splitlines(), allowed)
+        for name in ['HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'PATH', 'GSETTINGS_BACKEND',
+                     'PROBE_OUT', 'LD_LIBRARY_PATH', 'LD_PRELOAD_EXTRA']:
+            with self.subTest(name=name):
+                result = subprocess.run(['bash', '-c', script],
+                                        env=dict(os.environ, PROBE_SHELL_ENV=f'MESA_DEBUG=context {name}=value'),
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f'PROBE_SHELL_ENV does not allow {name}', result.stderr)
+                self.assertEqual(result.stdout, '')
+        malformed = subprocess.run(['bash', '-c', script], env=dict(os.environ, PROBE_SHELL_ENV='MESA_DEBUG'),
+                                   capture_output=True, text=True, timeout=5)
+        self.assertEqual(malformed.returncode, 1)
+        self.assertIn('NAME=value assignments', malformed.stderr)
+
+    def test_locked_probe_home_is_never_reaped_by_home(self):
+        source = (probe_lanes.HERE / 'runprobe.sh').read_text()
+        setup = source[source.index('H= RT= PID='):source.index('# Keep the runtime dir short')]
+        here = self.out / 'tools' / 'probe'
+        here.mkdir(parents=True)
+        reaper = here.parent / 'reap-home.sh'
+        reaper.write_text('#!/bin/bash\nprintf "%s\\n" "$1" > "$3/reaped"\n')
+        reaper.chmod(0o700)
+        script = self.out / 'home-setup.sh'
+        script.write_text('set -e\nHERE=$1 OUT=$2 persistent_home=$3 PROBE_MODE=\n' + setup)
+        shared = self.out / 'shared-home'
+        shared.mkdir()
+        active = self.out / 'active-output'
+        active.mkdir()
+        (active / 'log.txt').write_text('active probe\n')
+        lock = os.open(shared, os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rejected = subprocess.run(['bash', script, here, active, shared], capture_output=True, text=True, timeout=5)
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            self.assertIn('PROBE_HOME is already in use', rejected.stderr)
+            self.assertEqual((active / 'log.txt').read_text(), 'active probe\n')
+            self.assertFalse((active / 'reaped').exists())
+        finally:
+            os.close(lock)
+
+        transient = self.out / 'temporary-output'
+        subprocess.run(['bash', script, here, transient, ''], check=True, timeout=5)
+        reaped = Path((transient / 'reaped').read_text().strip())
+        self.assertEqual(reaped.parent, transient)
+        self.assertTrue(reaped.name.startswith('probe-home.'))
+        self.assertFalse(reaped.exists())
+
+    def test_reused_home_refreshes_checkout_link_and_logs_the_commit(self):
+        source = (probe_lanes.HERE / 'runprobe.sh').read_text()
+        setup = source[source.index('H= RT= PID='):source.index('# Keep the runtime dir short')]
+        start = source.index('# Refresh the checkout link')
+        refresh = source[start:source.index('if [ -n "$seed_home" ]', start)]
+        script = self.out / 'refresh-checkout.sh'
+        script.write_text('set -e\npersistent_home=$1 OUT=$2 EXT=$3 PROBE_MODE=\n'
+                          'git() { [ "$1" = -C ] && [ "$3 $4 $5" = "rev-parse --verify HEAD" ] && cat "$2/commit"; }\n'
+                          + setup + refresh)
+        shared = self.out / 'shared-home'
+        link = shared / '.local/share/gnome-shell/extensions/andromeda@kent'
+        for index in range(2):
+            checkout = self.out / f'checkout {index}'
+            checkout.mkdir()
+            commit = str(index + 1) * 40
+            (checkout / 'commit').write_text(commit + '\n')
+            output = self.out / f'run-{index}'
+            subprocess.run(['bash', script, shared, output, checkout], check=True, timeout=5)
+            self.assertEqual(link.readlink(), checkout)
+            self.assertEqual((output / 'log.txt').read_text(), f'checkout: path={checkout} commit={commit}\n')
+        self.assertFalse((self.out / 'checkout 0' / 'andromeda@kent').exists())
+
+    def test_first_use_rewrites_monitors_for_a_reused_home(self):
+        source = (probe_lanes.HERE / 'runprobe.sh').read_text()
+        start = source.index('if [ -n "$first_driver" ]', source.index('\nPY_KEYS\n'))
+        writer = source[start:source.index('MONITOR_ENV=()', start)]
+        script = self.out / 'write-monitors.sh'
+        script.write_text('set -e\nH=$1 PROBE_SCALE=$2 MONITOR2=$3 PROBE_SCALE2=$4\n'
+                          'first_driver=1 PERF_FIRST=search seed_home= MONITOR=2560x1600@120\n' + writer)
+        home = self.out / 'reused-home'
+        config = home / '.config' / 'monitors.xml'
+        config.parent.mkdir(parents=True)
+        config.write_text('old configuration')
+
+        subprocess.run(['bash', script, home, '1.6666667', '1920x1080', '2'], check=True, timeout=5)
+        primary, second = ET.parse(config).findall('./configuration/logicalmonitor')
+        self.assertAlmostEqual(float(primary.findtext('scale')), 1.6666667)
+        self.assertEqual(primary.findtext('monitor/mode/rate'), '120')
+        self.assertEqual(second.findtext('x'), '1536')
+        self.assertEqual(float(second.findtext('scale')), 2)
+
+        subprocess.run(['bash', script, home, '1', '', '1'], check=True, timeout=5)
+        primary, = ET.parse(config).findall('./configuration/logicalmonitor')
+        self.assertEqual(float(primary.findtext('scale')), 1)
 
     def test_stop_shell_waits_before_signaling_wrapper(self):
         source = (probe_lanes.HERE / 'runprobe.sh').read_text()

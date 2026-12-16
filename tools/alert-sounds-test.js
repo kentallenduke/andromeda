@@ -1371,26 +1371,15 @@ try {
         add(row) { this.rows.push(row); }
         connect() {}
     }
-    const Pages = new Function('Adw', 'Gio', 'Gtk', `${plain(read('lib/desksSettings.js'))}
-        ${plain(read('prefsPages.js'))}; return PreferencesPages;`)(
+    const Pages = new Function('Adw', 'Gio', 'Gtk', `${plain(read('prefsPages.js'))}; return PreferencesPages;`)(
         {SwitchRow: Row, ComboRow: Row, PreferencesGroup: Group, PreferencesPage: Group, Banner: Group}, Gio,
         {StringList: {new: choices => choices}});
     const pages = new Pages({});
     pages._createMenuGroup = () => new Group({}); pages._expander = () => new Group({});
     pages._createDictationGroup = () => new Group({});
     const rows = pages._createTopBarPage(settings).rows;
-    const switcher = rows.find(item => item.title === 'Bar').rows.find(row => row.title === 'Desk switcher');
-    assert(switcher.model.join('|') === 'Taskbar|Top bar|GNOME desk dots' && switcher.selected === 0);
-    assert(settings.get_user_value('desk-switcher-placement') === null, 'initial selection leaves the key unset');
-    settings.set_boolean('taskbar-enabled', false);
-    assert(switcher.selected === 0, 'preferences show the raw taskbar selection');
-    settings.set_boolean('desk-label-enabled', false);
-    assert(switcher.selected === 2, 'the legacy false user value chooses GNOME desk dots');
-    switcher.selected = 1;
-    assert(settings.get_string('desk-switcher-placement') === 'top-bar', 'the row writes the explicit placement');
-    settings.set_boolean('desks-enabled', false);
-    assert(!switcher.sensitive, 'the row is disabled with desks off');
-    switcher.emit('destroy');
+    assert(!rows.find(item => item.title === 'Bar').rows.some(row => row.title === 'Desk switcher'),
+        'the Top Bar page has no Desk switcher row');
     assert(!rows.some(item => item.title === 'Sounds'), 'Sounds moved off Top Bar');
     const soundsPage = pages._createSoundsPage(settings);
     assert(soundsPage.name === 'sounds' && soundsPage.title === 'Sounds' &&
@@ -1400,9 +1389,10 @@ try {
     const expected = [
         ['notification-sounds-enabled', 'Notification sounds', 'Including sounds apps choose'],
         ['dialog-sounds-enabled', 'Alert sounds', 'Prompts, permission requests and apps not responding'],
+        ['volume-sound-enabled', 'Volume change sound', 'Plays when you press a volume key or move a volume slider'],
         ['session-exit-sound', 'Sound when signing in and out', 'Play a sound when you sign in, sign out, restart or power off'],
     ];
-    assert(group.rows.length === 3, 'Sounds has three plain switches');
+    assert(group.rows.length === 4, 'Sounds has four plain switches');
     for (const [i, [key, title, subtitle]] of expected.entries()) {
         const row = group.rows[i];
         assert(row instanceof Row && row.title === title && row.subtitle === subtitle && row.active,

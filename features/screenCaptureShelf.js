@@ -5,7 +5,7 @@ import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
@@ -16,14 +16,16 @@ import {watchAppIdentity} from '../lib/appIdentity.js';
 import {stableTree} from '../lib/a11y.js';
 import {cubicBezier} from '../lib/easing.js';
 import {AnimationClock, easeActor, motionTime} from '../lib/motion.js';
+import {GRADIA_STORE_URI, launchInfo} from '../lib/gradia.js';
 import {RoundedClip} from '../lib/roundedClip.js';
 import {CaptureDragSurface} from '../lib/screenCaptureDrag.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {captureWorkArea, clampPosition, preferredEditor, SHELF_MOTION, SHELF_TIMEOUT, shelfActionTranslation,
     shelfAdjustedVelocity, shelfDismissalDistance, shelfDismissalFrame, shelfDismissDirection, shelfDismisses,
-    shelfPreviewFrame, shelfScrollTravel, shelfSwipeTranslation} from '../lib/screenCapture.js';
+    shelfPreviewFrame, shelfScrollTravel, shelfSwipeTranslation, viewerOnly} from '../lib/screenCapture.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 
+const GRADIA_OFFERED = 'capture-gradia-offered';
 const SCROLL_END_DELAY = 150;
 const SCROLL_VELOCITY_WINDOW = 100;
 const io = (object, method, finish, ...args) => new Promise((resolve, reject) => {
@@ -666,7 +668,7 @@ class CaptureShelf extends St.BoxLayout {
         if (this._live && !this._busy && !this._dismissing) {
             this._busy = true;
             this._resetTimeout();
-            Promise.resolve().then(callback).catch(error => this._error(error)).finally(() => {
+            Promise.resolve().then(() => this._live && !this._dismissing ? callback() : undefined).catch(error => this._error(error)).finally(() => {
                 this._busy = false;
                 this._resetTimeout();
             });
@@ -676,7 +678,7 @@ class CaptureShelf extends St.BoxLayout {
     async _launch(app) {
         if (!app)
             throw new Error('No application is installed for PNG images');
-        await io(app, 'launch_uris_async', 'launch_uris_finish', [this.file.get_uri()],
+        await io(launchInfo(app), 'launch_uris_async', 'launch_uris_finish', [this.file.get_uri()],
             global.create_app_launch_context(0, -1), this._cancellable);
         if (this._live)
             this.dismiss();
@@ -687,9 +689,11 @@ class CaptureShelf extends St.BoxLayout {
             const app = preferredEditor(id => GioUnix.DesktopAppInfo.new(id),
                 () => Gio.AppInfo.get_default_for_type('image/png', false),
                 () => Gio.AppInfo.get_all_for_type('image/png'));
+            const offered = viewerOnly(app) && offerGradia(this._feature, this._area);
             if (app)
                 return this._launch(app);
-            showCaptureSnackbar(this._feature, 'No image editor installed', this._area);
+            if (!offered)
+                showCaptureSnackbar(this._feature, 'No image editor installed', this._area);
         });
     }
 
@@ -898,12 +902,29 @@ async function restoreScreenshot(file, cancellable) {
         Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable, null);
 }
 
-export function showCaptureSnackbar(feature, text, area, action = null) {
+export function showCaptureSnackbar(feature, text, area, action = null, options = {}) {
     feature._snackbar?.destroy();
-    const snackbar = new DesktopSnackbar(text, action);
+    const snackbar = new DesktopSnackbar(text, action, null, options);
     feature._snackbar = snackbar;
     snackbar.connect('destroy', () => { if (feature._snackbar === snackbar) feature._snackbar = null; });
     snackbar.open(area, scale());
+}
+
+// Shown once ever, only where a software store can open the page and never over a fullscreen window.
+export function offerGradia(feature, area) {
+    const monitor = Main.layoutManager.findMonitorForPoint(area.x + area.width / 2, area.y + area.height / 2);
+    if (!monitor || monitor.inFullscreen || feature._settings.get_boolean(GRADIA_OFFERED) ||
+        !Gio.AppInfo.get_default_for_uri_scheme('appstream'))
+        return false;
+    feature._settings.set_boolean(GRADIA_OFFERED, true);
+    showCaptureSnackbar(feature, 'Install Gradia to draw on screenshots', area, () => {
+        io(Gio.AppInfo, 'launch_default_for_uri_async', 'launch_default_for_uri_finish', GRADIA_STORE_URI,
+            global.create_app_launch_context(0, -1), feature._resultCancellable).catch(error => {
+            if (feature._enabled)
+                Main.notifyError('Could not open the store page', error.message);
+        });
+    }, {actionLabel: 'Open store', trackFullscreen: true, wrap: true});
+    return true;
 }
 
 export function showScreenshotUndo(feature, file, area) {

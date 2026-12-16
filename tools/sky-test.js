@@ -156,7 +156,66 @@ for (const Widget of [SunWidget, MoonWidget]) {
 }
 
 // The installed GWeather API and database, without a Shell or D-Bus.
-const city = sky.timezoneCity(GWeather.Location.get_world(), 'America/New_York');
+const world = GWeather.Location.get_world();
+{
+    const zones = [
+        'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Phoenix',
+        'America/Anchorage', 'Pacific/Honolulu', 'America/Toronto', 'America/Vancouver', 'America/Mexico_City',
+        'America/Bogota', 'America/Lima', 'America/Argentina/Buenos_Aires', 'America/Santiago', 'America/Sao_Paulo',
+        'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Europe/Rome', 'Europe/Oslo', 'Europe/Helsinki',
+        'Europe/Athens', 'Europe/Istanbul', 'Europe/Kyiv', 'Africa/Cairo', 'Africa/Nairobi', 'Africa/Johannesburg',
+        'Asia/Dubai', 'Asia/Kolkata', 'Asia/Kathmandu', 'Asia/Singapore', 'Asia/Tokyo', 'Asia/Seoul',
+        'Australia/Perth', 'Australia/Sydney', 'Pacific/Auckland', 'Pacific/Kiritimati',
+        'Etc/UTC', 'Etc/GMT+5', 'US/Eastern', 'US/Pacific',
+    ];
+    const cityLevel = GWeather.LocationLevel.CITY;
+    const oldLookup = zone => {
+        const city = zone.split('/').at(-1).replaceAll('_', ' ').toLowerCase();
+        const visit = (location, belowCity = false) => {
+            const isCity = location.get_level() === cityLevel;
+            if (belowCity && isCity)
+                throw new Error('the real GWeather tree has a city below a city');
+            if (isCity && location.has_coords() && location.get_timezone_str() === zone &&
+                location.get_english_name().toLowerCase() === city)
+                return location;
+            for (let child = location.next_child(null); child; child = location.next_child(child)) {
+                const found = visit(child, belowCity || isCity);
+                if (found) return found;
+            }
+            return null;
+        };
+        return visit(world);
+    };
+    const getLevel = GWeather.Location.prototype.get_level;
+    let visits = 0, misses = 0;
+    GWeather.Location.prototype.get_level = function () {
+        visits++;
+        return getLevel.call(this);
+    };
+    try {
+        for (const zone of zones) {
+            visits = 0;
+            const expected = oldLookup(zone);
+            const before = visits;
+            visits = 0;
+            const actual = sky.timezoneCity(world, zone);
+            assert(actual === expected, `${zone} returns the same city as the full walk`);
+            const after = visits;
+            if (zone === 'America/New_York' || zone === 'Etc/UTC') {
+                print(`GWeather ${zone}: ${before} → ${after} locations visited`);
+                assert(after < before, `${zone} visits fewer locations on a cold lookup`);
+            }
+            visits = 0;
+            assert(sky.timezoneCity(world, zone) === expected && visits === 0, `${zone} is cached, including misses`);
+            if (!expected) misses++;
+        }
+    } finally {
+        GWeather.Location.prototype.get_level = getLevel;
+    }
+    assert(misses >= 4, 'the comparison includes several zones without a matching city');
+    print(`GWeather city lookup: ${zones.length} zones compared, ${misses} without a matching city`);
+}
+const city = sky.timezoneCity(world, 'America/New_York');
 assert(city?.get_english_name() === 'New York', 'timezone fallback finds the timezone city, not an arbitrary city in that zone');
 const cityData = sky.skyLocation(city);
 near(cityData.latitude, 40.7128, 0.1, 'GWeather coordinates are degrees');

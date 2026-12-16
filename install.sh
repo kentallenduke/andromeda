@@ -2,11 +2,12 @@
 
 usage() {
     cat <<'EOF'
-Usage: bash install.sh [--dry-run] [--skip-deps] [--build-only] [--uninstall] [--help]
+Usage: bash install.sh [--dry-run] [--skip-deps] [--build-only] [--check-version] [--uninstall] [--help]
 
   --dry-run     Print the commands without running them.
   --skip-deps   Use build dependencies you installed yourself.
-  --build-only  Build an existing checkout without installing it.
+  --build-only  Build an existing checkout and prepare the GNOME Shell drop-in for the next login.
+  --check-version  Check the GNOME Shell version and exit.
   --uninstall   Restore stock GNOME and remove Andromeda.
   --help        Show this message.
 
@@ -108,7 +109,9 @@ install_dependencies() {
         # Ubuntu package names (check).
         packages=(meson libglib2.0-bin python3 gjs cargo rustc gcc python3-cairo python3-gi python3-gi-cairo gir1.2-rsvg-2.0
             python3-numpy python3-pil gstreamer1.0-plugins-good gstreamer1.0-pipewire git curl iw nftables)
-        optional=()
+        # Setup uses Flatpak to get Chromium for Glint. Ubuntu has no Chromium package that Glint can use.
+        # The lock screen clock is drawn in Adwaita Sans, which Ubuntu doesn't install.
+        optional=(flatpak fonts-adwaita-sans)
     else
         printf 'Install these packages, then rerun with --skip-deps.\n%s\nOptional packages: %s\n' \
             "${packages[*]}" "${optional[*]}" >&2
@@ -288,6 +291,10 @@ if updated != uuids:
     fi
 }
 
+boot_animation_program() {
+    command -v "$1" >/dev/null || [[ -f $2 && -x $2 ]] || [[ -f $3 && -x $3 ]]
+}
+
 uninstall() {
     local system_metadata=$1 owner
     if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]] ||
@@ -317,8 +324,22 @@ uninstall() {
         return 0
     fi
 
-    local answer status=0
-    ask_terminal 'Uninstall Andromeda? [y/N] ' "This restores stock GNOME, including the login screen and boot animation, and removes this extension. It also deletes your clipboard history, Stash pins, Glint sign-ins and downloaded models, and desk names. The files you pinned are not touched. This can't be undone." || status=$?
+    local answer status=0 distro restore
+    # shellcheck source=/dev/null
+    distro=$(ID=; . /etc/os-release 2>/dev/null && printf '%s' "$ID") || distro=
+    if [[ ! -e /run/ostree-booted && -d /usr/share/plymouth/themes/spinner ]] && {
+        { [[ $distro =~ ^(fedora|cachyos)$ && ( -f /usr/lib64/plymouth/two-step.so || -f /usr/lib/plymouth/two-step.so ) ]] &&
+            boot_animation_program plymouth-set-default-theme /usr/sbin/plymouth-set-default-theme /usr/bin/plymouth-set-default-theme; } ||
+        { [[ $distro == ubuntu && ( -f /usr/lib/x86_64-linux-gnu/plymouth/two-step.so ||
+            -f /usr/lib/aarch64-linux-gnu/plymouth/two-step.so ) ]] &&
+            boot_animation_program update-alternatives /usr/sbin/update-alternatives /usr/bin/update-alternatives &&
+            boot_animation_program update-initramfs /usr/sbin/update-initramfs /usr/bin/update-initramfs; }
+    }; then
+        restore='This restores stock GNOME, including the login screen and boot animation, and removes this extension.'
+    else
+        restore='This restores the stock GNOME login screen and removes this extension.'
+    fi
+    ask_terminal 'Uninstall Andromeda? [y/N] ' "$restore It also deletes your clipboard history, Stash pins, Glint sign-ins and downloaded models, and desk names. The files you pinned are not touched. This can't be undone." || status=$?
     if (( status == 2 )); then
         echo 'The uninstall needs a terminal to ask before it starts.' >&2
         return 1
@@ -412,22 +433,29 @@ with open(sys.argv[1], "rb") as rpm:
     echo 'Restart your computer to apply the Andromeda RPM.'
 )
 
+install_user_malloc_drop_in() {
+    if [[ $dry_run == true || -f $1 ]]; then
+        run python3 -I "$1" --user
+    fi
+}
+
 main() {
     set -euo pipefail
-    local dry_run=false skip_deps=false build_only=false uninstall_requested=false
+    local dry_run=false skip_deps=false build_only=false check_version=false uninstall_requested=false
     local option
     for option in "$@"; do
         case $option in
             --dry-run) dry_run=true ;;
             --skip-deps) skip_deps=true ;;
             --build-only) build_only=true ;;
+            --check-version) check_version=true ;;
             --uninstall) uninstall_requested=true ;;
             --help) usage; return 0 ;;
             *) echo "Unknown option $option" >&2; usage >&2; return 2 ;;
         esac
     done
-    if [[ $uninstall_requested == true && ( $build_only == true || $skip_deps == true ) ]]; then
-        echo 'The --uninstall option cannot be combined with --build-only or --skip-deps.' >&2
+    if [[ $uninstall_requested == true && ( $build_only == true || $skip_deps == true || $check_version == true ) ]]; then
+        echo 'The --uninstall option cannot be combined with --build-only, --skip-deps or --check-version.' >&2
         usage >&2
         return 2
     fi
@@ -441,6 +469,20 @@ main() {
     if [[ $uninstall_requested == true ]]; then
         uninstall "$system_metadata"
         return
+    fi
+
+    local shell_version=unknown shell_major=0 shell_output
+    if shell_output=$(gnome-shell --version 2>/dev/null) &&
+        [[ $shell_output =~ ^GNOME[[:blank:]]+Shell[[:blank:]]+(([0-9]+)([.-][[:alnum:].+-]+)?)$ ]]; then
+        shell_version=${BASH_REMATCH[1]}
+        shell_major=${BASH_REMATCH[2]}
+    fi
+    if (( 10#$shell_major < 51 )); then
+        echo "Andromeda needs GNOME 51 or later. This system has GNOME $shell_version." >&2
+        return 1
+    fi
+    if [[ $check_version == true ]]; then
+        return 0
     fi
 
     local source=$HOME/.local/share/andromeda-source
@@ -471,6 +513,10 @@ main() {
     fi
 
     local setup=(meson setup build --prefix=/usr)
+    local malloc_installer=packaging/install-malloc-drop-in.py
+    if [[ $dry_run == true || -f $source/$malloc_installer ]]; then
+        setup+=(-Dsystem-malloc-drop-in=false)
+    fi
     if [[ -d $source/build ]]; then
         # Not --wipe: that deletes the install log uninstall needs before the new build has succeeded.
         setup+=(--reconfigure)
@@ -479,9 +525,15 @@ main() {
     echo 'Vendoring Andromeda Connect dependencies'
     run_with_throbber 'Vendoring Andromeda Connect dependencies' tools/vendor-connect.sh
     echo 'Building Andromeda'
+    if [[ -d $source/build ]]; then
+        # Meson rejects a -D option that an older build directory doesn't know; a plain reconfigure adds it first.
+        run_with_throbber 'Building Andromeda' meson setup build --prefix=/usr --reconfigure
+    fi
     run_with_throbber 'Building Andromeda' "${setup[@]}"
     run_with_throbber 'Building Andromeda' meson compile -C build
     if [[ $build_only == true ]]; then
+        # The installed updater reloads the user manager after the system install.
+        install_user_malloc_drop_in "$malloc_installer"
         return 0
     fi
 
@@ -515,11 +567,11 @@ main() {
     run sudo udevadm control --reload || echo 'Could not reload udev rules; replug the Logi Bolt receiver' >&2
     run sudo udevadm trigger --subsystem-match=hidraw --action=change || echo 'Could not reload udev rules; replug the Logi Bolt receiver' >&2
 
-    if ! run systemctl --user daemon-reload; then
-        echo 'Could not reload the user systemd manager.' >&2
-    fi
-    if ! run systemctl --user try-restart andromeda-connectd.service; then
-        echo 'Could not restart Andromeda Connect.' >&2
+    install_user_malloc_drop_in "$malloc_installer"
+    if command -v systemctl >/dev/null && run systemctl --user daemon-reload 2>/dev/null; then
+        if ! run systemctl --user try-restart andromeda-connectd.service; then
+            echo 'Could not restart Andromeda Connect.' >&2
+        fi
     fi
 
     echo 'Enabling Andromeda'

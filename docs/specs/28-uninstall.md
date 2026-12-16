@@ -44,7 +44,7 @@ On failure, show an alert naming the steps that failed and saying it can be run 
 
 ## 1. System: helper action `purge`
 - Add `purge` to the helper's actions. It takes no settings and is root only outside test mode.
-- Boot animation first, since it can fail and takes the longest, so a failure there leaves everything else as it was. Set the theme to Fedora's stock `bgrt` with `plymouth-set-default-theme -R bgrt`, whatever is active now and whatever was saved at enable (user decision 2026-11-07): a custom theme such as `bgrt-pixel` doesn't survive. Skip the rebuild if `bgrt` is already the theme. If `bgrt` isn't installed, fall back to the existing `plymouth_disable`. Only `purge` does this: the Boot animation switch keeps restoring the saved theme. Other themes' files stay on disk, unused.
+- Boot animation first, since it can fail and takes the longest, so a failure there leaves everything else as it was. Set the theme to Fedora's stock `bgrt` with `plymouth-set-default-theme -R bgrt`, whatever is active now and whatever was saved at enable (user decision 2026-11-07): a custom theme such as `bgrt-pixel` doesn't survive. Skip the rebuild if `bgrt` is already the theme. If `bgrt` isn't installed, fall back to the existing `plymouth_disable`. Only `purge` does this: the Boot animation switch keeps restoring the saved theme. On CachyOS the stock theme is `cachyos-bootanimation` (spec 07 Rev 51, user decision 2026-12-14). Other themes' files stay on disk, unused.
 - *Spec 07 Rev 47*: the boot animation also owns `/usr/share/andromeda/plymouth-shutdown/`, `/etc/tmpfiles.d/andromeda-plymouth.conf`,
   `/etc/systemd/system/andromeda-update-done.service`, its four `{reboot,kexec,poweroff,halt}.target.wants/` links and the runtime copy
   `/run/plymouth/themes/andromeda`. `purge` (and `plymouth-disable`) remove them, prune the parents that are left empty and unowned, and run
@@ -719,3 +719,43 @@ The user cleanup disables and stops `andromeda-promote.timer`, stops any running
 and clears the timer's persistent stamp. The Andromeda config and state cleanup also removes `promote-hold`,
 install history, sweep verdicts, the nightly draft and its logs. Package removal or direct-install cleanup removes
 the shipped units and notification launcher.
+
+Uninstall removes the marked GNOME Shell allocator drop-in and prunes its empty directory as described in spec 23 Round 8 M2.
+
+## Rev 10. Restore guarded extensions on uninstall (2026-12-14)
+
+After the Shell state poll and the one-second drain, the dialog and CLI restore installed
+extensions recorded by the guard (spec 77). Uninstall removes the guard's additions to
+`disabled-extensions` and puts back explicit enables in `enabled-extensions`. The two writes
+are staged together, before clearing Andromeda's keys or removing its schema. A failure names
+the restore step and leaves the record for retry.
+
+On systems with `ID=ubuntu` in `/etc/os-release`, an unset record allows legacy recovery for
+Ubuntu Dock, Ubuntu AppIndicators, Desktop Icons NG and Ubuntu Tiling Assistant while any other
+Andromeda setting is set. A retry after the settings were cleared restores nothing. Uninstall
+removes these UUIDs from `disabled-extensions` if installed and leaves their activation to the
+session mode. Both recovery paths list the extensions turned back on in the finish message.
+
+The setup-package hint picks the package manager in the helper's order: `sudo dnf remove`,
+`sudo pacman -Rs`, then `sudo apt remove`. Atomic systems
+keep their current hints. Setup's summary says setup itself does not restart the computer.
+
+## Rev 11: Restart asks first when other people are signed in (user request 2026-12-14)
+Rev 8 C expected logind to refuse `Reboot(false)` when another user is signed in. Fedora 45's policy for
+`org.freedesktop.login1.reboot-multiple-sessions` is `active: yes`, so it restarted at once and the other person lost
+unsaved work without anyone being told.
+- New `lib/otherSessions.js` `othersSignedIn(bus, cancellable)`: logind `ListSessions`, then `GetAll` on each session of
+  another uid. True for `Class` `user` with a `State` other than `closing`, the sessions GNOME's dialog lists. The
+  user's own SSH or console sessions don't count. If logind can't answer, it returns true.
+- `requestRestart()` and setup's `_reboot()` ask it first. True: skip logind and go straight to the existing
+  `org.gnome.SessionManager.Reboot` path, whose dialog names the other people (spec 14 Rev 17). False: as before.
+- **Accepted:** after an uninstall, or when setup couldn't start Andromeda, that dialog is stock's. It names the other
+  people but keeps GNOME's 60 s countdown, as every stock restart does.
+- **Accepted:** GNOME Session shows no dialog at all when the user turned off `org.gnome.SessionManager logout-prompt`
+  (hidden, on by default) and no app blocks. That choice covers every restart on the system.
+- Getting the system bus can throw; `requestRestart()` then goes to the session manager too.
+- Setup's card stays locked while it asks; a teardown during the question restarts nothing.
+- **Tests** use fake buses only: `tools/other-sessions-test.js`, `tools/uninstall-test.js`, `tools/setup-test.js`.
+
+## Firewall rules (spec 60 Firewall Rev, 2026-12-14)
+`purge` also deletes the ufw rules and the profile file that Andromeda added. It never touches other rules and never turns ufw on or off.

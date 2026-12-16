@@ -58,6 +58,10 @@ await check(async options => {
     return {failures: []};
 }, {output: `Checking the system…\nRestoring your settings…\nDone\n${finished}`, status: 0});
 
+await check(async () => ({failures: [], restoredExtensions: ['Ubuntu Dock', 'Desktop Icons NG']}), {
+    output: `${finished}\nTurned back on Ubuntu Dock, Desktop Icons NG.\n`, status: 0,
+});
+
 const accounts = ['Alex', 'Robin'];
 const announcement = 'Alex, Robin still use Andromeda on this computer.\n';
 const prompt = 'Keep it installed for them (k), remove it for everyone (r), or cancel (c)? [K/r/c] ';

@@ -19,8 +19,8 @@ from tempfile import TemporaryFile, mkdtemp
 import time
 
 from probe_logs import results, timings
-from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, ROOT, git,
-                        plan, probe_metadata, run_steps, step_closure, step_supported, write_coverage)
+from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, QUARTER_WORK_AREA_MODE,
+                        ROOT, git, plan, probe_metadata, run_steps, step_closure, step_supported, write_coverage)
 
 HERE = ROOT / 'tools/probe'
 LOCK = f'{os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"}/andromeda-heavy.lock'
@@ -68,6 +68,8 @@ def environment(lane, mode, steps):
                SESSION_MODE='gdm' if gdm else 'user')
     if {'secondaryTopBar', 'secondaryDesks'}.intersection(steps) or mode == 'secondary-top-bar':
         env.update(MONITOR=os.getenv('MONITOR') or '2560x1600', MONITOR2='1920x1080')
+    if 'quarterWorkArea' in steps or mode == QUARTER_WORK_AREA_MODE:
+        env['MONITOR2'] = '1920x1080'
     if mode == 'gdm-card':
         # Keep the primary above the card's 1600x900 logical-pixel cutoff.
         env['MONITOR'] = {'1': '2560x1600', '1.6666667': '2880x1800', '2': '3840x2160'}[scale]
@@ -482,7 +484,7 @@ def run_sweep(out, update_times, no_hw):
                 lane_logs.append(full / 'shell.log')
             failed_modes[''].update(failed & flakes)
             for mode, requested in sorted(supplements.items()):
-                if lane == 's1' and mode not in GDM_MODES:
+                if lane == 's1' and mode not in (*GDM_MODES, QUARTER_WORK_AREA_MODE):
                     requested = set()  # Other mode fixtures can require the larger monitor.
                 if lane in ('s2', 'lt'):
                     requested = {step for step in requested if by_step[step]['scaled']}

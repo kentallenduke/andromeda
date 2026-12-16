@@ -11,6 +11,7 @@ const SIZE = 24;
 const STATUS = '/usr/share/icons/Adwaita/symbolic/status';
 const DEVICES = '/usr/share/icons/Adwaita/symbolic/devices';
 const STATES = ['muted', 'low', 'medium', 'high'];
+const VOLUME_STATES = [...STATES, 'overamplified'];
 const directory = GLib.dir_make_tmp('andromeda-slider-motion-XXXXXX');
 const sample = `${directory}/icon.png`;
 
@@ -57,7 +58,7 @@ function compare(actual, expected, message, {mean = 0, peak = 0, mirror = false}
 
 function checkVolume() {
     const volume = new VolumeMotion();
-    const rests = STATES.map((name, state) => {
+    const rests = VOLUME_STATES.map((name, state) => {
         const iconName = `audio-volume-${name}-symbolic`;
         assert(volumeState(iconName) === state, `${iconName} maps to state ${state}`);
         volume.snap(state);
@@ -70,14 +71,14 @@ function checkVolume() {
         compare(frame(volume, true), drawn, `${name} mirrors in RTL`, {mean: 0.5, peak: 20, mirror: true});
         return drawn;
     });
-    for (const name of ['audio-volume-overamplified-symbolic', 'audio-input-microphone-symbolic', null])
+    for (const name of ['audio-input-microphone-symbolic', null])
         assert(volumeState(name) === -1 && !isHeadphoneIcon(name), `${name} passes through`);
 
     for (let from = 0; from < rests.length; from++) {
         for (let to = 0; to < rests.length; to++) {
             if (from === to)
                 continue;
-            const label = `${STATES[from]} to ${STATES[to]}`;
+            const label = `${VOLUME_STATES[from]} to ${VOLUME_STATES[to]}`;
             volume.snap(from);
             volume.setTarget(to);
             assert(volume.advance(0), `${label} starts a tween`);

@@ -31,7 +31,6 @@
    The clock paints on its inner label; stock keeps its wrapper borderless. */
 #panel .panel-button,
 #panel .panel-button.clock-display .clock,
-.andromeda-secondary-bar .panel-button.andromeda-desk-label,
 .andromeda-secondary-bar .andromeda-secondary-status,
 .andromeda-secondary-bar .panel-button.clock-display .clock {
     min-height: 1.636em;
@@ -118,7 +117,6 @@
 
 #panel.andromeda-compact .panel-button,
 #panel.andromeda-compact .panel-button.clock-display .clock,
-.andromeda-secondary-bar.andromeda-compact .panel-button.andromeda-desk-label,
 .andromeda-secondary-bar.andromeda-compact .andromeda-secondary-status,
 .andromeda-secondary-bar.andromeda-compact .panel-button.clock-display .clock {
     min-height: 1.538em;
@@ -185,11 +183,6 @@
     padding-right: 24px;
 }
 
-#panel.andromeda-compact .andromeda-desk-label-content,
-.andromeda-secondary-bar.andromeda-compact .andromeda-desk-label-content {
-    padding: 0 2px;
-}
-
 #panel.andromeda-compact .andromeda-capture-chip StLabel {
     font-size: inherit;
 }
@@ -253,15 +246,10 @@
 
 .andromeda-menus-light .andromeda-hot-corner-ring { border-color: st-transparentize(#ffffff, 0.1); }
 
-/* Clipboard and Stash share a fixed toolbar above their content. */
-.popup-menu-content.chromeos-clipboard-card,
-.popup-menu-content.chromeos-tote-menu,
 .andromeda-nudge-card {
     background-color: #c6c6c6;
     color: #1F1F1F;
 }
-.andromeda-static-dark .popup-menu-content.chromeos-clipboard-card,
-.andromeda-static-dark .popup-menu-content.chromeos-tote-menu,
 .andromeda-static-dark .andromeda-nudge-card {
     background-color: #303030;
     color: #E3E3E3;
@@ -308,204 +296,215 @@
 .andromeda-static-dark .andromeda-nudge-card-button { color: #a8c7fa; }
 .andromeda-static-dark .andromeda-nudge-card-button:hover { background-color: rgba(168, 199, 250, 0.08); }
 
-.chromeos-clipboard-card .popup-menu-section,
-.chromeos-tote-menu .popup-menu-section {
-    padding: 0;
-    margin: 0;
-    spacing: 0;
-    background-color: transparent;
-    box-shadow: none;
-    border-width: 0;
+.andromeda-clipboard-anchor { width: 1px; height: 1px; }
+
+.popup-menu-content.andromeda-clipboard-panel {
+    width: 376px;
+    min-width: 376px;
+    max-width: 376px;
 }
-
-.chromeos-popup-header {
-    height: 36px;
-    padding: 0;
-    margin: 0;
-    spacing: 0;
-    background-color: transparent;
-    border-width: 0;
-}
-
-.chromeos-popup-header-spacer { width: 36px; height: 36px; }
-
-.chromeos-popup-title {
-    font-size: 12.75pt; /* 17px at 96 dpi, following the text scale. */
-    font-weight: 600;
-    text-align: center;
-}
-
-.chromeos-popup-header-button,
-.chromeos-clipboard-action,
-.chromeos-tote-download-action {
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    border-width: 0;
-    border-radius: 18px;
-    background-color: transparent;
-    color: inherit;
-}
-
-.chromeos-popup-header-button:hover,
-.chromeos-popup-header-button:focus,
-.chromeos-clipboard-action:hover,
-.chromeos-clipboard-action:focus,
-.chromeos-tote-download-action:hover,
-.chromeos-tote-download-action:focus {
-    background-color: rgba(27, 28, 23, 0.08);
-}
-
-.chromeos-popup-header-button:active,
-.chromeos-clipboard-action:active,
-.chromeos-tote-download-action:active {
-    background-color: rgba(27, 28, 23, 0.12);
-}
-.andromeda-static-dark .chromeos-popup-header-button:hover,
-.andromeda-static-dark .chromeos-popup-header-button:focus,
-.andromeda-static-dark .chromeos-clipboard-action:hover,
-.andromeda-static-dark .chromeos-clipboard-action:focus,
-.andromeda-static-dark .chromeos-tote-download-action:hover,
-.andromeda-static-dark .chromeos-tote-download-action:focus { background-color: rgba(227, 227, 227, 0.08); }
-.andromeda-static-dark .chromeos-popup-header-button:active,
-.andromeda-static-dark .chromeos-clipboard-action:active,
-.andromeda-static-dark .chromeos-tote-download-action:active { background-color: rgba(227, 227, 227, 0.12); }
-
-.chromeos-popup-header-button:focus,
-.chromeos-clipboard-action:focus,
-.chromeos-clipboard-row:focus,
-.chromeos-clipboard-clear:focus,
-.chromeos-tote-row:focus,
-.chromeos-tote-download-action:focus,
-.chromeos-tote-pin:focus,
-.chromeos-tote-capture:focus {
-    box-shadow: inset 0 0 0 2px -st-accent-color;
-}
-
-.chromeos-clipboard-subtitle,
-.chromeos-clipboard-empty {
-    text-align: center;
-    color: #474747;
-}
-
-.chromeos-clipboard-subtitle {
+.andromeda-clipboard-scroll { max-height: 420px; }
+.andromeda-clipboard-list { padding: 0 14px; }
+.andromeda-clipboard-group { spacing: 2px; }
+.andromeda-clipboard-group-title {
+    padding: 6px 16px;
     font-size: 9pt;
-    margin-top: 2px;
-    margin-bottom: 16px;
+    font-weight: 600;
 }
 
-.chromeos-clipboard-empty { font-size: 10.5pt; }
-.chromeos-clipboard-card .chromeos-clipboard-list,
-.chromeos-tote-list { spacing: 2px; }
-/* The viewport extends through the card's former 16px right padding. Keep
-   the same row widths, plus room for the overlay thumb even when widened. */
-.chromeos-clipboard-card .chromeos-clipboard-list { padding-right: 28px; }
+.andromeda-clipboard-row,
+.andromeda-clipboard-empty { background-color: #474747; color: #E3E3E3; }
+.andromeda-menus-light .andromeda-clipboard-row,
+.andromeda-menus-light .andromeda-clipboard-empty { background-color: #e2e2e2; color: #1F1F1F; }
 
-.chromeos-clipboard-row,
-.chromeos-tote-row,
-.chromeos-clipboard-clear {
-    background-color: #e2e2e2;
-    color: #1F1F1F;
-    border-width: 0;
-}
+.andromeda-clipboard-row { border-radius: 4px; }
+.andromeda-clipboard-row.andromeda-clipboard-first { border-radius: 20px 20px 4px 4px; }
+.andromeda-clipboard-row.andromeda-clipboard-last { border-radius: 4px 4px 20px 20px; }
+.andromeda-clipboard-row.andromeda-clipboard-only { border-radius: 20px; }
+.andromeda-clipboard-row:selected { box-shadow: inset 0 0 0 2px -st-accent-color; }
+.andromeda-clipboard-row:hover,
+.andromeda-clipboard-row:highlighted,
+.andromeda-clipboard-row:actions .andromeda-clipboard-actions { background-color: st-mix(#474747, #E3E3E3, 92%); }
+.andromeda-clipboard-row:active,
+.andromeda-clipboard-row:active:actions .andromeda-clipboard-actions { background-color: st-mix(#474747, #E3E3E3, 88%); }
+.andromeda-menus-light .andromeda-clipboard-row:hover,
+.andromeda-menus-light .andromeda-clipboard-row:highlighted,
+.andromeda-menus-light .andromeda-clipboard-row:actions .andromeda-clipboard-actions { background-color: st-mix(#e2e2e2, #1F1F1F, 92%); }
+.andromeda-menus-light .andromeda-clipboard-row:active,
+.andromeda-menus-light .andromeda-clipboard-row:active:actions .andromeda-clipboard-actions { background-color: st-mix(#e2e2e2, #1F1F1F, 88%); }
 
-.chromeos-clipboard-row:hover,
-.chromeos-clipboard-row:focus,
-.chromeos-tote-row:hover,
-.chromeos-tote-row:drag-hover,
-.chromeos-tote-row:focus,
-.chromeos-clipboard-clear:hover,
-.chromeos-clipboard-clear:focus {
-    background-color: #d2d2d2;
-}
-
-.chromeos-clipboard-row:active,
-.chromeos-tote-row:active,
-.chromeos-clipboard-clear:active { background-color: #cbcbcb; }
-
-.andromeda-static-dark .chromeos-clipboard-row,
-.andromeda-static-dark .chromeos-tote-row,
-.andromeda-static-dark .chromeos-clipboard-clear {
-    background-color: #202020;
-    color: #E3E3E3;
-}
-.andromeda-static-dark .chromeos-clipboard-row:hover,
-.andromeda-static-dark .chromeos-clipboard-row:focus,
-.andromeda-static-dark .chromeos-tote-row:hover,
-.andromeda-static-dark .chromeos-tote-row:drag-hover,
-.andromeda-static-dark .chromeos-tote-row:focus,
-.andromeda-static-dark .chromeos-clipboard-clear:hover,
-.andromeda-static-dark .chromeos-clipboard-clear:focus { background-color: #373737; }
-.andromeda-static-dark .chromeos-clipboard-row:active,
-.andromeda-static-dark .chromeos-tote-row:active,
-.andromeda-static-dark .chromeos-clipboard-clear:active { background-color: #3f3f3f; }
-
-.chromeos-clipboard-row {
-    -andromeda-row-min-height: 48px;
-    padding: 12px 8px 12px 20px;
-    spacing: 12px;
-    border-radius: 4px;
-}
-
-.chromeos-clipboard-row.chromeos-clipboard-image { padding-left: 12px; }
-.chromeos-clipboard-row.chromeos-clipboard-first { border-radius: 28px 28px 4px 4px; }
-.chromeos-clipboard-row.chromeos-clipboard-last { border-radius: 4px 4px 28px 28px; }
-.chromeos-clipboard-row.chromeos-clipboard-only { border-radius: 28px; }
-
-.chromeos-clipboard-row.chromeos-clipboard-newest {
-    background-color: -st-accent-color;
-    color: -st-accent-fg-color;
-}
-
-.chromeos-clipboard-row.chromeos-clipboard-newest:hover,
-.chromeos-clipboard-row.chromeos-clipboard-newest:focus { background-color: st-mix(-st-accent-color, -st-accent-fg-color, 92%); }
-.chromeos-clipboard-row.chromeos-clipboard-newest:active { background-color: st-mix(-st-accent-color, -st-accent-fg-color, 88%); }
-
-.chromeos-clipboard-newest .chromeos-clipboard-action:hover,
-.chromeos-clipboard-newest .chromeos-clipboard-action:focus {
-    background-color: rgba(255, 255, 255, 0.08);
-}
-.chromeos-clipboard-newest .chromeos-clipboard-action:active {
-    background-color: rgba(255, 255, 255, 0.12);
-}
-
-.chromeos-clipboard-copy,
-.chromeos-tote-open {
+.andromeda-clipboard-copy,
+.andromeda-clipboard-action,
+.andromeda-clipboard-pin {
     padding: 0;
-    margin: 0;
-    border-width: 0;
+    border: 0;
     background-color: transparent;
-    color: inherit;
     box-shadow: none;
-    text-align: left;
+    color: inherit;
 }
-
-.chromeos-clipboard-body { spacing: 4px; }
-.chromeos-clipboard-preview { border-radius: 16px; }
-
-/* ClutterText wraps and ellipsizes against this two-line height. */
-.chromeos-clipboard-text {
-    font-size: 10.5pt;
-    font-weight: 500;
-    max-height: 2.6em;
+.andromeda-clipboard-copy-content {
+    -andromeda-row-min-height: 36px;
+    padding: 8px 14px 8px 10px;
+    spacing: 12px;
 }
+.andromeda-clipboard-copy-content:rtl { padding: 8px 10px 8px 14px; }
+.andromeda-clipboard-copy-content.andromeda-clipboard-picture-row { padding: 6px 14px 6px 6px; }
+.andromeda-clipboard-copy-content.andromeda-clipboard-picture-row:rtl { padding: 6px 6px 6px 14px; }
+.andromeda-clipboard-copy-content.andromeda-clipboard-numbered:ltr { padding-right: 48px; }
+.andromeda-clipboard-copy-content.andromeda-clipboard-numbered:rtl { padding-left: 48px; }
 
-.chromeos-clipboard-hint {
+.andromeda-clipboard-lead {
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+}
+.andromeda-clipboard-lead.andromeda-clipboard-picture { width: 68px; height: 44px; border-radius: 14px; }
+.andromeda-clipboard-title { font-size: 10.5pt; font-weight: 400; }
+.andromeda-clipboard-detail,
+.andromeda-clipboard-empty-detail { font-size: 9pt; }
+.andromeda-clipboard-title:rtl,
+.andromeda-clipboard-detail:rtl,
+.andromeda-clipboard-group-title:rtl { text-align: right; }
+.andromeda-clipboard-newest {
+    margin-top: 4px;
+    border-radius: 6px;
+    padding: 1px 6px;
     font-size: 8.25pt;
     font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 9px;
-    background-color: rgba(255, 255, 255, 0.22);
+}
+.andromeda-clipboard-number {
+    min-width: 10px;
+    min-height: 22px;
+    border-radius: 7px;
+    padding: 0 6px;
+    font-size: 9pt;
+    font-weight: 600;
+    text-align: center;
 }
 
-.chromeos-clipboard-card .chromeos-clipboard-footer { margin-top: 12px; }
-.chromeos-clipboard-clear {
-    min-height: 40px;
-    padding: 0 20px;
-    border-radius: 20px;
-    font-size: 9.75pt;
-    font-weight: 600;
+.andromeda-clipboard-strip { margin: 2px 2px 2px 0; }
+.andromeda-clipboard-strip:rtl { margin: 2px 0 2px 2px; }
+.andromeda-clipboard-actions {
+    padding-right: 4px;
+    border-radius: 0 2px 2px 0;
 }
+.andromeda-clipboard-pinned-actions { spacing: 2px; }
+.andromeda-clipboard-actions:rtl { padding: 0 0 0 4px; border-radius: 2px 0 0 2px; }
+.andromeda-clipboard-first .andromeda-clipboard-actions { border-radius: 0 18px 2px 0; }
+.andromeda-clipboard-last .andromeda-clipboard-actions { border-radius: 0 2px 18px 0; }
+.andromeda-clipboard-only .andromeda-clipboard-actions { border-radius: 0 18px 18px 0; }
+.andromeda-clipboard-first .andromeda-clipboard-actions:rtl { border-radius: 18px 0 0 2px; }
+.andromeda-clipboard-last .andromeda-clipboard-actions:rtl { border-radius: 2px 0 0 18px; }
+.andromeda-clipboard-only .andromeda-clipboard-actions:rtl { border-radius: 18px 0 0 18px; }
+.andromeda-clipboard-end,
+.andromeda-clipboard-pin { width: 36px; height: 36px; border-radius: 18px; }
+.andromeda-clipboard-action { width: 32px; height: 32px; border-radius: 16px; }
+.andromeda-clipboard-action:hover,
+.andromeda-clipboard-action:focus,
+.andromeda-clipboard-pin:hover,
+.andromeda-clipboard-pin:focus { background-color: rgba(227, 227, 227, 0.08); }
+.andromeda-clipboard-action:active,
+.andromeda-clipboard-pin:active { background-color: rgba(227, 227, 227, 0.12); }
+.andromeda-menus-light .andromeda-clipboard-action:hover,
+.andromeda-menus-light .andromeda-clipboard-action:focus,
+.andromeda-menus-light .andromeda-clipboard-pin:hover,
+.andromeda-menus-light .andromeda-clipboard-pin:focus { background-color: rgba(31, 31, 31, 0.08); }
+.andromeda-menus-light .andromeda-clipboard-action:active,
+.andromeda-menus-light .andromeda-clipboard-pin:active { background-color: rgba(31, 31, 31, 0.12); }
+.andromeda-clipboard-action:focus,
+.andromeda-clipboard-pin:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
+
+/* The solid end of the fade uses the current row fill. */
+.andromeda-clipboard-fade {
+    width: 26px;
+    background-gradient-direction: horizontal;
+    background-gradient-start: st-transparentize(st-mix(#474747, #E3E3E3, 92%), 1);
+    background-gradient-end: st-mix(#474747, #E3E3E3, 92%);
+}
+.andromeda-clipboard-fade:rtl {
+    background-gradient-start: st-mix(#474747, #E3E3E3, 92%);
+    background-gradient-end: st-transparentize(st-mix(#474747, #E3E3E3, 92%), 1);
+}
+.andromeda-clipboard-row:active .andromeda-clipboard-fade {
+    background-gradient-start: st-transparentize(st-mix(#474747, #E3E3E3, 88%), 1);
+    background-gradient-end: st-mix(#474747, #E3E3E3, 88%);
+}
+.andromeda-clipboard-row:active .andromeda-clipboard-fade:rtl {
+    background-gradient-start: st-mix(#474747, #E3E3E3, 88%);
+    background-gradient-end: st-transparentize(st-mix(#474747, #E3E3E3, 88%), 1);
+}
+.andromeda-menus-light .andromeda-clipboard-fade {
+    background-gradient-start: st-transparentize(st-mix(#e2e2e2, #1F1F1F, 92%), 1);
+    background-gradient-end: st-mix(#e2e2e2, #1F1F1F, 92%);
+}
+.andromeda-menus-light .andromeda-clipboard-fade:rtl {
+    background-gradient-start: st-mix(#e2e2e2, #1F1F1F, 92%);
+    background-gradient-end: st-transparentize(st-mix(#e2e2e2, #1F1F1F, 92%), 1);
+}
+.andromeda-menus-light .andromeda-clipboard-row:active .andromeda-clipboard-fade {
+    background-gradient-start: st-transparentize(st-mix(#e2e2e2, #1F1F1F, 88%), 1);
+    background-gradient-end: st-mix(#e2e2e2, #1F1F1F, 88%);
+}
+.andromeda-menus-light .andromeda-clipboard-row:active .andromeda-clipboard-fade:rtl {
+    background-gradient-start: st-mix(#e2e2e2, #1F1F1F, 88%);
+    background-gradient-end: st-transparentize(st-mix(#e2e2e2, #1F1F1F, 88%), 1);
+}
+
+.andromeda-clipboard-empty {
+    padding: 30px 24px;
+    border-radius: 20px;
+    spacing: 4px;
+}
+.andromeda-clipboard-empty-title,
+.andromeda-clipboard-empty-detail { text-align: center; }
+.andromeda-clipboard-empty-title { font-size: 10.5pt; font-weight: 600; }
+.andromeda-clipboard-empty-detail { margin: 0 58px; }
+.andromeda-clipboard-empty-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    icon-size: 20px;
+    margin-bottom: 8px;
+}
+
+.andromeda-clipboard-lead,
+.andromeda-clipboard-number,
+.andromeda-clipboard-newest,
+.andromeda-clipboard-empty-icon { background-color: st-mix(#474747, #E3E3E3, 85%); }
+.andromeda-menus-light .andromeda-clipboard-lead,
+.andromeda-menus-light .andromeda-clipboard-number,
+.andromeda-menus-light .andromeda-clipboard-newest,
+.andromeda-menus-light .andromeda-clipboard-empty-icon { background-color: #EBEBEB; }
+
+.andromeda-clipboard-row:hover .andromeda-clipboard-lead,
+.andromeda-clipboard-row:hover .andromeda-clipboard-number,
+.andromeda-clipboard-row:hover .andromeda-clipboard-newest,
+.andromeda-clipboard-row:highlighted .andromeda-clipboard-lead,
+.andromeda-clipboard-row:highlighted .andromeda-clipboard-number,
+.andromeda-clipboard-row:highlighted .andromeda-clipboard-newest { background-color: st-mix(st-mix(#474747, #E3E3E3, 85%), #E3E3E3, 92%); }
+.andromeda-clipboard-row:active .andromeda-clipboard-lead,
+.andromeda-clipboard-row:active .andromeda-clipboard-number,
+.andromeda-clipboard-row:active .andromeda-clipboard-newest { background-color: st-mix(st-mix(#474747, #E3E3E3, 85%), #E3E3E3, 88%); }
+.andromeda-menus-light .andromeda-clipboard-row:hover .andromeda-clipboard-lead,
+.andromeda-menus-light .andromeda-clipboard-row:hover .andromeda-clipboard-number,
+.andromeda-menus-light .andromeda-clipboard-row:hover .andromeda-clipboard-newest,
+.andromeda-menus-light .andromeda-clipboard-row:highlighted .andromeda-clipboard-lead,
+.andromeda-menus-light .andromeda-clipboard-row:highlighted .andromeda-clipboard-number,
+.andromeda-menus-light .andromeda-clipboard-row:highlighted .andromeda-clipboard-newest { background-color: st-mix(#EBEBEB, #1F1F1F, 92%); }
+.andromeda-menus-light .andromeda-clipboard-row:active .andromeda-clipboard-lead,
+.andromeda-menus-light .andromeda-clipboard-row:active .andromeda-clipboard-number,
+.andromeda-menus-light .andromeda-clipboard-row:active .andromeda-clipboard-newest { background-color: st-mix(#EBEBEB, #1F1F1F, 88%); }
+
+.andromeda-clipboard-group-title,
+.andromeda-clipboard-detail,
+.andromeda-clipboard-number,
+.andromeda-clipboard-newest,
+.andromeda-clipboard-empty-detail { color: #C4C4C4; }
+.andromeda-menus-light .andromeda-clipboard-group-title,
+.andromeda-menus-light .andromeda-clipboard-detail,
+.andromeda-menus-light .andromeda-clipboard-number,
+.andromeda-menus-light .andromeda-clipboard-newest,
+.andromeda-menus-light .andromeda-clipboard-empty-detail { color: #474747; }
 
 /* The charging chip's pill, drawn in its foreground color: a fixed neutral dark gray rather
    than a wallpaper (Material You) tone, so the green battery inside reads on any wallpaper
@@ -535,50 +534,124 @@
     warning-color: #E6D490;
 }
 
+/* Stash Shelf */
+.popup-menu-content.andromeda-menu-panel.chromeos-tote-menu {
+    width: 376px;
+    min-width: 376px;
+    max-width: 376px;
+}
+.chromeos-tote-menu .popup-menu-section {
+    padding: 0;
+    margin: 0;
+    spacing: 0;
+    background-color: transparent;
+    box-shadow: none;
+    border-width: 0;
+}
 .chromeos-tote-scroll { max-height: 560px; }
-.chromeos-tote-blocks { spacing: 8px; }
-
-.chromeos-tote-title {
-    font-size: 10.5pt;
-    font-weight: bold;
-    padding: 10px 18px 2px;
+.chromeos-tote-blocks { padding: 2px 14px 0; }
+.chromeos-tote-block { margin-top: 6px; }
+.chromeos-tote-block.chromeos-tote-first-block { margin-top: 0; }
+.chromeos-tote-heading {
+    min-height: 28px;
+    padding: 0 16px;
+    font-size: 9.75pt;
+    font-weight: 600;
 }
-.chromeos-tote-title.chromeos-tote-title-first { padding-top: 4px; }
+.chromeos-tote-heading:rtl StLabel { text-align: right; }
+.chromeos-tote-hint {
+    padding: 12px 16px 4px;
+    spacing: 8px;
+    font-size: 9.375pt;
+}
+.chromeos-tote-heading,
+.chromeos-tote-hint,
+.chromeos-tote-detail,
+.chromeos-tote-download-status { color: #C4C4C4; }
+.andromeda-menus-light .chromeos-tote-heading,
+.andromeda-menus-light .chromeos-tote-hint,
+.andromeda-menus-light .chromeos-tote-detail,
+.andromeda-menus-light .chromeos-tote-download-status { color: #474747; }
 
+.chromeos-tote-list { spacing: 2px; }
 .chromeos-tote-row {
-    padding: 0 6px 0 20px;
-    spacing: 16px;
-    border-radius: 0;
+    min-height: 40px;
+    padding: 6px 8px 6px 6px;
+    spacing: 10px;
+    border-radius: 4px;
+    color: #E3E3E3;
+    background-color: #474747;
 }
-.chromeos-tote-file-row { height: 56px; }
-.chromeos-tote-download-row {
-    min-height: 56px;
-    padding-top: 6px;
-    padding-bottom: 6px;
+.chromeos-tote-row:rtl { padding: 6px 6px 6px 8px; }
+.andromeda-menus-light .chromeos-tote-row {
+    color: #1F1F1F;
+    background-color: #e2e2e2;
 }
-.chromeos-tote-row.chromeos-tote-first { border-radius: 20px 20px 0 0; }
-.chromeos-tote-row.chromeos-tote-last { border-radius: 0 0 20px 20px; }
+.chromeos-tote-row:hover,
+.chromeos-tote-row:drag-hover,
+.chromeos-tote-row:focus { background-color: st-mix(#474747, #E3E3E3, 92%); }
+.chromeos-tote-row:active,
+.chromeos-tote-row:active:hover,
+.chromeos-tote-row:active:focus { background-color: st-mix(#474747, #E3E3E3, 88%); }
+.andromeda-menus-light .chromeos-tote-row:hover,
+.andromeda-menus-light .chromeos-tote-row:drag-hover,
+.andromeda-menus-light .chromeos-tote-row:focus { background-color: st-mix(#e2e2e2, #1F1F1F, 92%); }
+.andromeda-menus-light .chromeos-tote-row:active,
+.andromeda-menus-light .chromeos-tote-row:active:hover,
+.andromeda-menus-light .chromeos-tote-row:active:focus { background-color: st-mix(#e2e2e2, #1F1F1F, 88%); }
+.chromeos-tote-row.chromeos-tote-first { border-radius: 20px 20px 4px 4px; }
+.chromeos-tote-row.chromeos-tote-last { border-radius: 4px 4px 20px 20px; }
 .chromeos-tote-row.chromeos-tote-only { border-radius: 20px; }
-.chromeos-tote-content { spacing: 16px; }
+.chromeos-tote-open {
+    padding: 0;
+    margin: 0;
+    border-width: 0;
+    background-color: transparent;
+    color: inherit;
+    box-shadow: none;
+}
+.chromeos-tote-content { spacing: 10px; }
+.chromeos-tote-text { spacing: 1px; }
+.chromeos-tote-file-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    background-color: st-mix(#474747, #E3E3E3, 85%);
+}
+.andromeda-menus-light .chromeos-tote-file-icon { background-color: #EBEBEB; }
+.chromeos-tote-row:hover .chromeos-tote-file-icon,
+.chromeos-tote-row:drag-hover .chromeos-tote-file-icon,
+.chromeos-tote-row:focus .chromeos-tote-file-icon { background-color: st-mix(st-mix(#474747, #E3E3E3, 85%), #E3E3E3, 92%); }
+.chromeos-tote-row:active .chromeos-tote-file-icon,
+.chromeos-tote-row:active:hover .chromeos-tote-file-icon,
+.chromeos-tote-row:active:focus .chromeos-tote-file-icon { background-color: st-mix(st-mix(#474747, #E3E3E3, 85%), #E3E3E3, 88%); }
+.andromeda-menus-light .chromeos-tote-row:hover .chromeos-tote-file-icon,
+.andromeda-menus-light .chromeos-tote-row:drag-hover .chromeos-tote-file-icon,
+.andromeda-menus-light .chromeos-tote-row:focus .chromeos-tote-file-icon { background-color: st-mix(#EBEBEB, #1F1F1F, 92%); }
+.andromeda-menus-light .chromeos-tote-row:active .chromeos-tote-file-icon,
+.andromeda-menus-light .chromeos-tote-row:active:hover .chromeos-tote-file-icon,
+.andromeda-menus-light .chromeos-tote-row:active:focus .chromeos-tote-file-icon { background-color: st-mix(#EBEBEB, #1F1F1F, 88%); }
 .chromeos-tote-name { font-size: 10.5pt; font-weight: 500; }
-.chromeos-tote-download-actions { spacing: 4px; }
-.chromeos-tote-download-status { font-size: 9pt; color: #474747; }
-.andromeda-static-dark .chromeos-tote-download-status { color: #C4C4C4; }
-.chromeos-tote-download-status.chromeos-tote-download-error { color: #B3261E; }
-.andromeda-static-dark .chromeos-tote-download-status.chromeos-tote-download-error { color: #F2B8B5; }
+.chromeos-tote-detail { font-size: 9.375pt; }
 
+.chromeos-tote-download-row { min-height: 52px; }
+.chromeos-tote-download-actions { spacing: 4px; }
+.chromeos-tote-download-status { font-size: 9pt; }
+.chromeos-tote-download-status:rtl,
+.chromeos-tote-hint StLabel:rtl { text-align: right; }
+.chromeos-tote-download-status.chromeos-tote-download-error { color: #F2B8B5; }
+.andromeda-menus-light .chromeos-tote-download-status.chromeos-tote-download-error { color: #B3261E; }
 .chromeos-tote-download-track {
     height: 4px;
-    margin-top: 4px;
+    margin-top: 5px;
     border-radius: 2px;
-    background-color: rgba(31, 31, 31, 0.16);
+    background-color: rgba(227, 227, 227, 0.16);
 }
-.andromeda-static-dark .chromeos-tote-download-track { background-color: rgba(227, 227, 227, 0.16); }
+.andromeda-menus-light .chromeos-tote-download-track { background-color: rgba(31, 31, 31, 0.16); }
 .chromeos-tote-download-fill {
     border-radius: 2px;
     background-color: -st-accent-color;
 }
-
 .chromeos-tote-download-tile {
     border-radius: 11px;
     background-color: #E2E2E2;
@@ -588,70 +661,161 @@
     background-color: #202020;
     color: #E3E3E3;
 }
-.chromeos-tote-download-ring { -andromeda-download-accent: -st-accent-color; }
 
-.chromeos-tote-pin {
-    width: 44px;
-    height: 44px;
+.chromeos-tote-action,
+.chromeos-tote-download-action {
+    width: 36px;
+    height: 36px;
     padding: 0;
-    border-width: 0;
-    border-radius: 22px;
-    background-color: rgba(255, 255, 255, 0.32);
+    border: 0;
+    border-radius: 18px;
+    background-color: transparent;
     color: inherit;
 }
-.chromeos-tote-pin:hover,
-.chromeos-tote-pin:focus { background-color: rgba(255, 255, 255, 0.4); }
-.chromeos-tote-pin:active { background-color: rgba(255, 255, 255, 0.44); }
-.chromeos-tote-pin.chromeos-tote-pinned {
-    border-radius: 12px;
+.chromeos-tote-action:hover,
+.chromeos-tote-action:focus,
+.chromeos-tote-download-action:hover,
+.chromeos-tote-download-action:focus { background-color: rgba(227, 227, 227, 0.08); }
+.chromeos-tote-action:active,
+.chromeos-tote-download-action:active { background-color: rgba(227, 227, 227, 0.12); }
+.andromeda-menus-light .chromeos-tote-action:hover,
+.andromeda-menus-light .chromeos-tote-action:focus,
+.andromeda-menus-light .chromeos-tote-download-action:hover,
+.andromeda-menus-light .chromeos-tote-download-action:focus { background-color: rgba(31, 31, 31, 0.08); }
+.andromeda-menus-light .chromeos-tote-action:active,
+.andromeda-menus-light .chromeos-tote-download-action:active { background-color: rgba(31, 31, 31, 0.12); }
+
+.andromeda-round-pin StIcon {
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
     background-color: -st-accent-color;
     color: -st-accent-fg-color;
 }
-.chromeos-tote-pin.chromeos-tote-pinned:hover,
-.chromeos-tote-pin.chromeos-tote-pinned:focus { background-color: st-mix(-st-accent-color, -st-accent-fg-color, 92%); }
-.chromeos-tote-pin.chromeos-tote-pinned:active { background-color: st-mix(-st-accent-color, -st-accent-fg-color, 88%); }
 
-.chromeos-clipboard-newest .chromeos-tote-pin { color: inherit; }
-.chromeos-clipboard-newest .chromeos-tote-pin.chromeos-tote-pinned {
-    background-color: rgba(255, 255, 255, 0.22);
+.chromeos-tote-capture { background-color: #474747; }
+.andromeda-menus-light .chromeos-tote-capture { background-color: #E2E2E2; }
+.chromeos-tote-outline { border: 1px solid rgba(227, 227, 227, 0.14); }
+.andromeda-menus-light .chromeos-tote-outline { border-color: rgba(31, 31, 31, 0.18); }
+.chromeos-tote-capture:focus .chromeos-tote-outline,
+.andromeda-menus-light .chromeos-tote-capture:focus .chromeos-tote-outline {
+    border-width: 2px;
+    border-color: -st-accent-color;
+}
+.chromeos-tote-age {
+    margin: 0 7px 7px;
+    min-height: 22px;
+    padding: 0 9px;
+    spacing: 4px;
+    border-radius: 11px;
+    font-size: 8.625pt;
+    font-weight: 500;
+    background-color: rgba(48, 48, 48, 0.90);
+    color: #E3E3E3;
+}
+.andromeda-menus-light .chromeos-tote-age {
+    background-color: rgba(198, 198, 198, 0.90);
+    color: #1F1F1F;
+}
+.chromeos-tote-capture .chromeos-tote-actions { margin: 6px 6px 0; spacing: 4px; }
+.chromeos-tote-capture .chromeos-tote-action {
+    width: 28px;
+    height: 28px;
+    border-radius: 15px;
+    border: 1px solid rgba(227, 227, 227, 0.14);
+    background-color: #303030;
+}
+.chromeos-tote-capture .chromeos-tote-action:hover,
+.chromeos-tote-capture .chromeos-tote-action:focus { background-color: st-mix(#303030, #E3E3E3, 92%); }
+.chromeos-tote-capture .chromeos-tote-action:active { background-color: st-mix(#303030, #E3E3E3, 88%); }
+.andromeda-menus-light .chromeos-tote-capture .chromeos-tote-action {
+    border-color: rgba(31, 31, 31, 0.18);
+    background-color: #C6C6C6;
+}
+.andromeda-menus-light .chromeos-tote-capture .chromeos-tote-action:hover,
+.andromeda-menus-light .chromeos-tote-capture .chromeos-tote-action:focus { background-color: st-mix(#C6C6C6, #1F1F1F, 92%); }
+.andromeda-menus-light .chromeos-tote-capture .chromeos-tote-action:active { background-color: st-mix(#C6C6C6, #1F1F1F, 88%); }
+.chromeos-tote-capture .chromeos-tote-action.chromeos-tote-active-pin,
+.andromeda-menus-light .chromeos-tote-capture .chromeos-tote-action.chromeos-tote-active-pin {
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+}
+.chromeos-tote-capture .chromeos-tote-action.chromeos-tote-active-pin:hover,
+.chromeos-tote-capture .chromeos-tote-action.chromeos-tote-active-pin:focus,
+.andromeda-menus-light .chromeos-tote-capture .chromeos-tote-action.chromeos-tote-active-pin:hover,
+.andromeda-menus-light .chromeos-tote-capture .chromeos-tote-action.chromeos-tote-active-pin:focus {
+    background-color: st-mix(-st-accent-color, -st-accent-fg-color, 92%);
+}
+.chromeos-tote-capture .chromeos-tote-action.chromeos-tote-active-pin:active,
+.andromeda-menus-light .chromeos-tote-capture .chromeos-tote-action.chromeos-tote-active-pin:active {
+    background-color: st-mix(-st-accent-color, -st-accent-fg-color, 88%);
+}
+
+.popup-menu-content.chromeos-tote-item-menu {
+    min-width: 236px;
+    padding: 6px;
+    spacing: 0;
+    border-radius: 22px;
+    border: 1px solid rgba(227, 227, 227, 0.14);
+    background-color: st-mix(st-mix(#474747, #E3E3E3, 85%), #E3E3E3, 92%);
+    color: #E3E3E3;
+    box-shadow: none;
+}
+.andromeda-menus-light .popup-menu-content.chromeos-tote-item-menu {
+    border-color: rgba(31, 31, 31, 0.18);
+    background-color: #EBEBEB;
+    color: #1F1F1F;
+}
+.chromeos-tote-item-menu .popup-menu-item.chromeos-tote-item-action {
+    min-height: 32px;
+    padding: 4px 14px 4px 12px;
+    margin: 0;
+    spacing: 12px;
+    border: 0;
+    border-radius: 16px;
+    font-size: 10.5pt;
     color: inherit;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
 }
-
-.chromeos-tote-prompt {
-    font-size: 9.75pt;
-    color: #474747;
-    padding: 0 18px;
-}
-.andromeda-static-dark .chromeos-clipboard-subtitle,
-.andromeda-static-dark .chromeos-clipboard-empty,
-.andromeda-static-dark .chromeos-tote-prompt { color: #C4C4C4; }
-
-.chromeos-tote-captures { spacing: 4px; }
-.chromeos-tote-capture {
+.chromeos-tote-item-menu .popup-menu-item.chromeos-tote-item-action:rtl { padding: 4px 12px 4px 14px; }
+.chromeos-tote-item-menu .chromeos-tote-item-action .popup-menu-icon { icon-size: 20px; color: inherit; }
+.chromeos-tote-item-menu .chromeos-tote-item-action:hover,
+.chromeos-tote-item-menu .chromeos-tote-item-action:focus,
+.chromeos-tote-item-menu .chromeos-tote-item-action:selected { background-color: rgba(227, 227, 227, 0.08); }
+.chromeos-tote-item-menu .chromeos-tote-item-action:active,
+.chromeos-tote-item-menu .chromeos-tote-item-action:active:hover,
+.chromeos-tote-item-menu .chromeos-tote-item-action:active:focus { background-color: rgba(227, 227, 227, 0.12); }
+.andromeda-menus-light .chromeos-tote-item-menu .chromeos-tote-item-action:hover,
+.andromeda-menus-light .chromeos-tote-item-menu .chromeos-tote-item-action:focus,
+.andromeda-menus-light .chromeos-tote-item-menu .chromeos-tote-item-action:selected { background-color: rgba(31, 31, 31, 0.08); }
+.andromeda-menus-light .chromeos-tote-item-menu .chromeos-tote-item-action:active,
+.andromeda-menus-light .chromeos-tote-item-menu .chromeos-tote-item-action:active:hover,
+.andromeda-menus-light .chromeos-tote-item-menu .chromeos-tote-item-action:active:focus { background-color: rgba(31, 31, 31, 0.12); }
+.chromeos-tote-item-menu .popup-separator-menu-item {
+    height: 1px;
+    min-height: 0;
+    margin: 5px 12px;
     padding: 0;
-    border-width: 0;
     background-color: transparent;
 }
-.chromeos-tote-capture:hover,
-.chromeos-tote-capture:drag-hover {
-    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.25);
+.chromeos-tote-item-menu .popup-separator-menu-item-separator {
+    margin: 0;
+    height: 1px;
+    background-color: rgba(227, 227, 227, 0.14);
 }
-.chromeos-tote-pin.chromeos-tote-capture-pin {
-    width: 14px;
-    height: 14px;
-    padding: 4px;
-    margin: 4px;
-    border-radius: 999px;
-    background-color: rgba(128, 128, 128, 0.2);
+.andromeda-menus-light .chromeos-tote-item-menu .popup-separator-menu-item-separator {
+    background-color: rgba(31, 31, 31, 0.18);
 }
-.chromeos-tote-play {
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    color: white;
-    background-color: rgba(0, 0, 0, 0.45);
-    border-radius: 16px;
+.chromeos-tote-row:focus,
+.chromeos-tote-action:focus,
+.chromeos-tote-download-action:focus,
+.chromeos-tote-item-menu .popup-menu-item.chromeos-tote-item-action:focus {
+    box-shadow: inset 0 0 0 2px -st-accent-color;
 }
+
+.chromeos-tote-download-ring { -andromeda-download-accent: -st-accent-color; }
 
 #panel .panel-button.chromeos-tote-button {
     transition-duration: 450ms;
@@ -671,7 +835,16 @@
     min-height: 0;
 }
 
-.chromeos-notifications-list .message-list-placeholder { padding: 24px 16px 72px 0; }
+.chromeos-notifications-list .message-list-placeholder {
+    /* The bottom inset includes the 40px pill and its 4px bottom padding. */
+    padding: 32px 32px 84px 16px;
+    color: inherit;
+    font-size: 12pt;
+    font-weight: 600;
+}
+.chromeos-notifications-list .message-list-placeholder:rtl { padding: 32px 16px 84px 32px; }
+.chromeos-notifications-list .message-list-placeholder > StIcon { icon-size: 32px; margin-bottom: 16px; }
+.chromeos-notifications-list .message-list-placeholder > StLabel { text-align: center; }
 .chromeos-notifications-list .message-view { margin: 0; padding: 0; }
 
 .andromeda-notification-group {
@@ -775,6 +948,10 @@
     background-color: #202020;
     color: #E3E3E3;
 }
+.message.andromeda-notification:hover { background-color: #cdcdcd; }
+.message.andromeda-notification:active { background-color: #cbcbcb; }
+.andromeda-static-dark .message.andromeda-notification:hover { background-color: #353535; }
+.andromeda-static-dark .message.andromeda-notification:active { background-color: #3f3f3f; }
 /* The group paints the card background. */
 .andromeda-notification-group .message.andromeda-notification,
 .andromeda-notification-group .message.andromeda-notification:hover,
@@ -784,16 +961,14 @@
     box-shadow: none;
 }
 .andromeda-notification-group:hover,
-.andromeda-notification-group.andromeda-notification-hover { background-color: #d2d2d2; }
+.andromeda-notification-group.andromeda-notification-hover { background-color: #cdcdcd; }
 .andromeda-notification-group:active,
 .andromeda-notification-group.andromeda-notification-active { background-color: #cbcbcb; }
 .andromeda-static-dark .andromeda-notification-group:hover,
-.andromeda-static-dark .andromeda-notification-group.andromeda-notification-hover { background-color: #373737; }
+.andromeda-static-dark .andromeda-notification-group.andromeda-notification-hover { background-color: #353535; }
 .andromeda-static-dark .andromeda-notification-group:active,
 .andromeda-static-dark .andromeda-notification-group.andromeda-notification-active { background-color: #3f3f3f; }
 .andromeda-notification-group.andromeda-notification-group-expanded,
-.andromeda-notification-group.andromeda-notification-group-expanded:hover,
-.andromeda-notification-group.andromeda-notification-group-expanded:active,
 .andromeda-static-dark .andromeda-notification-group.andromeda-notification-group-expanded {
     background-color: transparent;
 }
@@ -801,20 +976,18 @@
 .andromeda-notification-group-expanded .message.andromeda-notification.andromeda-notification-row {
     background-color: #e2e2e2;
 }
-.andromeda-notification-group-expanded.andromeda-notification-hover .message-group-header,
-.andromeda-notification-group-expanded.andromeda-notification-hover .message.andromeda-notification.andromeda-notification-row {
-    background-color: #d2d2d2;
+.andromeda-notification-group-expanded .message.andromeda-notification.andromeda-notification-row:hover {
+    background-color: #cdcdcd;
 }
-.andromeda-notification-group-expanded.andromeda-notification-active .message-group-header,
-.andromeda-notification-group-expanded.andromeda-notification-active .message.andromeda-notification.andromeda-notification-row {
+.andromeda-notification-group-expanded .message.andromeda-notification.andromeda-notification-row:active,
+.andromeda-notification-group-expanded .message.andromeda-notification.andromeda-notification-row.andromeda-notification-active {
     background-color: #cbcbcb;
 }
 .andromeda-static-dark .andromeda-notification-group-expanded .message-group-header,
 .andromeda-static-dark .andromeda-notification-group-expanded .message.andromeda-notification.andromeda-notification-row { background-color: #202020; }
-.andromeda-static-dark .andromeda-notification-group-expanded.andromeda-notification-hover .message-group-header,
-.andromeda-static-dark .andromeda-notification-group-expanded.andromeda-notification-hover .message.andromeda-notification.andromeda-notification-row { background-color: #373737; }
-.andromeda-static-dark .andromeda-notification-group-expanded.andromeda-notification-active .message-group-header,
-.andromeda-static-dark .andromeda-notification-group-expanded.andromeda-notification-active .message.andromeda-notification.andromeda-notification-row { background-color: #3f3f3f; }
+.andromeda-static-dark .andromeda-notification-group-expanded .message.andromeda-notification.andromeda-notification-row:hover { background-color: #353535; }
+.andromeda-static-dark .andromeda-notification-group-expanded .message.andromeda-notification.andromeda-notification-row:active,
+.andromeda-static-dark .andromeda-notification-group-expanded .message.andromeda-notification.andromeda-notification-row.andromeda-notification-active { background-color: #3f3f3f; }
 .message.andromeda-notification .andromeda-notification-main,
 .andromeda-lock-notification .andromeda-notification-main { min-height: 72px; }
 .message.andromeda-notification .andromeda-notification-text,
@@ -1113,6 +1286,7 @@
 
 /* The touch target reaches 4px into the 12px gap above the visible pills. */
 .chromeos-notifications-controls { padding: 8px 16px 0 0; spacing: 8px; }
+.chromeos-notifications-controls:rtl { padding: 8px 0 0 16px; }
 .chromeos-notifications-controls .message-list-clear-button,
 .chromeos-notifications-controls .chromeos-notifications-round {
     min-height: 40px;
@@ -1154,8 +1328,6 @@
 .popup-menu-content.quick-settings,
 .popup-menu-content.chromeos-notifications-menu,
 .popup-menu-content.chromeos-calendar-menu,
-.popup-menu-content.chromeos-clipboard-card,
-.popup-menu-content.chromeos-tote-menu,
 .popup-menu-content.chromeos-media-pill-menu,
 .popup-menu-content.andromeda-system-tray,
 .popup-menu-content.andromeda-panel-overflow,
@@ -1598,9 +1770,7 @@
     background-color: rgba(0, 0, 0, 0.14);
 }
 
-.andromeda-runtime .popup-menu-content.quick-settings,
-.popup-menu-content.chromeos-clipboard-card,
-.popup-menu-content.chromeos-tote-menu {
+.andromeda-runtime .popup-menu-content.quick-settings {
     /* St widths describe content: 344 + 2 * 16 padding = 376 outside. */
     width: 344px;
     min-width: 344px;
@@ -1616,31 +1786,15 @@
 
 /* lib/softShadow.js draws the popup shadows; St truncates its Gaussian at the blur radius. */
 .andromeda-runtime .popup-menu-content.quick-settings,
-.popup-menu-content.chromeos-notifications-menu,
-.popup-menu-content.chromeos-clipboard-card,
-.popup-menu-content.chromeos-tote-menu {
+.popup-menu-content.chromeos-notifications-menu {
     border-width: 0;
     box-shadow: none;
     padding: 16px;
     border-radius: 36px;
 }
 
-.popup-menu-content.chromeos-clipboard-card,
-.popup-menu-content.chromeos-tote-menu {
-    padding: 14px 16px 16px;
-    spacing: 0;
-}
-
-/* Only the scroll view reaches the right edge. Positive section margins keep
-   the header, subtitle and Clear all at their original width and position. */
-.popup-menu-content.chromeos-clipboard-card {
-    width: 360px;
-    min-width: 360px;
-    max-width: 360px;
-    padding-right: 0;
-}
-.chromeos-clipboard-card > .popup-menu-section { margin-right: 16px; }
 .popup-menu-content.chromeos-notifications-menu { padding-right: 0; }
+.popup-menu-content.chromeos-notifications-menu:rtl { padding-right: 16px; padding-left: 0; }
 
 /* The dock, unblurred: GNOME's dash color, slightly translucent. Dynamic color replaces it. */
 .andromeda-runtime #dash .dash-background {
@@ -1977,6 +2131,7 @@
 
 .chromeos-calendar-glance-lead { width: 28px; }
 .chromeos-calendar-glance-ring { width: 22px; height: 22px; color: -st-accent-color; }
+.chromeos-calendar-glance-flight { icon-size: 22px; color: -st-accent-color; }
 
 .chromeos-calendar-event-box {
     spacing: 12px;
@@ -2040,7 +2195,7 @@
 }
 
 .chromeos-calendar-current-weather {
-    min-height: 68px;
+    -andromeda-row-min-height: 68px;
     padding: 0 12px;
     spacing: 12px;
 }
@@ -2552,9 +2707,12 @@
     background-color: -st-accent-color;
 }
 
+/* Muted: gray at the volume it keeps, like ChromeOS. */
 .chromeos-qs-slider-fill:muted,
-.chromeos-qs-slider-thumb:muted {
-    background-color: -st-accent-color;
+.chromeos-qs-slider-thumb:muted,
+.chromeos-osd-slider-fill:muted,
+.chromeos-osd-slider-thumb:muted {
+    background-color: rgba(128, 128, 128, 0.6);
 }
 
 .quick-toggle-menu.andromeda-ddc-menu .slider {
@@ -2587,6 +2745,7 @@
     icon-size: 20px;
 }
 
+.quick-slider .chromeos-qs-slider .icon-button.flat:muted,
 .quick-slider .chromeos-qs-slider .icon-button.flat.chromeos-qs-slider-icon-rest {
     color: inherit;
 }
@@ -2625,6 +2784,7 @@
 }
 
 .andromeda-static-light .chromeos-qs-slider .icon-button.flat StIcon { color: inherit; }
+.andromeda-static-light .chromeos-qs-slider .icon-button.flat:muted,
 .andromeda-static-light .chromeos-qs-slider .icon-button.flat.chromeos-qs-slider-icon-rest,
 .andromeda-static-light .chromeos-qs-slider .icon-button.flat.chromeos-qs-slider-menu,
 .andromeda-static-light .chromeos-qs-slider .icon-button.flat.chromeos-qs-slider-side { color: #1F1F1F; }
@@ -3069,75 +3229,6 @@
     box-shadow: none;
 }
 
-/* The desk chip keeps the panel's full-height target and 6px top and bottom
-   borders. The content paints the fill independently of the focus ring. */
-#panel .panel-button#andromeda-desk-label,
-.andromeda-secondary-bar .panel-button.andromeda-desk-label {
-    -minimum-hpadding: 0;
-    -natural-hpadding: 0;
-    border-left-width: 0;
-    border-right-width: 0;
-    border-radius: 12px;
-    color: #fff;
-    background-color: transparent;
-    box-shadow: none;
-}
-#panel.chromeos-status-bar-light .panel-button#andromeda-desk-label,
-.andromeda-secondary-bar-surface.chromeos-status-bar-light .panel-button.andromeda-desk-label {
-    color: #000;
-}
-#panel .panel-button#andromeda-desk-label:focus,
-.andromeda-secondary-bar .panel-button.andromeda-desk-label:focus {
-    box-shadow: inset 0 0 0 2px #fff;
-}
-#panel.chromeos-status-bar-light .panel-button#andromeda-desk-label:focus,
-.andromeda-secondary-bar-surface.chromeos-status-bar-light .panel-button.andromeda-desk-label:focus {
-    box-shadow: inset 0 0 0 2px #000;
-}
-.andromeda-desk-label-content {
-    padding: 2px;
-    border-radius: 12px;
-    background-color: rgba(255, 255, 255, 0.14);
-    spacing: 2px;
-    -name-spacing: 3px;
-}
-.chromeos-status-bar-light .andromeda-desk-label-content { background-color: rgba(0, 0, 0, 0.08); }
-.andromeda-desk-label-name {
-    min-height: 20px;
-    max-width: 120px;
-    padding: 0 8px;
-    border-radius: 10px;
-    background-color: rgba(255, 255, 255, 0.10);
-    font-size: 9.75pt; /* 13px at 96 dpi, following the text scale. */
-    font-weight: 500;
-}
-.chromeos-status-bar-light .andromeda-desk-label-name { background-color: rgba(0, 0, 0, 0.06); }
-.andromeda-desk-label-name:hover { background-color: rgba(255, 255, 255, 0.20); }
-.chromeos-status-bar-light .andromeda-desk-label-name:hover { background-color: rgba(0, 0, 0, 0.12); }
-/* With one desk, the chip provides the resting fill. */
-.andromeda-desk-label-content.andromeda-desk-label-single .andromeda-desk-label-name { background-color: transparent; }
-.andromeda-desk-label-content.andromeda-desk-label-single .andromeda-desk-label-name:hover { background-color: rgba(255, 255, 255, 0.10); }
-.chromeos-status-bar-light .andromeda-desk-label-content.andromeda-desk-label-single .andromeda-desk-label-name:hover { background-color: rgba(0, 0, 0, 0.06); }
-#panel .andromeda-desk-label-name:checked,
-.andromeda-secondary-bar-surface .panel-button.andromeda-desk-label .andromeda-desk-label-name:checked {
-    background-color: #4c5800; color: #e0eba0;
-}
-#panel.chromeos-status-bar-light .andromeda-desk-label-name:checked,
-.andromeda-secondary-bar-surface.chromeos-status-bar-light .panel-button.andromeda-desk-label .andromeda-desk-label-name:checked {
-    background-color: #d7e88a; color: #171e00;
-}
-.andromeda-static-dark #panel .panel-button.andromeda-desk-label .andromeda-desk-label-name:checked,
-.andromeda-static-light #panel .panel-button.andromeda-desk-label .andromeda-desk-label-name:checked,
-.andromeda-static-dark .andromeda-secondary-bar-surface .panel-button.andromeda-desk-label .andromeda-desk-label-name:checked,
-.andromeda-static-light .andromeda-secondary-bar-surface .panel-button.andromeda-desk-label .andromeda-desk-label-name:checked {
-    background-color: -st-accent-color; color: -st-accent-fg-color;
-}
-.andromeda-desk-label-arrow { width: 16px; height: 20px; }
-.andromeda-desk-label-previous, .andromeda-desk-label-next:rtl { border-radius: 10px 3px 3px 10px; }
-.andromeda-desk-label-next, .andromeda-desk-label-previous:rtl { border-radius: 3px 10px 10px 3px; }
-.andromeda-desk-label-chevron { icon-size: 14px; }
-.andromeda-desk-label-arrow:hover { background-color: rgba(255, 255, 255, 0.10); }
-.chromeos-status-bar-light .andromeda-desk-label-arrow:hover { background-color: rgba(0, 0, 0, 0.06); }
 .andromeda-desk-label-popup {
     min-width: 0; margin: 0;
     -boxpointer-gap: 4px; -arrow-rise: 0; -arrow-base: 0;
@@ -3812,6 +3903,7 @@
 .chromeos-details-title { font-size: 12.75pt; font-weight: 600; }
 .chromeos-details-subtitle { font-size: 9pt; text-align: center; margin-top: 2px; }
 .chromeos-details-scan-space { margin: 16px 0 21px; }
+.chromeos-details-subtitle.chromeos-details-sleep { margin-top: 12px; }
 .chromeos-details-scan { width: 152px; height: 4px; border-radius: 2px; }
 .chromeos-details-scan-segment { height: 4px; border-radius: 2px; }
 .chromeos-details .chromeos-details-entry {
@@ -4253,24 +4345,25 @@
     width: 68px; height: 48px; padding: 0; border: 0;
     background-color: transparent; box-shadow: none;
 }
+/* Fallback surfaceContainerHighest #35343a (dark) / #e2e2e9 (light) with the bar's 8% primary layer (spec 24 Rev 29). */
 .andromeda-taskbar-launcher-pill {
     width: 68px; height: 40px; padding: 0; border-radius: 20px;
-    background-color: #35343a; box-shadow: none;
+    background-color: #413f4a; box-shadow: none;
 }
 .andromeda-taskbar-light .andromeda-taskbar-launcher-pill {
-    background-color: #e2e2e9;
+    background-color: #d8d6e3;
 }
 .andromeda-taskbar-launcher:hover .andromeda-taskbar-launcher-pill {
-    background-color: st-mix(#e5e1e6, #35343a, 8%);
+    background-color: st-mix(#e5e1e6, #413f4a, 8%);
 }
 .andromeda-taskbar-light .andromeda-taskbar-launcher:hover .andromeda-taskbar-launcher-pill {
-    background-color: st-mix(#222226, #e2e2e9, 8%);
+    background-color: st-mix(#222226, #d8d6e3, 8%);
 }
 .andromeda-taskbar-launcher:active .andromeda-taskbar-launcher-pill {
-    background-color: st-mix(#e5e1e6, #35343a, 12%);
+    background-color: st-mix(#e5e1e6, #413f4a, 12%);
 }
 .andromeda-taskbar-light .andromeda-taskbar-launcher:active .andromeda-taskbar-launcher-pill {
-    background-color: st-mix(#222226, #e2e2e9, 12%);
+    background-color: st-mix(#222226, #d8d6e3, 12%);
 }
 .andromeda-taskbar-launcher:checked .andromeda-taskbar-launcher-pill,
 .andromeda-taskbar-light .andromeda-taskbar-launcher:checked .andromeda-taskbar-launcher-pill {
@@ -4321,14 +4414,6 @@
 .andromeda-taskbar-light .andromeda-taskbar-drop-ghost { color: #79767f; }
 .andromeda-taskbar-overflow { -overflow-ring-color: #222129; -overflow-dot-color: #939099; }
 .andromeda-taskbar-light .andromeda-taskbar-overflow { -overflow-ring-color: #eeecf4; -overflow-dot-color: #79767f; }
-.andromeda-taskbar-overflow:hover { -overflow-ring-color: #323038; }
-.andromeda-taskbar-overflow:active { -overflow-ring-color: #393840; }
-.andromeda-taskbar-light .andromeda-taskbar-overflow:hover { -overflow-ring-color: #dedce4; }
-.andromeda-taskbar-light .andromeda-taskbar-overflow:active { -overflow-ring-color: #d6d4db; }
-.andromeda-taskbar-app:hover { background-color: rgba(229, 225, 230, 0.08); }
-.andromeda-taskbar-app:active { background-color: rgba(229, 225, 230, 0.12); }
-.andromeda-taskbar-light .andromeda-taskbar-app:hover { background-color: rgba(34, 34, 38, 0.08); }
-.andromeda-taskbar-light .andromeda-taskbar-app:active { background-color: rgba(34, 34, 38, 0.12); }
 .andromeda-taskbar-window-slot { width: auto; padding: 0 4px; }
 .andromeda-taskbar-window { width: auto; border-radius: 999px; padding: 0 16px 0 4px; }
 .andromeda-taskbar-window:rtl { padding: 0 4px 0 16px; }
@@ -4341,14 +4426,16 @@
 .andromeda-taskbar-light .andromeda-taskbar-window.window-focused .andromeda-taskbar-window-label { color: #1d192b; }
 .andromeda-taskbar-window.window-focused { background-color: #4a4458; }
 .andromeda-taskbar-light .andromeda-taskbar-window.window-focused { background-color: #e8def8; }
-.andromeda-taskbar-window.window-focused:hover { background-color: st-mix(#e8def8, #4a4458, 8%); }
-.andromeda-taskbar-window.window-focused:active { background-color: st-mix(#e8def8, #4a4458, 12%); }
-.andromeda-taskbar-light .andromeda-taskbar-window.window-focused:hover { background-color: st-mix(#1d192b, #e8def8, 8%); }
-.andromeda-taskbar-light .andromeda-taskbar-window.window-focused:active { background-color: st-mix(#1d192b, #e8def8, 12%); }
 .andromeda-taskbar-indicator {
     width: 12px; height: 2px; border-radius: 1px; background-color: #e2bada;
 }
 .andromeda-taskbar-light .andromeda-taskbar-indicator { background-color: #795474; }
+.andromeda-taskbar-launch-ring { color: #e2bada; }
+.andromeda-taskbar-light .andromeda-taskbar-launch-ring { color: #795474; }
+.andromeda-taskbar-launch-ring-titled,
+.andromeda-taskbar-light .andromeda-taskbar-launch-ring-titled { color: -st-accent-color; }
+.andromeda-launch-card { background-color: #2b2930; border-radius: 16px; }
+.andromeda-launch-card.andromeda-launch-card-light { background-color: #fef7ff; }
 .andromeda-taskbar-indicator.andromeda-taskbar-minimized { width: 6px; background-color: #939099; }
 .andromeda-taskbar-light .andromeda-taskbar-indicator.andromeda-taskbar-minimized { background-color: #79767f; }
 .andromeda-taskbar-window .andromeda-taskbar-indicator { width: 24px; background-color: #939099; }
@@ -4664,6 +4751,10 @@
     padding: 4px 0;
     margin-right: 7px;
 }
+.andromeda-runtime .chromeos-notifications-list .andromeda-card-scroll StScrollBar:rtl { margin: 0 0 0 7px; }
+/* Panel content is inset 14px, leaving 2px clear of the full-width bar. */
+.andromeda-runtime .andromeda-panel-card-scroll StScrollBar { margin: 0 2px 0 0; }
+.andromeda-runtime .andromeda-panel-card-scroll StScrollBar:rtl { margin: 0 0 0 2px; }
 .andromeda-runtime .andromeda-card-scroll StScrollBar > StBin#trough {
     background-color: rgba(229, 225, 230, 0.118);
     margin: 0 2px;
@@ -4692,11 +4783,7 @@
 .andromeda-drawer-app-content { spacing: 4px; }
 .andromeda-drawer-app-icon { width: 48px; height: 48px; background-color: transparent; }
 .andromeda-drawer-app-label { font-size: 9pt; font-weight: 500; text-align: center; }
-.andromeda-drawer-app:hover { background-color: rgba(229, 225, 230, 0.08); }
-.andromeda-drawer-app:active,
 .andromeda-drawer-app:focus { background-color: rgba(229, 225, 230, 0.12); }
-.andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-app:hover { background-color: rgba(34, 34, 38, 0.08); }
-.andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-app:active,
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-app:focus { background-color: rgba(34, 34, 38, 0.12); }
 /* St needs a background to paint the inset focus ring. */
 .andromeda-drawer-app:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
@@ -4712,12 +4799,14 @@
 .andromeda-drawer-section-title { font-size: 10.5pt; font-weight: 500; color: #e5e1e6; }
 .andromeda-drawer-section-title:rtl { text-align: right; }
 .andromeda-drawer-section-next { color: #cac5ce; }
-.andromeda-drawer-group { spacing: 2px; }
+.andromeda-drawer-group { spacing: 0; }
 .andromeda-drawer-result {
     /* Scrollable boxes use minimum heights to determine their scroll range. */
     min-height: 64px; padding: 0 16px; border: 0;
     border-radius: 4px; font-size: 12pt; background-color: rgba(20, 19, 22, 0.54); color: #e5e1e6;
 }
+.andromeda-drawer-group > .andromeda-drawer-result { margin-bottom: 2px; }
+.andromeda-drawer-group > .andromeda-drawer-last { margin-bottom: 0; }
 .andromeda-drawer-result.andromeda-drawer-first { border-radius: 28px 28px 4px 4px; }
 .andromeda-drawer-result.andromeda-drawer-last { border-radius: 4px 4px 28px 28px; }
 .andromeda-drawer-result.andromeda-drawer-first.andromeda-drawer-last { border-radius: 28px; }
@@ -5434,6 +5523,7 @@
 .chromeos-osd-slider-rest:rtl { border-radius: 12px 2px 2px 12px; }
 .chromeos-osd-slider-thumb { border-radius: 2px; background-color: -st-accent-color; }
 .chromeos-osd-slider-icon { color: -st-accent-fg-color; }
+.chromeos-osd-slider-icon:muted,
 .chromeos-osd-slider-icon.chromeos-qs-slider-icon-rest { color: inherit; }
 .chromeos-osd-sound { width: 48px; height: 48px; padding: 0; background-color: transparent; }
 .chromeos-osd-sound-circle { width: 32px; height: 32px; border-radius: 16px; background-color: #d9dad3; }
@@ -5444,10 +5534,10 @@
 .chromeos-osd-segment-last { border-radius: 4px 16px 16px 4px; }
 .chromeos-osd-segment-first:rtl { border-radius: 4px 16px 16px 4px; }
 .chromeos-osd-segment-last:rtl { border-radius: 16px 4px 4px 16px; }
-.chromeos-osd-generic { height: 56px; border-radius: 28px; padding: 0 24px 0 8px; spacing: 12px; }
-.chromeos-osd-generic:rtl { padding: 0 8px 0 24px; }
+.chromeos-osd-generic { min-height: 56px; border-radius: 28px; padding: 0 8px; }
 .chromeos-osd-generic-icon { width: 40px; height: 40px; border-radius: 20px; background-color: -st-accent-color; color: -st-accent-fg-color; }
-.chromeos-osd-generic StLabel { font-size: 10.5pt; font-weight: 600; }
+.chromeos-osd-generic StLabel { font-size: 10.5pt; font-weight: 600; padding: 0 16px 0 12px; }
+.chromeos-osd-generic StLabel:rtl { padding: 0 12px 0 16px; }
 
 .chromeos-osd-segment-only, .chromeos-osd-segment-only:rtl { border-radius: 16px; }
 
@@ -5973,19 +6063,18 @@
 .quick-insert-snippet-editor.high-contrast .quick-insert-end:focus { box-shadow: inset 0 0 0 2px #1F1F1F; }
 .quick-insert-snippet-editor.high-contrast .quick-insert-snippet-save:focus { box-shadow: inset 0 0 0 2px #ffffff; }
 
-.rewrite-content { padding: 6px; spacing: 4px; }
-.rewrite-sheet .rewrite-choice,
-.rewrite-sheet .rewrite-action { margin-right: 0; }
-.rewrite-sheet .rewrite-choice:focus {
-    background-color: rgba(31, 31, 31, 0.08);
+.quick-insert-rewrite-preview { margin: 0 16px 6px; font-size: 12px; color: #474747; }
+.quick-insert-row.quick-insert-rewrite-choice { margin-right: 0; }
+.quick-insert-row.quick-insert-rewrite-choice:focus { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85); }
+.high-contrast .quick-insert-row.quick-insert-rewrite-choice:focus { box-shadow: inset 0 0 0 2px #ffffff; }
+.quick-insert-rewrite-status { min-height: 48px; spacing: 12px; padding: 0 14px; }
+.quick-insert-rewrite-field {
+    background-color: rgba(235, 237, 223, 0.72);
+    border-radius: 16px;
+    padding: 12px 14px;
 }
-.rewrite-choice:focus,
-.rewrite-action:focus { box-shadow: inset 0 0 0 2px rgba(83, 101, 36, 0.65); }
-.rewrite-action.selected:focus { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85); }
-.rewrite-sheet .rewrite-action .quick-insert-title { text-align: center; }
-.rewrite-status { spacing: 8px; }
-.rewrite-actions { spacing: 4px; }
-.rewrite-sheet .rewrite-preview, .rewrite-sheet .rewrite-viewport, .rewrite-status { margin: 6px 0; }
+.high-contrast .quick-insert-rewrite-field { box-shadow: inset 0 0 0 1px #474747; }
+.quick-insert-rewrite-text { font-size: 11pt; }
 /* Spec 13 part 1: the active pointer fills the top bar's 24 x 24 px circle (Googlebook's one-icon chip). */
 /* The glyph matches the other top bar icons: stock's 1.091em is 16 px at the default text size and
    grows with Large Text like them; no stock padding keeps it centered. */
@@ -6883,12 +6972,8 @@
     border-radius: 16px;
     background-color: transparent;
 }
-.andromeda-desktop-item:hover { background-color: rgba(255,255,255,0.12); }
-.andromeda-desktop-item:active { background-color: rgba(255,255,255,0.16); }
 .andromeda-desktop-item:selected { background-color: rgba(255,255,255,0.20); }
 .andromeda-desktop-item-widget,
-.andromeda-desktop-item-widget:hover,
-.andromeda-desktop-item-widget:active,
 .andromeda-desktop-item-widget:selected { background-color: transparent; }
 .andromeda-desktop-widget-surface { border-radius: 32px; }
 .andromeda-desktop-item-widget:hover .andromeda-desktop-widget-surface { background-color: rgba(255,255,255,0.12); }
@@ -6896,9 +6981,6 @@
 .andromeda-desktop-item-widget:selected .andromeda-desktop-widget-surface { background-color: rgba(255,255,255,0.20); }
 .andromeda-desktop-item-widget > .andromeda-widget { margin: 0; }
 .andromeda-desktop-item-widget > .andromeda-desktop-focus-ring { border-radius: 32px; }
-.andromeda-desktop-item.andromeda-desktop-folder-open,
-.andromeda-desktop-item.andromeda-desktop-folder-open:hover,
-.andromeda-desktop-item.andromeda-desktop-folder-open:active,
 .andromeda-desktop-item.andromeda-desktop-folder-open:selected { background-color: transparent; }
 /* No-palette fallback readable on light and dark wallpapers; dynamicColor themes both per scheme. */
 .andromeda-desktop-band, .tile-preview {
@@ -7134,7 +7216,6 @@
 .andromeda-desktop-folder-name:hover { background-color: transparent; color: #e6e0e9; }
 .andromeda-desktop-folder-page { font-size: 9pt; border-radius: 12px; }
 .andromeda-desktop-folder-app { padding: 0; border-radius: 16px; }
-.andromeda-desktop-folder-app:hover,
 .andromeda-desktop-folder-app:focus { background-color: rgba(255,255,255,0.12); }
 .andromeda-drawer-folder { padding: 16px; spacing: 8px; }
 .andromeda-drawer-folder .andromeda-desktop-folder-name { min-width: 48px; min-height: 40px; }
@@ -7335,8 +7416,10 @@
 .andromeda-widget-face-name { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ }
 .andromeda-widget-face-backdrop { padding: 8px; border-radius: 18px; background-color: #403c4c; }
 .andromeda-widget-face-sample { margin: 0; }
-.andromeda-widget-create { min-height: 52px; padding: 0 16px; border-radius: 26px; background-color: #4a4458; color: #e8def8; }
-.andromeda-widget-install-tile { min-height: 76px; padding: 0 20px 0 14px; border-radius: 24px; }
+.andromeda-widget-create { min-height: 52px; padding: 0 16px; border-radius: 26px; }
+.andromeda-widget-install-tile { padding: 0 20px 0 14px; border-radius: 24px; }
+.andromeda-widget-create, .andromeda-widget-install-tile { background-color: #4a4458; color: #e8def8; }
+.andromeda-widget-install-tile > .andromeda-widget-app-content { -andromeda-row-min-height: 76px; }
 .andromeda-widget-install-tile:rtl { padding: 0 14px 0 20px; }
 .andromeda-widget-install-tile:hover, .andromeda-widget-install-tile:focus { background-color: #403a4d; }
 .andromeda-widget-install-note { padding: 0 4px; }
@@ -7400,7 +7483,8 @@
 .andromeda-widget-light .andromeda-widget-unavailable { background-color: rgba(0,0,0,0.06); color: #49454f; }
 .andromeda-widget-light .andromeda-widget-add { background-color: #6750a4; color: #ffffff; }
 .andromeda-widget-light .andromeda-widget-app-icon { background-color: #e8def8; color: #1d192b; }
-.andromeda-widget-light .andromeda-widget-create { background-color: #e8def8; color: #1d192b; }
+.andromeda-widget-light .andromeda-widget-create,
+.andromeda-widget-light .andromeda-widget-install-tile { background-color: #e8def8; color: #1d192b; }
 .andromeda-widget-light .andromeda-widget-install-tile:hover,
 .andromeda-widget-light .andromeda-widget-install-tile:focus { background-color: #dcd2ed; }
 .andromeda-widget-light .andromeda-widget-install-link:hover,
@@ -7434,6 +7518,7 @@
 .andromeda-capture-group { spacing: 2px; }
 .andromeda-capture-group.region { margin-left: 8px; }
 .andromeda-capture-group.type { margin-left: 16px; }
+.andromeda-capture-group.glint { margin-left: 8px; }
 .andromeda-capture-icon-button { width: 40px; height: 40px; padding: 0; border: none; border-radius: 12px; box-shadow: none; }
 .andromeda-capture-icon-button:last-child { margin-left: 8px; }
 .andromeda-capture-toggle { min-height: 20px; padding: 8px 16px; border: none; border-radius: 8px; box-shadow: none; font-size: 10.5pt; font-weight: 500; }
@@ -7673,7 +7758,7 @@
 .andromeda-widget-capture-button { padding: 0; border-width: 0; border-radius: 12px; }
 .andromeda-widget-capture-button:focus { border-width: 2px; }
 .andromeda-widget-capture-badge { border-radius: 8px; padding: 2px 4px; spacing: 2px; }
-.andromeda-widget-clipboard-row { spacing: 8px; min-height: 40px; }
+.andromeda-widget-clipboard-row { spacing: 8px; -andromeda-row-min-height: 40px; }
 .andromeda-widget-clipboard-item.andromeda-widget-local-button { padding: 4px 8px; text-align: left; }
 .andromeda-widget-local-title { font-size: 12pt; /* 16px at 96 dpi, following the text scale. */ font-weight: 500; }
 .andromeda-widget-local-text { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ }
@@ -7737,7 +7822,9 @@
 .andromeda-widget-glance-lead, .andromeda-widget-glance-ring { width: 20px; height: 20px; }
 .andromeda-widget-glance-circle { width: 48px; height: 48px; border-radius: 24px; }
 .andromeda-widget-glance-ring-large { width: 26px; height: 26px; }
-.andromeda-widget-glance-ring, .andromeda-widget-glance-ring-large { color: #d0bcff; }
+.andromeda-widget-glance-flight { icon-size: 20px; }
+.andromeda-widget-glance-circle .andromeda-widget-glance-flight { icon-size: 26px; }
+.andromeda-widget-glance-ring, .andromeda-widget-glance-ring-large, .andromeda-widget-glance-flight { color: #d0bcff; }
 .andromeda-widget-glance-accent { width: 4px; height: 20px; border-radius: 2px; background-color: #d0bcff; }
 .andromeda-widget-glance-circle .andromeda-widget-glance-accent { height: 26px; }
 .andromeda-widget-glance-title { font-size: 10.5pt; font-weight: 500; }
@@ -7766,7 +7853,8 @@
     background-color: rgba(29, 25, 43, 0.12);
 }
 .andromeda-desktop-light .andromeda-widget-glance-ring, .andromeda-widget-light .andromeda-widget-glance-ring,
-.andromeda-desktop-light .andromeda-widget-glance-ring-large, .andromeda-widget-light .andromeda-widget-glance-ring-large {
+.andromeda-desktop-light .andromeda-widget-glance-ring-large, .andromeda-widget-light .andromeda-widget-glance-ring-large,
+.andromeda-desktop-light .andromeda-widget-glance-flight, .andromeda-widget-light .andromeda-widget-glance-flight {
     color: #6750a4;
 }
 .andromeda-desktop-light .andromeda-widget-glance-accent, .andromeda-widget-light .andromeda-widget-glance-accent,
@@ -8066,7 +8154,7 @@
 .andromeda-phone-section-row .andromeda-phone-section-title { padding: 0; }
 .andromeda-phone-section-row .andromeda-phone-spinner { color: #c7c7c7; }
 .andromeda-menus-light .andromeda-phone-section-row .andromeda-phone-spinner { color: #4a4a4a; }
-.andromeda-phone-device { min-height: 56px; padding: 0 8px 0 18px; spacing: 14px; }
+.andromeda-phone-device { -andromeda-row-min-height: 56px; padding: 0 8px 0 18px; spacing: 14px; }
 .andromeda-phone-device-name { font-size: 10.5pt; font-weight: 500; }
 .andromeda-phone-searching { padding: 4px 18px 2px; font-size: 9pt; color: #c7c7c7; }
 .andromeda-phone-grid, .andromeda-phone-tiles { spacing: 8px; }

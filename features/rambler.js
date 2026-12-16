@@ -15,7 +15,7 @@ import {getMixerControl} from 'resource:///org/gnome/shell/ui/status/volume.js';
 import {copyPrivateText} from './clipboard.js';
 import {bottomOsdPosition} from './osd.js';
 import {stable} from '../lib/a11y.js';
-import {insertText, isTerminal} from '../lib/insertText.js';
+import {hasImFocus, insertText, isTerminal} from '../lib/insertText.js';
 import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
 import {exportRamblerStatus, modelStatus, RamblerHelper} from '../lib/ramblerHelper.js';
 import {RamblerSession} from '../lib/ramblerSession.js';
@@ -52,7 +52,7 @@ function shortcutLabel(binding, event) {
 }
 
 export function dictationContext(window) {
-    const hadImFocus = !!Main.inputMethod.currentFocus;
+    const hadImFocus = hasImFocus();
     const [surrounding, cursor] = hadImFocus ? Main.inputMethod.getSurroundingText() : [null, null];
     const beforeCaret = typeof surrounding === 'string' && Number.isInteger(cursor)
         ? Array.from(surrounding).slice(0, cursor).join('') : null;
@@ -196,11 +196,23 @@ export class RamblerFeature {
         this._theme = St.ThemeContext.get_for_stage(global.stage);
         this._pill = new DictationPill();
         Main.uiGroup.add_child(this._pill);
+        let allocatedWidth, allocatedHeight;
         this._pill.connectObject(
             'button-press-event', (_pill, event) => this._pressEvent(event),
             'touch-event', (_pill, event) => event.type() === Clutter.EventType.TOUCH_BEGIN
                 ? this._pressEvent(event) : Clutter.EVENT_PROPAGATE,
-            'style-changed', () => this._queuePosition(), this);
+            'style-changed', () => this._queuePosition(),
+            'notify::allocation', pill => {
+                // Text can settle to a different size after mapping at fractional scale.
+                const box = pill.allocation;
+                const width = box.get_width();
+                const height = box.get_height();
+                if (width === allocatedWidth && height === allocatedHeight)
+                    return;
+                allocatedWidth = width;
+                allocatedHeight = height;
+                this._queuePosition();
+            }, this);
         const keys = new Clutter.KeyController();
         keys.connectObject('key-press', controller => {
             const [, symbol] = controller.get_key();

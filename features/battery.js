@@ -355,7 +355,16 @@ export class BatteryFeature {
             y_align: Clutter.ActorAlign.CENTER,
         });
         icon.connectObject('repaint', () => this._repaint(icon),
-            'style-changed', () => this._queueSync(), 'notify::mapped', () => {
+            'style-changed', () => {
+                if (!this._enabled || this._syncLaterId)
+                    return;
+                const applied = icon._andromedaBatteryStyle;
+                const {height, red, green, blue} = this._iconStyle(icon);
+                // A charging chip also follows the panel and indicator allocations.
+                if (this._chip || !applied || height !== applied.height ||
+                    red !== applied.red || green !== applied.green || blue !== applied.blue)
+                    this._queueSync();
+            }, 'notify::mapped', () => {
                 if (icon.mapped)
                     icon.queue_repaint();
             }, this);
@@ -371,16 +380,20 @@ export class BatteryFeature {
         return icon;
     }
 
-    _iconHeight(icon, defaultHeight) {
+    _iconStyle(icon) {
+        const fallback = BATTERY_HEIGHT * this._themeContext.scale_factor;
         if (!icon.get_stage())
-            return defaultHeight;
-        const [found, height] = icon.get_theme_node().lookup_length('-andromeda-battery-height', false);
-        return found ? Math.round(height) : defaultHeight;
+            return {height: fallback};
+        const node = icon.get_theme_node();
+        const [found, height] = node.lookup_length('-andromeda-battery-height', false);
+        const {red, green, blue} = node.get_foreground_color();
+        return {height: found ? Math.round(height) : fallback, red, green, blue};
     }
 
     _sizeIcon(icon, state) {
         const [width, height] = batteryIconSize(state);
-        const scaledHeight = this._iconHeight(icon, height * this._themeContext.scale_factor);
+        icon._andromedaBatteryStyle = this._iconStyle(icon);
+        const scaledHeight = icon._andromedaBatteryStyle.height;
         icon.set_size(Math.round(width * scaledHeight / height), scaledHeight);
         icon.queue_repaint();
     }
@@ -543,7 +556,7 @@ export class BatteryFeature {
         const defaultHeight = BATTERY_HEIGHT * scale;
         const panel = Main.panel.get_transformed_extents();
         const panelHeight = panel.get_height();
-        const ratio = Math.min(Math.max(1, this._iconHeight(this._icon, defaultHeight) / defaultHeight),
+        const ratio = Math.min(Math.max(1, this._iconStyle(this._icon).height / defaultHeight),
             Math.floor(panelHeight) / (CHIP_HEIGHT * scale));
         const paintScale = scale * ratio;
         const width = Math.round(this._chipWidth * paintScale);

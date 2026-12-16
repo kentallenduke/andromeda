@@ -40,14 +40,16 @@ class Bar {
     destroy() { this.destroyed = true; }
 }
 let pendingRebuild = null;
+let flushingRebuild = false;
 const laters = {
     add(_type, callback) {
         assert.equal(pendingRebuild, null, 'setting changes coalesce into one rebuild');
         pendingRebuild = callback;
         return 1;
     },
-    remove() {
-        assert.fail('the scheduled callback clears its later before rebuilding');
+    remove(id) {
+        assert(flushingRebuild && id === 1, 'the scheduled callback clears its later before rebuilding');
+        pendingRebuild = null;
     },
 };
 class WorkspaceSwitcherPopup extends Array {
@@ -118,11 +120,11 @@ async function test() {
         const actor = {visible: true, hide() { this.visible = false; }, get mapped() { return this.visible; }};
         Object.assign(drawer, {
             _enabled: true, isOpen: true, _monitorIndex: 0, _actor: actor, _extension: {_features: new Map()},
-            _styleWarmup: {queue() {}},
+            _styleWarmup: {queue() {}}, _rowWarmup: {queue() {}},
             _panel: {opacity: 255}, _sheetMotion: {}, _shiftRange: 800, _previous: new Map(),
             _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _browse: {remove_transition() {}},
             _cancelHandleDrag() {}, _closeMenu() {}, _closeFolder() {}, _cancelSearch() {}, _clearWindowSearch() {}, _cancelResultsRender() {},
-            _cancelResultReveal() {}, _stopSearchAnimation() {},
+            _cancelResultReveal() {}, _stopSearchAnimation() {}, _clearResults() { this._resultRows.clear(); },
             _stopAnimation() {}, _clipSheet() {}, _setOpenProgress() {}, _animate() {}, syncStacking() {},
             _prepareOpen() { this.isOpen = actor.visible = true; return true; },
         });
@@ -187,13 +189,13 @@ async function test() {
             callback();
         };
 
-        // Reproduce full7: close() retains the live row map while its root is hidden.
+        // Closing for a rebuild takes the switch out of the live result map.
         queueChange();
         rebuild();
         assert(!drawer.isOpen && !row._drawerSwitchButton.mapped);
         assert.equal(taskbar._alignmentChangePending, false);
         assert.equal(taskbar._sizeChangePending, false);
-        assert.equal(drawer._resultRows.get('quick-settings:bluetooth'), row);
+        assert.equal(drawer._resultRows.size, 0);
         assert(oldBar.destroyed);
         assert.equal(taskbar._bars[0]._centered, centered);
         assert.equal(taskbar._bars[0].origin,
@@ -204,6 +206,7 @@ async function test() {
 
         // Repeat the same pending change with the real probe helper.
         actor.visible = drawer.isOpen = true;
+        drawer._resultRows.set('quick-settings:bluetooth', row);
         oldBar.destroyed = false;
         taskbar._bars = [oldBar];
         queueChange();
@@ -217,10 +220,24 @@ async function test() {
         assert(await open(), `${before} → ${after}: probe opens the drawer`);
         // An early success must not survive only until the next BEFORE_REDRAW.
         if (taskbar._rebuildLater) rebuild();
-        assert(drawer.isOpen && row._drawerSwitchButton.mapped, 'the drawer stays mapped after the queued rebuild');
+        assert(drawer.isOpen && actor.mapped, 'the drawer stays mapped after the queued rebuild');
         assert.equal(drawer._source, taskbar._bars[0].launcher, 'open uses the replacement launcher');
         assert.notEqual(drawer._source?.bar, oldBar);
-        assert.equal(drawer._resultRows.get('quick-settings:bluetooth'), row);
+        assert.equal(drawer._resultRows.size, 0);
+
+        // A minimize runs the queued rebuild ahead of its later, with the origins it captured.
+        actor.visible = drawer.isOpen = true;
+        oldBar.destroyed = false;
+        taskbar._bars = [oldBar];
+        queueChange();
+        flushingRebuild = true;
+        taskbar._runRebuild();
+        flushingRebuild = false;
+        assert(oldBar.destroyed && !taskbar._rebuildLater && pendingRebuild === null,
+            'the flushed rebuild replaces the bars and removes its later');
+        assert.equal(taskbar._bars[0].origin,
+            before === after && wasCentered !== centered && newSize === 'normal' ? origin : undefined);
+        assert.equal(taskbar._bars[0]._edgeName, after);
     }
     console.log('settings drawer: position, alignment and size rebuilds, transient cleanup and replacement launcher PASS');
 }

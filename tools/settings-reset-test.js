@@ -2,6 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {DISABLED_EXTENSIONS} from '../lib/extensionGuard.js';
 import {RESET_KEYS, resetAndromedaSettings} from '../lib/settingsReset.js';
 
 const ROOT = GLib.path_get_dirname(GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]));
@@ -9,10 +10,13 @@ const SCHEMA_ID = 'org.gnome.shell.extensions.andromeda';
 
 // Every schema key Reset all settings leaves alone. A new key fails this test until it is put here or behind a row.
 const KEPT = [
+    // Older running versions can still read these retired settings.
+    'desk-label-enabled', 'desk-switcher-placement',
     // Always-on features and hidden switches with no row (Simpler preferences).
     'app-drawer-enabled', 'battery-charging-animation', 'battery-enabled', 'calendar-enabled', 'clock-left-enabled',
     'ddc-brightness-enabled', 'debug-motion-trace', 'desk-switcher-enabled', 'desks-enabled',
     'dynamic-color-light-overview', 'end-session-dialog-enabled', 'extension-guard-enabled', 'files-copy-path-enabled',
+    'firmware-updates-enabled',
     'fullscreen-bar-slide-enabled', 'fullscreen-front-window-enabled', 'gc-pacing-enabled', 'magic-pointer-web-engine',
     'notification-swipe-enabled', 'notifications-enabled', 'osd-enabled', 'osd-top-right-enabled',
     'overview-type-to-search', 'panel-menu-reveal-enabled', 'panel-overflow-enabled', 'popup-blur-enabled',
@@ -24,11 +28,14 @@ const KEPT = [
     'app-window-shape', 'desktop-menu-enabled', 'files-computer-on-launch',
     // Stock values that Uninstall and disable() restore from.
     'app-reload-motion', 'bold-text-original', 'charging-sound-theme-original', 'cursor-theme-original',
-    'dark-theme-power-saver-restore', 'power-saver-animations-restore',
+    'dark-theme-power-saver-restore', DISABLED_EXTENSIONS, 'power-saver-animations-restore',
+    'stored-mark-1', 'stored-mark-2', 'stored-mark-3', 'stored-mark-uninstall',
+    // A charge limit lifted for one charge.
+    'battery-charge-once',
     // User data.
     'desks-saved-count', 'desks-saved-dynamic', 'desktop-recent-wallpapers', 'drawer-layout', 'drawer-layout-custom',
     'drawer-renames-applied',
-    'drawer-recent-apps', 'files-pinned-folders', 'qs-tiles', 'tote-pinned', 'tote-recent',
+    'drawer-recent-apps', 'files-pinned-folders', 'qs-tiles', 'tote-dismissed', 'tote-pinned', 'tote-recent',
     // Quick Settings values chosen in their menus, and a running focus session.
     'focus-dnd', 'focus-dnd-owned', 'focus-duration', 'focus-end-time', 'focus-long-break', 'focus-phase',
     'focus-phase-duration', 'focus-pinned', 'focus-pomodoro', 'focus-round', 'focus-rounds', 'focus-short-break',
@@ -38,12 +45,13 @@ const KEPT = [
     'files-folder-sizes-column-added', 'files-pinned-folders-seeded', 'files-preview-pane-visible',
     'files-preview-width-chars', 'files-quick-share-seen', 'files-show-system-drives', 'files-sidebar-hidden',
     // Setup, update, tips, notices and one-shot requests.
-    'dark-theme-override', 'dark-theme-override-until', 'dark-theme-wallpaper-change', 'desktop-clear-request',
+    'capture-gradia-offered', 'dark-theme-override', 'dark-theme-override-until', 'dark-theme-wallpaper-change', 'desktop-clear-request',
     'drawer-web-suggestions-asked', 'extension-guard-allowed', 'extension-warnings-shown', 'magic-pointer-setup-done',
     'magic-pointer-vision-python', 'prefs-initial-page', 'prefs-initial-search', 'qs-tiles-seen',
     'rambler-ready-notified', 'redundant-apps-notified', 'session-restore-handled', 'setup-choices',
     'setup-rerun-requested', 'setup-stage', 'tips-nudge-state', 'tips-seen-version', 'tips-used', 'tote-last-seen',
-    'last-run-version', 'local-model-ready', 'promote-soak-days', 'update-branch', 'update-last-check', 'update-later',
+    'firmware-last-check', 'firmware-update-notified', 'last-run-version', 'local-model-ready', 'update-branch',
+    'update-channel', 'update-last-check', 'update-later',
 ];
 
 function assert(condition, message) {
@@ -71,8 +79,7 @@ try {
         'RESET_KEYS is sorted and unique');
     for (const key of ['setup-stage', 'cursor-theme-original', 'tote-pinned', 'drawer-layout-custom', 'update-branch'])
         assert(kept.has(key), `${key} is kept`);
-    for (const key of ['dynamic-color-enabled', 'lock-clock-tone', 'hot-corner-top-left', 'desk-label-enabled',
-        'desk-switcher-placement', 'clipboard-shortcut', 'desks-switch-next'])
+    for (const key of ['dynamic-color-enabled', 'lock-clock-tone', 'hot-corner-top-left', 'clipboard-shortcut', 'desks-switch-next'])
         assert(RESET_KEYS.includes(key), `${key} is reset`);
 
     const backend = Gio.memory_settings_backend_new();
@@ -86,6 +93,7 @@ try {
     settings.set_string('setup-stage', 'finished');
     settings.set_strv('tote-pinned', ['file:///tmp/pinned']);
     settings.set_string('cursor-theme-original', 'Adwaita');
+    settings.set_strv(DISABLED_EXTENSIONS, ['ubuntu-dock@ubuntu.com']);
     const motionJournal = JSON.stringify({before: null, temporary: 'reduce'});
     settings.set_string('app-reload-motion', motionJournal);
     changed.clear();
@@ -95,11 +103,14 @@ try {
     while (context.pending())
         context.iteration(false);
 
-    for (const key of ['dynamic-color-enabled', 'desk-label-enabled', 'desk-switcher-placement', 'clipboard-shortcut'])
+    for (const key of ['dynamic-color-enabled', 'clipboard-shortcut'])
         assert(settings.get_user_value(key) === null, `${key} is back to its default`);
+    assert(settings.get_user_value('desk-label-enabled')?.get_boolean() === false, 'the stored legacy toggle stays');
+    assert(settings.get_user_value('desk-switcher-placement')?.get_string()[0] === 'gnome', 'the stored placement stays');
     assert(settings.get_string('setup-stage') === 'finished', 'setup-stage stays');
     assert(settings.get_strv('tote-pinned').join() === 'file:///tmp/pinned', 'Stash pins stay');
     assert(settings.get_string('cursor-theme-original') === 'Adwaita', 'saved stock cursor theme stays');
+    assert(settings.get_strv(DISABLED_EXTENSIONS).join() === 'ubuntu-dock@ubuntu.com', 'guard restore record stays');
     assert(settings.get_string('app-reload-motion') === motionJournal, 'the app reload motion journal stays available for recovery');
     assert(changed.has('dynamic-color-enabled') && changed.has('clipboard-shortcut') && !changed.has('setup-stage'),
         `the original settings object sees the reset keys change: ${[...changed]}`);

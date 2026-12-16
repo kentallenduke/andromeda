@@ -4,7 +4,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
@@ -28,9 +28,13 @@ export const QuickShareChip = GObject.registerClass(
 class QuickShareChip extends PanelMenu.Button {
     vfunc_allocate(box) {
         // ButtonBox subtracts padding even when the bin is narrower than that padding.
-        // Keep the button at full width and let the bin clip it during the slide.
-        if (this._unclippedWidth !== undefined)
-            box.x2 = Math.max(box.x2, box.x1 + this._unclippedWidth);
+        // Keep the button at full width and let the bin clip it during the width ease.
+        if (this._unclippedWidth !== undefined) {
+            if (this.get_text_direction() === Clutter.TextDirection.RTL)
+                box.x1 = Math.min(box.x1, box.x2 - this._unclippedWidth);
+            else
+                box.x2 = Math.max(box.x2, box.x1 + this._unclippedWidth);
+        }
         super.vfunc_allocate(box);
     }
 });
@@ -251,24 +255,19 @@ export class QuickSharePanelBase {
         const pill = box({style_class: 'andromeda-share-chip-pill',
             y_expand: true, y_align: Clutter.ActorAlign.FILL});
         pill.add_child(new St.Icon({gicon, icon_size: 14, y_align: center}));
-        const labels = stable(new St.Widget({layout_manager: new Clutter.BinLayout(), y_align: center}));
+        const labels = stable(new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: false, y_align: center}));
         const receive = direction === 'Receiving';
-        this._chipWidthLabel = new St.Label({text: `${direction} 100%`, opacity: 0, visible: receive,
+        this._chipWidthLabel = new St.Label({text: `${direction} 100%`, opacity: 0,
             accessible_role: Atk.Role.REDUNDANT_OBJECT});
-        this._chipLabel = new St.Label({x_align: Clutter.ActorAlign.START, y_align: center,
+        this._chipWidthLabel.hide();
+        this._chipLabel = new St.Label({x_expand: true, x_align: Clutter.ActorAlign.START, y_align: center,
             accessible_role: Atk.Role.REDUNDANT_OBJECT});
-        for (const label of [this._chipWidthLabel, this._chipLabel])
+        for (const label of [this._chipWidthLabel, this._chipLabel]) {
             label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-        labels.add_child(this._chipWidthLabel);
-        if (receive) {
-            chip.add_accessible_state(Atk.StateType.EXPANDABLE);
-            for (const text of ['Swoop Share', 'Received', "Didn't receive"]) {
-                const twin = new St.Label({text, opacity: 0, accessible_role: Atk.Role.REDUNDANT_OBJECT});
-                twin.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-                labels.add_child(twin);
-            }
+            labels.add_child(label);
         }
-        labels.add_child(this._chipLabel);
+        if (receive)
+            chip.add_accessible_state(Atk.StateType.EXPANDABLE);
         pill.add_child(labels);
         chip.add_child(new St.Bin({child: pill}));
         stableTree(chip.container);
@@ -338,25 +337,34 @@ export class QuickSharePanelBase {
     }
 
     _setChipLabel(percent, defaultName, defaultText = 'Swoop Share') {
-        if (!this._chip)
+        const chip = this._chip;
+        if (!chip)
             return;
+        const {container} = chip;
         const text = percent === null ? defaultText : `${this._direction} ${percent}%`;
         const changed = this._chipLabel.text !== text;
+        const width = changed ? Math.round(container.allocation.get_width()) : 0;
         if (changed) {
             this._chipLabel.text = text;
-            this._chipWidthLabel.visible = this._direction === 'Receiving' || percent !== null;
+            this._chipWidthLabel.visible = percent !== null;
         }
         const name = percent === null ? defaultName : `Swoop Share, ${this._direction.toLowerCase()}, ${percent} percent`;
-        if (this._chip.accessible_name !== name)
-            this._chip.accessible_name = name;
+        if (chip.accessible_name !== name)
+            chip.accessible_name = name;
         if (this._chipArrivalPending) {
             this._chipArrivalPending = false;
             if (canAnimateChip())
                 this._queueChipArrival();
-        } else if (changed && !this._chipArrivalPaint && this._chip._unclippedWidth !== undefined) {
-            // The bin reports the running fixed width. The button still reports its
-            // preferred width, including the twin label and all chip padding.
-            this._growChip(Math.round(this._chip.get_preferred_width(-1)[1]));
+        } else if (changed && !this._chipArrivalPaint) {
+            // The label queues layout. Measure the button before pinning the bin
+            // so equal-width percentage steps never set a fixed width or clip.
+            const preferred = Math.round(chip.get_preferred_width(-1)[1]);
+            if (this._chipArrivalGrowing)
+                this._growChip(preferred);
+            else if (width > 0 && width !== preferred && chip.mapped && canAnimateChip())
+                this._growChip(preferred, width);
+            else if (chip._unclippedWidth !== undefined)
+                container.remove_transition('width');
         }
     }
 
@@ -372,6 +380,7 @@ export class QuickSharePanelBase {
                 return;
             this._cancelChipArrival();
             if (chip.mapped && canAnimateChip()) {
+                this._chipArrivalGrowing = true;
                 this._growChip(Math.round(chip.get_preferred_width(-1)[1]));
             } else {
                 releaseChipWidth(chip);
@@ -388,25 +397,34 @@ export class QuickSharePanelBase {
         this._chipArrivalPaint = 0;
     }
 
-    _growChip(width) {
+    _growChip(width, fromWidth) {
         const chip = this._chip;
         const {container} = chip;
         if (chip._unclippedWidth === width && container.get_transition('width'))
             return;
+        const arriving = this._chipArrivalGrowing;
         chip._unclippedWidth = width;
-        const restoreInput = finished => {
-            if (this._chipRemoving)
-                return;
-            if (!finished)
-                chip.opacity = 255;
-            chip.setSensitive(true);
-            chip.queue_relayout();
-        };
+        if (!arriving) {
+            container.remove_transition('width');
+            container.clip_to_allocation = true;
+            container.width = fromWidth;
+        }
         easeChipWidth(container, width, finished => {
-            // Retargeting replaces the old ease without ending the arrival.
+            // A replacement ease owns the width as soon as its target is set.
             if (this._chipRemoving || chip._unclippedWidth !== width)
                 return;
             releaseChipWidth(chip);
+            if (!arriving)
+                return;
+            this._chipArrivalGrowing = false;
+            const restoreInput = finished => {
+                if (this._chipRemoving)
+                    return;
+                if (!finished)
+                    chip.opacity = 255;
+                chip.setSensitive(true);
+                chip.queue_relayout();
+            };
             if (finished)
                 chip.ease({opacity: 255, duration: 100, mode: Clutter.AnimationMode.LINEAR, onStopped: restoreInput});
             else

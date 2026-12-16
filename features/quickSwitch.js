@@ -5,7 +5,7 @@ import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -16,6 +16,7 @@ import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} 
 import {cubicBezier} from '../lib/easing.js';
 import {RoundedClip} from '../lib/roundedClip.js';
 import {subtractBar, taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
+import {ShadowPreparation} from '../lib/shadowPreparation.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {motionTime} from '../lib/motion.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
@@ -26,6 +27,8 @@ const BINDINGS = ['switch-applications', 'switch-applications-backward',
     'switch-windows', 'switch-windows-backward'];
 const PREFIX = 'andromeda-quick-switch';
 const POPUP_DELAY_TIMEOUT = 150;
+const SHADOW_BLUR = 40;
+const SHADOW_RADIUS = 28;
 const CARD_WIDTH = 168;
 const CARD_HEIGHT = 276;
 const SPACING = 16;
@@ -112,6 +115,7 @@ export class QuickSwitchFeature {
         this._delayId = this._modifierLater = 0;
         this._timeline = null;
         this._cards = [];
+        this._shadowPreparation = new ShadowPreparation(SHADOW_BLUR, SHADOW_RADIUS);
         this._stockHandler = Main.wm._startSwitcher.bind(Main.wm);
         // Retained callbacks must still work after the feature has been disabled.
         this._handler = (...args) => this._enabled ? this._startSwitcher(...args) : this._stockHandler(...args);
@@ -362,7 +366,8 @@ export class QuickSwitchFeature {
         else
             this._panel.remove_style_class_name(`${PREFIX}-light`);
         removeSoftShadow(this._panel);
-        addSoftShadow(this._panel, {radius: 28, layers: [{x: 0, y: 10, blur: 40, alpha: isLightShell() ? 0.1 : 0.2}]});
+        addSoftShadow(this._panel, {radius: SHADOW_RADIUS,
+            layers: [{x: 0, y: 10, blur: SHADOW_BLUR, alpha: isLightShell() ? 0.1 : 0.2}]});
     }
 
     _select(index, hover = false) {
@@ -537,6 +542,7 @@ export class QuickSwitchFeature {
     disable() {
         this._enabled = false;
         this.close(false);
+        this._shadowPreparation.destroy();
         for (const name of BINDINGS)
             Main.wm.setCustomKeybindingHandler(name, Shell.ActionMode.NORMAL, this._stockHandler);
         Main.layoutManager.disconnectObject(this);

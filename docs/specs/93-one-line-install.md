@@ -241,6 +241,7 @@ user value. RPM installs, plain `meson install`, the updater and every other acc
   the system schema directory is recompiled afterwards (non-fatal). If that path doesn't remove Meson's system files,
   leave it alone and say so in the report; RPM erase already handles it.
 - The extension still never reads or writes `button-layout` (spec 82); a user value always wins over the override.
+- [Spec 129 Part A](129-window-buttons-hidden-bars.md#part-a-window-buttons) lets the Shell read `button-layout` and the Window buttons row write it on user changes.
 - **Test, `tools/package-test.sh`:** the staged override exists with mode 0644 and exactly those contents, and
   `glib-compile-schemas --strict --dry-run` on a temp dir holding the stock `org.gnome.desktop.wm.preferences`
   schema (copy it from `/usr/share/glib-2.0/schemas`, skip with a note if absent) plus the override succeeds.
@@ -668,3 +669,11 @@ User: "Make the beta wallpaper at the very top, must follow day/night cycle and 
 slideshow, Rev 15's defaults). GNOME Settings sorts the list by name in byte order and shows no names, so the picker entry is named
 "01 Andromeda Outline". GNOME pins its own "Default Background" above everything; Andromeda leaves that file alone, so Outline is
 second where GNOME's entry is installed and first where it isn't.
+
+Install and update add the GNOME Shell allocator drop-in for the next login using the user or package path in spec 23 Round 8 M2.
+
+## Rev 17 (2026-12-15): Updating over an older build directory
+`meson setup build -D<option> --reconfigure` stops with `Unknown option` when `build/` was configured before that option existed (Meson
+1.12.1). So `-Dsystem-malloc-drop-in=false`, new in version 43, broke every update from version 42 or earlier; fresh installs were fine.
+With an existing `build/`, `install.sh` first runs `meson setup build --prefix=/usr --reconfigure`, then the same command with the option.
+Still never `--wipe`. The updater runs the target's own `install.sh`, so no change is needed on the installed side.

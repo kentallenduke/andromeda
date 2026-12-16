@@ -57,6 +57,15 @@ Keep `metadata.json` (uuid, shell-version, session-modes, settings-schema) and
 listed under "Simpler preferences" in `docs/specs/README.md` keep their keys with no row.
 Check with `glib-compile-schemas --strict --dry-run schemas/`.
 
+## Review findings
+Which findings get fixed (user, 2026-12-15; replaces fixing every finding in the same version):
+- **Always fix, in the same version:** crashes, hangs and CRITICALs, lost data or settings, security problems, and anything a user would
+  plausibly hit in normal use on a supported system, display scale or text size.
+- **Record the rest:** rare timing cases, unusual setups and failures that need several things to go wrong at once go into the spec as
+  a known limit, with the scenario in one or two lines. Don't start another review round for them.
+- A reviewer gives the concrete scenario and how likely a user is to hit it. The manager decides; when unsure, fix it.
+- Features marked **Frozen** in their spec follow the note there.
+
 ## Testing
 - Quick check after a change, before anything slower: `tools/run-unit-tests.sh && tools/lint.sh`
   (plus `glib-compile-schemas --strict --dry-run schemas/` when schemas change). Read the pass/fail,

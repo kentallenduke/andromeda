@@ -965,3 +965,45 @@ Measuring the shelf or Share chooser directly allowed a move or restyle to queue
 relayouts. Disabling immediately could leave Mutter allocating the destroyed shelf offstage.
 Placement now measures through the layout manager and theme node. Disposal clears focus, hides both
 actors and drains queued layout while they still belong to the stage.
+
+## Rev — Edit opens Gradia (2026-12-15, user request)
+
+Edit and the thumbnail open the first installed `EDITOR_IDS` app. Those were general paint apps; with none installed,
+Edit opened an image viewer, which can't draw. The user approved adding Gradia (GNOME Circle, made for screenshots).
+- **Order.** `be.alexandervanhee.gradia` comes first, before Pinta. The rest of the order and the fallbacks stay.
+- **Launch.** Gradia 1.14.0 is D-Bus activatable, but its `do_open()` throws and no window opens (its issues 382 and
+  406, open fix 385). `launchInfo()` in `lib/gradia.js` copies its desktop entry with `DBusActivatable=false`, so Gio
+  runs the Exec line, which works in Flatpak for files inside and outside its sandbox (tested 2026-12-15). Edit and
+  the Share chooser both launch through it. Remove it once a fixed Gradia is released.
+- **Offer.** When Edit finds no app or only an image viewer (`Viewer` in its categories), a snackbar says “Install Gradia
+  to draw on screenshots” with **Open store** (`appstream://be.alexandervanhee.gradia`). It shows once ever (key
+  `capture-gradia-offered`, no prefs row) and only if an app handles `appstream:` links. The viewer still opens. With no
+  app at all, it replaces “No image editor installed” that one time.
+- The offer hides in fullscreen. While the screenshot's monitor is in fullscreen it isn't shown or counted as shown.
+- `DesktopSnackbar` takes an `actionLabel` (default “Undo”) and `wrap`: the text wraps and the bar grows with Large Text
+  (always on for persistent bars). The offer uses it.
+- Opening the screenshot UI removes any capture snackbar first, so it can't appear in the next screenshot. A queued
+  shelf action does nothing once the shelf is gone.
+- Andromeda never installs Gradia, and Gradia's own look and save behavior are left alone.
+
+## Rev — Glint in the capture toolbar (2026-12-15, user request)
+
+"Glint should be a clickable item in the screen capture mode." Supersedes spec 13 Rev L's removal of the button from GNOME's
+old screenshot bar.
+- **Button.** A **Glint** pill between the Record / Screenshot / Text group and Close. It is an action, not a capture type, so
+  it has its own group (`andromeda-capture-group glint`, 8 px before it), is never checked, and is always a full capsule.
+  Icon `magic-pointer-cursor-symbolic.svg` (the top bar's) at 20 px, label "Glint", accessible name and tooltip "Open Glint".
+  Colors and states are `andromeda-capture-toggle`'s.
+- **Click.** The capture UI closes with its normal fade and takes no screenshot. Glint opens on `closed`, because it captures
+  the stage and would otherwise capture the toolbar. Opening the capture UI again during the fade,
+  or a forced close (lock, display change), cancels it. Enter and Space work on the focused button in Text mode too.
+- **Hidden** while Glint is off, when an app asked for the screenshot (`SCREENSHOT_ONLY`), and while the primary monitor is in
+  fullscreen, where Glint doesn't open.
+- The selected area or window isn't passed on, because GNOME always preselects an area. Glint opens as it does from the top bar,
+  with a saved draft if there is one.
+- **Known limits (2026-12-15).** Moving the pointer onto another monitor that is in fullscreen during the 200 ms fade closes
+  the capture UI without opening Glint. If Glint is turned off or an app goes fullscreen while the capture UI is already open,
+  the button stays until the toolbar's next update, and clicking it then only closes the capture UI.
+  Tab doesn't reach the button: like GNOME's, the capture UI has no Tab navigation, and Glint has its own shortcut. The gap
+  isn't mirrored in right-to-left layouts, and the capsule's corners can look off at very large text. The probe assumes that
+  Glint and animations are on, and its Text mode case repeats the Screenshot one without Tesseract.

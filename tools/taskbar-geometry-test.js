@@ -9,9 +9,60 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const geometry = new Function(`${read('lib/barSize.js').replace(/^export /gm, '')}
 ${read('lib/taskbarGeometry.js').replace(/^import .*;\n|^export /gm, '')}
 return {COMPACT, NORMAL, taskbarPlateOffset, taskbarTable, taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRects,
-    bottomDrawerX, TASKBAR_START_INSET};`)();
+    tilesFillArea, bottomDrawerX, TASKBAR_START_INSET};`)();
 const {COMPACT, NORMAL, taskbarPlateOffset, taskbarTable, taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRects,
-    bottomDrawerX, TASKBAR_START_INSET} = geometry;
+    tilesFillArea, bottomDrawerX, TASKBAR_START_INSET} = geometry;
+for (const [tiles, expected] of [['left right', true], ['left top-right bottom-right', true], ['right - left', true],
+    ['top-left bottom-left top-right bottom-right', true], ['left@0.62 right@0.62', true], ['left@0.62 top-right bottom-right', true],
+    ['left@0.38 top-right bottom-right', false], ['left@0.38 right', false], ['top-left@0.38 bottom-left@0.38 right', false],
+    ['top-left@0.38 bottom-left@0.38 right@0.38', true], ['top-left@0.38 bottom-left right', false], ['left', false], ['left top-right', false],
+    ['left left', false], ['top-left bottom-right', false], ['-', false]]) {
+    assert.equal(tilesFillArea(tiles.split(' ').map(tile => {
+        const [side, split] = tile.split('@');
+        return side === '-' ? null : {side, split: split && Number(split)};
+    })), expected, `${tiles} ${expected ? 'fill' : 'leave part of'} the screen`);
+}
+{
+    const method = read('features/taskbar.js').match(/^    _screenFilled\([\s\S]*?^    }/m)[0];
+    const overview = {visible: false};
+    let workspace = 'first';
+    const {_screenFilled} = new Function('Main', 'global', 'tilesFillArea', `return {${method}};`)(
+        {overview}, {workspace_manager: {get_active_workspace: () => workspace}}, tilesFillArea);
+    const features = new Map();
+    const bar = {monitorIndex: 1, feature: {_extension: {_features: features}}};
+    const window = {minimized: false, get_monitor: () => 1, is_maximized: () => true, get_tile_match: () => null,
+        located_on_workspace: desk => desk === 'first', showing_on_its_workspace: () => true};
+    const windows = [window];
+    const solid = () => _screenFilled.call(bar, new Set(windows));
+    assert(solid(), 'an unminimized maximized window keeps its monitor’s bar solid');
+    overview.visible = true;
+    assert(!solid(), 'glass returns in the overview');
+    overview.visible = false;
+    workspace = 'second';
+    assert(!solid(), 'glass returns on a different desk');
+    workspace = 'first';
+    bar.monitorIndex = 0;
+    assert(!solid(), 'maximization on another monitor leaves glass on');
+    bar.monitorIndex = 1;
+    window.minimized = true;
+    assert(!solid(), 'minimized windows leave glass on');
+    window.minimized = false;
+    window.is_maximized = () => false;
+    assert(!solid(), 'a half tile leaves glass on');
+    const other = {...window};
+    windows.push(other);
+    assert(!solid(), 'two floating windows leave glass on');
+    window.get_tile_match = () => other;
+    assert(solid(), 'a stock side-by-side pair is solid with tiling off');
+    const sides = new Map([[window, 'left'], [other, 'right']]);
+    features.set('window-tiling', {getHeldTile: item => ({side: sides.get(item)})});
+    assert(solid(), 'two halves are solid');
+    sides.set(other, 'top-right');
+    assert(!solid(), 'a half and a quarter leave glass on');
+    sides.set(other, 'right');
+    other.minimized = true;
+    assert(!solid(), 'a minimized half leaves glass on');
+}
 {
     const osdPosition = read('features/osd.js').match(/^export function bottomOsdPosition\([\s\S]*?^}/m)[0];
     const Main = {sessionMode: {currentMode: 'user'}};
@@ -155,6 +206,75 @@ for (const [monitorScale, scale] of scales) {
 Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
 const source = read('features/taskbar.js');
 const taskbar = source.slice(source.indexOf('class Taskbar extends'), source.indexOf('export class TaskbarFeature'));
+{
+    const quiet = (actor, value) => {
+        actor.quiet = true;
+        actor.reactive = value;
+        actor.quiet = false;
+    };
+    const pillMethod = source.match(/^    setInteractive\(interactive\) \{\n        this\._interactive[\s\S]*?^    }/m)[0];
+    const input = taskbar.match(/^    _updateInput\([\s\S]*?^    }/m)[0];
+    const methods = new Function('setReactiveQuiet', `return {${pillMethod}, ${input}};`)(quiet);
+    class Button {
+        _reactive = true;
+        can_focus = true;
+        insensitive = false;
+        hover = false;
+        enterCount = 0;
+        restyles = 0;
+        hoverSyncs = 0;
+        active = true;
+
+        get reactive() { return this._reactive; }
+        set reactive(value) {
+            if (this._reactive === value)
+                return;
+            this._reactive = this.sensitive = this.enabled = value;
+            if (!this.quiet) {
+                this.insensitive = !value;
+                this.restyles++;
+                this.hover = this.enterCount > 0;
+            }
+        }
+        has_style_pseudo_class(name) { return name === 'insensitive' && this.insensitive; }
+        sync_hover() {
+            this.hover = this.enterCount > 0;
+            this.hoverSyncs++;
+        }
+    }
+    const launcher = new Button(), phone = new Button(), overflow = new Button();
+    const app = new Button(), title = new Button(), insensitive = new Button();
+    const deskPill = Object.assign(new Button(), {setInteractive: methods.setInteractive,
+        _syncInput() { this.can_focus = this._interactive; }, queueSnap() { this.snaps++; }, snaps: 0});
+    const bar = Object.assign(new Button(), {_updateInput: methods._updateInput,
+        launcher, phone, deskPill, _overflow: overflow, feature: {interactive: true},
+        _allButtons: () => [app, title, insensitive], _resetPointerInside() {}, syncPhone() {}});
+    insensitive.reactive = false; // A normal assignment, e.g. from app synchronization.
+    const quietButtons = [launcher, phone, overflow, app, title, deskPill];
+    for (const button of quietButtons)
+        button.hover = true;
+    bar.feature._startupPending = true;
+    bar._updateInput();
+    for (const button of quietButtons) {
+        assert.equal(button.restyles, 0, 'the input gate skips insensitive restyles');
+        assert(!button.reactive && !button.can_focus && !button.hover && !button.sensitive && !button.enabled);
+        assert(button.active && button.hoverSyncs === 1, 'the gate keeps press state and synchronizes hover once');
+    }
+    title._titleHiding = true;
+    for (const button of quietButtons)
+        button.enterCount = 1;
+    bar.feature._startupPending = false;
+    bar._updateInput();
+    for (const button of [launcher, phone, overflow, app, deskPill]) {
+        assert.equal(button.restyles, 0);
+        assert(button.reactive && button.can_focus && button.hover && button.sensitive && button.enabled);
+        assert(button.active && button.hoverSyncs === 2, 'a still pointer is recognized when input resumes');
+    }
+    assert(!title.reactive && !title.can_focus && title.hoverSyncs === 1, 'a fading title stays gated');
+    assert(insensitive.reactive && !insensitive.insensitive, 'normal reactivation clears the old pseudo-class');
+    assert.equal(insensitive.restyles, 2);
+    assert.equal(deskPill.snaps, 1, 'the disabled desk pill still queues its snap');
+}
 const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
 const appPlateSetup = source.match(/^        this\._iconPlate = new IconPlate[\s\S]*?(?=^        this\._plate =)/m)[0];
 const createAppPlate = new Function('IconPlate', `return function (bar, inOverflow) {
@@ -339,6 +459,18 @@ for (const [side, rtl] of [[false, false], [false, true], [true, false]]) {
     assert.deepEqual(bar._iconBounds(titleButton, true, false), rest, 'pixel phase uses the resting bounds');
     titleButton.translation_x = 0;
     assert.deepEqual(bar._iconBounds(titleButton, true), rest, 'minimize uses the resting bounds after the slide');
+    const entering = slot(10, 48, app);
+    Object.assign(entering.child, {_slotAnimating: true, _restLength: 149, _slot: entering,
+        get_preferred_width: titleButton.get_preferred_width, get_preferred_height: titleButton.get_preferred_height});
+    // The previous app's slot is still sliding away while the new slot and divider expand.
+    const leaving = slot(8, 48, app);
+    leaving.child._removing = true;
+    const growingDivider = {...slot(6, 48), _targetWidth: 32};
+    children.splice(2, 2, growingDivider, leaving, entering);
+    bar.row.get_preferred_width = () => [100, 100];
+    assert.deepEqual(bar.iconGeometry(entering.child, true, false), rest,
+        'a card uses the final centered slot before any allocation');
+    assert.notDeepEqual(bar.iconGeometry(entering.child, true), rest, 'the current row still has its animated size');
 }
 for (const scale of [1, 2]) {
     rowScale = scale;
@@ -620,7 +752,7 @@ for (const scale of [1, 2]) {
 }
 rowScale = 1;
 // Use the actual bounce frame, including its indicator sizing and edge direction.
-const bounce = ['_startBounce', '_stopBounce', '_finishBounce', '_restingIndicatorScale', 'syncFocus'].map(name =>
+const bounce = ['_startBounce', '_stopBounce', '_finishBounce', '_setIconTravel', '_restingIndicatorScale', 'syncFocus'].map(name =>
     source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
 const bounceSettings = {enable_animations: true, reducedMotion: 0};
 const makeFocusRing = new Function('St', 'Atk', 'Shell', 'GObject',
@@ -1160,7 +1292,7 @@ const insetMain = {panel: panelActor, sessionMode: {currentMode: 'user'}, layout
 const idleGLib = {PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 1, SOURCE_REMOVE: false,
     idle_add(_priority, callback) { idles.set(++idleId, callback); return idleId; }};
 const inset = new Function('isUserSession', 'Main', 'St', 'Clutter', 'GLib', 'global', `return {${featureMethods([
-    '_syncPanelInset', 'queuePanelInset', '_syncSession', 'queueApps',
+    '_syncPanelInset', 'queuePanelInset', '_syncSession', 'queueApps', '_runQueuedApps',
 ])}};`)(isUserSession, insetMain, testSt, {TextDirection: {RTL: 1}}, idleGLib, railGlobal);
 const flush = () => {
     const pending = [...idles.values()];

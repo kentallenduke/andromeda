@@ -7,17 +7,19 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import * as Config from 'resource:///org/gnome/Shell/Extensions/js/misc/config.js';
 
-import {CHROMIUM_FLATPAK_ID, parsePretend, runChecks} from './lib/compatibility.js';
+import {bootAnimationStatus, CHROMIUM_FLATPAK_ID, FIREWALL_FEATURES, firewallStatus, parsePretend,
+    runChecks} from './lib/compatibility.js';
 import {adminArgv, AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAccess, checkPolkitAction,
-    watchWifiDirectAccess, wifiDirectAccessAvailable, wifiDirectAllowed, wifiDirectCleanupPending, wifiDirectGrantPresent,
+    setupAdminStatus, watchWifiDirectAccess, wifiDirectAccessAvailable, wifiDirectAllowed, wifiDirectCleanupPending, wifiDirectGrantPresent,
     wifiDirectStatus, WIFI_DIRECT_MANUAL_INSTALL, WIFI_DIRECT_PACKAGE_REQUIRED, WIFI_DIRECT_TITLE} from './lib/adminHelper.js';
 import {snapAnimationScale} from './lib/animationScale.js';
+import {buttonSide, moveButtons} from './lib/buttonLayout.js';
 import {ICON_SHAPES, iconShapeOutline} from './lib/iconShapeGeometry.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
 import {installedGreeterDirectory} from './lib/greeterTheme.js';
-import {assistantIconFactory, bindRewriteAvailability, localModelRows} from './lib/localModelPreferences.js';
+import {assistantIconFactory, localModelRows} from './lib/localModelPreferences.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
-import {packageRemovalCommand, requestRestart, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
+import {packageRemovalCommand, requestRestart, restoredExtensionsNote, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
 import {createUninstallProgress} from './lib/uninstallProgress.js';
 import {readInstalledFlatpaks} from './lib/setupPackages.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, PhoneDevices} from './lib/phoneDevices.js';
@@ -32,10 +34,9 @@ import {PowerSaverWatch} from './lib/powerSaver.js';
 import {browserHostStatus} from './lib/browserHost.js';
 import {hasNautilusPython, installStash, stashInstalled, uninstallStash} from './lib/toteScripts.js';
 import {DEVELOPER_MODE_KEY, UpdatesPreferences} from './lib/updatePreferences.js';
+import {FirmwarePreferences} from './lib/firmwarePreferences.js';
 import {PublishPreferences} from './lib/publishPreferences.js';
-import {PromotionPreferences} from './lib/promotionPreferences.js';
 import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/ramblerHelper.js';
-import {deskSwitcherPlacement} from './lib/desksSettings.js';
 import {createClockPicker} from './lib/prefsClockPicker.js';
 import {resetAndromedaSettings} from './lib/settingsReset.js';
 import {collectSystemInfo, formatSystemInfo} from './lib/systemInfo.js';
@@ -44,7 +45,6 @@ import {hexFromArgb} from './lib/material-color-utilities/utils/string_utils.js'
 
 const AUTHOR = 'Kent Duke';
 const RELEASE_TAG = 'Nightly';
-const UX_FEEDBACK = 'Kent Duke, Justin W, Shane C, Brynn N, Kevin D and Kaden';
 const CORNER_ACTIONS = [
     ['none', 'None'], ['home', 'Home'], ['overview', 'Overview'],
     ['notifications', 'Notifications'], ['quick-settings', 'Quick settings'],
@@ -62,7 +62,9 @@ function ensureTagStyle() {
     tagProvider = new Gtk.CssProvider();
     tagProvider.load_from_string(`label.andromeda-tag {
         padding: 2px 8px; border-radius: 9999px; font-size: 0.75rem; font-weight: bold;
-        background: var(--accent-bg-color); color: var(--accent-fg-color); }`);
+        background: var(--accent-bg-color); color: var(--accent-fg-color); }
+        label.andromeda-tag.error {
+        background: var(--error-bg-color); color: var(--error-fg-color); }`);
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), tagProvider,
         Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
@@ -83,12 +85,13 @@ function ensureHueScaleStyle() {
         Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
-const tag = text => new Gtk.Label({label: text, valign: Gtk.Align.CENTER, css_classes: ['andromeda-tag']});
+const tag = (text, ...styles) => new Gtk.Label({label: text, valign: Gtk.Align.CENTER, css_classes: ['andromeda-tag', ...styles]});
 
 // GTK-only builders for extension preferences; this module never imports Shell.
 export class PreferencesPages {
     constructor({path, uuid, metadata, assistants}) {
         Object.assign(this, {path, uuid, metadata, assistants});
+        this._aboutFirmware = null;
     }
 
     createPreferencesPages(settings) {
@@ -125,9 +128,7 @@ export class PreferencesPages {
         return group;
     }
 
-    _choice(settings, key, title, subtitle, choices, {
-        readValue = () => settings.get_string(key), watchKeys = [],
-    } = {}) {
+    _choice(settings, key, title, subtitle, choices) {
         const row = new Adw.ComboRow({
             title,
             subtitle,
@@ -135,7 +136,7 @@ export class PreferencesPages {
         });
         let syncing = false;
         const sync = () => {
-            const current = readValue();
+            const current = settings.get_string(key);
             const selected = choices.findIndex(([value]) => value === current);
             if (selected < 0)
                 return;
@@ -144,11 +145,11 @@ export class PreferencesPages {
             syncing = false;
         };
         sync();
-        const ids = [key, ...watchKeys].map(setting => settings.connect(`changed::${setting}`, sync));
-        row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
+        const id = settings.connect(`changed::${key}`, sync);
+        row.connect('destroy', () => settings.disconnect(id));
         row.connect('notify::selected', () => {
             const value = choices[row.selected]?.[0];
-            if (!syncing && !this._uninstalling && value && value !== readValue())
+            if (!syncing && !this._uninstalling && value && value !== settings.get_string(key))
                 settings.set_string(key, value);
         });
         return row;
@@ -216,16 +217,10 @@ export class PreferencesPages {
         const setupId = settings.connect('changed::setup-stage', syncSetup);
         notice.connect('destroy', () => settings.disconnect(setupId));
         page.add(notice);
-        const deskSwitcher = this._choice(settings, 'desk-switcher-placement', 'Desk switcher',
-            'Where the current desktop and its arrows show',
-            [['taskbar', 'Taskbar'], ['top-bar', 'Top bar'], ['gnome', 'GNOME desk dots']],
-            {readValue: () => deskSwitcherPlacement(settings), watchKeys: ['desk-label-enabled']});
-        settings.bind('desks-enabled', deskSwitcher, 'sensitive', Gio.SettingsBindFlags.GET);
         page.add(this._group('Bar', [
             this._switch(settings, 'clock-left-weather', 'Weather in top bar'),
             this._switch(settings, 'glance-hide-details', 'Hide event details',
                 'Show only the time in the top bar and on the lock screen'),
-            deskSwitcher,
             this._switch(settings, 'status-icons-hide-volume', 'Hide volume icon',
                 'The volume slider stays in Quick Settings. A headset icon shows while headphones are connected'),
             this._switch(settings, 'media-chip-enabled', 'Media chip',
@@ -265,6 +260,8 @@ export class PreferencesPages {
                 'Including sounds apps choose'),
             this._switch(settings, 'dialog-sounds-enabled', 'Alert sounds',
                 'Prompts, permission requests and apps not responding'),
+            this._switch(settings, 'volume-sound-enabled', 'Volume change sound',
+                'Plays when you press a volume key or move a volume slider'),
             this._switch(settings, 'session-exit-sound', 'Sound when signing in and out',
                 'Play a sound when you sign in, sign out, restart or power off'),
         ]));
@@ -379,6 +376,10 @@ export class PreferencesPages {
         const page = new Adw.PreferencesPage({name: 'appearance', title: 'Appearance', icon_name: 'applications-graphics-symbolic'});
         page.add(this._createColorGroup(settings));
         page.add(this._createDarkThemeGroup(settings));
+        page.add(this._group('', [
+            this._switch(settings, 'frosted-glass-enabled', 'Frosted glass',
+                "Menus, panels and the taskbar blur what's behind them"),
+        ]));
         page.add(this._group('Desktop layout', [
             this._switch(settings, 'window-tiling-layout-picker', 'Layout picker',
                 'Drop a dragged window on a layout at the top of the screen'),
@@ -487,6 +488,46 @@ export class PreferencesPages {
         return this._group('Animations', [animations, row]);
     }
 
+    _windowButtonsRow() {
+        const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+        const key = 'button-layout';
+        const row = new Adw.ComboRow({title: 'Window buttons',
+            subtitle: 'Some apps that draw their own title bar keep their buttons on the right',
+            model: Gtk.StringList.new(['Right', 'Left'])});
+        const sides = ['right', 'left'];
+        let syncing = false;
+        const sync = () => {
+            syncing = true;
+            row.selected = sides.indexOf(buttonSide(settings.get_string(key)));
+            syncing = false;
+        };
+        const syncWritable = () => row.sensitive = settings.is_writable(key);
+        const changed = settings.connect(`changed::${key}`, sync);
+        const writable = settings.connect(`writable-changed::${key}`, syncWritable);
+        sync();
+        syncWritable();
+        const selected = row.connect('notify::selected', () => {
+            const side = sides[row.selected];
+            if (syncing || this._uninstalling || !side || !settings.is_writable(key))
+                return;
+            const layout = settings.get_string(key);
+            if (side === buttonSide(layout))
+                return;
+            const moved = moveButtons(layout, side);
+            if (side === 'right' && moved === settings.get_default_value(key).deep_unpack())
+                settings.reset(key);
+            else if (moved !== layout)
+                settings.set_string(key, moved);
+            sync();
+        });
+        row.connect('destroy', () => {
+            row.disconnect(selected);
+            settings.disconnect(changed);
+            settings.disconnect(writable);
+        });
+        return row;
+    }
+
     _createHomePage(settings) {
         const page = new Adw.PreferencesPage({name: 'home-screen', title: 'Home screen',
             icon_name: 'user-desktop-symbolic'});
@@ -551,6 +592,11 @@ export class PreferencesPages {
             this._iconShapeRow(settings),
             themedIcons,
             this._switch(settings, 'desktop-icon-labels', 'Icon labels', 'Show names below desktop icons'),
+        ]));
+        page.add(this._group('Windows', [
+            this._windowButtonsRow(),
+            this._choice(settings, 'minimize-effect', 'Minimize effect', 'How windows move to the taskbar',
+                [['shrink', 'Shrink'], ['magic-lamp', 'Magic Lamp']]),
         ]));
         page.add(this._group('Taskbar', [
             this._switch(settings, 'taskbar-always-show', 'Always show Taskbar',
@@ -633,9 +679,10 @@ export class PreferencesPages {
         };
         const bluetoothUnmapSignal = page.connect('unmap', stopBluetoothWatch);
         const wifiDirect = this.wifiDirectAccess = this._wifiDirectAccessRow(page, settings);
+        const firewall = this._firewallRow(page, settings);
         page.add(this._group('', [this._expander(settings, 'quick-share-enabled', 'Swoop Share',
             'Works with Quick Share on Android phones and Windows PCs, and with LocalSend on iPhone.',
-            [bluetooth]), wifiDirect.row]));
+            [bluetooth]), wifiDirect.row, firewall.row]));
         const expander = this._expander(settings, 'phone-enabled', 'Phone Link',
             'Battery and notifications from your Android phone', [
                 this._switch(settings, 'phone-files-enabled', "Show my phone's files in Files",
@@ -729,6 +776,7 @@ export class PreferencesPages {
         });
         this._phoneCleanup = () => {
             wifiDirect.destroy();
+            firewall.destroy();
             page.disconnect(bluetoothMapSignal);
             page.disconnect(bluetoothUnmapSignal);
             settings.disconnect(bluetoothWritableSignal);
@@ -740,6 +788,63 @@ export class PreferencesPages {
         };
         devices.enable().catch(error => console.warn(`andromeda: Phone Link preferences: ${error.message}`));
         return page;
+    }
+
+    _firewallRow(page, settings) {
+        const row = new Adw.ActionRow({title: 'Firewall', use_markup: false, visible: false});
+        const button = new Gtk.Button({label: 'Allow…', valign: Gtk.Align.CENTER});
+        row.add_suffix(button);
+        row.activatable_widget = button;
+        let pending = false;
+        let destroyed = false;
+        let error = '';
+        const refresh = () => {
+            if (destroyed || !page.get_mapped())
+                return [];
+            const {active, allowed} = firewallStatus();
+            const features = active && !this._checks.atomic
+                ? Object.entries({phone: 'phone-enabled', share: 'quick-share-enabled'})
+                    .filter(([key, setting]) => settings.get_boolean(setting) && !allowed.has(key))
+                    .map(([key]) => key) : [];
+            row.visible = features.length > 0;
+            row.sensitive = !pending;
+            if (row.visible) {
+                const names = features.map(key => FIREWALL_FEATURES[key]).join(' and ');
+                row.subtitle = error || `May block ${names}. Allowing opens it on every network, including public Wi-Fi.`;
+            }
+            return features;
+        };
+        const mapSignal = page.connect('map', refresh);
+        const signals = ['phone-enabled', 'quick-share-enabled'].map(key => settings.connect(`changed::${key}`, () => {
+            error = '';
+            refresh();
+        }));
+        const clickSignal = button.connect('clicked', async () => {
+            if (pending)
+                return;
+            const features = refresh();
+            if (!features.length)
+                return;
+            pending = true;
+            row.sensitive = false;
+            try {
+                await command(adminArgv(this.path, 'firewall-allow', ...features));
+                error = '';
+            } catch (failure) {
+                if (failure.exitStatus !== 126)
+                    error = failure.message;
+            } finally {
+                pending = false;
+                refresh();
+            }
+        });
+        return {row, destroy: () => {
+            destroyed = true;
+            page.disconnect(mapSignal);
+            for (const signal of signals)
+                settings.disconnect(signal);
+            button.disconnect(clickSignal);
+        }};
     }
 
     _wifiDirectAccessRow(page, settings) {
@@ -1041,8 +1146,6 @@ export class PreferencesPages {
         setup.add_suffix(runSetup);
         setup.activatable_widget = runSetup;
         const [assistant, ...local] = this._assistantRows(settings);
-        const rewrite = this._shortcut(settings, 'rewrite-shortcut', 'Rewrite selected text', 'rewrite-shortcut');
-        bindRewriteAvailability(settings, rewrite);
         const vision = this._visionDeviceRow(settings);
         for (const row of [shortcut, assistant, setup, vision]) {
             if (this._checks.magicAvailable) {
@@ -1057,7 +1160,7 @@ export class PreferencesPages {
             row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
             sync();
         }
-        return this._group('', [enabled, wiggle, sensitivity, shortcut, assistant, ...local, rewrite, setup, vision]);
+        return this._group('', [enabled, wiggle, sensitivity, shortcut, assistant, ...local, setup, vision]);
     }
 
     _assistantRows(settings) {
@@ -1215,22 +1318,30 @@ export class PreferencesPages {
     }
 
     closeAboutSubpage() {
-        this._aboutPromotion?.destroy();
-        this._aboutPromotion = null;
         this._aboutUpdates?.destroy();
         this._aboutUpdates = null;
+        this._aboutFirmware?.destroy();
+        this._aboutFirmware = null;
         this._aboutPublish?.destroy();
         this._aboutPublish = null;
     }
 
     whenAboutReady(section) {
-        if (section === 'promotion')
-            return this._aboutPromotion?.ready;
+        if (section === 'firmware')
+            return this._aboutFirmware?.ready;
         return section === 'updates' ? this._aboutUpdates?.ready : this._aboutPublish?.ready;
     }
 
-    reviewPromotion() {
-        this._aboutPromotion?.review();
+    openFirmwarePage() {
+        return this._aboutFirmware?.open();
+    }
+
+    closeFirmwarePage() {
+        this._aboutFirmware?.closePage();
+    }
+
+    refuseFirmwareClose() {
+        return this._aboutFirmware?.refuseClose() ?? false;
     }
 
     _createAboutPage() {
@@ -1257,8 +1368,8 @@ export class PreferencesPages {
         page.add(this._group('', [header]));
         this._aboutUpdates = new UpdatesPreferences(this.path, this._settings, this.metadata);
         page.add(this._aboutUpdates.group);
-        this._aboutPromotion = new PromotionPreferences(this._settings, this._aboutUpdates.access);
-        page.add(this._aboutPromotion.group);
+        this._aboutFirmware = new FirmwarePreferences(this._settings, tag);
+        page.add(this._aboutFirmware.group);
         const version = new Adw.ActionRow({title: 'Version', activatable: true,
             subtitle: this.metadata['version-name'] ?? String(this.metadata.version)});
         let count = 0;
@@ -1330,7 +1441,6 @@ export class PreferencesPages {
             rows.push(source);
         }
         page.add(this._group('Details', rows));
-        page.add(this._group('Credits', [new Adw.ActionRow({title: 'UX/UI feedback', subtitle: UX_FEEDBACK})]));
         page.add(this._createDeveloperGroup(this._settings));
         page.add(this._aboutPublish.group);
         page.add(this._createUninstallGroup(this._settings));
@@ -1563,8 +1673,11 @@ export class PreferencesPages {
             if (request.is_cancelled() || window !== button.get_root())
                 return;
             button.sensitive = true;
+            const restore = bootAnimationStatus().available
+                ? 'This restores stock GNOME, including the login screen and boot animation, and removes this extension.'
+                : 'This restores the stock GNOME login screen and removes this extension.';
             const dialog = new Adw.AlertDialog({heading: 'Uninstall Andromeda?',
-                body: `This restores stock GNOME, including the login screen and boot animation, and removes this extension. It also deletes your clipboard history, Stash pins, Glint sign-ins and downloaded models, and desk names. The files you pinned are not touched. This can't be undone.`});
+                body: `${restore} It also deletes your clipboard history, Stash pins, Glint sign-ins and downloaded models, and desk names. The files you pinned are not touched. This can't be undone.`});
             let removeChromium;
             if (chromiumInstalled) {
                 const profile = `${GLib.get_home_dir()}/.var/app/${CHROMIUM_FLATPAK_ID}/config/chromium/Default`;
@@ -1581,7 +1694,7 @@ export class PreferencesPages {
                     return;
                 // Updates share the About page: a running check or install could rewrite files Uninstall removes.
                 const updates = this._aboutUpdates;
-                if (updates?.pending) {
+                if (updates && (updates.pending || updates.checking)) {
                     const wait = new Adw.AlertDialog({heading: 'Wait for the update to finish',
                         body: 'Uninstall can start once Andromeda has finished checking for or installing an update.'});
                     wait.add_response('close', 'Close');
@@ -1591,8 +1704,7 @@ export class PreferencesPages {
                 }
                 row.subtitle = 'Uninstalling, this can take a minute…';
                 group.sensitive = false;
-                if (updates)
-                    updates.group.sensitive = false;
+                updates?.suspend();
                 this._uninstalling = true;
                 // Keep the preferences process alive until its cleanup has finished.
                 const closeId = window.connect('close-request', () => true);
@@ -1657,14 +1769,13 @@ export class PreferencesPages {
                     this._uninstalling = false;
                     row.subtitle = subtitle;
                     group.sensitive = true;
-                    if (updates)
-                        updates.group.sensitive = true;
+                    updates?.resume();
                     if (result.canceled)
                         return;
                 }
                 if (result.failures.length) {
                     const failed = new Adw.AlertDialog({heading: 'Uninstall could not finish',
-                        body: `These steps failed:\n${result.failures.join('\n')}\n\nYou can run Uninstall again.`});
+                        body: `These steps failed:\n${result.failures.join('\n')}\n\nYou can run Uninstall again.${restoredExtensionsNote(result.restoredExtensions)}`});
                     failed.add_response('close', 'Close');
                     failed.default_response = failed.close_response = 'close';
                     failed.present(window);
@@ -2120,7 +2231,7 @@ export class PreferencesPages {
         const installedMetadata = Gio.File.new_for_path(
             `/usr/share/gnome-shell/extensions/${this.uuid}/metadata.json`);
         const assets = installedGreeterDirectory(this._checks.layered);
-        const configured = () => GLib.file_test(keyFile, GLib.FileTest.IS_REGULAR) &&
+        const hasLoginFiles = () => GLib.file_test(keyFile, GLib.FileTest.IS_REGULAR) &&
             GLib.file_test(assets, GLib.FileTest.IS_DIR);
         const helperOwned = () => GLib.file_test(
             `/usr/share/gnome-shell/extensions/${this.uuid}/.andromeda-admin-copy`, GLib.FileTest.IS_REGULAR);
@@ -2157,7 +2268,7 @@ export class PreferencesPages {
         };
         const outdated = async cancellable => {
             try {
-                if (!configured() || !helperOwned())
+                if (!helperOwned())
                     return false;
                 const info = await io(installedMetadata, 'query_info_async', 'query_info_finish',
                     'time::modified', Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
@@ -2183,35 +2294,53 @@ export class PreferencesPages {
             subtitle: 'Configures the GDM login screen',
         });
         const update = new Gtk.Button({label: 'Update', valign: Gtk.Align.CENTER});
+        const remove = new Gtk.Button({label: 'Remove', valign: Gtk.Align.CENTER});
         install.add_suffix(update);
+        install.add_suffix(remove);
         const hideVolume = new Adw.SwitchRow({
             title: 'Hide volume icon',
             subtitle: 'On the login screen',
         });
         let busy = false;
-        const reflect = () => {
+        let configured = false;
+        const reflect = async () => {
             if (!alive)
                 return;
-            // Show what's actually configured, e.g. after a canceled password prompt.
             busy = true;
-            install.active = configured();
+            group.sensitive = false;
             update.visible = false;
-            install.subtitle = 'Configures the GDM login screen';
-            hideVolume.active = current('status-icons-hide-volume');
-            hideVolume.sensitive = install.active;
-            busy = false;
-            group.sensitive = true;
+            remove.visible = false;
             updateCheck?.cancel();
             const check = new Gio.Cancellable();
             updateCheck = check;
-            outdated(check).then(value => {
-                if (!alive || updateCheck !== check)
-                    return;
-                updateCheck = null;
-                update.visible = value;
-                install.subtitle = value ? 'The login screen copy is older than this version'
-                    : 'Configures the GDM login screen';
-            });
+            let status = null;
+            try {
+                status = await setupAdminStatus(this.path, check);
+            } catch (error) {
+                if (!check.is_cancelled() && error instanceof AdminHelperError)
+                    showHelperError(error);
+            }
+            if (!alive || updateCheck !== check)
+                return;
+            configured = status?.gdmConfigured === true;
+            // Older helpers reported only whether the login screen was configured.
+            const blocked = !configured && status !== null && (status.gdmFilesInstalled ?? hasLoginFiles());
+            install.active = configured;
+            install.subtitle = blocked
+                ? 'The GDM profile cannot load the Andromeda login settings'
+                : 'Configures the GDM login screen';
+            remove.visible = blocked;
+            hideVolume.active = current('status-icons-hide-volume');
+            hideVolume.sensitive = configured;
+            busy = false;
+            group.sensitive = true;
+            const needsUpdate = configured && await outdated(check);
+            if (!alive || updateCheck !== check)
+                return;
+            updateCheck = null;
+            update.visible = needsUpdate;
+            if (needsUpdate)
+                install.subtitle = 'The login screen copy is older than this version';
         };
         const run = async action => {
             if (busy)
@@ -2237,8 +2366,9 @@ export class PreferencesPages {
 
         reflect();
         update.connect('clicked', () => run('configure'));
+        remove.connect('clicked', () => run('remove'));
         install.connect('notify::active', () => {
-            if (install.active !== configured())
+            if (install.active !== configured)
                 run(install.active ? 'install' : 'remove');
         });
         hideVolume.connect('notify::active', () => {
@@ -2265,8 +2395,12 @@ function command(argv, captureOutput = false, cancellable = null) {
         proc.communicate_utf8_async(null, cancellable, (_source, result) => {
             try {
                 const [, stdout, stderr] = proc.communicate_utf8_finish(result);
-                if (!proc.get_successful())
-                    throw new Error(stderr?.trim() || 'The command failed');
+                if (!proc.get_successful()) {
+                    const error = new Error(stderr?.trim() || 'The command failed');
+                    if (proc.get_if_exited())
+                        error.exitStatus = proc.get_exit_status();
+                    throw error;
+                }
                 resolve(stdout);
             } catch (error) {
                 reject(error);

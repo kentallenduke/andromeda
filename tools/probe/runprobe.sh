@@ -18,11 +18,13 @@
 # PROBE_STEPS=largeText checks QS, date, desktop menu and hover preview text when factor != 1.
 # PROBE_STEPS=largeTextSurfaces checks mapped labels and text scaling across user surfaces when factor != 1.
 # PROBE_STEPS=widgetLargeText PROBE_TEXT_SCALE=1.5 MONITOR=2560x1600 checks widgets at default/minimum spans.
+# PROBE_MODE=firmware-updates saves N1 in both schemes on a private fwupd bus. Use PROBE_SCALE=1|1.6666667|2 and PROBE_TEXT_SCALE=1|1.25.
 # PROBE_STEPS=deskLabel saves rest/hover-arrow/last/open shots in both schemes; repeat with PROBE_TEXT_SCALE=1.25.
 # Use MONITOR=640x480 PROBE_SCALE=1 for the deskLabel card-aligned scroll fallback.
 # Use PROBE_STEPS=desksDrag,desksDragShots MONITOR=1024x768 PROBE_SCALE=1 for overview edge scrolling.
 # PROBE_STEPS=untrustedLauncher PROBE_MODE=shots checks launcher trust and saves launcher-*.png.
 # PROBE_STEPS=overviewSnap checks the half overview at PROBE_SCALE=1|1.6666667|2 and PROBE_TEXT_SCALE=1|1.5 on MONITOR=2560x1600.
+# PROBE_STEPS=snapLanding checks the release frame and cancellation before the picker opens.
 # PROBE_STEPS=snapAssist checks desktop snaps opening the half overview, keyboard pairing and suppression.
 # Use PROBE_SCALE=1|1.6666667|2 and PROBE_TEXT_SCALE=1|1.5 on MONITOR=2560x1600.
 # PROBE_STEPS=pixelShift PROBE_SCALE=1|2 checks OLED pixel shift with a synthetic detection result.
@@ -85,6 +87,7 @@
 # PROBE_SETUP_SWEEP=1 runs only setup at scales 1 and 1.667 on 2560x1600; add PROBE_MODE=shots for PNGs.
 # PROBE_MODE=screen-capture checks capture geometry, themes, settings, stock results and lifetime; saves capture-*.png.
 # PROBE_MODE=wallpaper-blur checks cache sharing, crop pixels, warm animations and teardown.
+# PROBE_MODE=frosted-glass-shots saves the live glass surfaces against the wallpaper in light and dark.
 # PROBE_MODE=notification-banners checks heads-up timing, hover, actions, tray alignment and dismissal with shots.
 # PROBE_MODE=notification-swipe traces a pointer-drag fly-out and the following card and tray resizing.
 # Run with MONITOR=2560x1600 and PROBE_SCALE=1, 1.6666667 or 2 to check the three scales.
@@ -96,17 +99,26 @@
 # PROBE_STEPS=lockClockFaces PROBE_MODE=shots saves lock-clock-<face>-<size>.png.
 # Repeat at MONITOR=2560x1600 with PROBE_SCALE=1|1.6666667|2, PROBE_TEXT_SCALE=1|1.5 and SCHEME=default|prefer-dark.
 # PROBE_BLUR_REDUCTION=8 tries eighth-size lock blur for screenshot comparison (default 4).
-# PROBE_MODE=gc-idle idles PERF_IDLE_SECS (60) then dumps the JS heap to <outdir>/heap.dump; PROBE_NO_ANDROMEDA=1 leaves Andromeda disabled
-# (compare with tools/perf/heapsum.py <with> <without>).
+# PROBE_MODE=gc-idle idles PERF_IDLE_SECS (60), logs a gc-idle: memory line before dumping the JS heap to <outdir>/heap.dump.
+# PROBE_NO_ANDROMEDA=1 leaves Andromeda disabled (compare heaps with tools/perf/heapsum.py <with> <without>).
 # PROBE_MODE=overview-perf uses PERF_DESKS (default 3), PERF_WINDOWS per desk (default 6)
 # and PERF_MAXIMIZE=1 for maximized fixtures (e.g. PERF_DESKS=1 PERF_WINDOWS=14).
 # PROBE_MODE=interaction-perf times input at 2560x1600@120 and scale 1.667 (PERF_DESKS=3, PERF_WINDOWS=4, PERF_REPS=5); PROBE_GJS_PROFILE=1 and PROBE_MUTTER_PROFILE=1 save Sysprof captures.
 # PROBE_MODE=scheme-switch times PERF_REPS (5) dark and light switches: prefer-dark/prefer-light write to the new theme, to all apply work and to 500 ms of quiet main loop; PERF_LOCKED=1 switches on the lock screen.
 # PROBE_NO_ANDROMEDA=1 measures stock GNOME. PROBE_NATIVE_PROFILE=1 records Shell stacks to native.perf.data and logs to native-perf.log.
 # perf report -i <outdir>/native.perf.data --sort symbol --stdio | head -60
+# PERF_SCENARIOS=window-maximize,overview-swipe-close runs only those interaction-perf scenarios.
+# PERF_LIGHT_OVERVIEW=1 turns on the light overview, whose top bar has dark ink.
+# PERF_SCENARIOS=bar-fade-flip PERF_DESKS=1 PERF_WINDOWS=1 MONITOR2=3840x2160 PROBE_SCALE2=1.5 checks the top bar's held fade on two monitors.
+# PERF_STILLS=<wallpaper file> with overview-swipe-close saves slowed-down stills of the closing overview instead of timing it.
 # PERF_SETTLE_MS sets the pause between interaction-perf repetitions (default 600 ms).
 # PERF_GC_PACING=0|1 switches GC pacing off or on in the isolated probe settings.
 # PERF_PSEUDO_COUNT=1 counts :first-child and :last-child moves per scenario and saves pseudo-count.json.
+# PERF_FIRST=search|drawer|quick-settings|date-menu|overview runs one first-use scenario.
+# PERF_FIRST_DELAY_MS is measured from startup-complete (default 30000).
+# PERF_SCENARIOS=freshNode measures 300 uncached theme nodes.
+# PROBE_HOME reuses an absolute isolated home; PROBE_KEYS overlays its settings keyfile.
+# PROBE_SHELL_ENV is a whitespace-separated list of assignments for gnome-shell.
 #
 # Never run gsettings for the sandbox: the dconf service is spawned with the real
 # environment and writes the user's real settings. Settings come from the keyfile below.
@@ -133,28 +145,62 @@ PY_SCALE
 OUT=$(realpath -m "$1")
 HERE=$(dirname "$(realpath "$0")")
 EXT=$(realpath "${2:-$HERE/../..}")
+persistent_home=
+if [ -n "${PROBE_HOME:-}" ]; then
+  [[ "$PROBE_HOME" = /* ]] || { echo 'PROBE_HOME must be absolute' >&2; exit 1; }
+  persistent_home=$(realpath -m -- "$PROBE_HOME")
+  passwd_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+  for real_home in "$(realpath -m -- "$HOME")" "$(realpath -m -- "${passwd_home:-$HOME}")"; do
+    if [[ "$real_home/" = "${persistent_home%/}/"* ]]; then
+      echo 'PROBE_HOME must be separate from the real home and its ancestors' >&2
+      exit 1
+    fi
+  done
+  if [[ "$persistent_home/" = "${OUT%/}/"* || "$OUT/" = "$persistent_home/"* ]]; then
+    echo 'PROBE_HOME and the output directory must be separate' >&2
+    exit 1
+  fi
+fi
+IFS=$' \t\n' read -r -d '' -a shell_env <<< "${PROBE_SHELL_ENV:-}" || true
+for assignment in "${shell_env[@]}"; do
+  if [[ ! "$assignment" =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZ_][ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789]*= ]]; then
+    echo 'PROBE_SHELL_ENV must contain whitespace-separated NAME=value assignments' >&2
+    exit 1
+  fi
+  name=${assignment%%=*}
+  case "$name" in
+    MALLOC_*|GLIBC_*|G_*|GJS_*|CLUTTER_*|COGL_*|MUTTER_*|MESA_*|LD_PRELOAD) ;;
+    *)
+      printf 'PROBE_SHELL_ENV does not allow %s\n' "$name" >&2
+      exit 1
+      ;;
+  esac
+done
+if [[ "${PROBE_STEPS:-}" =~ ^[[:space:]]*firmwareUpdates[[:space:]]*$ ]] &&
+   [[ "${PROBE_MODE:-}" =~ ^(shots)?$ ]]; then
+  PROBE_MODE=firmware-updates
+fi
+first_driver=
 if [ "${PROBE_MODE:-}" = interaction-perf ]; then
   MONITOR=${MONITOR:-2560x1600@120}
   PROBE_SCALE=${PROBE_SCALE:-1.6666667}
   PERF_WINDOWS=${PERF_WINDOWS:-4}
+  if [ -n "${PERF_FIRST:-}" ] || [ "${PERF_SCENARIOS:-}" = freshNode ]; then
+    first_driver=1
+    if [ -n "${PERF_FIRST:-}" ]; then
+      PROBE_MUTTER_PROFILE=${PROBE_MUTTER_PROFILE:-1}
+    fi
+  fi
 elif [ "${PROBE_MODE:-}" = quick-insert ]; then
   MONITOR=${MONITOR:-2560x1600}
   PROBE_SCALE=${PROBE_SCALE:-1.6666667}
 fi
-if [[ ",${PROBE_STEPS:-}," == *,overviewSnap,* || ",${PROBE_STEPS:-}," == *,snapAssist,* ]]; then
+if [[ ",${PROBE_STEPS:-}," == *,overviewSnap,* || ",${PROBE_STEPS:-}," == *,snapAssist,* || ",${PROBE_STEPS:-}," == *,snapLanding,* ]]; then
   MONITOR=${MONITOR:-2560x1600}
 fi
 PROBE_DATA_ENV=()
-if [ "${PROBE_MODE:-}" = app-override ]; then
-  mkdir -p "$OUT"
-  if [ -n "$(find "$OUT" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
-    echo 'app-override requires an empty output directory' >&2
-    exit 1
-  fi
-else
-  rm -rf "$OUT"; mkdir -p "$OUT"
-fi
 H= RT= PID= keep_home= interrupted= native_pid=
+firmware_pid= firmware_bus_pid=
 PROFILE_STATUS=0
 start_native() {
   local shell_pid reason=
@@ -254,29 +300,141 @@ stop_shell() {
 cleanup() {
   trap '' INT TERM
   stop_shell
+  for child in "$firmware_pid" "$firmware_bus_pid"; do
+    if [ -n "$child" ]; then
+      kill "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+    fi
+  done
   # Private-bus services can outlive the Shell or start their own sessions.
-  if [ -n "$H" ]; then
+  if [ -n "$persistent_home" ]; then
+    if [ -n "$RT" ]; then
+      # A run rejected by the lock has no runtime directory to reap.
+      python3 - "$RT" <<'PY_REAP'
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+runtime = os.fsencode(f'XDG_RUNTIME_DIR={sys.argv[1]}')
+for sig in (signal.SIGTERM, signal.SIGKILL):
+    found = False
+    for proc in Path('/proc').iterdir():
+        if proc.name.isdecimal():
+            try:
+                if proc.stat().st_uid == os.getuid() and runtime in (proc / 'environ').read_bytes().split(b'\0'):
+                    os.kill(int(proc.name), sig)
+                    found = True
+            except OSError:
+                pass
+    if not found:
+        break
+    if sig == signal.SIGTERM:
+        time.sleep(1)
+PY_REAP
+    fi
+  elif [ -n "$H" ]; then
+    # Without PROBE_HOME, H is set only after this run creates its temporary home.
     "$HERE/../reap-home.sh" "$H" --probe-out "$OUT" || true
   fi
   if [ -n "$RT" ]; then
     fusermount3 -u "$RT/doc" 2>/dev/null || true
   fi
-  if [ -z "$keep_home" ]; then
+  if [ -n "$persistent_home" ]; then
+    rm -rf -- "$RT" 2>/dev/null || true
+  elif [ -z "$keep_home" ]; then
     rm -rf -- "$H" "$RT" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
 trap 'interrupted=1; exit 130' INT
 trap 'interrupted=1; exit 143' TERM
-# Keep Shell caches and recordings beside the output (use a directory under $HOME).
-H=$(mktemp -d "$OUT/probe-home.XXXX")
+# Keep Shell caches and recordings beside the output by default (use a directory under $HOME).
+seed_home=1
+if [ -n "$persistent_home" ]; then
+  H=$persistent_home
+  mkdir -p -m 700 -- "$H"
+  exec {probe_home_fd}<"$H"
+  flock -n "$probe_home_fd" || { echo 'PROBE_HOME is already in use' >&2; exit 1; }
+  if [ -n "$(find "$H" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+    seed_home=
+  fi
+fi
+if [ "${PROBE_MODE:-}" = app-override ]; then
+  mkdir -p "$OUT"
+  if [ -n "$(find "$OUT" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+    echo 'app-override requires an empty output directory' >&2
+    exit 1
+  fi
+else
+  rm -rf "$OUT"; mkdir -p "$OUT"
+fi
+if [ -z "$persistent_home" ]; then
+  H=$(mktemp -d "$OUT/probe-home.XXXX")
+fi
 # Keep the runtime dir short: the Wayland socket path must stay under 108 bytes.
 RT=$(mktemp -d /tmp/probe-r.XXXX); chmod 700 "$RT"
-mkdir -p "$H/.local/share/gnome-shell/extensions" "$H/.local/share/applications" "$H/.config/glib-2.0/settings" "$H/.cache" "$H/tmp" "$H/Downloads"
+# Refresh the checkout link with the reusable home's lock still held.
+extensions="$H/.local/share/gnome-shell/extensions"
+mkdir -p "$extensions"
+ln -sfnT -- "$EXT" "$extensions/andromeda@kent"
+ln -sfnT -- "$HERE/probe-ext" "$extensions/probe@kent"
+checkout_commit=$(git -C "$EXT" rev-parse --verify HEAD 2>/dev/null) || checkout_commit=unknown
+printf 'checkout: path=%s commit=%s\n' "$EXT" "$checkout_commit" >> "$OUT/log.txt"
+if [ -n "$seed_home" ]; then
+  mkdir -p "$H/.local/share/applications" "$H/.config/glib-2.0/settings" "$H/.cache" "$H/tmp" "$H/Downloads"
+fi
+# Settings windows opened by a probe must not reach the real fwupd.
+FIRMWARE_ENV=(FWUPD_DBUS_SOCKET=unix:path=/nonexistent/andromeda-no-fwupd)
+PROBE_PATH=/usr/bin:/bin
+if [ "${PROBE_MODE:-}" = firmware-updates ]; then
+  cat > "$RT/firmware-bus.conf" <<BUS
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$RT/firmware-bus</listen>
+  <policy context="default">
+    <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
+  </policy>
+</busconfig>
+BUS
+  dbus-daemon --config-file="$RT/firmware-bus.conf" --nofork --print-address=1 > "$RT/firmware-address" &
+  firmware_bus_pid=$!
+  for _ in $(seq 1 50); do
+    [ -s "$RT/firmware-address" ] && break
+    sleep 0.1
+  done
+  read -r firmware_address < "$RT/firmware-address"
+  [[ "$firmware_address" == "unix:path=$RT/firmware-bus,guid="* ]]
+  DBUS_SYSTEM_BUS_ADDRESS="$firmware_address" TMPDIR="$H/tmp" python3 "$EXT/tools/fake-fwupd.py" > "$OUT/fake-fwupd.log" 2>&1 &
+  firmware_pid=$!
+  gdbus wait --address "$firmware_address" --timeout 5 org.freedesktop.fwupd
+  FIRMWARE_ENV+=("PROBE_FIRMWARE_BUS=$firmware_address")
+  mkdir "$RT/firmware-bin"
+  cat > "$RT/firmware-bin/fwupdmgr" <<'STUB'
+#!/bin/sh
+set -eu
+read -r address < "$XDG_RUNTIME_DIR/firmware-address"
+printf '%s\n' "$*" >> "$PROBE_OUT/firmware-refresh.log"
+exec gdbus call --address "$address" --dest org.freedesktop.fwupd --object-path / \
+  --method org.andromeda.FakeFwupd.EmitChanged
+STUB
+  chmod +x "$RT/firmware-bin/fwupdmgr"
+  PROBE_PATH="$RT/firmware-bin:$PROBE_PATH"
+fi
+if [ -n "$seed_home" ]; then
+if [ "${PROBE_MODE:-}" = firmware-updates ]; then
+  cat > "$H/.local/share/applications/org.gnome.Software.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Software
+Exec=/usr/bin/true
+Icon=org.gnome.Software
+NoDisplay=true
+DESKTOP
+fi
 printf 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n' > "$H/.config/user-dirs.dirs"
 # Fixture directories (GLib.dir_make_tmp) share HOME's filesystem, so trash works wherever <outdir> is.
-ln -s "$EXT" "$H/.local/share/gnome-shell/extensions/andromeda@kent"
-ln -s "$HERE/probe-ext" "$H/.local/share/gnome-shell/extensions/probe@kent"
 if [[ "${SESSION_MODE:-user}" = user &&
       ( "${PROBE_STEPS:-}" =~ (^|,)[[:space:]]*taskbarPressSquish[[:space:]]*(,|$) ||
         ( -z "${PROBE_STEPS:-}" && "${PROBE_MODE:-}" =~ ^(shots|taskbar)?$ ) ) ]]; then
@@ -344,7 +502,10 @@ JS
     printf '[Desktop Entry]\nHidden=true\n' > "$H/.local/share/applications/$id.desktop"
   done
 fi
-if [ "${PROBE_MODE:-}" = interaction-perf ]; then
+if [ -n "$first_driver" ]; then
+  # A reused home can hold the 96 drawer fixtures of an ordinary run; they change the first results.
+  rm -f -- "$H/.local/share/applications"/org.probe.{Drawer*,PerfGroup}.desktop
+elif [ "${PROBE_MODE:-}" = interaction-perf ]; then
   # Ensure the drawer can scroll even on a host with few installed apps.
   for i in $(seq -w 1 96); do
     cat > "$H/.local/share/applications/org.probe.Drawer$i.desktop" <<DESKTOP
@@ -365,7 +526,6 @@ Icon=utilities-terminal
 DESKTOP
 fi
 if [ "${PROBE_MODE:-}" = app-override ]; then
-  PROBE_DATA_ENV=("XDG_DATA_DIRS=$H/app-system:/usr/local/share:/usr/share")
   mkdir -p "$H/app-system/applications" "$H/.local/share/andromeda/app-icons"
   cp "$HERE/fixtures/app-override.png" "$H/.local/share/andromeda/app-icons/probe.png"
   cat > "$H/app-system/applications/org.probe.AppOverride.desktop" <<'DESKTOP'
@@ -377,8 +537,6 @@ Icon=utilities-terminal
 DESKTOP
 fi
 if [ "${PROBE_MODE:-}" = app-menu ]; then
-  PROBE_DATA_ENV=("XDG_DATA_DIRS=$H/app-system:/usr/local/share:/usr/share"
-    "ANDROMEDA_UNINSTALL_FAKE_APPS=org.probe.AppMenu.desktop:package")
   mkdir -p "$H/app-system/applications"
   source_entry="$H/app-system/applications/org.probe.AppMenu.desktop"
   for entry in "$source_entry" "$H/.local/share/applications/org.probe.AppMenu.desktop"; do
@@ -411,6 +569,7 @@ Exec=/usr/bin/true
 Icon=phone-symbolic
 NoDisplay=true
 DESKTOP
+fi
 # These desktop IDs shadow installed apps only inside the throwaway profile. One
 # bus-activated service exports four independent SearchProvider2 object paths.
 if [ -z "${PROBE_MODE:-}" ] || [ "${PROBE_MODE:-}" = quick-insert ] || [ "${PROBE_MODE:-}" = performance ] || [ "${PROBE_MODE:-}" = shots ]; then
@@ -422,11 +581,19 @@ Name=org.gnome.Andromeda.QuickInsertProvider
 Exec=/usr/bin/gjs -m "$HERE/quick-insert-provider.js" "$OUT/quick-insert-provider.json"
 SERVICE
 fi
+if [ "${PROBE_MODE:-}" = app-override ] || [ "${PROBE_MODE:-}" = app-menu ]; then
+  PROBE_DATA_ENV=("XDG_DATA_DIRS=$H/app-system:/usr/local/share:/usr/share")
+  if [ "$PROBE_MODE" = app-menu ]; then
+    PROBE_DATA_ENV+=("ANDROMEDA_UNINSTALL_FAKE_APPS=org.probe.AppMenu.desktop:package")
+  fi
+fi
 PROBE_EXTENSIONS="['probe@kent', 'andromeda@kent']"
 WALLSHADER_SOURCE="$HOME/.local/share/gnome-shell/extensions/wallshader@wallshader.github.io"
 # Opt-in (PROBE_WALLSHADER=1): its live shader wallpaper slows the shell and skews timing checks.
 if [ "${PROBE_WALLSHADER:-}" = 1 ] && [ -d "$WALLSHADER_SOURCE" ]; then
-  ln -s "$WALLSHADER_SOURCE" "$H/.local/share/gnome-shell/extensions/wallshader@wallshader.github.io"
+  if [ -n "$seed_home" ]; then
+    ln -s "$WALLSHADER_SOURCE" "$H/.local/share/gnome-shell/extensions/wallshader@wallshader.github.io"
+  fi
   PROBE_EXTENSIONS="['probe@kent', 'andromeda@kent', 'wallshader@wallshader.github.io']"
 fi
 if [ "${PROBE_LATE_ENABLE:-}" = 1 ] || [ "${PROBE_NO_ANDROMEDA:-}" = 1 ]; then
@@ -434,11 +601,32 @@ if [ "${PROBE_LATE_ENABLE:-}" = 1 ] || [ "${PROBE_NO_ANDROMEDA:-}" = 1 ]; then
 fi
 if [ "${SESSION_MODE:-}" = gdm ]; then
   # Sorts before andromeda@kent: records frames probe@kent is too late to see.
-  ln -s "$HERE/gdm-watch-ext" "$H/.local/share/gnome-shell/extensions/aa-gdm-watch@kent"
+  if [ -n "$seed_home" ]; then
+    ln -s "$HERE/gdm-watch-ext" "$H/.local/share/gnome-shell/extensions/aa-gdm-watch@kent"
+  fi
   PROBE_EXTENSIONS="['aa-gdm-watch@kent', ${PROBE_EXTENSIONS#[}"
 fi
+if [ -n "$first_driver" ]; then
+  # Bypass the ordinary driver's startup waits and fixture setup.
+  first_extension="$RT/data/gnome-shell/extensions/probe-first@kent"
+  mkdir -p "$first_extension"
+  # Shell loads extensions with more session modes first, even across data directories.
+  sed -e 's/"probe@kent"/"probe-first@kent"/' -e '/"session-modes": \[/a\    "restrictive",' \
+    "$HERE/probe-ext/metadata.json" > "$first_extension/metadata.json"
+  ln -s "$HERE/probe-ext/interactionPerf.js" "$first_extension/extension.js"
+  PROBE_DATA_ENV=("XDG_DATA_DIRS=$RT/data:/usr/local/share:/usr/share")
+  PROBE_EXTENSIONS=${PROBE_EXTENSIONS/probe@kent/probe-first@kent}
+fi
 glib-compile-schemas "$EXT/schemas"
-cat > "$H/.config/glib-2.0/settings/keyfile" <<KF
+keyfile="$H/.config/glib-2.0/settings/keyfile"
+if [ -n "${PROBE_KEYS:-}" ] || [ -n "$persistent_home" ]; then
+  keyfile="$RT/keyfile"
+fi
+drawer_enabled=false
+if [ -n "$first_driver" ] && [ "${PROBE_NO_ANDROMEDA:-}" != 1 ]; then
+  drawer_enabled=true
+fi
+cat > "$keyfile" <<KF
 [org/gnome/shell]
 # Start the driver first so disabling Andromeda cannot rebase the driver.
 enabled-extensions=$PROBE_EXTENSIONS
@@ -452,10 +640,11 @@ text-scaling-factor=$PROBE_TEXT_SCALE
 [org/gnome/desktop/screensaver]
 lock-enabled=true
 [org/gnome/shell/extensions/andromeda]
+firmware-updates-enabled=false
 # The default sunset schedule would turn SCHEME=default dark at night; the darkTheme step sets its own.
 dark-theme-schedule='none'
 taskbar-enabled=true
-app-drawer-enabled=false
+app-drawer-enabled=$drawer_enabled
 desks-enabled=true
 magic-pointer-vision-device='off'
 # The default 1366x768 output is compact under Automatic (spec 123); steps that check the normal bars keep
@@ -463,17 +652,32 @@ magic-pointer-vision-device='off'
 bar-size='${PROBE_BAR_SIZE:-normal}'
 KF
 if [ -n "$GC_PACING" ]; then
-  echo "gc-pacing-enabled=$GC_PACING" >> "$H/.config/glib-2.0/settings/keyfile"
+  echo "gc-pacing-enabled=$GC_PACING" >> "$keyfile"
 fi
 SETUP_ENV=()
 if [ "${PROBE_MODE:-}" = setup ]; then
   SETUP_ENV+=(ANDROMEDA_SETUP_DRY_RUN=1)
 else
-  echo "setup-stage='finished'" >> "$H/.config/glib-2.0/settings/keyfile"
-  # A finished setup with no saved version reads as an update: keep the startup update notice
-  # (spec 95 Rev 6) out of every run. The updateNotice step sets its own version.
-  version_name=$(sed -n 's/^ *"version-name": *"\([^"]*\)".*/\1/p' "$EXT/metadata.json")
-  echo "last-run-version='$version_name'" >> "$H/.config/glib-2.0/settings/keyfile"
+  echo "setup-stage='finished'" >> "$keyfile"
+  # Keep the startup update notice out of probe runs. The update notice steps set their own builds.
+  python3 - "$EXT" <<'PY_BUILD' >> "$keyfile"
+import json
+from pathlib import Path
+import re
+import sys
+
+extension = Path(sys.argv[1])
+metadata = json.loads((extension / 'metadata.json').read_text())
+version = str(metadata.get('version-name', metadata.get('version', '')))
+try:
+    info = json.loads((extension / 'build-info.json').read_text())
+    commit = info.get('commit') if isinstance(info, dict) else None
+except (OSError, ValueError):
+    commit = None
+if version and isinstance(commit, str) and re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}', commit):
+    version = f'{version} {commit}'
+print(f'last-run-version={json.dumps(version, ensure_ascii=False)}')
+PY_BUILD
 fi
 for name in ANDROMEDA_PRETEND ANDROMEDA_SETUP_DRY_RUN_FAIL; do
   if [ -n "${!name:-}" ]; then
@@ -482,7 +686,7 @@ for name in ANDROMEDA_PRETEND ANDROMEDA_SETUP_DRY_RUN_FAIL; do
 done
 if [ "${PROBE_MODE:-}" = interaction-perf ] && [ "${PROBE_NO_ANDROMEDA:-}" = 1 ]; then
   # Match Andromeda's window switcher on the current workspace.
-  cat >> "$H/.config/glib-2.0/settings/keyfile" <<'KF'
+  cat >> "$keyfile" <<'KF'
 [org/gnome/desktop/wm/keybindings]
 switch-applications=@as []
 switch-applications-backward=@as []
@@ -493,7 +697,7 @@ current-workspace-only=true
 KF
 elif [ "${PROBE_MODE:-}" = interaction-perf ]; then
   # Super alone belongs to the app drawer in this mode.
-  cat >> "$H/.config/glib-2.0/settings/keyfile" <<'KF'
+  cat >> "$keyfile" <<'KF'
 [org/gnome/shell/keybindings]
 toggle-overview=['<Super>o']
 KF
@@ -510,11 +714,15 @@ GREETER_TEST=
 GREETER_DIR="$H/greeter-missing"
 GREETER_LIVE_DIR="$H/greeter-live"
 GREETER_USERS_DIR="$H/greeter-users"
-mkdir -p "$GREETER_LIVE_DIR" "$GREETER_USERS_DIR"
+if [ -n "$seed_home" ]; then
+  mkdir -p "$GREETER_LIVE_DIR" "$GREETER_USERS_DIR"
+fi
 if [ "${SESSION_MODE:-user}" = gdm ]; then
   GREETER_TEST=1
   if [ "${PROBE_GREETER_ASSETS:-}" = 1 ]; then
     GREETER_DIR="$H/greeter-fixture"
+  fi
+  if [ "${PROBE_GREETER_ASSETS:-}" = 1 ] && [ -n "$seed_home" ]; then
     mkdir -p "$GREETER_DIR"
     cat > "$GREETER_DIR/palette.json" <<'JSON'
 {"version":1,"primary":"#c5ce8c","onPrimary":"#2d340d","onSurface":"#e4e7c9","onSurfaceVariant":"#c6c9b1","surfaceContainerHigh":"#35382a","error":"#ffb4ab"}
@@ -523,7 +731,7 @@ JSON
     printf 'P3\n2 2\n255\n60 80 40 120 130 70\n40 55 30 90 100 50\n' > "$GREETER_DIR/wallpaper"
   fi
 fi
-if [ "${SESSION_MODE:-user}" = gdm ] && { [ "${PROBE_GREETER_ASSETS:-}" = 1 ] || [ "${PROBE_GREETER_LIVE_ASSETS:-}" = 1 ]; }; then
+if [ -n "$seed_home" ] && [ "${SESSION_MODE:-user}" = gdm ] && { [ "${PROBE_GREETER_ASSETS:-}" = 1 ] || [ "${PROBE_GREETER_LIVE_ASSETS:-}" = 1 ]; }; then
   cat > "$GREETER_LIVE_DIR/palette.json" <<'JSON'
 {"version":1,"primary":"#c5ce8c","onPrimary":"#2d340d","onSurface":"#e4e7c9","onSurfaceVariant":"#c6c9b1","surfaceContainerHigh":"#35382a","error":"#ffb4ab"}
 JSON
@@ -534,17 +742,17 @@ JPEG
   cp "$GREETER_LIVE_DIR/cover.jpg" "$GREETER_LIVE_DIR/wallpaper"
 fi
 # PROBE_GREETER_THEME=<dir> copies a real palette.json, wallpaper and cover.jpg into the live directory.
-if [ "${SESSION_MODE:-user}" = gdm ] && [ -n "${PROBE_GREETER_THEME:-}" ]; then
+if [ -n "$seed_home" ] && [ "${SESSION_MODE:-user}" = gdm ] && [ -n "${PROBE_GREETER_THEME:-}" ]; then
   cp "$PROBE_GREETER_THEME"/. -r "$GREETER_LIVE_DIR"/
 fi
 # PROBE_MOTION_TRACE=1 records motion-trace marks (e.g. details.close-phase) during a normal run.
 if [ "${PROBE_MOTION_TRACE:-}" = 1 ] && [ "${PROBE_MODE:-}" != motion ] && [ "${PROBE_MODE:-}" != drawer-motion ]; then
-  cat >> "$H/.config/glib-2.0/settings/keyfile" <<KF
+  cat >> "$keyfile" <<KF
 debug-motion-trace=true
 KF
 fi
 if [ "${PROBE_MODE:-}" = motion ] || [ "${PROBE_MODE:-}" = drawer-motion ]; then
-  cat >> "$H/.config/glib-2.0/settings/keyfile" <<KF
+  cat >> "$keyfile" <<KF
 debug-motion-trace=true
 KF
   LIMIT=${PROBE_LIMIT:-420}
@@ -558,7 +766,10 @@ if [ "${SESSION_MODE:-user}" = gdm ] && [ "${PROBE_SCALE:-1}" != 1 ]; then
   MONITOR=${MONITOR:-2560x1600}
 fi
 MUTTER_SETTINGS=()
-if [ "${PROBE_SCALE:-1}" != 1 ] || { { [ "${PROBE_SETUP_SWEEP:-}" = 1 ] || [ "${PROBE_MODE:-}" = drawer-search ]; } && [ "${SESSION_MODE:-user}" = user ]; }; then
+# The first-use monitors.xml uses logical layout at every scale.
+if [ "${PROBE_SCALE:-1}" != 1 ] ||
+   { [ -n "$first_driver" ] && { [ -n "${PERF_FIRST:-}" ] || [ "${PROBE_SCALE2:-1}" != 1 ]; }; } ||
+   { { [ "${PROBE_SETUP_SWEEP:-}" = 1 ] || [ "${PROBE_MODE:-}" = drawer-search ]; } && [ "${SESSION_MODE:-user}" = user ]; }; then
   MUTTER_SETTINGS+=("experimental-features=['scale-monitor-framebuffer']")
 fi
 if [ "${PROBE_MODE:-}" = interaction-perf ]; then
@@ -566,7 +777,64 @@ if [ "${PROBE_MODE:-}" = interaction-perf ]; then
   MUTTER_SETTINGS+=(edge-tiling=true dynamic-workspaces=false)
 fi
 if [ "${#MUTTER_SETTINGS[@]}" -gt 0 ]; then
-  printf '%s\n' '[org/gnome/mutter]' "${MUTTER_SETTINGS[@]}" >> "$H/.config/glib-2.0/settings/keyfile"
+  printf '%s\n' '[org/gnome/mutter]' "${MUTTER_SETTINGS[@]}" >> "$keyfile"
+fi
+if [ "$keyfile" = "$RT/keyfile" ]; then
+  /usr/bin/python3 - "$keyfile" "${PROBE_KEYS:-}" "$H/.config/glib-2.0/settings/keyfile" <<'PY_KEYS'
+import sys
+from gi.repository import GLib
+
+seed, overlay, destination = sys.argv[1:]
+settings = GLib.KeyFile()
+settings.load_from_file(seed, GLib.KeyFileFlags.KEEP_COMMENTS)
+if overlay:
+    fragment = GLib.KeyFile()
+    fragment.load_from_file(overlay, GLib.KeyFileFlags.NONE)
+    for group in fragment.get_groups()[0]:
+        for key in fragment.get_keys(group)[0]:
+            settings.set_value(group, key, fragment.get_value(group, key))
+settings.save_to_file(destination)
+PY_KEYS
+fi
+if [ -n "$first_driver" ] && { [ -n "${PERF_FIRST:-}" ] ||
+     { [ -n "$seed_home" ] && { [ "$PROBE_SCALE" != 1 ] || [ "${PROBE_SCALE2:-1}" != 1 ]; }; }; }; then
+  # Use the saved configuration at startup. Applying DisplayConfig later restyles the Shell.
+  python3 - "$H/.config/monitors.xml" "$MONITOR" "$PROBE_SCALE" "${MONITOR2:-}" "${PROBE_SCALE2:-1}" <<'PY_MONITORS'
+import re
+import sys
+from xml.etree import ElementTree as ET
+
+destination, monitor, scale, second, second_scale = sys.argv[1:]
+monitors = ET.Element('monitors', version='2')
+config = ET.SubElement(monitors, 'configuration')
+ET.SubElement(config, 'layoutmode').text = 'logical'
+x = 0
+for index, (size, factor) in enumerate(((monitor, scale), (second, second_scale))):
+    if not size:
+        continue
+    match = re.fullmatch(r'([1-9]\d*)x([1-9]\d*)(?:@([\d.]+))?', size)
+    if not match:
+        sys.exit(f'Invalid virtual monitor size {size}')
+    width, height = map(int, match.groups()[:2])
+    logical_width = round(width / float(factor))
+    if logical_width <= 0 or height * logical_width % width:
+        sys.exit(f'Scale {factor} does not give whole logical dimensions for {size}')
+    logical = ET.SubElement(config, 'logicalmonitor')
+    for tag, value in (('x', x), ('y', 0), ('scale', repr(width / logical_width))):
+        ET.SubElement(logical, tag).text = str(value)
+    if index == 0:
+        ET.SubElement(logical, 'primary').text = 'yes'
+    output = ET.SubElement(logical, 'monitor')
+    spec = ET.SubElement(output, 'monitorspec')
+    for tag, value in (('connector', f'Meta-{index}'), ('vendor', 'MetaVendor'),
+                       ('product', 'MetaVirtualMonitor'), ('serial', f'0x{index:02x}')):
+        ET.SubElement(spec, tag).text = value
+    mode = ET.SubElement(output, 'mode')
+    for tag, value in (('width', width), ('height', height), ('rate', match[3] or '60')):
+        ET.SubElement(mode, tag).text = str(value)
+    x += logical_width
+ET.ElementTree(monitors).write(destination)
+PY_MONITORS
 fi
 MONITOR_ENV=()
 if [ -n "${MUTTER_DEBUG_DUMMY_MONITOR_SCALES:-}" ]; then
@@ -578,9 +846,10 @@ if [ -n "${MONITOR2:-}" ]; then
 fi
 # Dictation probe text; kept in a variable because an apostrophe inside "${VAR-default}" breaks parsing.
 RAMBLER_FAKE_DEFAULT="So let's meet on Thursday."
-env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/.local/share" XDG_CACHE_HOME="$H/.cache" \
-  "${PROBE_DATA_ENV[@]}" \
-  XDG_RUNTIME_DIR="$RT" GSETTINGS_BACKEND=keyfile PATH=/usr/bin:/bin PROBE_OUT="$OUT" PROBE_MODE="$PROBE_MODE" \
+# GTK clients use the Shell's own text input, as in a real GNOME session. Here an installed ibus-gtk4 wins otherwise.
+env -i GTK_IM_MODULE=${PROBE_GTK_IM:-wayland} HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/.local/share" XDG_CACHE_HOME="$H/.cache" \
+  "${PROBE_DATA_ENV[@]}" "${FIRMWARE_ENV[@]}" \
+  XDG_RUNTIME_DIR="$RT" GSETTINGS_BACKEND=keyfile PATH="$PROBE_PATH" PROBE_OUT="$OUT" PROBE_MODE="$PROBE_MODE" \
   PROBE_SOFTWARE_RENDERER="${PROBE_SOFTWARE_RENDERER:-}" PROBE_COGL_DEBUG="${PROBE_COGL_DEBUG:-}" \
   USER="$USER" LANG="${PROBE_LANG:-en_US.UTF-8}" ${CLUTTER_TEXT_DIRECTION:+CLUTTER_TEXT_DIRECTION="$CLUTTER_TEXT_DIRECTION"} PROBE_SESSION="${SESSION_MODE:-user}" PROBE_GREETER_THEME="${PROBE_GREETER_THEME:-}" PROBE_LATE_ENABLE="${PROBE_LATE_ENABLE:-}" PROBE_APPS="${PROBE_APPS:-}" PROBE_SCALE="${PROBE_SCALE:-1}" PROBE_CONTINUE="${PROBE_CONTINUE:-}" PROBE_STEPS="${PROBE_STEPS:-}" PROBE_SKIP="${PROBE_SKIP:-}" \
   PROBE_SCALE2="${PROBE_SCALE2:-1}" PROBE_TEXT_SCALE="$PROBE_TEXT_SCALE" PROBE_TASKBAR_IDLE_TRACE="${PROBE_TASKBAR_IDLE_TRACE:-}" \
@@ -591,6 +860,9 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
   PROBE_BLUR_REDUCTION="${PROBE_BLUR_REDUCTION:-4}" PROBE_SETUP_SWEEP="${PROBE_SETUP_SWEEP:-}" PROBE_EXIT_SHIFT="${PROBE_EXIT_SHIFT:-}" PROBE_ENTRY_REPEAT="${PROBE_ENTRY_REPEAT:-}" \
   PERF_DESKS="${PERF_DESKS:-3}" PERF_WINDOWS="${PERF_WINDOWS:-6}" PERF_MAXIMIZE="${PERF_MAXIMIZE:-0}" PERF_REPS="${PERF_REPS:-5}" \
   PERF_SETTLE_MS="${PERF_SETTLE_MS:-600}" PERF_PSEUDO_COUNT="${PERF_PSEUDO_COUNT:-}" PERF_LOCKED="${PERF_LOCKED:-}" \
+  ${PERF_SCENARIOS:+PERF_SCENARIOS="$PERF_SCENARIOS"} PERF_LIGHT_OVERVIEW="${PERF_LIGHT_OVERVIEW:-}" PERF_STILLS="${PERF_STILLS:-}" \
+  PERF_FIRST="${PERF_FIRST:-}" PERF_FIRST_DELAY_MS="${PERF_FIRST_DELAY_MS:-}" \
+  MEM39_WALLS="${MEM39_WALLS:-}" PERF_IDLE_SECS="${PERF_IDLE_SECS:-60}" \
   PROBE_NO_ANDROMEDA="${PROBE_NO_ANDROMEDA:-}" PROBE_EXTENSION_DIR="$EXT" PROBE_NATIVE_PROFILE="${PROBE_NATIVE_PROFILE:-}" \
   PROBE_GJS_PROFILE="${PROBE_GJS_PROFILE:-}" PROBE_MUTTER_PROFILE="${PROBE_MUTTER_PROFILE:-}" PROBE_CAPTURE="$HERE/../perf/capture.py" \
   GDM_GREETER_TEST="$GREETER_TEST" ANDROMEDA_PROBE_GREETER_DIR="$GREETER_DIR" \
@@ -600,6 +872,8 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
   "${MONITOR_ENV[@]}" "${SETUP_ENV[@]}" ${PROBE_G_DEBUG:+G_DEBUG="$PROBE_G_DEBUG"} \
   PROBE_GC_PROFILE="${PROBE_GC_PROFILE:-}" PROBE_PERF_MARKS="${PROBE_PERF_MARKS:-}" \
   timeout --kill-after=5 "$LIMIT" dbus-run-session -- sh -c '
+    shell_env=$1
+    shift
     /usr/libexec/at-spi-bus-launcher --launch-immediately &
     a11y_bus_pid=$!
     # The registry needs the a11y bus, and GTK clients need the registry.
@@ -627,8 +901,10 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
         exec 9>"$PROBE_OUT/gjs.syscap"
         export GJS_ENABLE_PROFILER=1 GJS_TRACE_FD=9
       fi
+      # Split validated assignments without expanding glob characters in their values.
+      set -f
       exec env ${PROBE_GC_PROFILE:+JS_GC_PROFILE="$PROBE_GC_PROFILE"} \
-        G_MESSAGES_DEBUG=Cogl COGL_DEBUG="winsys${PROBE_COGL_DEBUG:+,$PROBE_COGL_DEBUG}" gnome-shell "$@"
+        G_MESSAGES_DEBUG=Cogl COGL_DEBUG="winsys${PROBE_COGL_DEBUG:+,$PROBE_COGL_DEBUG}" $shell_env gnome-shell "$@"
     ) &
     shell_pid=$!
     echo "$shell_pid" > "$XDG_RUNTIME_DIR/probe-shell.pid"
@@ -645,7 +921,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
     fi
     wait "$shell_pid"
     echo "$?" > "$XDG_RUNTIME_DIR/probe-shell.status"
-  ' probe-shell --mode="${SESSION_MODE:-user}" --headless "${VIRTUAL_MONITORS[@]}" --no-x11 \
+  ' probe-shell "${shell_env[*]}" --mode="${SESSION_MODE:-user}" --headless "${VIRTUAL_MONITORS[@]}" --no-x11 \
   --wayland-display=wl-probe --force-animations > "$OUT/shell.log" 2>&1 &
 PID=$!
 echo "probe runner: shell budget ${LIMIT}s"
@@ -724,7 +1000,7 @@ gjs -m "$HERE/check-shell-log.js" "$OUT/shell.log"
 # A recorded error fails the probe even when all steps reach DONE. Match the ERROR status the way
 # probe_logs.py does (": ERROR" or a line starting with it), so a passing check whose name says
 # "no JS ERROR" doesn't fail the run.
-if { [ "${PROBE_MODE:-}" = interaction-perf ] || [ "${PROBE_MODE:-}" = scheme-switch ]; } && [ "${PROBE_NO_ANDROMEDA:-}" = 1 ]; then
+if [[ "${PROBE_MODE:-}" =~ ^(interaction-perf|scheme-switch|gc-idle)$ && "${PROBE_NO_ANDROMEDA:-}" = 1 ]]; then
   grep -q '^extension: stock GNOME (Andromeda disabled)$' "$OUT/log.txt"
 else
   grep -q 'extension: state=1' "$OUT/log.txt"

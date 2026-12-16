@@ -94,7 +94,7 @@ offset `(bottom - max_bottom) / 2`), `FitWindowRectsInBounds`, `MaybeCenterOverv
 
 ## B5. Media seek wave (`features/media.js`) — AOSP's public look as an exact sine
 Public source: AOSP `SquigglyProgress.kt` and `dimens.xml` @android13-release (Apache-2.0). Wavelength 20 dp, peak amplitude
-1.5 dp, drift 8 dp/s toward the start (period 2500 ms, unchanged), stroke 2 dp; taper
+1.5 dp, drift 8 dp/s toward the end (user, 2026-12-14; period 2500 ms), stroke 2 dp; taper
 `env(x) = clamp((playhead - x) / (1.5 * λ), 0, 1)` (AOSP `transitionPeriods` 1.5): flattens into the thumb, flat beyond.
 GLSL: delete `bezierDistanceSquared`, `bezierDistance`, `segmentDistance`; `f(x) = -amp * scale * env(x) *
 sin(2π (x + phase * scale) / (λ * scale))` and `f'`; distance `e = p.y - f(p.x)`, `s = f'(p.x)`,

@@ -6,7 +6,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
@@ -41,7 +41,7 @@ const inert = actor => {
 // Andromeda's own glyphs are files in icons/, not theme names (the Material theme was reverted).
 const ICON_DIR = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_child('icons');
 function icon(name, size = 20) {
-    if (name.startsWith('andromeda-'))
+    if (name.startsWith('andromeda-') || name.startsWith('magic-pointer-'))
         return new St.Icon({gicon: new Gio.FileIcon({file: ICON_DIR.get_child(`${name}.svg`)}), icon_size: size});
     return new St.Icon({icon_name: name, icon_size: size});
 }
@@ -269,7 +269,13 @@ export class ScreenCaptureFeature {
             }
         }, this);
         this._later = 0;
+        this._glintPending = false;
         this._ui.connectObject('closed', () => {
+            // Glint captures the stage, so it opens only once this UI is hidden.
+            if (this._glintPending) {
+                this._glintPending = false;
+                this._extension._features.get('magic-pointer')?.openForTips();
+            }
             this._menuOpen(false);
             this._hideTooltips();
             this._defer(() => {
@@ -479,6 +485,19 @@ export class ScreenCaptureFeature {
                         this._setTextMode(false);
                 }, this);
         }
+        // An action, not a capture type: its own group, outside the type toggles.
+        this._glintGroup = inert(new St.BoxLayout({style_class: 'andromeda-capture-group glint'}));
+        this._toolbar.insert_child_at_index(this._glintGroup, this._toolbar.get_children().indexOf(ui._closeButton));
+        this._glintButton = new St.Button({style_class: 'andromeda-capture-toggle',
+            child: content(icon('magic-pointer-cursor-symbolic'), 'Glint'), accessible_name: 'Open Glint',
+            can_focus: true, reactive: true, track_hover: true,
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+        this._glintGroup.add_child(this._glintButton);
+        this._glintButton.connectObject('clicked', () => {
+            this._glintPending = true;
+            ui.close();
+        }, this);
+        this._tooltip(this._glintButton);
         this._move(ui._captureButton, this._layer);
         ui._captureButton.style_class = 'andromeda-capture-shutter';
         ui._captureButton.set_style(null);
@@ -502,6 +521,7 @@ export class ScreenCaptureFeature {
         this._hideNativeRecording();
         this._installRecordingArea();
         const feature = this;
+        // stock: ui/screenshot.js ScreenshotUI
         this._patch(ui, '_refreshButtonLayout', () => {});
         this._patch(Main.layoutManager, 'emit', function (original, name, ...args) {
             if (name !== 'system-modal-opened')
@@ -515,6 +535,7 @@ export class ScreenCaptureFeature {
                 return original.call(this, name, ...args);
             // PopupMenu and QuickSettingsMenu both look up close() when the signal fires.
             const own = Object.getOwnPropertyDescriptor(menu, 'close');
+            // stock: ui/popupMenu.js PopupMenu
             Object.defineProperty(menu, 'close', {configurable: own?.configurable ?? true, value: () => false});
             try {
                 return original.call(this, name, ...args);
@@ -525,12 +546,17 @@ export class ScreenCaptureFeature {
                     delete menu.close;
             }
         });
+        // stock: ui/screenshot.js ScreenshotUI
         this._patch(ui, 'open', function (original, ...args) {
             const generation = feature._generation;
+            // Reopened during the closing fade: "closed" never came.
+            feature._glintPending = false;
             feature._resetTextSession();
             feature._releaseNotification(feature._pendingShelf);
             feature._pendingShelf = feature._saving = null;
             feature._shelf?.dispose();
+            // The stage snapshot below would include a message still on screen.
+            feature._snackbar?.destroy();
             if (!this._openingCoroutineInProgress && !this._screencastInProgress &&
                 !(args[0] === 1 && !this._screencastSupported))
                 feature._drag = 'none';
@@ -568,7 +594,11 @@ export class ScreenCaptureFeature {
             }).catch(logError);
             return result;
         });
+        // stock: ui/screenshot.js ScreenshotUI
         this._patch(ui, 'close', function (original, instantly = false) {
+            // Stock closes at once for a session or display change: not a moment for Glint.
+            if (instantly)
+                feature._glintPending = false;
             feature._resetTextSession();
             feature._menuOpen(false);
             feature._hideTooltips();
@@ -583,9 +613,11 @@ export class ScreenCaptureFeature {
         });
         // This method belongs only to the interactive UI. Direct shortcuts use
         // captureScreenshot() and retain their stock notification-only result.
+        // stock: ui/screenshot.js ScreenshotUI
         this._patch(ui, '_saveScreenshot', function (original, ...args) {
             return feature._saveScreenshot(original, this, args);
         });
+        // stock: ui/screenshot.js ScreenshotUI
         this._patch(ui, '_onCaptureButtonClicked', function (original, ...args) {
             return feature._textMode && feature._textAvailable()
                 ? feature._captureText() : original.apply(this, args);
@@ -610,11 +642,13 @@ export class ScreenCaptureFeature {
         for (const source of Main.messageTray.getSources()) {
             if (Object.hasOwn(source, 'addNotification') && source.icon instanceof Gio.ThemedIcon &&
                 source.icon.get_names().includes('screenshooter-symbolic')) {
+                // stock: ui/messageTray.js Source
                 this._patch(source, 'addNotification', function (original, notification) {
                     return feature._addScreenshotNotification(this, original, notification);
                 });
             }
         }
+        // stock: ui/screenshot.js UIAreaSelector
         this._patch(ui._areaSelector, '_updateSelectionRect', function (original, ...args) {
             const result = original.apply(this, args);
             feature._queueSync();
@@ -625,9 +659,12 @@ export class ScreenCaptureFeature {
             tooltip.close();
             tooltip.remove_all_transitions();
             tooltip.hide();
+            // stock: ui/screenshot.js Tooltip
             this._patch(tooltip, 'open', () => {});
+            // stock: ui/screenshot.js Tooltip
             this._patch(tooltip, 'close', () => {});
             // Also catch a constructor-bound/delayed stock open callback.
+            // stock: ui/screenshot.js Tooltip
             this._patch(tooltip, 'show', () => {});
         }
         ui._areaSelector.connectObject('drag-started', () => {
@@ -703,6 +740,7 @@ export class ScreenCaptureFeature {
         this._recordingArea.setSelectionRect(...stock._selectionRect.get_position(), ...stock._selectionRect.get_size());
         this._themeActor(this._recordingArea);
         const feature = this;
+        // stock: ui/screenshot.js UIAreaIndicator
         this._patch(stock, 'setSelectionRect', function (original, ...args) {
             const result = original.apply(this, args);
             feature._recordingArea.setSelectionRect(...args);
@@ -875,6 +913,7 @@ export class ScreenCaptureFeature {
         // Stock's selectors enumerate and capture windows before open() first
         // awaits. Filter that enumeration so they never paint the player's actor.
         const own = Object.getOwnPropertyDescriptor(global, 'get_window_actors');
+        // stock: gi://Shell Global
         global.get_window_actors = () => actors;
         try {
             return open();
@@ -961,7 +1000,7 @@ export class ScreenCaptureFeature {
     }
 
     _syncGroups() {
-        for (const group of [this._regionGroup, this._typeGroup]) {
+        for (const group of [this._regionGroup, this._typeGroup, this._glintGroup]) {
             const children = group.get_children().filter(actor => actor.visible);
             // Classes describe the painted ends, including RTL packing order.
             if (group.get_text_direction() === Clutter.TextDirection.RTL)
@@ -1020,6 +1059,9 @@ export class ScreenCaptureFeature {
         }
         this._typeGroup.visible = ui._castButton.visible || textAvailable;
         this._regionGroup.visible = !this._textMode;
+        // Not for an app's screenshot request, and Glint doesn't open over fullscreen.
+        this._glintGroup.visible = this._extension._features.has('magic-pointer') && ui._currentMode !== 2 &&
+            !Main.layoutManager.primaryMonitor?.inFullscreen;
         const cast = ui._castButton.checked;
         const textShutter = model.find(item => item.id === 'text')?.shutter;
         const label = this._textMode ? textShutter.name : model.find(item => item.id === (ui._windowButton.checked ? 'window'
@@ -1399,6 +1441,9 @@ export class ScreenCaptureFeature {
             this._selectText(this._textWords().length ? 0 : -1, this._textWords().length - 1);
             return Clutter.EVENT_STOP;
         }
+        // Enter and Space belong to the Glint button while it has focus.
+        if (!state && [Clutter.KEY_Return, Clutter.KEY_space].includes(key) && this._glintButton.has_key_focus())
+            return Clutter.EVENT_PROPAGATE;
         if (!state && [Clutter.KEY_Return, Clutter.KEY_space].includes(key) ||
             state === Clutter.ModifierType.CONTROL_MASK && [Clutter.KEY_c, Clutter.KEY_C].includes(key)) {
             this._captureText();
@@ -1647,6 +1692,7 @@ export class ScreenCaptureFeature {
         };
         this._captureStreams.set(stream, restore);
         const feature = this;
+        // stock: gi://Gio MemoryOutputStream
         stream.steal_as_bytes = function (...args) {
             restore();
             const bytes = original.apply(this, args);
@@ -1811,6 +1857,7 @@ export class ScreenCaptureFeature {
     disable() {
         this._enabled = false;
         this._generation++;
+        this._glintPending = false;
         this._resetTextSession(false);
         this._tesseract = null;
         if (this._textButton && !isDisposed(this._ui))
@@ -1982,7 +2029,7 @@ export class ScreenCaptureFeature {
         this._tooltips.clear();
         this._tooltipHides.clear();
         this._buttons.clear();
-        this._textButton = this._compositeToStream = null;
+        this._textButton = this._glintGroup = this._glintButton = this._compositeToStream = null;
         this._ownedChildren = [];
         owners.delete(ui);
         this._adapted = false;

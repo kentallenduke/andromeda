@@ -326,3 +326,10 @@ light bloom, so it shows without glaring on the dark Prism/Ember wallpapers. Rev
 
 Rev 8's `.andromeda-menus-light` rules still override both in light style. Shape, size, motion, reduced motion and the
 probe checks are unchanged.
+
+## *Rev 10* The pointer never sticks in a corner's stretch (found while testing spec 129, 2026-12-13)
+
+A pointer that slid along the top or left edge into a corner's barrier and then moved away diagonally was held there, and
+the corner fired by itself after 100 px. Mutter stops a motion unless every direction in it is allowed, so each barrier
+now also allows both directions along itself. A push outward is blocked and counted as before.
+- **Probe:** the `hotCorners` step rebuilds the corners under a pointer resting on each of those edges, then leaves diagonally.

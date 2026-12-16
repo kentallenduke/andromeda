@@ -47,6 +47,7 @@ const check = (expected, label, source = checkout) => assert(JSON.stringify(admi
 const setupRetries = [
     ['setup', '--login', 'hide-volume=false'],
     ['setup', '--packages=chromium', '--plymouth', 'hide-volume=false'],
+    ['setup', '--firewall=phone,share', 'hide-volume=false'],
 ];
 for (const retry of setupRetries)
     assert(adminArgv(checkout, ...retry).join('|') === ['pkexec', executable, ...retry, '--source', checkout].join('|'),
@@ -122,11 +123,96 @@ function rejected(label, source = checkout, args = action, message = repair, sel
 check(installed, 'Use the root-owned bundle through its symlink');
 const wifiActions = [['setup', '--login', '--wifi-direct']];
 const adminActions = [action, ...wifiActions, ['wifi-direct-install'], ['packages-install', 'sshfs'],
+    ['firewall-allow', 'phone', 'share'],
     ['install'], ['remove'], ['uninstall'], ['configure'], ['plymouth-enable'], ['plymouth-disable'], ['purge'], ['status', '--json']];
 for (const args of adminActions)
-    assert(adminArgv(checkout, ...args).join('|') ===
-        ['pkexec', args[0] === 'setup' ? executable : entrypoint, ...args, '--source', checkout].join('|'),
-    `Use the matching policy path for ${args.join(' ')} from a checkout`);
+    assert(adminArgv(checkout, ...args).join('|') === ['pkexec', executable, ...args, '--source', checkout].join('|'),
+        `Use the helper executable for ${args.join(' ')} from a checkout`);
+{
+    // Every pkexec call matches exactly one action with its own message. pkexec 127 resolves the
+    // program's symlinks before it compares exec.path; older versions compare the path as given.
+    const repo = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+    const text = path => new TextDecoder().decode(repo.get_child(path).load_contents(null)[1]);
+    const policyActions = [...text('helper/io.github.kentallenduke.Andromeda.policy')
+        .matchAll(/<action id="([^"]+)">([\s\S]*?)<\/action>/g)].map(([, id, body]) => ({
+        id,
+        message: body.match(/<message>([^<]*)<\/message>/)?.[1] ?? '',
+        path: body.match(/policykit\.exec\.path">([^<]+)</)?.[1] ?? null,
+        argv1: body.match(/policykit\.exec\.argv1">([^<]+)</)?.[1] ?? null,
+    }));
+    const matching = (path, verb) => policyActions.filter(entry => entry.path === path &&
+        (entry.argv1 === null || entry.argv1 === verb)).map(entry => entry.id);
+    const sources = [];
+    const walk = dir => {
+        const children = dir.enumerate_children('standard::name,standard::type', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        for (const child of children) {
+            const name = child.get_name();
+            if (child.get_file_type() === DIRECTORY && !['.git', 'connect', 'docs', 'node_modules', 'tools'].includes(name))
+                walk(dir.get_child(name));
+            else if (child.get_file_type() === REGULAR && name.endsWith('.js'))
+                sources.push(dir.get_child(name));
+        }
+        children.close(null);
+    };
+    walk(repo);
+    const calls = [];
+    for (const file of sources) {
+        const source = new TextDecoder().decode(file.load_contents(null)[1]);
+        // run('configure') and run(enabled ? 'install' : 'remove') in the login screen rows.
+        const runs = [...source.matchAll(/\brun\(([^)]*)\)/g)]
+            .flatMap(match => [...match[1].matchAll(/'([a-z-]+)'/g)].map(literal => literal[1]));
+        for (const line of source.split('\n')) {
+            const call = line.match(/\b(?:adminArgv|admin)\([^,]+,\s*(.*)/);
+            if (!call || line.includes('.slice(1)') || /function|=>/.test(line.slice(0, call.index)))
+                continue;
+            const verbs = [...call[1].matchAll(/'([a-z-]+)'/g)].map(match => match[1]);
+            assert(verbs.length || (/^action\b/.test(call[1]) && runs.length),
+                `Know the commands of the pkexec call in ${file.get_basename()}: ${line.trim()}`);
+            for (const verb of verbs.length ? verbs : runs)
+                calls.push({verb, argv: adminArgv(checkout, verb)});
+        }
+        if (source.includes("'/usr/bin/pkexec', WIFI_DIRECT_ACCESS")) {
+            for (const status of [ready, {...ready, installed: false}])
+                calls.push(...[true, false].map(allowed => wifiDirectAccessArgv(checkout, allowed, status, accessOptions))
+                    .filter(argv => argv[0] === '/usr/bin/pkexec').map(argv => ({verb: argv[2], argv})));
+        }
+    }
+    for (const [, path, verb] of text('helper/andromeda-update').matchAll(/\['pkexec', '([^']+)', '([^']+)'\]/g))
+        calls.push({verb, argv: ['pkexec', path, verb]});
+    // Spec 07 Rev 52 and the earlier per-command actions: the action and message each command must show.
+    const prefix = 'io.github.kentallenduke.Andromeda';
+    const required = 'Authentication is required to';
+    const expected = {
+        'setup': ['setup', `${required} set up Andromeda, including the login screen, required apps and Swoop Share Wi-Fi Direct access`],
+        'uninstall-session': ['uninstall', `${required} uninstall Andromeda`],
+        'purge': ['purge', `${required} uninstall Andromeda`],
+        'install': ['login-screen-install', `${required} show Andromeda on the login screen`],
+        'configure': ['login-screen', `${required} update the login screen`],
+        'remove': ['login-screen-remove', `${required} restore the stock login screen`],
+        'plymouth-enable': ['boot-animation-on', `${required} turn on the boot animation`],
+        'plymouth-disable': ['boot-animation-off', `${required} turn off the boot animation`],
+        'firewall-allow': ['firewall', `${required} open the firewall for Phone Link and Swoop Share`],
+        'wifi-direct-install': ['wifi-direct-install', `${required} set up fast Swoop Share transfers`],
+        'grant': ['wifi-direct-grant', 'Allow fast Quick Share transfers without shared Wi-Fi'],
+        'revoke': ['wifi-direct-revoke', 'Revoke permission for fast Quick Share transfers without shared Wi-Fi'],
+        'install-update': ['install-update', `${required} install the Andromeda update`],
+    };
+    const verbs = new Set(calls.map(call => call.verb));
+    for (const verb of Object.keys(expected))
+        assert(verbs.has(verb), `Find the pkexec call for ${verb} in the sources`);
+    for (const {verb, argv} of calls) {
+        assert(argv[2] === verb, `pkexec receives ${verb} as its command, not ${argv[2]}`);
+        const resolved = argv[1] === entrypoint ? executable : argv[1];
+        const given = matching(argv[1], verb);
+        const actual = matching(resolved, verb);
+        assert(given.length === 1 && actual.length === 1 && given[0] === actual[0],
+            `pkexec ${argv[1]} ${verb} matches exactly one policy action (as given: ${given}; resolved: ${actual})`);
+        assert(verb in expected && actual[0] === `${prefix}.${expected[verb][0]}`,
+            `pkexec ${verb} uses the ${expected[verb]?.[0]} action, not ${actual[0]}`);
+        assert(policyActions.find(entry => entry.id === actual[0]).message === expected[verb][1],
+            `pkexec ${verb} shows its own message`);
+    }
+}
 assert(wifiDirectAccessArgv(checkout, true, ready, accessOptions).join('|') ===
     '/usr/bin/pkexec|/usr/libexec/andromeda/andromeda-wifi-direct-access|grant',
     'Allow uses the direct grant when all Wi-Fi Direct pieces are present');
@@ -665,7 +751,7 @@ assert snapshot(paths.assets) == assets_before and snapshot(paths.live) == live_
         restorablePackage.dropInRestore && restorablePackage.reason === missingDropIn.reason,
         'A current packaged helper can restore its missing drop-in');
     assert(wifiDirectAccessArgv(packagePath, true, restorablePackage, accessOptions).join('|') ===
-        ['pkexec', customEntrypoint, 'wifi-direct-install', '--source', packagedExtension].join('|'),
+        ['pkexec', installedDir.get_child('andromeda-admin').get_path(), 'wifi-direct-install', '--source', packagedExtension].join('|'),
     'Allow restores the drop-in through the packaged helper');
     for (const [label, info] of [['An edited drop-in', regular],
         ['A dangling drop-in symlink', {...symlink, target: 'missing.conf'}]]) {

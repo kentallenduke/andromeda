@@ -4,8 +4,8 @@ import Gio from 'gi://Gio';
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.resolve_relative_path('lib/styleWarmup.js').load_contents(null)[1]);
 const load = new Function('GLib', 'Meta', 'St', 'Main', 'global',
-    `${source.replace(/^import .*;\n/gm, '').replaceAll('export function', 'function')}
-    return {register: addStyleWarmup, holdStyleWarmup, releaseStyleWarmup};`);
+    `${source.replace(/^import .*;\n/gm, '').replaceAll('export ', '')}
+    return {register: addStyleWarmup, addIdleWarmup, holdStyleWarmup, releaseStyleWarmup, WarmupOrder};`);
 
 function assert(value, message) {
     if (!value)
@@ -39,7 +39,7 @@ function fixture() {
     const theme = new Emitter(), display = new Emitter();
     const overview = Object.assign(new Emitter(), {visible: false, visibleTarget: false, animationInProgress: false});
     const layout = Object.assign(new Emitter(), {_startingUp: false, monitors: [{inFullscreen: false}, {inFullscreen: false}]});
-    const main = {overview, layoutManager: layout, modalCount: 0};
+    const main = {overview, layoutManager: layout, modalCount: 0, sessionMode: new Emitter()};
     let idleTime = 0, now = 0, nextId = 0;
     const glib = {
         PRIORITY_LOW: 300, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
@@ -174,6 +174,10 @@ for (const [name, block] of [
         return () => { overview[key] = false; overview.emit('hidden'); };
     }]),
     ['modal', ({main}, _root, handle) => { main.modalCount = 1; return () => { main.modalCount = 0; handle.queue(); }; }],
+    ['locked', ({main}) => {
+        main.sessionMode.isLocked = true;
+        return () => { main.sessionMode.isLocked = false; main.sessionMode.emit('updated'); };
+    }],
     ['fullscreen', ({layout, display}) => {
         layout.monitors[1].inFullscreen = true;
         return () => { layout.monitors[1].inFullscreen = false; display.emit('in-fullscreen-changed'); };
@@ -244,7 +248,7 @@ for (const [name, block] of [
 }
 
 {
-    const {register, idles, watches, trace, theme, layout, display, overview, Widget, idleFor, slice} = fixture();
+    const {register, idles, watches, trace, theme, layout, display, overview, main, Widget, idleFor, slice} = fixture();
     const first = new Widget('first'), second = new Widget('second');
     let allowed = false;
     const a = register(first, () => allowed), b = register(second);
@@ -269,7 +273,7 @@ for (const [name, block] of [
     assert(!a.pending && !idles.size && trace.join() === 'first,second', 'a removed handle cannot queue work');
     b.queue();
     b.remove();
-    assert(!b.pending && !watches.size && !idles.size && [second, theme, layout, display, overview]
+    assert(!b.pending && !watches.size && !idles.size && [second, theme, layout, display, overview, main.sessionMode]
         .every(emitter => !emitter.signals.length), 'the last removal disconnects every signal and removes both sources');
     const last = new Widget('last');
     const c = register(last);
@@ -277,6 +281,63 @@ for (const [name, block] of [
     c.queue();
     slice();
     assert(!c.pending && !watches.size && !idles.size, 'destroying the last root during a restyle tears down the queue');
+}
+
+{
+    const {addIdleWarmup, idles, theme, Widget, idleFor, slice} = fixture();
+    let count = 0;
+    const handle = addIdleWarmup(new Widget('controls'), () => true, () => ++count < 2);
+    handle.queue();
+    handle.queue();
+    slice();
+    assert(handle.pending && !count && !idles.size, 'construction waits for input idle');
+    idleFor(1000);
+    slice();
+    assert(handle.pending && count === 1, 'one construction unit per dispatch');
+    slice();
+    assert(!handle.pending && count === 2 && !idles.size, 'construction stops at completion');
+    theme.emit('changed');
+    assert(!handle.pending, 'a restyle alone never rebuilds a tree');
+    handle.queue();
+    handle.cancel();
+    slice();
+    assert(!handle.pending && count === 2 && !idles.size, 'handoff cancels the queued slice');
+    handle.remove();
+}
+
+{
+    const {register, addIdleWarmup, WarmupOrder, idles, theme, Widget, trace, idleFor, slice} = fixture();
+    const style = (name, order) => register(new Widget(name), () => true, order);
+    const build = (name, order) => {
+        let piece = 0;
+        return addIdleWarmup(new Widget(name), () => true, () => {
+            trace.push(`${name} ${++piece}`);
+            return piece % 2 === 1;
+        }, order);
+    };
+    const edit = build('edit', WarmupOrder.QUICK_SETTINGS_EDIT);
+    const overview = build('overview', WarmupOrder.OVERVIEW);
+    const calendar = style('calendar', WarmupOrder.CALENDAR);
+    const search = build('search', WarmupOrder.SEARCH_ROWS);
+    const drawer = style('drawer', WarmupOrder.DRAWER);
+    const qs = build('QS styles', WarmupOrder.QUICK_SETTINGS);
+    const handles = [edit, overview, calendar, search, drawer, qs];
+    handles.forEach(handle => handle.queue());
+    idleFor(1000);
+    while (idles.size)
+        slice();
+    assert(trace.join() === 'QS styles 1,QS styles 2,drawer,search 1,search 2,calendar,overview 1,overview 2,edit 1,edit 2',
+        'style and construction entries finish in priority order even when registered and queued in reverse');
+    trace.length = 0;
+    edit.queue();
+    slice();
+    theme.emit('changed');
+    qs.queue();
+    while (idles.size)
+        slice();
+    assert(trace.join() === 'edit 3,QS styles 3,QS styles 4,drawer,calendar,edit 4',
+        'new higher-priority work runs before the next editor slice');
+    handles.forEach(handle => handle.remove());
 }
 
 print('style warm-up: PASS (idle, gates, holds, slices, mutation, invalidation and teardown)');

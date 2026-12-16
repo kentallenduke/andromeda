@@ -132,13 +132,16 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
                 await until('listening pill finished its entrance', () => pill.opacity === 255 &&
                     pill.scale_x === 1 && pill.has_allocation());
                 const monitor = Main.layoutManager.monitors[window.get_monitor()];
-                const {x1, y1, x2, y2} = pill.allocation;
+                const isCentered = ({x1, x2}) => Math.abs(monitor.x + monitor.width / 2 - (x1 + x2) / 2) <= 1;
+                // The pill can recenter a frame after its text settles at fractional scale.
+                await poll(() => isCentered(pill.allocation), 1000);
+                const allocation = pill.allocation;
+                const {x1, y1, x2, y2} = allocation;
                 const uiScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
                 const [, titleHeight] = pill.titleLabel.get_preferred_height(-1);
                 const [, subtitleHeight] = pill.subtitleLabel.get_preferred_height(-1);
                 check('dictation hold: centered, unclipped and named',
-                    // The first show can settle a few px narrower than it measured.
-                    Math.abs(monitor.x + monitor.width / 2 - (x1 + x2) / 2) <= 2 &&
+                    isCentered(allocation) &&
                     y2 <= monitor.y + monitor.height - 48 * uiScale + 1 &&
                     y2 - y1 >= Math.max(48 * uiScale, titleHeight + subtitleHeight) &&
                     pill.bars.length === 12 && pill.accessible_name === 'Listening. Let go to type · Esc cancels',

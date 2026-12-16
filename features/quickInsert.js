@@ -20,7 +20,9 @@ import {bindCardScrollbar} from '../lib/cardScrollbar.js';
 import {editWhileFocused} from '../lib/entryFocus.js';
 import {addDeviceHairline} from '../lib/hairline.js';
 import {insertText, pressKey} from '../lib/insertText.js';
-import {hideSheet, positionSheet, sheetPlacement, showSheet} from '../lib/quickInsertSheet.js';
+import {loopbackModelReady} from '../lib/localModel.js';
+import {RewritePage} from '../lib/quickInsertRewrite.js';
+import {hideSheet, positionSheet, sheetAreaChanged, sheetPlacement, showSheet} from '../lib/quickInsertSheet.js';
 import {activateProviderResult, calculate, dates, fold, INSERT_PROVIDERS,
     providerTerms, providerText, QuickInsertSources, rank, searchFiles, searchProvider,
     warmSearchProviders} from '../lib/quickInsertSources.js';
@@ -28,6 +30,10 @@ import {addSoftShadow} from '../lib/softShadow.js';
 import {firstSnippetLine, loadSnippets, MAX_SNIPPETS, saveSnippets, searchSnippets,
     SNIPPET_NAME_LIMIT, SNIPPET_TEXT_LIMIT, updateSnippet} from '../lib/snippets.js';
 import {QuietFocusWidget} from '../lib/quietFocus.js';
+import {canUseInstruction, isRewriteQuery, matchingChoices, quotedSelection, REWRITE_CHOICES,
+    REWRITE_TITLE, SELECTION_TOO_LONG} from '../lib/rewrite.js';
+import {SelectedText} from '../lib/selectedText.js';
+import {isUserSession} from '../lib/sessionMode.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {weatherCondition} from '../lib/widgets/weather.js';
 
@@ -122,6 +128,9 @@ export class QuickInsertFeature {
 
     enable() {
         this._enabled = true;
+        this._rewritePage = null;
+        this._selectedText = new SelectedText();
+        this._selectedText.enable();
         this._cancellable = new Gio.Cancellable();
         this._dataPending = null;
         this._state = {recent: [], tones: {}};
@@ -157,7 +166,14 @@ export class QuickInsertFeature {
         this._watchLocalSources();
         Main.sessionMode.connectObject('updated', () => this._watchLocalSources(), this);
         Main.layoutManager.connectObject('monitors-changed', () => this.close(false), this);
-        global.display.connectObject('workareas-changed', () => this.close(false), this);
+        global.display.connectObject('workareas-changed', () => {
+            // While it closes, a chosen item still waits to be inserted.
+            if (this.isOpen && sheetAreaChanged(this._placement))
+                this.close(false);
+        }, 'in-fullscreen-changed', () => {
+            if (this._root && Main.layoutManager.monitors[this._placement.monitor].inFullscreen)
+                this.close(false);
+        }, this);
         global.stage.connectObject('notify::key-focus', () => {
             const focus = global.stage.get_key_focus();
             if (this.isOpen && this._grab && focus && !this._root.contains(focus))
@@ -168,7 +184,7 @@ export class QuickInsertFeature {
                 this._updateResults();
         }, this);
         this._settings.connectObject('changed::quick-insert-shortcut', () => this.close(false), this);
-        Main.wm.addKeybinding('quick-insert-shortcut', this._settings, Meta.KeyBindingFlags.NONE,
+        Main.wm.addKeybinding('quick-insert-shortcut', this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
             Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP, () => this._toggle());
     }
 
@@ -252,12 +268,17 @@ export class QuickInsertFeature {
             this.open();
     }
 
-    open() {
-        if (!this._enabled || this.isOpen)
+    open(rewriteResult = null) {
+        if (!this._enabled || this.isOpen || this._selectedText.isDelivering)
+            return;
+        const placement = this._place();
+        if (Main.layoutManager.monitors[placement.monitor].inFullscreen)
             return;
         markUsed(this._settings, 'drop-in');
         this._destroyPopup();
         this._window = global.display.focus_window;
+        this._rewriteSelection = null;
+        const reading = loopbackModelReady(this._settings) ? this._selectedText.read() : null;
         this._dictation = dictationAvailable() ? dictationContext(this._window) : null;
         this._providers = this._sourceCache.providers;
         this._providerResults = new Map();
@@ -265,7 +286,9 @@ export class QuickInsertFeature {
         this._warmup = new Gio.Cancellable();
         warmSearchProviders(this._providers, this._warmup);
         this._category = 'all';
-        this._query = '';
+        this._typedQuery = rewriteResult ? rewriteResult.query : '';
+        this._query = fold(this._typedQuery.trim());
+        this._selectionMoved = false;
         this._recents = this._sourceCache.recents;
         this._indexedFiles = [];
         this._resultCache = new Map();
@@ -274,10 +297,11 @@ export class QuickInsertFeature {
         this._root = container(new QuietFocusWidget({reactive: true, accessible_name: 'Drop-in'}));
         this._root.add_constraint(new Clutter.BindConstraint({source: global.stage, coordinate: Clutter.BindCoordinate.ALL}));
         Main.layoutManager.uiGroup.add_child(this._root);
-        this._surfaces = container(new St.Widget({width: WIDTH * this._scale()}));
+        this._surfaces = container(new St.Widget({width: placement.width}));
         this._root.add_child(this._surfaces);
         this._sheet = box({orientation: Clutter.Orientation.VERTICAL, style_class: 'quick-insert-sheet',
-            width: WIDTH * this._scale(), accessible_name: 'Drop-in'});
+            // Reactive, so a click on the sheet's own padding or text never reads as a click outside it.
+            reactive: true, width: placement.width, accessible_name: 'Drop-in'});
         this._sheet.get_accessible().set_description('↑↓ Move, Enter Insert, Tab Categories');
         this._surfaces.add_child(this._sheet);
         addSoftShadow(this._sheet, {radius: 28});
@@ -288,9 +312,8 @@ export class QuickInsertFeature {
         this._entry = new St.Entry({hint_text: 'Search to insert', style_class: 'quick-insert-entry',
             can_focus: true, x_expand: true, y_align: Clutter.ActorAlign.CENTER});
         this._field.add_child(this._entry);
-        this._entry.clutter_text.connect('text-changed', () => this._queryChanged());
         this._endButton = new St.Button({style_class: 'quick-insert-end', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Close',
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: this._typedQuery ? 'Clear search' : 'Close',
             child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 18})});
         this._field.add_child(this._endButton);
         this._endButton.connect('clicked', () => {
@@ -349,9 +372,8 @@ export class QuickInsertFeature {
             return Clutter.EVENT_PROPAGATE;
         }, this);
         this.isOpen = true;
-        this._placement = this._place();
+        this._placement = placement;
         this._syncCategory();
-        this._updateResults();
         this._grab = Main.pushModal(this._root, {actionMode: Shell.ActionMode.POPUP});
         if (this._grab.is_revoked()) {
             this.close(false);
@@ -364,9 +386,27 @@ export class QuickInsertFeature {
                 this.close(false);
         }, this);
         this._entry.grab_key_focus();
+        if (this._typedQuery)
+            this._entry.set_text(this._typedQuery);
+        this._entry.clutter_text.connect('text-changed', () => this._queryChanged());
+        if (this._query)
+            this._syncFiles();
+        this._updateResults();
+        if (rewriteResult)
+            this._showRewritePage(rewriteResult.selection, rewriteResult);
         showSheet(this._surfaces);
         this._sourceCache.checkRecents();
         const root = this._root;
+        if (reading) {
+            reading.then(selection => {
+                if (selection && this.isOpen && this._root === root) {
+                    this._rewriteSelection = selection;
+                    this._updateResults();
+                }
+            });
+        }
+        if (this._query)
+            this._startSearch();
         Promise.all([this._data(), this._stateLoaded]).then(([data]) => {
             if (this.isOpen && this._root === root) {
                 this._characters = data;
@@ -554,7 +594,7 @@ export class QuickInsertFeature {
 
     _positionSheet(total) {
         const scale = this._scale();
-        positionSheet(this._surfaces, this._sheet, this._placement, WIDTH * scale, scale, total);
+        positionSheet(this._surfaces, this._sheet, this._placement, this._placement.width, scale, total);
     }
 
     _buildCategoryTabs() {
@@ -644,6 +684,8 @@ export class QuickInsertFeature {
             return;
         this._moreMenu.close({animate: false});
         this._entry.grab_key_focus();
+        if (category !== this._category)
+            this._selectionMoved = false;
         this._category = category;
         this._hideTabTooltip();
         this._syncCategory();
@@ -673,6 +715,7 @@ export class QuickInsertFeature {
     }
 
     _queryChanged() {
+        this._selectionMoved = false;
         this._search?.cancel();
         this._search = null;
         this._providerResults.clear();
@@ -683,7 +726,8 @@ export class QuickInsertFeature {
         this._closeTones();
         this._debounce = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
             this._debounce = 0;
-            this._query = fold(this._entry.get_text().trim());
+            this._typedQuery = this._entry.get_text();
+            this._query = fold(this._typedQuery.trim());
             this._indexedFiles = [];
             this._syncFiles();
             this._refreshLocalSource();
@@ -748,9 +792,9 @@ export class QuickInsertFeature {
     }
 
     _row(title, subtitle, action, {icon = 'edit-paste-symbolic', gicon = null, end = '', math = false,
-        open = null, appName = '', key = title, edit = null} = {}) {
+        open = null, appName = '', key = title, edit = null, endIcon = ''} = {}) {
         const button = this._reuseResult(JSON.stringify([this._sectionKey, key, title, subtitle, icon,
-            gicon?.to_string?.(), end, math, !!open, !!action, !!edit]), () => {
+            gicon?.to_string?.(), end, endIcon, math, !!open, !!action, !!edit]), () => {
             // St.Button centers a non-expanding child; rows are start-aligned like the mockup.
             const content = box({style_class: 'quick-insert-row-content', x_expand: true});
             content.add_child(new St.Icon({...(gicon ? {gicon} : {icon_name: icon}), icon_size: 20,
@@ -769,6 +813,8 @@ export class QuickInsertFeature {
             content.add_child(text);
             if (end)
                 content.add_child(new St.Label({text: end, style_class: 'quick-insert-badge', y_align: Clutter.ActorAlign.CENTER}));
+            if (endIcon)
+                content.add_child(new St.Icon({icon_name: endIcon, icon_size: 16, y_align: Clutter.ActorAlign.CENTER}));
             if (open) {
                 const openButton = new St.Button({style_class: 'quick-insert-open', can_focus: true,
                     y_align: Clutter.ActorAlign.CENTER, accessible_name: `Open in ${appName}`,
@@ -807,8 +853,10 @@ export class QuickInsertFeature {
         // Hover only highlights: scrolling a partly visible row into view would move
         // the list under the pointer and hover-select the next row.
         button.connect('notify::hover', () => {
-            if (button.hover)
+            if (button.hover) {
+                this._selectionMoved = true;
                 this._selectButton(button, false, false);
+            }
         });
         button.connect('key-focus-in', () => this._selectButton(button));
     }
@@ -1146,14 +1194,14 @@ export class QuickInsertFeature {
     _insertCharacter(item, char) {
         const window = this._window;
         this.close(true, async () => {
-            if (await insertText(char, {window, cancellable: this._cancellable}))
+            if (await insertText(char, {window, waitForImFocus: true, cancellable: this._cancellable}))
                 await this._recordCharacter(item, char);
         });
     }
 
     _insert(text, options = {}) {
         const window = this._window;
-        this.close(true, () => insertText(text, {window, ...options, cancellable: this._cancellable}));
+        this.close(true, () => insertText(text, {window, ...options, waitForImFocus: true, cancellable: this._cancellable}));
     }
 
     _clipboardRow(item, suggested = false) {
@@ -1450,6 +1498,72 @@ export class QuickInsertFeature {
         editor.actor.destroy();
     }
 
+    _showRewritePage(selection, options) {
+        // Rows can be up to 80 ms behind the entry. A row acts only if the text now in the entry would still offer it:
+        // a preset while it still matches, the Suggested row (like Dictate) and an instruction for their own text only.
+        const query = this._entry.get_text(), live = query.trim();
+        const stale = query !== options.query && (typeof options.choice === 'number'
+            ? !isRewriteQuery(live) || !matchingChoices(fold(live)).includes(options.choice)
+            : typeof options.choice !== 'string' || live !== options.choice);
+        if (!this.isOpen || this._rewritePage || stale)
+            return;
+        if (query !== options.query)
+            options = {...options, query};
+        this._hideTabTooltip();
+        this._closeTones();
+        this._sheet.get_accessible().set_description('');
+        this._rewritePage = new RewritePage(this._settings, this._selectedText, {
+            sheet: this._sheet, placement: this._placement,
+            position: height => this._positionSheet(height),
+            leave: () => this._leaveRewritePage(),
+            close: (animate, after) => this.close(animate, after),
+            reopen: result => {
+                if (this._enabled && !this.isOpen && !Main.modalCount &&
+                    isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked)
+                    this.open(result);
+            },
+        });
+        this._rewritePage.open(selection, options);
+    }
+
+    _leaveRewritePage() {
+        for (const child of this._sheet.get_children()) {
+            if (child !== this._rewritePage.actor)
+                child.show();
+        }
+        this._entry.grab_key_focus();
+        this._rewritePage.destroy();
+        this._rewritePage = null;
+        this._sheet.get_accessible().set_description('↑↓ Move, Enter Insert, Tab Categories');
+        this._refreshLocalSource();
+        this._updateResults();
+    }
+
+    _rewriteRow(selection) {
+        const enabled = selection.state === 'choices';
+        return this._row(REWRITE_TITLE, enabled ? quotedSelection(selection.text) : SELECTION_TOO_LONG,
+            enabled ? () => this._showRewritePage(selection, {query: this._typedQuery}) : null,
+            {icon: 'edit-find-replace-symbolic', endIcon: enabled ? 'go-next-symbolic' : '',
+                key: ['rewrite', this._typedQuery, selection.ownerChanges, selection.text]});
+    }
+
+    _rewriteSection(selection, query) {
+        if (selection.fresh) {
+            const choices = matchingChoices(query);
+            if (choices.length) {
+                this._header('Selected text');
+                this._groupRows(choices.map(choice => {
+                    const [title, , icon] = REWRITE_CHOICES[choice];
+                    return this._row(title, '', () => this._showRewritePage(selection, {choice, query: this._typedQuery}),
+                        {icon, key: ['rewrite', this._typedQuery, selection.ownerChanges, selection.text, choice]});
+                }));
+            }
+        } else if ('rewrite'.startsWith(query)) {
+            this._header('Selected text');
+            this._groupRows([this._rewriteRow(selection)]);
+        }
+    }
+
     _ranked(items) {
         const context = `${this._query}:${this._state.recent.join(',')}`;
         if (context !== this._rankContext) {
@@ -1469,7 +1583,7 @@ export class QuickInsertFeature {
     }
 
     _updateResults() {
-        if (!this.isOpen || this._editor)
+        if (!this.isOpen || this._editor || this._rewritePage)
             return;
         const context = `${this._category}:${this._query}`;
         const changed = context !== this._resultContext;
@@ -1477,6 +1591,7 @@ export class QuickInsertFeature {
             this._closeTones();
             this._entry.grab_key_focus();
             this._selected = null;
+            this._selectionMoved = false;
             this._clearCharacterList();
             this._list.destroy_all_children();
             this._resultCache.clear();
@@ -1488,6 +1603,9 @@ export class QuickInsertFeature {
         const {pinned, recent} = getClipboardEntries();
         const clipboard = [...pinned, ...recent];
         const all = this._category === 'all', query = this._query;
+        const selection = all ? this._rewriteSelection : null;
+        const rewriteQuery = selection?.state === 'choices' && isRewriteQuery(this._typedQuery.trim());
+        let suggestedRewrite = null, instruction = null;
         const data = this._characters;
         if (data && ['emoji', 'symbols'].includes(this._category)) {
             const items = query ? this._ranked(data[this._category]) : data[this._category];
@@ -1502,6 +1620,11 @@ export class QuickInsertFeature {
         if (all && !query) {
             this._header('Suggested');
             const rows = [];
+            if (selection?.fresh) {
+                rows.push(this._rewriteRow(selection));
+                if (selection.state === 'choices')
+                    suggestedRewrite = rows[0];
+            }
             const newest = [...clipboard].sort((a, b) => (b.copiedAt ?? b.pinnedAt ?? 0) - (a.copiedAt ?? a.pinnedAt ?? 0))[0];
             if (newest)
                 rows.push(this._clipboardRow(newest, true));
@@ -1531,6 +1654,8 @@ export class QuickInsertFeature {
                     end: 'Super+Alt'}));
             this._groupRows(actions);
         } else {
+            if (rewriteQuery)
+                this._rewriteSection(selection, query);
             if ((all || this._category === 'math') && query) {
                 const result = calculate(this._entry.get_text().trim());
                 if (result !== null) {
@@ -1583,13 +1708,22 @@ export class QuickInsertFeature {
                 if (all || this._category === category)
                     this._providerSection(category);
             }
+            if (rewriteQuery && selection.fresh && canUseInstruction(this._typedQuery.trim())) {
+                const typed = this._typedQuery.trim();
+                this._header('Your own instruction');
+                instruction = this._row(`Rewrite: “${typed}”`, quotedSelection(selection.text),
+                    () => this._showRewritePage(selection, {choice: typed, query: this._typedQuery}),
+                    {icon: 'document-edit-symbolic', key: ['rewrite-instruction', typed, selection.ownerChanges, selection.text]});
+                this._groupRows([instruction]);
+            }
         }
         if (!this._resultActors.length)
             this._groupRows([this._row('No results', '', null, {icon: 'edit-find-symbolic'})]);
         this._entry.get_accessible().set_description(`${this._navigation.reduce((n, row) => n + row.length, 0)} results`);
         this._reconcileResults();
-        if ((changed || !this._selected) && this._navigation[0]?.[0])
-            this._selectButton(this._navigation[0][0], false);
+        const first = this._navigation[0]?.[0];
+        if (first && (!this._selected || (!this._selectionMoved && (suggestedRewrite || this._selected === instruction))))
+            this._selectButton(first, false);
         if (changed)
             this._scroll.vadjustment.value = 0;
         this._layoutResults();
@@ -1643,6 +1777,8 @@ export class QuickInsertFeature {
 
     _keyPress(event) {
         const key = event.get_key_symbol(), state = event.get_state();
+        if (this._rewritePage)
+            return this._rewritePage.keyPress(key, state);
         if (this._editor)
             return this._snippetEditorKeyPress(key, state);
         const unicode = Clutter.keysym_to_unicode(key);
@@ -1739,6 +1875,7 @@ export class QuickInsertFeature {
             return Clutter.EVENT_STOP;
         }
         if (list && [Clutter.KEY_Up, Clutter.KEY_Down, Clutter.KEY_Left, Clutter.KEY_Right].includes(key)) {
+            this._selectionMoved = true;
             const delta = key === Clutter.KEY_Up ? -CHARACTER_COLUMNS : key === Clutter.KEY_Down
                 ? CHARACTER_COLUMNS : key === Clutter.KEY_Left ? -1 : 1;
             this._selectCharacter(list.selected + delta);
@@ -1766,6 +1903,7 @@ export class QuickInsertFeature {
         }
         if (![Clutter.KEY_Up, Clutter.KEY_Down, Clutter.KEY_Left, Clutter.KEY_Right].includes(key) || !this._selected)
             return Clutter.EVENT_PROPAGATE;
+        this._selectionMoved = true;
         const row = this._navigation.findIndex(buttons => buttons.includes(this._selected));
         const column = this._navigation[row].indexOf(this._selected);
         if (key === Clutter.KEY_Up || key === Clutter.KEY_Down) {
@@ -1783,6 +1921,10 @@ export class QuickInsertFeature {
     }
 
     close(animate = true, after = null) {
+        this._selectedText.cancelRead();
+        this._selectedText.cancelReplace(this.isOpen && !!after);
+        this._rewritePage?.cancel();
+        this._rewriteSelection = null;
         this.isOpen = false;
         this._snippetWrite?.cancel();
         this._search?.cancel();
@@ -1814,6 +1956,8 @@ export class QuickInsertFeature {
 
     _destroyPopup() {
         this._dictation = null;
+        this._rewritePage?.destroy();
+        this._rewritePage = null;
         this._destroySnippetEditor();
         this._root?.disconnectObject(this);
         this._hideTabTooltip();
@@ -1854,6 +1998,7 @@ export class QuickInsertFeature {
             GLib.source_remove(this._dataIdle);
         this._dataIdle = 0;
         this.close(false);
+        this._selectedText.disable();
         this._cancellable.cancel();
         this._snippetFile = null;
         this._snippets = null;

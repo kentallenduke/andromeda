@@ -1,5 +1,6 @@
 // No display, Shell, D-Bus or settings writes: gjs -m tools/desks-windows-test.js
 import Gio from 'gi://Gio';
+import {buttonSide} from '../lib/buttonLayout.js';
 import {fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
 import {argbFromRgb} from '../lib/material-color-utilities/utils/color_utils.js';
 import {hexFromArgb} from '../lib/material-color-utilities/utils/string_utils.js';
@@ -187,7 +188,9 @@ class ActorBox {
     assert(idles.size === 0 && icon.refreshes.join() === '2', 'destroy cancels the pending refresh');
 }
 
-function fixture(initialScale, app = null, defer = false, stockHover = {}) {
+const TextDirection = {LTR: 1, RTL: 2};
+
+function fixture(initialScale, app = null, defer = false, stockHover = {}, textDirection = TextDirection.LTR) {
     const theme = new Signals();
     theme.scale_factor = initialScale;
     const unit = () => theme.scale_factor;
@@ -196,7 +199,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
     class Actor extends Signals {
         constructor(...args) { super(); this._init(...args); }
         _init(props = {}) {
-            Object.assign(this, {children: [], constraints: [], effects: new Map(), visible: true, opacity: 255,
+            Object.assign(this, {children: [], constraints: [], effects: new Map(), visible: true, opacity: 255, relayouts: 0,
                 _trackHover: false, _hover: false}, props);
             this.clutter_text = {};
             actors.add(this);
@@ -234,7 +237,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
         get mapped() { return this.visible && (this.parent?.mapped ?? true); }
         get_children() { return this.children; }
         has_allocation() { return !!this.allocation; }
-        destroy() { this.destroyed = true; }
+        destroy() { this.destroyed = true; this.parentAtDestroy = this.parent ?? null; }
         remove_effect_by_name(name) { this.effects.delete(name); }
         add_accessible_state() {}
         add_constraint(constraint) { this.constraints.push(constraint); }
@@ -246,6 +249,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
         bind_property(_source, target, property) { target[property] = this.text; return {unbind() {}}; }
         set_allocation(box) { this.allocation = box; }
         allocate(box) { this.set_allocation(box); }
+        queue_relayout() { this.relayouts++; }
         get_preferred_width() {
             let width = this.icon_size ?? 200;
             if (this.style_class?.endsWith('-close-circle'))
@@ -319,6 +323,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
     main._overview = {controls: {_stateAdjustment: adjustment, _workspacesDisplay: {_workspacesViews: []}}};
     const idles = new Map(), laters = new Map(), idlePriorities = [];
     let nextSource = 1;
+    const heldParents = [];
     const dispatch = queue => {
         const [id, callback] = queue.entries().next().value;
         queue.delete(id);
@@ -338,6 +343,20 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
         cardGeometry: () => ({outerWidth: 960 * unit(), outerHeight: 600 * unit(), box: {y1: 150 * unit()}})};
     const quietReactiveChanges = [];
     const dependencies = {
+        Gio: {Settings: class extends Signals {
+            constructor({schema_id}) {
+                super();
+                assert(schema_id === 'org.gnome.desktop.wm.preferences', 'the feature uses GNOME window preferences');
+                this.layout = ':minimize,maximize,close';
+                this.reads = 0;
+            }
+            get_string(key) {
+                assert(key === 'button-layout' && [...this.signals.values()].some(({name}) => name === 'changed::button-layout'),
+                    'button layout is read with the settings subscription in place');
+                this.reads++;
+                return this.layout;
+            }
+        }},
         GLib: {PRIORITY_DEFAULT_IDLE: 200, PRIORITY_LOW: 300, SOURCE_REMOVE: false,
             idle_add: (priority, callback) => {
                 const id = nextSource++;
@@ -347,9 +366,12 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
             },
             source_remove: id => idles.delete(id)},
         liveAppIcon: (app, size) => app?.create_icon_texture(size) ?? new Actor({icon_size: size}),
-        DeskIcon: Actor, destroyFromStockParent: actor => actor.destroy(),
+        DeskIcon: Actor, holdStable: parent => {
+            heldParents.push(parent);
+            return () => heldParents.splice(heldParents.indexOf(parent), 1);
+        },
         Atk: {Role: {PANEL: 1}, StateType: {HORIZONTAL: 1}},
-        Clutter: {ActorBox, ActorAlign: {CENTER: 1},
+        Clutter: {ActorBox, ActorAlign: {CENTER: 1}, TextDirection, get_default_text_direction: () => textDirection,
             BindCoordinate: {X: 'x', Y: 'y', WIDTH: 'width', HEIGHT: 'height'},
             BindConstraint: class { constructor(props) { Object.assign(this, props); } }},
         GObject: {registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}},
@@ -359,7 +381,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
             ThemeContext: {get_for_stage: () => theme}},
         InjectionManager: class { overrideMethod(target, name, create) { target[name] = create(target[name]); } clear() {} },
         Main: {overview: main, layoutManager: {primaryIndex: 0, monitors: [{y: 0}]}}, global: shell, ControlsState: {WINDOW_PICKER: 1},
-        WorkspaceLayout, WindowPreview, fitWindowRectsInBounds, orderTiledWindows,
+        WorkspaceLayout, WindowPreview, buttonSide, fitWindowRectsInBounds, orderTiledWindows,
         setReactiveQuiet(actor, reactive) {
             if (actor.reactive === reactive)
                 return;
@@ -572,6 +594,42 @@ for (const scale of [1, 2]) {
     assert(header.title.allocation.get_width() === 0, 'narrow previews clamp the title to zero width');
     allocate(320);
     assert(header._icon.allocation.get_width() === 14 * scale, 'wider previews restore the app icon allocation');
+
+    const preferences = feature._wmPreferences;
+    assert(preferences.reads === 1, 'right-side allocations use the cached preference');
+    preferences.layout = 'close,minimize,maximize:';
+    preferences.emit('changed::button-layout');
+    assert(header.relayouts === 1, 'changing sides relayouts the existing header');
+    header._metaWindow = {get_frame_rect: () => ({width: 400 * scale})};
+    allocate(320);
+    const leftIcon = header._icon.allocation, leftTitle = header.title.allocation, leftClose = header.close.allocation;
+    assert(closeCenter() === (scale === 1 ? 18 : 37), 'left close rounds the scaled libadwaita inset to a whole pixel');
+    assert(leftClose.get_width() === close.get_width() && leftClose.y1 === close.y1 && leftClose.y2 === close.y2,
+        'left close keeps the same 48dp hit target');
+    assert(leftIcon.x1 === leftClose.x2 && leftIcon.get_width() === 14 * scale && leftIcon.y1 === icon.y1,
+        'at 320dp the app icon starts at the Close target edge and stays vertically centered');
+    assert(leftTitle.x1 - leftIcon.x2 === 6 * scale && leftTitle.x2 === 312 * scale,
+        'left title keeps its gap after the icon and fills through the right padding');
+    header._metaWindow = {get_frame_rect: () => ({width: 320 * scale * 4})};
+    allocate(tinyWidth);
+    assert(closeCenter() === 16 * scale, 'a fractional-width header keeps the left minimum inset on a whole pixel');
+    allocate(62);
+    assert(closeCenter() === 16 * scale && header._icon.allocation.x1 === header.close.allocation.x2 &&
+        header._icon.allocation.get_width() === 14 * scale && header._icon.allocation.x2 === 54 * scale &&
+        header.title.allocation.get_width() === 0, 'at its narrowest fit the app icon clears the Close target');
+    for (const [width, center] of [[62 - 1 / scale, 16], [50, 12], [45, 10]]) {
+        allocate(width);
+        assert(closeCenter() === center * scale && header._icon.visible && header._icon.allocation.get_width() === 0 &&
+            header._icon.allocation.get_height() === 0 && header.title.allocation.x1 === header.close.allocation.x2 &&
+            header.title.allocation.get_width() > 0, `a ${width}dp header keeps its Close inset and lets the title fill the remaining space`);
+    }
+    assert(preferences.reads === 2, 'left-side allocations also use the cached preference');
+    preferences.layout = ':minimize,maximize,close';
+    preferences.emit('changed::button-layout');
+    allocate(320);
+    assert(header.relayouts === 2 && closeCenter() === 304 * scale && header._icon.allocation.get_width() === 14 * scale,
+        'switching back restores the original right-side layout');
+
     const offset = (actor, coordinate) => actor.constraints.find(constraint => constraint.coordinate === coordinate).offset;
     const checkGeometry = s => {
         const top = offset(header, 'y'), ringTop = offset(ring, 'y');
@@ -627,7 +685,27 @@ for (const scale of [1, 2]) {
     checkGeometry(theme.scale_factor);
     assert(layout.invalidated && header.vfunc_get_preferred_height()[0] === 26 * theme.scale_factor,
         'theme scale changes update geometry and invalidate packing');
+    const chrome = [header, feature._previews.get(preview).ring];
+    feature.disable();
+    assert(feature._wmPreferences === null && !preferences.signals.size, 'disable drops the window settings and signal');
+    for (const actor of chrome)
+        assert(actor.destroyed && actor.parentAtDestroy === null && !preview.children.includes(actor),
+            'disable detaches the preview chrome before destroying it');
 }
+
+{
+    const {feature, preview} = fixture(1, null, false, {}, TextDirection.RTL);
+    const {header} = feature._previews.get(preview);
+    const box = new ActorBox({x1: 0, y1: 0, x2: 320, y2: 26});
+    header.vfunc_allocate(box);
+    assert(header.close.allocation.x2 <= header._icon.allocation.x1, 'RTL puts the default logical right on the physical left');
+    feature._wmPreferences.layout = 'close:';
+    feature._wmPreferences.emit('changed::button-layout');
+    header.vfunc_allocate(box);
+    assert(header.close.allocation.x1 >= header._icon.allocation.x2, 'RTL puts logical left on the physical right');
+    feature.disable();
+}
+
 // The raised header shares the preview's stock click/drag actions and input gates.
 {
     const {feature, preview, chrome, adjustment, shell, main, input, crossTo, laters, dispatch, quietReactiveChanges} = fixture(1);
@@ -839,10 +917,17 @@ for (const stockHover of [{track_hover: true}, {track_hover: false, hover: true}
     dispatch(idles);
     assert(feature._pendingHeaders.size === 4 && idles.size === 1,
         'one idle builds exactly two headers, then schedules a one-shot successor');
+    feature._wmPreferences.layout = 'close:';
+    feature._wmPreferences.emit('changed::button-layout');
+    assert([...feature._previews.values()].filter(({header}) => header?.relayouts === 1).length === 2,
+        'a layout change queues every header already built during a deferred batch');
     const early = extras.at(-1);
     early.emit('key-focus-in');
     assert(feature._previews.get(early).header && !feature._pendingHeaders.has(early),
         'early keyboard interaction synchronously creates only its payload');
+    const earlyHeader = feature._previews.get(early).header;
+    earlyHeader.vfunc_allocate(new ActorBox({x1: 0, y1: 0, x2: 320, y2: 26}));
+    assert(earlyHeader.close.allocation.x1 === -6, 'a deferred header starts on the latest close side');
     feature.finishHeaders();
     assert(!idles.size && !feature._pendingHeaders.size && !feature._deferHeaders,
         'settling cancels optional work and finishes all payload before chrome fades');
@@ -862,6 +947,23 @@ for (const stockHover of [{track_hover: true}, {track_hover: false, hover: true}
         !feature._dirtyPreviews.size && !feature._opacityPreviews.size, 'disable releases all actor caches');
     shell.stage.emit('after-paint');
     assert(!idles.size, 'retired paint callback cannot schedule another batch');
+}
+
+{
+    const {feature, preview, layout, overview} = fixture(1, null, true);
+    let untracked = 0;
+    overview._untrackClip = () => untracked++;
+    feature._lookups.set(layout, {});
+    feature._queueSync(preview);
+    feature._queueOpacity(preview);
+    feature.retireLayout(layout);
+    feature._syncAll = true;
+    feature._sync();
+    assert(!feature._layouts.size && !feature._previews.size && !feature._pendingHeaders.size &&
+        !feature._lookups.size && !feature._dirtyPreviews.size && !feature._opacityPreviews.size && untracked === 1,
+    'a full sync cannot recover a retired layout, preview, header or clip');
+    preview.emit('destroy');
+    assert(untracked === 1, 'delayed destruction does not unregister the clip twice');
 }
 
 // Run the overview's open-end hook and warm-up through the fixture's idle queue.

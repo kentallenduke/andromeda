@@ -1,4 +1,5 @@
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 
 import {compareNames} from '../lib/drawerLayout.js';
 import {requirementsMet, SETTINGS_INDEX, settingsSearchItems} from '../lib/settingsIndex.js';
@@ -26,13 +27,16 @@ const start = source.indexOf('    _buildSettingsIndex(');
 const body = source.slice(start, source.indexOf('\n    }', start) + '\n    }'.length);
 const drawer = new Function('settingsSearchItems', `return {${body}};`)(settingsSearchItems);
 const ids = searchIndex => searchIndex.map(({item}) => item.id).join();
-// Promotion rows show only to the owner, so the drawer leaves them out.
-const searchable = SETTINGS_INDEX.filter(entry => entry.aboutSection !== 'promotion');
-const withoutPython = searchable.filter(entry => !entry.requiresNautilusPython);
-assert(withoutPython.length < searchable.length && ids(settingsSearchItems(false)) === withoutPython.map(entry => entry.id).join(),
+const available = SETTINGS_INDEX.filter(entry => !entry.requiresProgram || GLib.find_program_in_path(entry.requiresProgram));
+const withoutPython = available.filter(entry => !entry.requiresNautilusPython);
+assert(withoutPython.length < available.length && ids(settingsSearchItems(false)) === withoutPython.map(entry => entry.id).join(),
     'the settings index excludes Nautilus Python entries when unavailable');
-assert(ids(settingsSearchItems(true)) === searchable.map(entry => entry.id).join(),
+assert(ids(settingsSearchItems(true)) === available.map(entry => entry.id).join(),
     'the settings index preserves the catalog order');
+const path = GLib.getenv('PATH');
+GLib.setenv('PATH', '/nonexistent', true);
+assert(!ids(settingsSearchItems(true)).split(',').includes('firmware-updates'), 'search hides firmware updates without fwupd');
+GLib.setenv('PATH', path, true);
 for (const hasNautilusPython of [false, true]) {
     drawer._buildSettingsIndex(hasNautilusPython);
     assert(ids(drawer._settingsIndex) === ids(settingsSearchItems(hasNautilusPython)),

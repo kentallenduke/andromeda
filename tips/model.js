@@ -19,9 +19,9 @@ export function releaseShortName(version) {
     return version.replace(/^\d+(?:\.\d+)*\s+/, '');
 }
 
-// Nightly names carry the date as MMDDYYYY, so compare them year first.
+// Nightly names carry the date as MMDDYYYY, so compare them year first. A second one that day ends in -1.
 function compareVersions(a, b) {
-    const [left, right] = [a, b].map(version => version.replace(/^nightly-(\d{4})(\d{4})$/, 'nightly-$2$1'));
+    const [left, right] = [a, b].map(version => version.replace(/^nightly-(\d{4})(\d{4})(?=-\d+$|$)/, 'nightly-$2$1'));
     return left.localeCompare(right, 'en', {numeric: true});
 }
 
@@ -39,6 +39,7 @@ export function updateReleases(json, installedVersion = NEWEST_RELEASE.version) 
         !Array.isArray(json.releases))
         return null;
 
+    const installedItems = RELEASES.find(({version}) => version === installedVersion)?.items ?? [];
     const releases = [];
     for (const release of json.releases.slice(0, 20)) {
         if (!hasStringFields(release, 'version', ['date']) || !Array.isArray(release.items) || !release.items.length)
@@ -46,8 +47,13 @@ export function updateReleases(json, installedVersion = NEWEST_RELEASE.version) 
         const items = release.items.slice(0, 30);
         if (!items.every(item => hasStringFields(item, 'title', ['subtitle', 'icon', 'tip'])))
             return null;
-        if (compareVersions(release.version, installedVersion) > 0)
-            releases.push({...release, items});
+        const sameVersion = release.version === installedVersion;
+        if (!sameVersion && compareVersions(release.version, installedVersion) <= 0)
+            continue;
+        const newItems = sameVersion ? items.filter(({title, subtitle}) =>
+            !installedItems.some(item => item.title === title && item.subtitle === subtitle)) : items;
+        if (newItems.length)
+            releases.push({...release, items: newItems});
     }
     return releases.length ? releases.sort((a, b) => compareVersions(b.version, a.version)) : null;
 }

@@ -174,13 +174,16 @@ const overflowIdles = new Map();
 const menuPaints = new Map();
 let reflowId = 0, allocating = false, workArea;
 const monitor = {x: 0, y: 0, width: 2560, height: 1600};
-const reflowMethods = ['vfunc_allocate', '_finishAlignmentSlide', '_releaseRowFit', '_queueOverflow', '_rowBudget', '_rowCapacity',
-    '_titleBudget', '_dividerWidth', '_syncOverflow',
+const reflowMethods = ['vfunc_allocate', '_finishAlignmentSlide', '_releaseRowFit', '_queueOverflow', '_flushOverflow', 'flushLayout',
+    '_queueFinishApps', '_rowBudget', '_rowCapacity',
+    '_titleBudget', '_dividerWidth', '_syncOverflow', '_syncTitleLayout', 'windowIconTarget', 'iconGeometry',
     '_queueOverflowIconPhase', '_cancelPhoneAlertTimeout', '_stopPhoneAlert', 'destroy']
     .map(name => barClass.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))?.[0] ?? '').join('\n');
 const dropReserve = barClass.match(/^    get _dropReserve\([\s\S]*?^    }/m)[0];
 const dropPitch = barClass.match(/^    get _dropPitch\([\s\S]*?^    }/m)[0];
 const allButtons = barClass.match(/^    \*_allButtons\([\s\S]*?^    }/m)[0];
+const {appDragActive, guardAppDrag} = new Function('Clutter',
+    `${plain(read('lib/appDrag.js'))}\nreturn {appDragActive, guardAppDrag};`)({EVENT_PROPAGATE: false});
 class AllocatedActor {
     vfunc_allocate(box) {
         Object.assign(this, {x: box.x1, y: box.y1, width: box.x2 - box.x1, height: box.y2 - box.y1});
@@ -189,7 +192,10 @@ class AllocatedActor {
     destroy() { this.destroyed = true; }
 }
 const menuCleanup = plain(source.slice(source.indexOf('const pendingMenus'), source.indexOf('function getAppFromSource')));
-const {ReflowBar, flushPendingMenus} = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive', 'TASKBAR_START_INSET', `
+const Mtk = {Rectangle: class { constructor(rect) { Object.assign(this, rect); } }};
+const {ReflowBar, flushPendingMenus} = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive',
+    'TASKBAR_START_INSET', 'COMPACT', 'Mtk', 'appWindows', `
+    ${plain(read('lib/taskbarTitles.js'))}
     ${source.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
     ${menuCleanup}
     return {ReflowBar: class extends Actor {${reflowMethods}${dropReserve}${dropPitch}${allButtons}}, flushPendingMenus};`)(AllocatedActor,
@@ -204,7 +210,7 @@ const {ReflowBar, flushPendingMenus} = new Function('Actor', 'Main', 'St', 'glob
         },
         disconnect(id) { assert(menuPaints.delete(id)); },
         queue_redraw() {},
-    }, compositor: {get_laters: () => ({
+    }, workspace_manager: {get_active_workspace: () => 0}, compositor: {get_laters: () => ({
         add(type, callback) {
             assert.equal(type, 'before-redraw');
             const id = ++reflowId;
@@ -220,7 +226,7 @@ const {ReflowBar, flushPendingMenus} = new Function('Actor', 'Main', 'St', 'glob
             return id;
         },
         source_remove(id) { removedSources.push(id); overflowIdles.delete(id); },
-    }, b => b.dragging, TASKBAR_START_INSET);
+    }, b => b.dragging || appDragActive(b), TASKBAR_START_INSET, COMPACT, Mtk, app => app.windows ?? []);
 const shelfApps = Array.from({length: 49}, (_, i) => ({get_id: () => `shelf${i}`, is_window_backed: () => false}));
 function makeBar(edge, phoneVisible = true) {
     const row = {translation_x: 0, add_child(slot) { slot.parent = this; },
@@ -434,6 +440,406 @@ console.log('overflow edge rebuild: left/right -> bottom with 49 apps and Phone 
 
 {
     const bar = makeBar('bottom');
+    bar._showTitles = true;
+    bar._orderedApps = shelfApps.slice(0, bar._rowCapacity(32));
+    bar.buttons = new Map(bar._orderedApps.map(app => [app.get_id(),
+        Object.assign(bar.buttons.get(app.get_id()), {_grouped: false})]));
+    Object.assign(bar, {_rowOffsets: () => new Map(), _animateRowOffsets() {}, _canAnimateApps: () => false,
+        _appSlots: () => [], _iconBounds(button) {
+            return {x: button === this._overflow ? 1300 : 1400, y: 1546, width: 48, height: 48};
+        }});
+    bar._queueOverflow(true);
+    flushReflow();
+    assert(!bar._hiddenApps.length, 'the title shelf is full before the new app starts');
+
+    const [app] = shelfApps.slice(bar._orderedApps.length);
+    const window = {app, get_monitor: () => 0, get_stable_sequence: () => 1};
+    const feature = makeFeature(bar, {_pending: queueIdle(), _syncApps() {
+        bar._orderedApps.push(app);
+        bar.buttons.set(app.get_id(), {app, _grouped: false, _slot: {visible: true}});
+        bar._queueOverflow(true);
+    }});
+    assert.equal(feature._refreshIconGeometry(window), bar, 'minimize uses the bar chosen for the icon geometry');
+    assert.equal(window.geometry.x, 1300, 'minimize targets the overflow icon before the scheduled fit runs');
+    assert(bar._hiddenApps.includes(app) && !bar._overflowLater && !reflowLaters.size,
+        'the synchronous fit hides the new app and consumes the scheduled pass');
+}
+
+// One flush path: whatever is still queued when a window minimizes runs before the
+// animation reads its target, in the order the coming frames would run it.
+let activeDesk = 0;
+function queueIdle() {
+    const id = ++reflowId;
+    overflowIdles.set(id, () => assert.fail('a flushed idle must not run again'));
+    return id;
+}
+function makeFeature(bar, props = {}, settings = {is_writable: () => true}) {
+    const methods = ['_flushLayout', '_windowBar', '_refreshIconGeometry', '_queueWindowTitle', '_flushWindowTitles', '_runQueuedApps',
+        'dropFavorite', '_commitDrop', '_saveDrop', 'clearDropTargets']
+        .map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
+    const Feature = new Function('getWindowApp', 'Main', 'global', 'Meta', 'GLib', 'appDragActive', 'guardAppDrag',
+        'canFavoriteApp', 'saveFavorite', `return class {${methods}};`)(
+        target => target.app, {layoutManager: {primaryIndex: 0}},
+        {workspace_manager: {get_active_workspace: () => activeDesk}, settings, compositor: {get_laters: () => ({
+            add(_type, callback) { const id = ++reflowId; reflowLaters.set(id, callback); return id; },
+            remove(id) { assert(reflowLaters.delete(id)); },
+        })}}, {LaterType: {BEFORE_REDRAW: 'before-redraw'}},
+        {SOURCE_REMOVE: false, source_remove(id) { assert(overflowIdles.delete(id)); }}, appDragActive, guardAppDrag,
+        () => settings.is_writable('favorite-apps'),
+        (_settings, favorites, app, position) => favorites.save(app.get_id(), position));
+    return Object.assign(new Feature(), {_enabled: true, interactive: true, _bars: [bar], _pending: 0, _deskPillIdle: 0,
+        _appSystem: {lookup_app: id => ({get_id: () => id})},
+        _rebuildLater: 0, _windowTitleLater: 0, _pendingWindowTitles: new Set(), _previews: {}, queueIconGeometry() {},
+        _setIconGeometry(target, rect) { target.geometry = rect; }}, props);
+}
+function titleBar() {
+    const bar = makeBar('bottom');
+    Object.assign(bar, {_showTitles: true, _rowOffsets: () => new Map(), _animateRowOffsets() {},
+        _canAnimateApps: () => false, _appSlots: () => [], _iconBounds(button) {
+            return {x: button === this._overflow ? 1300 : button._window ? 1500 : 1400, y: 1546, width: 48, height: 48};
+        }});
+    return bar;
+}
+{
+    // A shorter title lets the shelf switch from one app icon to a button per window.
+    const bar = titleBar();
+    const window = {title: 'x'.repeat(400), get_monitor: () => 0, get_stable_sequence: () => 1};
+    const app = window.app = {get_id: () => 'titled', is_window_backed: () => false, windows: [window]};
+    const appButton = {app, _grouped: false, _slot: {visible: true}, syncNotificationDot() {}};
+    const windowButton = {app, _bar: bar, _window: window, _slot: {visible: false}, _titleLabel: {text: window.title},
+        appName: 'Titled', _syncAppName() {}, syncNotificationDot() {},
+        _measureTitle() { this._restLength = 60 + 10 * this._titleLabel.text.length; this._minLength = 100; },
+        ...new Function(`return {${source.match(/^    syncTitle\([\s\S]*?^    }/m)[0]}};`)()};
+    bar._orderedApps = [app];
+    bar.buttons = new Map([[app.get_id(), appButton]]);
+    bar._windowButtons = new Map([[1, windowButton]]);
+    bar._queueOverflow(true);
+    flushReflow();
+    assert(bar._titleMode === 'combined' && appButton._slot.visible && !windowButton._slot.visible,
+        'a title wider than the shelf keeps the combined app icon');
+
+    const feature = makeFeature(bar);
+    window.title = 'Short';
+    feature._queueWindowTitle(windowButton);
+    assert(feature._windowTitleLater && windowButton._titleLabel.text !== 'Short', 'the title change waits for its later');
+    feature._refreshIconGeometry(window);
+    assert.equal(window.geometry.x, 1500, 'minimize targets the window button the pending title change brings in');
+    assert(bar._titleMode === 'labeled' && windowButton._slot.visible && !appButton._slot.visible &&
+        windowButton._titleLabel.text === 'Short', 'the pending title and its fit are applied first');
+    assert(!feature._windowTitleLater && !feature._pendingWindowTitles.size && !bar._overflowLater && !reflowLaters.size,
+        'the flush consumes the title and fit laters');
+
+    // A drag holds titles and the fit in their own passes; the flush holds them too.
+    window.title = 'x'.repeat(400);
+    feature._queueWindowTitle(windowButton);
+    feature._dragging = true;
+    feature._refreshIconGeometry(window);
+    assert(window.geometry.x === 1500 && feature._pendingWindowTitles.has(windowButton) && bar._titleMode === 'labeled',
+        'a title change stays pending during a drag');
+    feature._dragging = false;
+    feature._refreshIconGeometry(window);
+    assert(window.geometry.x === 1400 && bar._titleMode === 'combined', 'and is applied by the first minimize after it');
+}
+{
+    // An icon shelf: the work area shrank and the capacity check is still queued.
+    workArea = {x: 0, y: 36, width: 2560, height: 1508};
+    const bar = makeBar('bottom');
+    bar._appSlots = () => [];
+    bar._iconBounds = function (button) { return {x: button === this._overflow ? 1300 : 1400, y: 1546, width: 48, height: 48}; };
+    bar._orderedApps = shelfApps.slice(0, bar._rowCapacity(32));
+    bar.buttons = new Map(bar._orderedApps.map(app => [app.get_id(), bar.buttons.get(app.get_id())]));
+    bar._syncOverflow();
+    const app = bar._orderedApps.at(-1);
+    const window = {app, get_monitor: () => 0, get_stable_sequence: () => 1};
+    const feature = makeFeature(bar);
+    feature._refreshIconGeometry(window);
+    assert(!bar._hiddenApps.length && window.geometry.x === 1400, 'a full icon shelf shows every app');
+    workArea = {x: 0, y: 36, width: 2000, height: 1508};
+    allocateBar(bar);
+    assert(bar._overflowLater && !bar._hiddenApps.length, 'the smaller work area only queues the capacity check');
+    feature._refreshIconGeometry(window);
+    assert(window.geometry.x === 1300 && bar._hiddenApps.includes(app) && !bar._overflowLater && !reflowLaters.size,
+        'minimize on an icon shelf resolves the queued capacity check and targets the overflow icon');
+
+    // Desk pill sizes are measured in an idle and take room from the row.
+    workArea = {x: 0, y: 36, width: 2560, height: 1508};
+    bar._syncOverflow();
+    assert(!bar._hiddenApps.length);
+    const id = ++reflowId;
+    overflowIdles.set(id, () => assert.fail('the flushed desk pill idle must not run again'));
+    Object.assign(feature, {_deskPillIdle: id, _syncDeskPills(measure) {
+        assert(measure, 'the flush measures the labels like the idle');
+        bar.deskSlot.visible = true;
+        bar.deskPill.reservedLength = 400;
+        bar._queueOverflow();
+    }});
+    feature._refreshIconGeometry(window);
+    assert(window.geometry.x === 1300 && !feature._deskPillIdle && !overflowIdles.has(id) && !bar._overflowLater,
+        'minimize applies the queued desk pill size and the fit that follows it');
+
+    // Slots left by an unmap are finished before they are measured.
+    let finished = 0;
+    bar._appsLater = 0;
+    bar._finishAppAnimations = () => finished++;
+    bar._queueFinishApps();
+    const finishId = bar._appsLater;
+    feature._refreshIconGeometry(window);
+    assert(finished === 1 && !bar._appsLater && !overflowIdles.has(finishId), 'minimize finishes slots left by an unmap');
+    feature._refreshIconGeometry(window);
+    assert.equal(finished, 1, 'nothing queued, nothing run');
+
+    // A queued rebuild replaces the bars; everything after it uses the new one.
+    const next = makeBar('bottom');
+    next._appSlots = () => [];
+    next._iconBounds = () => ({x: 900, y: 1546, width: 48, height: 48});
+    next._syncOverflow();
+    const calls = [];
+    Object.assign(feature, {_rebuildLater: 7, _pending: queueIdle(),
+        _runRebuild() { calls.push('rebuild'); this._rebuildLater = 0; this._bars = [next]; },
+        _syncApps() { calls.push('apps'); assert.equal(this._bars[0], next); }});
+    feature._refreshIconGeometry(window);
+    assert.deepEqual(calls, ['rebuild', 'apps']);
+    assert.equal(window.geometry.x, 900, 'minimize targets the rebuilt bar when a rebuild was queued');
+}
+{
+    // enable(): acquire() ends an exit that was canceled while no feature held it (after a rebase,
+    // with the redesigned dialog and the exit sound off the taskbar is the first to hold it). That
+    // signal comes before the taskbar listens, so the flag is read after acquire().
+    const enable = source.slice(source.indexOf('\n    enable() {'), source.indexOf('\n    _enableNotificationDots('));
+    const start = enable.indexOf('        sessionExit.acquire(this);');
+    const end = enable.indexOf("        this._themeContext.connectObject('notify::scale-factor'");
+    assert(start > 0 && end > start, 'the taskbar acquires the exit and then listens to it');
+    assert(!enable.slice(0, start).includes('sessionExit.ending'), 'nothing reads the exit state before acquire()');
+    const run = reconciles => {
+        const listeners = [];
+        const exit = {ending: true, acquire() {
+            if (reconciles) {
+                this.ending = false;
+                for (const listener of listeners)
+                    listener(this, false);
+            }
+        }, connectObject(name, callback) {
+            assert.equal(name, 'session-exit-motion');
+            listeners.push(callback);
+        }};
+        // What a read before acquire() would have left behind.
+        const feature = {_endingSession: true, _bars: [], syncVisibility() {}};
+        new Function('sessionExit', `return function () {${enable.slice(start, end)}};`)(exit).call(feature);
+        assert.equal(listeners.length, 1);
+        return feature._endingSession;
+    };
+    assert.equal(run(true), false, 'an exit that acquire() ends does not keep the taskbar hidden');
+    assert.equal(run(false), true, 'an exit that is still handed off keeps it hidden');
+}
+{
+    // A drag ended on another desk and a window minimizes before the app idle has run. The idle
+    // also clears the old desk's drop state, which holds titles and the fit; the flush runs the same pass.
+    const bar = titleBar();
+    const window = {title: 'Short', get_monitor: () => 0, get_stable_sequence: () => 1};
+    const app = window.app = {get_id: () => 'dragged', is_window_backed: () => false, windows: [window]};
+    const appButton = {app, _grouped: false, _slot: {visible: true}, syncNotificationDot() {}};
+    const windowButton = {app, _bar: bar, _window: window, _slot: {visible: false}, _titleLabel: {text: window.title},
+        appName: 'Dragged', _syncAppName() {}, syncNotificationDot() {},
+        _measureTitle() { this._restLength = 60 + 10 * this._titleLabel.text.length; this._minLength = 100; },
+        ...new Function(`return {${source.match(/^    syncTitle\([\s\S]*?^    }/m)[0]}};`)()};
+    bar._orderedApps = [app];
+    bar.buttons = new Map([[app.get_id(), appButton]]);
+    bar._windowButtons = new Map([[1, windowButton]]);
+    bar._queueOverflow(true);
+    flushReflow();
+    assert(bar._titleMode === 'labeled' && windowButton._slot.visible, 'a short title has its own window button');
+
+    const cleared = [];
+    Object.assign(bar, {_dropSource: {}, _dropAccepted: false, _titlesDesk: 0,
+        clearDrop(deskChanged, animate) { cleared.push([deskChanged, animate]); this._dropSource = null; }});
+    activeDesk = 1;
+    const calls = [];
+    const feature = makeFeature(bar, {_dragEndPending: true, _playerWindowsChanged: true, _syncApps() {
+        calls.push('apps');
+        assert(!bar._dropSource, "the old desk's drop state is cleared before the app sync");
+        // The new desk's window has a title that no longer fits.
+        window.title = 'x'.repeat(400);
+        this._queueWindowTitle(windowButton);
+    }});
+    const idle = feature._pending = queueIdle();
+    feature._refreshIconGeometry(window);
+    assert.deepEqual(cleared, [[true, false]], 'the flush clears the drop gap of the desk the drag ended on');
+    assert.deepEqual(calls, ['apps']);
+    assert(!feature._pending && !overflowIdles.has(idle) && !feature._dragEndPending && !feature._playerWindowsChanged,
+        'the flush consumes the app idle and its drag-end cleanup');
+    assert(window.geometry.x === 1400 && bar._titleMode === 'combined',
+        'minimize targets the new desk layout, not the one the lingering drop held');
+
+    // The idle's own guards hold in the flush: nothing syncs during a drag or while the bar is not interactive.
+    for (const held of [{_dragging: true}, {interactive: false}]) {
+        Object.assign(feature, {_dragging: false, interactive: true, _playerWindowsChanged: false}, held);
+        const guarded = feature._pending = queueIdle();
+        feature._refreshIconGeometry(window);
+        assert(calls.length === 1 && !feature._pending && !overflowIdles.has(guarded),
+            'a held app sync is dropped as its idle would drop it');
+    }
+    Object.assign(feature, {_dragging: false, interactive: false, _playerWindowsChanged: true});
+    feature._pending = queueIdle();
+    feature._refreshIconGeometry(window);
+    assert(calls.length === 2 && !feature._playerWindowsChanged, 'a player window change syncs even when not interactive');
+    activeDesk = 0;
+}
+{
+    const bar = titleBar();
+    const app = shelfApps[0];
+    const window = {app, get_monitor: () => 0, get_stable_sequence: () => 1};
+    const sourceButton = {_draggable: {_grab: {}}};
+    const calls = [];
+    Object.assign(bar, {_titlesDesk: 0, _dropSource: sourceButton, _dropAccepted: true,
+        _iconBounds() { return {x: this._titlesDesk ? 1500 : 1400, y: 1546, width: 48, height: 48}; },
+        clearDrop() {
+            calls.push('clear');
+            this._dropSource = null;
+            this._dropAccepted = false;
+        }});
+    const feature = makeFeature(bar, {_dragEndPending: true, _pending: queueIdle(), _dragging: true,
+        _favorites: {save(id, position) { calls.push([id, position]); }},
+        _syncApps() {
+            calls.push('apps');
+            if (!bar._dropSource)
+                bar._titlesDesk = activeDesk;
+        }});
+    activeDesk = 1;
+    feature.dropFavorite(app.get_id(), 2, bar, sourceButton);
+    feature._refreshIconGeometry(window);
+    assert(window.geometry.x === 1400 && !calls.length, 'minimize leaves the accepted drop alone during the drag');
+    feature._dragging = false;
+    feature._refreshIconGeometry(window);
+    const heldDuringDragEnd = window.geometry.x === 1400 && !calls.length;
+    sourceButton._draggable._grab = null;
+    feature._pending = queueIdle();
+    feature._refreshIconGeometry(window);
+    assert.equal(window.geometry.x, 1500, 'accepted drop on another desk x minimize: geometry comes from the new desk');
+    assert(heldDuringDragEnd, 'the commit waits for Shell to release the grab after drag-end');
+    assert.deepEqual(calls, [[app.get_id(), 2], 'clear', 'apps']);
+    assert(!feature._pendingDrop && !feature._dragEndPending && !reflowLaters.size,
+        'the flush consumes the drop commit and the queued drag-end work once');
+    activeDesk = 0;
+}
+for (const scenario of ['normal', 'exit', 'lock', 'lock with a read-only setting', 'disable', 'destroy', 'replaced patch']) {
+    const bar = titleBar();
+    const app = shelfApps[0];
+    const handlers = new Map();
+    const preview = {metaWindow: {app},
+        connect(event, handler) { handlers.set(event, handler); return event; },
+        disconnect(event) { assert(handlers.delete(event)); }};
+    let events = 0;
+    const onEvent = () => ++events;
+    const ungrab = function () { this._grab = null; };
+    const draggable = preview._draggable = Object.assign(Object.create({_onEvent: onEvent, _ungrabEvents: ungrab}),
+        {actor: preview, _grab: {}, _dragActor: {}});
+    const calls = [];
+    Object.assign(bar, {_dropSource: preview, _dropAccepted: true,
+        clearDrop() {
+            calls.push('clear');
+            this._dropSource = null;
+            this._dropAccepted = false;
+        }});
+    let writable = true;
+    const feature = makeFeature(bar, {_overviewDragging: true,
+        _favorites: {save(id, position) { calls.push([id, position]); }},
+        _syncApps() { calls.push('apps'); }}, {is_writable: () => writable});
+    const acceptDrop = new Function('getAppFromSource',
+        `return {${source.match(/^    acceptDrop\([\s\S]*?^    }/m)[0]}}.acceptDrop;`)(source => source.metaWindow.app);
+    Object.assign(bar, {feature, _dropPosition: (_source, x) => x});
+    assert(acceptDrop.call(bar, preview, draggable._dragActor, 1, 0));
+    const drop = feature._pendingDrop;
+    assert(!acceptDrop.call(bar, preview, draggable._dragActor, 2, 0) && feature._pendingDrop === drop,
+        'a second acceptDrop leaves the first placement pending');
+    for (const type of ['Escape', 'motion', 'release'])
+        assert.equal(draggable._onEvent(preview, type), false, `${type} after acceptance never reaches stock`);
+    draggable._animationInProgress = true;
+    for (const type of ['Escape', 'motion', 'release'])
+        assert.equal(draggable._onEvent(preview, type), false, `${type} during the return animation leaves it alone`);
+    assert.equal(events, 0);
+    flushReflow();
+    assert.deepEqual(calls, [], 'the drop later holds the favorite and gap during the Overview return animation');
+    assert.equal(feature._pendingDrop, drop);
+    if (scenario === 'disable') {
+        feature._saveDrop();
+        assert.deepEqual(calls, [[app.get_id(), 1]], 'disable saves the accepted drop without touching the bar');
+        assert(!feature._pendingDrop && !reflowLaters.size);
+        assert.equal(draggable._onEvent, onEvent, 'disable restores the input handler before release');
+        assert.equal(draggable._ungrabEvents, ungrab);
+        assert.equal(handlers.size, 0);
+        continue;
+    }
+    if (scenario === 'destroy') {
+        handlers.get('destroy')();
+        assert.equal(draggable._onEvent, onEvent, 'destroying the preview restores the input handler');
+        assert.equal(draggable._ungrabEvents, ungrab);
+    }
+    const replacement = () => {};
+    if (scenario === 'replaced patch') {
+        draggable._onEvent = replacement;
+        handlers.get('destroy')();
+    }
+    if (scenario === 'exit') {
+        feature._endingSession = true;
+        bar.mapped = false;
+    }
+    if (scenario.startsWith('lock')) {
+        feature.interactive = false;
+        bar.mapped = false;
+        writable = scenario === 'lock';
+    }
+    // Stock emits drag-end before releasing the grab and actor.
+    feature._overviewDragging = false;
+    flushReflow();
+    assert.deepEqual(calls, [], 'drag-end alone cannot commit the drop');
+    draggable._ungrabEvents();
+    assert.equal(draggable._onEvent, scenario === 'replaced patch' ? replacement : onEvent,
+        'release restores the input handler only if Andromeda still owns it');
+    assert(!Object.hasOwn(draggable, '_ungrabEvents') && handlers.size === 0,
+        'release restores the inherited ungrab method and disconnects the destroy handler');
+    Object.assign(draggable, {_dragActor: null, _animationInProgress: false});
+    flushReflow();
+    flushReflow();
+    assert.deepEqual(calls, writable ? [[app.get_id(), 1], 'clear', 'apps'] : ['clear', 'apps'],
+        `${scenario}: the first later after release saves once if the setting is still writable`);
+    assert(!feature._pendingDrop && !reflowLaters.size);
+}
+assert.match(source, /if \(this\._pendingDrop\)\n\s+this\._saveDrop\(\);/, 'disable() saves an accepted drop');
+{
+    // No layout runs between the flush and the read. A button that the flush set sliding
+    // still has its old allocation (a rebuilt bar has none), so only its resting slot is known.
+    const bar = makeBar('bottom');
+    const reads = [];
+    Object.assign(bar, {_appSlots: () => [], _iconBounds(button, plate, followSlide) {
+        reads.push(followSlide);
+        return {x: followSlide ? 1700 : 1400, y: 1546, width: 48, height: 48};
+    }});
+    bar._orderedApps = shelfApps.slice(0, 2);
+    bar.buttons = new Map(bar._orderedApps.map(app => [app.get_id(), bar.buttons.get(app.get_id())]));
+    bar._syncOverflow();
+    const window = {app: shelfApps[1], get_monitor: () => 0, get_stable_sequence: () => 1};
+    let passes = 0;
+    const feature = makeFeature(bar, {_iconGeometryLater: 0, queueIconGeometry() { passes++; }});
+    feature._refreshIconGeometry(window);
+    assert(reads.length === 1 && reads[0] === false && window.geometry.x === 1400,
+        'minimize targets the resting slot, not a transformed position from before the flush');
+    assert(!feature._iconGeometryLater && !reflowLaters.size && !passes, 'no geometry pass queued, none added');
+
+    // The geometry pass that the flushed passes queued reads allocations: it waits for this frame's layout.
+    const early = ++reflowId;
+    reflowLaters.set(early, () => assert.fail('the geometry pass must not run before the layout'));
+    feature._iconGeometryLater = early;
+    feature._refreshIconGeometry(window);
+    const [[moved, callback]] = reflowLaters;
+    assert(reflowLaters.size === 1 && moved !== early && feature._iconGeometryLater === moved && !passes,
+        'the pending geometry pass moves behind the flush');
+    reflowLaters.delete(moved);
+    assert(callback() === false && !feature._iconGeometryLater && passes === 1,
+        "and is queued again from this frame's laters, which runs it after the layout");
+}
+
+{
+    const bar = makeBar('bottom');
     const app = shelfApps[0];
     const button = bar.buttons.get(app.get_id());
     const calls = [];
@@ -639,7 +1045,7 @@ class OverflowMenu extends PopupSignals {
     destroy() { this.destroyed = true; }
 }
 const entries = new Function('Main', 'St', 'global', 'Clutter', 'PopupMenu', 'addGroupedMenuShadow', 'wantsLightClass',
-    'TaskbarAppButton', 'overflowLayout', 'appDragActive', 'COMPACT', `return {${popupMethods}};`)(
+    'TaskbarAppButton', 'overflowLayout', 'appDragActive', 'COMPACT', 'setOffscreenRedirect', `return {${popupMethods}};`)(
     {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => ({width: 512, height: 512})}, uiGroup: {add_child() {}}},
     {Widget: PopupGrid, Bin: Cell, ThemeContext: {get_for_stage: () => ({scale_factor: 2})}}, {stage: {}},
     {OffscreenRedirect: offscreenRedirect, GridLayout: class {}},
@@ -648,7 +1054,8 @@ const entries = new Function('Main', 'St', 'global', 'Clutter', 'PopupMenu', 'ad
         add_style_class_name() {}
         add_accessible_state() {}
         add_child() {}
-    }}, () => {}, () => false, PopupButton, overflowLayout, button => button.dragging, COMPACT);
+    }}, () => {}, () => false, PopupButton, overflowLayout, button => button.dragging, COMPACT,
+    (actor, value) => { actor.offscreen_redirect = value; });
 for (const side of [false, true]) {
     const apps = Array.from({length: 6}, (_, i) => ({get_id: () => `app${i}`}));
     const bar = Object.assign(makeBar(side ? 'left' : 'bottom'), entries, {_monitor: {width: 512, height: 512},

@@ -1,0 +1,48 @@
+diff --git a/tools/probe/probe-ext/extension.js b/tools/probe/probe-ext/extension.js
+index a07bb5d13..79cabdfa0 100644
+--- a/tools/probe/probe-ext/extension.js
++++ b/tools/probe/probe-ext/extension.js
+@@ -56567,6 +56567,22 @@ async function run() {
+         await wait(1000);
+         const gc = memory();
+         log(`gc-idle: memory peak=${rest.peak} rest rss=${rest.rss} anon=${rest.anon} | gc rss=${gc.rss} anon=${gc.anon}`);
++        {
++            const text = new TextDecoder().decode(GLib.file_get_contents('/proc/self/environ')[1]);
++            log(`mem39: env ${text.split('\0').filter(v => v.startsWith('MALLOC_')).join(' ') || 'none'}`);
++            const walls = (GLib.getenv('MEM39_WALLS') || '').split(',').filter(Boolean);
++            if (walls.length) {
++                const bg = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
++                for (let i = 0; i < 20; i++) {
++                    bg.set_string('picture-uri', `file://${walls[i % walls.length]}`);
++                    bg.set_string('picture-uri-dark', `file://${walls[i % walls.length]}`);
++                    await wait(2500);
++                }
++                await wait(20000);
++                const w = memory();
++                log(`mem39: walls peak=${w.peak} rss=${w.rss} anon=${w.anon}`);
++            }
++        }
+         System.dumpHeap(`${out}/heap.dump`);
+         log('gc-idle: END');
+         await finishMutterProfile();
+diff --git a/tools/probe/runprobe.sh b/tools/probe/runprobe.sh
+index 29747e4ee..685f112bf 100755
+--- a/tools/probe/runprobe.sh
++++ b/tools/probe/runprobe.sh
+@@ -600,6 +600,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
+   ANDROMEDA_PROBE_LOCK_GEOMETRY="${ANDROMEDA_PROBE_LOCK_GEOMETRY:-}" \
+   "${MONITOR_ENV[@]}" "${SETUP_ENV[@]}" ${PROBE_G_DEBUG:+G_DEBUG="$PROBE_G_DEBUG"} \
+   PROBE_GC_PROFILE="${PROBE_GC_PROFILE:-}" PROBE_PERF_MARKS="${PROBE_PERF_MARKS:-}" \
++  MEM39_SHELL_ENV="${MEM39_SHELL_ENV:-}" MEM39_WALLS="${MEM39_WALLS:-}" PERF_IDLE_SECS="${PERF_IDLE_SECS:-60}" \
+   timeout --kill-after=5 "$LIMIT" dbus-run-session -- sh -c '
+     /usr/libexec/at-spi-bus-launcher --launch-immediately &
+     a11y_bus_pid=$!
+@@ -628,7 +629,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
+         exec 9>"$PROBE_OUT/gjs.syscap"
+         export GJS_ENABLE_PROFILER=1 GJS_TRACE_FD=9
+       fi
+-      exec env ${PROBE_GC_PROFILE:+JS_GC_PROFILE="$PROBE_GC_PROFILE"} \
++      exec env ${PROBE_GC_PROFILE:+JS_GC_PROFILE="$PROBE_GC_PROFILE"} $MEM39_SHELL_ENV \
+         G_MESSAGES_DEBUG=Cogl COGL_DEBUG="winsys${PROBE_COGL_DEBUG:+,$PROBE_COGL_DEBUG}" gnome-shell "$@"
+     ) &
+     shell_pid=$!

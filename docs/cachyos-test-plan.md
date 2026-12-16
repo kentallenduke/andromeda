@@ -14,8 +14,8 @@ host-passthrough CPU lets the installer select optimized CachyOS packages.
    the GNOME versions in Andromeda's metadata.
 2. In setup, check that the distribution shows as in testing or untested and confirm that
    conflicts with preinstalled extensions are handled. Look for CachyOS theme or session
-   defaults affecting Andromeda, including GDM and the lock screen. The boot animation
-   control is Fedora-only.
+   defaults affecting Andromeda, including GDM and the lock screen. Turn on the boot
+   animation, then check boot, restart and shutdown, and that the bottom logo is CachyOS's.
 3. Test Glint with an installed Chromium-based browser and with setup's pacman Chromium
    option. If the shipped browser is a Firefox fork, use `about:policies` to see whether
    it reads Stash's Firefox policy. Check the dictation availability message against the
@@ -26,6 +26,8 @@ host-passthrough CPU lets the installer select optimized CachyOS packages.
 5. For update coverage, rerun the public installer and exercise a full `sudo pacman -Syu`
    and reboot before the kit's uninstall step. Check that Andromeda reloads and that the
    uninstall returns to CachyOS's GNOME defaults.
+   Restart once more: CachyOS's own boot splash shows, `plymouth-set-default-theme` prints
+   `cachyos-bootanimation`, and `sudo lsinitcpio` on the booted image lists no `themes/andromeda`.
 
 Save the generated report and logs with the observations above. See
 [spec 124](specs/124-ubuntu-cachyos.md) for the expected installer and session behavior.

@@ -186,7 +186,7 @@ function fixture() {
     const ui = new UI({_windows: {}, _mutterSettings: new Signals(), _wmSettings: new Signals()},
         {_features: new Map()}, new Signals());
     const restores = [];
-    Object.assign(ui, {_enabled: true, _windowParents: {destroy() {}}, _adjustment: state, _controls: controls, _patches: [],
+    Object.assign(ui, {_enabled: true, _prebuildWarmup: {remove: noop}, _windowParents: {destroy() {}}, _adjustment: state, _controls: controls, _patches: [],
         _releaseDashIconScales: noop, _deskAi: {disable: noop, closeTidy: noop},
         _exitScroll: false, _exitScrollTarget: null, _exitScrollIdle: 0,
         _injections: {

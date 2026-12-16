@@ -1,6 +1,6 @@
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
@@ -8,15 +8,15 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 
 import {isDisposed} from '../lib/a11y.js';
 import {setTimelineBezier} from '../lib/easing.js';
-import {BANNER_DECAY, NotificationBannerTimer, notificationBannerBudget} from '../lib/notificationBannerTimer.js';
+import {NotificationBannerTimer, notificationBannerBudget} from '../lib/notificationBannerTimer.js';
 import {ScreenSharing} from '../lib/screenSharing.js';
 import {isUserSession} from '../lib/sessionMode.js';
+import {getOffscreenRedirect, setOffscreenRedirect} from '../lib/offscreenRedirect.js';
 
 const APPEAR = [0.4, 0, 0.2, 1];
 const DISAPPEAR = [0.8, 0, 0.6, 1];
 const DURATION = 400;
 const STOCK_DECAY = 4000;
-const IDLE_DECAY = 2000;
 // Stock, including callbacks bound before enable, tests this slot for zero.
 // The feature owns the actual source, and keeps the slot pending during pause.
 const FEATURE_TIMEOUT_PENDING = -1;
@@ -44,10 +44,10 @@ export class NotificationBanner {
             tray._expireNotification();
         });
         this._pivot = bin.get_pivot_point();
-        this._redirect = bin.get_offscreen_redirect();
+        this._redirect = getOffscreenRedirect(bin);
         this._translation = [bin.translation_x, bin.translation_y];
         this._trackHover = bin.track_hover;
-        bin.set_offscreen_redirect(Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
+        setOffscreenRedirect(bin, Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
 
         // Shell connected a bound hover handler when it constructed the bin.
         this._stockHover = GObject.signal_handler_find(bin, {signalId: 'notify', detail: 'hover'});
@@ -107,6 +107,7 @@ export class NotificationBanner {
             });
         };
         override('_updateShowingNotification', original => {
+            tray._userActiveWhileNotificationShown = true;
             const first = tray._notificationState === State.HIDDEN;
             this._watchBanner();
             this._restartTimer(!first);
@@ -124,19 +125,12 @@ export class NotificationBanner {
                 original.call(tray, false);
         });
         override('_updateNotificationTimeout', (_original, [timeout]) => {
-            // Busy/removed still clear the timer. Stock's idle watch supplies
-            // a fresh grace period after the user becomes active.
-            if (timeout === IDLE_DECAY)
-                this._restartTimer(false, IDLE_DECAY);
-            else if (timeout > 0)
-                this._restartTimer(true);
-            else
+            // Busy/removal still clear the timer. Ignore positive timeouts
+            // from an idle watch that stock bound before enable.
+            if (timeout === 0)
                 this._stopTimer();
         });
-        override('_onIdleMonitorBecameActive', original => {
-            if (this._banner && !tray._userActiveWhileNotificationShown)
-                original.call(tray);
-        });
+        override('_onIdleMonitorBecameActive', () => {});
         override('_notificationTimeout', () => {
             // A stock timeout bound before enable may still reach this method.
             if (!this._timer.running) {
@@ -147,6 +141,7 @@ export class NotificationBanner {
         override('_updateState', original => this._updateState(original));
 
         if (tray._notificationState === State.SHOWING || tray._notificationState === State.SHOWN) {
+            tray._userActiveWhileNotificationShown = true;
             this._watchBanner();
             this._restartTimer(false);
             bin.queue_relayout();
@@ -186,7 +181,7 @@ export class NotificationBanner {
         const focus = global.stage.get_key_focus();
         const replying = focus instanceof Clutter.Text && this._banner?.contains(focus) &&
             (focus.editable || focus.get_parent() instanceof St.Entry);
-        return !this._tray._userActiveWhileNotificationShown || hovering || replying;
+        return hovering || replying;
     }
 
     // A swipe that springs back leaves the pointer on the banner. Until the pointer
@@ -201,11 +196,10 @@ export class NotificationBanner {
     _budget() {
         const tray = this._tray;
         const next = tray._notificationQueue.find(notification => !notification.acknowledged);
-        return notificationBannerBudget(tray._notification.urgency, next?.urgency, Urgency.CRITICAL, this._decay);
+        return notificationBannerBudget(tray._notification.urgency, next?.urgency, Urgency.CRITICAL);
     }
 
-    _restartTimer(minimum, decay = BANNER_DECAY) {
-        this._decay = decay;
+    _restartTimer(minimum) {
         const tray = this._tray;
         if (!this._banner || tray._notification.urgency === Urgency.CRITICAL) {
             this._stopTimer();
@@ -353,6 +347,7 @@ export class NotificationBanner {
         const ownEase = Object.hasOwn(bin, 'ease');
         const ease = bin.ease;
         let complete;
+        // stock: gi://Clutter Actor
         bin.ease = params => { complete = params.onComplete ?? params.onStopped ?? complete; };
         try {
             stock.call(this._tray);
@@ -437,7 +432,7 @@ export class NotificationBanner {
         const motion = this._motion;
         if (motion)
             this._stopMotion();
-        bin.set_offscreen_redirect(this._redirect);
+        setOffscreenRedirect(bin, this._redirect);
         [bin.translation_x, bin.translation_y] = this._translation;
         bin.set_scale(1, 1);
         bin.set_pivot_point(...this._pivot);

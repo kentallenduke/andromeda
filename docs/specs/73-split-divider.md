@@ -76,7 +76,7 @@ already are. Reroute the three stock entry points while the feature is on:
   `global.workspace_manager` `active-workspace-changed`; per window `notify::minimized`,
   `workspace-changed`, `unmanaged`; and `_syncWindow` and every place that sets `state.tile = null`
   (e.g. `windowTiling.js:319`).
-- On a work-area change, re-apply both rects from their `split`.
+- On a work-area change, re-apply both rects from their `split`. Quarters follow too, and spec 12 Rev 77 covers slow apps and minimum sizes.
 - A client-started resize of either window already clears its tile (`windowTiling.js` ~237-245), so
   the pair breaks and the divider hides; that is the fallback.
 
@@ -475,8 +475,8 @@ Let `mid = area.x + Math.floor(area.width / 2)` (the 0.5 center, odd-pixel rule)
   `finish()`, so nothing pops. Don't drop the tile on expiry: if the frame still equals the pre-request frame, set
   `state.tile.awaiting = thatFrame`. `_syncHalves` and the quarter branch of `_syncWindow` skip the "frame mismatch →
   `tile = null`" rule while `awaiting` is set. In `_syncWindow`, a frame that matches the tile clears `awaiting` (late ack
-  adopted; the divider appears through the normal sync); any other frame that differs from `awaiting` clears the tile.
-  A late ack must never overwrite `state.floating` with the tile rect.
+  adopted; the divider appears through the normal sync). Each differing frame restarts a 3 s wait. If no match arrives
+  before it expires, drop the tile and save the current frame as floating. Until then, preserve the pre-tile floating frame.
 - **Refused sizes**: outcome unchanged (the plain path clears the tile at the next sync; Snap Assist keeps
   `configuredFrame`). Such a client shows the stand-in for up to 1 s.
 

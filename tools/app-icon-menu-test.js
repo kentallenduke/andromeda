@@ -1,5 +1,6 @@
 // No display, Shell or session bus: gjs -m tools/app-icon-menu-test.js
 import Gio from 'gi://Gio';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
@@ -130,6 +131,7 @@ class Actor {
     remove_style_class_name(name) { this.styles.delete(name); }
     has_style_class_name(name) { return this.styles.has(name); }
     set_offscreen_redirect(value) { this.offscreen_redirect = value; }
+    get_offscreen_redirect() { return this.offscreen_redirect; }
     set_child(child) { for (const actor of this.get_children()) this.remove_child(actor); if (child) this.add_child(child); }
     add_accessible_state(state) { this.accessibleState = state; }
     get_constraints() { return this.constraints ?? []; }
@@ -452,6 +454,7 @@ const menuMain = {sessionMode: {currentMode: 'user'}, uiGroup: new Actor(), layo
 let monitorAreas = [workArea];
 const directoryQueries = [], trashQueries = [], fileLaunches = [], confirmations = [];
 const menuGLib = {UserDirectory: GLib.UserDirectory, PRIORITY_DEFAULT: GLib.PRIORITY_DEFAULT,
+    dgettext: (_domain, text) => text,
     get_home_dir: () => home,
     get_user_special_dir: value => specialDirs[FILES_USER_DIRECTORIES.find(row => GLib.UserDirectory[row.directory] === value)?.id]};
 function menuIo(object, method, finish, ...args) {
@@ -477,9 +480,12 @@ function trashFeature(context) {
     const enable = method('enable').split(drawer ? '        this.isOpen' : '        this._panelInsetStyles')[0];
     const disable = method('disable').split(drawer ? '        this._touchClose' : '        this._phoneOffSource')[0];
     const Feature = new Function('isUserSession', 'Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen',
-        `return class {${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(isUserSession, Gio, menuMain, confirmTrash, () => {});
+        'unregisterGlassProvider',
+        `return class {\n    _disableLaunchFeedback() {}\n${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(
+        isUserSession, Gio, menuMain, confirmTrash, () => {}, unregisterGlassProvider);
     const feature = new Feature();
     feature.enable();
+    feature._glass = registerGlassProvider(() => {});
     return feature;
 }
 function flushGroups() {
@@ -497,6 +503,7 @@ const motionGLib = {get_monotonic_time: () => 1000000,
     idle_add(priority, callback) { const id = ++paintIdleId; paintIdles.set(id, callback); return id; },
     source_remove(id) { paintIdles.delete(id); }};
 const menuMotion = new Function('Clutter', 'GLib', 'St', 'global', 'setTimelineBezier', 'motionTime',
+    read('lib/offscreenRedirect.js').replace(/^export /gm, '') +
     read('lib/menuMotion.js').replace(/^import .*;$/gm, '').replace(/^export /gm, '') +
     '\nreturn {MenuMotion, iconsReady};')(menuClutter, motionGLib, st, menuGlobal, () => {}, value => value);
 const popupShadow = new Function(read('lib/softShadow.js').match(/export const POPUP_SHADOW = ([\s\S]*?);/)[0]
@@ -509,10 +516,11 @@ const RevealBounds = new Function('Clutter', 'GObject',
     read('lib/roundedClip.js').slice(read('lib/roundedClip.js').indexOf('function boundRevealVolume'),
         read('lib/roundedClip.js').indexOf('// Only uniforms change'))
         .replace(/^export /gm, '') + '\nreturn RevealBounds;')({Effect: class { _init() {} }}, menuGObject);
-const {GroupedMenu, menuItemHasIcon, setMenuItemIcon, addGroupedMenuShadow} = new Function(
+const {GroupedMenu, menuItemHasIcon, setMenuItemIcon, addGroupedMenuShadow, setGlassRegistry} = new Function(
     'St', 'Clutter', 'GObject', 'Atk', 'global', 'Meta', 'GLib', 'PopupMenu', 'addSoftShadow', 'trackDesktopMenuFocus', 'MenuMotion', 'MenuCardShadows', 'RevealBounds',
+    read('lib/glassRegistration.js').replace(/^export /gm, '') +
     read('lib/groupedMenu.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
-    '\nreturn {GroupedMenu, menuItemHasIcon, setMenuItemIcon, addGroupedMenuShadow};')(
+    '\nreturn {GroupedMenu, menuItemHasIcon, setMenuItemIcon, addGroupedMenuShadow, setGlassRegistry};')(
     st, menuClutter, menuGObject, {StateType: {HORIZONTAL: 1}}, menuGlobal,
     {LaterType: {BEFORE_REDRAW: 1}}, {SOURCE_REMOVE: false}, popup,
     (actor, params) => { actor.shadow = params; }, trackDesktopMenuFocus, menuMotion.MenuMotion, MenuCardShadows, RevealBounds);
@@ -532,19 +540,21 @@ const {currentApp, watchAppIdentity} = new Function('Shell', 'appIcon',
 const actions = new Function('Gio', 'GLib', 'Shell', 'Main', 'global', 'isHiddenPlayerWindow', 'console',
     read('lib/appMenuActions.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
     '\nreturn {appMenuRunning, appWindows, canFavoriteApp, canOpenAppWindow, canShowAppDetails, closeApp, customizeApp, EXTENSIONS_APP_ID, getWindowApp, hasDesktopEntry,' +
-    'newAppWindow, setAppFavorite, SETTINGS_APP_ID, showAppDetails};')(
+    'newAppWindow, SETTINGS_APP_ID, showAppDetails};')(
     {DBus: {session: {call(...args) {
         assert(!customizingMenu?.isOpen, 'Customization begins after the menu closes');
         customizeCalls.push(args);
     }}}, DBusCallFlags: Gio.DBusCallFlags},
     GLib, menuShell, menuMain, menuGlobal, isHiddenPlayerWindow, {warn: message => customizeWarnings.push(message)});
+const saveFavorite = new Function('GLib', read('lib/favoriteOrder.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
+    '\nreturn saveFavorite;')(menuGLib);
 const {Menu} = new Function('isUserSession', 'AppMenu', 'PopupMenu', 'St', 'Clutter', 'Gio', 'desktopHost', 'watchDesktop',
     'appMenuIcon', 'GroupedMenu', 'MenuTray', 'menuItemHasIcon', 'setMenuItemIcon',
     'Main', 'GLib', 'global', 'io', 'FILES_USER_DIRECTORIES', 'filesMenuPlaces', 'filesMenuTrash',
     'queryTrashCount',
     'Atk', 'APP_MENU_EDGE_MARGIN', 'appIconMenuPosition', 'GObject', 'Pango', 'appIcon',
     'currentApp', 'watchAppIdentity', 'appIsCustomized',
-    'appMenuRunning', 'canFavoriteApp', 'canOpenAppWindow', 'canShowAppDetails', 'closeApp', 'customizeApp', 'hasDesktopEntry', 'newAppWindow', 'setAppFavorite', 'showAppDetails',
+    'appMenuRunning', 'canFavoriteApp', 'canOpenAppWindow', 'canShowAppDetails', 'closeApp', 'customizeApp', 'hasDesktopEntry', 'newAppWindow', 'saveFavorite', 'showAppDetails',
     'const settingsWindowTitle = "Andromeda";\n' +
     taskbarSource.slice(taskbarSource.indexOf('let shortcutsExpanded ='), taskbarSource.indexOf('const TaskbarAppButton ='))
         .replace('export class', 'class') + '\nreturn {Menu: TaskbarAppMenu};')(
@@ -554,7 +564,7 @@ const {Menu} = new Function('isUserSession', 'AppMenu', 'PopupMenu', 'St', 'Clut
     menuGObject, {EllipsizeMode: {END: 1}}, appIcon, currentApp, watchAppIdentity, appIsCustomized,
     actions.appMenuRunning, actions.canFavoriteApp, actions.canOpenAppWindow, actions.canShowAppDetails,
     app => actions.closeApp(app, 'Andromeda'), actions.customizeApp, actions.hasDesktopEntry,
-    actions.newAppWindow, actions.setAppFavorite, actions.showAppDetails);
+    actions.newAppWindow, saveFavorite, actions.showAppDetails);
 
 {
     const item = new Item('Desktop action');
@@ -592,6 +602,76 @@ function menu(context = 'taskbar', actions = 2, appId = 'test.desktop', onEmptyT
         m._actionSection.add_child(new Item(`Action ${i}`));
     m._regroup();
     return m;
+}
+{
+    const m = menu();
+    const groups = m._groups;
+    const {surface} = groups;
+    const seen = [];
+    const effect = {setSources(next) {
+        assert(seen.at(-1).every(({actor, shadow}) => !actor.disposed && !shadow.disposed),
+            'release glass sources while discarded backings and their shadows are alive');
+        seen.push(next);
+    }};
+    setGlassRegistry({
+        addProvider(provider) {
+            provider.update = (host, describe) => {
+                if (host === m._boxPointer)
+                    seen.push(describe().sources);
+            };
+            provider.collect(provider.update);
+        },
+        removeProvider(provider) { provider.update = null; },
+        effectFor(host) { return host === m._boxPointer && seen.length ? effect : null; },
+    });
+    try {
+        const initial = seen[0];
+        m.isOpen = true;
+        groups.setGroups([[m._quitItem]]);
+        assert(initial.length > 1 && seen[1].length === 1 && seen[1][0].actor === initial[0].actor);
+        assert(initial.slice(1).every(({actor, shadow}) => actor.disposed && shadow.disposed));
+        groups.setGroups([[m._newWindowItem], [m._quitItem]]);
+        assert(seen[2].length === 2 && seen[2].every(({actor, shadow}, i) =>
+            actor === surface._backings[i] && shadow === surface._shadows.actors[i]));
+    } finally {
+        setGlassRegistry(null);
+        m.destroy();
+    }
+}
+for (const context of ['taskbar', 'drawer']) {
+    const m = menu(context);
+    const id = m._app.get_id();
+    menuApps.set(id, m._app);
+    const installedPin = {get_id: () => 'installed.desktop'};
+    const hidden = ['unavailable.desktop', 'restricted.desktop'];
+    const raw = [hidden[0], installedPin.get_id(), hidden[1]];
+    let pins = raw;
+    const writes = [];
+    const notifications = [];
+    menuGlobal.settings = {
+        ...favoriteSettings,
+        get_strv: () => pins,
+        set_strv(_key, next) { writes.push(next); pins = next; return true; },
+    };
+    m._appFavorites = {isFavorite: () => pins.includes(id),
+        getFavorites: () => pins.includes(id) ? [installedPin, m._app] : [installedPin],
+        _showNotification(title, _body, undo) { notifications.push({title, undo}); }};
+    m._updateFavoriteItem();
+    m._toggleFavoriteItem.activate();
+    const pinned = [...raw.slice(0, 2), id, hidden[1]];
+    assert(writes.length === 1 && pins.join() === pinned.join(), `${context}: pin saves once and keeps the hidden entries`);
+    m._updateFavoriteItem();
+    m._toggleFavoriteItem.activate();
+    assert(writes.length === 2 && pins.join() === raw.join(), `${context}: unpin keeps the hidden entries`);
+    notifications[1].undo();
+    assert(writes.length === 3 && pins.join() === pinned.join(), `${context}: Undo unpin restores the exact position`);
+    notifications[0].undo();
+    assert(writes.length === 4 && pins.join() === raw.join(), `${context}: Undo pin removes only the new pin`);
+    assert(notifications.map(({title}) => title).join('|') === 'Test app Pinned to Dash|Test app Unpinned From Dash',
+        `${context}: stock notifications are used for pin and unpin`);
+    m.destroy();
+    menuApps.delete(id);
+    menuGlobal.settings = favoriteSettings;
 }
 for (const context of ['taskbar', 'drawer']) {
     const settings = menu(context, 2, 'org.gnome.Andromeda.Settings.desktop');
@@ -1630,6 +1710,7 @@ const dynamicSource = read('features/dynamicColor.js');
 const rule = (selectors, values) => `${selectors} {${Object.entries(values)
     .map(([name, value]) => `${name}: ${value}`).join('; ')};}\n`;
 const dynamicRules = new Function('rule', 'hex', 'layer', 'rgba', 'popupInk',
+    dynamicSource.match(/^function glassInkRule\([\s\S]*?^}/m)[0] +
     dynamicSource.slice(dynamicSource.indexOf('function desktopIconRules('), dynamicSource.indexOf('function widgetRules(')) +
     '\nreturn desktopIconRules;')(rule, value => value, () => '#pressed', () => '#layer',
     scheme => ({text: scheme.isDark ? '#E3E3E3' : '#1F1F1F', textVariant: '#variant'}));
@@ -1972,9 +2053,15 @@ class PreviewLabel extends Actor {
     constructor(params) { super({clutter_text: {}, ...params}); }
 }
 const hideCurve = [];
+const previewShadows = new Set();
+class ShadowPreparation {
+    constructor(blur, radius) { this.key = [blur, radius]; previewShadows.add(this); }
+    destroy() { assert(previewShadows.delete(this), 'destroy releases the preview preparation once'); }
+}
 const Previews = new Function('GObject', 'St', 'Clutter', 'Shell', 'Main', 'global', 'easeActor',
     'EMPHASIZED_DECELERATE', 'STANDARD_DECELERATE', 'EMPHASIZED_ACCELERATE', 'GLib',
     'isHiddenPlayerWindow', 'Atk', 'Pango', 'Math', 'addSoftShadow', 'animationsEnabled',
+    'ShadowPreparation', 'POPUP_SHADOW',
     `${quietHoverSource}\n${previewSource}\nreturn TaskbarPreviews;`)(
     gobject, {...st, Label: PreviewLabel}, clutter, shell, main, globals,
     (actor, {duration, onComplete, ...target}, curve) => {
@@ -1985,7 +2072,10 @@ const Previews = new Function('GObject', 'St', 'Clutter', 'Shell', 'Main', 'glob
     },
     [], [], hideCurve, GLib, isHiddenPlayerWindow, {StateType: {HORIZONTAL: 1}}, Pango,
     {clamp: (value, low, high) => Math.min(high, Math.max(low, value)), round: Math.round, min: Math.min, max: Math.max},
-    () => {}, () => false);
+    (_actor, {radius}) => {
+        assert([...previewShadows].some(({key}) => key[0] === popupShadow[0].blur && key[1] === radius),
+            'preview preparation uses the painted blur and radius');
+    }, () => false, ShadowPreparation, popupShadow);
 function previews() {
     const p = new Previews();
     p._init(() => {});
@@ -2008,6 +2098,8 @@ const button = new Actor({app, accessible_name: 'Test app', mapped: true, width:
 const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol, get_state: () => state});
 {
     const p = previews();
+    assert(previewShadows.size === 1 && [...previewShadows][0].key[1] === 20,
+        'building a hidden preview prepares its 20px shadow');
     const open = (anchor = button) => {
         p.showFor(anchor, windows, () => windows, {pinned: true});
         stage.emit('after-paint');
@@ -2104,6 +2196,7 @@ const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol,
     assert(slideFinishes === 1, 'pinned previews can finish the alignment slide');
     previewBar._finishAlignmentSlide = finishSlide;
     p.destroy();
+    assert(!previewShadows.size, 'destroying the preview releases its prepared shadow');
     assert(!p._grab && !p.fade && pops === 7 && activated === 2, 'destroy releases a pinned grab without activating');
 }
 {
@@ -2190,7 +2283,10 @@ const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol,
     let appWindows = [one];
     const p = {pinned: false, showFor(...args) { shown = args; this.pinned = true; this.button = b; }};
     const feature = {interactive: true, _previews: p,
-        hideTooltip() { p.pinned = false; }, closeMenus() {}};
+        hideTooltip() { p.pinned = false; }, closeMenus() {},
+        _activateWithFeedback(_app, _action, _source, activate) { return activate(); },
+        ...new Function('Main', 'isHiddenPlayerWindow', 'appWindows',
+            `return {${taskbarSource.match(/^    activateApp\([\s\S]*?^    }/m)[0]}};`)(main, isHiddenPlayerWindow, actions.appWindows)};
     const b = {app: {state: 1, get_id: () => 'app.desktop', get_windows: () => appWindows, activate() { appActivations++; },
         can_open_new_window: () => true, open_new_window() { launched++; }}, _bar: {feature}};
     windowApps.set(one, b.app);

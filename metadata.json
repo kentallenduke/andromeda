@@ -2,12 +2,9 @@
   "uuid": "andromeda@kent",
   "name": "Andromeda",
   "description": "An Android-style desktop for GNOME, with wallpaper-based dynamic color",
-  "shell-version": [
-    "50",
-    "51"
-  ],
-  "version": 37,
-  "version-name": "nightly-12122026",
+  "shell-version": ["51"],
+  "version": 46,
+  "version-name": "nightly-12152026-5",
   "session-modes": [
     "user",
     "unlock-dialog",

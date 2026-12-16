@@ -3,13 +3,13 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {deleteTree} from '../lib/desktopActions.js';
+import {LiveGreeterExport} from '../lib/greeterExport.js';
 import {deriveGreeterPaletteData, greeterPaletteData, buildScheme} from '../lib/greeterScheme.js';
 import {GREETER_ROLES, MAX_IMAGE_BYTES, MAX_USER_COVER_BYTES, greeterImageFits, greeterUsersDirectory,
-    liveGreeterDirectory, paletteFromData, readGreeterState, readGreeterUserTheme, validGreeterUid} from '../lib/greeterTheme.js';
+    liveGreeterDirectory, paletteFromData, readGreeterUserTheme, validGreeterUid} from '../lib/greeterTheme.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
 import {lstarFromArgb} from '../lib/material-color-utilities/utils/color_utils.js';
-import {resolveWallpaper, wallpaperIdentity} from '../lib/wallpaper.js';
 import {decodeImage} from '../lib/widgets/imageData.js';
 import {curtainScrimOpacity} from '../lib/lockCurtainDim.js';
 
@@ -380,21 +380,24 @@ try {
     cancelled.cancel();
     assert(await readGreeterUserTheme(uid, cancelled) === null, 'Canceled reader returns the fallback');
 
-    // Exercise the real export code with a JPEG writer stand-in so these assertions
-    // also run where Glycin's decoder and encoder cannot start.
-    const exportSource = repo.resolve_relative_path('lib/greeterExport.js');
-    const Export = new Function('Gio', 'GLib', 'GdkPixbuf', 'greeterUsersDirectory', 'liveGreeterDirectory',
-        'readGreeterState', 'MAX_IMAGE_BYTES', 'MAX_USER_COVER_BYTES', 'loadWallpaperCover', 'resolveWallpaper',
-        'wallpaperIdentity', text(exportSource).replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') +
-        '\nreturn LiveGreeterExport;')(Gio, GLib, {Pixbuf: {save_to_stream_finish: () => true}},
-        greeterUsersDirectory, liveGreeterDirectory, readGreeterState, MAX_IMAGE_BYTES, MAX_USER_COVER_BYTES,
-        async () => ({save_to_streamv_async(stream, _format, _keys, _values, _cancellable, callback) {
-            stream.write_all(jpeg, null);
-            callback();
-        }}), resolveWallpaper, wallpaperIdentity);
-
+    // Stand in only for the child so the real export and pipe run even without Glycin.
+    const input = root.get_child('artwork.jpg');
+    write(input, jpeg);
+    const requests = [];
+    let reply = ['cat', input.get_path()], onSpawn;
+    Gio.SubprocessLauncher.prototype.spawnv = function (argv) {
+        requests.push(argv.slice(3));
+        const child = spawn.call(this, reply);
+        onSpawn?.();
+        return child;
+    };
     const order = [];
+    let cancelMove = false, temporary;
     Gio.File.prototype.move_async = function (dest, flags, priority, cancellable, progress, callback) {
+        if (cancelMove && dest.equal(cover)) {
+            temporary = this;
+            writer.disable();
+        }
         const result = move.call(this, dest, flags, priority, cancellable, progress, (file, response) => {
             order.push([dest.get_parent().get_basename(), dest.get_basename(),
                 dest.get_basename() === 'state' ? text(dest) : null]);
@@ -403,15 +406,17 @@ try {
         return result;
     };
     const warnings = [];
-    writer = new Export(message => warnings.push(message));
-    const monitor = {width: 16, height: 9};
-    const input = root.get_child('artwork.jpg');
-    write(input, jpeg);
+    writer = new LiveGreeterExport(message => warnings.push(message));
+    const monitor = {width: 2560, height: 1600};
     const dark = buildScheme(theme.seed, true, theme.style, theme.contrast);
     const light = buildScheme(theme.seed, false, theme.style, theme.contrast);
     const sharedPalette = greeterPaletteData(dark, light, theme, {blur: false});
     const userPalette = deriveGreeterPaletteData(theme);
     await writer.queue(sharedPalette, input, monitor, userPalette);
+    assert(requests.length === 1 && requests[0].join() === [input.get_uri(), 2560, 'cover-jpeg', 1600, 'orient', 2560].join() &&
+        [cover, sharedCover].every(file => file.load_bytes(null)[0].equal(new GLib.Bytes(jpeg)) &&
+            (file.query_info('unix::mode', 0, null).get_attribute_uint32('unix::mode') & 0o777) === 0o644),
+    'One monitor-sized JPEG request supplies both covers verbatim with no raw pixels or output path');
     const paths = name => order.filter(([parent]) => parent === name);
     const userOrder = paths(String(uid));
     const deviceOrder = paths('live');
@@ -437,8 +442,55 @@ try {
         warnings.length === 1, 'A failed artwork export invalidates the previous cover and publishes the rejection');
     await expectFallback('Reader falls back after a rejected export');
 
-    GLib.setenv('ANDROMEDA_PROBE_GREETER_USERS_DIR', root.get_child('missing').get_path(), true);
+    write(input, jpeg);
+    const large = root.get_child('large.jpg');
+    write(large, jpeg);
+    const stream = large.open_readwrite(null);
+    stream.seek(MAX_USER_COVER_BYTES - 1, GLib.SeekType.SET, null);
+    stream.get_output_stream().write_all(jpeg.slice(-2), null);
+    stream.close(null);
+    reply = ['cat', large.get_path()];
+    await writer.queue(sharedPalette, input, {width: 1920, height: 1080}, userPalette);
+    assert(writer.imageWrites === 3 && sharedCover.query_info('standard::size', 0, null).get_size() === MAX_USER_COVER_BYTES + 1 &&
+        cover.load_bytes(null)[0].equal(new GLib.Bytes(jpeg)) && JSON.parse(text(state)).artworkRejected &&
+        JSON.parse(text(palette)).artworkRejected, 'An oversized JPEG rejects only the user export and keeps its old cover');
+
+    reply = ['false'];
+    const committed = text(live.get_child('state'));
+    await writer.queue(sharedPalette, input, monitor, userPalette);
+    assert(text(live.get_child('state')) === committed && JSON.parse(text(live.get_child('palette.json'))).artworkRejected &&
+        JSON.parse(text(state)).artworkRejected && writer.imageWrites === 3, 'Decode rejection precedes shared invalidation');
+
+    const failedEncoder = root.get_child('encoder.js');
+    write(failedEncoder, "import System from 'system'; System.exit(2);");
+    reply = ['gjs', '-m', failedEncoder.get_path()];
+    order.length = 0;
+    await writer.queue(sharedPalette, input, monitor, userPalette);
+    assert(paths('live').map(([, name]) => name).join() === 'state,wallpaper,palette.json' &&
+        text(live.get_child('state')) === 'pending' && JSON.parse(text(live.get_child('palette.json'))).artworkRejected &&
+        JSON.parse(text(state)).artworkRejected && writer.imageWrites === 3, 'Encoder failure still follows the wallpaper copy');
+
     GLib.setenv('ANDROMEDA_PROBE_GREETER_LIVE_DIR', root.get_child('missing-live').get_path(), true);
+    reply = ['cat', input.get_path()];
+    cancelMove = true;
+    await writer.queue(sharedPalette, input, monitor, userPalette);
+    assert(temporary && !temporary.query_exists(null) && text(state) === 'pending' && writer.imageWrites === 3,
+        'Cancellation before the cover rename removes the temporary file and leaves the update pending');
+
+    writer = new LiveGreeterExport(message => warnings.push(message));
+    cancelMove = false;
+    const next = root.get_child('next.jpg');
+    write(next, jpeg);
+    onSpawn = () => {
+        onSpawn = null;
+        writer.queue(sharedPalette, next, monitor, userPalette);
+    };
+    await writer.queue(sharedPalette, input, monitor, userPalette);
+    const latest = await writer._artworkSource(next, monitor, null);
+    assert(requests.at(-1)[0] === next.get_uri() && JSON.parse(text(state)).identity === latest.identity &&
+        writer.imageWrites === 2, 'A wallpaper queued during a decode commits last with its own identity');
+
+    GLib.setenv('ANDROMEDA_PROBE_GREETER_USERS_DIR', root.get_child('missing').get_path(), true);
     order.length = 0;
     await writer.queue(sharedPalette, input, monitor, userPalette);
     assert(!order.length && !root.get_child('missing').query_exists(null),

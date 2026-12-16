@@ -194,4 +194,32 @@ const releasedChanges = changes;
 requests[4].resolve(zoom);
 await flush();
 check(changes === releasedChanges, 'a reply after release is ignored');
+
+const flight = {...event, id: 'book\nflight\n', summary: 'Flight to Denver (UA 1234)'};
+const flightWatch = retain(settings);
+await flush();
+let flightChanges = 0;
+flightWatch.source.connectObject('changed', () => flightChanges++, {});
+events = [flight];
+send(new Date(+start - 180_000));
+check(flightWatch.source.current.state.kind === 'flight-departs' && !flightWatch.source.current.meetingLink &&
+    requests.length === 5, 'a departure never looks up a meeting link');
+flightWatch.source.tick(new Date(+start - 120_000));
+check(flightChanges === 1, 'clock minutes do not emit changes for a departure with a fixed time');
+flightWatch.source.tick(start);
+check(flightWatch.source.current.state.kind === 'flight-lands' && !flightWatch.source.current.meetingLink &&
+    requests.length === 5, 'a landing never looks up a meeting link');
+const laterFlight = {...flight, date: new Date(+start + 15 * 60_000)};
+events = [event, laterFlight];
+send(new Date(+start - 120_000));
+const pending = requests[5];
+check(flightWatch.source.current.state.kind === 'event-soon' && requests.length === 6 && pending.id === event.id &&
+    !pending.cancellable.is_cancelled(), 'an upcoming meeting starts a lookup over a departing flight');
+flightWatch.source.tick(start);
+check(flightWatch.source.current.state.event === laterFlight && requests.length === 6 && pending.cancellable.is_cancelled(),
+    'the flight returns at the meeting start and cancels its pending lookup');
+pending.resolve(zoom);
+await flush();
+check(!flightWatch.source.current.meetingLink, 'a late meeting reply never reveals Join for a flight');
+flightWatch.release();
 print(`glance-source-test: ${checks} checks passed`);

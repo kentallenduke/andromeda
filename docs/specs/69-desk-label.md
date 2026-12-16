@@ -1,5 +1,8 @@
 # 69: Desk label in the top bar
 
+> **Removed 2026-12-15 (spec 108 Rev 5):** the label in the top bar and its setting are gone. Only the desk menu (Rev 1, Rev 6 and the
+> later menu revisions) remains, opened from the taskbar pill.
+
 User request (2026-11-16), after the "Desk button" boards on the mockup canvas (page "Desk button",
 boards **DeskTopBarOptions** option A and **DeskTopBarPopup**): ChromeOS's shelf desk button (the
 current desk's name with previous/next arrows; clicking the name lists every desk), placed on the

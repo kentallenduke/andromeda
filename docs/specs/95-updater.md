@@ -616,3 +616,78 @@ installed notes. Home's "What's new in …" link and the New badges keep using t
 [Spec 122](122-dev-channel.md) supersedes the channel visibility and Developer mode rules above. Public beta
 keeps the `stable` value, and Dev uses `branch` with master as its default. About checks private repository
 access when it opens. Verified installs record their commit, time and channel for the nightly preparation job.
+
+## Rev 10 (2026-12-11): the channel can always be switched back (user report)
+User report with a screenshot: after picking Dev, About shows "Update available · Dev · Switch" and no way back to
+Public beta. Cause: `lib/updateView.js` adds the **Update channel** row (and the Dev **Branch** row) only in the
+`idle` phase. Picking Dev finds a Dev build at once, the phase becomes `available`, and the row disappears.
+
+- Show the Update channel row in `idle`, `available` and `ready-to-install`, below the status row and the What's new
+  row, with the same options (Public beta, and Dev with private-repository access). The Branch row follows it when
+  Dev is selected, as in `idle`.
+- In `downloading`, `building` and `installing` show the row too, insensitive (an install can't change channel
+  midway). Other phases (errors, restart needed) show it sensitive.
+- Changing the channel while an offer is shown drops that offer and checks the newly selected channel, exactly as a
+  change in `idle` does today (`_channelRow` writes the key and re-renders; make sure the pending offer from the old
+  channel is not kept: verify how the state/worker reacts to a channel change and fix it if it keeps the old target).
+- Switching back from Dev to Public beta on a machine running a Dev build offers the Public beta build with the
+  existing "Switch" action (it isn't an ancestor). No new strings.
+
+### Tests
+- Unit (`tools/` test that covers `lib/updateView.js`): the channel row exists in every phase listed above, is
+  insensitive only while downloading/building/installing, and the Branch row follows Dev in `available`.
+- Unit: a channel change while `available` from Dev leads to a check of Public beta and no stale Dev target.
+
+### Review fixes
+
+Each offer records its channel and, for Dev, its branch. The worker checks both against current settings under
+the state lock before accepting Update or Install and when the job starts. About and the Shell chip hide stale
+offers immediately. Changing the channel or applying a different Dev branch starts a check that continues if About
+closes, and the check clears any stale offer before contacting GitHub. If the access check fails or times out,
+About keeps the saved Dev choice visible so Public beta can be selected. Failed checks in the idle state show
+`Could not check for updates.` and keep Check Now. Direct Meson upgrades remove the retired promotion preferences
+module from the previous install and its manifest. The preferences probe uses offers for the selected source
+and waits for the channel check before applying a branch.
+
+## *Rev 11 (2026-12-11)* Dev is the only channel for now
+User 2026-12-11: "Cut public beta for now, only have dev which is just master. Once we're ready, we'll stage public beta,
+and that'll be the channel users will be on", then "keep the channel switching logic, we'll need that later".
+
+- `update-channel` defaults to `branch` (Dev), and `update-branch` stays empty, which is `master`.
+- About hides the Update channel and Branch rows, and Settings search has no entry for them. One constant,
+  `CHANNEL_CHOICE` in `lib/updateView.js`, turns them back on.
+- All of Rev 10's switching code, keys, worker options and tests stay. The tests turn the choice on.
+- Uninstall waits for a running check as well as a running update, and pauses About's channel and branch listeners
+  before it resets settings.
+- To stage Public beta: set `CHANNEL_CHOICE` to true, default the key to `stable`, and feed `stable` from the latest
+  published GitHub release instead of the tip of the public branch. Also fix then: a channel change made just as an
+  update starts is saved but not checked until the next check.
+
+## *Rev 12 (2026-12-12)* Updates within one version
+User 2026-12-12, with a screenshot of the Quick Settings build name ("Andromeda Nightly 12122026-1 · f0ba57055"):
+"Also allow updates on the same version, but on the right side with the commit ID, that should change".
+
+An update is a new commit; the version name may stay the same. The worker already offers, builds and verifies by
+commit, and the Quick Settings build name already shows the running commit. Three places still look at the version
+name only:
+
+- **"Update installed" notification (Rev 6).** `last-run-version` now remembers the running build: the version name,
+  then a space and the full running commit when the install has one (`nightly-12132026 <sha>`). A checkout without
+  `build-info.json` keeps the bare version name. A different build notifies, the same one stays silent. The commit is the
+  one captured when the Shell loaded the extension (`lib/buildLabel.js`), not a fresh read of the disk.
+  When only the commit changed, the body is the version name and the first nine characters of the commit
+  (`nightly-12132026 · 1a2b3c4d5`), because the version's first note is probably old news. Otherwise the body is as in
+  Rev 6. A value saved before this rev (bare version) with the same version name notifies once.
+- **What's New for an offered update (Rev 8).** Notes for the installed version count too, but only the items the
+  installed notes for that version don't have (compared by title and subtitle). No such item: that release is left out.
+  Newer releases are unchanged. New badges and `tips-seen-version` stay per version.
+- **Commit length.** The updater's short commits (About and the chip card) show nine characters, like the Quick Settings
+  build name, so the two can be compared.
+
+Tests: the notice rule and both bodies; release notes with the same version (new items, no new items, changed
+subtitle); a worker check and install where only the commit differs and `metadata.json` stays the same; the Quick
+Settings build name for two commits of one version. The notice probe step also covers a changed commit.
+
+Review decisions: a commit whose files are identical to the installed ones is still not offered (Rev 4), because there is
+nothing to install. Explore left open across two updates compares with the notes it started with, which match the build
+that is still running.

@@ -13,6 +13,7 @@ app-name chip and its handle menu, removing the centered title, and merging a sp
 `org.gnome.desktop.wm.preferences button-layout` to GNOME, and the stylesheets leave title-bar icon sizing alone.
 [Spec 93 Rev 6](93-one-line-install.md#rev-6-2026-11-30-minimize-maximize-and-close-by-default-on-every-install)
 sets the system default at install time. Ignore the icon on board Main.
+[Spec 129 Part A](129-window-buttons-hidden-bars.md#part-a-window-buttons) defines the rounded glyphs and the Window buttons row that changes the GNOME key.
 
 ## Window and caption dimensions
 | Measurement | dp |
@@ -29,7 +30,7 @@ AOSP WM Shell defines the same 16 dp freeform corner radius
 (`desktop_windowing_freeform_rounded_corner_radius`) and 42 dp freeform caption height
 (`freeform_decor_caption_height`). [AOSP WM Shell `dimen.xml`](https://android.googlesource.com/platform/frameworks/base/+/master/libs/WindowManager/Shell/res/values/dimen.xml)
 
-Target in logical px: 16 px window corners, 42 px caption, 32 px header buttons (pills; icon-only ones circles),
+Target in logical px: 16 px window corners, 42 px caption (36 px since [Rev 10](#rev-10-2026-12-15-36-px-title-bar), 38 px in Rev 9), 32 px header buttons (30 px since Rev 10) (pills; icon-only ones circles),
 window buttons as a 32 px circle in a 48 px slot with no fill at rest (8% `currentColor` on hover, 16% pressed),
 16 px from the window edge to the last circle. Square corners whenever Adwaita has them
 (maximized, fullscreen, tiled, solid-csd).
@@ -663,3 +664,172 @@ existing assertion (the GTK 3 shadow-rule list etc.) keeps passing.
 restored and maximized, focused and unfocused, light and dark, at 1.667: all three glyphs 20 px with no second icon
 under them; hover and press show the circle and keep the glyph (restore glyph stays two squares while pressed); a
 plain GTK 3 HeaderBar app maximized keeps the restore glyph while pressed.
+
+## Rev 9 (2026-12-14): 38 px title bar
+User pick 2026-12-14, from mockups of real 1.667 headers at 42, 38, 36 and 34 px
+(https://claude.ai/artifact/CHA1KpDin8YXhHSFsUDhEj). With the 20 px window circles of
+[spec 129 Rev 3](129-window-buttons-hidden-bars.md), the window buttons no longer set the header height, so the
+caption goes from **42 to 38 px**. Only the space above and below the header's children shrinks: header buttons and
+entries stay 32 px, and the window buttons and every horizontal size stay as spec 129 Rev 3 sets them (the Rev 2 rule,
+no header part wider than Adwaita's, still holds). 38 px is lower than Googlebook's 42 dp caption on purpose.
+
+**Order:** land this after spec 129 Rev 3; it edits the same two functions in `lib/appWindowShape.js`. Wherever
+Rev 3 sets a vertical size or margin on the window buttons, those buttons are centered in the new heights below.
+
+### GTK 4 (`gtk4WindowCss()`)
+1. `headerbar, headerbar.default-decoration { min-height: 42px; }` → `min-height: 38px;`.
+2. `headerbar > windowhandle > box { padding: 5px 7px; }` → `padding: 3px 7px;` and
+   `headerbar.default-decoration > windowhandle > box { padding: 5px 4px; }` → `padding: 3px 4px;`.
+   32 px children + 3 + 3 = 38.
+3. **Nothing in a header may be taller than 32 px**, or it holds the bar at its own height. Today Files' view
+   switcher (`AdwToggleGroup`) measures 34 px (57 physical px at 1.667). Read the rules for `toggle-group` and
+   `viewswitcher` in Adwaita's stylesheet (how to read it: top of this spec), then add rules scoped to `headerbar`,
+   right after `headerbar entry, headerbar spinbutton { … }`, that bring an `AdwToggleGroup` and a wide
+   `AdwViewSwitcher` to 32 px. Shrink the inner toggles' `min-height` and keep the group's own padding and radius,
+   so the selected toggle keeps its inset. Before the change, measure these too and cap any that are over 32 px the
+   same way: `AdwSplitButton`, `GtkDropDown`, `AdwTabButton`, `GtkSearchEntry`, `GtkSpinButton`, a `.linked` box of
+   two buttons. Say in the commit message which widgets needed a rule.
+4. Comment above the header rules: "38 px caption: 32 px children with 3 px above and below. Anything taller
+   would hold the bar at its own height, so toggle groups and view switchers are capped at 32 px."
+
+### GTK 3 (`gtk3WindowCss()`)
+1. `.titlebar:not(headerbar), headerbar, .default-decoration.titlebar:not(headerbar), headerbar.default-decoration
+   { min-height: 41px; padding: 0 8px; }` → `min-height: 37px;` (the 1 px bottom border sits outside: 37 + 1 = 38).
+2. `headerbar entry, headerbar spinbutton, headerbar separator:not(.sidebar), headerbar button
+   { margin-top: 5px; margin-bottom: 4px; }` → `margin-top: 3px; margin-bottom: 2px;` (32 + 3 + 2 = 37).
+3. The title-button rule's `margin: 5px 0 4px 0` → `margin: 3px 0 2px 0`. If spec 129 Rev 3 has made the title
+   buttons smaller than 32 px, use the top and bottom margins that center them in the 37 px instead (top margin one
+   px larger when the space is odd, like today's 5/4).
+
+### Chromium, Chrome and Brave stay as they are
+Chromium reads the header bar's nodes for its own title bar, and these mockups did not cover it. Keep it on today's
+numbers so Brave and Chrome don't change:
+- GTK 4, right after the existing `.background.chromium headerbar.titlebar { padding-… }` rule:
+  `.background.chromium headerbar.titlebar { min-height: 42px; }`.
+- GTK 3, right after the header rules of item 2:
+  `.background.chromium headerbar.titlebar { min-height: 41px; }` and
+  `.background.chromium button.titlebutton:not(.appmenu) { margin: 5px 0 4px 0; }`. If spec 129 Rev 3 changed the
+  plain title-button margins, use Rev 3's values here.
+
+### Tests (`tools/app-window-shape-test.js`)
+- The box padding assertion expects `padding: 3px 7px;` and `padding: 3px 4px;`.
+- GTK 4: `headerbar, headerbar.default-decoration` has `min-height: 38px;`; no non-Chromium rule sets `min-height: 42px`;
+  the Chromium rule sets `min-height: 42px;`; the toggle-group and view-switcher rules from item 3 exist and are
+  scoped to `headerbar`.
+- GTK 3, for `gtk3WindowCss(false)` and `(true)`: the header rule has `min-height: 37px;`; the header child rule
+  has `margin-top: 3px; margin-bottom: 2px;`; the title-button margin assertion expects the new value; the two
+  Chromium rules exist with today's values.
+- Every existing assertion keeps passing, and the whole suite and `tools/lint.sh` pass.
+
+### Measure (manager, GTK 4 `CssProvider` at USER priority, as in the GTK 4 section)
+An `Adw.HeaderBar` holding a text button, an icon button, a linked pair, a search entry, an `AdwToggleGroup`, a wide
+`AdwViewSwitcher` and an `AdwSplitButton` measures exactly 38 px tall, with every child 32 px. A default-decoration
+`Gtk.Window` header measures 38 px. Window controls are as wide as before the change (widths unchanged by this Rev).
+GTK 3 over both adw-gtk3 and the built-in Adwaita: a header bar with a button, an entry and title buttons measures
+38 px including its border.
+
+### Live check (manager)
+Nested shell (`tools/nested.sh`) at scale 1, 1.667 and 2, and with Large Text (`NESTED_TEXT_SCALE`), light and dark:
+Files (wide and narrow), Andromeda Settings, Text Editor, a plain `Gtk.Window`, the GTK 3 header bar test window,
+and Brave. Expect a 38 px header in every GTK app, with the children centered (3 px above and below at scale 1) and
+nothing clipped, including Large Text, where the bar grows with its text. Brave's title bar and window buttons look
+the same as before the change. Compare with the 38 px mockup.
+
+App-defined minimum heights and larger text can grow the bar past 38 px.
+
+### Build notes
+
+GTK 4 caps `AdwToggleGroup` through its inner toggles and the wide `AdwViewSwitcher` through its own minimum height.
+GTK 3 centers the 20 px circles with 9 px above and 8 px below. Chromium retains its 42 px GTK 4 and 41 px GTK 3
+header minima and the previous GTK 3 title-button margins of 5 px above and 4 px below.
+
+Both generated stylesheets parsed in their GTK `CssProvider` without errors. The user-priority measurement script
+could not open a display in the sandbox. The live heights and whether any other item 3 widgets need a cap remain
+for the manager to measure.
+
+**Rev 9 measured by the manager (2026-12-14, GTK 4.24.2 / libadwaita 1.10.0, GTK 3 over built-in Adwaita, broadway display):**
+GTK 4 header 38 px and default decoration 38 px (44 / 42 before; the 34 px toggle group and view switcher held it); every header
+widget 32 px; a lone window-button group 34 px (30 px default decoration), two 64 px, three 90 px, LTR and RTL. GTK 3: 38 px with
+`has-subtitle` off; 39 px with it on (GtkHeaderBar's default), because the hidden subtitle line keeps its text height (title 19 px
++ subtitle) above the 37 px minimum. That pixel is text height, so it stays (sizes that hold text come from the label). Stock GTK 3
+Adwaita measures 47 px there.
+
+The GTK 4 review fix clears the native header's outer vertical padding and border widths, plus the theme's
+vertical margins on header controls. Entries and spin buttons also clear their vertical borders so their 32 px
+minimum fits inside the inner box's 3 px insets. This gives the built-in GTK 4 theme the same 38 px target as
+libadwaita for regular headers and default decorations.
+
+### Version 45 header controls and High Contrast
+
+GTK 4 uses direct child steps from `headerbar > windowhandle > box` for header control margins, borders and minimum
+heights. The steps cover six app containers after libadwaita's two wrappers, including Files' title box, stack and
+linked location bar, Settings' sidebar controls and Text Editor's menu button. A switch inside four boxes fits in
+the same 38 px bar at normal text size. The paths stop at popovers and window controls. A libadwaita popover opened
+from a header keeps its theme-sized 34 px entries and buttons. Only separators packed directly in the start or end
+box receive the header margin reset.
+
+The built-in High Contrast theme gets a 1 px border image in the last row of the 38 px bar. In backdrop it mixes
+the theme's border with 35% of the text ink. At scale 1 the expected divider and adjacent header pixels are
+`#585048` on `#fdfdfc` in light and `#9d9d9d` on `#303030` in dark, both above 3:1. The built-in theme supplies
+`@wm_borders_edge`, which enables the image. Libadwaita draws its own header shadow.
+
+`tools/app-window-shape-test.js` checks the sizing paths and the divider colors. Both generated stylesheets parsed
+with the installed GTK providers. The sandbox blocked the Broadway listeners, so the 38/34 px heights and divider
+pixels above are expected values. The focused-window and backdrop render needs a display where two windows can take focus.
+
+## Rev 10 (2026-12-15): 36 px title bar
+User pick 2026-12-15, from real Files renders at 44, 38, 36, 34, 32 and 30 px
+(https://claude.ai/artifact/9wq3sGku9G2SUrMU1bHtuA, page "Close hover and title bar"), then seen in a nested shell. The caption
+goes from **38 to 36 px**. The 3 px above and below stay, so the header's children go from 32 to 30 px. The 20 px window circles and
+the horizontal insets stay as spec 129 sets them. Rev 9's numbers above are replaced; its other rules hold.
+
+| | Rev 9 | Rev 10 |
+|---|---|---|
+| GTK 4 `headerbar` `min-height` | 38 px | 36 px |
+| GTK 4 header buttons, `min-height` and icon-only `min-width` (+ 10 px padding) | 22 px | 20 px |
+| GTK 4 entries, spin buttons, wide view switchers; toggle group total | 32 px | 30 px |
+| GTK 3 header `min-height` (+ 1 px border) | 37 px | 35 px |
+| GTK 3 header buttons, `min-height` and icon-only `min-width` | 22 px | 20 px |
+| GTK 3 entries and spin buttons | 30 px | 28 px |
+| GTK 3 window circles, margin above / below | 9 / 8 px | 8 / 7 px |
+
+### Windows with several top bars
+Files' main title bar was 44 px, not 38, and sat 3 px lower than its sidebar's. `AdwToolbarView` puts several top bars in a
+`.collapse-spacing` box with 3 px of padding above and below, and libadwaita makes the header in it 6 px shorter to match. Our
+`min-height` undid that. Now:
+- `toolbarview > .top-bar .collapse-spacing headerbar` gets `margin-top: -3px; margin-bottom: -3px`, so it fills the padding.
+- The bars that can follow it (tab bar, search bar, action bar, `.toolbar`) get `padding-top: 6px` instead of the theme's 3 px, which
+  keeps the stock 6 px between the header's buttons and the next bar. A hidden bar takes no space.
+- A banner has no padding of its own to change, so its content gets `margin-top: 3px`. That keeps the stock 3 px under the buttons.
+
+Known limit: with two of those bars open at once (tabs and a search bar in one window), the gap between them is 3 px wider than stock.
+The same 3 px appears above a `.toolbar` or search bar inside a popover opened from such a header.
+
+### Chromium, Chrome and Brave
+Their rules stay as they are. Brave ignores the header's `min-height` and the box padding: with values from 20 to 80 px its window is
+the same pixel for pixel (Brave Origin 158.1.100.62, GTK 4, vertical tabs, optional title bar and web app windows; a green marker in the
+same file proved that it was loaded). Its rows are fixed at 40 px, and 23 px in web apps. Brave's own "Use compact mode" makes them about 33 px
+(vertical tabs) and 30 px (tab row). Switching that setting while vertical tabs are on crashes Brave, with or without Andromeda's CSS.
+
+### Checks
+`tools/app-window-shape-test.js` has the values above and the several-top-bars rules.
+
+Measured by the manager (GTK 4.24.2, libadwaita 1.10.0, GTK 3 built-in Adwaita, nested shell, light) at scale 1 and 2 and normal text:
+
+| Window | Header | All top bars |
+|---|---:|---:|
+| `AdwHeaderBar` alone; with a hidden tab bar or a closed search bar | 36 px | 36 px |
+| with two tabs, or an open search bar | 36 px | 79 px; 6 px from the header's buttons to the bar's content |
+| with tabs and an open search bar | 36 px | 122 px |
+| with a revealed banner (1.667 too) | 36 px | 81 px; 3 px from the header's buttons to the banner |
+| plain `GtkWindow` (default decoration) | 36 px | |
+| GTK 3 header with buttons and an entry, no subtitle | 36 px | |
+
+Buttons, entries, toggle groups and split buttons are 30 px. At 1.667 with Large Text (1.25) the header grows to 39 px in GTK 4 and
+GTK 3, because the text sets it. Files at scale 1, 1.667 and 2, 900 and 380 px wide: both title bars line up and nothing is clipped. Brave Origin at
+1.667 shows the soft red Close on hover and press.
+
+**Owed by the user, after signing out and in:** dark mode, a maximized Brave, and buttons on the left.
+
+Reviews 2026-12-15: Codex and the spec check found the banner gap (fixed) and the popover spacing (known limit above). The probe steps
+picked for this change pass at 1.667 and 2.

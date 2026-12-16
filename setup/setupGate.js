@@ -16,10 +16,13 @@ import {isUserSession} from '../lib/sessionMode.js';
 import {choiceSettings, normalizeChoices, SetupDialog} from './setupDialog.js';
 import {setupSoundTheme} from './soundTheme.js';
 import {adminArgv} from '../lib/adminHelper.js';
+import {whenStored} from '../lib/dconfStored.js';
 import {io} from '../lib/appColors.js';
 import {CHROMIUM_FLATPAK_ID, findFlatpakChromium} from '../lib/compatibility.js';
+import {GSCONNECT_BUS_NAME} from '../lib/phoneConflict.js';
 import {installStash, syncDesktop, syncFilesComputer} from '../lib/toteScripts.js';
 import {recordInstalledFlatpaks, recordInstalledPackages} from '../lib/setupPackages.js';
+import {othersSignedIn} from '../lib/otherSessions.js';
 
 import {motionTime, STANDARD} from '../lib/motion.js';
 import {cubicBezier} from '../lib/easing.js';
@@ -28,6 +31,7 @@ let notifiedThisRun = false;
 const progressEase = cubicBezier(...STANDARD);
 const STEP_FAILURES = {
     login: "The login screen wasn't set up",
+    firewall: "The firewall wasn't opened",
     'wifi-direct': "Swoop Share fast transfers weren't set up",
     plymouth: "The boot animation wasn't set up",
     'flatpak-chromium': "Chromium wasn't installed",
@@ -225,6 +229,14 @@ export class SetupGate {
         });
     }
 
+    _endDelays(operation) {
+        for (const [source, resolve] of operation.waits) {
+            GLib.source_remove(source);
+            resolve();
+        }
+        operation.waits.clear();
+    }
+
     cancel() {
         const operation = this._operation;
         this._operation = null;
@@ -235,11 +247,7 @@ export class SetupGate {
         operation.process?.force_exit();
         operation.process = null;
         this._stopMeter(operation);
-        for (const [source, resolve] of operation.waits) {
-            GLib.source_remove(source);
-            resolve();
-        }
-        operation.waits.clear();
+        this._endDelays(operation);
         if (operation.cursorChanged && !operation.choicesWritten)
             this._restoreCursorTheme(operation.cursorChanged);
     }
@@ -250,16 +258,19 @@ export class SetupGate {
         const choices = retry ? null : dialog._effectiveChoices();
         const dryRun = this.dryRun;
         const packages = retry ? retry.flatMap(item => item.packages) : dialog._pendingPackages();
+        const firewall = dialog._firewallStep();
         const retrySteps = retry?.flatMap(item => item.steps);
         const requested = retrySteps ? retrySteps.filter(name => name !== 'flatpak-chromium') : [
             dialog._wifiDirectStep() && 'wifi-direct',
             dialog._loginScreen() && 'login',
+            firewall.length && 'firewall',
             packages.length && 'packages',
             dialog._bootAnimation() && 'plymouth',
         ].filter(Boolean);
         const steps = requested.map(name => ({
             'wifi-direct': {name, text: 'Setting up Swoop Share', weight: 800},
             login: {name, text: 'Setting up the login screen', weight: 2500},
+            firewall: {name, text: 'Opening the firewall', weight: 500},
             packages: {name, text: `Installing ${packages.map(id => PACKAGE_NAMES[id] ?? id).join(', ')}`, weight: 6000},
             plymouth: {name, text: 'Setting up the boot animation', weight: 4000},
         })[name]);
@@ -280,7 +291,7 @@ export class SetupGate {
         const result = dialog._result ?? {items: [], installed: new Set()};
         if (retry)
             result.items = result.items.filter(item => !retry.includes(item));
-        const operation = {dialog, choices, steps, packages, requested, retry, result, reported: new Set(),
+        const operation = {dialog, choices, steps, packages, firewall, requested, retry, result, reported: new Set(),
             cancellable: new Gio.Cancellable(), waits: new Map(), dryRun,
             started: false, step: null, transition: null, process: null};
         dialog._cancellable = operation.cancellable;
@@ -355,9 +366,25 @@ export class SetupGate {
                 this.saveState('ready', operation.choices);
         }
         if (!retry && !dialog._rerun && operation.requested.includes('login')) {
-            operation.cursorChanged = this._trySelectCursorTheme(result.items);
             // The login helper reads the cursor from the user's dconf database.
-            Gio.Settings.sync();
+            operation.cursorChanged = this._trySelectCursorTheme(result.items);
+            let inTime = false;
+            const stopWatch = operation.cursorChanged ? whenStored(this.settings, () => {
+                inTime = true;
+                this._endDelays(operation);
+            }) : null;
+            if (stopWatch) {
+                // Back and Cancel stop the operation from here on.
+                dialog._auth = 'waiting';
+                dialog._syncReady();
+                await this._delay(operation, 5000);
+                if (!inTime && this._active(operation))
+                    console.warn('Andromeda setup: the login screen can keep its old cursor, dconf is slow to store the new one');
+                // A late signal must not end the delays of the next steps.
+                stopWatch();
+                if (!this._active(operation))
+                    return;
+            }
         }
         if (operation.requested.length)
             await this._runHelper(operation);
@@ -369,6 +396,8 @@ export class SetupGate {
         if (!this._active(operation))
             return;
         const pairPhone = !dryRun && choices?.phone;
+        // The guard can remove the UUID before Phone Link reports the remaining service conflict.
+        const replacesGSConnect = pairPhone && dialog._replacesGSConnect();
         if (!retry) {
             if (!dialog._rerun) {
                 this._startStep(operation, 'themes');
@@ -399,7 +428,7 @@ export class SetupGate {
         if (this._active(operation) && pairPhone && !result.startFailed && this.settings.get_boolean('phone-enabled')) {
             if (dialog._page !== 'applying')
                 dialog._showPage('applying');
-            devices = await this._waitForPhoneDevices(operation);
+            devices = await this._waitForPhoneDevices(operation, replacesGSConnect);
             if (dialog._rerun && devices?.list.some(device => device.paired))
                 devices = null;
         }
@@ -415,12 +444,13 @@ export class SetupGate {
     }
 
     async _runHelper(operation) {
-        const {dialog, dryRun, requested, packages} = operation;
+        const {dialog, dryRun, requested, packages, firewall} = operation;
         let status;
         let message;
         try {
+            const lists = {packages, firewall};
             const argv = adminArgv(this.path, 'setup',
-                ...requested.map(name => name === 'packages' ? `--packages=${packages.join(',')}` : `--${name}`),
+                ...requested.map(name => Object.hasOwn(lists, name) ? `--${name}=${lists[name].join(',')}` : `--${name}`),
                 `hide-volume=${this.settings.get_boolean('status-icons-hide-volume')}`);
             if (dryRun) {
                 console.log(`Andromeda setup: would run ${argv.join(' ')}`);
@@ -615,30 +645,30 @@ export class SetupGate {
         await this._completeStep(operation, 'visibility');
     }
 
-    async _waitForPhoneDevices(operation) {
-        const timeout = this._delay(operation, 5000).then(() => null);
+    async _waitForPhoneDevices(operation, replacesGSConnect) {
+        // GSConnect's service has to quit before Phone Link can take its port.
+        const timeout = this._delay(operation, replacesGSConnect ? 15000 : 5000).then(() => null);
         let phone;
-        let signal = 0;
         try {
             phone = await Promise.race([this._extension.featureReady('phone'), timeout]);
             if (!phone || !this._active(operation))
                 return null;
             return await Promise.race([timeout, new Promise(resolve => {
                 const sync = () => {
-                    const {state} = phone.status;
+                    const {state, conflict} = phone.status;
                     if (state === 'running' && phone.devices?.available)
                         resolve(phone.devices);
-                    else if (['off', 'missing', 'conflict', 'failed'].includes(state))
+                    else if (['off', 'missing', 'failed'].includes(state) ||
+                        state === 'conflict' && !(replacesGSConnect && conflict?.busName === GSCONNECT_BUS_NAME))
                         resolve(null);
                 };
-                signal = phone.connect('changed', sync);
+                phone.connectObject('changed', sync, operation);
                 sync();
             })]);
         } catch {
             return null;
         } finally {
-            if (signal)
-                phone.disconnect(signal);
+            phone?.disconnectObject(operation);
         }
     }
 
@@ -694,7 +724,7 @@ export class SetupGate {
                         }
                         continue;
                     }
-                    const match = line.match(/^(STEP|OK|FAIL|WARN) (login|packages|plymouth|wifi-direct)(?: (.*))?$/);
+                    const match = line.match(/^(STEP|OK|FAIL|WARN) (login|firewall|packages|plymouth|wifi-direct)(?: (.*))?$/);
                     if (!match) {
                         message = `${message}\n${line}`.trim().slice(-4096);
                         continue;
@@ -848,6 +878,9 @@ export class SetupGate {
     async _reboot(operation) {
         const {dialog} = operation;
         try {
+            // logind restarts at once, even with other people signed in. GNOME's dialog names them first.
+            if (await othersSignedIn(Gio.DBus.system, operation.cancellable))
+                throw new Error('Other people are signed in');
             await new Promise((resolve, reject) => {
                 Gio.DBus.system.call('org.freedesktop.login1', '/org/freedesktop/login1',
                     'org.freedesktop.login1.Manager', 'Reboot', new GLib.Variant('(b)', [false]), null,

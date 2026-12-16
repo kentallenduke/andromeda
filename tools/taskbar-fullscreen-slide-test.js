@@ -377,7 +377,17 @@ for (const axis of ['scale-x', 'scale-y']) {
         assert.equal(timeline.get_elapsed_time(), 125, 'the first tick also aligns to the window');
         assert.equal(clone.translation_y, distances[i] * 0.75);
     }
+    for (const {timeline} of slides)
+        timeline.advance(150);
+    zoom.advance(200);
+    zoom.emit('new-frame');
+    for (const [i, {timeline, clone}] of slides.entries()) {
+        assert.equal(timeline.get_elapsed_time(), 200, 'every window tick moves the bars, also on another clock');
+        assert.equal(clone.translation_y, distances[i] * 0.96);
+    }
     f.feature.disable();
+    zoom.emit('new-frame');
+    assert(slides.every(({timeline}) => timeline.get_elapsed_time() === 200), 'a stopped slide leaves the window alone');
 }
 
 {

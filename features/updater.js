@@ -18,7 +18,7 @@ import {closeAnchoredPopup, openAnchoredPopup} from '../lib/popupMotion.js';
 import {addSoftShadow, ShadowedBoxLayout} from '../lib/softShadow.js';
 import {launchTips} from '../lib/tipsLauncher.js';
 import {topBarRect} from '../lib/topBars.js';
-import {readBuildCommit, runUpdateWorker, UpdateState, updateReceiveGate,
+import {readBuildCommit, runUpdateWorker, selectedUpdateSource, UpdateState, updateReceiveGate,
     updateReleasesFile, updateWorkerAvailable} from '../lib/updateState.js';
 import {updateChipView} from '../lib/updateView.js';
 import {RUNNING_BUILD_PATH, RUNNING_BUILD_XML} from '../lib/updateSession.js';
@@ -85,6 +85,8 @@ export class UpdaterFeature {
         this._buildMonitor = buildInfo.monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, null);
         this._buildMonitor.connectObject('changed', () => this._refresh(), this);
         this._settings.connectObject('changed::update-later', () => this._refresh(),
+            'changed::update-channel', () => this._refresh(),
+            'changed::update-branch', () => this._refresh(),
             'changed::update-auto-check', () => this._scheduleCheck(),
             'changed::update-last-check', () => this._scheduleCheck(), this);
         global.display.connectObject('in-fullscreen-changed', () => this._refresh(),
@@ -147,7 +149,7 @@ export class UpdaterFeature {
         this._snapshot = snapshot;
         const {dismissedFailure, runningCommit} = this._session;
         this._view = updateChipView(snapshot, runningCommit, readBuildCommit(this._extension.path),
-            {laterTarget: this._settings.get_string('update-later'), dismissedFailure});
+            {...selectedUpdateSource(this._settings), laterTarget: this._settings.get_string('update-later'), dismissedFailure});
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor || monitor.inFullscreen || !this._view.chip.visible) {
             const animate = Boolean(monitor && !monitor.inFullscreen);
@@ -183,9 +185,9 @@ export class UpdaterFeature {
         pill.add_child(this._chipIcon);
         pill.add_child(this._spinner);
 
-        const labels = stable(new St.Widget({layout_manager: new Clutter.BinLayout(), y_align: center}));
+        const labels = stable(new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: false, y_align: center}));
         this._chipWidthLabel = new St.Label({opacity: 0, accessible_role: Atk.Role.REDUNDANT_OBJECT});
-        this._chipLabel = new St.Label({x_align: Clutter.ActorAlign.START, y_align: center,
+        this._chipLabel = new St.Label({x_expand: true, x_align: Clutter.ActorAlign.START, y_align: center,
             accessible_role: Atk.Role.REDUNDANT_OBJECT});
         for (const actor of [this._chipWidthLabel, this._chipLabel]) {
             actor.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;

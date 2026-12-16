@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import St from 'gi://St?version=51';
 import {identitySync, io, writeText} from '../lib/appColors.js';
+import {buttonSide} from '../lib/buttonLayout.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION} from '../lib/dynamicColorManifest.js';
 import {roundTopBarHeight, topBarHighlightHeight} from '../lib/topBarHeight.js';
 import {shellStyleTestApi} from './shell-style-test-utils.js';
@@ -105,12 +106,6 @@ function checkBarStyles(context) {
                     surface.get_padding(end) + status.get_border_width(end) === 24 * scale,
                 'secondary compact highlights share a 24 dp visual inset');
             }
-            for (const bar of [panel, secondarySurface]) {
-                const desk = node(bar, 'andromeda-desk-label-content');
-                assert(desk.get_padding(St.Side.TOP) === 0 && desk.get_padding(St.Side.BOTTOM) === 0 &&
-                    desk.get_padding(St.Side.LEFT) === 2 * scale && desk.get_padding(St.Side.RIGHT) === 2 * scale,
-                'compact desk pills keep their side padding');
-            }
             const normal = node(runtime, '', 'panel');
             const recordingIconSize = bar => {
                 const chip = node(bar, 'panel-button andromeda-capture-chip');
@@ -203,10 +198,11 @@ async function run() {
     const warnings = [];
     const logs = {warn: message => warnings.push(message), error: console.error};
     const deps = {Gio, GLib, Main: main, St: shell, global: {datadir: path}, identitySync, io, writeText,
-        parseShellManifest, SHELL_SNAPSHOT_VERSION, ...style,
+        buttonSide, parseShellManifest, SHELL_SNAPSHOT_VERSION, ...style,
+        AccentPortal: class { stop() {} },
         console: logs,
         dynamicColorStats: stats, cancelImage() {}, unwatchStockSlideshow() {},
-        colorWrites: {pending: Promise.resolve()}, snapshotWrites: Promise.resolve(),
+        colorWrites: {pending: Promise.resolve()}, snapshotWrites: Promise.resolve(), endApplyWaits() {}, expectSettingsAnswer() {},
         async pruneShellFiles() {}, async removeReloadIconTheme() {}};
     const {Feature, shellSet, stockIdentity} = new Function('isUserSession', ...Object.keys(deps), `
         const RUNTIME_DIR = ${JSON.stringify(path)};
@@ -255,6 +251,8 @@ async function run() {
     // that has been published, including one saved and later taken off-stage.
     const themeMethods = new Map();
     let defaultValidations = 0;
+    let validationTheme;
+    let validationUnloads = 0;
     for (const name of ['load_stylesheet', 'unload_stylesheet']) {
         const original = St.Theme.prototype[name];
         themeMethods.set(name, original);
@@ -263,9 +261,19 @@ async function run() {
                 guardError = new Error(`Andromeda called ${name} on the live theme`);
                 throw guardError;
             }
-            if (name === 'load_stylesheet' && file.get_basename().startsWith('dynamic-color-shell-'))
+            if (name === 'load_stylesheet' && file.get_basename().startsWith('dynamic-color-shell-')) {
                 defaultValidations++;
-            return original.call(this, file);
+                validationTheme = this;
+            }
+            if (name === 'load_stylesheet')
+                return original.call(this, file);
+            if (this !== validationTheme || !file.get_basename().startsWith('dynamic-color-shell-')) {
+                guardError = new Error('Andromeda unloaded a sheet outside the validation theme');
+                throw guardError;
+            }
+            original.call(this, file);
+            assert(!this.get_custom_stylesheets().length, 'The off-stage validation theme releases its sheet');
+            validationUnloads++;
         };
     }
     function editLive(name, file) {
@@ -325,11 +333,12 @@ async function run() {
         const theme = new St.Theme({default_stylesheet: mainDefault});
         for (const sheet of [alpha, beta, raw])
             theme.load_stylesheet(sheet);
-        feature = new Feature({_shuttingDown: false, uuid: 'fixture'}, null);
+        feature = new Feature({_shuttingDown: false, uuid: 'fixture', _features: new Map()}, null);
         scheduled = 0;
         Object.assign(feature, {_enabled: true, _exportMode: 'user', _themeContext: ctx,
             _seed: null, _settings: {...signalOwner, get_boolean: () => false, get_string: () => 'standard'},
             _interface: {...signalOwner, get_string: () => ''},
+            _wmPreferences: {...signalOwner, get_string: () => ':minimize,maximize,close'},
             _liveTheme: theme, _liveSheets: theme.get_custom_stylesheets(),
             _stockSheet: mainDefault, _highContrastSheet: null, _installedTheme: null, _installedSet: null,
             _shellInputs: (light = wantsLightShell()) => inputsFor(light),
@@ -369,6 +378,7 @@ async function run() {
         await transition('Main reload already matches raw fallback', 0, () => stockReload(stock.light));
         const first = makeSet(true);
         await transition('initial palette', 1, () => install(first));
+        assert(defaultValidations === 1 && validationUnloads === 1, 'Validation releases the throwaway stylesheet');
         const light = makeSet(true);
         await transition('palette to palette', 1, async () => {
             feature._findShellSet = () => light;
@@ -645,6 +655,7 @@ async function run() {
                     assert(feature._findShellSet(inputs).shell.equal(broken.shell), 'the readable cache is selected');
                     const queued = scheduled;
                     const logged = warnings.length;
+                    const unloaded = validationUnloads;
                     if (sliced) {
                         const live = ctx.get_theme();
                         assert(!await feature._applyShell(null, null, null, inputs, 'truncated cache') &&
@@ -659,6 +670,8 @@ async function run() {
                         'the failed parse logs once for the generated sheet');
                     assert(!file.query_exists(null) && !feature._findShellSet(inputs) && scheduled === queued + 1,
                         'the failed cache file is removed and an apply is queued to rebuild it');
+                    assert(validationUnloads === unloaded + 1,
+                        'Validation releases its sheet after a default or extension parse failure');
                 });
             }
         }

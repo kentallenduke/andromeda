@@ -89,10 +89,10 @@ function rasterDifference(a, b) {
     return difference / ink;
 }
 
-const rest = glyph => ({id: {'apps-grid': 'L1', 'desk-switcher': 'S1'}[glyph] ?? 'P3', glyph});
+const rest = glyph => ({id: {'apps-search': 'L1', 'desk-switcher': 'S1'}[glyph] ?? 'P3', glyph});
 const transitions = [
-    ['L1', 'open', 520, 'apps-grid', 'apps-grid'],
-    ['L1', 'close', 320, 'apps-grid', 'apps-grid'],
+    ['L1', 'open', 520, 'apps-search', 'apps-search'],
+    ['L1', 'close', 320, 'apps-search', 'apps-search'],
     ['P3', 'open', 480, 'phone', 'phone'],
     ['P3', 'close', 320, 'phone', 'phone'],
     ['P4', 'connect', 780, 'mobile-off', 'phone'],
@@ -110,6 +110,14 @@ const deskTransitions = [
 try {
     checkPairingTriggers();
     checkDeferredGlyphs();
+    for (const [key, {duration, frame}] of Object.entries(MOTIONS.L1)) {
+        for (const t of [0, duration]) {
+            const {k, h} = frame(t);
+            assert(k === 1 && h === 1, `L1 ${key} frame math reaches rest at ${t}ms`);
+        }
+    }
+    const {k, h} = MOTIONS.L1.open.frame(200);
+    assert(h <= 0.03, 'L1 open retracts the handle at 200ms');
     let Rsvg;
     try {
         ({default: Rsvg} = await import('gi://Rsvg'));
@@ -119,8 +127,11 @@ try {
 
     for (const glyphPx of [24, 40, 48]) {
         const frame = options => rasterize(glyphPx, cr => draw(cr, {...options, color, glyphPx}));
-        const glyphs = ['apps-grid', 'phone', 'mobile-off', 'add-to-home-screen'];
+        const glyphs = ['apps-search', 'phone', 'mobile-off', 'add-to-home-screen'];
         const resting = Object.fromEntries(glyphs.map(glyph => [glyph, frame(rest(glyph))]));
+        const retracted = frame({id: 'L1', key: 'open', t: 200});
+        const tip = (retracted.width - glyphPx) / 2 + Math.floor((21.2 + (16.3 - 12) * (k - 1)) * glyphPx / 24);
+        assert(retracted.pixel(tip, tip)[3] === 0, `L1 open at 200ms leaves the handle tip clear at ${glyphPx}px`);
 
         const checkTransition = (id, key, duration, from, to, options = {}) => {
             const label = `${id} ${key} ${from} → ${to} at ${glyphPx}px`;

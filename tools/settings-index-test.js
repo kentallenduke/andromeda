@@ -1,13 +1,11 @@
 // No display, session bus or user settings: gjs -m tools/settings-index-test.js
 import Gio from 'gi://Gio';
-import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
-import Gtk from 'gi://Gtk?version=4.0';
 
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {buttonSide, moveButtons} from '../lib/buttonLayout.js';
 import * as ShortcutCatalog from '../lib/shortcutCatalog.js';
-import {deskSwitcherPlacement} from '../lib/desksSettings.js';
 import {installedGreeterDirectory} from '../lib/greeterTheme.js';
 import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
 import {matchItems} from '../lib/textMatch.js';
@@ -18,6 +16,12 @@ import {quickShareWifiOnlyNotice} from '../lib/quickShare.js';
 import {updateAboutRows} from '../lib/updateView.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {hexFromArgb} from '../lib/material-color-utilities/utils/string_utils.js';
+import {isolateSystemBus} from './isolate-system-bus.js';
+
+isolateSystemBus(import.meta.url);
+const [{default: Gdk}, {default: Gtk}] = await Promise.all([
+    import('gi://Gdk?version=4.0'), import('gi://Gtk?version=4.0'),
+]);
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
@@ -97,7 +101,15 @@ class Row extends Node {
 class SwitchRow extends Row {}
 class ExpanderRow extends Row { constructor(props) { super(props); this.enable_expansion = true; } }
 class EntryRow extends Row {}
-class ComboRow extends Row {}
+class ComboRow extends Row {
+    get selected() { return this._selected; }
+    set selected(value) {
+        if (value !== this._selected) {
+            this._selected = value;
+            this.emit('notify::selected');
+        }
+    }
+}
 class Button extends Node {}
 class ToggleButton extends Node {
     update_property() {}
@@ -238,6 +250,25 @@ try {
         const value = target[key];
         return typeof value === 'function' ? value.bind(target) : value;
     }});
+    const layoutKey = 'button-layout';
+    const defaultLayout = 'appmenu:minimize,maximize,close';
+    const layoutSettings = new Node({writable: true, userValue: null, writes: [],
+        get_string: () => layoutSettings.userValue ?? defaultLayout,
+        get_default_value: () => new GLib.Variant('s', defaultLayout),
+        is_writable: () => layoutSettings.writable,
+        set_string(key, value) {
+            assert(key === layoutKey, 'prefs writes the GNOME layout key');
+            this.writes.push(value);
+            this.userValue = value;
+            this.emit(`changed::${key}`);
+        },
+        reset(key) {
+            assert(key === layoutKey, 'prefs resets the GNOME layout key');
+            this.writes.push(null);
+            this.userValue = null;
+            this.emit(`changed::${key}`);
+        },
+    });
     const gio = new Proxy(Gio, {get(target, key) {
         if (key === 'DBusProxy') return {new_for_bus() {}};
         if (key === 'SettingsSchemaSource') return {get_default: () => schemaSource};
@@ -247,6 +278,8 @@ try {
                 super();
                 if (props.settings_schema)
                     return new Gio.Settings({...props, backend});
+                if (id === 'org.gnome.desktop.wm.preferences')
+                    return layoutSettings;
                 this.schemaId = id;
                 this.values = {
                     'org.gnome.desktop.interface': {'color-scheme': 'prefer-dark', 'clock-format': '24h', 'enable-animations': true},
@@ -286,6 +319,7 @@ try {
     let finishEdidRead;
     let receiveReason = null;
     let finishUpdates;
+    let uninstallCalls = 0;
     class UpdatesPreferences {
         constructor() {
             this.group = new Node({title: receiveReason ? '' : 'Updates'});
@@ -297,6 +331,8 @@ try {
             }
             this.ready = new Promise(resolve => { finishUpdates = resolve; });
         }
+        suspend() { this.suspended = true; }
+        resume() { this.suspended = false; }
         destroy() { this.destroyed = true; }
     }
     class PublishPreferences {
@@ -306,13 +342,16 @@ try {
         }
         destroy() { this.destroyed = true; }
     }
-    class PromotionPreferences {
+    class FirmwarePreferences {
         constructor() {
-            this.group = new Node({title: 'Dev', visible: false});
-            for (const row of SETTINGS_INDEX.filter(entry => entry.aboutSection === 'promotion'))
-                this.group.add(new Row({title: row.title, subtitle: row.subtitle}));
+            this.group = new Node({title: '', visible: false});
+            this.group.add(new Row({title: 'Firmware updates'}));
+            this.ready = Promise.resolve(true);
         }
-        destroy() {}
+        open() { this.opens = (this.opens ?? 0) + 1; }
+        closePage() {}
+        refuseClose() { return false; }
+        destroy() { this.destroyed = true; }
     }
     const gdk = Object.create(Gdk, {Display: {value: {get_default: () => ({})}}});
     const ShortcutPreferences = new Function('Adw', 'Gdk', 'Gio', 'Gtk', ...Object.keys(ShortcutCatalog),
@@ -320,26 +359,28 @@ try {
         Adw, gdk, gio, gtk, ...Object.values(ShortcutCatalog));
     const {loopbackModelReady, parseServerAddress, pickModel} = await import('../lib/localModel.js');
     const localChecks = [];
-    const {assistantIconFactory, bindRewriteAvailability, localModelRows} = new Function('Adw', 'Gio', 'Gtk', 'assistantIcon',
-        'checkLocalModels', 'loopbackModelReady', 'parseServerAddress', 'pickModel',
+    const {assistantIconFactory, localModelRows} = new Function('Adw', 'Gio', 'Gtk', 'assistantIcon',
+        'checkLocalModels', 'parseServerAddress', 'pickModel',
         stripImports(read('lib/localModelPreferences.js')).replaceAll('export ', '') +
-        '\nreturn {assistantIconFactory, bindRewriteAvailability, localModelRows};')(
+        '\nreturn {assistantIconFactory, localModelRows};')(
         Adw, Gio, gtk, assistantIcon, async (settings, operation) => {
             localChecks.push(operation);
             await Promise.resolve();
             if (!operation.is_cancelled())
                 settings.set_boolean('local-model-ready', true);
             return {server: {name: 'Ollama'}, models: [{id: 'qwen3-vl:4b', vision: true}]};
-        }, loopbackModelReady, parseServerAddress, pickModel);
+        }, parseServerAddress, pickModel);
     const Pages = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'GObject', 'Gtk', 'Config',
         'runChecks', 'parsePretend', 'snapAnimationScale', 'visionStatusFile', 'visionSubtitle', 'PhoneDevices', 'GalaxyView',
         'formatMinute', 'scheduleSubtitle', 'wallpaperScheduleFile', 'PowerSaverWatch', 'hasNautilusPython', 'stashInstalled',
         'adminArgv', 'AdminHelperError', 'adminHelperUpdateNotice', 'CONNECT_BUS_NAME', 'CONNECT_OBJECT_PATH',
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
-        'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'PromotionPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
-        'deskSwitcherPlacement', 'ShortcutPreferences', 'createClockPicker', 'Hct', 'hexFromArgb', 'installedGreeterDirectory',
-        'assistantIconFactory', 'bindRewriteAvailability', 'localModelRows',
+        'wifiDirectStatus', 'UpdatesPreferences', 'FirmwarePreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
+        'ShortcutPreferences', 'createClockPicker', 'Hct', 'hexFromArgb', 'installedGreeterDirectory',
+        'assistantIconFactory', 'localModelRows', 'readInstalledFlatpaks',
+        'buttonSide', 'moveButtons', 'createUninstallProgress', 'uninstall', 'bootAnimationStatus', 'setupAdminStatus',
+        'firewallStatus', 'FIREWALL_FEATURES',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
         Adw, gdk, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
@@ -349,12 +390,18 @@ try {
         'Fast transfers without shared Wi-Fi', () => () => {}, () => true, async () => false,
         () => new Promise(resolve => { finishPermissionCheck = resolve; }), () => false,
         cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null,
-        UpdatesPreferences, PublishPreferences, PromotionPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
-        deskSwitcherPlacement, ShortcutPreferences,
+        UpdatesPreferences, FirmwarePreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
+        ShortcutPreferences,
         () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}), Hct, hexFromArgb, installedGreeterDirectory,
-        assistantIconFactory, bindRewriteAvailability, localModelRows);
+        assistantIconFactory, localModelRows, async () => [], buttonSide, moveButtons,
+        () => ({dialog: Object.assign(new Dialog(), {force_close() { this.close(); }}), setProgress() {}}),
+        async () => {
+            uninstallCalls++;
+            assert(pages._aboutUpdates.suspended, 'About pauses update listeners before uninstall starts');
+            return {canceled: true};
+        }, () => ({available: false}), async () => ({gdmFilesInstalled: false, gdmConfigured: false}),
+        () => ({active: false, allowed: new Set()}), {phone: 'Phone Link', share: 'Swoop Share'});
     // Prevent administrator helper/subprocess work, while building the actual static rows.
-    // GDM's unconfigured path does no IO; boot's helper fails before spawning anything.
     const build = () => {
         const pages = new Pages({path: temporary.get_path(), uuid: metadata.uuid, metadata, assistants: ASSISTANTS});
         return {pages, widgets: pages.createPreferencesPages(settings)};
@@ -384,6 +431,56 @@ try {
     };
     assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,phone,sounds,keyboard,lock-login,hot-corners' &&
         widgets.at(-2).title === 'Lock & Login', 'Hot corners follows Lock & Login and About is absent from the switcher');
+    const home = widgets.find(page => page.name === 'home-screen');
+    const windowsGroup = home.children[home.children.findIndex(group => group.title === 'Taskbar') - 1];
+    const [windowButtons, minimizeEffect] = windowsGroup.children;
+    const windowButtonsEntry = SETTINGS_INDEX.find(entry => entry.id === 'window-buttons');
+    assert(windowsGroup.title === 'Windows' && windowsGroup.children.length === 2 && windowButtons instanceof ComboRow &&
+        windowButtons.model.join() === 'Right,Left' && windowButtons.title === windowButtonsEntry.title &&
+        windowButtons.subtitle === windowButtonsEntry.subtitle && windowButtonsEntry.page === home.name &&
+        windowButtonsEntry.kind === 'action' && windowButtonsEntry.key === null && !windowButtonsEntry.choices,
+    'Window buttons is the first Windows row above Taskbar and opens preferences from drawer search');
+    const minimizeEntry = SETTINGS_INDEX.find(entry => entry.id === 'minimize-effect');
+    assert(minimizeEffect instanceof ComboRow && minimizeEffect.title === 'Minimize effect' &&
+        minimizeEffect.subtitle === 'How windows move to the taskbar' && minimizeEffect.model.join() === 'Shrink,Magic Lamp' &&
+        minimizeEffect.selected === 0 && settings.get_string('minimize-effect') === 'shrink',
+    'Minimize effect follows Window buttons and starts with Shrink');
+    assert(minimizeEntry.page === home.name && minimizeEntry.title === minimizeEffect.title &&
+        minimizeEntry.subtitle === minimizeEffect.subtitle && minimizeEntry.kind === 'choice' && minimizeEntry.key === 'minimize-effect' &&
+        JSON.stringify(minimizeEntry.choices) === JSON.stringify([['shrink', 'Shrink'], ['magic-lamp', 'Magic Lamp']]),
+    'Minimize effect is an inline choice in drawer search');
+    assert(windowButtons.selected === 0 && windowButtons.sensitive && !layoutSettings.writes.length,
+        'opening Home screen syncs the layout and writability without writing the setting');
+    windowButtons.selected = 1;
+    assert(layoutSettings.userValue === 'close,minimize,maximize,appmenu:' && layoutSettings.writes.length === 1,
+        'choosing Left moves the existing buttons once');
+    windowButtons.selected = 0;
+    assert(layoutSettings.userValue === null && layoutSettings.writes.length === 2 && layoutSettings.writes[1] === null,
+        'choosing Right resets a layout that matches the packaged default');
+    layoutSettings.userValue = 'menu,close:spacer';
+    layoutSettings.emit(`changed::${layoutKey}`);
+    assert(windowButtons.selected === 1 && layoutSettings.writes.length === 2,
+        'an outside change syncs the row without writing');
+    layoutSettings.writable = false;
+    layoutSettings.emit(`writable-changed::${layoutKey}`);
+    assert(!windowButtons.sensitive, 'a locked layout disables the row');
+    windowButtons.selected = 0;
+    assert(layoutSettings.writes.length === 2, 'the row cannot write a locked layout');
+    layoutSettings.writable = true;
+    layoutSettings.emit(`writable-changed::${layoutKey}`);
+    layoutSettings.emit(`changed::${layoutKey}`);
+    windowButtons.selected = 0;
+    assert(windowButtons.sensitive && layoutSettings.userValue === 'menu:spacer,close' && layoutSettings.writes.length === 3,
+        'a non-default right layout remains a user value and preserves its other tokens');
+    windowButtons.emit('destroy');
+    layoutSettings.userValue = 'close:';
+    layoutSettings.emit(`changed::${layoutKey}`);
+    layoutSettings.writable = false;
+    layoutSettings.emit(`writable-changed::${layoutKey}`);
+    assert(windowButtons.selected === 0 && windowButtons.sensitive && !layoutSettings.signals.size &&
+        layoutSettings.writes.length === 3, 'destroy disconnects both watches without writing');
+    layoutSettings.userValue = null;
+    layoutSettings.writable = true;
     const hotCorners = widgets.at(-1);
     const [cornerGroup] = hotCorners.children;
     assert(hotCorners.title === 'Hot corners' && hotCorners.icon_name === 'andromeda-hot-corners-symbolic' &&
@@ -403,16 +500,20 @@ try {
     assert(aboutTitle.label === 'Andromeda' && betaTag.label === 'Nightly' && betaTag.css_classes.includes('andromeda-tag'),
         'the About header shows a Nightly tag next to Andromeda');
     assert(aboutPage.children.map(group => group.title).join('|') ===
-        '|Updates|Dev|Details|Credits|Developer|Publish update|Reset and uninstall' && !aboutPage.children.at(-2).visible,
-    'Dev follows Updates, Credits follows Details, publishing is hidden below Developer mode and Reset and uninstall comes last');
+        '|Updates||Details|Developer|Publish update|Reset and uninstall' && !aboutPage.children.at(-2).visible &&
+        !aboutPage.children[2].visible && aboutPage.children[2].children[0].title === 'Firmware updates',
+    'the hidden firmware group sits between Updates and Details');
+    const firmware = SETTINGS_INDEX[SETTINGS_INDEX.findIndex(entry => entry.id === 'update-auto-check') + 1];
+    assert(firmware.id === 'firmware-updates' && firmware.aboutSection === 'firmware' &&
+        firmware.keywords.join() === 'fwupd,lvfs,dock,headset,mouse,keyboard,receiver,device update',
+    'Firmware updates has its own About destination and device search terms');
+    const devRows = ['Prepare a nightly every week', 'Preparation interval', 'Hold promotion', 'Nightly draft'];
+    assert(collect([aboutPage]).every(({row}) => !devRows.includes(row.title)) &&
+        SETTINGS_INDEX.every(entry => entry.page !== 'about' || !devRows.includes(entry.title)),
+    'About and Settings search omit the Dev section rows');
     const details = aboutPage.children.find(group => group.title === 'Details');
     assert(details.children.map(row => row.title).join('|') === 'Version|Author|GNOME Shell|Extension ID|System info',
         'System info follows Extension ID in the About Details group');
-    const credits = aboutPage.children.find(group => group.title === 'Credits');
-    const [feedback] = credits.children;
-    assert(credits.children.length === 1 && feedback.title === 'UX/UI feedback' &&
-        feedback.subtitle === 'Kent Duke, Justin W, Shane C, Brynn N, Kevin D and Kaden',
-    'Credits contains only the UX/UI feedback row with the credited names');
     const systemInfo = details.children.at(-1);
     assert(systemInfo.activatable_widget instanceof Button && systemInfo.children.includes(systemInfo.activatable_widget),
         'the System info row activates its suffix button');
@@ -423,7 +524,7 @@ try {
         'Run setup again|Reset all settings|Uninstall Andromeda', 'Uninstall is the last About row, after Reset');
     const updates = aboutPage.children[1];
     assert(updates.children.map(row => row.title).join('|') ===
-        'Andromeda is up to date|Update channel|Check for updates automatically', 'the idle update rows precede Details');
+        'Andromeda is up to date|Check for updates automatically', 'the idle update rows precede Details');
     const rows = collect([...widgets, aboutPage]);
     const keyboard = widgets.find(page => page.name === 'keyboard');
     const [andromedaKeys, , windows, taskbar, accessibility, custom, resetShortcuts] = keyboard.children;
@@ -461,7 +562,7 @@ try {
             first.accelerator === '<Super>b' && separator.label === 'or' && second.accelerator === '<Alt>c',
         'both shortcut rows show live keycaps without disabled entries');
     }
-    for (const id of ['clipboard-shortcut', 'drop-in-shortcuts', 'dictation-shortcut', 'glint-shortcut', 'rewrite-shortcut']) {
+    for (const id of ['clipboard-shortcut', 'drop-in-shortcuts', 'dictation-shortcut', 'glint-shortcut']) {
         const entry = SETTINGS_INDEX.find(entry => entry.id === id);
         const row = rows.find(({page, row}) => page.name === entry.page && row.title === entry.title).row;
         assert(row.activatable && !(row instanceof EntryRow) && row.name === id,
@@ -670,8 +771,16 @@ try {
     assert(soundsPage.title === 'Sounds' && soundsPage.icon_name === 'audio-volume-high-symbolic' &&
         soundsPage.children.length === 1 && soundsPage.children[0].title === '' &&
         soundsPage.children[0].children.map(row => row.title).join('|') ===
-            'Notification sounds|Alert sounds|Sound when signing in and out',
-    'Sounds is its own page with one untitled group and the three sound switches');
+            'Notification sounds|Alert sounds|Volume change sound|Sound when signing in and out',
+    'Sounds is its own page with one untitled group and the four sound switches');
+    const soundEntries = SETTINGS_INDEX.filter(entry => entry.page === 'sounds');
+    const volumeEntry = soundEntries.at(-2);
+    const volumeRow = soundsPage.children[0].children.at(-2);
+    assert(soundEntries.map(entry => entry.title).join('|') ===
+        soundsPage.children[0].children.map(row => row.title).join('|') &&
+        volumeEntry.id === 'volume-change-sound' && volumeEntry.kind === 'switch' &&
+        volumeEntry.key === volumeRow.boundKey && volumeEntry.subtitle === volumeRow.subtitle &&
+        volumeEntry.keywords.includes('beep'), 'sound search follows the page order and indexes the volume switch');
     const weatherEntry = SETTINGS_INDEX.find(entry => entry.id === 'weather-in-top-bar');
     assert(weatherEntry?.page === 'top-bar' && weatherEntry.kind === 'switch' &&
         weatherEntry.key === weather.boundKey && !weatherEntry.requires,
@@ -682,8 +791,15 @@ try {
     'the clock key defaults to on and has no preferences or search row');
     const appearanceGroups = widgets[1].children;
     assert(appearanceGroups.slice(1).map(group => group.title).join('|') ===
-        'Dark theme|Desktop layout|App drawer|Desks|Animations|Shapes|Display',
-    'Appearance places App drawer after Desktop layout and drops the Top bar group');
+        'Dark theme||Desktop layout|App drawer|Desks|Animations|Shapes|Display',
+    'Appearance places Frosted glass after Dark theme and App drawer after Desktop layout');
+    const frostedGroup = appearanceGroups[2];
+    const [frostedGlass] = frostedGroup.children;
+    assert(frostedGroup.title === '' && frostedGroup.children.length === 1 && frostedGlass instanceof SwitchRow &&
+        frostedGlass.title === 'Frosted glass' &&
+        frostedGlass.subtitle === "Menus, panels and the taskbar blur what's behind them" &&
+        frostedGlass.boundKey === 'frosted-glass-enabled' && frostedGlass.active === false && !frostedGlass.sensitiveKeys?.length,
+    'Frosted glass is a standalone switch in an untitled group after Dark theme, off by default');
     const desktopLayout = appearanceGroups.find(group => group.title === 'Desktop layout');
     const appDrawerGroup = appearanceGroups.find(group => group.title === 'App drawer');
     assert(desktopLayout.children.map(row => row.title).join('|') ===
@@ -756,7 +872,7 @@ try {
         tips.subtitle === 'Short hints when a shortcut could help' && !tips.sensitiveKeys?.length,
     'Tips is a standalone Desktop layout switch enabled by default');
     const homePage = widgets.find(page => page.name === 'home-screen');
-    assert(homePage.children.map(group => group.title).join() === 'Desktop,Icons,Taskbar' &&
+    assert(homePage.children.map(group => group.title).join() === 'Desktop,Icons,Windows,Taskbar' &&
         schema.get_key('desktop-menu-enabled').get_default_value().deep_unpack() === true &&
         !SETTINGS_INDEX.some(entry => entry.key === 'desktop-menu-enabled'),
     'Home screen drops the Context menu group while keeping desktop-menu-enabled');
@@ -765,7 +881,7 @@ try {
     assert(glintGroup.title === '' && !glintGroup.children.some(row => row instanceof ExpanderRow) &&
         glintGroup.children[0] instanceof SwitchRow &&
         glintGroup.children.filter(row => row.visible !== false).map(row => row.title).join('|') ===
-            'Use Glint|Wiggle to start|Cursor wiggling sensitivity|Keyboard shortcut|Assistant|Rewrite selected text|Run Glint setup again|Vision processor',
+            'Use Glint|Wiggle to start|Cursor wiggling sensitivity|Keyboard shortcut|Assistant|Run Glint setup again|Vision processor',
     'Glint settings are always expanded as top-level rows in order');
     checks.magicAvailable = false;
     checks.magicReason = 'Glint unavailable in fixture';
@@ -787,22 +903,25 @@ try {
         ['material you', 'colors-from'], ['hue', 'custom-color'],
         ['quick share', 'quick-share'], ['nearby share', 'quick-share'],
         ['quickshare', 'quick-share'], ['swoop', 'quick-share'],
-        ['keyboard shortcuts', 'keyboard-shortcuts'], ['launch', 'custom-shortcuts'], ['rephrase', 'rewrite-shortcut'],
+        ['keyboard shortcuts', 'keyboard-shortcuts'], ['launch', 'custom-shortcuts'], ['rephrase', 'drop-in'], ['rewrite', 'drop-in'], ['grammar', 'drop-in'],
         ['tips', 'tips-nudges'], ['compact', 'bar-size'], ['dense', 'bar-size'],
+        ['title bar', 'window-buttons'], ['close', 'window-buttons'], ['minimize', 'window-buttons'], ['macOS', 'window-buttons'],
+        ['genie', 'minimize-effect'], ['lamp', 'minimize-effect'], ['minimize effect', 'minimize-effect'],
+        ['blur', 'frosted-glass'], ['transparent', 'frosted-glass'], ['translucent', 'frosted-glass'],
+        ['glass', 'frosted-glass'], ['blur my shell', 'frosted-glass'],
     ]) {
         assert(matchItems(SETTINGS_INDEX, phrase, 3, entry => entry.title, entry => entry.keywords)
             .some(entry => entry.id === id), `whole-query keyword finds its row: ${phrase}`);
     }
     assert(SETTINGS_INDEX.filter(entry => entry.choices).map(entry => entry.id).sort().join() ===
         ['colors-from', 'color-style', 'shell-color-style', 'apps-color-style', 'color-contrast', 'dark-theme-schedule',
-            'resize-placeholder', 'web-search-engine', 'restore-apps', 'taskbar-position', 'bar-size'].sort().join(),
-    'only the eleven inline choice rows expose choices');
+            'resize-placeholder', 'web-search-engine', 'restore-apps', 'taskbar-position', 'bar-size', 'minimize-effect'].sort().join(),
+    'only the twelve inline choice rows expose choices');
     const runtimeSubtitles = new Map([
         ['dark-theme', 'Will turn off automatically at sunrise'],
         ['dark-theme-schedule', 'Uses your location in Weather, or your time zone'],
         ['dark-theme-start-time', ''], ['dark-theme-end-time', ''],
         ['wiggle-to-start', 'Off while Shake to find cursor is on'],
-        ['rewrite-shortcut', 'Rewrite needs a model server on this computer'],
         ['desktop-folder', '/fixture/Desktop'], ['version', metadata['version-name'] ?? String(metadata.version)],
         ['gnome-shell-version', '51'], ['extension-id', metadata.uuid],
         ['system-info', 'Copy your device, system and displays for a bug report'],
@@ -860,10 +979,6 @@ try {
             settings.set_value(entry.key, saved);
         }
         const required = [...(row.sensitiveKeys ?? [])];
-        if (entry.id === 'rewrite-shortcut') {
-            assert(!row.sensitive, 'Rewrite is insensitive before the model server is ready');
-            required.push('local-model-ready');
-        }
         if (['glint-local-model', 'glint-local-server'].includes(entry.id)) {
             assert(!row.visible, `${entry.id} is hidden with a website assistant`);
             required.push('magic-pointer-assistant=local');
@@ -935,7 +1050,7 @@ try {
         assert(SETTINGS_INDEX.filter(entry => entry.page === page.name && entry.title === row.title).length === 1,
             `real row has exactly one index entry: ${page.name}/${row.title}`);
     }
-    const [assistantRow, modelRow, addressRow, statusRow, rewriteRow] = glintGroup.children.slice(4, 9);
+    const [assistantRow, modelRow, addressRow, statusRow] = glintGroup.children.slice(4, 8);
     const selectedItem = {position: 0, item: {string: 'ChatGPT'}};
     assistantRow.factory.emit('setup', selectedItem);
     assistantRow.factory.emit('bind', selectedItem);
@@ -951,7 +1066,7 @@ try {
     await Promise.resolve();
     assert(settings.get_boolean('local-model-ready') && !statusRow.visible && localChecks.length === checksBefore + 1,
         'Opening Glint while a web assistant is selected discovers the local model with its rows hidden');
-    assert(rewriteRow.sensitive && rewriteRow.subtitle === '', 'Automatic local discovery enables Rewrite');
+    assert(loopbackModelReady(settings), 'Automatic local discovery enables Rewrite in Drop-in');
     settings.set_string('magic-pointer-assistant', 'local');
     assert(modelRow.visible && addressRow.visible && statusRow.visible, 'Local model rows appear when selected');
     statusRow.map();
@@ -969,9 +1084,8 @@ try {
         statusRow.title === 'Your selections are sent to models.example' &&
         statusRow.subtitle.includes('Desk suggestions and Tidy desks send window titles to models.example'),
         'Remote address is normalized and the status explains where desk window titles go');
-    assert(!settings.get_boolean('local-model-ready') && !rewriteRow.sensitive &&
-        rewriteRow.subtitle === 'Rewrite needs a model server on this computer',
-    'Changing the server clears readiness and Rewrite explains why it is disabled');
+    assert(!settings.get_boolean('local-model-ready') && !loopbackModelReady(settings),
+        'Changing the server clears local Rewrite readiness');
     assistantRow.unmap();
     assert(localChecks.length === checksBefore + 2 && localChecks.at(-1).is_cancelled(),
         'Leaving Glint cancels the pending address check');
@@ -979,15 +1093,15 @@ try {
     assert(localChecks.length === checksBefore + 3, 'Reopening Glint starts one new check');
     await Promise.resolve();
     await Promise.resolve();
-    assert(settings.get_boolean('local-model-ready') && !rewriteRow.sensitive &&
-        rewriteRow.subtitle === 'Rewrite needs a model server on this computer' && statusRow.subtitle.startsWith('Connected to Ollama\n'),
+    assert(settings.get_boolean('local-model-ready') && !loopbackModelReady(settings) &&
+        statusRow.subtitle.startsWith('Connected to Ollama\n'),
     'A successful remote check keeps Rewrite disabled and updates the Glint status');
     addressEntry.text = 'http://[::1]:11434';
     addressEntry.emit('activate');
-    assert(!rewriteRow.sensitive, 'The new loopback address waits for its own readiness check');
+    assert(!loopbackModelReady(settings), 'The new loopback address waits for its own readiness check');
     await Promise.resolve();
     await Promise.resolve();
-    assert(rewriteRow.sensitive && rewriteRow.subtitle === '', 'A ready loopback address enables Rewrite');
+    assert(loopbackModelReady(settings), 'A ready loopback address enables Rewrite');
     assistantRow.unmap();
     settings.reset('local-model-ready');
     settings.reset('local-model-server');
@@ -1029,6 +1143,9 @@ try {
             createPreferencesPages() { return widgets; }
             createAboutSubpage() { return pages.createAboutSubpage(); }
             whenAboutReady(section) { return pages.whenAboutReady(section); }
+            openFirmwarePage() { return pages.openFirmwarePage(); }
+            closeFirmwarePage() { pages.closeFirmwarePage(); }
+            refuseFirmwareClose() { return pages.refuseFirmwareClose(); }
             closeAboutSubpage() { pages.closeAboutSubpage(); }
             destroy() { this.closeAboutSubpage(); }
         }, ASSISTANTS, Adw, gtk, Gio, prefsGLib, Graphene, SETTINGS_INDEX);
@@ -1240,6 +1357,10 @@ try {
     assert(firstAbout.title === 'About' && aboutWindow.pushes === 1 && !aboutWindow.selectedPage &&
         settings.get_string('prefs-initial-page') === '' && !version.focused,
     'an initial about/version request pushes the About subpage and waits for the Version row to map');
+    settings.set_string('prefs-initial-page', 'about/firmware-updates');
+    assert(pages._aboutFirmware.opens === 1 && aboutWindow.subpage === firstAbout &&
+        await pages.whenAboutReady('firmware'), 'a live firmware deep link opens the nested page from the same About');
+    settings.set_string('prefs-initial-page', 'about/version');
     version.map();
     allocate(version);
     assert(version.focused, 'the request focuses Version once it is mapped and allocated');
@@ -1264,15 +1385,34 @@ try {
     uninstallRow.map();
     allocate(uninstallRow);
     assert(uninstallRow.focused, 'The Uninstall notification request focuses the Uninstall row in About');
-    settings.set_string('prefs-initial-page', 'about/update-channel');
     const firstUpdates = pages._aboutUpdates;
-    const updateChannelRow = collect([firstAbout]).find(({row}) => row.title === 'Update channel').row;
-    updateChannelRow.map();
-    assert(!updateChannelRow.ticks.size, 'update row links wait for the receive gate');
+    const uninstallButton = uninstallRow.activatable_widget;
+    uninstallButton.get_root = () => aboutWindow;
+    const confirmUninstall = async () => {
+        await uninstallButton.emit('clicked');
+        const confirmation = openDialog;
+        assert(confirmation.heading === 'Uninstall Andromeda?', 'The Uninstall button asks for confirmation');
+        await confirmation.emit('response', 'uninstall');
+    };
+    for (const [field, activity] of [['pending', 'install'], ['checking', Promise.resolve(true)]]) {
+        firstUpdates[field] = activity;
+        await confirmUninstall();
+        assert(!uninstallCalls && !firstUpdates.suspended && openDialog.heading === 'Wait for the update to finish',
+            `Uninstall asks the user to wait while ${field} is set`);
+        firstUpdates[field] = null;
+    }
+    await confirmUninstall();
+    assert(uninstallCalls === 1 && !firstUpdates.suspended, 'Canceling uninstall resumes About updates');
+    print('PASS: uninstall waits for pending update actions and checks, pauses About updates and resumes on cancel');
+
+    settings.set_string('prefs-initial-page', 'about/update-auto-check');
+    const autoCheckRow = collect([firstAbout]).find(({row}) => row.title === 'Check for updates automatically').row;
+    autoCheckRow.map();
+    assert(!autoCheckRow.ticks.size, 'update row links wait for the receive gate');
     finishUpdates();
     await Promise.resolve();
-    allocate(updateChannelRow);
-    assert(updateChannelRow.focused, 'update channel deep links focus the mounted row after the gate');
+    allocate(autoCheckRow);
+    assert(autoCheckRow.focused, 'update row deep links focus the mounted row after the gate');
     aboutWindow.pop_subpage();
     assert(firstUpdates.destroyed, 'leaving About cleans up the receive controller');
     receiveReason = 'installer';

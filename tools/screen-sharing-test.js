@@ -1,3 +1,4 @@
+import {getOffscreenRedirect, setOffscreenRedirect} from '../lib/offscreenRedirect.js';
 import Gio from 'gi://Gio';
 
 import {ScreenSharing} from '../lib/screenSharing.js';
@@ -93,7 +94,7 @@ const file = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
     .resolve_relative_path('features/notificationBanner.js');
 const js = new TextDecoder().decode(file.load_contents(null)[1]);
 const loadBanner = new Function('Clutter', 'GObject', 'St', 'MessageTray', 'InjectionManager',
-    'isDisposed', 'NotificationBannerTimer', 'global', 'Main', 'ScreenSharing', 'isUserSession',
+    'isDisposed', 'NotificationBannerTimer', 'global', 'Main', 'ScreenSharing', 'isUserSession', 'getOffscreenRedirect', 'setOffscreenRedirect',
     js.replace(/^import .*;\n/gm, '').replace('export class', 'return class'));
 
 function fixture({shares = [], recordings = []} = {}) {
@@ -188,7 +189,7 @@ function fixture({shares = [], recordings = []} = {}) {
         {signal_handler_find: () => 0}, {Settings: {get: () => ({enable_animations: true})},
             ReducedMotion: {REDUCE: 1}, ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
         {State, Urgency, Notification, getSystemSource: () => system}, Injections, () => false,
-        class { stop() {} }, global, Main, ScreenSharing, isUserSession);
+        class { stop() {} }, global, Main, ScreenSharing, isUserSession, getOffscreenRedirect, setOffscreenRedirect);
     const banner = new Banner(tray);
     banner.enable();
     return {

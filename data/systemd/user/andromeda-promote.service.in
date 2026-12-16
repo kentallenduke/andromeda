@@ -1,7 +1,0 @@
-[Unit]
-Description=Prepare an Andromeda nightly
-
-[Service]
-Type=oneshot
-ExecStart=@PROMOTEDIR@/promote.sh scheduled
-TimeoutStartSec=infinity

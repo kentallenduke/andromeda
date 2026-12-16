@@ -2,8 +2,10 @@
 import './motion-test-utils.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, placeTile, resetTiles} from '../lib/qsTiles.js';
+import GObject from 'gi://GObject';
+import {TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, insertTile, placeTile, dropAnchor, resetTiles} from '../lib/qsTiles.js';
 import {isUserSession} from '../lib/sessionMode.js';
+import {plain} from './widget-test-utils.js';
 
 const assert = (condition, message) => {
     if (!condition)
@@ -17,21 +19,99 @@ const sanitized = readTileLayout(JSON.stringify({order: [{id: 'wifi', size: 'bad
     {id: 'wifi', size: 'small'}, null, {id: 3}], known: ['bluetooth', 'bluetooth', null]}));
 assert(equal(sanitized, {order: [{id: 'wifi', size: 'wide'}], known: ['bluetooth', 'wifi']}),
     'saved data must deduplicate ids, normalize sizes and retain removed known tiles');
-assert(discoverTiles(sanitized, ['bluetooth', 'ext:Caffeine']) &&
+assert(equal(discoverTiles(sanitized, ['bluetooth', 'ext:Caffeine']), [{id: 'ext:Caffeine', size: 'wide'}]) &&
     !sanitized.order.some(e => e.id === 'bluetooth') && sanitized.order.at(-1).id === 'ext:Caffeine',
     'discovery must append unseen tiles without resurrecting removed ones');
-assert(equal(resetTiles(sanitized, ['wifi']).known, ['bluetooth', 'wifi', 'ext:Caffeine']),
-    'reset must keep the known catalog');
+{
+    // Active apps and Quick note stay last while only they end the layout.
+    const found = (order, ids) => {
+        const layout = {order: order.map(id => ({id, size: 'small'})), known: [...order]};
+        discoverTiles(layout, ids);
+        return layout.order.map(entry => entry.id).join(' ');
+    };
+    assert(found(['wifi', 'background-apps', 'quick-note'], ['ext:A', 'ext:B']) === 'wifi ext:A ext:B background-apps quick-note',
+        'new tiles go before Active apps and Quick note, in the order they were found');
+    assert(found(['background-apps', 'wifi', 'quick-note'], ['ext:A']) === 'background-apps wifi ext:A quick-note' &&
+        found(['wifi', 'background-apps'], ['ext:A']) === 'wifi ext:A background-apps' &&
+        found(['wifi', 'quick-note', 'background-apps'], ['ext:A']) === 'wifi ext:A quick-note background-apps',
+    'whichever of the two still end the layout stay last');
+    assert(found(['background-apps', 'quick-note', 'wifi'], ['ext:A']) === 'background-apps quick-note wifi ext:A',
+        'a tile the user put after them makes discovery append again');
+    assert(found(['wifi', 'quick-note'], ['background-apps']) === 'wifi background-apps quick-note' &&
+        found(['wifi', 'background-apps'], ['quick-note']) === 'wifi background-apps quick-note' &&
+        found([], ['quick-note', 'ext:A', 'background-apps']) === 'ext:A background-apps quick-note',
+    'Active apps and Quick note found late keep their own order at the end');
+    const snapshot = [{id: 'wifi', size: 'small'}, {id: 'quick-note', size: 'wide'}];
+    insertTile(snapshot, {id: 'ext:A', size: 'wide'});
+    assert(equal(snapshot.map(entry => entry.id), ['wifi', 'ext:A', 'quick-note']), 'undo snapshots follow the same rule');
+}
+{
+    // User, 2026-12-15: a small tile held over a wide one swapped with it on every motion event.
+    const all = () => true;
+    const tiles = spec => spec.split(' ').map(id => ({id, size: /^[a-z]/.test(id) ? 'small' : 'wide'}));
+    const names = order => order.map(entry => entry.id).join(' ');
+    const step = (base, order, id, cell) => {
+        const anchor = dropAnchor(base, order, id, cell, all);
+        return anchor ? placeTile(base, id, anchor, all) : order;
+    };
+    const base = tiles('a b W X Y');
+    assert(names(step(base, base, 'b', [0, 2.6])) === 'a b W X Y' && names(step(base, base, 'b', [0, 3.2])) === 'a W b X Y',
+        'a small tile passes a wide one only once its new slot is under the pointer');
+    const swapped = tiles('a W b X Y');
+    assert(names(step(base, swapped, 'b', [0, 2.6])) === 'a W b X Y' && names(step(base, swapped, 'b', [0, 1.5])) === 'a b W X Y',
+        'the way back has the same rule, so the middle never flips');
+    assert(names(step(base, base, 'W', [0, 1.5])) === 'a W b X Y' && names(step(base, base, 'X', [1, 2.5])) === 'a b W Y X',
+        'a wide tile passes a small one, and equal tiles swap on entry');
+
+    assert(names(step(tiles('A b C'), tiles('A b C'), 'b', [1, 0.5])) === 'A C b',
+        'a small tile takes the slot under the pointer in another row at once');
+
+    // Every mix of five sizes, every dragged tile, pointer cell and reachable order: one move, then it holds.
+    for (let mix = 0; mix < 32; mix++) {
+        const mixed = [0, 1, 2, 3, 4].map(index => ({id: `t${index}`, size: mix >> index & 1 ? 'wide' : 'small'}));
+        for (const {id} of mixed) {
+            const others = mixed.filter(entry => entry.id !== id);
+            const orders = [mixed, ...others.map(entry => placeTile(mixed, id, {id: entry.id, after: true}, all)),
+                placeTile(mixed, id, {id: others[0].id, after: false}, all)];
+            for (const order of orders) {
+                for (let cell = 0; cell < 48; cell++) {
+                    const pointer = [Math.floor(cell / 16), (cell % 16) / 4 + 0.125];
+                    const once = step(mixed, order, id, pointer);
+                    assert(names(step(mixed, once, id, pointer)) === names(once),
+                        `a still pointer must not move ${id} twice: ${JSON.stringify({mixed, order: names(order), pointer})}`);
+                }
+            }
+        }
+    }
+}
+const reset = resetTiles(sanitized, ['wifi']);
+assert(['bluetooth', 'wifi'].every(id => reset.known.includes(id)) && !reset.known.includes('ext:Caffeine'),
+    'reset must keep removed and present tiles known and forget an absent tile that was in the grid');
+{
+    // The user's layout of 2026-12-14 is the default for new installs and Reset.
+    const userLayout = readTileLayout('{"order":[{"id":"wired","size":"wide"},{"id":"wifi","size":"wide"},{"id":"mobile","size":"wide"},{"id":"nm-bluetooth","size":"wide"},{"id":"bluetooth","size":"wide"},{"id":"power-mode","size":"wide"},{"id":"night-light","size":"wide"},{"id":"dark-mode","size":"wide"},{"id":"quick-share","size":"wide"},{"id":"focus","size":"wide"},{"id":"dnd","size":"small"},{"id":"keyboard-brightness","size":"wide"},{"id":"rotation","size":"wide"},{"id":"keep-display-on","size":"small"},{"id":"screenshot","size":"wide"},{"id":"background-apps","size":"wide"},{"id":"quick-note","size":"wide"}],"known":["wired","wifi","mobile","nm-bluetooth","vpn","bluetooth","power-mode","night-light","dark-mode","dnd","keyboard-brightness","airplane","rotation","quick-share","focus","screenshot","background-apps","quick-note","keep-display-on"]}');
+    const present = ['wifi', 'vpn', 'airplane', 'bluetooth', 'power-mode', 'dark-mode', 'dnd', 'quick-share', 'focus',
+        'keep-display-on', 'screenshot', 'ext:Caffeine', 'background-apps', 'quick-note'];
+    const fresh = resetTiles({order: [], known: []}, present);
+    assert(equal(fresh.order.filter(entry => entry.id !== 'ext:Caffeine'), userLayout.order),
+        'the default order and sizes are the user\'s 2026-12-14 layout, absent tiles included');
+    assert(equal(fresh.order.slice(-3), [{id: 'ext:Caffeine', size: 'wide'}, {id: 'background-apps', size: 'wide'},
+        {id: 'quick-note', size: 'wide'}]) && !fresh.order.some(entry => ['vpn', 'airplane'].includes(entry.id)),
+    'other present tiles go wide before Active apps and Quick note; VPN and Airplane Mode start in the add list');
+    assert(userLayout.known.every(id => fresh.known.includes(id)) && fresh.known.includes('ext:Caffeine'),
+        'the default catalog knows every listed tile, so a device tile appearing later keeps its place');
+    assert(!discoverTiles(fresh, ['vpn', 'airplane', 'wired']).length, 'removed and listed tiles are never rediscovered');
+}
 assert(TILE_IDS.QuickNoteToggle === 'quick-note', 'Quick note has a stable catalog id');
 assert(TILE_IDS.ActiveAppsToggle === 'background-apps' && !TILE_IDS.BackgroundAppsToggle,
     'only the new Active apps tile carries the saved background-apps id');
 assert(TILE_IDS.FocusToggle === 'focus', 'Focus has a stable catalog id');
 assert(TILE_IDS.QuickShareToggle === 'quick-share', 'Quick Share has a stable catalog id');
 const migrated = readTileLayout(JSON.stringify({order: [{id: 'wifi', size: 'small'}], known: ['wifi']}));
-assert(discoverTiles(migrated, ['quick-note']) && migrated.order.at(-1).id === 'quick-note',
+assert(discoverTiles(migrated, ['quick-note']).length === 1 && migrated.order.at(-1).id === 'quick-note',
     'existing custom layouts must acquire Quick note once');
 migrated.order.pop();
-assert(!discoverTiles(readTileLayout(JSON.stringify(migrated)), ['quick-note']),
+assert(!discoverTiles(readTileLayout(JSON.stringify(migrated)), ['quick-note']).length,
     'a removed Quick note must stay removed after reloading the layout');
 
 class Signals {
@@ -167,6 +247,7 @@ class Actor extends Signals {
     get_last_child() { return this.children.at(-1); }
     get_child_at_index(index) { return this.children[index]; }
     get_n_children() { return this.children.length; }
+    ensure_style() { this.styleEnsured = true; }
     set child(actor) {
         this.destroy_all_children();
         this.add_child(actor);
@@ -218,6 +299,8 @@ class Actor extends Signals {
         const [ax, ay] = this.get_transformed_position();
         return [true, x - ax, y - ay];
     }
+    peek_stage_views() { return [editorView]; }
+    has_allocation() { return !this.needsAllocation; }
     set_position(x, y) { this.stageX = x; this.stageY = y; }
     get_allocation_box() { throw new Error('never force synchronous relayout to find a tile'); }
     get_style() { return this.style; }
@@ -391,6 +474,8 @@ function redraw() {
         resizeLaters.clear();
         callbacks.forEach(callback => callback());
     }
+    // The frame paints after its laters; a drag samples the painted card then.
+    stage.emit('after-paint', editorView);
 }
 function warmSlice() {
     assert(warmups.size === 1, 'one low-priority warmup is queued');
@@ -430,7 +515,7 @@ const gio = {ThemedIcon: Gio.ThemedIcon, FileIcon: Gio.FileIcon, File: Gio.File,
         }
     }};
 const eventFilters = new Map();
-const clutter = {Actor, ActorAlign: {CENTER: 0, END: 1, START: 2, FILL: 3}, TextDirection: {RTL: 1},
+const clutter = {Actor, ActorAlign: {CENTER: 0, END: 1, START: 2, FILL: 3}, TextDirection: {LTR: 0, RTL: 1},
     Orientation: {VERTICAL: 1}, BinLayout: class {}, LayoutManager: class {},
     AnimationMode: {EASE_OUT_QUAD: 1},
     Clone: class extends Actor {
@@ -479,6 +564,8 @@ const clutter = {Actor, ActorAlign: {CENTER: 0, END: 1, START: 2, FILL: 3}, Text
         TOUCH_CANCEL: 5, MOTION: 6, TOUCH_UPDATE: 7, KEY_PRESS: 8, ENTER: 9, LEAVE: 10, KEY_RELEASE: 11}};
 const timelines = [];
 const stage = new Signals();
+// The monitor the editor is on; a paint names the view it painted.
+const editorView = {};
 let keyFocus;
 Object.defineProperty(stage, 'key_focus', {
     get: () => keyFocus,
@@ -506,8 +593,8 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const [, bytes] = root.resolve_relative_path('features/qsEdit.js').load_contents(null);
 const source = new TextDecoder().decode(bytes);
 const [, a11yBytes] = root.resolve_relative_path('lib/a11y.js').load_contents(null);
-const holdStable = new Function('Atk', 'St', new TextDecoder().decode(a11yBytes)
-    .replace(/^import .*;$/gm, '').replaceAll('export ', '') + '\nreturn holdStable;')(atk, {Widget: Actor});
+const holdStable = new Function('Atk', 'St', 'GObject', new TextDecoder().decode(a11yBytes)
+    .replace(/^import .*;$/gm, '').replaceAll('export ', '') + '\nreturn holdStable;')(atk, {Widget: Actor}, GObject);
 const [, colorBytes] = root.resolve_relative_path('features/dynamicColor.js').load_contents(null);
 const colorSource = new TextDecoder().decode(colorBytes);
 const colorRules = [];
@@ -549,7 +636,7 @@ let animationsEnabled = false;
 const boxes = [];
 const Layout = new Function('GObject', 'Clutter', 'St', 'global',
     source.slice(source.indexOf('const EditGridLayout'), source.indexOf('export class QSEdit')) + 'return EditGridLayout;')(
-    {registerClass: klass => klass}, {LayoutManager: class { layout_changed() {} }, TextDirection: {RTL: 1}, ActorBox: class {
+    {registerClass: klass => klass}, {LayoutManager: class { layout_changed() {} }, TextDirection: {LTR: 0, RTL: 1}, ActorBox: class {
         set_origin(x, y) { this.x1 = this.x = x; this.y1 = this.y = y; }
         set_size(width, height) { this.width = width; this.height = height; }
         get_width() { return this.width; }
@@ -567,7 +654,7 @@ for (uiScale of [1, 2]) {
         },
         allocate(box) { boxes.push({...box}); }}));
     const container = {get_children: () => tiles, text_direction: 0};
-    const box = {x1: 0, x2: 344 * uiScale, y1: 0, get_width: () => 344 * uiScale};
+    const box = {x1: 0, x2: 344 * uiScale, y1: 0, get_width: () => 344 * uiScale, get_height: () => 120 * uiScale};
     assert(equal(layout.vfunc_get_preferred_height(container, -1), [120 * uiScale, 120 * uiScale]),
         'unconstrained height measurement must count both rows and their spacing');
     boxes.length = 0;
@@ -582,13 +669,14 @@ for (uiScale of [1, 2]) {
         'the edit grid must mirror tile placement in RTL');
 }
 uiScale = 1;
+const themeContext = Object.defineProperty(new Signals(), 'scale_factor', {get: () => uiScale});
 const st = {Widget: Actor, BoxLayout: Actor, Button: Actor, Icon: Actor,
     Label: class extends Actor { constructor(props) { super(props); this.clutter_text = {}; } },
     ScrollView: class extends Actor {
-        constructor(props) { super(props); this.vadjustment = {lower: 0, upper: 1000, page_size: 200, value: 0}; }
+        constructor(props) { super(props); this.vadjustment = Object.assign(new Signals(), {lower: 0, upper: 1000, page_size: 200, value: 0}); }
     },
     PolicyType: {NEVER: 0, AUTOMATIC: 1}, Corner: {TOPLEFT: 0}, Side: {RIGHT: 1, LEFT: 3}, DirectionType: {TAB_FORWARD: 1, TAB_BACKWARD: -1},
-    ThemeContext: {get_for_stage: () => ({scale_factor: uiScale})},
+    ThemeContext: {get_for_stage: () => themeContext},
     Settings: {get: () => ({enable_animations: animationsEnabled})}, ReducedMotion: {REDUCE: 1}};
 const constants = source.slice(source.indexOf('const CATALOGUE_ICONS'), source.indexOf('// Allocation'));
 assert((source.match(/^    isNativelyVisible\(/gmu) ?? []).length === 1,
@@ -609,15 +697,17 @@ const bindings = {Gio: gio, GLib: {PRIORITY_DEFAULT: 0, PRIORITY_LOW: 300, SOURC
         return id;
     },
     source_remove(id) { timers.delete(id); laters.delete(id); warmups.delete(id); }},
-    Meta: {LaterType: {BEFORE_REDRAW: 0, RESIZE: 1}}, Clutter: clutter, St: st, Atk: atk,
+    Meta: {LaterType: {BEFORE_REDRAW: 0, RESIZE: 1}, IdleMonitorWatchFlags: {UNINHIBITABLE: 1}}, Clutter: clutter, St: st, Atk: atk,
     Shell: {util_set_hidden_from_pick: (actor, hidden) => (actor.hiddenFromPick = hidden)},
     GObject: {registerClass: klass => klass},
     Pango: {WrapMode: {WORD_CHAR: 0, WORD: 1}, EllipsizeMode: {NONE: 0, END: 1}, Alignment: {CENTER: 0}},
-    Main: {sessionMode: Object.assign(new Signals(), {currentMode: 'user'}), uiGroup: new Actor(), layoutManager: Object.assign(new Signals(), {
-        _startingUp: false, primaryIndex: 0, findMonitorForActor: () => ({index: 0}),
+    Main: {sessionMode: Object.assign(new Signals(), {currentMode: 'user'}), overview: new Signals(), modalCount: 0,
+        panel: {statusArea: {quickSettings: {}}},
+        uiGroup: new Actor(), layoutManager: Object.assign(new Signals(), {
+        _startingUp: false, primaryIndex: 0, monitors: [], findMonitorForActor: () => ({index: 0}),
         getWorkAreaForMonitor: () => ({height: workAreaHeight})})},
     EditGridLayout: Layout, QuickToggle, QuickMenuToggle,
-    TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, placeTile, resetTiles,
+    TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, placeTile, dropAnchor, resetTiles,
     notifyTileVisibility: actor => visibilityChanges.push(actor),
     deferIconScales(root) {
         assert(!iconScaleRoots.has(root), 'watch each editor page once');
@@ -627,17 +717,48 @@ const bindings = {Gio: gio, GLib: {PRIORITY_DEFAULT: 0, PRIORITY_LOW: 300, SOURC
     adjustAnimationTime: ms => (animationsEnabled ? ms : 0), cubicBezier: () => t => t,
     holdStable, isDisposed: actor => !actor || actor.dead, tileLabelsBox: contents => contents._title.get_parent(),
     setTimelineBezier: (timeline, ...points) => (timeline.bezier = points),
-    global: {stage, compositor: {get_laters: () => laterAPI}}};
+    global: {stage, display: new Signals(), compositor: {get_laters: () => laterAPI}, backend: {
+        get_monitor_manager: () => null,
+        get_core_idle_monitor: () => ({get_idletime: () => 1000, add_idle_watch_full: () => 1, remove_watch() {}}),
+    }}};
+const warmup = new Function('GLib', 'Meta', 'St', 'Main', 'global',
+    `${plain('lib/styleWarmup.js')}\nreturn {addIdleWarmup, warmStyleSlice, WarmupOrder};`)(
+    bindings.GLib, bindings.Meta, st, bindings.Main, bindings.global);
+Object.assign(bindings, warmup);
 const QSEdit = new Function('isUserSession', ...Object.keys(bindings), constants + source.slice(source.indexOf('export class QSEdit'))
     .replace('export class', 'return class'))(isUserSession, ...Object.values(bindings));
+{
+    const actor = new Actor();
+    let displayed = 'Disconnected', stockWrites = 0;
+    Object.defineProperty(actor, 'subtitle', {configurable: true, get: () => displayed, set(value) {
+        stockWrites++;
+        displayed = value;
+    }});
+    const record = {actor, properties: [], observed: new Set(), writing: false};
+    const applied = [], changes = [];
+    const editor = Object.assign(Object.create(QSEdit.prototype), {
+        _enabled: true, _records: new Map([[actor, record]]), _queueApply: changed => applied.push(changed),
+    });
+    const state = editor._observe(record, actor, 'subtitle', value => changes.push(value));
+    actor.subtitle = 'Disconnected';
+    assert(stockWrites === 1 && applied.length === 0 && changes.length === 0,
+        'a stored and displayed duplicate reaches the stock setter without scheduling an apply');
+
+    record.writing = true;
+    actor.subtitle = 'Unavailable';
+    record.writing = false;
+    actor.subtitle = 'Disconnected';
+    assert(stockWrites === 3 && actor.subtitle === 'Disconnected' && applied.join() === 'false' &&
+        changes.join() === 'Disconnected', 'a duplicate that replaces an override still schedules its reapply');
+    actor.subtitle = 'Unavailable';
+    assert(stockWrites === 4 && state.value === 'Unavailable' && applied.join() === 'false,true',
+        'a new native value still marks the editor dirty');
+}
 const [, quickBytes] = root.resolve_relative_path('features/quickSettings.js').load_contents(null);
 const quickSource = new TextDecoder().decode(quickBytes);
-const styleWarmHolds = new Set();
 const pairingBindings = {...bindings, QSEdit, QuickSlider,
     runningBuildLabel: () => null,
     QSQuickNote: class { enable() {} destroy() {} },
-    holdStyleWarmup: owner => styleWarmHolds.add(owner),
-    releaseStyleWarmup: owner => assert(styleWarmHolds.delete(owner), 'release a live style warm-up hold'),
     cancelQuickSettingsOpen() {},
     resetPopupAnchor() {},
     removeSoftShadow() {},
@@ -1028,9 +1149,183 @@ text.emit('clicked');
 assert(nativeSettings.get('org.gnome.desktop.interface').get_double('text-scaling-factor') === 1,
     'Large text must restore the specified disabled scaling factor');
 extra.edit.reset();
-assert(!extra.edit._owned.size && extra.edit._layout.order.every(e => e.size === 'wide') &&
-    extra.edit._layout.known.includes('camera'), 'reset must remove optional tiles, restore stock sizes, and keep known ids');
+assert(!extra.edit._owned.size && extra.edit._layout.order.every(e =>
+    e.size === (['dnd', 'keep-display-on'].includes(e.id) ? 'small' : 'wide')) &&
+    extra.edit._layout.known.includes('camera'), 'reset must remove optional tiles, restore default sizes, and keep known ids');
 extra.edit.destroy();
+
+{
+    // Reset saves a normal layout. A tile discovered later goes before Active apps and Quick note while they are last.
+    const saved = settings => readTileLayout(settings.get_string('qs-tiles'));
+    const tail = (layout, count = 3) => layout.order.slice(-count).map(entry => entry.id);
+    const oldId = 'ext:MissingToggle';
+    const before = {order: [{id: 'wifi', size: 'small'}], known: ['wifi', 'bluetooth', 'night-light', oldId]};
+    const test = fixture(JSON.stringify(before));
+    const {edit, settings, menu} = test;
+    const caffeine = new CaffeineToggle({title: 'Present at Reset'});
+    menu.addItem(caffeine);
+    redraw();
+    const {id} = edit._records.get(caffeine);
+    const custom = edit._layout.order.map(entry => ({...entry}));
+    edit.reset();
+    fireTimers(300);
+    const savedReset = settings.get_string('qs-tiles');
+    assert(edit._customized && !savedReset.includes('customized') && saved(settings).known.includes(oldId) &&
+        equal(tail(saved(settings)), [id, 'background-apps', 'quick-note']),
+    'Reset must save a normal layout with the known catalog and other tiles before Active apps and Quick note');
+
+    // The extension leaves, another tile is edited, the extension returns (review 2, finding 1).
+    caffeine.destroy();
+    redraw();
+    edit.resize('wifi');
+    const back = new CaffeineToggle({title: 'Back after an edit'});
+    menu.addItem(back);
+    redraw();
+    fireTimers(300);
+    assert(edit._records.get(back).id === id && back.visible &&
+        equal(tail(saved(settings)), [id, 'background-apps', 'quick-note']),
+    'a reset tile whose extension returns after an edit must keep its place in the grid');
+
+    // Reset, an edit, Undo, then a new tile (finding 2).
+    edit.undo();
+    class LateToggle extends QuickToggle {}
+    const late = new LateToggle({title: 'Discovered after Undo'});
+    menu.addItem(late);
+    redraw();
+    fireTimers(300);
+    assert(late.visible && late.meta.columnSpan === 2 &&
+        equal(tail(saved(settings), 4), [id, 'ext:LateToggle', 'background-apps', 'quick-note']),
+    'a tile discovered after Reset, an edit and Undo must still go before Active apps and Quick note');
+
+    edit.undo();
+    fireTimers(300);
+    assert(edit._customized && equal(saved(settings).order, [...custom, {id: 'ext:LateToggle', size: 'wide'}]),
+        'Undo Reset must restore the custom layout and keep the new tile');
+    edit.destroy();
+
+    const restart = fixture(savedReset);
+    class RestartToggle extends QuickToggle {}
+    restart.menu.addItem(new RestartToggle());
+    redraw();
+    assert(restart.edit._customized &&
+        equal(tail(restart.edit._layout), ['ext:RestartToggle', 'background-apps', 'quick-note']),
+    'a saved Reset must still put new tiles before Active apps and Quick note after reload');
+    restart.edit.resize('wifi');
+    class AfterEditToggle extends QuickToggle {}
+    restart.menu.addItem(new AfterEditToggle());
+    redraw();
+    restart.edit.undo();
+    fireTimers(300);
+    const undone = saved(restart.settings);
+    assert(equal(tail(undone, 4), ['ext:RestartToggle', 'ext:AfterEditToggle', 'background-apps', 'quick-note']) &&
+        undone.order.find(entry => entry.id === 'wifi').size === 'wide',
+    'Undo must keep a tile discovered after the edit before Active apps and Quick note');
+    restart.edit.move('wifi', undone.order.length);
+    class TrailingToggle extends QuickToggle {}
+    restart.menu.addItem(new TrailingToggle());
+    redraw();
+    assert(equal(tail(restart.edit._layout), ['quick-note', 'wifi', 'ext:TrailingToggle']),
+        'once the user puts a tile after Quick note, new tiles are appended');
+    restart.edit.destroy();
+}
+
+{
+    // A layout saved while Keep awake was absent: Reset, Undo, then Keep awake appears (review 3, finding 1).
+    const raw = JSON.stringify({order: [{id: 'wifi', size: 'wide'}, {id: 'nm-bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'small'}], known: ['wifi', 'nm-bluetooth', 'night-light']});
+    const {edit, settings, menu} = fixture(raw);
+    edit.reset();
+    edit.undo();
+    class KeepDisplayOnToggle extends QuickToggle {}
+    const awake = new KeepDisplayOnToggle({title: 'Keep awake'});
+    menu.addItem(awake);
+    redraw();
+    fireTimers(300);
+    const stored = readTileLayout(settings.get_string('qs-tiles'));
+    assert(awake.visible && stored.order.some(entry => entry.id === 'keep-display-on') && !stored.known.includes('vpn'),
+    'Undo Reset must restore the catalog, so a tile absent at Reset is discovered when it appears');
+    edit.destroy();
+}
+
+{
+    // Reset while an extension is off, then rediscover its tile before undoing Reset.
+    const id = 'ext:CaffeineToggle';
+    const removed = 'ext:MissingToggle';
+    const before = {order: [{id: 'wifi', size: 'wide'}, {id, size: 'small'}, {id: 'bluetooth', size: 'wide'}],
+        known: ['wifi', id, 'bluetooth', 'night-light', removed]};
+    const {edit, settings, menu} = fixture(JSON.stringify(before));
+    const saved = () => readTileLayout(settings.get_string('qs-tiles'));
+    const tail = [{id, size: 'wide'}, {id: 'background-apps', size: 'wide'}, {id: 'quick-note', size: 'wide'}];
+    edit.reset();
+    fireTimers(300);
+    assert(!saved().order.some(entry => entry.id === id) && !saved().known.includes(id) && saved().known.includes(removed),
+        'Reset must forget an absent tile that was in the grid and remember explicitly removed tiles');
+
+    edit.resize('wifi');
+    const returned = new CaffeineToggle({title: 'Back after Reset'});
+    menu.addItem(returned);
+    class MissingToggle extends QuickToggle {}
+    const stillRemoved = new MissingToggle({title: 'Removed before Reset'});
+    menu.addItem(stillRemoved);
+    redraw();
+    fireTimers(300);
+    assert(returned.visible && returned.meta.columnSpan === 2 && equal(saved().order.slice(-3), tail),
+        'the tile returning after Reset must join the grid before Active apps and Quick note');
+    assert(!stillRemoved.visible && !saved().order.some(entry => entry.id === removed),
+        'a tile the user removed must stay out of the grid when it returns');
+    edit.undo();
+    fireTimers(300);
+    assert(equal(saved().order.slice(-3), tail), 'undoing a later resize must keep the rediscovered tile');
+    edit.undo();
+    fireTimers(300);
+    assert(returned.visible && returned.meta.columnSpan === 1 && equal(saved(), before) &&
+        equal(edit._layout.order, before.order), 'Undo Reset must restore the old slot and size without duplicating the tile');
+    edit.destroy();
+}
+
+{
+    // Reset always saves, also with nothing saved yet and an order that already matches (finding 4).
+    const {edit, settings} = fixture();
+    const order = edit._layout.order.map(entry => ({...entry}));
+    edit.reset();
+    fireTimers(300);
+    assert(edit._customized && settings.writes === 1 && !edit._history.length &&
+        equal(readTileLayout(settings.get_string('qs-tiles')).order, order),
+    'Reset of the untouched default must save the default layout and leave nothing to undo');
+    edit.destroy();
+}
+
+{
+    // An extension leaves immediately before the first edit of the default layout.
+    const {edit, settings, menu} = fixture();
+    const caffeine = new CaffeineToggle({title: 'Present by default'});
+    menu.addItem(caffeine);
+    redraw();
+    const {id} = edit._records.get(caffeine);
+    const tail = () => edit._layout.order.slice(-3).map(entry => entry.id);
+    assert(!edit._customized && equal(tail(), [id, 'background-apps', 'quick-note']),
+        'the default layout puts other tiles before Active apps and Quick note');
+    caffeine.destroy();
+    assert(edit._applyLater && tail()[0] === id, 'the departure is still waiting for reconciliation');
+    edit.resize('wifi');
+    redraw();
+    fireTimers(300);
+    const firstSave = readTileLayout(settings.get_string('qs-tiles'));
+    assert(firstSave.order.find(entry => entry.id === 'wifi').size === 'small' &&
+        !firstSave.order.some(entry => entry.id === id) && !firstSave.known.includes(id),
+    'the first edit must save the current tile inventory before queued reconciliation');
+    edit.undo();
+    assert(!edit._layout.order.some(entry => entry.id === id) && !edit._layout.known.includes(id),
+        'undoing the first edit must also use the refreshed default layout');
+    const back = new CaffeineToggle({title: 'Back after an edit and Undo'});
+    menu.addItem(back);
+    redraw();
+    fireTimers(300);
+    assert(edit._customized && back.visible && equal(tail(), [id, 'background-apps', 'quick-note']) &&
+        equal(readTileLayout(settings.get_string('qs-tiles')).order, edit._layout.order),
+    'a tile that returns after the first edit and Undo must go before Active apps and Quick note');
+    edit.destroy();
+}
 
 const unmapping = fixture();
 unmapping.menu.isOpen = false;
@@ -1142,10 +1437,6 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
     redraw();
     let allowBuild = false;
     owner._canWarmStyle = () => allowBuild && !menu.isOpen;
-    owner._queueStyleWarmup = (...args) => {
-        assert(!args.length, 'the editor queues only the ordinary menu styles');
-        owner._styleWarmStack = [];
-    };
     const monotonicTime = bindings.GLib.get_monotonic_time;
     let time = 0;
     bindings.GLib.get_monotonic_time = () => (time += 2100);
@@ -1232,15 +1523,16 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
     menu.close();
     redraw();
     owner._canWarmStyle = () => !menu.isOpen;
-    owner._queueStyleWarmup = () => (owner._styleWarmStack = []);
     const buildWhileClosed = () => {
-        for (let slice = 0; slice < 100 && edit._needsPrebuild; slice++)
+        for (let slice = 0; slice < 100 && edit._pageNeedsUpdate(); slice++)
             edit._prebuildSlice();
-        assert(!edit._needsPrebuild && !edit._prebuilt && !edit._page.visible &&
+        assert(!edit._pageNeedsUpdate() && edit._needsPrebuild && !edit._prebuilt && !edit._page.visible &&
             edit._slot.get_child_at_index(2) === edit._page && edit._slot.get_n_children() === 4,
         'idle must insert the completed page hidden between the grid and sentinel before styles finish');
-        owner._styleWarmStack = null;
-        assert(edit._prebuilt, 'warm readiness must include completion of the style walk');
+        for (let slice = 0; slice < 100 && edit._needsPrebuild; slice++)
+            edit._prebuildSlice();
+        assert(edit._prebuilt && edit._page.styleEnsured && edit._resetButton.styleEnsured,
+            'warm readiness includes styling the parked editor and its controls');
     };
     buildWhileClosed();
     const page = edit._page;
@@ -1291,7 +1583,6 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
     menu.close();
     redraw();
     owner._canWarmStyle = () => !menu.isOpen;
-    owner._queueStyleWarmup = () => (owner._styleWarmStack = []);
     const monotonicTime = bindings.GLib.get_monotonic_time;
     let time = 0;
     bindings.GLib.get_monotonic_time = () => (time += 2100);
@@ -1312,7 +1603,7 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
         try {
             edit._prebuildSlice();
             assert(edit._pageBuild !== build, 'a tile-set change restarts the render from a new snapshot');
-            for (let slice = 0; slice < 100 && edit._needsPrebuild; slice++)
+            for (let slice = 0; slice < 1000 && edit._needsPrebuild; slice++)
                 edit._prebuildSlice();
         } finally {
             edit._apply = apply;
@@ -1335,32 +1626,50 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
     assert(pointer.visible && !pointer.mapped, 'stock startup hides the wrapper, leaving its BoxPointer visible');
     owner._styleWarmStack = [0, 1];
     owner._styleOwner = {};
+    owner._registerStyleWarmup(menu.actor);
+    owner._styleWarmup.queue();
     owner._canWarmStyle = () => !menu.isOpen && !menu.actor.mapped && !pointer.mapped;
     owner._warmStyleSlice = () => (owner._styleWarmStack = null);
     settings.set_string('qs-tiles', JSON.stringify({order: [{id: 'wifi', size: 'small'}],
         known: ['wifi', 'bluetooth', 'night-light']}));
     const apply = edit._applyLater;
-    assert(edit._needsPrebuild && owner._styleWarmId && resizeLaters.has(apply),
+    assert(edit._needsPrebuild && warmups.size && resizeLaters.has(apply),
         'dirty editor work schedules a warmup and a grid apply that can run without a frame');
     warmSlice();
-    assert(!owner._styleWarmId && !edit._page && edit._needsPrebuild && equal(owner._styleWarmStack, [0, 1]),
+    assert(!warmups.size && !edit._page && edit._needsPrebuild && equal(owner._styleWarmStack, [0, 1]),
         'a grid apply pauses both kinds of work without a retry source');
     const applyGrid = laters.get(apply);
     laterAPI.remove(apply);
     applyGrid();
-    assert(wifi.meta.columnSpan === 1 && owner._styleWarmId && pointer.visible && !pointer.mapped,
+    assert(wifi.meta.columnSpan === 1 && warmups.size && pointer.visible && !pointer.mapped,
         'the deferred grid apply runs with the unmapped BoxPointer and wakes the paused warmup');
     const finish = () => {
         for (let slice = 0; warmups.size; slice++) {
             assert(slice < 100, 'deferred prebuild and style work must finish');
             warmSlice();
         }
-        assert(edit._prebuilt && !owner._styleWarmId && owner._styleWarmStack === null,
+        assert(edit._prebuilt && !warmups.size && owner._styleWarmStack === null,
             'both queues must settle without another input-idle transition');
     };
     finish();
+    menu.isOpen = true;
+    enterEditor({edit, grid: owner._grid});
+    const button = edit._previews.get('wifi')._button;
+    button.emit('clicked');
+    assert(edit._removeButton.reactive, 'selecting a preview enables the Remove button');
+    button.styleEnsured = edit._removeButton.styleEnsured = false;
+    menu.close();
+    redraw();
+    assert(!edit._page.visible && !edit._removeButton.reactive && !edit._pageNeedsUpdate() && owner._editWarmup.pending,
+        'parking the editor resets the controls and queues their styles without rebuilding the page');
+    owner._queueStyleWarmup();
+    warmSlice();
+    assert(!button.styleEnsured && owner._editWarmup.pending,
+        'the main Quick Settings style pass runs before the parked editor');
+    finish();
+    assert(button.styleEnsured && edit._removeButton.styleEnsured, 'the parked preview and controls are styled at idle');
     edit._invalidatePageGeometry();
-    assert(owner._styleWarmId && !edit._applyLater, 'a prebuild-only request schedules the warmup on its own');
+    assert(warmups.size && !edit._applyLater, 'a prebuild-only request schedules the warmup on its own');
     finish();
     edit._queueApply();
     const canceledApply = edit._applyLater;
@@ -1368,11 +1677,16 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
     assert(!edit._needsPrebuild && !edit._applyLater && !laters.has(canceledApply) && !resizeLaters.has(canceledApply),
         'editor teardown cancels pending grid reconciliation and revokes its prebuild request');
     warmSlice();
+    owner._styleWarmup.remove();
+    owner._editWarmup.remove();
 }
 
 {
-    const {edit, owner} = fixture();
+    const {edit, owner, menu} = fixture();
+    menu.close();
+    redraw();
     owner._styleOwner = {};
+    owner._registerStyleWarmup(menu.actor);
     owner._canWarmStyle = () => true;
     const failure = new Error('style warm-up slice failed');
     edit._prebuildSlice = () => { throw failure; };
@@ -1383,17 +1697,18 @@ const visibleAddBadge = button => button.child.get_first_child().get_children()
     } catch (error) {
         thrown = error;
     }
-    assert(thrown === failure && !owner._styleWarmId && !styleWarmHolds.has(owner._styleOwner),
-        'an idle slice exception clears its source id and releases the hold');
+    assert(thrown === failure && !warmups.size, 'an idle slice exception clears the shared source');
     edit._prebuildSlice = () => {
         edit._pageMounted = true;
         edit._pageDirty = false;
     };
     owner._scheduleStyleWarmup();
-    assert(owner._styleWarmId, 'warm-up can be scheduled again after an exception');
+    assert(warmups.size, 'warm-up can be scheduled again after an exception');
     warmSlice();
-    assert(!owner._styleWarmId, 'a normally completed slice clears its source id');
+    assert(!warmups.size, 'a normally completed slice clears the shared source');
     edit.destroy();
+    owner._styleWarmup.remove();
+    owner._editWarmup.remove();
 }
 
 {
@@ -1641,6 +1956,9 @@ for (const Base of [QuickToggle, QuickMenuToggle]) {
         const tile = new Tile({title: empty, icon_name: empty, gicon: null});
         menu.addItem(tile, 2);
         redraw();
+        // VPN and Airplane Mode start in the add list (default layout, 2026-12-14).
+        if (['vpn', 'airplane'].includes(id))
+            edit.add(id);
         fireTimers(5000);
         redraw();
         assert(tile.title === empty && !tile.iconName && !tile.gicon,
@@ -1761,6 +2079,136 @@ bound.edit.destroy();
 assert(adapter.signals.every(s => s.owner !== bound.edit._records.get(bound.bluetooth)),
     'disable must disconnect native availability source observers');
 
+{
+    // stock: ui/status/rfkill.js Indicator
+    class Indicator extends Actor {
+        _sync() { this._indicator.visible = this._rfkillToggle.visible && this._rfkillToggle.checked; }
+    }
+    class RfkillToggle extends QuickToggle {}
+    const quickSettings = bindings.Main.panel.statusArea.quickSettings;
+    const rfkillFixture = (prepare = () => {}) => {
+        const {edit, menu} = fixture();
+        const manager = new Signals();
+        manager.show_airplane_mode = true;
+        const airplane = new RfkillToggle({title: 'Airplane Mode'});
+        airplane._manager = manager;
+        manager.connectObject('notify::show-airplane-mode', () =>
+            Object.getOwnPropertyDescriptor(Actor.prototype, 'visible').set.call(airplane, manager.show_airplane_mode), airplane);
+        airplane.connectObject('destroy', () => manager.disconnectObject(airplane), manager);
+        const indicator = new Indicator({_rfkillToggle: airplane, _indicator: new Actor({visible: false})});
+        indicator.add_child(indicator._indicator);
+        airplane.connectObject('notify::visible', () => indicator._sync(), 'notify::checked', () => indicator._sync(), indicator);
+        indicator.connectObject('destroy', () => airplane.disconnectObject(indicator), indicator);
+        quickSettings._rfkill = indicator;
+        prepare(indicator);
+        menu.addItem(airplane);
+        redraw();
+        const checkAirplane = checked => {
+            airplane.checked = checked;
+            airplane.notify('checked');
+            redraw();
+        };
+        const setAvailable = available => {
+            manager.show_airplane_mode = available;
+            manager.notify('show-airplane-mode');
+            redraw();
+        };
+        return {edit, manager, airplane, indicator, checkAirplane, setAvailable};
+    };
+
+    {
+        const {edit, manager, airplane, indicator, checkAirplane, setAvailable} = rfkillFixture();
+        checkAirplane(true);
+        assert(!airplane.visible && indicator._indicator.visible,
+            'Airplane Mode activated outside QS must show its top-bar icon while the default hides the tile');
+        for (const available of [false, true]) {
+            setAvailable(available);
+            assert(!airplane.visible && indicator._indicator.visible === available,
+                'native rfkill availability must update the icon even when the grid tile stays hidden');
+        }
+        checkAirplane(false);
+        assert(!indicator._indicator.visible, 'turning Airplane Mode off must hide its indicator');
+        checkAirplane(true);
+        const retainedSync = indicator._sync;
+        edit.destroy();
+        assert(airplane.visible && indicator._indicator.visible && !Object.hasOwn(indicator, '_sync') &&
+            manager.signals.every(signal => signal.owner === airplane) &&
+            indicator.signals.every(signal => signal.owner === indicator),
+        'disable must restore stock rfkill visibility and sync');
+        airplane.hide();
+        retainedSync.call(indicator);
+        assert(!indicator._indicator.visible, 'stock rfkill must read tile visibility again after disable');
+    }
+
+    {
+        // The indicator goes first: nothing of the editor's may reach its disposed icon (review 2, finding 3).
+        const {edit, manager, airplane, indicator, checkAirplane, setAvailable} = rfkillFixture();
+        checkAirplane(true);
+        const icon = indicator._indicator;
+        const record = edit._records.get(airplane);
+        indicator.destroy();
+        let written = false;
+        Object.defineProperty(icon, 'visible', {get: () => true, set() { written = true; }});
+        assert(!Object.hasOwn(indicator, '_sync') &&
+            manager.signals.every(signal => signal.owner === airplane || signal.owner === record),
+        'a destroyed rfkill indicator must lose the editor\'s sync patch and rfkill callback at once');
+        setAvailable(false);
+        setAvailable(true);
+        checkAirplane(false);
+        assert(!written, 'rfkill changes must never write to a destroyed indicator icon');
+        edit.destroy();
+        assert(!written && !indicator.signals.length && manager.signals.every(signal => signal.owner === airplane),
+            'disable after the indicator is gone must not touch it');
+    }
+
+    {
+        // The indicator is already gone when the tile is tracked, as after disable and enable.
+        let written = false;
+        const {edit, manager, airplane, indicator, checkAirplane, setAvailable} = rfkillFixture(dead => {
+            const icon = dead._indicator;
+            dead.destroy();
+            Object.defineProperty(icon, 'visible', {get: () => true, set() { written = true; }});
+        });
+        const record = edit._records.get(airplane);
+        checkAirplane(true);
+        setAvailable(false);
+        assert(!written && !Object.hasOwn(indicator, '_sync') && !indicator.signals.length &&
+            manager.signals.every(signal => signal.owner === airplane || signal.owner === record),
+        'a destroyed rfkill indicator must never be patched or watched');
+        edit.destroy();
+    }
+
+    {
+        // The tile goes first: the surviving indicator gets its stock sync back.
+        const {edit, manager, airplane, indicator, checkAirplane} = rfkillFixture();
+        checkAirplane(true);
+        airplane.destroy();
+        redraw();
+        assert(!Object.hasOwn(indicator, '_sync') && !manager.signals.length &&
+            indicator.signals.every(signal => signal.owner === indicator),
+        'a destroyed Airplane Mode tile must release the indicator patch, its destroy watch and the rfkill callback');
+        edit.destroy();
+    }
+    delete quickSettings._rfkill;
+}
+
+{
+    const {edit, menu} = fixture();
+    class NMVpnToggle extends QuickMenuToggle {}
+    const vpn = new NMVpnToggle({title: 'VPN'});
+    const icon = new Actor();
+    vpn.bind_property('checked', icon, 'visible');
+    menu.addItem(vpn);
+    redraw();
+    for (const checked of [true, false]) {
+        vpn.checked = checked;
+        vpn.notify('checked');
+        redraw();
+        assert(!vpn.visible && icon.visible === checked, 'the hidden VPN tile must still drive the stock checked binding');
+    }
+    edit.destroy();
+}
+
 for (const [name, id, field, property] of [
     ['RfkillToggle', 'airplane', '_manager', 'show-airplane-mode'],
     ['RotationToggle', 'rotation', '_systemActions', 'can-lock-orientation'],
@@ -1769,6 +2217,7 @@ for (const [name, id, field, property] of [
     const source = new Signals();
     const sourceProperty = property.replaceAll('-', '_');
     source[sourceProperty] = true;
+    const {backend} = bindings.global;
     if (!field)
         bindings.global.backend = {get_monitor_manager: () => source};
     const test = fixture();
@@ -1782,6 +2231,8 @@ for (const [name, id, field, property] of [
     source.connectObject(`notify::${property}`, () =>
         Object.getOwnPropertyDescriptor(Actor.prototype, 'visible').set.call(tile, source[sourceProperty]), tile);
     redraw();
+    if (id === 'airplane')
+        test.edit.add(id);
     fireTimers(5000);
     redraw();
     for (const visible of [false, true]) {
@@ -1793,7 +2244,7 @@ for (const [name, id, field, property] of [
         `${id}: stock C visibility bindings must preserve their native value through hide and return`);
     }
     test.edit.destroy();
-    delete bindings.global.backend;
+    bindings.global.backend = backend;
 }
 
 const hardware = new Signals();
@@ -1997,6 +2448,10 @@ const noMenu = new ExtensionMenuToggle({title: 'Extension without details'});
 noMenu.menuEnabled = false;
 audit.menu.addItem(noMenu);
 audit.menu.addItem(new CaffeineToggle({title: 'Caffeine'}));
+redraw();
+// The default layout has small tiles (2026-12-14), so the audit starts from all-wide ones.
+const wideIds = [...audit.edit._records.values()].map(record => record.id).filter(Boolean);
+audit.settings.set_string('qs-tiles', JSON.stringify({order: wideIds.map(id => ({id, size: 'wide'})), known: wideIds}));
 redraw();
 const originals = new Map();
 const layoutProperties = actor => ({x_align: actor.x_align, y_align: actor.y_align,
@@ -2425,7 +2880,8 @@ for (const raw of pairedLayouts) {
         'without a backlight, Night Light must follow its saved size and removal state and return to the catalog');
         const liveOrder = grid.get_children().map(actor => edit._records.get(actor)?.id)
             .filter(id => edit._layout.order.some(entry => entry.id === id));
-        assert(equal(liveOrder, edit._layout.order.map(entry => entry.id)),
+        // The default layout also lists tiles this machine lacks (Wired, Mobile Broadband, ...).
+        assert(equal(liveOrder, edit._layout.order.map(entry => entry.id).filter(id => liveOrder.includes(id))),
             'restoring Night Light must put it at its current saved layout position');
         if (savedEntry)
             edit._previews.get('night-light')._button.emit('clicked');
@@ -2508,7 +2964,11 @@ function dragFixture(test, touch = false) {
     edit._scroll.allocation = actorBox(0, 0, 344, 128);
     edit._body.allocation = actorBox(0, 0, 344, 1000);
     edit._current.allocation = actorBox(0, 12, 344, 142);
-    const allocate = () => edit._current.layout_manager.vfunc_allocate(edit._current, actorBox(11, 11, 322, 120));
+    // A layout is followed by its paint.
+    const allocate = () => {
+        edit._current.layout_manager.vfunc_allocate(edit._current, actorBox(11, 11, 322, 120));
+        stage.emit('after-paint', editorView);
+    };
     const device = touch ? touchDevice : mouseDevice;
     const sequence = () => touch ? touchSequence() : null;
     const send = (type, x) => edit._editEvent(pointerEvent(type, x, 40, sequence(), 1, device));
@@ -2541,6 +3001,61 @@ function dragFixture(test, touch = false) {
 }
 
 const tileIds = edit => edit._layout.order.map(({id}) => id);
+
+{
+    // A tile that registers between the last drag motion and the drop is in the saved order and in Undo (review, v45).
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'wide'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'wide'}], known: ['wifi', 'bluetooth', 'night-light']}));
+    const {edit, menu} = test;
+    const drag = dragFixture(test);
+    drag.start();
+    class DropToggle extends QuickToggle {}
+    const late = new DropToggle({title: 'Late'});
+    menu.addItem(late);
+    drag.drop(200);
+    const dropped = edit._layout.order.some(entry => entry.id === 'ext:DropToggle');
+    late.destroy();
+    edit.undo();
+    assert(dropped && edit._layout.order.some(entry => entry.id === 'ext:DropToggle'),
+        'a tile that arrives during a drag must be in the dropped order and in its Undo');
+    edit.destroy();
+}
+
+{
+    // A tile that arrives before the queued reconciliation, then Reset, the extension leaves, Undo (review, v45).
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'wide'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'wide'}], known: ['wifi', 'bluetooth', 'night-light']}));
+    const {edit, menu} = test;
+    class ArrivalToggle extends QuickToggle {}
+    const arrival = new ArrivalToggle({title: 'Arrival'});
+    menu.addItem(arrival);
+    edit.reset();
+    arrival.destroy();
+    edit.undo();
+    assert(edit._layout.order.some(entry => entry.id === 'ext:ArrivalToggle') &&
+        edit._layout.known.includes('ext:ArrivalToggle'),
+    'Undo of a Reset must keep a tile that arrived just before it, even after its extension left');
+    edit.destroy();
+}
+
+{
+    // Drag, resize, then two Undos: the drag's snapshot keeps the pre-resize size (review, v45).
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'wide'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'wide'}], known: ['wifi', 'bluetooth', 'night-light']}));
+    const {edit} = test;
+    const drag = dragFixture(test);
+    drag.start();
+    drag.drop(200);
+    edit.resize('wifi');
+    edit.undo();
+    edit.undo();
+    const wifi = edit._layout.order.find(entry => entry.id === 'wifi');
+    assert(edit._layout.order[0].id === 'wifi' && wifi.size === 'wide',
+        'two Undos after a drag and a resize must restore the original slot and size');
+    edit.destroy();
+}
+const dragTileIds = ['wifi', 'bluetooth', 'night-light'];
+const wideLayout = (...known) => JSON.stringify({order: known.map(id => ({id, size: 'wide'})), known});
 function insertHiddenWired(test) {
     const wired = new NMWiredToggle({title: 'Wired'});
     wired._nmDevices = new Set();
@@ -2548,31 +3063,549 @@ function insertHiddenWired(test) {
     redraw();
 }
 
+// Review 3, v45: a release that beats the queued refresh must end like one that follows it. `change` makes tiles
+// arrive or leave after the last motion. At x 172 the pointer is in the gap between the columns and picks no slot.
+class RaceToggle extends QuickToggle {}
+const raceArrival = ({menu}) => menu.addItem(new RaceToggle({title: 'Race'}));
+const raceDeparture = ({bluetooth}) => bluetooth.destroy();
+function dropRace(name, raw, change, x = 172, start = drag => drag.start()) {
+    const run = refreshFirst => {
+        const test = fixture(raw);
+        const {edit, settings} = test;
+        const drag = dragFixture(test);
+        start(drag, test);
+        change(test);
+        if (refreshFirst)
+            redraw();
+        drag.drop(x);
+        // The page when the release returns, then the saved state once the write timer has run.
+        const shown = tileIds(edit).filter(id => edit._previews.has(id));
+        const undo = edit._history.length;
+        redraw();
+        fireTimers(300);
+        const result = JSON.parse(JSON.stringify({shown, undo, order: tileIds(edit), history: edit._history,
+            customized: edit._customized, saved: settings.get_string('qs-tiles'), writes: settings.writes}));
+        edit.destroy();
+        return result;
+    };
+    const early = run(false);
+    assert(equal(early, run(true)), `${name}: a release before the queued refresh must match a release after it`);
+    return early;
+}
+const raceSaved = wideLayout(...dragTileIds);
 {
-    // Returning across a hidden neighbor keeps the full stock order.
+    // Arrival only: the new tile is on the page, in the saved order and in the Undo snapshot.
+    const drop = dropRace('arrival', '', raceArrival);
+    const [snapshot] = drop.history.map(({order}) => order.map(({id}) => id));
+    assert(equal(drop.shown, ['bluetooth', 'wifi', 'night-light', 'ext:RaceToggle']) && drop.customized && drop.writes === 1 &&
+        equal(JSON.parse(drop.saved).order.map(({id}) => id), drop.order) && drop.undo === 1 &&
+        snapshot.includes('ext:RaceToggle') && snapshot.indexOf('wifi') < snapshot.indexOf('bluetooth'),
+    'a drop after an arrival saves the move with the new tile, and Undo keeps the new tile');
+}
+{
+    // Departure only, of the tile the dragged one was placed after: nothing visibly moved, so nothing is saved.
+    const drop = dropRace('departure', '', raceDeparture);
+    assert(equal(drop.shown, ['wifi', 'night-light']) && !drop.customized && !drop.undo && !drop.history.length &&
+        !drop.writes && drop.saved === '', 'a drop against a departed neighbor leaves the default layout unsaved');
+    const saved = dropRace('departure, saved layout', raceSaved, raceDeparture);
+    assert(equal(saved.order, dragTileIds) && !saved.history.length && !saved.writes && saved.saved === raceSaved,
+        'a drop against a departed neighbor adds no Undo step and keeps the saved order');
+    // Over the second column the dragged tile takes that slot, which Night Light now holds: a real move.
+    const moved = dropRace('departure, release on a slot', raceSaved, raceDeparture, 200);
+    assert(equal(moved.shown, ['night-light', 'wifi']) && moved.undo === 1 && moved.writes === 1,
+        'a release on a slot places the tile among the tiles that are left');
+}
+{
+    // Review 4, v45: a release over the slot the departed tile was last painted in. The slot outlives the preview,
+    // and in the refreshed order Night Light holds it, so the dragged tile takes it.
+    const hold = (drag, {edit}) => {
+        drag.allocate();
+        pressPreview(edit, edit._previews.get('wifi')._button, 30);
+        drag.motion(45);
+        assert(equal(tileIds(edit), dragTileIds) && edit._drag?.ghost, 'a tile held over its own slot stays there');
+    };
+    const drop = dropRace('departure, release on the departed slot', raceSaved, raceDeparture, 200, hold);
+    assert(equal(drop.shown, ['night-light', 'wifi']) && drop.undo === 1 && drop.writes === 1,
+        'a release on the slot a departed tile was painted in places the tile there');
+}
+{
+    // Review 5-6, v45: small Wi-Fi and Night Light, wide Bluetooth in columns 3-4. Bluetooth leaves while Wi-Fi is held
+    // over its own slot, and the release lands on Bluetooth's painted slot, a cell no tile fills after the refresh.
+    const raw = JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'night-light', size: 'small'},
+        {id: 'bluetooth', size: 'wide'}], known: dragTileIds});
+    const hold = (drag, {edit}) => {
+        drag.allocate();
+        pressPreview(edit, edit._previews.get('wifi')._button, 30);
+        drag.motion(45);
+    };
+    const drop = dropRace('departure, release on an emptied cell', raw, raceDeparture, 280, hold);
+    assert(equal(drop.shown, ['wifi', 'night-light']) && !drop.undo && !drop.writes,
+        'a release over a cell no tile holds after the refresh leaves the order alone, like a release in empty space');
+}
+{
+    // Review 7, v45: small Wi-Fi, wide Bluetooth, small Night Light in one row. Bluetooth leaves while Wi-Fi is held,
+    // and the release lands mid-way across Bluetooth's painted slot, a gap after Night Light once the row closes up.
+    // The release reads the slots the refreshed children will get, so both timings agree: no move.
+    const raw = JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'small'}], known: dragTileIds});
+    const hold = (drag, {edit}) => {
+        drag.allocate();
+        pressPreview(edit, edit._previews.get('wifi')._button, 30);
+        drag.motion(45);
+    };
+    const drop = dropRace('departure, release in the gap it opened', raw, raceDeparture, 169, hold);
+    assert(equal(drop.shown, ['wifi', 'night-light']) && !drop.undo && !drop.writes,
+        'a release in the gap a departed wide tile opened leaves the order alone');
+}
+{
+    // Review 8, v45: the column under a still pointer comes from the grid, not from whichever slot holds it, so the
+    // painted slots (motion) and the refreshed ones (release) never read two columns for one point.
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'small'}], known: dragTileIds}));
+    const {edit} = test;
+    const drag = dragFixture(test);
+    drag.start();
+    let compared = 0;
+    for (let x = 11; x < 333; x++) {
+        const painted = edit._dragCell([x - 11, 29], false);
+        const pending = edit._dragCell([x - 11, 29], true);
+        if (!painted || !pending || painted[0] !== pending[0])
+            continue;
+        compared++;
+        assert(Math.abs(painted[1] - pending[1]) < 1e-5, `one column for a point in both slot sets (x ${x})`);
+    }
+    assert(compared > 100, 'the painted and refreshed slots overlap enough to compare');
+    edit.destroy();
+}
+{
+    // Review 8-9, v45: on Mutter 51.1, transforming the pointer can allocate a card the refresh just grew, so a release
+    // outside the painted card would count as inside. The release uses the card captured at the last motion.
     const test = fixture();
+    const {edit} = test;
+    const drag = dragFixture(test);
+    drag.start();
+    const calls = [];
+    const flush = edit._flushApply.bind(edit);
+    const locate = edit._paintedFrame.bind(edit);
+    edit._flushApply = () => (calls.push('refresh'), flush());
+    edit._paintedFrame = (...args) => (calls.push('locate'), locate(...args));
+    drag.drop(200);
+    assert(calls.includes('refresh') && !calls.slice(calls.indexOf('refresh')).includes('locate') && edit._history.length === 1,
+        'a release reads the card from the last motion and never transforms the pointer after the queued refresh');
+    edit.destroy();
+}
+{
+    // Review 9, v45: a small tile passes a wide one only at the wide tile's middle, the centre of its inner gap,
+    // in both directions; the gap's near half still reads as the first column.
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'small'}], known: dragTileIds}));
+    const {edit} = test;
+    const drag = dragFixture(test);
+    for (const direction of [0, clutter.TextDirection.RTL]) {
+        edit._current.text_direction = direction;
+        drag.allocate();
+        const [x, y, width] = edit._previews.get('bluetooth')._qsEditRect;
+        const [, column] = edit._previews.get('bluetooth')._qsEditCell;
+        const rtl = direction === clutter.TextDirection.RTL;
+        const middle = x + width / 2;
+        const before = edit._dragCell([rtl ? middle + 3 : middle - 3, y])[1];
+        const at = edit._dragCell([middle, y])[1];
+        assert(before < column + 1 && Math.abs(at - (column + 1)) < 1e-6,
+            `the wide tile's near half runs to its middle (${rtl ? 'RTL' : 'LTR'}: ${before}, ${at})`);
+    }
+    edit.destroy();
+}
+{
+    // Review 10, v45: the drag's card frame.
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'small'}], known: dragTileIds}));
+    const {edit} = test;
+    const drag = dragFixture(test);
+    drag.allocate();
+    // A press samples the card, so a release before any motion has one.
+    pressPreview(edit, edit._previews.get('wifi')._button, 30);
+    assert(edit._drag?.frame && equal(edit._drag.last, [30, 40]), 'a press samples the card the pointer is on');
+    // A scroll is judged only once painted: until the next frame, the drag keeps the card on screen.
+    const before = edit._drag.frame.y;
+    edit._scroll.vadjustment.value = 30;
+    edit._scroll.vadjustment.emit('notify::value');
+    assert(edit._drag.frame.y === before, 'a scroll not yet painted does not change the card the drag judges');
+    stage.emit('after-paint', {});
+    assert(edit._drag.frame.y === before, 'a paint on another monitor does not change the card the drag judges');
+    stage.emit('after-paint', editorView);
+    assert(edit._drag.frame.y === before - 30, 'after the paint the drag judges the scrolled card');
+    // A release before that paint uses the painted card and never samples or lays out the card itself.
+    edit._scroll.vadjustment.value = 0;
+    const sample = edit._paintedFrame.bind(edit);
+    let sampled = 0;
+    edit._paintedFrame = (...args) => (sampled++, sample(...args));
+    const painted = edit._drag.frame;
+    const releaseOrder = edit._layout.order.map(e => e.id).join();
+    edit._editEvent(pointerEvent(clutter.EventType.BUTTON_RELEASE, 30, 40));
+    assert(sampled === 0 && painted.y === before - 30 && edit._layout.order.map(e => e.id).join() === releaseOrder,
+        'a release reads the last painted card, not one scrolled or laid out since');
+    edit._paintedFrame = sample;
+    stage.emit('after-paint', editorView);
+    // The frame keeps the transform's scale: map a point through a 0.92 entry scale.
+    const scroll = edit._scroll;
+    const transform = scroll.transform_stage_point;
+    scroll.transform_stage_point = (x, y) => [true, (x - 20) / 0.92, (y - 10) / 0.92];
+    const frame = edit._paintedFrame(100, 50);
+    const [sx, sy] = [(200 - frame.originX) * frame.scaleX, (90 - frame.originY) * frame.scaleY];
+    assert(Math.abs(sx - (200 - 20) / 0.92) < 1e-6 && Math.abs(sy - (90 - 10) / 0.92) < 1e-6,
+        'the card frame maps another point through the same scaled transform');
+    scroll.transform_stage_point = transform;
+    // Each side of a wide tile's middle stays on its own side, both ways.
+    const [bx, by, bw] = edit._previews.get('bluetooth')._qsEditRect;
+    const [, bc] = edit._previews.get('bluetooth')._qsEditCell;
+    const middle = bx + bw / 2;
+    assert(edit._dragCell([middle - 2, by])[1] < bc + 1 && edit._dragCell([middle + 2, by])[1] > bc + 1,
+        'two pixels either side of a wide tile\'s middle read as that side');
+    // Escape cancels a queued hint update, so it can't light the Remove pill afterwards.
+    drag.allocate();
+    pressPreview(edit, edit._previews.get('wifi')._button, 30);
+    drag.motion(45);
+    edit._drag.hintLater = edit._later(() => edit._setRemoveHint(true));
+    const queued = edit._drag.hintLater;
+    edit._cancelDrag();
+    assert(!edit._laters.has(queued) && !edit._drag, 'ending a drag drops its queued hint update');
+    edit.destroy();
+}
+{
+    // Review 13, v45: a press judges the card on screen, not one scrolled since the last paint.
+    const test = fixture();
+    const {edit} = test;
+    const drag = dragFixture(test);
+    drag.allocate();
+    const painted = edit._painted.y;
+    edit._scroll.vadjustment.value = 30;
+    pressPreview(edit, edit._previews.get('wifi')._button, 30);
+    assert(edit._drag.frame.y === painted, 'a press before the scroll is painted keeps the painted card');
+    edit._cancelDrag();
+    edit._scroll.vadjustment.value = 0;
+    assert(stage.signals.filter(s => s.signal === 'after-paint').length, 'the editor watches its paints');
+    // A page that is hidden or not laid out yet was not painted, even if its old stage view paints.
+    const last = edit._painted;
+    edit._current.needsAllocation = true;
+    stage.emit('after-paint', editorView);
+    assert(edit._painted === last, 'a card with a queued layout is not sampled');
+    edit._current.needsAllocation = false;
+    edit._page.visible = false;
+    stage.emit('after-paint', editorView);
+    assert(edit._painted === last, 'a hidden card is not sampled');
+    edit._page.visible = true;
+    edit.leave(false);
+    assert(!edit._editPaint && !edit._painted, 'leaving the editor ends the paint watch');
+    edit.destroy();
+}
+for (const lost of ['grid', 'menu actor', 'menu box']) {
+    // Each actor's own destroy signal ends the watch, before its children go.
+    const test = fixture();
+    const {edit} = test;
+    dragFixture(test);
+    const watching = () => stage.signals.some(s => s.signal === 'after-paint');
+    assert(edit.editing && edit._editPaint && watching(), 'an open editor watches its paints');
+    const actor = {'grid': edit._grid, 'menu actor': edit._menu.actor, 'menu box': edit._menu.box}[lost];
+    actor.destroy();
+    assert(!edit._editPaint && !watching(), `losing the ${lost} ends the paint watch`);
+    edit.destroy();
+}
+{
+    // Review 16-19, v45: a display scale, monitor layout or text direction that changes while Edit tiles is open ends it. Its
+    // drag moves nothing, even if the value changes back before the release.
+    const raw = JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'small'}], known: dragTileIds});
+    const flip = actor => {
+        actor.text_direction = actor.get_text_direction() === clutter.TextDirection.RTL ? clutter.TextDirection.LTR
+            : clutter.TextDirection.RTL;
+        actor.emit('notify::text-direction', actor);
+    };
+    const changes = {
+        scale: () => themeContext.emit('notify::scale-factor'),
+        monitor: () => bindings.Main.layoutManager.emit('monitors-changed'),
+        direction: edit => edit._menu.box.emit('notify::text-direction'),
+        'grid direction': edit => flip(edit._current),
+        'right-to-left grid direction': edit => flip(edit._current),
+        no: () => {},
+    };
+    for (const [name, change] of Object.entries(changes)) {
+        const test = fixture(raw);
+        const {edit} = test;
+        const rtl = name.startsWith('right-to-left');
+        if (rtl) {
+            edit._menu.box.text_direction = clutter.TextDirection.RTL;
+            edit._menu.box.notify('text-direction');
+        }
+        const drag = dragFixture(test);
+        drag.allocate();
+        assert((edit._current.get_text_direction() === clutter.TextDirection.RTL) === rtl, 'the grid starts in its direction');
+        const press = () => pressPreview(edit, edit._previews.get('wifi')._button, 30);
+        press();
+        drag.motion(45);
+        const order = edit._drag.before.map(e => e.id);
+        change(edit);
+        edit._editEvent(pointerEvent(clutter.EventType.BUTTON_RELEASE, 45, 500));
+        if (name === 'no') {
+            assert(!edit._previews.has('wifi') && edit._history.length === 1, 'without a change the same drop removes the tile');
+            edit.destroy();
+            continue;
+        }
+        assert(!edit._history.length && edit._previews.has('wifi'), `a release after a ${name} change drops nothing`);
+        press();
+        stage.emit('after-paint', editorView);
+        press();
+        assert(!edit._drag || edit._drag.abandoned, 'a press before the editor has closed starts no drag');
+        assert(!edit._editInput() && !edit._editInput('wifi'), 'nothing is edited before the editor has closed');
+        edit.editing = false;
+        assert(!edit._editInput(), 'nothing is edited while the editor fades out');
+        edit.editing = true;
+        redraw();
+        assert(!edit.editing && !edit._drag && equal(edit._layout.order.map(e => e.id), order) && !edit._history.length &&
+            test.grid.visible && !edit._page?.visible, `a ${name} change ends the editor and keeps the order`);
+        const next = dragFixture(test);
+        edit._pageInvalid = false;
+        edit._current.emit('notify::text-direction', edit._current);
+        redraw();
+        assert(edit.editing && !edit._pageInvalid, 'a first direction that is the one the page has changes nothing');
+        next.allocate();
+        press();
+        assert(edit.editing && edit._drag && !edit._drag.abandoned, 'the next visit can drag again');
+        edit._painted = null;
+        edit._pageInvalid = false;
+        flip(edit._current);
+        redraw();
+        assert(!edit.editing && edit._pageInvalid, 'a direction change before the first paint ends the editor too');
+        edit.destroy();
+    }
+}
+{
+    // Review 14, v45: a direction change counts once the mirrored grid is painted.
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'small'}], known: dragTileIds}));
+    const {edit} = test;
+    const drag = dragFixture(test);
+    drag.allocate();
+    const [x, y, width] = edit._previews.get('bluetooth')._qsEditRect;
+    const point = [x + width / 4, y];
+    const before = edit._dragCell(point, false, edit._painted);
+    edit._current.text_direction = clutter.TextDirection.RTL;
+    assert(equal(edit._dragCell(point, false, edit._painted), before) && equal(edit._dragCell(point, true, edit._painted), before),
+        'a painted tile keeps the direction it was painted in, for a motion and for a release');
+    drag.allocate();
+    assert(edit._painted.grid.rtl, 'the next paint brings the new direction');
+    edit.destroy();
+}
+{
+    // Review 13, v45: until the next paint, a motion over a gap still on screen is in a gap, whatever tile was laid out
+    // there since.
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'small'}], known: dragTileIds}));
+    const {edit} = test;
+    const drag = dragFixture(test);
+    drag.allocate();
+    pressPreview(edit, edit._previews.get('wifi')._button, 30);
+    const {frame} = edit._drag;
+    const layout = edit._current.layout_manager;
+    const [first] = frame.slots;
+    const [x, y, width, height] = first.rect;
+    const gap = [x + width + 2, y + height / 2];
+    assert(edit._dragCell(gap, false, frame) === null, 'the painted gap is a gap');
+    layout.slots = [{rect: [x, y, width * 2 + 8, height], cell: [0, 0, 2]}];
+    assert(edit._dragCell(gap) !== null && edit._dragCell(gap, false, frame) === null,
+        'a tile laid out over the painted gap does not count before its paint');
+    edit._cancelDrag();
+    edit.destroy();
+}
+{
+    // Departure and arrival together (the reviewer's case): the arrival is picked up, the stale neighbor is not.
+    const both = test => {
+        raceDeparture(test);
+        raceArrival(test);
+    };
+    const drop = dropRace('departure and arrival', '', both);
+    assert(equal(drop.shown, ['wifi', 'night-light', 'ext:RaceToggle']) && !drop.customized && !drop.undo &&
+        !drop.history.length && !drop.writes && drop.saved === '',
+    'a drop against a departed neighbor leaves the default layout unsaved when another tile arrived');
+    const saved = dropRace('departure and arrival, saved layout', raceSaved, both);
+    assert(equal(saved.order, [...dragTileIds, 'ext:RaceToggle']) && !saved.history.length && saved.writes === 1,
+        'on a saved layout only the discovery of the new tile is written, with the order unchanged and no Undo step');
+}
+
+{
+    // User, 2026-12-15: holding a small tile over a wide one must not swap them on every motion event.
+    const test = fixture(JSON.stringify({order: [{id: 'wifi', size: 'small'}, {id: 'bluetooth', size: 'wide'},
+        {id: 'night-light', size: 'wide'}], known: dragTileIds}));
+    const {edit} = test;
+    const drag = dragFixture(test);
+    drag.allocate();
+    pressPreview(edit, edit._previews.get('wifi')._button, 30, 1, mouseDevice, null);
+    const hold = x => new Set(Array.from({length: 4}, () => {
+        drag.motion(x);
+        return tileIds(edit).join(' ');
+    }));
+    assert(equal([...hold(120)], ['wifi bluetooth night-light']), 'the near half of the wide tile keeps the order');
+    assert(equal([...hold(220)], ['bluetooth wifi night-light']), 'the far half swaps once and holds');
+    assert(equal([...hold(140)], ['bluetooth wifi night-light']), 'the overlap keeps the swapped order');
+    assert(equal([...hold(40)], ['wifi bluetooth night-light']), 'moving home swaps back once');
+    drag.drop(40);
+    assert(!edit._history.length, 'a drag that ends at home adds no Undo step');
+    for (const direction of [0, clutter.TextDirection.RTL]) {
+        edit._current.text_direction = direction;
+        drag.allocate();
+        const rtl = direction === clutter.TextDirection.RTL;
+        for (const preview of edit._previews.values()) {
+            const [x, y, width] = preview._qsEditRect;
+            const [row, column, span] = preview._qsEditCell;
+            const start = edit._dragCell([rtl ? x + width : x, y]);
+            assert(start[0] === row && Math.floor(start[1]) === column &&
+                edit._dragCell([rtl ? x : x + width, y]) === null &&
+                // A wide tile's middle is its midpoint; a small tile's middle is inside its own column.
+                (span === 2 ? Math.abs(edit._dragCell([x + width / 2, y])[1] - (column + 1)) < 1e-6
+                    : edit._dragCell([x + width / 2, y])[1] > column && edit._dragCell([x + width / 2, y])[1] < column + 1),
+            'a tile owns its logical start edge, not its end edge, in both text directions');
+        }
+    }
+    edit.destroy();
+}
+// One row of Current tiles (Night Light waits in the add list), allocated the way its parent does it: from the
+// layout's preferred height, inside 11 px of padding. A late tile adds a second row.
+function heldCardFixture() {
+    const test = fixture(JSON.stringify({order: ['wifi', 'bluetooth'].map(id => ({id, size: 'wide'})), known: dragTileIds}));
+    const {edit, menu} = test;
+    const drag = dragFixture(test);
+    const layout = edit._current.layout_manager;
+    edit._scroll.allocation = actorBox(0, 0, 344, 600);
+    const heights = () => layout.vfunc_get_preferred_height(edit._current, 322);
+    const allocate = () => {
+        const [, height] = heights();
+        edit._current.allocation = actorBox(0, 12, 344, height + 22);
+        layout.vfunc_allocate(edit._current, actorBox(11, 11, 322, height));
+        stage.emit('after-paint', editorView);
+        return height;
+    };
+    const send = (type, y) => edit._editEvent(pointerEvent(type, 200, y, null, 1, mouseDevice));
+    class RowToggle extends QuickToggle {}
+    const natural = allocate();
+    return {...test, drag, layout, heights, allocate, natural,
+        // Stage y of a height inside the card's content box.
+        stageY: height => 12 + 11 + height,
+        hold(y = 40) {
+            pressPreview(edit, edit._previews.get('wifi')._button, 30);
+            send(clutter.EventType.MOTION, 40);
+            if (y !== 40)
+                send(clutter.EventType.MOTION, y);
+            assert(equal(tileIds(edit).filter(id => edit._previews.has(id)), ['bluetooth', 'wifi']) && edit._drag?.ghost,
+                'the held tile takes the second slot');
+        },
+        release: y => send(clutter.EventType.BUTTON_RELEASE, y),
+        addRow() {
+            const row = new RowToggle({title: 'Row'});
+            menu.addItem(row);
+            redraw();
+            return row;
+        }};
+}
+{
+    // A row that came and went under a held tile stays in the card: a release in its strip is not a drop outside.
+    const card = heldCardFixture();
+    const {edit, layout, heights, natural} = card;
+    card.hold();
+    assert(layout.heldHeight === natural && equal(heights(), [natural, natural]),
+        'a held tile must keep the container from shrinking, as minimum and natural height');
+    const row = card.addRow();
+    const grown = card.allocate();
+    row.destroy();
+    redraw();
+    const held = card.allocate();
+    assert(grown > natural && held === grown && equal(heights(), [grown, grown]),
+        'a container that grew under a still pointer keeps its new height when the row leaves');
+    // The middle of the strip the row left: past the one-row card and its padding, inside the held one.
+    const strip = card.stageY((natural + grown) / 2);
+    assert(strip - 12 >= natural + 22 && edit._currentPoint(200, strip) !== null && edit._dragCell(edit._currentPoint(200, strip)) === null,
+        'the retained strip is empty and lies below the one-row card');
+    card.release(strip);
+    assert(!edit._drag && equal(tileIds(edit).slice(0, 2), ['bluetooth', 'wifi']) && edit._previews.has('wifi') &&
+        edit._history.length === 1, 'a release in the retained strip keeps the tile and its new slot');
+    assert(equal(heights(), [natural, natural]) && card.allocate() === natural, 'the drop must release the height');
+    edit.undo();
+    card.hold();
+    card.drag.escape();
+    assert(equal(heights(), [natural, natural]), 'a canceled drag must release the height');
+    edit.destroy();
+}
+{
+    // The Remove hint follows the card when a new row grows it under a still pointer (review, v45).
+    const card = heldCardFixture();
+    const {edit, natural} = card;
+    const below = card.stageY(natural) + 11 + 4;
+    card.hold(below);
+    const {ghost} = edit._drag;
+    const pill = edit._removeButton;
+    // Settle the slide of the provisional reorder first.
+    card.allocate();
+    redraw();
+    assert(edit._drag.outside && ghost.opacity === 128 && pill.pseudos.has('hover') && !pill.track_hover,
+        'a tile held just below the card shows the Remove hint');
+    card.addRow();
+    assert(pill.pseudos.has('hover'), 'the hint waits for the allocation that moves the card under the pointer');
+    const pending = laters.size;
+    card.allocate();
+    assert(laters.size === pending + 1 && pill.pseudos.has('hover') && edit._drag.outside,
+        'allocation must not restyle: the hint is refreshed in one tracked later');
+    card.allocate();
+    assert(laters.size === pending + 1, 'a second allocation before the later runs queues nothing more');
+    redraw();
+    assert(!edit._drag.outside && ghost.opacity === 220 && ghost.opacityEase.duration === 100 && !pill.pseudos.has('hover') &&
+        pill.track_hover, 'a row that grows the card under a still pointer clears the Remove hint and relights the ghost');
+    card.allocate();
+    card.release(below);
+    redraw();
+    assert(!edit._drag && edit._previews.has('wifi') && tileIds(edit).includes('wifi') && !pill.pseudos.has('hover'),
+        'releasing there keeps the tile, as the hint now says');
+    edit.destroy();
+}
+{
+    // A hint refresh queued by an allocation does nothing once the drag has ended.
+    const card = heldCardFixture();
+    const {edit, natural} = card;
+    card.hold(card.stageY(natural) + 11 + 4);
+    card.addRow();
+    card.allocate();
+    card.drag.escape();
+    redraw();
+    assert(!edit._drag && !edit._removeButton.pseudos.has('hover') && edit._removeButton.track_hover,
+        'a canceled drag leaves no Remove hint behind');
+    edit.destroy();
+}
+{
+    // Returning across a hidden neighbor keeps the full saved order.
+    const raw = wideLayout('wifi', 'wired', 'bluetooth', 'night-light');
+    const test = fixture(raw);
     const {edit, settings} = test;
     insertHiddenWired(test);
     const drag = dragFixture(test);
-    const stock = tileIds(edit);
+    const original = tileIds(edit);
+    assert(!edit._previews.has('wired'), 'the wired neighbor must stay hidden in the editor');
     drag.start();
-    assert(equal(tileIds(edit), ['wired', 'bluetooth', 'wifi', 'night-light']) && !edit._history.length,
+    const moved = ['wired', 'bluetooth', 'wifi', 'night-light'];
+    assert(equal(tileIds(edit), moved) && !edit._history.length,
         'the provisional move crosses Bluetooth without adding an Undo entry');
-    assert(drag.motion(30, {}) === clutter.EVENT_PROPAGATE && tileIds(edit)[0] === 'wired',
+    assert(drag.motion(30, {}) === clutter.EVENT_PROPAGATE && equal(tileIds(edit), moved),
         'motion from another device must leave the owner’s provisional move alone');
     drag.motion(30);
-    assert(equal(tileIds(edit), stock), 'moving home during the drag restores the full stock order');
+    assert(equal(tileIds(edit), original), 'moving home during the drag restores the full saved order');
     drag.drop(30);
     fireTimers(300);
-    assert(!edit._drag && !edit._customized && !settings.writes && !edit._history.length && equal(tileIds(edit), stock),
-        'back in the visible slot must leave the full order and stock layout untouched');
+    assert(!edit._drag && edit._customized && !settings.writes && !edit._history.length &&
+        equal(tileIds(edit), original) && settings.get_string('qs-tiles') === raw,
+    'back in the visible slot must leave the full order and saved layout untouched');
     drag.start();
     drag.drop(200);
     fireTimers(300);
     assert(edit._customized && settings.writes === 1 && edit._history.length === 1 &&
-        equal(tileIds(edit), ['wired', 'bluetooth', 'wifi', 'night-light']), 'a real move saves once');
+        equal(tileIds(edit), moved), 'a real move saves once');
     edit.undo();
-    assert(equal(tileIds(edit), stock) && !edit._history.length, 'one undo restores the full pre-drag order');
+    assert(equal(tileIds(edit), original) && !edit._history.length, 'one undo restores the full pre-drag order');
     edit.destroy();
 }
 {
@@ -2615,19 +3648,28 @@ for (const disappear of [
     edit.destroy();
 }
 {
-    // Hidden Wired registers between the tiles mid-drag.
+    // Hidden Wired registers mid-drag, but its place is reserved in the default order.
     const test = fixture();
     const {edit, settings} = test;
     const drag = dragFixture(test);
+    const original = tileIds(edit);
+    assert(original.includes('wired') && !edit._previews.has('wired'), 'the default reserves a slot for absent Wired');
     drag.start();
+    const {before} = edit._drag;
+    const provisional = tileIds(edit);
+    assert(!edit._customized && settings.get_string('qs-tiles') === '', 'start the drag with no saved layout');
+    for (let i = 0; i < 2; i++) {
+        edit._reconcileLayout();
+        assert(edit._drag.before === before && equal(tileIds(edit), provisional),
+            'reconciling unchanged defaults must keep the drag baseline and provisional move');
+    }
     insertHiddenWired(test);
-    assert(equal(tileIds(edit), ['wired', 'bluetooth', 'wifi', 'night-light']) && edit._drag && !edit._previews.has('wired'),
-        `rebased provisional ${tileIds(edit)}`);
+    assert(edit._drag?.before === before && equal(tileIds(edit), provisional) && !edit._previews.has('wired'),
+        'registering hidden Wired must keep its reserved slot and the provisional move without rebasing');
     drag.drop(30);
     fireTimers(300);
     assert(!edit._customized && !settings.writes && edit._layout.known.includes('wired') &&
-        equal(tileIds(edit), ['wifi', 'wired', 'bluetooth', 'night-light']),
-        `drop back after hidden discovery must stay stock: ${tileIds(edit)}`);
+        equal(tileIds(edit), original), `drop back after hidden discovery must restore the default: ${tileIds(edit)}`);
     edit.destroy();
 }
 {
@@ -2690,20 +3732,128 @@ for (const disappear of [
 }
 {
     // A keyboard move crosses one visible slot.
-    const test = fixture();
-    const {edit} = test;
+    const raw = wideLayout('wifi', 'wired', 'bluetooth', 'night-light');
+    const test = fixture(raw);
+    const {edit, settings} = test;
     insertHiddenWired(test);
     enterEditor(test);
     edit._selected = 'wifi';
     stage.key_focus = edit._previews.get('wifi')._button;
     const key = k => edit._editEvent({type: () => clutter.EventType.KEY_PRESS, get_key_symbol: () => k,
         get_state: () => clutter.ModifierType.CONTROL_MASK, get_event_sequence: () => null});
-    const shown = () => tileIds(edit).filter(id => edit._previews.has(id));
     key(clutter.KEY_Left);
-    assert(!edit._customized && equal(shown(), ['wifi', 'bluetooth', 'night-light']), 'no-op at the edge');
+    fireTimers(300);
+    assert(!edit._history.length && !settings.writes && settings.get_string('qs-tiles') === raw &&
+        equal(tileIds(edit), ['wifi', 'wired', 'bluetooth', 'night-light']), 'no-op at the edge');
     key(clutter.KEY_Right);
-    assert(equal(shown(), ['bluetooth', 'wifi', 'night-light']) && edit._history.length === 1,
+    assert(equal(tileIds(edit), ['wired', 'bluetooth', 'wifi', 'night-light']) &&
+        !edit._previews.has('wired') && edit._history.length === 1,
         'one Ctrl+Right crosses the hidden entry and one visible tile');
+    edit.destroy();
+}
+{
+    // A keyboard move before the queued refresh crosses a tile that is still there, not a departed neighbor.
+    const test = fixture(raceSaved);
+    const {edit, bluetooth} = test;
+    enterEditor(test);
+    edit._selected = 'wifi';
+    stage.key_focus = edit._previews.get('wifi')._button;
+    bluetooth.destroy();
+    edit._editEvent({type: () => clutter.EventType.KEY_PRESS, get_key_symbol: () => clutter.KEY_Right,
+        get_state: () => clutter.ModifierType.CONTROL_MASK, get_event_sequence: () => null});
+    assert(equal(tileIds(edit), ['bluetooth', 'night-light', 'wifi']) && edit._history.length === 1,
+        'Ctrl+Right with a departed neighbor moves past the next tile that is left');
+    edit.destroy();
+}
+{
+    // Delete before the queued refresh: a selected tile that already left keeps its saved slot.
+    const test = fixture(raceSaved);
+    const {edit, settings, bluetooth} = test;
+    enterEditor(test);
+    edit._selected = 'bluetooth';
+    stage.key_focus = edit._previews.get('bluetooth')._button;
+    bluetooth.destroy();
+    const stopped = edit._editEvent({type: () => clutter.EventType.KEY_PRESS, get_key_symbol: () => clutter.KEY_Delete,
+        get_state: () => 0, get_event_sequence: () => null});
+    fireTimers(300);
+    assert(stopped === clutter.EVENT_STOP && equal(tileIds(edit), dragTileIds) && !edit._history.length && !settings.writes,
+        'Delete on a tile that already left is spent without an edit');
+    edit.destroy();
+}
+// Review 4, v45: every input that edits the layout runs the queued refresh first and is spent when its tile left.
+class GuardToggle extends QuickToggle {}
+function guardFixture(current) {
+    const order = current ? [...dragTileIds, 'ext:GuardToggle'] : dragTileIds;
+    const raw = JSON.stringify({order: order.map(id => ({id, size: 'wide'})), known: [...dragTileIds, 'ext:GuardToggle']});
+    const test = fixture(raw);
+    const tile = new GuardToggle({title: 'Guard'});
+    test.menu.addItem(tile);
+    redraw();
+    enterEditor(test);
+    const {edit, settings} = test;
+    return {...test, tile, unchanged() {
+        fireTimers(300);
+        return equal(tileIds(edit), order) && edit._layout.order.every(entry => entry.size === 'wide') &&
+            !edit._history.length && !settings.writes && settings.get_string('qs-tiles') === raw;
+    }};
+}
+{
+    // The Remove button: the selected tile's extension unloaded before the refresh.
+    const {edit, menu, tile, unchanged} = guardFixture(true);
+    edit._previews.get('ext:GuardToggle')._button.emit('clicked');
+    assert(edit._selected === 'ext:GuardToggle' && edit._removeButton.reactive, 'the tile is selected');
+    tile.destroy();
+    edit._removeButton.emit('clicked');
+    assert(unchanged() && !edit._selected && !edit._removeButton.reactive,
+        'Remove on a selected tile that already left is spent without an edit');
+    menu.addItem(new GuardToggle({title: 'Guard'}));
+    redraw();
+    assert(edit._previews.has('ext:GuardToggle'), 'the tile returns to its slot with its extension');
+    edit.destroy();
+}
+{
+    // The resize handle, activated from the keyboard.
+    const {edit, tile, unchanged} = guardFixture(true);
+    const handle = edit._previews.get('ext:GuardToggle')._handle;
+    tile.destroy();
+    handle.emit('clicked');
+    assert(unchanged(), 'a resize of a tile that already left is spent without an edit');
+    edit.destroy();
+}
+{
+    // An entry of the add list.
+    const {edit, tile, unchanged} = guardFixture(false);
+    const entry = catalogueEntry(edit, 'Guard');
+    assert(entry.reactive, 'the tile waits in the add list');
+    tile.destroy();
+    entry.emit('clicked');
+    assert(unchanged() && !catalogueEntry(edit, 'Guard'), 'adding a tile that already left is spent without an edit');
+    edit.destroy();
+}
+{
+    // Add on an extension tile while an unrelated tile left before the refresh (review, v45): the rebuilt add list
+    // replaces the clicked button, and the click still adds the tile.
+    const {edit, bluetooth} = guardFixture(false);
+    const entry = catalogueEntry(edit, 'Guard');
+    bluetooth.destroy();
+    entry.emit('clicked');
+    assert(tileIds(edit).includes('ext:GuardToggle') && edit._history.length === 1,
+        'an add-list click survives a refresh that rebuilt its button');
+    edit.destroy();
+}
+{
+    // Inputs whose tile is still there go through: Remove, resize and add after another tile left.
+    const {edit, bluetooth} = guardFixture(true);
+    edit._previews.get('ext:GuardToggle')._button.emit('clicked');
+    const handle = edit._previews.get('wifi')._handle;
+    bluetooth.destroy();
+    edit._removeButton.emit('clicked');
+    handle.emit('clicked');
+    assert(!tileIds(edit).includes('ext:GuardToggle') && edit._layout.order.find(entry => entry.id === 'wifi').size === 'small' &&
+        edit._history.length === 2 && !edit._previews.has('bluetooth'), 'edits of tiles that are still there are kept');
+    catalogueEntry(edit, 'Guard').emit('clicked');
+    edit._undoButton.emit('clicked');
+    assert(edit._history.length === 2 && !tileIds(edit).includes('ext:GuardToggle'), 'add and Undo pass the same gate');
     edit.destroy();
 }
 {
@@ -2715,7 +3865,8 @@ for (const disappear of [
     pressPreview(edit, edit._previews.get('wifi')._handle, 160);
     edit._editEvent(pointerEvent(clutter.EventType.BUTTON_RELEASE, 160, 40));
     fireTimers(300);
-    assert(edit._layout.order[0].size === 'small' && edit._history.length === 1 && edit._customized && settings.writes === 1,
+    assert(edit._layout.order.find(entry => entry.id === 'wifi').size === 'small' &&
+        edit._history.length === 1 && edit._customized && settings.writes === 1,
         'a handle click toggles and saves once');
     drag.allocate();
     pressPreview(edit, edit._previews.get('wifi')._button, 30);
@@ -2730,15 +3881,40 @@ for (const disappear of [
 }
 
 {
-    const known = ['wifi', 'bluetooth', 'night-light'];
-    const raw = JSON.stringify({order: known.map(id => ({id, size: 'wide'})), known});
+    const test = fixture();
+    const {edit, grid, menu, settings} = test;
+    const caffeine = new CaffeineToggle({title: 'Departing during a resize'});
+    menu.addItem(caffeine);
+    redraw();
+    const {id} = edit._records.get(caffeine);
+    const drag = dragFixture(test);
+    drag.allocate();
+    pressPreview(edit, edit._previews.get('wifi')._handle, 160);
+    drag.motion(245);
+    grid.remove_child(caffeine);
+    assert(edit._drag.size === 'small' && edit._applyLater && tileIds(edit).includes(id),
+        'the resize is provisional and the tile departure has yet to reconcile');
+    drag.drop(245);
+    fireTimers(300);
+    const saved = readTileLayout(settings.get_string('qs-tiles'));
+    assert(saved.order.find(entry => entry.id === 'wifi').size === 'small' &&
+        !saved.order.some(entry => entry.id === id) && !saved.known.includes(id),
+    'releasing the first resize must save the current inventory even if a different tile left mid-drag');
+    edit.undo();
+    assert(!tileIds(edit).includes(id), 'the resize Undo snapshot must also omit the departed tile');
+    caffeine.destroy();
+    edit.destroy();
+}
+
+{
+    const raw = wideLayout(...dragTileIds);
     const test = fixture(raw);
     const {edit, settings, grid, bluetooth} = test;
     const drag = dragFixture(test);
     drag.start();
     grid.remove_child(bluetooth);
     redraw();
-    assert(edit._drag && !edit._previews.has('bluetooth') && equal(tileIds(edit), known),
+    assert(edit._drag && !edit._previews.has('bluetooth') && equal(tileIds(edit), dragTileIds),
         'losing the anchor preview restores the baseline when the visible move no longer exists');
     drag.drop(30);
     fireTimers(300);
@@ -2751,24 +3927,27 @@ for (const disappear of [
     const test = fixture();
     const {edit, settings, grid, bluetooth} = test;
     const drag = dragFixture(test);
+    const expected = tileIds(edit);
     drag.start();
+    const {before} = edit._drag;
     const external = new CaffeineToggle({title: 'Discovered before Bluetooth'});
     grid.insert_child_at_index(external, grid.get_children().indexOf(bluetooth));
     redraw();
     const id = edit._records.get(external).id;
-    const expected = ['wifi', id, 'bluetooth', 'night-light'];
-    assert(equal(drag.liveIds(), [id, 'bluetooth', 'wifi', 'night-light']),
-        'discovery must preserve the drag across Bluetooth and the stock position of the new tile');
+    expected.splice(expected.indexOf('background-apps'), 0, id);
+    assert(edit._drag.before !== before && equal(edit._drag.before.map(entry => entry.id), expected) &&
+        equal(drag.liveIds(), ['bluetooth', 'wifi', 'night-light', id]),
+    'discovery must rebase the drag across Bluetooth and preserve the default position of the new tile');
     drag.drop(30);
     fireTimers(300);
     assert(!edit._drag && !edit._customized && !edit._history.length && !settings.writes &&
-        equal(drag.liveIds(), expected) && equal(edit._layout.order.map(entry => entry.id), expected),
-    'dropping back in the original slot after discovery must leave the reconciled stock layout unsaved');
+        equal(drag.liveIds(), [...dragTileIds, id]) && equal(tileIds(edit), expected),
+    'dropping back in the original slot after discovery must leave the reconciled default layout unsaved');
     edit.destroy();
 }
 
 {
-    const test = fixture();
+    const test = fixture(wideLayout(...dragTileIds));
     const {edit, settings, grid, night} = test;
     const drag = dragFixture(test);
     edit.resize('night-light');
@@ -2819,7 +3998,7 @@ for (const disappear of [
 }
 
 {
-    const test = fixture();
+    const test = fixture(wideLayout(...dragTileIds));
     const {edit, settings} = test;
     const drag = dragFixture(test);
     drag.start();
@@ -2839,21 +4018,22 @@ for (const disappear of [
 }
 
 {
-    const defaultIds = ['wifi', 'bluetooth', 'night-light'];
-    const customRaw = JSON.stringify({order: defaultIds.map(id => ({id, size: 'wide'})), known: defaultIds});
+    const customRaw = wideLayout(...dragTileIds);
     for (const raw of ['', customRaw]) {
         for (const touch of [false, true]) {
             const test = fixture(raw);
             const {edit, settings, grid, night} = test;
             const drag = dragFixture(test, touch);
+            const expected = tileIds(edit);
             drag.start();
             const outer = new CaffeineToggle({title: 'Discovered while dragging'});
             grid.insert_child_at_index(outer, grid.get_children().indexOf(night));
             redraw();
             const id = edit._records.get(outer).id;
-            const expected = raw ? [...defaultIds, id] : ['wifi', 'bluetooth', id, 'night-light'];
-            assert(edit._previews.has(id) && edit._layout.known.includes(id) && edit._layout.order[0].id === 'bluetooth',
-                'the new tile must join the preview without interrupting the provisional reorder');
+            expected.splice(raw ? expected.length : expected.indexOf('background-apps'), 0, id);
+            assert(edit._previews.has(id) && edit._layout.known.includes(id) &&
+                equal(tileIds(edit).filter(id => edit._previews.has(id)), ['bluetooth', 'wifi', 'night-light', id]),
+            'the new tile must join the preview without interrupting the provisional reorder');
             fireTimers(300);
             if (raw)
                 assert(equal(readTileLayout(settings.get_string('qs-tiles')).order.map(entry => entry.id), expected),
@@ -2863,9 +4043,9 @@ for (const disappear of [
                 drag.cancelTouch();
             else
                 drag.escape();
-            assert(!edit._drag && equal(edit._layout.order.map(entry => entry.id), expected) &&
-                equal(drag.liveIds(), expected) && edit._layout.known.includes(id) && edit._previews.has(id),
-            'rollback must keep the new tile at its stock placement in both grids and in known');
+            assert(!edit._drag && equal(tileIds(edit), expected) &&
+                equal(drag.liveIds(), [...dragTileIds, id]) && edit._layout.known.includes(id) && edit._previews.has(id),
+            'rollback must keep the new tile at its reconciled placement in both grids and in known');
             fireTimers(300);
             assert(settings.writes === (raw ? 1 : 0) && (!!raw === edit._customized) &&
                 (raw ? readTileLayout(settings.get_string('qs-tiles')).known.includes(id) : !settings.get_string('qs-tiles')),
@@ -2924,7 +4104,7 @@ for (const disappear of [
 }
 
 for (uiScale of [1, 2]) {
-    const interaction = fixture();
+    const interaction = fixture(wideLayout(...dragTileIds));
     enterEditor(interaction);
     const edit = interaction.edit;
     const press = (target, x, y) => target.emit('captured-event',
@@ -2968,7 +4148,8 @@ for (uiScale of [1, 2]) {
     redraw();
 
     edit._scroll.vadjustment.value = 64 * uiScale + 0.75;
-    assert(edit._dragTarget(edit._currentPoint(130 * uiScale, 240 * uiScale), 'wifi')?.[0] === 'night-light' &&
+    assert(edit._dragCell(edit._currentPoint(130 * uiScale, 240 * uiScale))?.[0] ===
+        edit._previews.get('night-light')._qsEditCell[0] &&
         !edit._currentPoint(130 * uiScale, 190 * uiScale) &&
         !edit._currentPoint(130 * uiScale, 340 * uiScale),
     'drag targets must follow the integer scroll offset and exclude content clipped above or below the viewport');
@@ -2990,7 +4171,8 @@ for (uiScale of [1, 2]) {
         equal(placement.bezier, [0.2, 0, 0, 1]), 'reordered tiles must ease from their old position with the specified 300ms curve');
     // The moving actor's transformed position must not move its destination hit area.
     wifi.get_transformed_position = () => { throw new Error('drag targets must use stored destination boxes'); };
-    assert(edit._dragTarget(edit._currentPoint(300 * uiScale, 240 * uiScale), 'bluetooth')?.[0] === 'wifi',
+    assert(Math.floor(edit._dragCell(edit._currentPoint(300 * uiScale, 240 * uiScale))[1] / 2) ===
+        wifi._qsEditCell[1] / 2,
         'placement translations must not change the reorder destination');
     const ghost = edit._drag.ghost;
     const pill = edit._removeButton;
@@ -3080,7 +4262,7 @@ for (uiScale of [1, 2]) {
     const currentWifi = edit._previews.get('wifi');
     allocate();
     press(currentWifi._button, 130 * uiScale, 240 * uiScale);
-    motion(240 * uiScale, 240 * uiScale);
+    motion(300 * uiScale, 240 * uiScale);
     motion(80 * uiScale, 240 * uiScale);
     const cancelGhost = edit._drag.ghost;
     assert(pill.pseudos.has('hover') && JSON.stringify(edit._layout.order) !== order &&
@@ -3156,6 +4338,7 @@ detached.edit.destroy();
 const confirmation = fixture();
 enterEditor(confirmation);
 stage.grab_actor = confirmation.menu.actor;
+const defaultOrder = JSON.stringify(confirmation.edit._layout.order);
 confirmation.edit.resize('wifi');
 const beforeReset = JSON.stringify(confirmation.edit._layout);
 const resetGhost = new Actor();
@@ -3193,7 +4376,7 @@ assert(!confirmation.edit._resetCard && stage.key_focus === confirmation.edit._r
 confirmation.edit.confirmReset();
 confirmation.edit._resetConfirm.emit('clicked');
 assert(!confirmation.edit._resetCard && confirmation.menu.isOpen && confirmation.edit.editing &&
-    stage.key_focus === confirmation.edit._resetButton && confirmation.edit._layout.order.every(e => e.size === 'wide'),
+    stage.key_focus === confirmation.edit._resetButton && JSON.stringify(confirmation.edit._layout.order) === defaultOrder,
     'Reset must restore tiles while keeping QS open and returning focus to the Reset pill');
 confirmation.edit.confirmReset();
 const closingCard = confirmation.edit._resetCard;
@@ -3267,7 +4450,7 @@ for (uiScale of [1, 2]) {
     const adjustment = edit._scroll.vadjustment;
     Object.assign(adjustment, {lower: 0, upper: 2400 * uiScale, page_size: 160 * uiScale});
     const allocate = () => edit._current.layout_manager.vfunc_allocate(edit._current,
-        {x1: 10 * uiScale, x2: 334 * uiScale, y1: 10 * uiScale, get_width: () => 324 * uiScale});
+        {x1: 10 * uiScale, x2: 334 * uiScale, y1: 10 * uiScale, get_width: () => 324 * uiScale, get_height: () => 120 * uiScale});
     let top;
     let bottom;
     for (const position of ['above', 'below', 'visible', 'upper-bound', 'lower-bound', 'short-content']) {
@@ -3426,12 +4609,13 @@ assert(notesEnabled === 2 && notesDestroyed === 1 && feature._quickNote,
         fade.grid.hiddenFromPick && stage.get_key_focus() === fade.edit._back &&
         slot.get_n_children() === 4 && slot.get_child_at_index(1) === fade.grid && slot.get_child_at_index(2) === page,
         'entry must hold the old view until the new page has painted once');
-    stage.emit('after-paint');
+    stage.emit('after-paint', editorView);
     redraw();
     const timeline = timelines.at(-1);
     assert(timeline.started && timeline.duration === 350 && equal(slot.transitions.get('height').bezier, [0.2, 0, 0, 1]),
         'the fade through and panel height must start after the first paint');
-    assert(!stage.signals.some(s => s.signal === 'after-paint'), 'the first-paint hold must disconnect itself');
+    assert(!fade.edit._crossfadePaintId && stage.signals.filter(s => s.signal === 'after-paint').length === 1,
+        'the first-paint hold must disconnect itself, leaving only the editor\'s paint watch');
     timeline.advance(0.15);
     assert(fade.grid.opacity === 128 && page.opacity === 1, 'the grid must fade out over the first 30%');
     timeline.advance(1);
@@ -3443,7 +4627,7 @@ assert(notesEnabled === 2 && notesDestroyed === 1 && feature._quickNote,
     redraw();
     assert(page.hiddenFromPick && fade.grid.visible && fade.wifi.contains(stage.get_key_focus()),
         'leaving must move focus to the first tile before hiding the page');
-    stage.emit('after-paint');
+    stage.emit('after-paint', editorView);
     redraw();
     timelines.at(-1).advance(1);
     redraw();

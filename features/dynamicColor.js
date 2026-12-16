@@ -17,14 +17,17 @@ import {hueDiff, quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.j
 import {pixbufFromImage, samplePixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, RELOAD_ICON_THEME, IconThemeReload, colorWrites,
     io, identity, identitySync, deleteFile, readTextWithEtag, readText, writeText,
-    syncAppReach, syncAdwaitaTint, stripAppBlocks, isChromiumWindowClass, readReloadIconTheme,
+    syncAppReach, queueApplyWait, endApplyWaits, expectSettingsAnswer, syncAdwaitaTint, stripAppBlocks, isChromiumWindowClass, readReloadIconTheme,
     writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme} from '../lib/appColors.js';
+import {AccentPortal, installAccentPortalFiles, removeAccentPortalFiles} from '../lib/accentPortal.js';
 import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
 import {syncAppColorIcons} from '../lib/appColorIcons.js';
 import {rescanAppIconTheme} from '../lib/shellIconTheme.js';
-import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
+import {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk4WindowCss, gtk3WindowCss, windowGlyphSvg} from '../lib/appWindowShape.js';
+import {buttonSide} from '../lib/buttonLayout.js';
 import {holdReducedMotion, releaseReducedMotion} from '../lib/reducedMotionHold.js';
 import {getAppMotionSettings, repairMotionJournal} from '../lib/motionJournal.js';
+import {whenStored} from '../lib/dconfStored.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
 
 import {isUserSession} from '../lib/sessionMode.js';
@@ -47,6 +50,8 @@ const stockVariantSheets = new Map();
 const stockIdentities = new Map();
 const EVENT_DOT_PREFIX = 'calendar-dot-';
 const GENERATED_SHEET_NAME = /^dynamic-color-(?:shell|extension)(?:-(?:light|dark)-[a-f0-9]{64})?\.css$/;
+const SLATE_ACCENT = 0xff6f8396;
+const MIN_ACCENT_CHROMA = 16;
 const SHELL_SETTINGS = [
     'dynamic-color-enabled', 'dynamic-color-style', 'dynamic-color-shell-style',
     'dynamic-color-apps-style', 'dynamic-color-apps', 'dynamic-color-contrast',
@@ -55,10 +60,11 @@ const SHELL_SETTINGS = [
 
 // Kept in sync with the local import graph by tools/performance-test.js.
 const GENERATOR_FILES = [
-    'features/dynamicColor.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js', 'lib/appColorIcons.js', 'lib/appColors.js',
-    'lib/appWindowShape.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/motionJournal.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
+    'features/dynamicColor.js', 'lib/accentPortal.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js',
+    'lib/appColorIcons.js', 'lib/appColors.js',
+    'lib/appWindowShape.js', 'lib/buttonLayout.js', 'lib/dconfStored.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/motionJournal.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
-    'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/retiredWallpapers.js', 'lib/sessionMode.js', 'lib/shellStyle.js',
+    'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/ownedFiles.js', 'lib/retiredWallpapers.js', 'lib/sessionMode.js', 'lib/shellStyle.js',
     'lib/wallpaper.js', 'lib/wallpaperSlides.js',
     'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePalette.js', 'lib/widgets/imagePixbuf.js',
     'lib/widgets/imageSizing.js',
@@ -219,8 +225,10 @@ async function pruneShellFiles(path, keep, priority) {
 // GNOME 47's named accents, compared in CAM16 (HCT's hue and chroma).
 const DESKTOP_ACCENTS = Object.entries({
     blue: 0xff3584e4, teal: 0xff2190a4, green: 0xff3a944a, yellow: 0xffc88800,
-    orange: 0xffed5b00, red: 0xffe62d42, pink: 0xffd56199, purple: 0xff9141ac, slate: 0xff6f8396,
-}).map(([name, color]) => [name, Hct.fromInt(color).hue]);
+    orange: 0xffed5b00, red: 0xffe62d42, pink: 0xffd56199, purple: 0xff9141ac, slate: SLATE_ACCENT,
+}).map(([name, color]) => [name, Hct.fromInt(color).hue, color]);
+// Only for turning colors off: Ubuntu's own accent, from its libadwaita. The wallpaper never picks it.
+const UBUNTU_BROWN = 0xffb39169;
 // An old instance's undo must finish before a re-enabled instance applies its theme.
 let appReachWrites = Promise.resolve();
 let snapshotWrites = Promise.resolve();
@@ -237,9 +245,8 @@ function remember(cache, key, value, limit = 16) {
     return value;
 }
 
-function nearestAccent(primary) {
-    const {hue, chroma} = Hct.fromInt(primary);
-    if (chroma < 16)
+function nearestAccent({hue, chroma}) {
+    if (chroma < MIN_ACCENT_CHROMA)
         return 'slate';
     return DESKTOP_ACCENTS.reduce((best, accent) =>
         hueDiff(hue, accent[1]) < hueDiff(hue, best[1]) ? accent : best)[0];
@@ -293,6 +300,9 @@ function currentDeskColors(tile, ink, scheme) {
 // On a dark tile, the regular hover layer brings its tone back up to the panel.
 const tileStateOpacity = (scheme, opacity) => scheme.isDark ? opacity + 0.04 : opacity;
 const tileLayer = (tile, fg, scheme, opacity) => layer(tile, fg, tileStateOpacity(scheme, opacity));
+
+// A muted volume slider's fill and thumb: Material's disabled content opacity.
+const mutedTrack = (tile, fg) => layer(tile, fg, 0.38);
 
 const hover = (bg, fg) => layer(bg, fg, 0.08);
 const pressed = (bg, fg) => layer(bg, fg, 0.12);
@@ -467,7 +477,7 @@ function minify(css) {
 }
 
 // These feature classes belong to the desktop, which GDM never constructs.
-const DESKTOP_ONLY_SELECTOR = /\.(?:andromeda-(?:taskbar|drawer|desktop|widget|desk|quick-switch|magic|setup|nudge|screen-capture|phone|quick-share|window|focus|icon-plate|themed-icon)|chromeos-(?:clipboard|tote|calendar|media)|quick-insert)\b/;
+const DESKTOP_ONLY_SELECTOR = /\.(?:andromeda-(?:taskbar|drawer|desktop|widget|desk|quick-switch|magic|setup|nudge|clipboard|screen-capture|phone|quick-share|window|focus|icon-plate|themed-icon)|chromeos-(?:tote|calendar|media)|quick-insert)\b/;
 // GDM uses the ink class on individual buttons and has no secondary bar.
 const DESKTOP_STATUS_BAR_SELECTOR = /\.chromeos-status-bar(?![\w-])|#panel(?:\.[\w-]+)*\.chromeos-status-bar-light\b|\.andromeda-secondary-(?:bar|status)\b/;
 const FALLBACK_SELECTOR = /\.andromeda-static-(?:light|dark)(?![\w-])/;
@@ -533,6 +543,10 @@ function popupInk(scheme) {
         : {text: '#1F1F1F', textVariant: '#474747', divider: 'rgba(0, 0, 0, 0.14)', outline: '#757575'};
 }
 
+function glassInkRule(selectors, ink) {
+    return rule(selectors, {color: layer(ink.textVariant, ink.text, 0.7)});
+}
+
 // GNOME marks days with events with a fixed white or gray dot image, which can't follow
 // the day's text color, so the stock dot is redrawn in the given role. Each color gets its
 // own file, since St caches images by path.
@@ -549,18 +563,33 @@ function shellRoleRules(c, scheme, style, dotFiles = new Map()) {
     let css = '';
     // Only stock/Andromeda popups opt in. Foreign menus keep the recolored stock
     // sheet and their extension's CSS, including stock buttons/sliders/switches.
-    const menuRule = (selectors, declarations) => rule(selectors.split(',').map(selector => {
-        selector = selector.trim();
-        if (selector === '.popup-menu')
-            return '.popup-menu.andromeda-owned-menu';
-        const scoped = `.andromeda-owned-menu ${selector}`;
-        // These controls also occur outside popups in Shell's dialogs and OSDs.
-        if (selector.startsWith('.slider'))
-            return `${scoped}, .osd-window ${selector}, .modal-dialog ${selector}`;
-        if (selector.startsWith('.toggle-switch'))
-            return `${scoped}, .modal-dialog ${selector}`;
-        return scoped;
-    }).join(', '), declarations);
+    const menuRule = (selectors, declarations) => {
+        const parts = selectors.split(',').map(selector => selector.trim());
+        const normal = parts.map(selector => {
+            if (selector === '.popup-menu')
+                return '.popup-menu.andromeda-owned-menu';
+            const scoped = `.andromeda-owned-menu ${selector}`;
+            // These controls also occur outside popups in Shell's dialogs and OSDs.
+            if (selector.startsWith('.slider'))
+                return `${scoped}, .osd-window ${selector}, .modal-dialog ${selector}`;
+            if (selector.startsWith('.toggle-switch'))
+                return `${scoped}, .modal-dialog ${selector}`;
+            return scoped;
+        });
+        let result = rule(normal.join(', '), declarations);
+        if (declarations.color === ink.textVariant) {
+            // Replace the ownership qualifier so checked and selected rules
+            // keep the same precedence over these secondary colors.
+            const glass = parts.filter(selector => !/\.message(?![\w-])/.test(selector)).flatMap(selector => {
+                const scoped = selector.startsWith('.popup-menu-content')
+                    ? `.andromeda-glass${selector}` : `.andromeda-glass ${selector}`;
+                return selector.startsWith('.quick-toggle-menu') ? [scoped, `.andromeda-glass-ink ${selector}`] : [scoped];
+            });
+            if (glass.length)
+                result += glassInkRule(glass.join(', '), ink);
+        }
+        return result;
+    };
     // Stock rules set their own foregrounds after inheriting the popup's, including
     // hover/disabled states and calendar days. Keep these overrides together so the
     // generic stylesheet recoloring cannot tint popup ink. Scope shared controls to
@@ -604,7 +633,8 @@ function shellRoleRules(c, scheme, style, dotFiles = new Map()) {
         '.calendar .calendar-day.calendar-weekend, .calendar .calendar-day.calendar-other-month, ' +
         '.calendar .calendar-day.calendar-other-month.calendar-weekend, .calendar .calendar-week-number',
     {'color': ink.textVariant});
-    css += menuRule('.world-clocks-button .world-clocks-header.no-world-clocks, ' +
+    css += menuRule('.message-list.chromeos-notifications-list .message-list-placeholder, ' +
+        '.world-clocks-button .world-clocks-header.no-world-clocks, ' +
         '.weather-button .weather-box .weather-header-box .weather-header.no-location', {'color': ink.text});
     css += menuRule('.message-list', {'border-color': ink.divider});
     css += menuRule('.popup-sub-menu .popup-separator-menu-item .popup-separator-menu-item-separator',
@@ -779,12 +809,11 @@ function shellRoleRules(c, scheme, style, dotFiles = new Map()) {
     css += rule('.message:second-in-stack, .message:lower-in-stack', {'background-color': hex(tile)});
     css += rule('.message .message-header, .message .message-header .message-header-content .event-time',
         {'color': hex(c.onSurfaceVariant)});
-    css += rule(
-        '.events-button .events-box .events-title, .events-button .events-box .events-list .event-box .event-time, ' +
+    const calendarSecondary = '.events-button .events-box .events-title, .events-button .events-box .events-list .event-box .event-time, ' +
         '.world-clocks-button .world-clocks-header, .world-clocks-button .world-clocks-grid .world-clocks-timezone, ' +
-        '.weather-button .weather-box .weather-header-box .weather-header', {
-        'color': ink.textVariant,
-    });
+        '.weather-button .weather-box .weather-header-box .weather-header';
+    css += rule(calendarSecondary, {color: ink.textVariant});
+    css += glassInkRule(calendarSecondary.split(', ').map(selector => `.andromeda-glass ${selector}`).join(', '), ink);
     css += rule('.chromeos-calendar-menu .calendar, .chromeos-calendar-menu .calendar:hover, ' +
         '.chromeos-calendar-menu .calendar:active, .chromeos-calendar-menu .calendar:focus', {
         'background-color': 'transparent',
@@ -1019,6 +1048,8 @@ function desktopIconRules(c, scheme) {
     css += rule(windowControls.join(', '), {'color': ink.text});
     css += rule(`${windowMenu} .popup-menu-item.andromeda-window-app:insensitive`, {'color': ink.text});
     css += rule(windowControls.map(selector => `${selector}:insensitive`).join(', '), {'color': ink.textVariant});
+    css += glassInkRule(['.andromeda-window-row', '.andromeda-window-button'].map(selector =>
+        `${windowMenu} .andromeda-glass ${selector}:insensitive`).join(', '), ink);
     css += rule(windowControls.flatMap(selector => [':focus', ':selected'].map(state => selector + state)).join(', '),
         {'background-color': 'transparent', 'box-shadow': 'none'});
     css += rule([...windowControls.map(selector => `${selector}:hover`), ...windowFocus].join(', '),
@@ -1051,6 +1082,8 @@ function desktopIconRules(c, scheme) {
     const rows = [row, appRow];
     css += rule(rows.join(', '), {'color': ink.text, 'font-weight': '500'});
     css += rule(rows.map(selector => `${selector}:insensitive`).join(', '), {'color': ink.textVariant});
+    css += glassInkRule(`${menu} .andromeda-glass-ink .andromeda-desktop-rev2-row.andromeda-desktop-rev2-row:insensitive, ` +
+        `${appMenu} .andromeda-glass-ink .andromeda-desktop-menu-card.andromeda-desktop-menu-card:insensitive`, ink);
     css += rule([':focus', ':selected', '.selected'].map(state => row + state).join(', '),
         {'background-color': 'transparent', 'box-shadow': 'none'});
     css += rule(rows.map(selector => `${selector}:hover`).join(', '),
@@ -1067,6 +1100,8 @@ function desktopIconRules(c, scheme) {
     {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
     css += rule(`${menu} .andromeda-desktop-expand, ${appMenu} .andromeda-desktop-expand`,
         {'background-color': hex(c.surfaceContainerHighest), 'color': ink.textVariant});
+    css += glassInkRule([menu, appMenu].map(root =>
+        `${root} .andromeda-glass-ink .andromeda-desktop-expand`).join(', '), ink);
     css += rule(`${appMenu} .andromeda-app-menu-check, ` +
         '.andromeda-taskbar-menu.andromeda-drawer-sort-menu .andromeda-app-menu-check', {'color': hex(c.primary)});
     const appSwitch = `${appMenu} .toggle-switch.andromeda-app-menu-switch`;
@@ -1112,8 +1147,7 @@ function desktopIconRules(c, scheme) {
     css += rule('.andromeda-desktop-app-folder.andromeda-desktop-app-folder',
         {'background-color': folderFill, 'color': hex(c.onSurface)});
     const folder = '.andromeda-desktop-app-folder.andromeda-desktop-app-folder';
-    // The static white hover layer vanished on the light panel: an onSurface state layer.
-    css += rule(`${folder} .andromeda-desktop-folder-app:hover, ${folder} .andromeda-desktop-folder-app:focus`,
+    css += rule(`${folder} .andromeda-desktop-folder-app:focus`,
         {'background-color': hex(layer(folderFill, c.onSurface, scheme.isDark ? 0.12 : 0.08))});
     css += rule(`${folder} .andromeda-desktop-label.andromeda-desktop-label, ` +
         `${folder} .andromeda-desktop-folder-name`, {'color': hex(c.onSurface)});
@@ -1184,6 +1218,8 @@ function widgetRules(c, scheme) {
     css += rule('.andromeda-widget-mixer-slider .chromeos-qs-slider-fill, .andromeda-widget-mixer-slider .chromeos-qs-slider-thumb',
         {'background-color': hex(c.primary)});
     css += rule('.andromeda-widget-mixer-slider .chromeos-qs-slider-rest', {'background-color': hex(tile)});
+    css += rule('.andromeda-widget-mixer-slider .chromeos-qs-slider-fill:muted, .andromeda-widget-mixer-slider .chromeos-qs-slider-thumb:muted',
+        {'background-color': mutedTrack(tile, c.onSurface)});
     css += rule(strong('mixer-more'), {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
     css += rule(`${strong('photo-caption')}, ${strong('photo-caption')} .andromeda-widget-local-detail`, {'color': '#ffffff'});
     css += rule(`${strong('local-action')}, ${strong('file-thumbnail')}, ${strong('contact-avatar')}`,
@@ -1205,7 +1241,8 @@ function widgetRules(c, scheme) {
         {'background-color': `st-transparentize(${hex(c.onSecondaryContainer)}, 0.92)`});
     css += rule(`${glanceOpen}:active`,
         {'background-color': `st-transparentize(${hex(c.onSecondaryContainer)}, 0.88)`});
-    css += rule(`${strong('glance-ring')}, ${strong('glance-ring-large')}`, {'color': hex(c.primary)});
+    css += rule(`${strong('glance-ring')}, ${strong('glance-ring-large')}, ${strong('glance-flight')}`,
+        {'color': hex(c.primary)});
     css += rule(`${strong('glance-accent')}, ${strong('glance-next-accent')}`, {'background-color': hex(c.primary)});
     css += rule(strong('toggle-circle'),
         {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurfaceVariant)});
@@ -1417,29 +1454,28 @@ function notificationCardRules(c, scheme) {
     const states = (selectors, suffix) => selectors.map(selector => `${selector}${suffix}`).join(', ');
     const within = (selectors, children) => selectors.flatMap(selector =>
         children.map(child => `${selector} ${child}`)).join(', ');
+    const hover = tileLayer(card, c.onSurface, scheme, scheme.isDark ? 0.07 : 0.11);
+    const pressed = tileLayer(card, c.onSurface, scheme, 0.12);
     let css = '';
     css += rule(states(lockRows, ''), {'color': hex(c.onSurface)});
     css += rule(states(popupCards, ''), {'color': ink.text});
     css += rule(states(cards, ''), {'background-color': hex(card)});
     // The receive card is the panel's own surface, so it has no hover or press layer.
-    const pressable = cards.filter(selector => selector !== receiveCard);
-    css += rule(states(pressable, ':hover'), {'background-color': tileLayer(card, c.onSurface, scheme, 0.08)});
-    css += rule(states(pressable, ':active'), {'background-color': tileLayer(card, c.onSurface, scheme, 0.12)});
-    css += rule(`${group}:hover, ${group}.andromeda-notification-hover`, {'background-color': tileLayer(card, c.onSurface, scheme, 0.08)});
-    css += rule(`${group}:active, ${group}.andromeda-notification-active`, {'background-color': tileLayer(card, c.onSurface, scheme, 0.12)});
+    const pressable = cards.filter(selector => selector !== receiveCard && selector !== group);
+    css += rule(states(pressable, ':hover'), {'background-color': hover});
+    css += rule(states(pressable, ':active'), {'background-color': pressed});
+    css += rule(`${group}:hover, ${group}.andromeda-notification-hover`, {'background-color': hover});
+    css += rule(`${group}:active, ${group}.andromeda-notification-active`, {'background-color': pressed});
     const messages = `${group} .message.andromeda-notification`;
     css += rule(['', ':hover', ':active'].map(state => `${messages}${state}`).join(', '),
         {'background-color': 'transparent', 'box-shadow': 'none'});
     // Each expanded row owns its surface so it can leave the group independently.
     const expanded = `${group}.andromeda-notification-group-expanded`;
-    css += rule(`${expanded}, ${expanded}.andromeda-notification-hover, ${expanded}.andromeda-notification-active`,
-        {'background-color': 'transparent'});
-    const surfaces = ['.message-group-header', '.message.andromeda-notification.andromeda-notification-row'];
-    css += rule(within([expanded], surfaces), {'background-color': hex(card)});
-    css += rule(within([`${expanded}.andromeda-notification-hover`], surfaces),
-        {'background-color': tileLayer(card, c.onSurface, scheme, 0.08)});
-    css += rule(within([`${expanded}.andromeda-notification-active`], surfaces),
-        {'background-color': tileLayer(card, c.onSurface, scheme, 0.12)});
+    const row = `${expanded} .message.andromeda-notification.andromeda-notification-row`;
+    css += rule(expanded, {'background-color': 'transparent'});
+    css += rule(`${expanded} .message-group-header, ${row}`, {'background-color': hex(card)});
+    css += rule(`${row}:hover`, {'background-color': hover});
+    css += rule(`${row}:active, ${row}.andromeda-notification-active`, {'background-color': pressed});
     for (const [selectors, text, textVariant] of [
         [lockRows, hex(c.onSurface), hex(c.onSurfaceVariant)],
         [popupCards, ink.text, ink.textVariant],
@@ -1470,6 +1506,12 @@ function notificationCardRules(c, scheme) {
     css += rule(within(popupCards, ['.andromeda-notification-headlines .message-body', '.andromeda-notification-code-label',
         '.andromeda-notification-code-hint', '.andromeda-notification-tile-glyph',
         '.andromeda-notification-progress-label']), {'color': ink.textVariant});
+    // Only the heads-up banner is glass; the list's cards keep their fill.
+    css += glassInkRule(within([`${popupCards[0]}.andromeda-glass`], ['.message-header', '.message-header .event-time',
+        '.message-header .message-source-title', '.andromeda-notification-meta',
+        '.andromeda-notification-headlines .message-body', '.andromeda-notification-code-label',
+        '.andromeda-notification-code-hint', '.andromeda-notification-tile-glyph',
+        '.andromeda-notification-progress-label']), ink);
     css += rule(within(popupCards, ['.andromeda-notification-code-chip', '.andromeda-notification-file-tile']),
         {'background-color': hex(panel)});
     css += rule(within(popupCards, ['.andromeda-notification-progress']), {'color': hex(c.primary)});
@@ -1488,6 +1530,7 @@ function notificationCardRules(c, scheme) {
     css += rule('.andromeda-phone-notification-header', {'color': ink.text});
     css += rule('.andromeda-phone-notification-circle', {'background-color': hex(card)});
     css += rule('.andromeda-phone-notification-battery', {'color': ink.textVariant});
+    css += glassInkRule('.andromeda-glass .andromeda-phone-notification-battery', ink);
     css += rule('.andromeda-phone-notification-banner', {'color': hex(c.primary)});
     const plates = '.andromeda-phone-notification-plates';
     for (const [part, opacity] of [['one', 0.72], ['two', 0.44]]) {
@@ -1834,8 +1877,12 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         '.andromeda-drawer-fill-in', '.andromeda-drawer-prompt-button', '.andromeda-drawer-setting-choice',
         '.andromeda-drawer-subtitle', '.andromeda-drawer-symbolic-icon StIcon', '.andromeda-drawer-section-next',
         '.andromeda-drawer-dictionary-ipa', '.andromeda-drawer-dictionary-number',
-        '.andromeda-drawer-dictionary-example', '.andromeda-drawer-dictionary-footer'])
+        '.andromeda-drawer-dictionary-example', '.andromeda-drawer-dictionary-footer']) {
         css += rule(drawer(selector), {'color': hex(c.onSurfaceVariant)});
+        css += glassInkRule(`.andromeda-app-drawer.andromeda-glass ${selector}, ` +
+            `.andromeda-app-drawer.andromeda-drawer-light.andromeda-glass ${selector}`,
+        {text: hex(c.onSurface), textVariant: hex(c.onSurfaceVariant)});
+    }
     css += rule(drawer('.andromeda-drawer-dictionary-pos') + ', ' + drawer('.andromeda-drawer-dictionary-more'),
         {'color': hex(c.primary)});
     css += rule(drawer('.andromeda-drawer-dictionary-copy') + ', ' + drawer('.andromeda-drawer-window-desk'),
@@ -1853,8 +1900,7 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += rule(drawer(`.andromeda-drawer-fill-in:${state}`) + ', ' + drawer(`.andromeda-drawer-prompt-button:${state}`) +
             ', ' + drawer(`.andromeda-drawer-setting-choice:${state}`),
             {'background-color': rgba(c.onSurface, alpha)});
-    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12], ['focus', 0.12]])
-        css += rule(drawer(`.andromeda-drawer-app:${state}`), {'background-color': rgba(c.onSurface, alpha)});
+    css += rule(drawer('.andromeda-drawer-app:focus'), {'background-color': rgba(c.onSurface, 0.12)});
     css += rule(drawer('.andromeda-drawer-search:focus'), {'box-shadow': 'none'});
     for (const selector of ['.andromeda-drawer-app:focus', '.andromeda-drawer-result:focus',
         '.andromeda-drawer-prompt-button:focus', '.andromeda-drawer-dictionary-copy:focus',
@@ -1903,7 +1949,8 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         `.andromeda-taskbar${state} ${selector}, .andromeda-taskbar-overflow-menu${state} ${selector}`;
     const launcher = (part, checked, state = '') =>
         taskbar(`.andromeda-taskbar-launcher${checked ? ':checked' : ''}${state} .andromeda-taskbar-launcher-${part}`);
-    const launcherPill = c.surfaceContainerHighest;
+    // The pill takes the bar's 8% accent layer too, so it stands out from the tinted bar (spec 24 Rev 29).
+    const launcherPill = argbOf(layer(c.surfaceContainerHighest, c.primary, 0.08));
     const taskbarSurface = argbOf(layer(c.surface, c.primary, 0.08));
     css += rule(taskbar('.andromeda-taskbar-surface'),
         {'background-color': hex(taskbarSurface)});
@@ -1915,8 +1962,6 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule(taskbar('.andromeda-taskbar-launcher-pill'),
         {'background-color': hex(launcherPill), 'box-shadow': 'none'});
     css += rule(windowStyle(focusedWindow), {'background-color': hex(c.secondaryContainer)});
-    css += rule(windowStyle(`${focusedWindow}:hover`), {'background-color': hover(c.secondaryContainer, c.onSecondaryContainer)});
-    css += rule(windowStyle(`${focusedWindow}:active`), {'background-color': pressed(c.secondaryContainer, c.onSecondaryContainer)});
     css += rule(windowStyle(`${windowButton} ${windowLabel}`), {'color': hex(c.onSurfaceVariant)});
     css += rule(windowStyle(`${focusedWindow} ${windowLabel}`), {'color': hex(c.onSecondaryContainer)});
     css += rule(launcher('pill', true),
@@ -1943,10 +1988,6 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule(taskbar('.andromeda-taskbar-overflow'), {
         '-overflow-ring-color': hex(taskbarSurface), '-overflow-dot-color': hex(c.outline),
     });
-    // Rings sit on the button's hover/pressed fill (stylesheet.css, 8% / 12%), so they follow it.
-    const buttonInk = scheme.isDark ? 0xe5e1e6 : 0x222226;
-    css += rule(taskbar('.andromeda-taskbar-overflow:hover'), {'-overflow-ring-color': hover(taskbarSurface, buttonInk)});
-    css += rule(taskbar('.andromeda-taskbar-overflow:active'), {'-overflow-ring-color': pressed(taskbarSurface, buttonInk)});
     css += rule('.andromeda-taskbar-menu .andromeda-taskbar-overflow-content',
         {'background-color': 'transparent', 'color': ink.text});
     const previews = '.andromeda-taskbar-previews.andromeda-taskbar-previews';
@@ -1962,6 +2003,10 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         previewPart('.andromeda-taskbar-window-close:focus'),
         {'background-color': hex(c.error), 'color': hex(c.onError)});
     css += rule(taskbar('.andromeda-taskbar-indicator'), {'background-color': hex(c.tertiary)});
+    css += rule(windowStyle('.andromeda-taskbar-launch-ring'), {'color': hex(c.tertiary)});
+    css += rule(windowStyle('.andromeda-taskbar-launch-ring-titled'), {'color': hex(c.primary)});
+    css += rule('.andromeda-launch-card, .andromeda-launch-card.andromeda-launch-card-light',
+        {'background-color': hex(appPageColor(c, scheme.isDark))});
     css += rule(taskbar('.andromeda-taskbar-indicator.andromeda-taskbar-minimized'),
         {'background-color': hex(c.outline)});
     css += rule(windowStyle(`${windowButton} ${indicator}`), {'background-color': hex(c.outline)});
@@ -1982,8 +2027,6 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         'background-color': 'transparent',
     });
     for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
-        css += rule(taskbar(`.andromeda-taskbar-app:${state}`),
-            {'background-color': rgba(c.onSurface, alpha)});
         // Spec 108: the desk pill's collapsed layer and its arrows' circles.
         css += rule(`${taskbar(`.andromeda-taskbar-desk-pill:${state} .andromeda-taskbar-desk-hover`)}, ${
             taskbar(`.andromeda-taskbar-desk-arrow:${state}`)}`, {'background-color': rgba(c.onSurface, alpha)});
@@ -2023,7 +2066,8 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': rgba(c.onSecondaryContainer, 0.08)});
     css += rule(`${glanceOpen}:active, ${glanceOpen}:active:hover, ${glanceOpen}:active:focus`,
         {'background-color': rgba(c.onSecondaryContainer, 0.12)});
-    css += rule(`${calendarPanel} .chromeos-calendar-glance-ring`, {'color': hex(c.primary)});
+    css += rule(`${calendarPanel} .chromeos-calendar-glance-ring, ${calendarPanel} .chromeos-calendar-glance-flight`,
+        {'color': hex(c.primary)});
     const glanceJoin = '.chromeos-glance-join.chromeos-glance-join.chromeos-glance-join';
     css += rule(glanceJoin, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule(`${glanceJoin}:hover, ${glanceJoin}:focus`,
@@ -2032,6 +2076,8 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule(`${calendarPanel} .chromeos-calendar-secondary, ${calendarPanel} .calendar .calendar-day-heading`, {
         'color': ink.textVariant,
     });
+    css += glassInkRule(['.chromeos-calendar-secondary', '.calendar .calendar-day-heading'].map(selector =>
+        `.andromeda-glass${calendarPanel} ${selector}`).join(', '), ink);
     css += rule(`${calendarPanel} .chromeos-calendar-divider, ${calendarPanel} .chromeos-calendar-column-divider`,
         {'background-color': ink.divider});
     css += rule(`${calendarPanel} .chromeos-calendar-open`, {'color': hex(c.primary)});
@@ -2169,7 +2215,9 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
             {'background-color': 'transparent'});
         css += rule(parts('.axb35-power-graph'),
             {'color': hex(c.primary), '-axb35-limit-color': rgba(c.onSurfaceVariant, 0.6)});
-        css += rule(parts('.axb35-power-muted', '.axb35-power-reading-unit', '.axb35-power-hint-icon'), {'color': ink.textVariant});
+        const muted = ['.axb35-power-muted', '.axb35-power-reading-unit', '.axb35-power-hint-icon'];
+        css += rule(parts(...muted), {'color': ink.textVariant});
+        css += glassInkRule(muted.map(selector => `${menu}.andromeda-glass ${selector}`).join(', '), ink);
         css += rule(parts(active), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
         css += rule(parts(`${active} .axb35-power-mode-icon`),
             {'background-color': rgba(c.onPrimary, 0.2), 'color': hex(c.onPrimary)});
@@ -2192,8 +2240,10 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += rule(`${selected} > .popup-menu-icon`, {'background-color': rgba(c.onPrimary, 0.16)});
         css += rule(`${row} .axb35-power-qs-subtitle`, {'color': rgba(argbOf(ink.text), 0.82)});
         css += rule(`${selected} .axb35-power-qs-subtitle`, {'color': rgba(c.onPrimary, 0.82)});
-        css += rule(`${details} .chromeos-details-subtitle, ${details} .axb35-power-qs-hint .axb35-power-muted, ` +
-            `${details} .axb35-power-qs-hint-icon`, {'color': ink.textVariant});
+        const secondary = ['.chromeos-details-subtitle', '.axb35-power-qs-hint .axb35-power-muted',
+            '.axb35-power-qs-hint-icon'].map(selector => `${details} ${selector}`);
+        css += rule(secondary.join(', '), {'color': ink.textVariant});
+        css += glassInkRule(secondary.map(selector => `.andromeda-glass-ink ${selector}`).join(', '), ink);
         css += rule(`${details} .axb35-power-qs-hint`, {'color': ink.text});
         const highContrast = '.axb35-power-high-contrast';
         css += rule([`${details}${highContrast} .chromeos-details-subtitle`,
@@ -2220,9 +2270,11 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
     css += rule('.chromeos-details-divider', {'background-color': ink.divider});
     css += rule('.chromeos-details .chromeos-details-stop:stopped', {'border-color': ink.outline});
-    css += rule('.chromeos-details .chromeos-details-subtitle, .chromeos-details .chromeos-details-context, ' +
-        '.chromeos-details .bt-menu-placeholder, .chromeos-details .device-subtitle, .chromeos-details .subtitle, ' +
-        '.chromeos-details .chromeos-details-password-title', {'color': ink.textVariant});
+    const detailsSecondary = ['.chromeos-details-subtitle', '.chromeos-details-context', '.bt-menu-placeholder',
+        '.device-subtitle', '.subtitle', '.chromeos-details-password-title'];
+    css += rule(detailsSecondary.map(selector => `.chromeos-details ${selector}`).join(', '), {'color': ink.textVariant});
+    css += glassInkRule([...detailsSecondary.map(selector => `.andromeda-glass-ink .chromeos-details ${selector}`),
+        '.andromeda-glass-ink .chromeos-details-share .chromeos-details-subtitle'].join(', '), ink);
     css += rule('.chromeos-details-entry:checked, .chromeos-details-entry.chromeos-details-connected, .chromeos-details-scan-segment',
         {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule('.chromeos-details .chromeos-details-entry:checked, ' +
@@ -2250,6 +2302,9 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule('.andromeda-quick-share-card, .andromeda-quick-share-tile', {'background-color': hex(tile), 'color': ink.text});
     css += rule('.andromeda-quick-share-avatar', {'background-color': hex(avatarFill), 'color': hex(c.onPrimaryContainer)});
     css += rule('.andromeda-quick-share-status, .andromeda-quick-share-helper', {'color': ink.textVariant});
+    css += glassInkRule('.andromeda-glass-ink .andromeda-quick-share-status, .andromeda-glass-ink .andromeda-quick-share-helper', ink);
+    css += glassInkRule('.andromeda-glass-ink .andromeda-qs-edit-entry-label, .andromeda-glass-ink .chromeos-details-apps-empty, ' +
+        '.andromeda-taskbar-menu.andromeda-drawer-sort-menu .andromeda-glass .andromeda-drawer-sort-hint', ink);
     css += rule('.andromeda-quick-share-segment', {'border-color': ink.outline, 'color': ink.text});
     css += rule('.andromeda-quick-share-segment:checked',
         {'background-color': hex(checkedSegmentFill), 'color': hex(c.onSecondaryContainer)});
@@ -2280,6 +2335,8 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule('.chromeos-osd-slider-rest, .chromeos-osd-segment, .chromeos-osd-night-light',
         {'background-color': hex(tile), 'color': ink.text});
+    css += rule('.chromeos-osd-slider-fill:muted, .chromeos-osd-slider-thumb:muted',
+        {'background-color': mutedTrack(tile, c.onSurface)});
     css += rule('.andromeda-dictation-circle, .andromeda-dictation-bar',
         {'background-color': hex(tile), 'color': ink.text});
     css += rule('.andromeda-dictation:live .andromeda-dictation-circle, .andromeda-dictation:live .andromeda-dictation-bar',
@@ -2287,11 +2344,6 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule('.andromeda-dictation-subtitle', {'color': ink.textVariant});
     css += rule('.andromeda-desk-switcher-ring', {'border-color': hex(c.primary)});
     css += rule('.andromeda-desk-switcher-pill', {'background-color': hex(tile)});
-    for (const [suffix, colors] of [['', dark], ['.chromeos-status-bar-light', light]]) {
-        const checked = '.andromeda-desk-label .andromeda-desk-label-name:checked';
-        css += rule(`#panel${suffix} ${checked}, .andromeda-secondary-bar-surface${suffix} .panel-button${checked}`,
-            {'background-color': hex(colors.primaryContainer), 'color': hex(colors.onPrimaryContainer)});
-    }
     const deskMenu = '.popup-menu-content.andromeda-desk-label-menu.andromeda-desk-label-menu.andromeda-desk-label-menu';
     const deskSwitcher = '.workspace-switcher.andromeda-desk-switcher.andromeda-desk-switcher.andromeda-desk-switcher';
     const deskSurfaces = [deskMenu, deskSwitcher];
@@ -2379,7 +2431,7 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule(`${divider} .andromeda-split-divider-veil`,
         {'background-color': hex(c.surfaceContainer), 'border-radius': '15px'});
     css += rule('.chromeos-osd-slider-icon', {'color': hex(c.onPrimary)});
-    css += rule('.chromeos-osd-slider-icon.chromeos-qs-slider-icon-rest', {'color': ink.text});
+    css += rule('.chromeos-osd-slider-icon:muted, .chromeos-osd-slider-icon.chromeos-qs-slider-icon-rest', {'color': ink.text});
     css += rule('.chromeos-osd-sound-circle', {'background-color': hex(c.surfaceContainerHighest)});
     css += rule('.chromeos-osd-sound:hover .chromeos-osd-sound-circle, .chromeos-osd-sound:focus .chromeos-osd-sound-circle',
         {'background-color': hex(layer(c.surfaceContainerHighest, c.onSurface, 0.08))});
@@ -2393,8 +2445,9 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule(`${ddcMenu} .chromeos-qs-slider-rest`,
         {'background-color': scheme.isDark ? panel : layer(c.surfaceContainerHigh, panel, 0.45)});
     css += rule('.chromeos-qs-slider-fill:muted, .chromeos-qs-slider-thumb:muted',
-        {'background-color': hex(c.primary)});
+        {'background-color': mutedTrack(tile, c.onSurface)});
     css += rule('.quick-slider .chromeos-qs-slider .icon-button.flat', {'color': hex(c.onPrimary)});
+    css += rule('.quick-slider .chromeos-qs-slider .icon-button.flat:muted', {'color': ink.text});
     css += rule('.quick-slider .chromeos-qs-slider .icon-button.flat:hover, ' +
         '.quick-slider .chromeos-qs-slider .icon-button.flat:focus',
     {'background-color': rgba(c.onPrimary, 0.12)});
@@ -2559,9 +2612,6 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         'background-color': hex(light.onSurface), 'color': '#ffffff',
     });
     css += rule('.chromeos-media-progress', {'color': '#ffffff'});
-    css += rule('.popup-menu-content.chromeos-clipboard-card, .popup-menu-content.chromeos-tote-menu', {
-        'background-color': panel, 'color': ink.text,
-    });
     const nudgeCard = '.andromeda-nudge-card';
     css += rule(nudgeCard, {'background-color': panel, 'color': hex(c.onSurface)});
     css += rule(`${nudgeCard} .andromeda-nudge-card-icon`,
@@ -2570,50 +2620,94 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule(`${nudgeCard} .andromeda-nudge-card-button`, {'color': hex(c.primary)});
     css += rule(`${nudgeCard} .andromeda-nudge-card-button:hover`,
         {'background-color': rgba(c.primary, 0.08)});
-    for (const selector of ['.chromeos-clipboard-row', '.chromeos-clipboard-clear', '.chromeos-tote-row']) {
-        css += rule(selector, {'color': ink.text, 'background-color': hex(tile)});
-        const dragHover = selector === '.chromeos-tote-row' ? `, ${selector}:drag-hover` : '';
-        css += rule(`${selector}:hover, ${selector}:focus${dragHover}`, {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
-        css += rule(`${selector}:active`, {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+    const clipboardText = argbOf(ink.text);
+    const detailsIcon = '.chromeos-details-header .chromeos-details-icon';
+    css += rule(detailsIcon, {'color': ink.text, 'background-color': 'transparent'});
+    css += rule(`${detailsIcon}:hover, ${detailsIcon}:focus`, {'background-color': rgba(c.onSurface, 0.08)});
+    css += rule(`${detailsIcon}:active`, {'background-color': rgba(c.onSurface, 0.12)});
+
+    for (const prefix of ['', '.andromeda-menus-light ']) {
+        const part = name => `${prefix}.andromeda-clipboard-panel .andromeda-clipboard-${name}`;
+        const row = part('row');
+        const action = part('action');
+        const pin = part('pin');
+        const numbered = [part('number'), part('newest')];
+        const containers = ['lead', 'number', 'newest'];
+        css += rule(`${row}, ${part('empty')}`, {'background-color': tile, color: ink.text});
+        css += rule([...containers, 'empty-icon'].map(part).join(', '), {'background-color': hex(iconContainer)});
+        css += rule([...numbered, part('detail'), part('empty-detail'), part('group-title')].join(', '),
+            {color: ink.textVariant});
+        css += glassInkRule(`${prefix}.andromeda-glass .andromeda-clipboard-group-title`, ink);
+        css += rule(`${row}:selected, ${action}:focus, ${pin}:focus`, {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+        for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
+            const fill = tileLayer(tile, c.onSurface, scheme, alpha);
+            const states = state === 'hover' ? [`${row}:hover`, `${row}:highlighted`] : [`${row}:active`];
+            const strip = state === 'hover' ? `${row}:actions` : `${row}:active:actions`;
+            css += rule([...states, `${strip} .andromeda-clipboard-actions`].join(', '), {'background-color': fill});
+            css += rule(states.flatMap(selector => containers.map(name => `${selector} .andromeda-clipboard-${name}`)).join(', '),
+                {'background-color': state === 'hover' ? hover(iconContainer, ink.text) : pressed(iconContainer, ink.text)});
+            const fade = `${strip} .andromeda-clipboard-fade`;
+            const transparent = rgba(argbOf(fill), 0);
+            css += rule(fade, {'background-gradient-start': transparent, 'background-gradient-end': fill});
+            css += rule(`${fade}:rtl`, {'background-gradient-start': fill, 'background-gradient-end': transparent});
+            const buttons = state === 'hover'
+                ? `${action}:hover, ${pin}:hover, ${action}:focus, ${pin}:focus`
+                : `${action}:active, ${pin}:active`;
+            css += rule(buttons, {'background-color': rgba(clipboardText, alpha)});
+        }
     }
-    const newest = '.chromeos-clipboard-row.chromeos-clipboard-newest';
-    css += rule(newest, {'color': hex(c.onPrimary), 'background-color': hex(c.primary)});
-    css += rule(`${newest}:hover, ${newest}:focus`, {'background-color': hover(c.primary, c.onPrimary)});
-    css += rule(`${newest}:active`, {'background-color': pressed(c.primary, c.onPrimary)});
-    css += rule('.chromeos-clipboard-hint', {'background-color': rgba(c.onPrimary, 0.22)});
-    css += rule('.chromeos-clipboard-subtitle, .chromeos-clipboard-empty, .chromeos-tote-prompt, .chromeos-tote-download-status',
-        {'color': ink.textVariant});
-    css += rule('.chromeos-tote-download-status.chromeos-tote-download-error', {'color': hex(c.error)});
-    css += rule('.chromeos-tote-download-track', {'background-color': rgba(argbOf(ink.text), 0.16)});
+    css += rule('.andromeda-round-pin StIcon', {'background-color': hex(c.primary), color: hex(c.onPrimary)});
+    const stashText = argbOf(ink.text);
+    const stashOutline = rgba(stashText, scheme.isDark ? 0.14 : 0.18);
+    const stashFocus = `inset 0 0 0 2px ${hex(c.primary)}`;
+    for (const prefix of ['', '.andromeda-menus-light ']) {
+        const row = `${prefix}.chromeos-tote-row`;
+        const icon = '.chromeos-tote-file-icon';
+        const rowStates = [':hover', ':focus', ':drag-hover'];
+        const capture = `${prefix}.chromeos-tote-capture`;
+        const outline = `${prefix}.chromeos-tote-outline`;
+        const menu = `${prefix}.popup-menu-content.chromeos-tote-item-menu`;
+        const entry = `${prefix}.chromeos-tote-item-menu .popup-menu-item.chromeos-tote-item-action`;
+        const action = `${capture} .chromeos-tote-action`;
+        const pin = `${action}.chromeos-tote-active-pin`;
+        const downloadAction = `${prefix}.chromeos-tote-download-action`;
+        const fileAction = `${row} .chromeos-tote-action`;
+        css += rule(`${row}, ${capture}`, {'background-color': hex(tile), color: ink.text});
+        css += rule(rowStates.map(state => row + state).join(', '),
+            {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+        css += rule(pressStates.map(state => row + state).join(', '),
+            {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+        const toteSecondary = ['heading', 'hint', 'detail', 'download-status'].map(name => `.chromeos-tote-${name}`);
+        css += rule(toteSecondary.map(name => prefix + name).join(', '), {color: ink.textVariant});
+        css += glassInkRule(toteSecondary.map(name => `${prefix}.andromeda-glass ${name}`).join(', '), ink);
+        css += rule(`${prefix}.chromeos-tote-download-status.chromeos-tote-download-error`, {color: hex(c.error)});
+        css += rule(`${prefix}.chromeos-tote-download-track`, {'background-color': rgba(stashText, 0.16)});
+        css += rule(`${prefix}.chromeos-tote-download-fill`, {'background-color': hex(c.primary)});
+        css += rule(`${prefix}${icon}`, {'background-color': hex(iconContainer), color: ink.text});
+        css += rule(rowStates.map(state => `${row}${state} ${icon}`).join(', '),
+            {'background-color': hover(iconContainer, ink.text)});
+        css += rule(pressStates.map(state => `${row}${state} ${icon}`).join(', '),
+            {'background-color': pressed(iconContainer, ink.text)});
+        css += rule(`${prefix}.chromeos-tote-age`, {'background-color': rgba(argbOf(panel), 0.90), color: ink.text});
+        css += rule(outline, {'border-color': stashOutline});
+        css += rule(`${capture}:focus .chromeos-tote-outline`, {'border-color': hex(c.primary)});
+        css += rule(menu, {'background-color': scheme.isDark ? hover(iconContainer, ink.text) : hex(iconContainer),
+            'border-color': stashOutline, color: ink.text});
+        css += rule(`${prefix}.chromeos-tote-item-menu .popup-separator-menu-item-separator`,
+            {'background-color': stashOutline});
+        css += rule(action, {'background-color': panel, 'border-color': stashOutline, color: ink.text});
+        css += rule(pin, {'background-color': hex(c.primary), color: hex(c.onPrimary)});
+        for (const [states, alpha] of [[[':hover', ':focus', ':selected'], 0.08], [pressStates, 0.12]]) {
+            for (const [target, fill, text] of [[entry, null, stashText], [fileAction, null, stashText],
+                [downloadAction, null, stashText], [action, panel, stashText], [pin, c.primary, c.onPrimary]]) {
+                css += rule(states.map(state => target + state).join(', '),
+                    {'background-color': fill === null ? rgba(text, alpha) : layer(fill, text, alpha)});
+            }
+        }
+        css += rule(`${row}:focus, ${action}:focus, ` +
+            `${fileAction}:focus, ${downloadAction}:focus, ${entry}:focus`, {'box-shadow': stashFocus});
+    }
     css += rule('.chromeos-tote-download-tile', {'background-color': hex(tile), 'color': ink.text});
-    for (const [selector, foreground] of [
-        ['.chromeos-popup-header-button', c.onSurface],
-        ['.chromeos-details-header .chromeos-details-icon', c.onSurface],
-        ['.chromeos-clipboard-action', c.onSurface],
-        ['.chromeos-tote-download-action', c.onSurface],
-        ['.chromeos-clipboard-newest .chromeos-clipboard-action', c.onPrimary],
-    ]) {
-        css += rule(selector, {'color': foreground === c.onSurface ? ink.text : hex(foreground), 'background-color': 'transparent'});
-        css += rule(`${selector}:hover, ${selector}:focus`, {'background-color': rgba(foreground, 0.08)});
-        css += rule(`${selector}:active`, {'background-color': rgba(foreground, 0.12)});
-    }
-    const capturePin = '.chromeos-tote-pin.chromeos-tote-capture-pin';
-    for (const [selector, background, foreground] of [
-        ['.chromeos-tote-pin', iconContainer, c.onSurface],
-        ['.chromeos-tote-pin.chromeos-tote-pinned', c.primary, c.onPrimary],
-        [capturePin, tile, c.onSurface],
-        [`${capturePin}.chromeos-tote-pinned`, c.primary, c.onPrimary],
-    ]) {
-        css += rule(selector, {'color': foreground === c.onSurface ? ink.text : hex(foreground), 'background-color': hex(background)});
-        const tileBased = selector === capturePin;
-        css += rule(`${selector}:hover, ${selector}:focus`,
-            {'background-color': tileBased ? tileLayer(tile, foreground, scheme, 0.08) : hover(background, foreground)});
-        css += rule(`${selector}:active`,
-            {'background-color': tileBased ? tileLayer(tile, foreground, scheme, 0.12) : pressed(background, foreground)});
-    }
-    css += rule('.chromeos-clipboard-newest .chromeos-tote-pin', {
-        'color': hex(c.onPrimary), 'background-color': rgba(c.onPrimary, 0.22),
-    });
     css += rule('.quick-insert-sheet', {'background-color': hex(panel), 'color': ink.text});
     css += rule('.quick-insert-more-menu.quick-insert-more-menu .popup-menu-content.popup-menu-content',
         {'background-color': hex(c.surfaceContainer), 'color': ink.text});
@@ -2633,6 +2727,11 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     const snippetEdit = '.quick-insert-sheet .quick-insert-row.selected .quick-insert-snippet-edit';
     css += rule(`${snippetField}, ${snippetName}:hover, ${snippetName}:focus`,
         {'background-color': rgba(argbOf(tile), 0.72)});
+    css += rule('.quick-insert-rewrite-field', {'background-color': rgba(argbOf(tile), 0.72), color: ink.text});
+    css += rule('.quick-insert-rewrite-preview', {color: ink.textVariant});
+    css += rule('.high-contrast .quick-insert-rewrite-field', {'box-shadow': `inset 0 0 0 1px ${ink.textVariant}`});
+    css += rule('.high-contrast .quick-insert-row.quick-insert-rewrite-choice:focus',
+        {'box-shadow': `inset 0 0 0 2px ${hex(c.onPrimary)}`});
     css += rule(`${snippetEntry}, ${snippetEntry}:hover, ${snippetEntry}:focus`, {
         'color': ink.text, 'caret-color': ink.text,
         'selection-background-color': hex(c.primary), 'selected-color': hex(c.onPrimary),
@@ -2689,6 +2788,8 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += focusRule('.andromeda-focus-row, .andromeda-focus-tonal', {'background-color': tile, 'color': ink.text});
     css += focusRule('.andromeda-focus-option-icon', {'background-color': iconContainer, 'color': ink.text});
     css += focusRule('.andromeda-focus-secondary, .andromeda-focus-dial-caption', {'color': ink.textVariant});
+    css += focusRule('.andromeda-glass .andromeda-focus-secondary, .andromeda-glass .andromeda-focus-dial-caption',
+        {'color': layer(ink.textVariant, ink.text, 0.7)});
     css += focusRule('.andromeda-focus-entry, .andromeda-focus-minutes, .andromeda-focus-unit',
         {'color': hex(c.onPrimary)});
     css += focusRule('.andromeda-focus-entry', {'caret-color': hex(c.onPrimary),
@@ -2722,12 +2823,16 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     return css;
 }
 
+function appPageColor(c, isDark) {
+    return isDark ? c.surfaceContainerHigh : c.surfaceBright;
+}
+
 // libadwaita (1.6+) reads its palette from CSS variables, and GTK 4.20+ understands
 // prefers-color-scheme, so one file covers light and dark apps. Dark drops the page to
 // surfaceContainerHigh and the rail to surfaceContainerLow for stock Adwaita dark lightness.
 // Light keeps Googlebook's surfaceContainer rail and surfaceBright page.
 function adwaitaVariables(c, isDark) {
-    const page = isDark ? c.surfaceContainerHigh : c.surfaceBright;
+    const page = appPageColor(c, isDark);
     const sidebar = isDark ? c.surfaceContainerLow : c.surfaceContainer;
     const secondarySidebar = isDark ? c.surfaceContainer : c.surfaceContainerLow;
     const dialog = isDark ? c.surfaceContainerHighest : c.surfaceContainerHigh;
@@ -2769,21 +2874,42 @@ function adwaitaVariables(c, isDark) {
 }
 
 function gtk4Css(light, dark) {
+    // GTK 4 Chromium samples selection ink from the parent text node. After a High
+    // Contrast switch, the base GTK theme can supply light-theme ink in dark mode.
+    const selection = c => `color-mix(in srgb, ${hex(c.chromiumSelection)} 15%, hsl(from currentColor 0 0 calc(92 - l * 0.75)))`;
     return `/* Generated by Andromeda from the wallpaper; rewritten on every change. */
 :root {
 ${adwaitaVariables(light, false)}
 }
 
-.background.chromium textview.view { background-color: ${hex(light.surfaceContainerHigh)}; }
+window.background.chromium:not(.popup) { background-color: ${hex(light.chromiumToolbar)}; background-image: none; }
+window.background.chromium:not(.popup) > label:not(:disabled):not(.link) { color: ${hex(light.onSurface)}; }
+.background.chromium textview.view { background-color: ${hex(light.chromiumField)}; background-image: none; }
+.background.chromium textview.view text selection { background-color: ${selection(light)}; color: inherit; }
+.background.chromium popover.background.menu contents { background-color: ${hex(light.surfaceBright)}; background-image: none; }
 .background.chromium headerbar { background-color: ${hex(light.chromiumFrame)}; background-image: none; }
+.background.chromium headerbar, .background.chromium headerbar label,
+.background.chromium windowcontrols > button { color: ${hex(light.onSurface)}; }
+.background.chromium windowcontrols > button:backdrop { color: color-mix(in srgb, ${hex(light.onSurface)} 50%, transparent); }
+.background.chromium windowcontrols > button:hover > image { background: color-mix(in srgb, currentColor 8%, transparent); }
+.background.chromium windowcontrols > button:active > image { background: color-mix(in srgb, currentColor 16%, transparent); }
 
 @media (prefers-color-scheme: dark) {
   :root {
 ${adwaitaVariables(dark, true)}
   }
 
-  .background.chromium textview.view { background-color: ${hex(dark.surfaceContainerLow)}; }
+  window.background.chromium:not(.popup) { background-color: ${hex(dark.chromiumToolbar)}; background-image: none; }
+  window.background.chromium:not(.popup) > label:not(:disabled):not(.link) { color: ${hex(dark.onSurface)}; }
+  .background.chromium textview.view { background-color: ${hex(dark.chromiumField)}; background-image: none; }
+  .background.chromium textview.view text selection { background-color: ${selection(dark)}; color: inherit; }
+  .background.chromium popover.background.menu contents { background-color: ${hex(dark.surfaceContainerLow)}; background-image: none; }
   .background.chromium headerbar { background-color: ${hex(dark.chromiumFrame)}; background-image: none; }
+  .background.chromium headerbar, .background.chromium headerbar label,
+  .background.chromium windowcontrols > button { color: ${hex(dark.onSurface)}; }
+  .background.chromium windowcontrols > button:backdrop { color: color-mix(in srgb, ${hex(dark.onSurface)} 50%, transparent); }
+  .background.chromium windowcontrols > button:hover > image { background: color-mix(in srgb, currentColor 8%, transparent); }
+  .background.chromium windowcontrols > button:active > image { background: color-mix(in srgb, currentColor 16%, transparent); }
 }
 `;
 }
@@ -2791,7 +2917,7 @@ ${adwaitaVariables(dark, true)}
 // GTK 3 has no media queries, so it gets the variant the desktop asks for. Adwaita only
 // reads a few of these; adw-gtk3 reads them all.
 function gtk3Css(c, isDark) {
-    const page = isDark ? c.surfaceContainerHigh : c.surfaceBright;
+    const page = appPageColor(c, isDark);
     const sidebar = isDark ? c.surfaceContainerLow : c.surfaceContainer;
     const secondarySidebar = isDark ? c.surfaceContainer : c.surfaceContainerLow;
     const dialog = isDark ? c.surfaceContainerHighest : c.surfaceContainerHigh;
@@ -2823,7 +2949,10 @@ function gtk3Css(c, isDark) {
     return `/* Generated by Andromeda from the wallpaper; rewritten on every change. */
 ${lines.join('\n')}
 
-.background.chromium textview.view { background-color: ${hex(isDark ? c.surfaceContainerLow : c.surfaceContainerHigh)}; }
+window.background.chromium:not(.popup) { background-color: ${hex(c.chromiumToolbar)}; background-image: none; }
+.background.chromium textview.view { background-color: ${hex(c.chromiumField)}; background-image: none; }
+.background.chromium textview.view text selection { background-color: ${hex(c.chromiumSelection)}; color: ${hex(c.onSurface)}; }
+.background.chromium menu.chromium { background-color: ${hex(isDark ? sidebar : page)}; background-image: none; }
 .background.chromium headerbar { background-color: ${hex(c.chromiumFrame)}; background-image: none; }
 `;
 }
@@ -2834,6 +2963,8 @@ export class DynamicColorFeature {
     constructor(extension, settings) {
         this._extension = extension;
         this._settings = settings;
+        this._accentPortal = new AccentPortal();
+        this._accentPortalRequested = false;
         this._preparedSets = new Map();
         this._readyThemes = new Map();
         this._themeStamps = new WeakMap();
@@ -2844,6 +2975,7 @@ export class DynamicColorFeature {
         this._shellSlice = null;
         this._shellReload = null;
         this._setThemePatch = null;
+        this._collectCancel = null;
     }
 
     enable() {
@@ -2862,6 +2994,7 @@ export class DynamicColorFeature {
             this._exportMode = Main.sessionMode.currentMode;
             this._background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
             this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+            this._wmPreferences = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
             if (isUserSession(Main.sessionMode)) {
                 this._repairAppMotion();
                 this._prepareReloadIconTheme();
@@ -2919,6 +3052,7 @@ export class DynamicColorFeature {
                 this._queueApply();
                 this._queueChromiumReload();
             }, 'changed::gtk-theme', () => this._queueApply(), this);
+            this._wmPreferences.connectObject('changed::button-layout', () => this._queueApply(), this);
             this._settings.connectObject(
                 'changed::dynamic-color-source', () => this._queueApply(),
                 'changed::dynamic-color-custom-hue', () => this._queueApply(),
@@ -2926,7 +3060,13 @@ export class DynamicColorFeature {
                 'changed::dynamic-color-shell-style', () => this._queueApply(),
                 'changed::dynamic-color-apps-style', () => this._queueApply(),
                 'changed::dynamic-color-contrast', () => this._queueApply(),
-                'changed::dynamic-color-apps', () => this._queueApply(),
+                'changed::dynamic-color-apps', () => {
+                    if (!this._settings.get_boolean('dynamic-color-apps')) {
+                        this._stopAccentPortal();
+                        endApplyWaits();
+                    }
+                    this._queueApply();
+                },
                 'changed::app-window-shape', () => this._queueApply(),
                 'changed::dynamic-color-light-overview', () => this._queueApply(), this);
             Main.layoutManager.connectObject('monitors-changed', () => this._queueApply(), this);
@@ -3341,8 +3481,20 @@ export class DynamicColorFeature {
                 this._interface.get_string('gtk-theme').toLowerCase().includes('dark'),
         };
         inputs.windowShape = inputs.apps && this._settings.get_boolean('app-window-shape');
+        const {left, right} = buttonSide.sides(this._wmPreferences.get_string('button-layout'));
+        inputs.leftButtons = left;
+        inputs.rightButtons = right;
         if (!inputs.apps)
             await this._removeApps();
+        else if (!this._greeter && !this._extension._shuttingDown && !this._accentPortalRequested) {
+            this._accentPortalRequested = true;
+            const installed = await installAccentPortalFiles().catch(e => {
+                this._accentPortalRequested = false;
+                console.warn(`andromeda: can't install the accent portal files: ${e.message}`);
+            });
+            if (installed && this._accentPortalRequested && !this._extension._shuttingDown)
+                this._accentPortal.start();
+        }
         if (!this._current(inputs))
             return;
         if (inputs.seed === null) {
@@ -3884,6 +4036,15 @@ export class DynamicColorFeature {
         }));
     }
 
+    // A replaced or prepared theme holds about 14 MB of parsed CSS until a collection its small JS wrapper never triggers.
+    // The pacer waits for a quiet stage.
+    _queueCollect() {
+        if (!this._enabled || this._collectCancel)
+            return;
+        this._collectCancel = this._extension._features.get('gc-pacing')?.pacer?.collectAtIdle(
+            () => true, () => { this._collectCancel = null; }) ?? null;
+    }
+
     _queueRuntimePrune() {
         if (!this._enabled || this._runtimePruneQueued)
             return;
@@ -4062,7 +4223,13 @@ export class DynamicColorFeature {
                 const defaultStamp = shellSheetStamp(set.shell);
                 if (this._validatedDefaults.get(variant) === defaultStamp)
                     break;
-                new St.Theme().load_stylesheet(set.shell);
+                const check = new St.Theme();
+                try {
+                    check.load_stylesheet(set.shell);
+                } finally {
+                    // No theme node uses this off-stage validation sheet.
+                    check.unload_stylesheet(set.shell);
+                }
                 this._validatedDefaults.set(variant, defaultStamp);
                 yield;
             }
@@ -4173,12 +4340,27 @@ export class DynamicColorFeature {
                     if (!theme)
                         return false;
                 } else {
-                    theme = new St.Theme({application_stylesheet: prev.application_stylesheet, default_stylesheet: defaultSheet});
-                    for (const sheet of this._shellThemeSheets(prev, null, ownSheet)) {
-                        try {
-                            theme.load_stylesheet(sheet);
-                        } catch (e) {
-                            console.warn(`andromeda: can't restore stylesheet ${sheet.get_basename()}: ${e.message}`);
+                    const sheets = this._shellThemeSheets(prev, null, ownSheet);
+                    // Reuse the live theme to skip a 46 ms, 10 MB parse whose result was discarded at every startup.
+                    if (prev !== this._installedTheme && defaultSheet.equal(prev.default_stylesheet) &&
+                        this._sameSheets(sheets, prev.get_custom_stylesheets()) && sheets.every(sheet => {
+                            try {
+                                const info = sheet.query_info('standard::type,access::can-read', Gio.FileQueryInfoFlags.NONE, null);
+                                return info.get_file_type() === Gio.FileType.REGULAR &&
+                                    (sheet.has_uri_scheme('resource') || info.get_attribute_boolean('access::can-read'));
+                            } catch {
+                                return false;
+                            }
+                        })) {
+                        theme = prev;
+                    } else {
+                        theme = new St.Theme({application_stylesheet: prev.application_stylesheet, default_stylesheet: defaultSheet});
+                        for (const sheet of sheets) {
+                            try {
+                                theme.load_stylesheet(sheet);
+                            } catch (e) {
+                                console.warn(`andromeda: can't restore stylesheet ${sheet.get_basename()}: ${e.message}`);
+                            }
                         }
                     }
                 }
@@ -4197,6 +4379,7 @@ export class DynamicColorFeature {
             if (!sameForeign) {
                 this._themeContext.set_theme(theme);
                 dynamicColorStats.themeSwaps++;
+                this._queueCollect();
             }
             setShellVariant(set ? set.data.variant === 'light' : null);
             this._setLightOverview(set?.data.lightOverview ?? false);
@@ -4299,6 +4482,7 @@ export class DynamicColorFeature {
             const light = buildScheme(seed, false, prepared.shellStyle, prepared.contrast, wallpaperKey);
             const dark = buildScheme(seed, true, prepared.shellStyle, prepared.contrast, wallpaperKey);
             const generated = await this._buildShell(isLight ? light : dark, light.roles, dark.roles, prepared);
+            this._queueCollect();
             if (!generated || !this._current(inputs))
                 return;
             set = await this._writeShellSet(generated, prepared);
@@ -4324,6 +4508,7 @@ export class DynamicColorFeature {
         this._readyThemes.clear();
         const sheets = live.get_custom_stylesheets();
         const theme = await this._compileShellTheme(live, set, prepared);
+        this._queueCollect();
         const stamps = theme && this._themeStamps.get(theme);
         if (stamps && this._current(inputs) && !cancellable.is_cancelled() && this._themeContext.get_theme() === live &&
             this._sameSheets(live.get_custom_stylesheets(), sheets))
@@ -4345,13 +4530,14 @@ export class DynamicColorFeature {
     }
 
     async _applyApps(light, dark, inputs) {
-        if (this._greeter)
+        if (this._greeter || !this._current(inputs))
             return;
-        const {gtk3Dark, windowShape} = inputs;
+        const primary = Hct.fromInt(light.primary);
+        const {gtk3Dark, windowShape, leftButtons, rightButtons} = inputs;
         const [gtk4, gtk3] = this._gtkDirs();
         const styles = [
-            [gtk4, gtk4Css(light, dark), gtk4WindowCss],
-            [gtk3, gtk3Css(gtk3Dark ? dark : light, gtk3Dark), () => gtk3WindowCss(gtk3Dark)],
+            [gtk4, gtk4Css(light, dark), () => gtk4WindowCss({leftButtons, rightButtons})],
+            [gtk3, gtk3Css(gtk3Dark ? dark : light, gtk3Dark), () => gtk3WindowCss(gtk3Dark, {leftButtons, rightButtons})],
         ];
         let gtk4Changed = false;
         try {
@@ -4360,12 +4546,15 @@ export class DynamicColorFeature {
                     return;
                 if (await writeText(dir.get_child(GTK_FILE), css) && dir === gtk4)
                     gtk4Changed = true;
-                const restoreFile = dir.get_child(RESTORE_FILE);
                 const windowFile = dir.get_child(WINDOW_FILE);
-                if (windowShape && await writeText(restoreFile, restoreGlyphSvg()) && dir === gtk4)
-                    gtk4Changed = true;
-                if (windowShape && await writeText(windowFile, windowCss()) && dir === gtk4)
-                    gtk4Changed = true;
+                if (windowShape) {
+                    for (const name of WINDOW_GLYPH_FILES) {
+                        if (await writeText(dir.get_child(name), windowGlyphSvg(name)) && dir === gtk4)
+                            gtk4Changed = true;
+                    }
+                    if (await writeText(windowFile, windowCss()) && dir === gtk4)
+                        gtk4Changed = true;
+                }
                 const gtkCss = dir.get_child('gtk.css');
                 const {text, etag} = await readTextWithEtag(gtkCss);
                 if (!this._current(inputs))
@@ -4377,10 +4566,12 @@ export class DynamicColorFeature {
                 const wanted = current ? `${block}\n${current}` : block;
                 if (wanted !== text && await writeText(gtkCss, wanted, etag) && dir === gtk4)
                     gtk4Changed = true;
-                if (!windowShape && await deleteFile(windowFile) && dir === gtk4)
-                    gtk4Changed = true;
-                if (!windowShape && await deleteFile(restoreFile) && dir === gtk4)
-                    gtk4Changed = true;
+                if (!windowShape) {
+                    for (const name of [WINDOW_FILE, ...WINDOW_GLYPH_FILES]) {
+                        if (await deleteFile(dir.get_child(name)) && dir === gtk4)
+                            gtk4Changed = true;
+                    }
+                }
                 for (const name of LEGACY_GTK_FILES) {
                     const legacy = dir.get_child(name);
                     await deleteFile(legacy);
@@ -4389,14 +4580,14 @@ export class DynamicColorFeature {
         } catch (e) {
             console.error(`andromeda: can't write the app color theme: ${e.message}`);
         } finally {
-            const accent = nearestAccent(light.primary);
-            const iconsChanged = this._current(inputs) && await this._applyAppIcons(inputs, accent);
+            const iconsChanged = this._current(inputs) && await this._applyAppIcons(inputs, nearestAccent(primary),
+                primary.chroma < MIN_ACCENT_CHROMA ? SLATE_ACCENT : light.primary);
             if (gtk4Changed || iconsChanged)
                 this._reloadRunningApps({gtk4Changed, iconsChanged});
         }
     }
 
-    async _applyAppIcons(inputs, accent) {
+    async _applyAppIcons(inputs, accent, portalColor) {
         const canRescan = () => this._enabled && !this._extension._shuttingDown;
         let appIconsChanged = false;
         let foldersChanged = false;
@@ -4410,7 +4601,7 @@ export class DynamicColorFeature {
             console.error(`andromeda: can't write the Adwaita icon overlay: ${e.message}`);
         }
         if (this._current(inputs) && canRescan())
-            await this._queueAppReach(accent);
+            await this._queueAppReach(accent, this._accentPortal.announcement(portalColor));
         const iconsChanged = appIconsChanged || foldersChanged;
         // The GTK alias is hidden from St, including when the flip is deferred until unlock.
         if (iconsChanged)
@@ -4469,7 +4660,7 @@ export class DynamicColorFeature {
         const settings = this._motionSettings ??= getAppMotionSettings();
         const key = 'reduced-motion';
         // Keep a journal from a blocked restore available for the next repair.
-        const motion = settings && !this._settings.get_string('app-reload-motion') ? {diverged: false} : null;
+        const motion = settings && !this._settings.get_string('app-reload-motion') ? {diverged: false, stopWatch: null} : null;
         const reload = this._appReload = {motion, schemeOnly: false, iconsChanged};
         let ownChange = false;
         let flipped = false;
@@ -4481,18 +4672,15 @@ export class DynamicColorFeature {
                 else if (!motion.diverged) {
                     motion.diverged = true;
                     this._settings.reset('app-reload-motion');
-                    Gio.Settings.sync();
                 }
             }, this);
             // Read the key with the handler connected so Gio emits changes.
             motion.temporary = settings.get_string(key) === 'reduce' ? 'no-preference' : 'reduce';
             motion.before = settings.get_user_value(key);
-            // Finish writing the journal before changing the user's preference.
-            const journal = JSON.stringify({before: motion.before?.print(true) ?? null, temporary: motion.temporary});
-            if (this._settings.set_string('app-reload-motion', journal)) {
-                Gio.Settings.sync();
-                journalWritten = this._settings.get_string('app-reload-motion') === journal;
-            }
+            // dconf stores one process's writes in order, so the journal is on disk before the user's preference changes,
+            // and stays there until the preference is restored. Gio.Settings.sync() would block Shell until dconf answers.
+            journalWritten = this._settings.set_string('app-reload-motion',
+                JSON.stringify({before: motion.before?.print(true) ?? null, temporary: motion.temporary}));
             if (journalWritten && this._appReload === reload && !motion.diverged) {
                 holdReducedMotion();
                 ownChange = true;
@@ -4515,11 +4703,21 @@ export class DynamicColorFeature {
                 this._finishAppReload(reload);
             return;
         }
+        // dconf merges writes it hasn't sent yet. A restore before the flip is stored would cancel it, and apps would
+        // keep their old colors. Give up after 5 s.
+        reload.gtk4Changed = gtk4Changed;
+        motion.stopWatch = whenStored(this._settings, () => this._queueAppMotionRestore(reload, 150));
+        this._queueAppMotionRestore(reload, motion.stopWatch ? 5000 : 150);
+    }
+
+    _queueAppMotionRestore(reload, ms) {
+        if (this._appReloadId)
+            GLib.source_remove(this._appReloadId);
         // Let queued GSettings notifications mark the motion setting as diverged first.
-        this._appReloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 150, () => {
+        this._appReloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, ms, () => {
             this._appReloadId = 0;
             this._restoreAppMotion(reload);
-            if (gtk4Changed || iconsChanged)
+            if (reload.gtk4Changed || reload.iconsChanged)
                 this._reloadIconTheme(reload);
             else
                 this._finishAppReload(reload);
@@ -4532,6 +4730,7 @@ export class DynamicColorFeature {
         if (!motion)
             return;
         reload.motion = null;
+        motion.stopWatch?.();
         const settings = this._motionSettings;
         const key = 'reduced-motion';
         settings.disconnectObject(this);
@@ -4543,13 +4742,13 @@ export class DynamicColorFeature {
                     settings.set_value(key, motion.before);
                 else
                     settings.reset(key);
-                Gio.Settings.sync();
                 if (settings.get_user_value(key)?.deep_unpack() === motion.temporary) {
                     console.warn('andromeda: could not restore reduced motion after an app reload');
                     return;
                 }
             }
             this._settings.reset('app-reload-motion');
+            this._holdAppReload(reload);
         } finally {
             releaseReducedMotion();
         }
@@ -4631,18 +4830,60 @@ export class DynamicColorFeature {
         }
     }
 
+    // A reload lasts until dconf has stored its restore. It would merge a restore it hasn't sent with the next flip.
+    _holdAppReload(reload) {
+        const stop = whenStored(this._settings, () => this._releaseAppReload(reload));
+        if (!stop)
+            return;
+        reload.hold = {stop, finished: false, id: GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 5000, () => {
+            reload.hold.id = 0;
+            this._releaseAppReload(reload);
+            return GLib.SOURCE_REMOVE;
+        })};
+    }
+
+    _releaseAppReload(reload) {
+        const {hold} = reload;
+        if (!hold)
+            return;
+        reload.hold = null;
+        hold.stop();
+        if (hold.id)
+            GLib.source_remove(hold.id);
+        if (hold.finished)
+            this._finishAppReload(reload);
+    }
+
     _finishAppReload(reload) {
         if (this._appReload !== reload)
             return;
+        if (reload.hold) {
+            reload.hold.finished = true;
+            return;
+        }
         this._appReload = null;
         this._resumeAppReload();
     }
 
-    async _removeApps(generation = this._extension._loadGeneration) {
+    _stopAccentPortal() {
+        if (!this._accentPortalRequested)
+            return;
+        this._accentPortalRequested = false;
+        const name = this._interface.get_string('accent-color');
+        this._accentPortal.stop(name === 'brown' ? UBUNTU_BROWN : DESKTOP_ACCENTS.find(([accent]) => accent === name)?.[2],
+            () => expectSettingsAnswer(this._interface, name));
+    }
+
+    async _removeApps(generation = this._extension._loadGeneration, removePortalFiles = true) {
         if (this._greeter)
             return;
+        this._stopAccentPortal();
+        if (removePortalFiles)
+            await removeAccentPortalFiles()
+                .catch(e => console.warn(`andromeda: can't remove the accent portal files: ${e.message}`));
         await this._queueAppReach(null);
         const [gtk4, gtk3] = this._gtkDirs();
+        const appFiles = [GTK_FILE, WINDOW_FILE, ...WINDOW_GLYPH_FILES];
         let gtk4Changed = false;
         for (const dir of [gtk4, gtk3]) {
             try {
@@ -4655,9 +4896,8 @@ export class DynamicColorFeature {
                     if (changed && dir === gtk4)
                         gtk4Changed = true;
                 }
-                for (const name of [GTK_FILE, WINDOW_FILE, RESTORE_FILE, ...LEGACY_GTK_FILES]) {
-                    if (await deleteFile(dir.get_child(name)) && dir === gtk4 &&
-                        (name === GTK_FILE || name === WINDOW_FILE || name === RESTORE_FILE))
+                for (const name of [...appFiles, ...LEGACY_GTK_FILES]) {
+                    if (await deleteFile(dir.get_child(name)) && dir === gtk4 && appFiles.includes(name))
                         gtk4Changed = true;
                 }
             } catch (e) {
@@ -4680,18 +4920,34 @@ export class DynamicColorFeature {
             await this._extension._reloadRestoredAppIcons(this._interface, generation);
     }
 
-    _queueAppReach(accent) {
+    // `portal` sends the wallpaper's exact color to apps. The write does it after journaling the themes, because
+    // Ubuntu Settings answers it with a theme change.
+    _queueAppReach(accent, portal = null) {
         if (this._greeter)
             return Promise.resolve();
         const settings = this._interface;
-        this._appReachWrite = this._trackWork(appReachWrites = appReachWrites
-            .then(() => syncAppReach(settings, accent))
-            .catch(e => console.error(`andromeda: can't update app theme reach: ${e.message}`)));
-        return this._appReachWrite;
+        // A restore doesn't sit out the wait of an apply queued before it: a sign-out could come first.
+        let wait = null;
+        if (accent === null)
+            endApplyWaits();
+        else
+            wait = queueApplyWait();
+        // A write can end with a wait for Ubuntu Settings. Later writes queue behind it; the caller goes on.
+        return new Promise(resolve => {
+            this._appReachWrite = this._trackWork(appReachWrites = appReachWrites
+                .then(() => syncAppReach(settings, accent, this._settings, resolve, wait, portal))
+                .catch(e => console.error(`andromeda: can't update app theme reach: ${e.message}`))
+                .then(resolve));
+        });
     }
 
     disable() {
+        const shuttingDown = this._extension._shuttingDown;
+        const apps = this._settings.get_boolean('dynamic-color-apps');
         this._enabled = false;
+        this._stopAccentPortal();
+        this._collectCancel?.();
+        this._collectCancel = null;
         const patch = this._setThemePatch;
         if (patch) {
             patch.feature = null;
@@ -4703,7 +4959,6 @@ export class DynamicColorFeature {
             this._setThemePatch = null;
         }
         this._readyThemes.clear();
-        const shuttingDown = this._extension._shuttingDown;
         setDynamicShell(false, !this._greeter && shuttingDown);
         if (this._greeter || shuttingDown)
             setShellVariant(null);
@@ -4720,8 +4975,10 @@ export class DynamicColorFeature {
         if (this._appReloadId)
             GLib.source_remove(this._appReloadId);
         this._appReloadId = 0;
-        if (reload)
+        if (reload) {
             this._restoreAppMotion(reload);
+            this._releaseAppReload(reload);
+        }
         reload?.iconTheme?.cancel();
         this._motionSettings = null;
         this._greeterThemePending = false;
@@ -4760,6 +5017,8 @@ export class DynamicColorFeature {
         this._loginManager?.disconnectObject(this);
         this._loginManager = null;
         this._interface?.disconnectObject(this);
+        if (!this._greeter)
+            this._wmPreferences.disconnectObject(this);
         this._settings?.disconnectObject(this);
         St.Settings.get().disconnectObject(this);
         Main.sessionMode.disconnectObject(this);
@@ -4796,6 +5055,9 @@ export class DynamicColorFeature {
         this._validatedDefaults.clear();
         this._verifiedShellSets.clear();
         this._unusableShellSets.clear();
+        // An apply queued behind another one's wait for Ubuntu Settings would hold up the removal below.
+        if (!this._greeter)
+            endApplyWaits();
         // Serialize teardown with in-flight writes and the next instance's enable.
         const interfaceSettings = this._interface;
         const generation = this._extension._loadGeneration;
@@ -4809,8 +5071,8 @@ export class DynamicColorFeature {
                 }
             }
             if (!this._greeter) {
-                await this._removeApps(generation);
-                await removeReloadIconTheme(interfaceSettings);
+                await this._removeApps(generation, !shuttingDown || !apps);
+                await removeReloadIconTheme(interfaceSettings, this._settings);
             }
         }).catch(e => console.warn(`andromeda: can't remove dynamic color files: ${e.message}`)));
     }

@@ -5,7 +5,6 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {io} from '../../lib/appColors.js';
-import {PromotionPreferences} from '../../lib/promotionPreferences.js';
 import {PublishPreferences} from '../../lib/publishPreferences.js';
 import {DEVELOPER_MODE_KEY, UpdatesPreferences} from '../../lib/updatePreferences.js';
 
@@ -45,29 +44,27 @@ const working = GLib.dir_make_tmp('andromeda-update-prefs-XXXXXX');
 const installed = runningBuild || 'a'.repeat(40);
 const target = 'b'.repeat(40);
 const write = (path, value) => GLib.file_set_contents(path, JSON.stringify(value));
-const state = (phase, more = {}) => write(`${stateDirectory}/state.json`, {schema: 1, phase,
-    channel: 'stable', installed, target, changes: ['A <raw> subject'], logTail: ['Last line'], ...more});
+const state = (phase, more = {}) => {
+    const channel = settings.get_string('update-channel');
+    const branch = channel === 'branch' ? settings.get_string('update-branch') || 'master' : null;
+    write(`${stateDirectory}/state.json`, {schema: 1, phase, channel, branch,
+        installed, target, changes: ['A <raw> subject'], logTail: ['Last line'], ...more});
+};
 write(`${working}/build-info.json`, {commit: installed});
-settings.set_string('update-channel', 'dev');
 state('idle');
 const updates = new UpdatesPreferences(working, settings, {'version-name': '1.0 Beta'});
 const publisher = new PublishPreferences(working, settings);
-const promotion = new PromotionPreferences(settings, Promise.resolve(false));
 page.add(updates.group);
 page.add(publisher.group);
-page.add(promotion.group);
 window.connect('close-request', () => {
     updates.destroy();
     publisher.destroy();
-    promotion.destroy();
     return false;
 });
 
 try {
     window.present();
     await updates.ready;
-    await promotion.ready;
-    assert(!promotion.group.visible, 'Nightly controls stay hidden without Dev access');
     assert(updates.group.title === 'Updates', 'Updates group opens with the fake worker');
     const updateRow = id => updates.rows.find(row => row.id === id)?.widget;
     const title = () => updateRow('update-status')?.title;
@@ -81,23 +78,28 @@ try {
     const auto = updateRow('update-auto-check');
     auto.active = false;
     assert(!settings.get_boolean('update-auto-check'), 'R1 auto-check setting binds both ways');
+    assert(!updateRow('update-channel') && !updateRow('update-branch'), 'R1 hides the channel choice while Dev is the only channel');
+    updates.channelChoice = true;
+    settings.set_string('update-channel', 'stable');
+    await waitFor(() => !updates.checking, 'Public beta check did not settle');
     updates.devAccess = false;
     updates._render();
     let channel = updateRow('update-channel');
-    assert(channel.model.get_n_items() === 1 && channel.selected === 0, 'R1 selects Public beta for a legacy Dev setting');
-    assert(settings.get_string('update-channel') === 'dev', 'R1 preserves the stored Dev setting');
+    assert(channel.model.get_n_items() === 1 && channel.selected === 0, 'R1 shows only Public beta without access');
     updates.devAccess = true;
     updates._render();
     channel = updateRow('update-channel');
     assert(channel.model.get_n_items() === 2, 'R1 exposes Dev with access');
     channel.selected = 1;
+    await waitFor(() => updateRow('update-branch')?.sensitive, 'Channel check did not settle');
     const branch = updateRow('update-branch');
     assert(branch.text === 'master', 'Dev defaults to master');
     branch.text = 'topic/test-updates';
     branch.emit('entry-activated');
     await waitFor(() => settings.get_string('update-branch') === 'topic/test-updates', 'Branch did not apply');
     assert(settings.get_string('update-branch') === 'topic/test-updates', 'branch is saved after Git validation');
-    state('idle', {channel: 'branch', error: 'github-auth'});
+    await waitFor(() => updateRow('update-branch')?.sensitive, 'Branch check did not settle');
+    state('idle', {error: 'github-auth'});
     await waitFor(() => updateRow('github-auth'), 'R6 auth banner');
     state('available');
     await waitFor(() => title() === 'Update available' && updateRow('changes'), 'R2 available and changes');
@@ -118,8 +120,8 @@ try {
         'Ready to install keeps Check Now');
     write(`${working}/build-info.json`, {commit: target});
     state('installed', {installed: target});
-    await waitFor(() => title() === 'Update installed' && updateRow('running')?.subtitle.includes(installed.slice(0, 7)) &&
-        updateRow('installed')?.subtitle.includes(target.slice(0, 7)), 'R4 shows distinct running and installed commits');
+    await waitFor(() => title() === 'Update installed' && updateRow('running')?.subtitle.endsWith(` · ${installed.slice(0, 9)}</tt>`) &&
+        updateRow('installed')?.subtitle.endsWith(` · ${target.slice(0, 9)}</tt>`), 'R4 shows distinct running and installed commits');
 
     // Publishing is tested with a checkout and a file-only remote.
     const remote = `${working}/remote.git`;

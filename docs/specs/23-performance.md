@@ -670,3 +670,428 @@ Forking the updater worker took about 28 ms of the roughly 69 ms spent enabling 
 The updater now initializes on a three-second, low-priority timeout. Preferences can read the running
 build over D-Bus immediately. Disabling removes the pending timeout or cancels initialization if it
 already started.
+
+## Rev — The next overview is built while idle (2026-12-11, round 6 A1)
+
+Stock destroys the overview's workspace views on hide and builds them all again inside the next open, before the
+first frame can paint. Andromeda adds its thumbnails, names, cards and headers in the same frame. All of it is known
+before the user asks, so it is built ahead:
+
+- After the overview has hidden, and once after startup, `WorkspacesDisplay._updateWorkspacesViews()` and the
+  thumbnails run while input is idle, then their styles are resolved. The next open (gesture, key, hot corner or snap
+  assist) uses those views as they are and only re-syncs their stacking.
+- **Same result.** A prebuilt tree equals a fresh one actor for actor. Anything that would change it (windows created,
+  closed, minimized or moved, desks added, removed, reordered, renamed or switched, monitors, workspaces only on the
+  primary, scale, text scale) drops it, and an open before the rebuild builds as stock does.
+- Invalidation detaches the old actors from the stage and live maps and disconnects their window and desk listeners.
+  The same idle queue destroys one card, view or strip per turn before building again, so only one retired tree can
+  wait. Opening immediately builds fresh and leaves cleanup paused until hide. Lock and disable drain it synchronously.
+- **Idle only.** It uses the style warm-up's gates: one second without input, no timers or polling, and never in
+  fullscreen, at startup, while locked, under a modal, or during a gesture. Work is split into short slices; opening
+  before it finishes completes the rest at once, never twice. A burst of window changes causes one rebuild.
+- `disable()` destroys prebuilt views, and no window handler outlives them. Stock still destroys the views on hide.
+- Budget: the main-thread time to the first overview frame falls by at least a third in a same-shell comparison, and
+  the extra memory of an idle Shell with 3 desks and 12 windows stays under 10 MB.
+
+## Rev — A desk switch builds only the desks it crosses (2026-12-11, round 6 A3)
+
+Every desk switch built a window group, a desktop clone and a status bar scrim for every desk. It now builds the
+contiguous range from the desk it leaves to the desk it goes to, including the position a running switch or swipe is
+resumed from, as stock does. Touchpad swipes can go anywhere, so they keep building all of them. Wallpaper motion,
+windows moved along, the wall and the final desk look the same. Proof: groups built per switch = desks crossed + 1.
+
+## Rev — Drawer search keeps the rows it built (2026-12-11, round 6 B1)
+
+Every drawer search built its result rows inside the first key's handler and destroyed them when they stopped matching
+or the search ended: 18 rows and about 200 widgets for the first letter of each search, a few more on later letters.
+Each new widget also makes Mutter repaint the whole screen for that frame.
+
+- Rows for apps, settings, Quick Settings, launchers, windows and web searches are kept when they leave the results,
+  and come back when they match again. Section headers and groups are kept too. The rows a search always starts with are
+  built while input is idle after login.
+- What the user sees doesn't change: same order, content, focus, hover, animation, keyboard path and accessibility tree.
+  A kept row is as fresh as a new one when it returns (names, icons, running dots, toggle states, window titles).
+- At most 64 rows are kept; the least recently used goes first. Rows for closed windows go when the search ends. All go on
+  a scale, theme or text size change that would build them differently, and in disable().
+- Proof: typing a word a second time builds 0 rows and 0 icon plates, and the 2nd to 4th letters repaint less than half
+  the screen.
+
+## Rev — Skip unchanged top bar restyles (2026-12-11)
+
+Toggling `#panel:overview` skips battery and status gap syncs when the battery height and foreground,
+icon lookup inputs and preferred width metrics stay the same. Each sync saves plain values because St
+disposes the old theme nodes on a theme change. An active charging chip still follows the panel and
+indicator allocations.
+
+## Rev — The drawer measures its caption height once per style (2026-12-11)
+
+App captions keep their two-line height per theme node instead of asking Pango on every layout, and the Large Text
+state is read when it changes. A font change clears the heights. Opening the drawer a second time dropped from 32–36
+font metric lookups to 0.
+
+## Rev — Quick Settings ignores writes that change nothing (2026-12-11)
+
+Stock rewrites a tile's title, subtitle and state with the same values many times. The tile editor's setters now skip a
+value that both the record and the tile already hold. Twenty same-value subtitle writes queued 20 re-applies and now
+queue none; a real change still queues one.
+
+## Rev — The taskbar's input gate leaves its buttons' styles alone (2026-12-11)
+
+Turning the taskbar's input off and on no longer adds and removes `:insensitive` on every button, because nothing in
+that state is meant to look disabled. One off-and-on cycle dropped from 100 style changes to 0.
+
+## Rev — The timezone's city is looked up once (2026-12-11)
+
+The sky source stops its walk of the location database at cities, without visiting their weather stations, and keeps the
+answer per timezone. A first lookup of America/New_York visits 7,693 places instead of 11,348, a repeat visits none, and
+the city found is the same for the 41 timezones compared.
+
+## Rev — Desk switch scrims paint one column (2026-12-11)
+
+The top bar scrims of a desk switch only vary from top to bottom, so each is drawn one logical px wide and stretched to
+the monitor. At scale 1.667 a switch paints 1,120 px of scrim instead of 1,720,320, with the same pixels on screen.
+
+## Rev — Bluetooth updates pass only when a listed device changed (2026-12-11)
+
+A scan makes stock rebuild its Bluetooth rows and icon for every unpaired device it hears. The client now passes
+`devices-changed` on only when the adapter, the power state or a paired, trusted or connected device changed, at the same
+moment and in the same order as stock; removing a listed device always lets the next one through. The first
+update after enabling always passes. Fifty updates with no change reached listeners 50 times and now reach them 0 times.
+The scan animation still hears every update, before the filter, so a late name of an unpaired device keeps it running.
+
+## Rev — Waiting for a frame redraws one pixel (2026-12-11)
+
+Code that only needs the next `after-paint` asks `lib/frameKick.js` for one pixel on each monitor instead of redrawing
+the stage. It is not the waiting actor's own redraw, because Mutter skips the paint when that actor is off screen,
+clipped or empty. One pass through Quick Settings, a details page, the drawer and its search made 23–29 full redraws from
+these places and now makes 0; the flows take the same time.
+Closing Quick Settings repaints 276,763 px in its first frame instead of 1,474,560.
+
+## Rev — Raising a menu that is already on top does nothing (2026-12-11)
+
+Stock raises a menu to the top of uiGroup on every open, and the plain last child (2026-12-09) then went back above it,
+which redrew the whole stage. A raised widget now goes to just below that child, which Clutter skips when it is already
+there; plain actors still go above it. Opening a menu again dropped from 1 change of uiGroup's last child to 0, and the
+order after a raise is the same for every widget in uiGroup. If another extension already overrides
+that method on uiGroup, the shortcut stays off.
+
+## Rev — Panel menus reuse their reveal buffer (2026-12-12, round 7)
+
+Opening and closing Quick Settings each allocated about 5.5 MB for the reveal, sometimes taking 5–28 ms of kernel
+time in the first frame. The last two menus to settle keep their buffers with both reveal effects disabled.
+The next reveal repaints into the same buffer if its size and scale still match. Destroying the menu or disabling
+the feature releases the pair.
+
+## Rev — Settled shadows replay their paint nodes (2026-12-12, round 7)
+
+On the stage, a shadow keeps its paint nodes per target color state while its other inputs stay the same.
+In the two-layer host test a repeat paint creates 0 shadow nodes and adds 0 rectangles, down from 2 and 18.
+It still draws all 18 rectangles and keeps both atlases recent. Offscreen paints get fresh nodes because their
+color transform can differ from the view's.
+Alternating both versions in one shell, a full-stage frame went from 5.5 to 4.6 ms of CPU time on the desktop and from 6.4 to 5.6 ms in the overview.
+
+## Rev — Desktop drops use a small shared buffer (2026-12-12, round 7)
+
+The transparent desktop drop window mapped 14.7 MB of shared memory into Shell at 2560 × 1600.
+Its GTK surface now stays at 120 × 120 logical px (56 KiB per Cairo buffer at scale 1, 225 KiB at scale 2).
+Only the actor scales to the desktop, including during a drag (spec 31 Rev 45).
+
+## Rev — The image helper encodes the login cover (2026-12-12, round 7)
+
+On a wallpaper change the helper sends Shell a quality-92 JPEG (typically 1–3 MB) in place of about 36 MB of
+monitor-sized pixels. The shared and per-user exports reuse those bytes. Shell still handles both atomic writes
+and encodes the cover itself only when the helper is unavailable. Covers of 14 JXL, WebP, SVG, PNG
+and JPEG wallpapers are byte-identical to the old ones. Three alternating runs of four wallpaper changes left Shell at
+542–558 MB, against 592–675 MB before.
+
+## Rev — Menu shadows are built while idle (2026-12-12)
+
+The first Quick Settings open built its shadow texture (radius 36) inside its first paint, 55–60 ms at scale 1.667. The
+date menu needs another one (radius 28), which was only ready because the desktop menu prepares it too.
+`lib/shadowPreparation.js` now builds both in idle slices after login and again when the display scale changes; its
+preparations run one after the other. High contrast draws no shadows, so nothing is prepared while it is on.
+Above a total scale of 2 nothing is prepared, because all the prepared textures together would no longer fit the cache.
+Shadow textures built during those opens, with the desktop menu off: 0 at 1, 1.667 and 2 (`perfRound7Small`).
+
+## Rev — The first Alt+Tab and window preview have their shadows ready (2026-12-12)
+
+The first Alt+Tab popup built its own shadow texture in a paint (blur 40, radius 28; 56 ms at 1.667), and so did the first
+taskbar window preview (blur 50, radius 20; 53 ms). Both are now prepared while idle: 2 -> 0 built while opening, checked by
+the `alt-tab` and `taskbar-hover` scenarios of `PROBE_MODE=interaction-perf`.
+At 1.667 the two take 1.37 MB of texture memory from login instead of from first use.
+
+## Rev — Opening a top bar menu lays out only the bar first (2026-12-12)
+
+Opening a menu restyles its button (`:active`), which voids the button's allocation, and the NaN guard in
+`lib/windowMenuAnchor.js` then forced a layout of the whole stage before the normal one. It can't simply be skipped: Mutter
+lays out the newest queued actor first, so the menu would read its button's old place, 40 px off when a button grows by 40 px
+in the same moment. The guard now lays out only the top bar. Forced stage layouts per open of Quick Settings, clipboard,
+notifications and focus: 1 -> 0, with the menus in the same place within 0.5 px. The date menu never forced one.
+Buttons never allocated and sources outside the bar still force the full layout.
+
+## Rev — No theme is parsed only to be thrown away (2026-12-12)
+
+At startup the raw fallback built a whole `St.Theme` equal to the live one and dropped it again (46 ms, about 10 MB). It now
+keeps the live theme when its default and custom sheets are the same files and each is still a readable file. Otherwise it
+builds a new one as before, which skips the unreadable sheets. One difference: a third-party sheet whose content broke after
+GNOME loaded it keeps its loaded rules until the next reload, because only its readability is checked.
+The check that a generated sheet parses uses a theme that is never shown; its sheet is now unloaded right after the check.
+Sheets of a theme that was ever on the stage are never unloaded.
+
+## Rev — One idle collection after a theme change (2026-12-12)
+
+A replaced or prepared theme stays in memory until the next garbage collection, which an idle Shell may not run for minutes.
+Dynamic color now asks `lib/gcPacer.js` for one collection at the next quiet moment after it swaps or prepares a theme. Only
+one request is open at a time, and disabling the feature cancels it. Requests that wait for the same quiet moment, such as
+this one and the overview's, now share one collection instead of pausing once each.
+
+These three memory changes together, at 1.667 (before -> after):
+- At rest after 30 s, median of 7 runs each: 479 -> 447 MB RSS, 337 -> 314 MB anonymous.
+- After 20 wallpaper changes 2.5 s apart, 2 runs each: 820 and 691 -> 585 and 590 MB RSS; peak 1221 and 912 -> 850 and 841 MB.
+- A light/dark switch takes as long as before within the noise (about 0.5 s to the new theme).
+
+## Rev — An unchanged slideshow is parsed once (2026-12-12)
+
+The desktop menu parsed a time-of-day wallpaper's XML again after every wallpaper change. It now keeps each parsed slideshow
+and parses again only when the file's etag, size, inode or change time differs. Requests for the same file share one running
+parse. A failed, empty or cancelled parse is not kept, and a file without an etag is always read again.
+
+## Rev — Round 7 as a whole (2026-12-12)
+
+Quiet runs at 1.667, before -> after, stock GNOME in parentheses:
+- First open, median of 6 profiled pairs: Quick Settings 180 -> 118 ms, first taskbar preview 20 -> 14 ms. The first date
+  menu, drawer and overview opens stay within the noise.
+- Repeated opens, median of 3 rounds, are unchanged: Quick Settings 19 -> 18 ms (8), Alt+Tab press 16 -> 15 (13), closing the
+  overview 16 -> 15 (6), and from an idle clock 11 -> 11 (5).
+- Memory at rest, median of 3 runs: 500 -> 434 MB RSS, 359 -> 307 MB anonymous (249 and 129).
+- After a light and a dark switch, median of 4 runs: 692 -> 482 MB RSS, in the same time.
+
+## Rev — The top bar turns black while the overview closes, not after (2026-12-13)
+
+User: "initial jitter in the animation going from transparent to black" on a trackpad swipe from the overview to a
+maximized window. The bar stayed transparent while `Main.overview.visible` was true, so its 200 ms fade to black started on
+`hidden`. Stock tears the overview down in that same main-loop step, and the bar's ink class can change there too, which
+restyles every widget in the bar. Stock GNOME starts its own panel change on `hiding`, together with the closing motion.
+
+- The fill follows where the overview is going: it uses `Main.overview.visibleTarget`, so a bar with a window under it
+  starts to fade on `hiding`, however the overview closes. The duration and easing stay 200 ms EASE_IN_OUT_QUAD.
+- On a monitor in fullscreen the bar shows only in the overview. It stays transparent until `hidden`, when the fullscreen
+  window covers it again, so it never turns black in sight or jumps when the overview is reopened.
+- Reopening the overview during the fade reverses it (`showing`), as any other target change does.
+- While the overview is open or opening, the bar stays transparent. A half session (spec 12 Rev 53 item 19) is unchanged.
+- The ink keeps its rule: white on an opaque bar; otherwise the overview's ink while the overview is visible, then the
+  wallpaper's.
+- Check: the unit test covers open, closing, reopened and hidden, with and without a window under the bar. The
+  `overview-swipe-close` scenario of `PROBE_MODE=interaction-perf` records the fill and ink of every painted frame.
+- Measured on the swipe at 2560x1600, 120 Hz and scale 1.667, medians of 16, times from finger lift (before -> after): the
+  fade starts at 337 -> 16 ms and ends at 541 -> 217 ms, with the overview closed at 329 ms in both. The longest frame gap
+  inside the fade is 14.3 -> 11.2 ms. With the light overview on it is unchanged (11.4 -> 11.6 ms).
+- With the light overview on, the ink changes in the first frame of the close instead of the last. That restyle makes the
+  longest gap there 17 -> 28 ms. Changing the ink halfway would put it inside the fade.
+- Owed: the user tries the swipe on the laptop screen, whose variable refresh rate the headless probe doesn't show.
+
+## Rev — The top bar's fade waits for the first painted frame (2026-12-13)
+
+On a plain maximize or restore, the first frame after the window changes size can take 20 to 60 ms, and longer under load.
+The fade's clock already ran during that frame, so the next one jumped ahead, by 15 to 31 percent of the fill in 3 of 6
+probe actions and to the end under heavy load.
+
+- A new fade is created at once, but its clock starts after the next paint of a view that shows the bar. The bar asks for
+  that paint itself.
+- If no paint comes within 100 ms, the wait ends and the clock starts anyway. On a monitor that isn't drawing, the fade runs
+  when drawing resumes, as before; nothing shows the bar until then.
+- A target that flips back while the fade waits drops it: nothing has moved yet. Flips during a running fade reverse it as before.
+- Immediate changes (animations off, reduced motion, fullscreen, unmapped bar), a removed bar and `disable()` drop the wait, too.
+- Duration and easing don't change.
+- Check: unit tests for each point above. `PROBE_MODE=interaction-perf` with
+  `PERF_SCENARIOS=window-maximize,overview-swipe-close` records the fill of every painted frame. It only records, because
+  timings depend on load. Between two frames `g` ms apart, the curve moves the fill by at most `1 - 4 * (0.5 - g / 400)^2`
+  (0.08 at 120 Hz, 0.16 at 60 Hz); a step more than 0.03 above that is a jump.
+- Measured 2026-12-13 on a quiet machine, 10 actions of each kind per build: the fade jumped at its first step in 4 of 20
+  maximize and restore actions before (by 0.09 to 0.32) and in none of 20 after. A slow frame in the middle of a fade still
+  makes a step: one jump in each build, and the fade also ran on through frame gaps of 65 to 159 ms (one before, three
+  after). Two of those three and the one before came at the last restore of a run, with 3 to 5 ms of Shell work per frame;
+  the cause is not known.
+- The cost is about one frame: after a swipe the fade starts at 28 ms instead of 16 (medians). On maximize and restore it
+  ends about 40 ms before the window's own animation instead of 50, and at worst 31 ms after it.
+
+## Rev — A resizing popup frees its old textures at once (2026-12-13)
+
+A shadow replays its paint nodes only when it paints straight to the screen, so it compared the paint context's framebuffer with
+the view's. An open panel menu is painted offscreen, with a new texture at every size. The comparison wrapped each one in JS,
+which kept it until the next garbage collection. Expanding and collapsing a notification group once added 100 to 130 MB of
+graphics memory, in versions 39 to 41. The GC pacer can hold a collection back for 20 to 30 s in use and 300 s without
+input, so an unattended test shell grew to 10 GB.
+
+- Before it asks for the framebuffer, a shadow looks from its own actor up to the stage for an opacity override. Clutter sets
+  one on every actor it paints into an offscreen or for a clone. Those paints take the path without replay and never see the framebuffer.
+- Shadows painted straight to the screen replay as before, with the exact framebuffer check still in place.
+- Check: `tools/soft-shadow-test.js` fails if a redirected paint asks for the framebuffer, with the override on the shadow's
+  own actor (255 and 0) or on an ancestor.
+- Measured at 2560x1600 and scale 1.667, with a group of 10 text cards, five expand and collapse rounds without a collection
+  and two shells per build: graphics memory grew by 517 to 643 MB before and by 59 to 92 MB after.
+  Ten rounds in a row: 945 and 1,040 MB before, 70 and 74 MB after.
+- Cost: the lookup takes 0.04 to 0.08 ms of CPU time per full redraw (3 or 4 shadows, 30 to 36 parents). Switching between both versions
+  in one shell, the median redraw was about 0.1 ms slower with it (2.2 to 2.5 ms in all, two shells). Every settled
+  shadow still replayed: 6 replays and no rebuilt node per redraw in both versions, on the desktop, in the tray and in Quick Settings.
+- Compare builds inside one shell. Medians of separate shells differed by up to 0.8 ms for the same code and once showed a loss
+  that wasn't there.
+- Known limit: a monitor recording whose color state differs from the screen's repaints the stage into its own buffer without an
+  override, so a shadow still wraps that buffer. The stream keeps the same 2 to 8 buffers, so this doesn't grow; they're
+  freed at the first collection after the recording. GJS has no call that tells such a paint apart.
+
+## Rev — The app drawer's surface paints without a JS paint function (2026-12-13)
+
+Clutter hands an effect's `paint` a new paint node on every paint. When the effect overrides `vfunc_paint` in JS, GJS wraps that
+node and keeps it until the next garbage collection, with everything the effect adds below it: its offscreen, the texture and
+the pipeline. An effect that gets a new texture on each opening therefore keeps the old ones. The app drawer held about 15 MB
+of graphics memory per opening this way (2560x1600, scale 1.667): 20 openings without a collection added 233 and 337 MB,
+and 21 and 22 MB with the override removed.
+
+- `DrawerSurface` has no `vfunc_paint`. Its other behavior stays.
+- **No zero-size offscreen:** the override skipped a zero-size actor, because Mutter scales by stage size divided by target
+  size. `RevealBounds` always sits directly before the surface and now reports at least 1 x 1 px, so the target is never empty.
+- **Drawer trace:** the paint counters (composites, dirty paints, texture size) move to a subclass in
+  `lib/drawerMotionTrace.js`. The trace puts it in place of the drawer's surface effect while it runs, with the same enabled
+  state and alpha, and puts a plain one back at the end. The recorded fields and their meaning don't change.
+- Check: a host test fails if the class defines a vfunc that receives a paint node, and covers the trace swap. Probe step
+  `drawerMemory` opens the drawer 20 times and reads the Shell's own `drm-total-gtt`: less than 100 MB above the start. It
+  needs at least 2560x1600 pixels, starts over if a collection ran in between, and counts that every motion used the surface.
+- After the change, one shell each at 1.667: 37 MB in 20 openings, against 810 MB for the old code in the same test.
+- `RevealClip` has the same override; see the next revision.
+- Also measured over 10 rounds: 3 MB for `RoundedBoxClip` in the overview, nothing for the notification swipe corners or a desk switch.
+
+## Rev — Quick Settings with a details page frees its old textures (2026-12-13)
+
+User decision: fix it in version 42. Opening Quick Settings, showing a details page and closing again added about 17 MB of
+graphics memory per round until the next garbage collection (20 rounds at 1.667: 337 and 342 MB). At a fractional scale an
+offscreen is drawn at the next whole resource scale, so at 1.667 each of these textures has four pixels per logical one.
+
+- `RevealClip` has no `vfunc_paint`, for the same reason as the drawer's surface. It also used to repaint its source once after
+  unparking, since the content may have changed while the effect was off. Clutter queues that redraw itself when the effect is
+  enabled on a mapped actor and drops it on an unmapped one. In that case the effect queues it when the actor is next mapped.
+  Parking again before that, or removing the effect, cancels it.
+- A finished reveal asked for the effect's texture only to see whether it had painted. It now asks for the target's size, which
+  wraps nothing.
+- The details overlay got a new clip on every opening. A removed effect keeps its last texture for as long as its JS object lives, so
+  each menu now reuses one clip. It starts every reveal with an empty outline and no fades.
+- Not a leak: switching pages with the menu open. The panel has a new size on every frame, and the driver returns freed
+  buffers a few seconds late. Thirty switches level off at 80 to 110 MB and are gone 4 s later without a collection.
+- Check: host tests for the missing vfunc, the refresh after unparking on mapped and unmapped actors, and the reused clip. Probe
+  step `qsDetailsMemory`: 20 rounds, less than 100 MB above the start 4 s later, without a collection in between. The page stays
+  open through every close, and the step fails if a close didn't paint it through the overlay's clip.
+- Measured at 1.667, 20 rounds without a collection, two per build, read 4 s later: 165 and 161 MB before, 0 and 0 MB after.
+  During the rounds the peak was 226 MB before and 62 MB after.
+- First frames, old and new code at 1.667 and 2, for Quick Settings, calendar, notifications and desktop menu: each was opened
+  and closed twice, and its content changed color while it was closed. The new color appeared in the same frame in both
+  builds, and no frame showed the old one.
+
+## Rev — Round 8: first-use probes
+
+`PROBE_HOME` keeps an isolated home across runs and `PROBE_KEYS` overlays the settings reset at startup.
+`PROBE_SHELL_ENV` applies environment assignments to Shell, including the allocator settings in the Round 8 comparison.
+`PERF_FIRST` selects one first-use interaction at `PERF_FIRST_DELAY_MS` after startup-complete (default 30000).
+The probe records actual delays, style counts, search rows built, and observable idle warm-up completions.
+`PERF_SCENARIOS=freshNode` times 300 fresh theme nodes. `probe_report.py --first` groups first-use repetitions across runs.
+
+Reused homes refresh the Andromeda symlink under the home lock. Each run logs the checkout path and commit.
+Shell environment overrides are restricted to the profiling and graphics variables listed in the perf README.
+Quick Settings and calendar record preparation and visible surface paints separately. Search records the text echo
+and the visible results for each exact query, with a 3-second deadline per letter. Fresh-node runs wait for Dynamic
+Color to finish and log the active default stylesheet path and size before sampling.
+
+## Rev — Search rows keep their child styles between letters (2026-12-14, round 8 F1)
+
+In two fresh shells at scale 1.667, typing `s` moved `:first-child` and `:last-child` 86 times and restyled 446
+mapped actors. Extending the query to `se` moved them 14 times, affecting 73 mapped actors. A fresh style took
+245 µs with Andromeda's stylesheet and 59 µs with stock GNOME's.
+
+- The results list, row groups and app grid keep visible, zero-size stops at both ends. Real results are inserted
+  between them. Each stop's actor sets the redundant role so Clutter's accessible keeps its parent and has no
+  focus action.
+- Row margins preserve the 2 px gap using `andromeda-drawer-last`. Both grid stops share column zero with the first
+  physical tile. Animation, keyboard navigation and scrolling work from real actors, and grid columns still follow RTL.
+- New result rows settle the pseudo-classes of their own children while detached. A window row sets its desk pill's
+  visibility first. App tiles already build their icon well and caption together. No new timer or idle is needed.
+- Host tests cover app order and columns, optional leading cards, animation indexes, focus and scroll after results
+  move, and stop reuse and teardown. The manager's `PERF_PSEUDO_COUNT=1` run checks for zero moves on mapped rows on
+  the second letter. Pixel comparisons at scales 1, 1.667 and 2, RTL and Large Text remain pending.
+
+## Rev — Style the first search results while the drawer is closed (2026-12-14, round 8 F2)
+
+After F1, typing `s` 30 seconds after startup at scale 1.667 spent 41 ms in the handler, built eight rows and
+mapped 51 widgets without styles. The entry painted at 73 ms and results appeared at 112 ms. The next letter
+took 6 ms in the handler and 27 ms overall.
+
+- [St 51.1](https://github.com/GNOME/gnome-shell/blob/51.1/src/st/st-widget.c#L438-L523) clears a widget's theme
+  node and its descendants' nodes on every parent change. Even returning to the same group requires a style pass.
+  The parked rows stay attached inside the hidden results list and still count against the 64-row pool.
+- The idle queue builds the fixed web and launcher rows, then up to five apps and three settings for the most
+  common word initial in local names. It builds one row per dispatch and walks the actual headers, groups and
+  rows in the usual 2 ms style slices. The entry, focus and keyboard order stay untouched. Opening cancels the
+  remaining work. The first query refreshes matching rows and removes unused ones before showing the list.
+- Both letters match already indexed local data. Only the transition into search resizes the scroll area, maps
+  results and starts the reveal. Those steps need the current layout and animation state. Window matching still
+  reads the live window list. Remote search keeps its 150 ms debounce and the warm-up sends no query.
+- Host tests cover a full pool, zero builds for the matching initial, a different first query, pausing, opening,
+  invalidation and teardown during styling. Actual style counts and timings still need the fresh-shell comparison.
+  Other initials, windows and provider replies can require additional rows.
+
+## Rev — Round 8 F4 warms the date menu and orders the idle queue
+
+At scale 1.667, a fresh Shell had 84 unstyled widgets at the first date-menu click and took 143 ms to show
+the first visible frame. Stock took 75 ms. Andromeda spent 25 ms in the handler and first painted the mapped
+menu at 57 ms. A fresh widget style took about 245 µs.
+
+- The closed date menu queues its staged popup tree, including the month grid, event rows and Up next card.
+  Grid, content and theme changes requeue the walk. The menu keeps its existing event actors on open when
+  their displayed content matches. Disabling the feature drops the queue entry before restoring the stock menu.
+- Among eligible jobs, Quick Settings styles run first, followed by drawer styles, search rows, date-menu
+  styles and overview prebuild. Quick Settings edit-page construction and styles run last. The queue yields
+  between slices and resumes from signals and the input-idle watch. It pauses for input, startup, modal grabs,
+  the lock screen, fullscreen and the overview. It styles the actors in place while their popup is unmapped.
+- Host tests cover order, interruptions, calendar content and theme changes, and disable and re-enable.
+  Shell targets at 30 s are zero unstyled date-menu widgets at the first click and queue completion within
+  15% of the previous 5.6–6 s. Both targets await runtime measurement.
+
+## Rev — Round 8 M2 lets glibc return freed Shell memory (2026-12-14)
+
+glibc raises its trim and mmap thresholds as Shell runs and retains freed memory. With both fixed at 131072 bytes,
+desktop RSS went from 448.5 to 375.4 MB for Andromeda at rest, from 504 to 402 MB after 20 wallpaper changes,
+and from 263.0 to 232.7 MB for stock Shell at rest. Each result used three runs with 60 s idle.
+
+`50-andromeda-malloc.conf` goes in the `org.gnome.Shell@.service.d/` template directory, which covers Fedora's
+`user` and Ubuntu's `ubuntu` instances. RPM and direct Meson installs use `/usr/lib/systemd/user/`. `install.sh`
+uses `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/` when the system drop-in is absent. The updater's
+`install.sh --build-only` step also prepares the user drop-in. User changes reload the user manager and take effect
+at the next login. At enable, Shell removes each variable whose value is exactly `131072` so launched apps do not inherit it.
+
+Uninstall removes the marked user or direct Meson copy and prunes its drop-in directory if empty. The first update from an older
+version writes the user copy while it builds, so a canceled one leaves it until the next update or uninstall; it only affects memory use. RPM erase and
+rpm-ostree deployment removal drop the packaged copy. Unmarked files and other drop-ins are preserved.
+
+## Rev — Round 8 results (2026-12-14)
+
+Desktop, quiet, five alternating pairs per row (master before round 8 against the round 8 branch), median ms from input to the last
+changed frame. A change ships with a better median and at least 4 of 5 pairs better.
+
+| First use | Delay after login | Before | After | Pairs better |
+|---|---|---|---|---|
+| Search, first letter | 30 s | 158.5 | 81.2 | 5/5 |
+| Search, first letter | 2 s | 173.7 | 112.5 | 5/5 |
+| Search, second letter | 30 s | 38.4 | 30.4 | 4/5 |
+| Search, second letter | 2 s | 36.1 | 29.0 | 5/5 |
+| Calendar | 30 s | 138.2 | 121.4 | 5/5 |
+| Calendar | 2 s | 146.3 | 139.3 | 4/5 |
+
+Untouched and within noise: drawer 112.7 to 115.0 (30 s) and 159.9 to 160.8 (2 s), Quick Settings 124.2 to 123.5 and 201.0 to
+204.3, overview 30.3 to 30.9 and 72.1 to 62.5 (3/5, so not claimed). The first letter restyles 10 actors instead of 438 and
+builds no rows; the calendar has no unstyled actor left at 30 s. Stock at 30 s: calendar 38.0, Quick Settings 39.7, overview 13.9.
+
+- **M2 ships.** Five search runs each, off against on: open 113.7 and 112.8, first letter 80.3 and 79.5, second 29.3 and 29.5.
+  It saves 73 MB at rest. The 1 MB mmap variant saves 42 MB, under the 50 MB gate.
+- **F3 dropped.** `St.ThemeNode.new` can't take a null `inline_style` from GJS, so nodes warmed there never match the real ones.
+- **F5 is the user's call.** At 2 s Quick Settings takes 80 ms longer than at 30 s, the drawer 46, the overview 32. Warming
+  earlier would spend CPU during login.
+- **F6 stops.** A fresh style costs 236 to 250 µs, and 184 µs with half the stylesheet: not enough for trimming selectors (400 µs).
+- **M3 not built.** Dropping the spare theme would save about 17 MB (laptop figure) and delay an unexpected light/dark switch.

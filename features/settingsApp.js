@@ -42,6 +42,7 @@ export class SettingsAppFeature {
         };
         this._original = original;
         this._override = override;
+        // stock: ui/extensionSystem.js ExtensionManager
         manager.openExtensionPrefs = override;
     }
 

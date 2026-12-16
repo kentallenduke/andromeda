@@ -1,6 +1,8 @@
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -9,8 +11,18 @@ import {QuickSlider, SystemIndicator} from 'resource:///org/gnome/shell/ui/quick
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {destroyFromStockParent, isDisposed, stableTree} from '../lib/a11y.js';
-import {DdcBrightness, scaleBrightnesses} from '../lib/ddcBrightness.js';
+import {DdcBrightness, scaleBrightnesses, stepBrightnesses} from '../lib/ddcBrightness.js';
 import {SliderFill, SliderOverlayLayout, SLIDER_THUMB_HEIGHT} from '../lib/slider.js';
+
+// stock: misc/brightnessManager.js SCALE_VALUE_N_STEPS
+const KEY_STEP = 1 / 20;
+// Binding, stock BrightnessManager handler, step, and whether it changes only the current monitor.
+const BRIGHTNESS_KEYS = [
+    ['screen-brightness-up', '_screenBrightnessUp', KEY_STEP, false],
+    ['screen-brightness-down', '_screenBrightnessDown', -KEY_STEP, false],
+    ['screen-brightness-up-monitor', '_screenBrightnessUpCurrentMonitor', KEY_STEP, true],
+    ['screen-brightness-down-monitor', '_screenBrightnessDownCurrentMonitor', -KEY_STEP, true],
+];
 
 function fraction(display) {
     return display.max > 0 ? display.value / display.max : 0;
@@ -156,11 +168,47 @@ export class DdcBrightnessFeature {
         quickSettings.addExternalIndicator(this._indicator, 2);
 
         this._menu.connectObject('open-state-changed', (_menu, open) => {
-            if (open)
+            if (!open)
+                return;
+            // A monitor can start answering long after sign-in. Skip the bus scan when stock has a backlight.
+            if (Main.brightnessManager.globalScale)
                 this._backend.refresh();
+            else
+                this._backend.rescan();
         }, this);
         this._manager.connectObject('monitors-changed', () => this._backend.monitorsChanged(), this);
         this._backend.start();
+
+        for (const [name, stockHandler, step, currentOnly] of BRIGHTNESS_KEYS) {
+            Main.wm.setCustomKeybindingHandler(name, Shell.ActionMode.ALL, () => {
+                if (Main.brightnessManager.globalScale)
+                    Main.brightnessManager[stockHandler]();
+                else
+                    this._stepBrightness(step, currentOnly);
+            });
+        }
+        this._keysBound = true;
+    }
+
+    _stepBrightness(step, currentOnly) {
+        const logicalMonitors = new Map(this._manager.get_logical_monitors().flatMap(logicalMonitor =>
+            logicalMonitor.get_monitors().map(monitor => [monitor.get_connector(), logicalMonitor])));
+        const current = global.backend.get_current_logical_monitor();
+        // An unplugged monitor stays in the list until the hotplug detect finishes.
+        const displays = this._backend.displays.filter(display => display.available &&
+            logicalMonitors.has(display.connector) &&
+            (!currentOnly || logicalMonitors.get(display.connector) === current));
+        if (!displays.length) {
+            this._backend.rescan();
+            return;
+        }
+        const targets = stepBrightnesses(displays.map(fraction), step);
+        const levels = {};
+        displays.forEach((display, i) => {
+            this._backend.setBrightness(display, targets[i]);
+            levels[logicalMonitors.get(display.connector).get_number()] = {level: targets[i]};
+        });
+        Main.osdWindowManager.show(Gio.Icon.new_for_string('display-brightness-symbolic'), null, levels);
     }
 
     _syncStockItem(item) {
@@ -180,6 +228,14 @@ export class DdcBrightnessFeature {
     }
 
     disable() {
+        // Mutter frees the stock JS handlers when they are replaced, so bind them again instead of clearing ours.
+        if (this._keysBound) {
+            for (const [name, stockHandler] of BRIGHTNESS_KEYS) {
+                Main.wm.setCustomKeybindingHandler(name, Shell.ActionMode.ALL,
+                    () => Main.brightnessManager[stockHandler]());
+            }
+        }
+        this._keysBound = false;
         for (const object of [this._menu, this._grid, this._manager, this._stockItem]) {
             if (!isDisposed(object))
                 object.disconnectObject(this);

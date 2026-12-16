@@ -2895,3 +2895,217 @@ another swipe. The overview's, its desk strip's and the app grid's swipes have t
 ### Checks
 Host test `tools/workspace-wall-test.js`; probe `swipeInput`: a stock ModalDialog opened mid-swipe leaves the desk animating back below it, the first desk active, no leftover grab, and the remainder of the
 gesture ignored. At scale 1 and 1.667.
+
+## Rev 75 — The snapped window lands first, then the picker opens (2026-12-11, performance round 6)
+
+Supersedes "same frame" in Rev 53 Part 1 item 1. Opening the picker inside the drop delayed the first frame after the
+release by 55 to 65 ms (stock about 18), so the dragged window hung where it was. The user asked for a snap that
+"reacts instantly", so the two halves of that work are split:
+
+- **Frame 1.** A release, Super+Left/Right, the window menu or the layout picker sends the tile request. Scale and
+  translation put the real window actor at its target half, preserving its stacking order, input and opacity.
+- **Right after that paint** the picker opens without waiting for the client. The actor returns to its normal transform
+  and the picker creates its clone in the overview. If another effect still owns the transform, the picker opens
+  synchronously.
+- In between, everything that cancels a pending picker today still does (another window focused, a desk switch, the window
+  closing, the overview opening for another reason, disable, lock). Canceling the picker leaves a successful tile in
+  place, and a superseded tile cancels the pending picker. Input in that frame goes where it would without the picker.
+- With animations off the picker opens synchronously. Quarters, toggling a tile off and snaps without assist are unchanged.
+- Budget: the first painted frame after a release costs no more than 1.3x stock's, at the same display scale.
+
+## Rev 76 — A slow app still snaps from the overview (user, 2026-12-13)
+
+User: "this needs to be fixed as i've hit this on my desktop several times" (about half-tiling two windows failing while the machine is busy).
+
+A snap from the overview waits 1 s for the app to take its new size (`windowResize.js` `move`). After that `snap()` returned false although the request
+was already sent: "This app can't be split" showed and the split setup ended, and when the app answered, its window moved into the half
+without a tile record, so its floating size was lost. Snaps on the desktop have handled this since spec 73 (`state.tile.awaiting`).
+
+- **A timeout is not a refusal.** If the window's frame is still the frame it had when the tile was requested, `_applyTile` with `zone.snap` remembers
+  the tile with `awaiting` set to that frame, keeps the floating frame and returns true. This covers a drag, the keyboard, a minimized or
+  maximized window, and picking the partner.
+- **While awaiting**: no notice; the split setup stays, with the window drawn at its half (`half.targetFrame`), and the partner can be picked.
+  `syncOverviewSnap` doesn't end the setup for a window whose tile on that side and monitor is awaiting.
+- **Late answer**: a frame that matches the tile adopts it through `_syncWindow`, as on the desktop. Untile then restores the size from before the snap.
+- **In-between frames**: while awaiting, a frame that differs from both doesn't decide anything yet (a maximized window can answer the unmaximize first).
+  Each change restarts a 3 s wait; a match at any time adopts the tile.
+  The same goes at the 1 s limit: if the frame last changed less than 500 ms before it, the app is still working, so the tile is remembered as awaiting
+  instead of refused (VS Code sent 1216x832 before the final 1275x1348 in the reproduction).
+- **Late refusal**: 3 s after the last change with no match, the tile is dropped, and the split setup ends if it is open. No notice that late.
+  The current frame becomes the floating frame, as after any refused size. The wait ends with the tile: a new tile or drag, untile, unmanage, disable.
+- **An app that never answers**: its frame never changes, so no timer runs and the record stays awaiting. `getTile` is null, so there is no divider and
+  nothing to untile. The split setup shows the drawn half until the user picks, cancels or leaves the overview, or the session locks; the window is then
+  still where it was. The record goes when the window closes, is dragged, resized, maximized or tiled again.
+- **Two slow windows**: each has its own record. The partner can be picked while the first is awaiting, and they can answer in either order.
+  Dragging or snapping a window again while it is awaiting supersedes the first request (`state.serial`) and keeps the original floating frame.
+  A frame that answers an earlier, still open request is an in-between frame: while one is owed, the 1 s limit never refuses, it keeps waiting.
+- **The target changes while awaiting** (work area, divider on or off): the new rect is requested at once, with the earlier answer still owed (Rev 77; until then the
+  tile kept its old rect until the app answered). Halves and quarters both follow. The second request waits for a slow app in the same way.
+- **Another monitor**: the frame can match before the window's monitor updates. The tile then awaits the monitor signal.
+- **Unchanged, overview only**: a refusal within 1 s (a frame that changed, is larger than the target in either direction and has been still for 500 ms) still moves the window back and shows the notice. So do windows `canSnap`
+  rejects. The 1 s constant stays.
+
+### Checks
+Host tests `tools/window-tiling-test.js` and `tools/desks-overview-test.js`; probe `overviewSnap` with a client that blocks 1200 ms per resize.
+Cover: a maximized window, an in-between frame, no answer at all, both windows slow in both orders, the same window snapped again while awaiting,
+a secondary monitor, and scale 1.667.
+
+### Model
+One record per window, `state.request`: target rect and monitor, the last frame seen and when it changed, whether an earlier request is still owed an answer,
+whether the 1 s limit has passed, and the timer. It is created right before the configure is requested and ends on adopt, refuse or anything that starts
+something new for the window. Overview snaps, halves, quarters, Snap Assist and `_moveHalf` all use it, and the limit is decided in one place:
+
+| Frame at the 1 s limit | Overview snap | Snap Assist | Half, quarter, `_moveHalf` |
+|---|---|---|---|
+| matches | adopt | adopt | adopt |
+| never changed | wait, no timer | wait, no timer | wait, no timer |
+| changed, no match | refuse if larger than the target, still for 500 ms and nothing owed; else wait 3 s | `configuredFrame` (spec 73) | wait 3 s |
+| matches, monitor not updated yet | wait 3 s | wait 3 s | wait 3 s |
+
+A smaller frame is never a prompt refusal: with busy CPUs, VS Code drew 1216x832 in a 1275x1348 half and the final size 809 ms later.
+When an overview snap's 3 s wait runs out, it ends like a prompt refusal: the split setup ends, the notice shows and the window goes back to its floating frame.
+A drag, resize, maximize, fullscreen, move to another monitor, close or layout change during the wait ends it without the notice and without moving the window.
+With an earlier answer still owed, Snap Assist waits like a half instead of keeping a `configuredFrame`.
+On the desktop a refused size is therefore dropped 3 s after the last change instead of at the limit; nothing visible differs.
+Ending the snap's motion early (the overview reopens, the window minimizes, the session locks) is not a refusal, however long an oversized frame has been still: the app was already asked and still answers.
+Only a wait that ran its full 1 s can refuse, and the frame must have been still for 500 ms at that 1 s mark, even if a busy Shell runs the timeout later or the app draws another oversized frame while the snapshot fades.
+`snap()` resolves to `false` for a refusal and `null` when something else ended it (the window closed, the monitor left, fullscreen, or the user maximized the window or sent it to another monitor), which shows no notice.
+An internal error while snapping still shows the notice and is logged: the split did fail.
+A prompt refusal of a window that was maximized moves it to its floating frame, also when it was picked as the second window.
+An app that opened maximized has no saved floating frame; the one Mutter restores then counts. If the app draws it only after the tile was requested, its first frame other than the tile counts.
+Accepted: if such an app skips that frame and goes straight to the tile, its floating size stays the maximized one.
+Known and accepted, found in review and not seen live (each needs a second action or a stall within about a second):
+- An app that opened maximized, snapped left and then right before its first floating frame, also keeps the maximized size as its floating size.
+- Sending a maximized window to another monitor while it still leaves the maximized state doesn't stop the snap; the window goes to the tile.
+- If the Shell stalls across the 1 s mark and the app draws another oversized frame in the stall, the refusal comes after the 3 s wait.
+- A refused window that is closed while it moves back still shows the notice; the refusal did happen.
+Accepted: an app slower than 3 s per resize with several requests open can still lose the last tile. So can one snapped left, right and left again at the same
+split before its first answer, because that answer looks like the last one.
+
+### Reproduction (2026-12-13, base 462ae93e7, 3840x2160 at 1.5)
+A client blocking 1200 ms per resize: notice at 1027 to 1071 ms, split setup ended at 1044 to 1080 ms, then the window took the exact half at 1286 to
+1512 ms with no tile, its floating size overwritten by the half, and untile doing nothing. A 500 ms client, Ptyxis, Nautilus and VS Code all snapped
+correctly and landed exactly on the half, so a size step more than 1 px off stays a refusal.
+
+## Rev 77 — Quarters follow the work area (user, 2026-12-13)
+
+User: "yes, fix the quarter windows bug in 42".
+
+With windows in quarters, moving the taskbar from the bottom to the left pushed the left quarters right, over the right ones, and left a gap where
+the taskbar had been. The pushed windows also lost their tile, so untile no longer restored their size from before the snap.
+
+### Cause (from the code; reproduction below)
+- On a work-area change Mutter applies its on-screen limits again to every window, minimized ones and ones on other desks included
+  (`meta_workspace_invalidate_work_area`). A quarter that no longer fits is pushed inside at its old size. One that still fits stays.
+- `_syncWindow` drops a quarter as soon as its frame stops matching, and saves the pushed frame as the floating size. Halves are exempt: `_syncHalves` checks them before the next redraw, against the current work area.
+- `_syncHalves` skips quarters, so one that wasn't pushed keeps its old rect.
+
+### Behavior
+- **Quarters take the path of halves.** `_syncHalves` covers both: when the rect for the tile's side, monitor and `split` differs from `tile.rect`,
+  the window moves to the new rect and keeps `floating`, `floatingArea` and `split`. Only when the rect is unchanged and the frame doesn't match is the tile dropped.
+  The tolerance stays 1 px for halves and 2 px for quarters. Quarters have no divider gap and never remove a divider.
+- **Same motion as halves**: none. The window takes its new rect directly, so Reduce Motion changes nothing.
+- **What triggers it**: anything that changes the work area. Taskbar position (Bottom, Left, Right), "Always show Taskbar" on or off, a taskbar or top bar that changes size
+  (Large Text, Compact mode), and the display scale. Andromeda has no top taskbar; the rule doesn't depend on the side.
+- **Each monitor on its own**: a tile follows the work area of `tile.monitor`. A monitor whose work area didn't change leaves its tiles alone.
+- **Minimized quarters and quarters on another desk** follow at once, like halves, and are already in place when shown.
+- **A quarter next to a half**: both follow, each from its own `split`.
+- **Windows without a tile record are not touched**: floating windows, and ones the user moved or resized out of a tile, even if they sit near a quarter.
+- **"Quarter tiling" off, Snap Assist on**: windows already in a quarter still follow; the switch only decides about new tiles. With both off the whole tiling feature is off
+  and its records are gone, as before, so neither halves nor quarters follow.
+- **A tile on its way to another one** (`pendingTile` differs from `tile.rect`, for example a quarter being snapped to a half) is left to that request. The new tile follows once it is settled.
+
+### A slow app and a second change (halves too)
+From the code: a second work-area change after the 1 s limit, while the app still hasn't answered, makes Mutter push the window. That counts as an in-between frame, the 3 s wait starts, and an app that stays silent loses its tile. In the real shell the old code lost it for a stopped client in a quarter; the stopped client in a half kept it.
+Mutter also pushes the requested rect itself, so even the late answer can land somewhere else than `request.rect`.
+- While `tile.awaiting`, a different rect is requested at once through the same move. The new request has `owed` set, and the tile's `floating`, `floatingArea` and `split` carry over.
+- While a following tile awaits, a frame that changed position only is not an answer (a new tile's first push restarts its wait for a moment, until the request above replaces it): store it in `request.frame`, but leave `changedAt` and the timer alone.
+  If it matches the target on the right monitor it still adopts the tile, and a move by the user still ends the wait.
+- The taskbar can go back before the app answers, so the frame already matches while an answer is owed. That match settles nothing: the tile waits for the app, at most 3 s, then adopts. An earlier answer in between doesn't drop it.
+- Accepted: a window moved with the keyboard loses its tile at the next redraw. A work-area change within that same frame pulls it back.
+
+### A late answer with an old position (halves too)
+Taskbar right and then left within a moment: both targets have the same size, so Mutter applies the second one at once. A few ms later the window jumps back to the first
+position, and nothing moves it again. Probable cause, from Mutter's source: it also configures the window itself on a work-area change, so the app answers the same size twice,
+and each answer carries the position of its own configure. The frame looked like a move by the user, so the tile and the old size were lost.
+- For 3 s after the latest following move, a frame that is exactly a rect from an earlier request, with the size of the current target, is put back at the target before the next redraw. At most twice per move.
+- Any other frame is a real move and drops the tile as before. A grab on the window, another monitor, maximize, fullscreen, a new tile or untile ends the rule.
+- A frame that only has the wrong position never becomes `configuredFrame`.
+- An app that opened maximized and answers an earlier tile request first: that frame is a tile, never the floating size.
+  Accepted: if that app was silent for over 3 s through two changes and then also never answers the latest request, its tile is dropped and that frame becomes the floating size. The size saved before was only the maximized one.
+- Accepted: with a keyboard move open, a slow app is asked to follow the taskbar, and an arrow key moves it before it answers. Its late answer still puts it at the tile, because Mutter applies it. The tile stays; the next arrow key ends it.
+
+### Two monitors: ask for the new size before Mutter moves the window (halves too)
+Taskbar left and then bottom: the half is now taller than the work area. When Mutter re-constrains windows it looks for the region where the most of the window's size fits, and a second monitor
+that is tall enough wins. Both halves jumped there and lost their tile and old size. An older bug: the code before Rev 77 does it too. It depends on whether Andromeda's redraw step or Mutter's pass runs first.
+- Right after the Shell sets its struts (`Main.layoutManager._updateRegions`), tiles whose rect changed are requested at their new rect. A window that was just moved is no longer in Mutter's queue, so it never jumps.
+- Only the following part of `_syncTiles` runs there. Dropping a tile and putting a window back stay at the redraw.
+- The rule never looks at another monitor, so a bar on one monitor only and monitors of different heights need nothing extra.
+- Nothing pulls a window back to a monitor. When a monitor is unplugged, Mutter's move stays.
+- Accepted: monitor and display scale changes run in Mutter's own order, as before.
+
+### A window that can't get that small (halves too)
+Following is not the user's choice, so it must not cost the tile.
+- **Known minimum** (`minFrameSize`): where the minimum is larger than the new rect, the window grows toward the middle of the work area and keeps its outer edges.
+  `tile.rect` is the exact rect, `tile.configuredFrame` and the request's rect are the grown one.
+- **Unknown minimum**: when the 3 s run out after a size that doesn't match, the tile stays with `configuredFrame` set to the current frame. It is never set at the 1 s limit: a busy app draws a smaller frame first (Rev 76).
+- Untile then still restores the size from before the snap, and the next work-area change starts again from the exact rect.
+- This covers moves that follow the work area or the divider switch (`_moveHalf`). New tiles and overview snaps keep Rev 76's rules.
+- **Accepted**: the window overlaps its neighbor by what it can't give up. A pair of halves stays a pair, and the divider stays at the split.
+
+### Checks
+Host tests (`tools/window-tiling-test.js`), with a fake Mutter push (same size, moved inside, before `workareas-changed`):
+- all four quarters through bottom, left, right and back, and a thicker bar: exact rects with no gap or overlap, tile and floating kept, untile exact;
+- one monitor changes and the other doesn't; a quarter beside a half with `split` 0.6; minimized, other desk;
+- an answer after 1.2 s; two changes before the first answer, with answers to both or only the last; a silent app pushed twice still has its tile after 3 s; the same three for a half;
+- a known minimum in a right and a bottom quarter; a refusal with no known minimum; the next change after each;
+- a quarter moved by the user, then a work-area change: not touched. A tile changing to another side during a change.
+- `testTileLimit`'s `_moveHalf` rows expect `configuredFrame` after the 3 s, and `testSlowWorkAreaMove` expects the second request at once.
+
+Probe step `quarterWorkArea`, at scale 1, 1.6666667 and 2 with a second monitor: four real windows in quarters, taskbar bottom, left, right and bottom again.
+At each stop: four exact rects, `getTile` unchanged. At the end: untile restores all four sizes. Plus one quarter minimized and one on another desk during a move,
+two changes 0 to 400 ms apart (quarters and halves), a drag right after a change that stays where it was dropped, a client that blocks 1200 ms, a client stopped with SIGSTOP through two changes 1.5 s apart (quarter and half), a client with a minimum size, and lock and unlock without any quarter moving.
+
+### Reproduction
+2026-12-13, base 691cd79bd, probe `quarterWorkArea`, 2560x1600 at 1.667 with 1920x1080 as second monitor, floating size 360x260:
+
+| Taskbar left, primary monitor | Frame (x, y, w, h) | Wanted | Tile | Floating size |
+|---|---|---|---|---|
+| top-left | 56, 36, 768, 434 | 56, 36, 740, 462 | lost | 768x434 |
+| top-right | 768, 36, 768, 434 | 796, 36, 740, 462 | kept | kept |
+| bottom-left | 56, 470, 768, 434 | 56, 498, 740, 462 | lost | 768x434 |
+| bottom-right | 768, 470, 768, 434 | 796, 498, 740, 462 | kept | kept |
+
+Left covers right by 56 px. Back at the bottom all four frames look right again, but untile leaves the two left windows at quarter size.
+On the second monitor the same happens to the right quarters with the taskbar on the right. With "Always show Taskbar" off no quarter grows.
+Minimized quarters and ones on another desk fail the same way; the half beside two quarters follows and they don't.
+A quarter in a client that blocks 1200 ms loses its tile. A left half in that client keeps it, also with two changes 300 ms apart, because both fall inside the 1 s limit.
+Lock and unlock move nothing.
+
+First version of the fix (f8cf3b3ff), two quick changes, trace of the bottom-right quarter, times from the first request: +8 ms at x 740 as requested, +10 ms the second request and x 796, +18 ms back at x 740, +48 ms tile dropped.
+
+### Results (2026-12-13, real shell, two monitors as above)
+| `quarterWorkArea` | Scale | Runs | Pass | Fail |
+|---|---|---|---|---|
+| Before (eae51d32b) | 1.667 | 1 | 594 | 143, quarters and halves |
+| Put-back only (5fedce486) | 1.667 | 1 | 519 | 18, all halves on the second monitor |
+| With the resize before Mutter's pass | 1.667 | 4 | 555 in three runs, 546 in one | 0; in the 546 run one test window took over 5 s to open |
+| | 1 and 2 | 1 each | 555 | 0 |
+
+`overviewSnapSlow` passes 58 of 58 in each of its three runs. The hook costs about 1.4 µs with 40 windows and no tile (the loop's first check, measured in plain gjs).
+
+## Rev 78 — A desk preview fades as one picture (user, 2026-12-13)
+User: "for the virtual desk preview, why is the terminal fading in the preview and showing Brave when entering and exiting overview mode?"
+
+Cause: the strip's opacity follows the overview's progress, and Clutter applies a container's opacity to each child separately. Two maximized windows on a desk then blend in its preview: at half way
+the top one lets half of the one behind through.
+
+- While the strip fades, each desk's preview shows what it shows at rest: the top window covers the ones behind it. Primary and secondary strips, opening, closing, and a swipe held part way.
+- `_syncFlattening` sets `offscreen_redirect = AUTOMATIC_FOR_OPACITY` on each `WorkspaceThumbnail`, so the offscreen image exists only below full opacity. Disable puts back stock's 0. The preview at rest,
+  its rounded corners and the strip's motion don't change.
+- The held first frame (opacity 1/255) stays unflattened. Flattened, the first opening of a session moved its one long frame (about 0.4 s, 18 maximized windows) from before the motion to just after it.
+
+### Checks
+Host test `tools/desks-overview-test.js`. Probe `desksPreviewFade` at 1, 1.667 and 2, and with a second monitor: in a held swipe, hiding the window behind doesn't change the preview's pixels and hiding
+the front one does. It also covers a swipe that takes over the held frame, a desk added mid-fade and animations off. `PROBE_MODE=overview-perf PERF_DESKS=6 PERF_MAXIMIZE=1` against the base: no slower first or longest frame,
+and in the first opening no frame over 50 ms after the motion.

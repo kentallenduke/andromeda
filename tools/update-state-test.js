@@ -12,7 +12,7 @@ function assert(condition, message) {
 
 const sha = 'b'.repeat(40);
 const valid = {schema: 1, phase: 'building', target: sha, installed: 'a'.repeat(64), percent: 62,
-    channel: 'branch', targetDate: '2026-11-29T10:00:00+00:00', changes: ['First change'], moreChanges: 3,
+    channel: 'branch', branch: 'release/new', targetDate: '2026-11-29T10:00:00+00:00', changes: ['First change'], moreChanges: 3,
     ancestor: false, step: 'build', error: null, logTail: ['[5/8] Compiling'], checked: '2026-11-29T10:25:00Z',
     publisher: null, buildDuration: 303.2,
     steps: {download: {start: '2026-11-29T10:24:56Z', end: '2026-11-29T10:25:00Z'},
@@ -34,7 +34,7 @@ for (const phase of ['available', 'ready-to-install', 'failed']) {
 for (const bad of [null, [], {}, 'building', {...valid, schema: 2}, {...valid, phase: 'unknown'},
     {...valid, target: null}, {...valid, target: 'abcd'}, {...valid, percent: 101}, {...valid, percent: 8.5},
     {...valid, changes: [1]}, {...valid, moreChanges: -1}, {...valid, ancestor: 'false'},
-    {...valid, channel: 'main'}, {...valid, logTail: 'line'}, {...valid, step: 'compile'},
+    {...valid, channel: 'main'}, {...valid, branch: 1}, {...valid, logTail: 'line'}, {...valid, step: 'compile'},
     {...valid, buildDuration: -5}, {...valid, checked: 'yesterday'}, {...valid, error: {message: 'network'}},
     {...valid, steps: []}, {...valid, steps: {done: {start: valid.checked, end: null}}},
     {...valid, steps: {build: {start: valid.checked, end: 0}}}, {...valid, failedAt: 'yesterday'}]) {

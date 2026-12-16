@@ -267,6 +267,7 @@ class RetryButton extends TileWidget {
     add_style_class_name(name) { this.style_class += ` ${name}`; }
 }
 class RetryArc extends TileWidget {}
+class TextRow extends TileWidget {}
 let refreshSubline;
 const timerIntervals = [];
 const retryGLib = {
@@ -287,7 +288,7 @@ const RetryPanel = new Function('GLib', 'St', 'Clutter', 'global', 'box', 'label
         if (style === 'subline')
             refreshSubline = text;
         return {text, style, clutter_text: {set_markup() {}}};
-    }, RetryArc, TileWidget, glyph => ({glyph}), {StateType: {HORIZONTAL: 1}}, 1,
+    }, RetryArc, TextRow, glyph => ({glyph}), {StateType: {HORIZONTAL: 1}}, 1,
     {layoutManager: {disconnectObject() {}}, overview: {disconnectObject() {}}}, () => false,
     (actor, reactive) => { actor.reactive = reactive; });
 let refreshCalls = 0, refreshStarts = false;
@@ -416,6 +417,10 @@ expireDeadline(firstDeadline);
 assert(deadlineCalls.map(call => call.join(':')).join() === 'pair:pixel,cancel:pixel:AABBCCDD,refresh' &&
     !deadlineId() && hasPanelText("Couldn't pair") && !hasPanelText('Waiting for your phone') &&
     pairButton().label === 'Try again', 'deadline cancels by id and key, refreshes and shows the failed device row');
+const failedRow = deadlinePanel._content.children.find(child => child.style_class === 'andromeda-phone-device');
+const deviceRule = read('stylesheet.css').match(/\.andromeda-phone-device\s*\{([^}]*)\}/u)[1];
+assert(failedRow instanceof TextRow && deviceRule.includes('-andromeda-row-min-height: 56px;') &&
+    !/(?:^|;)\s*min-height:/u.test(deviceRule), 'the failed device row can grow past 56 px when its status wraps');
 
 pairButton().grab_key_focus();
 deadlineDevice.pairing = cancellingRequest;

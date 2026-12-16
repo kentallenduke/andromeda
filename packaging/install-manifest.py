@@ -34,6 +34,11 @@ def installed_paths(build, extras, trees):
         if not os.path.isabs(destination):
             raise ValueError(f'Invalid Meson install destination: {destination}')
         files.add(os.path.normpath(destination))
+    files.update(tree_paths(trees))
+    return files
+
+
+def tree_paths(trees):
     for tree in trees:
         if any(path.is_symlink() for path in (*tree.parents, tree)):
             continue
@@ -41,8 +46,7 @@ def installed_paths(build, extras, trees):
             for name in directories + names:
                 path = Path(parent) / name
                 if path.is_symlink() or path.is_file():
-                    files.add(str(path))
-    return files
+                    yield str(path)
 
 
 def remaining_paths(entries):
@@ -60,10 +64,12 @@ def remaining_paths(entries):
                     yield entry
 
 
-def write_manifest(build, directory, extras, trees, firefox_source, *, policy=Path(POLICY), owner=0):
-    files = installed_paths(build, extras, trees)
+def write_manifest(build, directory, extras, trees, firefox_source, *, retired=(), policy=Path(POLICY), owner=0):
+    files = installed_paths(build, extras, ())
+    retired = set(retired) - files
     with FIREFOX['open_directory'](directory, owner=owner, create=False) as fd:
         previous_hash = None
+        previous_files = []
         with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
             previous = json.loads(read_regular(fd, MANIFEST, owner=owner))
             digest = previous['firefoxPolicySha256']
@@ -71,7 +77,16 @@ def write_manifest(build, directory, extras, trees, firefox_source, *, policy=Pa
                     isinstance(previous['files'], list) and \
                     (digest is None or (isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest))):
                 previous_hash = digest
-                files.update(remaining_paths(previous['files']))
+                previous_files = previous['files']
+
+        for entry in remaining_paths(previous_files):
+            if entry in retired:
+                path = Path(entry)
+                with suppress(FileNotFoundError), FIREFOX['open_directory'](path.parent, owner=owner, create=False) as parent:
+                    os.unlink(path.name, dir_fd=parent)
+            else:
+                files.add(entry)
+        files.update(entry for entry in tree_paths(trees) if entry not in retired)
 
         policy_hash = None
         if firefox_source:
@@ -97,11 +112,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
     parser.add_argument('--tree', type=Path, action='append', default=[])
+    parser.add_argument('--retired', action='append', default=[])
     parser.add_argument('--firefox-source')
     parser.add_argument('extras', nargs='*')
     args = parser.parse_intermixed_args()
     write_manifest(Path(os.environ['MESON_BUILD_ROOT']), args.directory, args.extras,
-                   args.tree, args.firefox_source)
+                   args.tree, args.firefox_source, retired=args.retired)
 
 
 if __name__ == '__main__':

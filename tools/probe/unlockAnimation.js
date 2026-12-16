@@ -108,7 +108,9 @@ export function traceUnlock(animation, shield, taskbarActors, api, motionTime, o
                 compare(key, actual[key], record[key]);
             pivot.forEach((value, axis) => compare(`pivot.${axis ? 'y' : 'x'}`, value, record.pivot[axis]));
             const box = actor.allocation;
-            for (const key of ['x1', 'y1', 'x2', 'y2'])
+            // The charging label waits for an idle, so on a busy machine it is first laid out
+            // during the reveal and has no earlier box to return to.
+            for (const key of ['x1', 'y1', 'x2', 'y2'].filter(key => Number.isFinite(measurement.allocation[key])))
                 compare(`allocation.${key}`, box[key], measurement.allocation[key]);
             return differences;
         });

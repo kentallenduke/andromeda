@@ -13,8 +13,9 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 
-import {findInstalledChromium, hardRequirementsMet, readSetupPower, runChecks} from '../lib/compatibility.js';
-import {phoneConflict} from '../lib/phoneConflict.js';
+import {findInstalledChromium, FIREWALL_FEATURES, firewallStatus, hardRequirementsMet, readSetupPower,
+    runChecks} from '../lib/compatibility.js';
+import {hasEnabledGSConnect, KDE_CONNECT_BUS_NAME, phoneConflict} from '../lib/phoneConflict.js';
 import {playQuickShareSound} from '../lib/quickShareSounds.js';
 import {setupAdminStatus, wifiDirectStatus, WIFI_DIRECT_PACKAGE_REQUIRED} from '../lib/adminHelper.js';
 import {hasNautilusPython} from '../lib/toteScripts.js';
@@ -438,6 +439,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._choices = this._rerun
             ? currentChoices(this._settings, this._originalScheme, saved, gate.quickShareVisibility)
             : normalizeChoices(saved);
+        this._firewallAllowed = '';
         this._saveState = (stage, choices) => {
             try {
                 gate.saveState(stage, choices);
@@ -557,6 +559,9 @@ class SetupDialog extends ModalDialog.ModalDialog {
     }
 
     close(timestamp) {
+        // Nothing may ask for a password while the dialog fades out.
+        if (this._auth === 'waiting')
+            this._cancelAuthentication();
         this._clearPhonePairing();
         super.close(timestamp);
     }
@@ -787,7 +792,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         return button;
     }
 
-    _actions(left, primary, secondary = null, primaryEnabled = true, focusSecondary = false) {
+    _actions(left, primary, secondary = null, primaryEnabled = true, focusSecondary = false, focusActor = null) {
         if (left) {
             const [text, action, icon] = left;
             this._footer.add_child(this._button(text, action, 'andromeda-setup-text-button', icon));
@@ -800,7 +805,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         const button = this._button(text, action, 'andromeda-setup-primary', icon);
         this._setActionEnabled(button, primaryEnabled);
         this._footer.add_child(button);
-        this._focus(!primaryEnabled || focusSecondary ? secondaryButton : button);
+        this._focus(focusActor ?? (!primaryEnabled || focusSecondary ? secondaryButton : button));
         return button;
     }
 
@@ -903,7 +908,15 @@ class SetupDialog extends ModalDialog.ModalDialog {
         }
     }
 
-    _phoneSubtitle() {
+    _replacesGSConnect() {
+        return this._settings.get_boolean('extension-guard-enabled') &&
+            !this._settings.get_boolean('extension-guard-developer-mode') && !this._phoneOwners[KDE_CONNECT_BUS_NAME] &&
+            hasEnabledGSConnect(this._shellSettings.get_strv('enabled-extensions'));
+    }
+
+    _phoneSubtitle(replacesGSConnect = this._replacesGSConnect()) {
+        if (replacesGSConnect)
+            return 'Setup turns off GSConnect. Phone Link replaces it';
         const conflict = phoneConflict(this._phoneOwners, this._shellSettings.get_strv('enabled-extensions'));
         return conflict ? `${conflict.name} is running. Turn it off to use Phone Link` : null;
     }
@@ -961,11 +974,21 @@ class SetupDialog extends ModalDialog.ModalDialog {
     }
 
     _checkRows() {
-        const {blocked} = this._checks;
-        const conflict = this._phoneSubtitle();
+        const {blocked, firewall} = this._checks;
+        const replacesGSConnect = this._replacesGSConnect();
+        const conflict = this._phoneSubtitle(replacesGSConnect);
         const rows = this._checks.rows.filter(row => row.title !== 'Required packages' ||
-            !this._packaged || blocked.packages).map(row => row.title === 'Phone Link' && conflict
-            ? {...row, state: 'warn', subtitle: conflict} : row);
+            !this._packaged || blocked.packages).map(row => {
+            if (row.title !== 'Phone Link')
+                return row;
+            if (conflict && !replacesGSConnect)
+                return {...row, state: 'warn', subtitle: conflict};
+            if (row.state === 'ok' && firewall.active && !firewall.allowed.has('phone'))
+                return {...row, state: 'warn', subtitle: 'Your firewall may block phones. Setup can allow them'};
+            if (conflict)
+                return {...row, subtitle: conflict};
+            return row;
+        });
         if (this._powerNote()) {
             rows.push({title: `Running on battery, ${this._batteryLevel}%`, state: 'warn', subtitle: this._powerNote()});
         }
@@ -981,7 +1004,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         const cannotContinue = !hardRequirementsMet(this._checks);
         const caution = rows.some(row => row.state === 'warn');
         if (cannotContinue) {
-            const conditions = [blocked.gnome && 'GNOME 50 or 51 is running',
+            const conditions = [blocked.gnome && 'GNOME 51 or later is running',
                 blocked.packages && 'the missing packages are installed',
                 blocked.displayManager && 'GDM is the login manager'].filter(Boolean);
             const note = conditions.length > 1
@@ -1173,8 +1196,24 @@ class SetupDialog extends ModalDialog.ModalDialog {
         return this._wifiDirect() && !this._adminStatus?.wifiDirect?.granted;
     }
 
+    _firewallChoices() {
+        const {firewall, atomic} = this._checks;
+        if (atomic || !firewall.active)
+            return [];
+        return Object.entries({phone: 'phone', share: 'quickShare'})
+            .filter(([key, page]) => this._choices[page] && this._choiceAvailable(page) && !firewall.allowed.has(key))
+            .map(([key]) => key);
+    }
+
+    _firewallStep() {
+        // Changing the features after allowing them asks again.
+        const features = this._firewallChoices();
+        return features.join() === this._firewallAllowed ? features : [];
+    }
+
     _needsPassword() {
-        return this._loginScreen() || this._bootAnimation() || this._wifiDirectStep() || this._pendingPackages().length > 0;
+        return this._loginScreen() || this._bootAnimation() || this._wifiDirectStep() ||
+            this._pendingPackages().length > 0 || this._firewallStep().length > 0;
     }
 
     _readyPage() {
@@ -1195,17 +1234,54 @@ class SetupDialog extends ModalDialog.ModalDialog {
         if (this._flatpakChromiumPending())
             pending.push('chromium');
         const shown = this._dotPages.slice(1);
+        const firewall = this._firewallChoices();
+        const firewallNames = firewall.map(key => FIREWALL_FEATURES[key]).join(' and ');
+        const count = shown.length + Number(firewall.length > 0);
         shown.forEach((page, index) => {
             const title = page === 'look' ? 'Look' : page === 'webSuggestions' ? 'Web suggestions' : OPT_PAGES[page].title;
             const value = page === 'look' ? LOOKS[this._choices.look] : !this._choices[page] ? 'Off'
                 : page === 'quickShare' ? `On · ${this._choices.quickShareVisibility === 'hidden' ? 'Hidden' : 'Everyone'}` : 'On';
-            const row = this._row(choices, shown.length, index, title, value, true);
+            const row = this._row(choices, count, index, title, value, true);
             row.add_style_class_name('andromeda-setup-row-compact');
             row.connect('clicked', () => {
                 this._resuming = false;
                 this._showPage(page, -1);
             });
         });
+        const passwordNote = label('', 'andromeda-setup-note');
+        const syncPasswordNote = () => {
+            let note = 'Setup does not restart your computer.';
+            if (this._wifiDirectStep())
+                note = "You'll enter your password once to set up Andromeda and grant Swoop Share Wi-Fi Direct access. Setup does not restart your computer.";
+            else if (this._checks.layered && this._loginScreen())
+                note = "You'll enter your password once to set up the login screen. Setup does not restart your computer.";
+            else if (this._needsPassword())
+                note = this._firewallStep().length && !this._loginScreen() && !this._bootAnimation() && !pending.length
+                    ? "You'll enter your password once to open the firewall. Setup does not restart your computer."
+                    : this._checks.bootAvailable
+                        ? "You'll enter your password once, to set up the login screen, boot animation and the apps Andromeda needs. Setup does not restart your computer."
+                        : "You'll enter your password once to set up the login screen and the apps Andromeda needs. Setup does not restart your computer.";
+            passwordNote.text = note;
+        };
+        if (firewall.length) {
+            const allowed = () => this._firewallStep().length > 0;
+            const value = () => allowed() ? `Allow ${firewallNames}` : 'May block other devices · Tap to allow';
+            const row = this._row(choices, count, shown.length, 'Firewall', value(), true);
+            row.add_style_class_name('andromeda-setup-row-compact');
+            row.accessible_role = Atk.Role.CHECK_BOX;
+            this._setChecked(row, allowed());
+            const subtitle = row.get_child().get_last_child().get_last_child();
+            row.connect('clicked', () => {
+                if (this._auth === 'waiting')
+                    return;
+                this._firewallAllowed = allowed() ? '' : firewall.join();
+                subtitle.text = value();
+                row.accessible_name = `Firewall. ${subtitle.text}`;
+                this._setChecked(row, allowed());
+                syncPasswordNote();
+                this._syncReady(row);
+            });
+        }
         columns.add_child(always);
         columns.add_child(choices);
         this._body.add_child(columns);
@@ -1218,14 +1294,11 @@ class SetupDialog extends ModalDialog.ModalDialog {
         ].filter(Boolean);
         if (skipped.length)
             this._body.add_child(label(`Not available on this computer: ${skipped.join(', ')}.`, 'andromeda-setup-note'));
-        let note = 'Nothing restarts.';
-        if (this._wifiDirectStep())
-            note = `You'll enter your password once to set up Andromeda and grant Swoop Share Wi-Fi Direct access. ${note}`;
-        else if (this._checks.layered && this._loginScreen())
-            note = "You'll enter your password once to set up the login screen. Nothing restarts.";
-        else if (this._needsPassword())
-            note = `You'll enter your password once, to set up the login screen, boot animation and the apps Andromeda needs. ${note}`;
-        this._body.add_child(label(note, 'andromeda-setup-note'));
+        if (firewall.length)
+            this._body.add_child(label(`Your firewall may block other devices. Allowing opens it for ${firewallNames} on every network, including public Wi-Fi.`,
+                'andromeda-setup-note'));
+        syncPasswordNote();
+        this._body.add_child(passwordNote);
         if (pending.length && Gio.NetworkMonitor.get_default().get_connectivity() !== Gio.NetworkConnectivity.FULL)
             this._body.add_child(label(`Connect to the internet to install ${pending.join(', ')}.`, 'andromeda-setup-note'));
         if (this._powerNote())
@@ -1233,14 +1306,14 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._syncReady();
     }
 
-    _syncReady() {
+    _syncReady(focusActor = null) {
         const waiting = this._auth === 'waiting' || this._adminPending;
         this._footer.destroy_all_children();
         const apply = this._rerun ? 'Save changes' : 'Turn on Andromeda';
         const text = this._auth === 'waiting' ? 'Waiting…' : this._adminPending ? 'Checking…' : apply;
         this._actions(['Back', () => this._goBack()],
             [text, () => this._gate.restart(this), this._needsPassword() ? 'changes-prevent-symbolic' : null],
-            ['Later', () => this._later()], !waiting);
+            ['Later', () => this._later()], !waiting, false, focusActor);
     }
 
     _later() {
@@ -1270,11 +1343,15 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._heading(this._body, 'Connect your phone');
         const body = label('', 'andromeda-setup-body');
         const list = column({style_class: 'andromeda-setup-rows'});
-        const hint = label("Make sure KDE Connect is open on your phone and it's on the same Wi-Fi.", 'andromeda-setup-note');
+        const {active, allowed} = firewallStatus();
+        const firewallHint = active && !allowed.has('phone');
+        const hint = label(firewallHint
+            ? 'Your firewall may block phone connections. You can allow them in Andromeda Settings, under Devices.'
+            : "Make sure KDE Connect is open on your phone and it's on the same Wi-Fi.", 'andromeda-setup-note');
         this._body.add_child(body);
         this._body.add_child(list);
         this._body.add_child(hint);
-        const page = this._phonePairing = {devices, body, list, hint, rows: new Map(), showHint: false};
+        const page = this._phonePairing = {devices, body, list, hint, firewallHint, rows: new Map(), showHint: false};
         const done = () => {
             if (this._phonePairing === page)
                 this._showPage('done', 1);
@@ -1285,12 +1362,14 @@ class SetupDialog extends ModalDialog.ModalDialog {
                 this._syncPhonePairing();
         };
         devices.connectObject('changed', sync, 'pairing-changed', sync, this);
-        page.hintTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20000, () => {
-            page.hintTimeout = 0;
-            page.showHint = true;
-            sync();
-            return GLib.SOURCE_REMOVE;
-        });
+        if (!firewallHint) {
+            page.hintTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20000, () => {
+                page.hintTimeout = 0;
+                page.showHint = true;
+                sync();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
         sync();
     }
 
@@ -1338,7 +1417,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         });
         const paired = devices.some(device => device.paired);
         page.list.visible = rows.length > 0;
-        page.hint.visible = page.showHint && !rows.length && !paired;
+        page.hint.visible = page.firewallHint || (page.showHint && !rows.length && !paired);
         this._setActionEnabled(page.next, paired);
     }
 
@@ -1530,10 +1609,23 @@ class SetupDialog extends ModalDialog.ModalDialog {
     }
 
     _donePage() {
-        const {startFailed, items, filesNote} = this._result;
+        const {startFailed, installed, items, filesNote} = this._result;
         this._heading(this._body, startFailed ? "Andromeda couldn't turn on" : 'Andromeda is on');
-        const body = this._rerun ? 'Your changes are saved.' : startFailed ? 'Restart to finish setting up.'
-            : 'Everything is set up. Restart your computer to finish, so the login screen, boot animation and open apps all use Andromeda.';
+        let body = 'Your changes are saved.';
+        if (!this._rerun) {
+            const login = installed.has('login');
+            const boot = installed.has('plymouth');
+            if (startFailed)
+                body = 'Restart to finish setting up.';
+            else if (login && boot)
+                body = 'Restart your computer to finish, so the login screen, boot animation and open apps all use Andromeda.';
+            else if (login)
+                body = 'Restart your computer to finish, so the login screen and open apps use Andromeda.';
+            else if (boot)
+                body = 'Restart your computer to finish, so the boot animation and open apps use Andromeda.';
+            else
+                body = 'Restart your computer to finish, so open apps use Andromeda.';
+        }
         this._body.add_child(label(this._rerun ? body : `${body} Save your work in open apps first.`,
             'andromeda-setup-body'));
         if (items.length) {

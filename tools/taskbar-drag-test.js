@@ -12,6 +12,8 @@ const syncOverflow = source.slice(source.indexOf('    _syncOverflow('), source.i
 const destroyButton = source.match(/^    _destroyButton\([\s\S]*?^    }/m)[0];
 const allButtons = source.match(/^    \*_allButtons\([\s\S]*?^    }/m)[0];
 const queueOverflow = source.match(/^    _queueOverflow\([\s\S]*?^    }/m)[0];
+const flushOverflow = source.match(/^    _flushOverflow\([\s\S]*?^    }/m)[0];
+const finishApps = source.match(/^    _finishAppAnimations\([\s\S]*?^    }/m)[0];
 const rowBudget = source.match(/^    _rowBudget\([\s\S]*?^    }/m)[0];
 const syncPhone = source.match(/^    syncPhone\([\s\S]*?^    }/m)[0];
 const titleHelpers = fs.readFileSync(path.join(__dirname, '../lib/taskbarTitles.js'), 'utf8').replace(/^export /gm, '');
@@ -24,6 +26,7 @@ class Actor {
     constructor(params = {}) { Object.assign(this, {visible: true}, params); }
     add_accessible_state() {}
     connectObject() {}
+    remove_transition() {}
     remove_all_transitions() { this.transition = null; }
     set_scale(x, y) { Object.assign(this, {scale_x: x, scale_y: y}); }
     get_parent() { return this.parent; }
@@ -55,14 +58,15 @@ class Timeline {
 const Bar = new Function('isUserSession', 'Main', 'St', 'global', 'Clutter', 'getAppFromSource', 'adjustAnimationTime', 'motionTime',
     'setTimelineBezier', 'easeActor', 'EMPHASIZED_DECELERATE', 'Meta', 'GLib', `
     const APP_ADD_DURATION = 250;
-    const appDragActive = button => button._dragging;
+    const appDragActive = button => button._dragging || button._draggable?._animationInProgress;
     ${titleHelpers}
     return class {
-        ${syncOverflow} ${methods} ${destroyButton} ${allButtons} ${queueOverflow} ${rowBudget} ${syncPhone}
+        ${syncOverflow} ${methods} ${destroyButton} ${allButtons} ${queueOverflow} ${flushOverflow} ${rowBudget} ${syncPhone} ${finishApps}
     };`)(
     isUserSession, {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => workArea},
         sessionMode: {currentMode: 'user'}},
-    {ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, DrawingArea: Actor, Bin: Actor},
+    {ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, DrawingArea: Actor, Bin: Actor,
+        Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1}},
     {compositor: {get_laters: () => ({add: (_type, callback) => laters.push(callback)})}},
     {Timeline, ActorAlign: {CENTER: 1}, AnimationMode: {CUBIC_BEZIER: 1}},
     source => source.app, duration => duration * 2, duration => duration,
@@ -142,6 +146,55 @@ function fixture(side, pinCount = 4, capacity = 4) {
         return {length, positions};
     };
     return {bar, buttons, layout};
+}
+
+{
+    const {bar, buttons} = fixture(false);
+    const source = {app: buttons[0].app, _draggable: {_animationInProgress: true}};
+    bar._dividerA = new Actor();
+    bar._rowTranslation = 'translation_x';
+    bar._showDrop(source, 1);
+    const gap = bar._dropSlot;
+    bar._dropAccepted = true;
+    bar.feature._pendingDrop = {bar, source};
+    bar.mapped = false;
+    bar._finishAppAnimations();
+    assert.equal(bar._dropSlot, gap, 'unmap cleanup keeps the accepted gap during the return animation');
+    assert(!gap.destroyed);
+    source._draggable._animationInProgress = false;
+    bar.feature._pendingDrop = null;
+    bar.clearDrop(true);
+    assert(gap.destroyed, 'the commit can remove the gap after release');
+}
+
+{
+    const {bar, buttons} = fixture(false);
+    const button = buttons[0];
+    button._slot.parent = bar.row;
+    const source = {app: button.app, _draggable: {_animationInProgress: true}};
+    bar._showDrop(source, 1);
+    const gap = bar._dropSlot;
+    bar._dropAccepted = true;
+    bar.feature._pendingDrop = {bar, source};
+    bar._destroyButton(button);
+    assert.equal(bar._dropSlot, gap, 'removing the original app slot leaves the accepted gap while Shell owns the drag');
+    assert(button._slot.destroyed && !bar._dropButton && !bar._dropSlots.length);
+    source._draggable._animationInProgress = false;
+    bar.feature._pendingDrop = null;
+    bar.clearDrop(true);
+    assert(gap.destroyed, 'clearing the accepted gap does not need the original slot');
+}
+
+{
+    const {bar, buttons} = fixture(false);
+    const source = {app: buttons[0].app, _draggable: {_animationInProgress: true}};
+    bar._showDrop(source, 1);
+    const gap = bar._dropSlot;
+    bar._dropAccepted = true;
+    bar.feature._pendingDrop = {bar, source};
+    bar._showDrop(source, 2);
+    assert(bar._dropSlot === gap && bar._dropAccepted && bar._dropPositionIndex === 1,
+        'queued hover cannot move the accepted gap while the drag returns');
 }
 
 for (scale of [1, 2]) {

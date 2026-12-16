@@ -1,22 +1,27 @@
-import St from 'gi://St';
+import St from '../lib/st.js';
 
+import {PopupAnimation} from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {PowerSaverWatch} from '../lib/powerSaver.js';
-import {ShadeReveal, getShadeReveal, setPullProvider} from '../lib/shadeReveal.js';
-import {retainShadowCache} from '../lib/softShadow.js';
-import {isForeignMenu} from '../lib/menuOwner.js';
+import {ShadeReveal, getShadeReveal, setPullProvider, withPopupAnimation} from '../lib/shadeReveal.js';
+import {ShadowPreparation} from '../lib/shadowPreparation.js';
+import {POPUP_SHADOW, retainShadowCache} from '../lib/softShadow.js';
+import {hasMenuSource, isForeignMenu} from '../lib/menuOwner.js';
 
 export class PanelMenuRevealFeature {
-    constructor(extension) {
-        this._extension = extension;
+    constructor() {
+        this._shadowPreparations = [];
     }
 
     enable() {
         this._enabled = true;
         this._releaseShadowCache = retainShadowCache();
+        // Quick Settings and the date menu have different CSS corner radii.
+        for (const radius of [36, 28])
+            this._shadowPreparations.push(new ShadowPreparation(POPUP_SHADOW[0].blur, radius));
         this._reveals = new Map();
         this._failed = new WeakSet();
         this._settings = St.Settings.get();
@@ -55,7 +60,7 @@ export class PanelMenuRevealFeature {
                         reveal.observeOpen();
                     return result;
                 }
-                return feature._dispatch(this, method, args[0] ?? {}, original);
+                return feature._dispatch(this, method, args, original);
             };
             this._hooks.push({prototype, method, descriptor, wrapped});
             prototype[method] = wrapped;
@@ -83,7 +88,7 @@ export class PanelMenuRevealFeature {
                 reveal = null;
             }
             if (!reveal && !observing && !this._motion())
-                return {animate: false};
+                return {animation: PopupAnimation.NONE};
             const pointer = menu._boxPointer;
             if (!(menu.box instanceof St.Widget) || !menu.actor || !pointer?.bin ||
                 !menu.actor.contains(menu.box))
@@ -92,7 +97,7 @@ export class PanelMenuRevealFeature {
             // Preserve the entire pointer's fade when that surface is painted.
             if (!this._compatible(menu)) {
                 reveal?.destroy();
-                return {fadeOnly: true};
+                return {animation: PopupAnimation.FADE};
             }
             if (!reveal) {
                 reveal = new ShadeReveal(menu, () => this._motion(), failed => {
@@ -112,22 +117,20 @@ export class PanelMenuRevealFeature {
         }
     }
 
-    _dispatch(menu, method, params, original) {
-        const {reveal, ...fallback} = this._prepare(menu);
+    _dispatch(menu, method, args, original) {
+        const {reveal, animation} = this._prepare(menu);
         if (!reveal)
-            return original.call(menu, {...params, ...fallback});
+            return original.apply(menu, withPopupAnimation(args, animation));
         // Pass THIS invocation's original, rather than reentering an extension's
         // own override that called super.open(). Future calls use instance hooks.
-        return reveal.dispatch(method, params, value => original.call(menu, value));
+        return reveal.dispatch(method, args, original);
     }
 
     _hasPanelSource(menu) {
-        const {dateMenu, quickSettings, 'andromeda-desk-label': deskLabel} = Main.panel.statusArea ?? {};
-        if (menu === deskLabel?.menu && this._extension?._features?.get('desk-label')?.taskbarAnchored)
-            return false;
-        return menu.sourceActor && !menu._sourceActorDestroyed &&
+        const {dateMenu, quickSettings} = Main.panel.statusArea ?? {};
+        return hasMenuSource(menu) &&
             (Main.panel.contains(menu.sourceActor) || menu === dateMenu?.menu ||
-                menu === quickSettings?.menu || menu === deskLabel?.menu);
+                menu === quickSettings?.menu);
     }
 
     _compatible(menu) {
@@ -167,6 +170,9 @@ export class PanelMenuRevealFeature {
         for (const reveal of [...(this._reveals?.values() ?? [])])
             reveal.destroy();
         this._reveals?.clear();
+        for (const preparation of this._shadowPreparations)
+            preparation.destroy();
+        this._shadowPreparations.length = 0;
         this._releaseShadowCache?.();
         this._releaseShadowCache = null;
         this._hooks = [];

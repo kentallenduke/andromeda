@@ -1,0 +1,36 @@
+# <our file> <stock class>.<member> <library>
+# Members that a native library or GJS provides, so the Shell's JavaScript doesn't declare them (spec 133).
+features/desksOverview.js Bin.get_preferred_height gi://St
+features/desksOverview.js Dash.get_preferred_height gi://St
+features/desksOverview.js Text.set_input_interceptor gi://Clutter
+features/desksOverview.js Workspace.set_scale gi://St
+features/desksOverview.js Workspace.vfunc_navigate_focus gi://St
+features/desksOverview.js WorkspacesDisplay.vfunc_key_focus_in gi://St
+features/desksWindows.js WindowPreview.allocate gi://Shell
+features/desksWindows.js WindowPreview.vfunc_allocate gi://Shell
+features/dynamicColor.js ThemeContext.set_theme gi://St
+features/fullscreenFront.js Display.get_monitor_in_fullscreen gi://Meta
+features/qsDetails.js Actor.remove_action gi://Clutter
+features/qsDetails.js Grab.dismiss gi://Clutter
+features/qsDetails.js Stage.get_actor_at_pos gi://Clutter
+features/qsDetails.js Stage.set_key_focus gi://Clutter
+features/qsEdit.js Actor.hide gi://Clutter
+features/qsEdit.js Actor.show gi://Clutter
+features/screenCapture.js Global.get_window_actors gi://Shell
+features/screenCapture.js LayoutManager.emit gi://GObject
+features/screenCapture.js MemoryOutputStream.steal_as_bytes gi://Gio
+features/screenCapture.js Screenshot.composite_to_stream gi://Shell
+features/screenCapture.js Tooltip.show gi://St
+features/taskbar.js Dash.get_preferred_height gi://St
+lib/bluetoothQuiet.js Client.emit gi://GnomeBluetooth
+lib/desktopStartup.js Bin.get_transformed_position gi://St
+lib/ejectHelp.js WindowTracker.get_app_from_pid gi://Shell
+lib/panelEdges.js Panel.vfunc_get_preferred_height gi://St
+lib/reducedMotionHold.js Settings.reduced-motion gi://St
+lib/reducedMotionHold.js Settings.reducedMotion gi://St
+lib/reducedMotionHold.js Settings.reduced_motion gi://St
+lib/sessionCleanup.js UiActor.destroy gi://St
+lib/stockSessionFixes.js UiActor.destroy gi://St
+lib/shellSounds.js SoundPlayer.play_from_file gi://Meta
+lib/uiGroupStop.js UiActor.set_child_above_sibling gi://St
+lib/windowResize.js WM.completed_size_change gi://Shell

@@ -1157,7 +1157,11 @@ const NativeApp = GObject.registerClass({Properties: {
         const sync = () => { target.gicon = this.icon; };
         sync();
         const id = this.connect('notify::icon', sync);
-        target.connect('destroy', () => this.disconnect(id));
+        const destroyId = target.connect('destroy', () => this.disconnect(id));
+        return {unbind: () => {
+            target.disconnect(destroyId);
+            this.disconnect(id);
+        }};
     }
 });
 const app = (gicon, id, {name = '', startupWMClass = '', exec = '', windowBacked = false} = {}) =>
@@ -1190,6 +1194,23 @@ assert(webView._glyphResult.mask === sharedView._glyphResult.mask && !!webView._
     'matching source and physical size share a generated mask');
 assert(!drawerView._glyph && !drawerView._themable && !fileView._glyph && !fileView._themable,
     'drawer app views and Gio.Icon views retain normal plates');
+{
+    const before = drawerView._icon.gicon;
+    const changed = Gio.ThemedIcon.new('UpdatedIcon');
+    drawerView.setParked(true);
+    native._gicon = changed;
+    native.notify('icon');
+    drawerView._syncAppIdentity({app: native, icon: changed});
+    assert(drawerView._icon.gicon === before && drawerView._plateGicon === before,
+        'a parked drawer plate defers both native binding and app identity updates');
+    drawerView.setParked(false);
+    assert(drawerView._icon.gicon === changed && drawerView._plateGicon === changed,
+        'unparking restores the latest app artwork');
+    native._gicon = before;
+    native.notify('icon');
+    assert(drawerView._icon.gicon === before, 'unparking restores the native icon binding');
+    drawerView._syncAppIdentity({app: native, icon: before});
+}
 const drawerSource = new TextDecoder().decode(root.resolve_relative_path('features/appDrawer.js').load_contents(null)[1]);
 const drawerPlates = drawerSource.match(/new IconPlate\([^;\n]+/g);
 const drawerPreviewPlate = 'new IconPlate(this._appsById.get(apps[i]), size, {themable: true})';

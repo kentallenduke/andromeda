@@ -549,6 +549,8 @@ Superseded by Rev AJ/AK (original energy effect).
 Supersedes the "Magic Cursor" name in Rev I and Rev J. The desktop entry's `Name`, the application name, the window title (`${provider} — Magic Pointer`), the screenshot bar label and the color icon (`icons/magic-pointer.svg`) all say Magic Pointer. Everything else in those revs stands.
 
 ## *Rev L* Screenshot bar untouched, current desk only, sparkle back (user request 2026-11-06)
+(The screenshot bar part is superseded on 2026-12-15: the user asked for the button again, now in Andromeda's own capture toolbar. See spec 36, "Glint in the capture toolbar".)
+
 "Revert the changes you did to the screenshot bar. Also, it highlights windows from different workspaces which isn't correct. Also, the cursor is missing the sparkle at the top and isn't as big as the clipboard icon/bell."
 
 - **Screenshot bar:** Rev J is removed, and with it the label in Rev K. `MagicPointerFeature` no longer adds anything to `Main.screenshotUI`; the stock panel keeps its three buttons. Prefs, the desktop entry and the Magic Pointer name stay. Stock theming of the screenshot UI in `dynamicColor.js` is older and stays.
@@ -1770,3 +1772,85 @@ Shell, the rest of the desktop stays usable while a model thinks, and text selec
 - `PROBE_MODE` never contacts a real server: the client refuses any address but the probe's own.
 - Probe `glintLocal` with a fake server: choose Local model, select, send; the window opens in the hand-off place, the streamed answer is complete, a follow-up carries the history, Stop stops, server gone shows the failure page, and the window closes with Glint off. Also the overlay's hint text and the setup list with and without a server.
 - `tools/local-model-bench.js <folder of PNGs> [model…]`: for the real-model test on the user's desktop. Prints, per image and model, seconds to the first word, words per second and the answer. Run by hand only.
+
+## *Rev 2026-12-12* A held shortcut toggles once
+The shortcut ignores key repeat (`Meta.KeyBindingFlags.IGNORE_AUTOREPEAT`), so holding it no longer switches Magic Pointer on
+and off again.
+
+## *Rev AX* Real models measured, and two fixes from it (user request 2026-12-14)
+Measured on the user's desktop (Ryzen AI Max, Radeon 8060S with 32 GB of its own memory, Vulkan) with llama.cpp b13171, 16K context, one request at a time, Q4_K_M models with their F16 vision projector.
+11 captures with known answers (code, a traceback, two math problems, a chart, a table with a mistake, prose, German, Japanese, Quick Settings, a photo), each asked twice through `lib/localModel.js`. One person scored the
+answers, and two VMs were running, so read small differences as noise.
+
+| Model | Right, old prompt | Right, new prompt | First word | Whole answer (median) | Words/s (tokens/s) | Peak GPU memory, whole system |
+|---|---|---|---|---|---|---|
+| Qwen3-VL 30B-A3B | 20/22 | 21/22 | 1.9 s | 3.8 s | 41 (79) | 21.7 GB |
+| Qwen3-VL 4B | 14/22 | 20/22 | 1.7 s | 4.3 s | 34 (65) | 7.1 GB |
+| Gemma 3 27B | 10/22 | 16/22 | 1.6 s | 11.9 s | 7 (13) | 19.9 GB |
+
+About 1 GB of the GPU memory is the desktop itself. The server's own RAM stayed under 1.5 GB with its prompt cache off.
+
+- **Recommended model:** Qwen3-VL 30B-A3B with 24 GB of GPU memory or more, Qwen3-VL 4B with about 8 GB. Not Gemma 3 27B: slower and less accurate. The automatic choice already tries Qwen3-VL first. Settings names
+  both (user decision 2026-12-14): the **Model** row's subtitle reads "Recommended: Qwen3-VL 4B with about 8 GB of graphics memory, or Qwen3-VL 30B-A3B with about 24 GB".
+- **What they still get wrong:** the 30B once read an off Quick Settings tile as on; the 4B twice turned "fill up water beforehand" into "drain water"; Gemma misread the clock and the Japanese closing reason, and blamed the wrong cause for the code bug.
+
+### Fixes
+- **A repeating answer stops.** Servers set no length limit, so a small model could loop until its context was full (seen twice with the 4B: 69 s of the same paragraph, and 5 minutes of spaces). `readChatStream` now ends an answer when it ends in
+  4 unbroken copies of the same text and that run is at least 1,600 characters, checked about every 400 characters, with the error `repeating`. The same block inside different examples doesn't count. The window keeps the text and says "The answer stopped" / "Your local model kept repeating itself", with Try again and Ask instead. There's no token limit, because it would cut off long answers and thinking models.
+- **The prompt** (`GLINT_PROMPT` in `lib/localModel.js`) still asks for brief answers, but tells the model to work through math, code and tables first, and to write math as plain text because the window doesn't draw LaTeX. Both Qwen models still used
+  LaTeX for the integral.
+- `tools/local-model-bench.js` sends the same prompt, so it measures what the user gets.
+
+### Worth knowing
+- llama.cpp's server keeps old prompts in system RAM, 8 GB at most by default, and image questions fill it: the 4B's server grew from 0.2 to 8.6 GB. `--cache-ram 0` turns that off. It's the user's server, so Glint doesn't change it.
+- Detection, the vision check, streaming and canceling were checked against the real server through the client; asking, a follow-up and Stop also in the real answer window on an off-screen display. Stop freed the server in 0.05 s. The `repeating` page is checked with the fake server in the `glintLocal` probe. Ollama and LM Studio haven't been tried with real models.
+
+## *Rev AY* Bloom while pointing, Ring + halo on a confirmed selection (user decision 2026-12-14)
+User: "When selecting something with Glint, the selection should glow a color depending on the AI selected." After a click the
+prompt card and chips open and the selected area had no light at all (Rev AU: "Selections are unchanged: their rings have no
+light"). User pick from the mockup (https://claude.ai/artifact/R17HzdejGf8bX8Rfo72ydE): "Lets do bloom, then ring + halo". This
+Rev replaces Rev AU's sentence above. Both looks use the chosen assistant's palette (`paletteRGB(provider)`: Gemini blue, ChatGPT
+white, Claude orange, Local model green) and recolor live through `_syncAssistant()`. The mockup is CSS; match its look, not its
+numbers 1:1.
+
+**Shader (`lib/energyEffect.js`).** Today one outer glow (`motion.w`, an `exp` falloff cut at 2x its width). Add a second, wide
+outer halo: a new `uniform vec2 energy_far` (width in logical px x scale, alpha), same `exp` falloff and cut at 2x its width,
+combined into `energy_light` like the other terms. Kinds without it pass `[0, 0]` and render exactly as before (aoi, chip, button).
+
+**Kinds (`lib/energyState.js`, logical px):**
+| Kind | Ring (style.x) | Aurora width, alpha (style.z, style.w) | Near glow (outer) | Far halo (width, alpha) | Comets (speed) | Entry |
+|---|---|---|---|---|---|---|
+| `hover` (Bloom; hover and drag rectangle) | 2 | 22, 0.35 | 14 | 36, 0.40 | 0 (none while pointing) | 320 ms as now |
+| `selected` (Ring + halo, new) | 2.4 | 24, 0.50 | 12 | 34, 0.70 | 0.16 | 850 ms |
+Ring alpha stays 0.95 for both.
+
+**Room for the light.** A glow is drawn only inside its actor, and the far halo reaches 2 x 36 = 72 px. The hover light's outset
+goes from 64 to 80 px x scale. Each selection ring gets a light child at -80 px x scale like `_hoverLight`, with its own
+`EnergyEffect` (`_addEnergy(..., {kind: 'selected', ...})`) whose geometry is the selection rect + 8 px pad (the ring already pads
+8 x scale), radius 12, so `_energy` tracks it and `_syncAssistant()` recolors it. The ring keeps its undimmed capture cutout (clear
+interior). Ctrl-click multi-selections each get one.
+
+**Exit (Rev AU).** On close, selection rings fade out with the rim and hover (their light takes the shared exit fade) instead of
+disappearing at once; their cutout hides when `_background` hides.
+
+**ChatGPT on light windows.** The white halo blends into a white window, so each confirmed ChatGPT selection has a 1 px
+`rgba(0,0,0,0.18)` outer hairline. All hairlines paint above all selection glows, including when overlapping selections have
+top edges 2 px apart. Each hairline shares its ring's reveal and fade.
+
+**Fullscreen.** Glint checks the target monitor before capture and again before mapping. If a window goes fullscreen on that
+monitor during selection, Glint cancels as on Escape, releases its modal grab, and removes the overlay immediately. Fullscreen
+also ends an in-progress exit fade immediately.
+
+**Probe `mp-energy`:** add `energy-<provider>-selected.png` per provider and a check that a selected ring is lit in the provider's
+hue (same pixel test as the hover); hold at scales 1, 1.667 and 2. **Owed:** the user's look after the next sign-in, with each
+assistant, on a light and a dark window.
+
+### Build notes
+
+Hover and selection lights use the same 80 px outset and shared timeline. All capture cutouts paint below the confirmed selection
+lights, so overlapping selections keep their rings and halos. On close, the cutouts hide with the background and the lights fade
+with the rim.
+
+The `mp-energy` step checks fullscreen before capture, during capture, during selection and during the exit fade. It checks
+the earlier ChatGPT hairline's pixels on white after a newer selection's glow overlaps it. In shots mode it saves
+`energy-<provider>-selected.png`, `energy-chatgpt-selected-light.png`, and `energy-chatgpt-selected-overlap-light.png`.

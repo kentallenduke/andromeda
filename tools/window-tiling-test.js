@@ -13,7 +13,9 @@ const {default: Gio} = await import('gi://Gio');
 const {default: GLib} = await import('gi://GLib');
 const {taskbarFilletRects} = await import('../lib/taskbarGeometry.js');
 const {appWindowRadius} = await import('../lib/appWindowShape.js');
+const {oppositeSide} = await import('../lib/overviewSnap.js');
 const {normalizeSessionMode} = await import('../lib/sessionMode.js');
+const {clampToArea, keepInArea} = await import('../lib/rect.js');
 
 function assert(value, message = 'assertion failed') {
     if (!value)
@@ -60,7 +62,7 @@ class Signals {
         return result;
     }
 }
-const stageView = {};
+const stageView = {get_layout: rect => Object.assign(rect, monitor)};
 class Actor extends Signals {
     constructor(...args) { super(); this._init(...args); }
     _init(params = {}) {
@@ -80,6 +82,13 @@ class Actor extends Signals {
         child.parent = this;
         this.emit('child-added', child);
     }
+    remove_child(child) {
+        assert.equal(child.parent, this);
+        this.children.splice(this.children.indexOf(child), 1);
+        child.parent = null;
+    }
+    add_action() {}
+    queue_redraw() { this.redraw = true; }
     insert_child_above(child, sibling) { this.add_child(child); this.set_child_above_sibling(child, sibling); }
     insert_child_below(child, sibling) {
         this.alive();
@@ -163,7 +172,7 @@ class Actor extends Signals {
 class BoxLayout extends Actor {
     vfunc_allocate(box) { this.set_allocation(box); }
 }
-const animationSettings = Object.assign(new Signals(), {enable_animations: true, reducedMotion: 0, high_contrast: false});
+const animationSettings = Object.assign(new Signals(), {enable_animations: true, slow_down_factor: 1, reducedMotion: 0, high_contrast: false});
 const theme = new Signals();
 theme.scale_factor = 1;
 const St = {BoxLayout, Widget: Actor, DrawingArea: Actor, Icon: Actor, Settings: {get: () => animationSettings},
@@ -211,6 +220,7 @@ const stage = Object.assign(new Signals(), {
     get_context: () => ({get_settings: () => clickSettings}),
     peek_stage_views: () => viewScales.map(scale => ({get_scale: () => scale})),
     queue_redraw() {},
+    get_grab_actor() { return this.grabActor; },
     grab(actor) {
         const grab = new Signals();
         grab.is_revoked = () => false;
@@ -227,19 +237,20 @@ const compositor = {get_laters: () => ({add(_type, callback) { laters.set(++next
     enable_unredirect() { assert(this.unredirect > 0); this.unredirect--; },
 };
 const resizeTimeouts = new Map();
+let tilingTime = 0;
+function addTimeout(priority, ms, callback) {
+    assert.equal(priority, GLib.PRIORITY_DEFAULT);
+    resizeTimeouts.set(++nextId, {ms, callback, due: tilingTime + ms * 1000});
+    return nextId;
+}
 const resizeGLib = {SOURCE_REMOVE: GLib.SOURCE_REMOVE, PRIORITY_DEFAULT: GLib.PRIORITY_DEFAULT,
+    get_monotonic_time: () => tilingTime,
     timeout_add(priority, ms, callback) {
         assert.equal(ms, 1000, 'the configure wait stays bounded');
-        const id = GLib.timeout_add(priority, ms, () => {
-            resizeTimeouts.delete(id);
-            return callback();
-        });
-        resizeTimeouts.set(id, callback);
-        return id;
+        return addTimeout(priority, ms, callback);
     },
     source_remove(id) {
         assert(resizeTimeouts.delete(id));
-        GLib.source_remove(id);
     },
 };
 const {copyRect, keyboardTileStep, matches, minFrameSize, tileRect, WindowTileState, WindowResize} = new Function(
@@ -654,7 +665,7 @@ class Resize extends WindowResize {
         return Promise.resolve();
     }
     move(window, rect, source, tolerance, preview, hold, onTimeout) {
-        this.moves.push({rect: copyRect(rect), source, preview});
+        this.moves.push({window, rect: copyRect(rect), source, preview});
         return super.move(window, rect, this.realRestore ? source : null, tolerance, preview, hold, onTimeout);
     }
     disable() { super.disable(); this.disabled = true; }
@@ -700,7 +711,22 @@ const sessionMode = Object.assign(new Signals(), {currentMode: 'user'});
 let activeWorkspace = {};
 workspaces.get_active_workspace = () => activeWorkspace;
 const bindings = new Map();
-const layout = new Signals();
+const layout = new class extends Signals {
+    _updateRegionIdle = 0;
+
+    _queueUpdateRegions() {
+        if (!this._updateRegionIdle)
+            this._updateRegionIdle = compositor.get_laters().add(MetaLaterType.BEFORE_REDRAW, this._updateRegions.bind(this));
+    }
+
+    _updateRegions() {
+        if (this._updateRegionIdle) {
+            compositor.get_laters().remove(this._updateRegionIdle);
+            delete this._updateRegionIdle;
+        }
+        return GLib.SOURCE_REMOVE;
+    }
+}();
 layout.monitors = [monitor, {...monitor, index: 1, x: 1, y: 0}];
 let monitorCount = layout.monitors.length;
 let monitorScales = [1, 1];
@@ -732,7 +758,12 @@ layout.addChrome = layout.addTopChrome = () => { throw new Error('picker must ne
 const wm = {_tilePreview: null, _shellwm: shellwm,
     _allowedKeybindings: {}, _skippedActors: new Set(), _resizePending: new Set(), _resizing: new Set(),
     _shouldAnimateActor() { return true; },
-    _unminimizeWindowDone() {},
+    _unminimizeWindowDone(_wm, actor) {
+        if (actor.unminimizing) {
+            actor.unminimizing = false;
+            actor.opacity = 255;
+        }
+    },
     _prepareAnimationInfo(_shellwm, actor) {
         assert(actor.frozen, 'stock captures the held buffer at the target acknowledgement');
         actor.freeze();
@@ -785,19 +816,33 @@ function prepareShadowAtlas(...atlas) {
     pickerShadowCalls.push(['prepare', ...atlas]);
     return () => pickerShadowCalls.push(['cancel', ...atlas]);
 }
+const showIdles = new Map();
+const tilingGLib = {SOURCE_REMOVE: false, PRIORITY_DEFAULT: GLib.PRIORITY_DEFAULT,
+    get_monotonic_time: () => tilingTime,
+    idle_add(priority, run) {
+        assert.equal(priority, GLib.PRIORITY_DEFAULT);
+        showIdles.set(++nextId, run);
+        return nextId;
+    },
+    timeout_add: addTimeout,
+    source_remove(id) {
+        if (!showIdles.delete(id))
+            resizeGLib.source_remove(id);
+    },
+};
 const {WindowTilingFeature, cornerAt} = new Function(
     'Clutter', 'GLib', 'Meta', 'Mtk', 'Shell', 'St', 'Main', 'TilePreview',
     'MonitorGroup', 'LayoutPicker', 'pickerGeometry', 'pickerShadowAtlases', 'pickerState', 'prepareShadowAtlas',
     'copyRect', 'keyboardTileStep', 'matches', 'minFrameSize', 'tileRect', 'WindowResize',
     'WindowTileState', 'SplitDivider', 'clampSplitCenter', 'splitAtCenter', 'filletCorners', 'WindowFillets',
-    'appWindowRadius', 'taskbarFilletRects', 'global', 'logError',
+    'appWindowRadius', 'taskbarFilletRects', 'clampToArea', 'keepInArea', 'global', 'logError',
     ['lib/hiddenWindows.js', 'lib/topBars.js', 'lib/tipsUsage.js', 'features/windowTiling.js'].map(path => plain(read(path))).join('\n') +
     '\nreturn {WindowTilingFeature, cornerAt};')(
-    Clutter, {SOURCE_REMOVE: false}, Meta, Mtk, {ActionMode: {NORMAL: 1, OVERVIEW: 2}}, St, Main, Preview,
+    Clutter, tilingGLib, Meta, Mtk, {ActionMode: {NORMAL: 1, OVERVIEW: 2}}, St, Main, Preview,
     MonitorGroup, LayoutPicker, pickerGeometry, pickerShadowAtlases, pickerState, prepareShadowAtlas,
     copyRect, keyboardTileStep, matches, minFrameSize, tileRect, Resize, WindowTileState,
     SplitDivider, clampSplitCenter, splitAtCenter, filletCorners, WindowFillets,
-    appWindowRadius, taskbarFilletRects, globals, error => errors.push(error));
+    appWindowRadius, taskbarFilletRects, clampToArea, keepInArea, globals, error => errors.push(error));
 class Window extends Signals {
     constructor() {
         super(); this.frame = {x: -800, y: 400, width: 640, height: 480}; this.flags = 0;
@@ -813,6 +858,7 @@ class Window extends Signals {
             assert(this.actor.frozen, 'never thaw more than was frozen');
             this.actor.thawCount++;
         };
+        Object.assign(this.actor, this.frame, {scale_x: 1, scale_y: 1, translation_x: 0});
         this.workspace = activeWorkspace;
     }
     allows_resize() { return this.resizeable && !this.flags && !this.fullscreen; }
@@ -830,6 +876,12 @@ class Window extends Signals {
     located_on_workspace(workspace) { return this.workspace === workspace; }
     showing_on_its_workspace() { return !this.minimized; }
     get_compositor_private() { return this.actor; }
+    move_frame(_user, x, y) {
+        if (x === this.frame.x && y === this.frame.y)
+            return;
+        this.frame = {...this.frame, x, y};
+        this.emit('position-changed');
+    }
     move_resize_frame(_user, x, y, width, height) {
         this.frame = {x, y, width, height}; this.emit('position-changed'); this.emit('size-changed');
     }
@@ -888,7 +940,10 @@ function noGrabHandlers(f) {
 function stop(f) {
     const picker = f.feature._picker;
     const patchedShow = wm._showTilePreview;
+    const states = [...f.feature._windows.values()];
     f.feature.disable();
+    for (const state of states)
+        assertRequestEnded(state);
     assert.equal(wm._showTilePreview, originalShow);
     assert.equal(wm._hideTilePreview, originalHide);
     assert.equal(f.feature._picker, null);
@@ -900,6 +955,7 @@ function stop(f) {
         sessionMode.signals.length + stage.signals.length + animationSettings.signals.length, 0);
     assert.equal(bindings.size, 0);
     assert.equal(laters.size + filters.size, 0);
+    assert.equal(resizeTimeouts.size + showIdles.size, 0);
     assert(f.feature._resize.disabled);
     // A bound override retained by stock must fall back after disable.
     wm._tilePreview = new Preview();
@@ -1140,9 +1196,24 @@ for (const dropBeforeLayout of [true, false]) {
 }
 
 function expireResizeTimeout(id) {
-    const timeout = resizeTimeouts.get(id);
+    const {callback} = resizeTimeouts.get(id);
     resizeGLib.source_remove(id);
-    assert.equal(timeout(), GLib.SOURCE_REMOVE);
+    assert.equal(callback(), GLib.SOURCE_REMOVE);
+}
+
+async function advanceTileClock(ms) {
+    const end = tilingTime + ms * 1000;
+    for (;;) {
+        const next = [...resizeTimeouts].filter(([, timeout]) => timeout.due <= end)
+            .sort(([, a], [, b]) => a.due - b.due)[0];
+        if (!next)
+            break;
+        const [id, {due}] = next;
+        tilingTime = Math.max(tilingTime, due);
+        expireResizeTimeout(id);
+        await settle();
+    }
+    tilingTime = end;
 }
 
 function paintedSnapshotRect(snapshot) {
@@ -1276,18 +1347,27 @@ async function testLateDesktopTile(side, lateMatch) {
     paintSnapshotFrame();
     animation.motion.advance(animation.motion.duration);
     flush();
-    expireResizeTimeout(animation.waitId);
-    assert.deepEqual(state.tile.awaiting, floating, 'a timeout on the pre-request frame remembers it');
+    await advanceTileClock(1000);
+    assert(!checkTileRequest(state).late, 'the request settles after the preview has faded');
     assert(snapshot.opacity === 255 && !snapshot.destroyed && animation.fade.is_playing(),
         'the timed-out snapshot fades instead of disappearing');
     animation.fade.advance(animation.fade.duration);
     await done;
     flush();
     assert(!feature.getPendingTileRect(window) && !feature._dividers.size && snapshot.destroyed);
-    assert.deepEqual(state.tile.awaiting, floating, 'sync retains a tile awaiting a late configure');
+    assert.deepEqual(checkTileRequest(state).frame, floating, 'sync retains a tile awaiting a late configure');
     window.emit('position-changed');
-    assert.deepEqual(state.tile.awaiting, floating, 'redundant geometry signals retain the tile');
+    assert.deepEqual(checkTileRequest(state).frame, floating, 'redundant geometry signals retain the tile');
 
+    move(true, floating.x + 10, floating.y, floating.width, floating.height);
+    const firstWait = assertTileWait(f, side, 0, 3000).timerId;
+    await advanceTileClock(300);
+    window.emit('size-changed');
+    assert.equal(checkTileRequest(state).timerId, firstWait, 'duplicate signals do not restart the wait');
+    move(true, floating.x, floating.y, floating.width, floating.height);
+    assert(!resizeTimeouts.has(firstWait), 'even a return to the pre-request frame restarts the wait');
+    assertTileWait(f, side, 0, 3000);
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
     if (lateMatch) {
         move(...configure);
         flush();
@@ -1298,11 +1378,2128 @@ async function testLateDesktopTile(side, lateMatch) {
             assert(feature._dividers.get(0)?.hasPair(window, right), 'the late match restores the divider');
     } else {
         move(true, floating.x + 10, floating.y, floating.width, floating.height);
+        await advanceTileClock(2999);
+        assertTileWait(f, side, 0, 3000);
+        await advanceTileClock(1);
         flush();
         assert.equal(state.tile, null, 'a different frame abandons the timed-out tile');
+        assert.deepEqual(feature.getFloatingFrame(window), window.get_frame_rect());
         assert(!feature._dividers.size);
     }
+    assertRequestEnded(state);
+    assert(!resizeTimeouts.size);
     right.emit('unmanaged');
+    stop(f);
+}
+
+function checkTileRequest(state) {
+    assert.equal(!!state.tile?.awaiting, !!state.request?.late, 'the tile and request agree about late adoption');
+    if (state.request?.late)
+        assert.equal(state.tile.awaiting, true, 'awaiting is a boolean marker');
+    return state.request;
+}
+
+function assertRequestEnded(state) {
+    assert.equal(checkTileRequest(state), null, 'the request has ended');
+}
+
+function assertTileWait({feature, window}, side, monitor, delay = 0) {
+    const request = checkTileRequest(feature._windows.get(window));
+    assert(request?.late && feature.isTileAwaiting(window, side, monitor), 'the tile awaits its configure');
+    assert.equal(feature.getTile(window), null, 'awaiting tiles are hidden from the divider');
+    if (delay)
+        assert.equal(resizeTimeouts.get(request.timerId)?.ms, delay, 'the late timer has the expected length');
+    else
+        assert.equal(request.timerId, 0, 'an unchanged frame needs no late timer');
+    return request;
+}
+
+function deferTileConfigures(window) {
+    const moves = [];
+    const move = window.move_resize_frame.bind(window);
+    window.move_resize_frame = (...args) => moves.push(args);
+    return {
+        moves,
+        answer(index) { move(...moves[index]); },
+        frame({x, y, width, height}) { move(true, x, y, width, height); },
+        resume() { window.move_resize_frame = move; },
+    };
+}
+
+function changePrimaryWorkArea(rect, beforeNotify = () => {}) {
+    Object.assign(area, rect);
+    // Mutter pushes every window on this monitor at its old size, even on a hidden desk.
+    for (const window of windows) {
+        if (window.get_monitor() !== 0)
+            continue;
+        const frame = window.get_frame_rect();
+        const pushed = clampToArea(frame, area);
+        if (!matches(frame, pushed, 0)) {
+            window.frame = pushed;
+            window.emit('position-changed');
+        }
+    }
+    beforeNotify();
+    display.emit('workareas-changed');
+    flush();
+}
+
+function changeWorkAreaBeforeResize(feature, rect, updateRegions = () => layout._updateRegions()) {
+    const moves = feature._resize.moves.length;
+    Object.assign(area, rect);
+    updateRegions();
+    const requested = new Set(feature._resize.moves.slice(moves).map(({window}) => window));
+    for (const window of windows) {
+        if (requested.has(window))
+            continue;
+        const frame = window.get_frame_rect();
+        let bestFit = -1, shortestDistance = Infinity, bestMonitor = -1;
+        for (let index = 0; index < monitorCount; index++) {
+            const region = layout.getWorkAreaForMonitor(index);
+            // meta_rectangle_shove_into_region ranks size fit first, then distance.
+            const fit = Math.min(frame.width, region.width) * Math.min(frame.height, region.height);
+            const distance = Math.max(region.x - frame.x, 0) + Math.max(region.y - frame.y, 0) +
+                Math.max(frame.x + frame.width - region.x - region.width, 0) +
+                Math.max(frame.y + frame.height - region.y - region.height, 0);
+            if (fit > bestFit || fit === bestFit && distance < shortestDistance) {
+                bestFit = fit;
+                shortestDistance = distance;
+                bestMonitor = index;
+            }
+        }
+        const region = layout.getWorkAreaForMonitor(bestMonitor);
+        const x = Math.min(Math.max(frame.x, region.x), region.x + region.width - frame.width);
+        const y = Math.min(Math.max(frame.y, region.y), region.y + region.height - frame.height);
+        const previousMonitor = window.get_monitor();
+        window.move_to_monitor(bestMonitor);
+        window.move_frame(false, x, y);
+        if (bestMonitor !== previousMonitor)
+            display.emit('window-entered-monitor', bestMonitor, window);
+    }
+    display.emit('workareas-changed');
+    return requested;
+}
+
+async function testWorkAreaBeforeResize(outcome) {
+    const savedArea = copyRect(area);
+    const savedMonitors = layout.monitors;
+    const getArea = layout.getWorkAreaForMonitor;
+    const stockUpdateRegions = layout._updateRegions;
+    const left = {x: 56, y: 36, width: 1480, height: 924};
+    const bottom = {x: 0, y: 36, width: 1536, height: 868};
+    const secondHeight = outcome === 'shorter monitor' ? 900 : 1080;
+    layout.monitors = [{index: 0, x: 0, y: 0, width: 1536, height: 960},
+        {index: 1, x: 1536, y: 0, width: 1920, height: secondHeight}];
+    layout.getWorkAreaForMonitor = index => index === 0 ? getArea(index) :
+        {x: 1536, y: 36, width: 1920, height: secondHeight - 36};
+    Object.assign(area, left);
+    const f = fixture(false);
+    let {feature} = f;
+    const unplugged = outcome === 'unplugged';
+    const tiles = [];
+    for (const [index, side] of (unplugged ? ['top-left'] : ['left', 'right', 'top-left']).entries()) {
+        const window = index === 0 ? f.window : new Window();
+        const monitor = unplugged ? 1 : 0;
+        window.move_to_monitor(monitor);
+        window.move_resize_frame(true, layout.monitors[monitor].x + 100, 120, 360, 260);
+        if (index > 0) {
+            windows.push(window);
+            display.emit('window-created', window);
+        }
+        const floating = window.get_frame_rect();
+        assert.equal(await feature.tile(window, side), true);
+        tiles.push({window, side, floating, oldFrame: window.get_frame_rect(),
+            client: outcome === 'deferred' ? deferTileConfigures(window) : null});
+    }
+    const queued = outcome === 'queued before enable';
+    if (queued) {
+        feature._extension.disablingExtension = false;
+        stop(f);
+        layout._queueUpdateRegions();
+        feature = f.feature = new WindowTilingFeature({disablingExtension: true}, f.settings);
+        feature.enable();
+    } else if (outcome === 'control') {
+        stop(f);
+        assert.equal(layout._updateRegions, stockUpdateRegions);
+        assert(!Object.hasOwn(layout, '_updateRegions'), 'disable exposes the prototype method again');
+    }
+    const monitorChanges = [];
+    const monitorSignal = display.connect('window-entered-monitor', (_display, index, window) =>
+        monitorChanges.push([window.get_id(), index]));
+    if (unplugged)
+        monitorCount = 1; // Mutter has removed the monitor while Shell still lists it.
+    const moves = feature._resize.moves.length;
+    const requested = changeWorkAreaBeforeResize(feature, bottom, queued ? () => laters.get(layout._updateRegionIdle)() : undefined);
+    if (outcome === 'control') {
+        assert.equal(requested.size, 0);
+        for (const {window} of tiles.slice(0, 2)) {
+            assert.deepEqual(window.frame, {x: 1536, y: 36, width: 740, height: 924});
+            assert.equal(window.get_monitor(), 1);
+        }
+    } else if (unplugged) {
+        const [{window}] = tiles;
+        const moved = {x: 576, y: 36, width: 960, height: 522};
+        assert.equal(requested.size, 0);
+        assert.deepEqual(window.frame, moved);
+        assert.equal(window.get_monitor(), 0);
+        assert.equal(feature._windows.get(window).tile, null);
+        flush();
+        monitorCount = savedMonitors.length;
+        layout.emit('monitors-changed');
+        changeWorkAreaBeforeResize(feature, left);
+        flush();
+        assert.equal(feature._resize.moves.length, moves, 'no request sends the window back to the returning monitor');
+        assert.deepEqual(window.frame, moved);
+        assert.deepEqual(monitorChanges, [[window.get_id(), 0]]);
+    } else {
+        assert.equal(requested.size, tiles.length, 'all three requests go out inside the regions hook');
+        for (const {window, side, oldFrame, client} of tiles) {
+            if (client) {
+                const {x, y, width, height} = tileRect(bottom, side);
+                assert.deepEqual(client.moves, [[true, x, y, width, height]]);
+                assert.deepEqual(window.frame, oldFrame, 'Mutter skips a requested window that has yet to answer');
+                client.answer(0);
+            }
+        }
+        await settle();
+        flush();
+        for (const {window, side, floating} of tiles) {
+            assert.equal(window.get_monitor(), 0);
+            assert.deepEqual(window.frame, tileRect(bottom, side));
+            assert.equal(feature.getTile(window), side);
+            assert.deepEqual(feature.getFloatingFrame(window), floating);
+        }
+        assert.deepEqual(monitorChanges, []);
+    }
+    display.disconnect(monitorSignal);
+    if (outcome !== 'control') {
+        for (const {window} of tiles.slice(1))
+            window.emit('unmanaged');
+        stop(f);
+    }
+    Object.assign(area, savedArea);
+    layout.monitors = savedMonitors;
+    layout.getWorkAreaForMonitor = getArea;
+}
+
+function testUpdateRegionsRestoration() {
+    const calls = [];
+    const descriptor = {configurable: true, enumerable: false, writable: true,
+        value(...args) { calls.push([this === layout, ...args]); return GLib.SOURCE_REMOVE; }};
+    Object.defineProperty(layout, '_updateRegions', descriptor);
+    const f = fixture(false);
+    const wrapper = layout._updateRegions.bind(layout);
+    const syncError = new Error('sync tiles failed');
+    f.feature._syncTiles = followOnly => {
+        calls.push(followOnly);
+        throw syncError;
+    };
+    assert.equal(wrapper(1, 2), GLib.SOURCE_REMOVE, 'a tiling error preserves the stock return value');
+    assert.equal(errors.pop(), syncError);
+    assert.deepEqual(calls.splice(0), [[true, 1, 2], true]);
+    stop(f);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(layout, '_updateRegions'), descriptor);
+    assert.equal(layout._updateRegions, descriptor.value);
+    assert.equal(wrapper(3), GLib.SOURCE_REMOVE);
+    assert.deepEqual(calls, [[true, 3]], 'a queued wrapper only calls stock after disable');
+
+    const watchError = new Error('window watch failed');
+    f.window.get_window_type = () => { throw watchError; };
+    f.feature = new WindowTilingFeature({disablingExtension: true}, f.settings);
+    let caught;
+    try {
+        f.feature.enable();
+    } catch (error) {
+        caught = error;
+    }
+    assert.equal(caught, watchError);
+    stop(f);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(layout, '_updateRegions'), descriptor,
+        'a failed enable preserves the existing own regions method');
+    assert.equal(layout._updateRegions, descriptor.value);
+    delete layout._updateRegions;
+}
+
+async function testTileLimit(path, outcome, replyAt) {
+    const f = fixture(true, true, 'always', {snapAssist: path === 'Snap Assist'});
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const floating = window.get_frame_rect();
+    const side = path === 'quarter' ? 'top-left' : 'left';
+    const follow = path === '_moveTile';
+    const split = follow ? 0.6 : 0.5;
+    const target = feature.snapGeometry(window, side, 0, split).rect;
+    const assist = path === 'Snap Assist';
+    const snap = path === 'snap';
+    const notices = [];
+    const matching = outcome === 'match';
+    const refused = snap && outcome === 'wrong at 300';
+    const configured = assist && (outcome.startsWith('wrong') || outcome.startsWith('smaller'));
+    const waiting = !matching && !refused && !configured;
+    if (assist || snap) {
+        feature._desksOverview = () => ({
+            startHalfSession: () => ({}),
+            finishPendingHalfSession() {},
+            syncOverviewSnap(_window, _tiling, tile, notice) {
+                if (notice)
+                    notices.push(tile);
+            },
+        });
+    }
+    if (assist)
+        overview.show = () => { overview.visibleTarget = true; };
+    if (follow)
+        assert.equal(await feature.tile(window, side), true);
+    const startFrame = window.get_frame_rect();
+    const client = deferTileConfigures(window);
+    const wrong = {...target, width: target.width + (outcome === 'smaller at 300' ? -30 : 30)};
+    const moveCount = feature._resize.moves.length;
+    let done;
+    if (snap)
+        done = feature.snap(window, side, 0, split);
+    else if (follow)
+        done = feature._moveTile(window, target, split);
+    else if (assist)
+        done = feature.tileFromUser(window, side);
+    else
+        done = feature.tile(window, side);
+
+    const request = checkTileRequest(state);
+    assert.deepEqual(request, {rect: target, monitor: 0, monitorIdentity: feature.getSnapMonitor(0),
+        frame: startFrame, changedAt: null, owed: false, snap, late: false, timerId: 0,
+        tolerance: side === 'top-left' ? 2 : 1, restoring: false, floating: null, ...(follow ? {follow} : {})}, path);
+    assert.deepEqual(client.moves, [[true, target.x, target.y, target.width, target.height]], path);
+    await advanceTileClock(replyAt);
+    if (matching)
+        client.answer(0);
+    else if (replyAt)
+        client.frame(wrong);
+    const frame = matching ? target : wrong;
+    assert.deepEqual(checkTileRequest(state).frame, replyAt ? frame : startFrame, outcome);
+    await settle();
+    if (refused)
+        client.resume();
+    if (!matching)
+        await advanceTileClock(1000 - replyAt);
+    assert.equal(await done, follow ? undefined : !refused, path + ' ' + outcome);
+    assert.deepEqual(feature.getFloatingFrame(window), floating, 'the floating frame is preserved at the limit');
+    assert.equal(feature._resize.moves.length - moveCount, refused ? 2 : 1, 'only an overview refusal moves back');
+    if (refused)
+        assert.deepEqual(feature._resize.moves.at(-1).rect, floating, 'the overview requests the original frame');
+    const expectedFrame = refused ? floating : frame;
+    assert.deepEqual(window.get_frame_rect(), replyAt ? expectedFrame : startFrame);
+    assert.deepEqual(state.tile?.configuredFrame, configured ? wrong : undefined);
+
+    assert.equal(feature.isTileAwaiting(window, side, 0), waiting, outcome);
+    if (waiting) {
+        const delay = replyAt ? replyAt + 2000 : 0;
+        assertTileWait(f, side, 0, delay);
+        if ((outcome.startsWith('wrong') || outcome.startsWith('smaller')) && outcome !== 'wrong then match') {
+            await advanceTileClock(delay - 1);
+            assertTileWait(f, side, 0, delay);
+            const tile = state.tile;
+            assert(!notices.length);
+            if (snap)
+                client.resume();
+            await advanceTileClock(1);
+            assert.equal(state.tile, follow ? tile : null);
+            if (follow)
+                assert.deepEqual(tile.configuredFrame, wrong, 'a work-area move keeps the final mismatched frame');
+            assertRequestEnded(state);
+            assert(!resizeTimeouts.size);
+            const final = snap ? floating : wrong;
+            assert.deepEqual(window.get_frame_rect(), final);
+            assert.deepEqual(feature.getFloatingFrame(window), follow ? floating : final);
+            assert.equal(feature._resize.moves.length - moveCount, snap ? 2 : 1, 'only an overview expiry moves back');
+            assert.deepEqual(notices, snap ? [tile] : []);
+            if (snap) {
+                assert.equal(feature.getTile(window), null);
+                client.answer(0);
+                assertRequestEnded(state);
+                assert.equal(state.tile, null, 'a configure after the restore cannot revive the tile');
+                assert.deepEqual(feature.getFloatingFrame(window), target);
+                assert.equal(feature.untile(window), false);
+                assert(!resizeTimeouts.size);
+                assert.deepEqual(notices, [tile]);
+            }
+        } else if (!replyAt) {
+            await advanceTileClock(4000);
+            assertTileWait(f, side, 0);
+            assert.equal(feature.untile(window), false, 'an unanswered tile has nothing to untile');
+        }
+    } else {
+        assertRequestEnded(state);
+        assert(!resizeTimeouts.size);
+    }
+    if (outcome === 'wrong then match') {
+        await advanceTileClock(200);
+        client.answer(0);
+        assertRequestEnded(state);
+        assert(!resizeTimeouts.size);
+        assert.equal(feature.getTile(window), side);
+        assert.deepEqual(feature.getFloatingFrame(window), floating);
+    }
+    if (matching || outcome === 'wrong then match') {
+        client.resume();
+        await feature.untile(window);
+        assert.deepEqual(window.get_frame_rect(), floating);
+        assertRequestEnded(state);
+    }
+    if (assist) {
+        overview.visibleTarget = false;
+        delete overview.show;
+    }
+    if (assist || snap)
+        delete feature._desksOverview;
+    stop(f);
+}
+
+async function testSlowSnapDrag(side) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const floating = window.get_frame_rect();
+    const client = deferTileConfigures(window);
+    const left = feature.snap(window, 'left');
+    checkTileRequest(state);
+    await advanceTileClock(1000);
+    assert.equal(await left, true);
+    const originalArea = state.tile.floatingArea;
+    assertTileWait(f, 'left', 0);
+    begin(f);
+    assertRequestEnded(state);
+    assert.deepEqual(feature._drag.floatingArea, originalArea);
+    client.answer(0);
+    assertRequestEnded(state);
+    assert.deepEqual(window.get_frame_rect(), feature.snapGeometry(window, 'left', 0).rect);
+
+    if (side === 'right')
+        hover(f, 0, 52, 34);
+    else
+        hover(f, 2, 11, 11);
+    assert.equal(feature._drag.zone.side, side);
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    flush();
+    const request = checkTileRequest(state);
+    assert.deepEqual(request.rect, feature.snapGeometry(window, side, 0).rect);
+    assert(request.owed, 'the drop inherits the outstanding configure');
+    await advanceTileClock(1000);
+    assertTileWait(f, side, 0);
+    client.answer(1);
+    assertRequestEnded(state);
+    assert.equal(feature.getTile(window), side);
+    assert.deepEqual(state.tile.floatingArea, originalArea);
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+    client.resume();
+    await feature.untile(window);
+    assert.deepEqual(window.get_frame_rect(), floating);
+    assertRequestEnded(state);
+    stop(f);
+}
+
+async function testSlowWorkAreaMove() {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    window.move_resize_frame(true, area.x + 10, window.frame.y, window.frame.width, window.frame.height);
+    const floating = window.get_frame_rect();
+    const originalArea = copyRect(area);
+    const client = deferTileConfigures(window);
+    const done = feature.tile(window, 'left');
+    checkTileRequest(state);
+    await advanceTileClock(1000);
+    assert.equal(await done, true);
+    const floatingArea = state.tile.floatingArea;
+    assertTileWait(f, 'left', 0);
+    changePrimaryWorkArea({...area, x: area.x + 56, width: area.width - 56});
+    assert.equal(client.moves.length, 2, 'a work-area change retargets the awaiting tile at once');
+    const {owed, changedAt, timerId} = checkTileRequest(state);
+    assert.deepEqual([owed, changedAt, timerId], [true, null, 0], 'the push is not an answer to the new request');
+    assert.deepEqual(state.tile.floatingArea, floatingArea);
+
+    const target = tileRect(area, 'left', {gap: feature.dividerGap});
+    assert.deepEqual(client.moves[1], [true, target.x, target.y, target.width, target.height]);
+    await advanceTileClock(800);
+    client.answer(0);
+    assert.deepEqual(checkTileRequest(state).frame, tileRect(originalArea, 'left', {gap: feature.dividerGap}),
+        'the earlier answer is an intermediate frame');
+    await advanceTileClock(200);
+    flush();
+    assertTileWait(f, 'left', 0, 2800);
+    assert.equal(client.moves.length, 2, 'sync does not repeat the timed-out work-area move');
+    client.answer(1);
+    flush();
+    assertRequestEnded(state);
+    assert.equal(client.moves.length, 2, 'sync does not repeat an adopted work-area move');
+    assert.equal(feature.getTile(window), 'left');
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+    client.resume();
+    await feature.untile(window);
+    assert.deepEqual(window.get_frame_rect(), floating);
+    stop(f);
+    Object.assign(area, originalArea);
+}
+
+async function testQuartersFollowWorkArea() {
+    const f = fixture(true, true);
+    const {feature, settings} = f;
+    const bottom = copyRect(area);
+    const left = {...bottom, x: bottom.x + 56, width: bottom.width - 56, height: bottom.height + 56};
+    const right = {...left, x: bottom.x};
+    const thicker = {...bottom, height: bottom.height - 24};
+    const getArea = layout.getWorkAreaForMonitor;
+    const secondary = copyRect(getArea(1));
+    layout.getWorkAreaForMonitor = monitor => monitor === 1 ? secondary : getArea(monitor);
+    const addWindow = monitor => {
+        const window = new Window();
+        window.move_to_monitor(monitor);
+        const {x, y} = getArea(monitor);
+        window.move_resize_frame(true, x + 120, y + 120, 360, 260);
+        windows.push(window);
+        display.emit('window-created', window);
+        return window;
+    };
+    const tiles = [];
+    for (const [i, side] of ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top-left'].entries()) {
+        const monitor = i === 4 ? 1 : 0;
+        const window = i === 0 ? f.window : addWindow(monitor);
+        const floating = window.get_frame_rect();
+        await feature.tile(window, side);
+        const {floatingArea} = feature._windows.get(window).tile;
+        tiles.push({window, side, monitor, floating, floatingArea});
+    }
+    tiles[0].window.minimized = true;
+    tiles[1].window.workspace = {};
+    settings.quarters = false;
+    settings.emit('changed::window-tiling-quarters');
+    const remoteTile = feature._windows.get(tiles.at(-1).window).tile;
+    for (const workArea of [left, right, bottom, thicker, bottom]) {
+        const moves = feature._resize.moves.length;
+        changePrimaryWorkArea(workArea);
+        await settle();
+        assert.equal(feature._resize.moves.length - moves, 4, 'only the four quarters on the changed monitor follow');
+        assert(feature._resize.moves.slice(moves).every(({source}) => source === null), 'following is immediate');
+        for (const {window, side, monitor, floating, floatingArea} of tiles) {
+            const target = tileRect(monitor === 0 ? workArea : secondary, side);
+            const {tile} = feature._windows.get(window);
+            assert.deepEqual(window.get_frame_rect(), target, `${side} on monitor ${monitor} follows exactly`);
+            assert.deepEqual(tile.rect, target);
+            assert.deepEqual(tile.floatingArea, floatingArea);
+            assert.deepEqual(feature.getFloatingFrame(window), floating);
+            assert.equal(feature.getTile(window), side);
+            if (monitor === 1)
+                assert.equal(tile, remoteTile);
+        }
+    }
+    assert(tiles[0].window.minimized && !tiles[1].window.located_on_workspace(activeWorkspace));
+    for (const {window, floating} of tiles) {
+        await feature.untile(window);
+        assert.deepEqual(window.get_frame_rect(), floating, 'untile restores the exact floating frame');
+    }
+    settings.quarters = true;
+    const [half, quarter] = tiles.map(({window}) => window);
+    half.unminimize();
+    quarter.workspace = activeWorkspace;
+    await feature.tile(half, 'left', 0, null, 0.6);
+    await feature.tile(quarter, 'bottom-right', 0, null, 0.6);
+    changePrimaryWorkArea(left);
+    await settle();
+    assert.deepEqual(half.frame, tileRect(left, 'left', {split: 0.6, gap: feature.dividerGap}));
+    assert.deepEqual(quarter.frame, tileRect(tileRect(left, 'right', {split: 0.6}), 'bottom'));
+    assert.equal(feature.getSplit(half), 0.6);
+    assert.equal(feature.getSplit(quarter), 0.6);
+    stop(f);
+    layout.getWorkAreaForMonitor = getArea;
+    Object.assign(area, bottom);
+}
+
+async function testSlowTileFollow(side, outcome) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const bottom = copyRect(area);
+    const floating = window.get_frame_rect();
+    await feature.tile(window, side);
+    const floatingArea = state.tile.floatingArea;
+    const client = deferTileConfigures(window);
+    changePrimaryWorkArea({...bottom, x: bottom.x + 56, width: bottom.width - 56, height: bottom.height + 56});
+    await advanceTileClock(1200);
+    const first = assertTileWait(f, side, 0);
+    if (outcome === 'one change') {
+        client.answer(0);
+    } else {
+        // A thicker left bar pushes the still-unresized frame a second time.
+        changePrimaryWorkArea({...area, x: area.x + 24, width: area.width - 24}, () => {
+            assert(first.frame.x > first.rect.x, 'Mutter pushed the old frame before workareas-changed');
+            assert.deepEqual(first.frame, window.get_frame_rect());
+            assert.equal(first.changedAt, null, 'a push is not a configure');
+            assert.equal(first.timerId, 0);
+        });
+        assert.equal(client.moves.length, 2);
+        assert(checkTileRequest(state).owed);
+        const silent = outcome === 'silent';
+        await advanceTileClock(silent ? 4000 : 1200);
+        assertTileWait(f, side, 0);
+        assert.deepEqual(state.tile.floatingArea, floatingArea);
+        if (outcome === 'both answers') {
+            client.answer(0);
+            assertTileWait(f, side, 0, 3000);
+        }
+        client.answer(1);
+    }
+    assertRequestEnded(state);
+    assert.equal(feature.getTile(window), side);
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+    assert.deepEqual(state.tile.floatingArea, floatingArea);
+    client.resume();
+    await feature.untile(window);
+    assert.deepEqual(window.get_frame_rect(), floating);
+    stop(f);
+    Object.assign(area, bottom);
+}
+
+async function testTileFollowPositionOnly(moveMonitor) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const before = copyRect(area);
+    const side = 'top-right';
+    const floating = window.get_frame_rect();
+    await feature.tile(window, side);
+    const client = deferTileConfigures(window);
+    changePrimaryWorkArea({...before, x: before.x + 56});
+    await advanceTileClock(1000);
+    const {rect} = assertTileWait(f, side, 0);
+    if (moveMonitor) {
+        window.move_to_monitor(1);
+        client.frame({...rect, x: rect.x + 20});
+        assertTileWait(f, side, 0);
+        display.emit('window-entered-monitor', 1, window);
+        assert.equal(state.tile, null, 'a user move to another monitor ends the wait');
+    } else {
+        client.frame({...rect, x: rect.x + 2});
+        flush();
+        assert.equal(feature.getTile(window), side, 'a position-only match adopts the tile within two pixels');
+        assert.equal(feature.getQuarter(window), side);
+        client.resume();
+        await feature.untile(window);
+        assert.deepEqual(window.frame, floating);
+    }
+    assertRequestEnded(state);
+    stop(f);
+    Object.assign(area, before);
+}
+
+async function testReversedWorkArea(side, bothAnswers) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const bottom = copyRect(area);
+    const floating = window.get_frame_rect();
+    await feature.tile(window, side);
+    const tiled = window.get_frame_rect();
+    const client = deferTileConfigures(window);
+    // Exercise the reversal where the work area changes before the frame is pushed.
+    Object.assign(area, {x: bottom.x + 56, width: bottom.width - 56, height: bottom.height + 56});
+    display.emit('workareas-changed');
+    flush();
+    changePrimaryWorkArea(bottom);
+    await settle();
+    assert.equal(client.moves.length, 2);
+    assert.deepEqual(window.frame, tiled);
+    const request = assertTileWait(f, side, 0, 3000);
+    assert(request.owed && request.changedAt === null);
+    if (bothAnswers) {
+        await advanceTileClock(2000);
+        client.answer(0);
+        assert(!matches(window.frame, tiled, 0), 'the earlier answer moves to the intermediate tile');
+        await advanceTileClock(1000);
+        assertTileWait(f, side, 0, 3000);
+        client.answer(1);
+    } else {
+        client.answer(1);
+        assert.deepEqual(window.frame, tiled);
+        await advanceTileClock(2999);
+        assertTileWait(f, side, 0, 3000);
+        await advanceTileClock(1);
+    }
+    flush();
+    assertRequestEnded(state);
+    assert.equal(feature.getTile(window), side);
+    assert.deepEqual(window.frame, tiled);
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+    client.resume();
+    await feature.untile(window);
+    assert.deepEqual(window.frame, floating);
+    stop(f);
+}
+
+async function testIdleKeyboardGrabFollowsWorkArea(side) {
+    const f = fixture();
+    const {feature, window} = f;
+    const before = copyRect(area);
+    const floating = window.get_frame_rect();
+    await feature.tile(window, side);
+    display.emit('grab-op-begin', window, Meta.GrabOp.KEYBOARD_MOVING);
+    const left = {...before, x: before.x + 56, width: before.width - 56, height: before.height + 56};
+    changePrimaryWorkArea(left, () => {
+        assert.equal(window.frame.x, left.x, 'Mutter pushes the tiled window before workareas-changed');
+        assert(feature._windows.get(window).tile, 'the push keeps the tile until redraw');
+    });
+    await settle();
+    assert.deepEqual(window.frame, tileRect(left, side));
+    assert.equal(feature.getTile(window), side);
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+
+    const client = deferTileConfigures(window);
+    changeWorkAreaBeforeResize(feature, before);
+    await advanceTileClock(1200);
+    assertTileWait(f, side, 0);
+    window.move_frame(true, window.frame.x + 24, window.frame.y);
+    flush();
+    assertTileWait(f, side, 0);
+    client.answer(0);
+    flush();
+    assert.deepEqual(window.frame, tileRect(before, side), 'the late answer lands despite the arrow step');
+    assert.equal(feature.getTile(window), side);
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+    window.move_frame(true, window.frame.x + 24, window.frame.y);
+    flush();
+    assert.equal(feature.getTile(window), null, 'the next arrow step drops the tile');
+    display.emit('grab-op-end', window, Meta.GrabOp.KEYBOARD_MOVING);
+    stop(f);
+    Object.assign(area, before);
+}
+
+async function testTileFollowDeadline() {
+    const f = fixture(false);
+    const {feature, window} = f;
+    const before = copyRect(area);
+    const floating = window.get_frame_rect();
+    const state = feature._windows.get(window);
+    const side = 'top-left';
+    await feature.tile(window, side);
+    const first = window.get_frame_rect();
+    for (const [delay, offset] of [[0, 56], [2500, 112]]) {
+        await advanceTileClock(delay);
+        changeWorkAreaBeforeResize(feature, {...before, x: before.x + offset});
+        await settle();
+    }
+    const target = tileRect(area, side);
+    for (const [delay, kept] of [[2700, true], [400, false]]) {
+        await advanceTileClock(delay);
+        window.move_frame(true, first.x, first.y);
+        layout._updateRegions();
+        assert.deepEqual(window.frame, first, 'the regions hook does not put back a stale position');
+        assert(state.tile, 'the regions hook leaves the tile for redraw');
+        flush();
+        assert.deepEqual(window.frame, kept ? target : first);
+        assert.equal(feature.getTile(window), kept ? side : null, 'the deadline runs from the latest follow');
+        assert.deepEqual(feature.getFloatingFrame(window), kept ? floating : first);
+    }
+    stop(f);
+    Object.assign(area, before);
+}
+
+async function testStaleTilePosition(side, outcome) {
+    const f = fixture(false);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const bottom = copyRect(area);
+    const right = {...bottom, width: bottom.width - 56, height: bottom.height + 56};
+    const left = {...right, x: right.x + (outcome === 'pointer to earlier rect' ? 6 : 56)};
+    const floating = window.get_frame_rect();
+    await feature.tile(window, side);
+    changePrimaryWorkArea(right);
+    await settle();
+    assertRequestEnded(state);
+    const earlier = window.get_frame_rect();
+    await advanceTileClock(8);
+
+    const waitExpires = outcome.startsWith('wait expires');
+    const deferred = waitExpires || ['changing', 'awaiting'].includes(outcome);
+    const client = deferred ? deferTileConfigures(window) : null;
+    const next = tileRect(left, side);
+    changePrimaryWorkArea(left, () => {
+        if (deferred)
+            client.frame({...next, x: next.x + 12, width: waitExpires ? next.width - 16 : next.width});
+    });
+    if (outcome === 'awaiting' || waitExpires) {
+        await advanceTileClock(1000);
+        assertTileWait(f, side, 0);
+    } else if (outcome === 'changing') {
+        assert(state.changing);
+    } else {
+        await settle();
+        assertRequestEnded(state);
+    }
+    if (outcome === 'multiple earlier rects') {
+        changePrimaryWorkArea({...left, x: left.x + 24});
+        await settle();
+        assertRequestEnded(state);
+    }
+    const target = tileRect(area, side);
+    assert.equal(earlier.width, target.width);
+    assert.equal(earlier.height, target.height);
+
+    if (outcome === 'finished expiry' || waitExpires)
+        await advanceTileClock(3000);
+    const pointerDrag = outcome === 'pointer drag' || outcome === 'pointer to earlier rect';
+    const keyboardMove = outcome === 'keyboard to earlier rect';
+    const start = [target.x + 100, target.y + 80];
+    if (pointerDrag)
+        begin(f, start);
+    if (keyboardMove)
+        display.emit('grab-op-begin', window, Meta.GrabOp.KEYBOARD_MOVING);
+
+    const moved = {...earlier};
+    if (outcome === 'different position')
+        moved.x++;
+    if (outcome === 'wait expires near the size')
+        moved.width -= side.includes('-') ? 2 : 1;
+    if (outcome === 'pointer drag')
+        moved.x = target.x + (side.endsWith('right') ? -6 : 6);
+    if (pointerDrag) {
+        pointer = [start[0] + moved.x - target.x, start[1]];
+        cursor.emit('position-invalidated');
+    }
+    const reportFrame = () => {
+        window.move_frame(true, moved.x, moved.y);
+        assert.equal(window.frame.x, moved.x, 'the position signal does not put the frame back');
+        assert(state.tile, 'the position signal leaves the tile for redraw');
+        flush();
+    };
+    if (waitExpires) {
+        const tile = state.tile;
+        client.frame(moved);
+        flush();
+        assertTileWait(f, side, 0, 3000);
+        await advanceTileClock(3000);
+        assert.equal(tile.configuredFrame, undefined, 'an expired follow must not keep a position-only mismatch');
+    } else {
+        const corrections = outcome === 'third stale frame' ? 2 :
+            pointerDrag || keyboardMove || ['different position', 'finished expiry'].includes(outcome) ? 0 : 1;
+        for (let answer = 0; answer < corrections; answer++) {
+            reportFrame();
+            assert.deepEqual(window.frame, target, 'redraw puts the stale frame back');
+            await settle();
+            assertRequestEnded(state);
+            assert.equal(feature.getTile(window), side);
+            assert.deepEqual(feature.getFloatingFrame(window), floating);
+        }
+        if (corrections !== 1) {
+            reportFrame();
+            if (pointerDrag)
+                display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+            if (keyboardMove)
+                display.emit('grab-op-end', window, Meta.GrabOp.KEYBOARD_MOVING);
+            flush();
+            assert.deepEqual(window.frame, moved);
+            assert.deepEqual(feature.getFloatingFrame(window), moved);
+        }
+    }
+    if (pointerDrag || keyboardMove || waitExpires || ['different position', 'finished expiry', 'third stale frame'].includes(outcome)) {
+        assert.equal(state.tile, null, `${outcome} drops the tile`);
+        assert.equal(feature.getTile(window), null);
+    }
+    assertRequestEnded(state);
+    client?.resume();
+    stop(f);
+    Object.assign(area, bottom);
+}
+
+async function testTileFollowMinimum(side, dimension) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const before = copyRect(area);
+    const floating = window.get_frame_rect();
+    await feature.tile(window, side);
+    const oldTile = state.tile.rect;
+    const client = deferTileConfigures(window);
+    const smaller = {...before, [dimension]: before[dimension] - 100};
+    const exact = tileRect(smaller, side);
+    const minimum = oldTile[dimension];
+    const grown = {...exact, [dimension]: minimum};
+    const axis = dimension === 'width' ? 'x' : 'y';
+    grown[axis] += exact[dimension] - minimum;
+    window.get_min_size = () => [true, dimension === 'width' ? minimum : 0, dimension === 'height' ? minimum : 0];
+    changePrimaryWorkArea(smaller);
+    assert.deepEqual(checkTileRequest(state).rect, grown, 'the configure grows toward the center');
+    assert.deepEqual(state.tile.rect, exact);
+    assert.deepEqual(state.tile.configuredFrame, grown, 'record the known minimum before its configure');
+    client.answer(0);
+    await settle();
+    assertRequestEnded(state);
+    assert.equal(feature.getQuarter(window), side);
+    client.resume();
+    changePrimaryWorkArea({...smaller, [axis]: smaller[axis] + 24});
+    await settle();
+    const shifted = {...grown, [axis]: grown[axis] + 24};
+    assert.deepEqual(window.frame, shifted);
+    window.move_frame(true, grown.x, grown.y);
+    flush();
+    assert.deepEqual(window.frame, shifted, 'a stale position follows the grown target');
+    assert.equal(feature.getQuarter(window), side);
+    changePrimaryWorkArea(before);
+    await settle();
+    assert.deepEqual(window.frame, oldTile);
+    assert.equal(state.tile.configuredFrame, undefined);
+    await feature.untile(window);
+    assert.deepEqual(window.frame, floating);
+    stop(f);
+}
+
+async function testTileFollowUnknownMinimum() {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const before = copyRect(area);
+    const floating = window.get_frame_rect();
+    const side = 'bottom-right';
+    await feature.tile(window, side);
+    const client = deferTileConfigures(window);
+    changePrimaryWorkArea({...before, height: before.height - 60});
+    await advanceTileClock(1200);
+    const {rect} = assertTileWait(f, side, 0);
+    const wrong = {...rect, height: rect.height + 12};
+    client.frame(wrong);
+    const {changedAt, timerId} = assertTileWait(f, side, 0, 3000);
+    await advanceTileClock(1000);
+    const pushed = {...wrong, y: wrong.y - 6};
+    client.frame(pushed);
+    const request = assertTileWait(f, side, 0, 3000);
+    assert.deepEqual(request.frame, pushed);
+    assert.equal(request.changedAt, changedAt);
+    assert.equal(request.timerId, timerId);
+    assert.equal(state.tile.configuredFrame, undefined);
+    await advanceTileClock(2000);
+    assertRequestEnded(state);
+    assert.deepEqual(state.tile.rect, rect);
+    assert.deepEqual(state.tile.configuredFrame, pushed);
+    assert.equal(feature.getTile(window), side);
+    assert.equal(feature.getQuarter(window), side);
+    client.resume();
+    changePrimaryWorkArea(before);
+    await settle();
+    assert.deepEqual(window.frame, tileRect(before, side));
+    assert.equal(state.tile.configuredFrame, undefined);
+    await feature.untile(window);
+    assert.deepEqual(window.frame, floating);
+    stop(f);
+}
+
+async function testWorkAreaWithRetile() {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const before = copyRect(area);
+    await feature.tile(window, 'top-left');
+    const tiled = state.tile;
+    const client = deferTileConfigures(window);
+    const done = feature.snap(window, 'right');
+    changePrimaryWorkArea({...before, x: before.x + 56, width: before.width - 56});
+    assert.equal(state.tile, tiled);
+    assert.equal(client.moves.length, 1, 'a pending move to a different tile takes precedence');
+    client.answer(0);
+    assert(await done);
+    client.resume();
+    flush();
+    await settle();
+    assert.deepEqual(window.frame, tileRect(area, 'right', {gap: feature.dividerGap}));
+    await feature.tile(window, 'top-left');
+    const {x, y, width, height} = window.frame;
+    window.move_resize_frame(true, x + 16, y + 16, width, height);
+    flush();
+    assert.equal(state.tile, null, 'a moved quarter loses its tile on redraw');
+    const moved = window.get_frame_rect();
+    const moves = feature._resize.moves.length;
+    changePrimaryWorkArea(before);
+    assert.equal(feature._resize.moves.length, moves, 'a window with no tile record does not follow');
+    assert.deepEqual(window.frame, moved);
+    stop(f);
+}
+
+async function testSuccessiveSlowSnaps() {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const floating = window.get_frame_rect();
+    const client = deferTileConfigures(window);
+    const sides = ['left', 'right', 'left'];
+    for (const [index, side] of sides.entries()) {
+        const done = feature.snap(window, side, 0, index === 2 ? 0.6 : 0.5);
+        const request = checkTileRequest(state);
+        assert.equal(request.owed, index > 0, 'a new snap carries the unanswered request');
+        await advanceTileClock(1000);
+        assert.equal(await done, true);
+        assertTileWait(f, side, 0);
+    }
+    for (const index of [0, 1]) {
+        await advanceTileClock(300);
+        client.answer(index);
+        assertTileWait(f, 'left', 0, 3000);
+        assert.deepEqual(feature.getFloatingFrame(window), floating);
+    }
+    client.answer(2);
+    assertRequestEnded(state);
+    assert(!resizeTimeouts.size);
+    assert.equal(feature.getTile(window), 'left');
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+    client.resume();
+    await feature.untile(window);
+    assert.deepEqual(window.get_frame_rect(), floating);
+    stop(f);
+}
+
+async function testSlowSnapMonitor(outcome) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const monitor = 1;
+    const target = feature.snapGeometry(window, 'left', monitor).rect;
+    const client = deferTileConfigures(window);
+    if (outcome === 'frame already matches')
+        client.frame(target);
+    const floating = window.get_frame_rect();
+    const done = feature.snap(window, 'left', monitor);
+    checkTileRequest(state);
+    if (outcome !== 'within limit' && outcome !== 'frame already matches') {
+        await advanceTileClock(1000);
+        assert.equal(await done, true);
+        assertTileWait(f, 'left', monitor);
+    } else {
+        await advanceTileClock(400);
+    }
+    if (outcome !== 'frame already matches')
+        client.answer(0);
+    // Mutter emits position-changed and size-changed before updating the monitor, all in one turn.
+    assert.equal(window.get_monitor(), 0);
+    const request = checkTileRequest(state);
+    assert.deepEqual(request.frame, target);
+    if (outcome === 'within limit' || outcome === 'late') {
+        window.move_to_monitor(monitor);
+        display.emit('window-entered-monitor', monitor, window);
+        assert.equal(await done, true);
+        assertRequestEnded(state);
+        assert.equal(feature.getTile(window), 'left');
+        assert.deepEqual(feature.getFloatingFrame(window), floating);
+        client.resume();
+        await feature.untile(window);
+        assert.deepEqual(window.get_frame_rect(), floating);
+    } else {
+        assert.equal(await done, true);
+        assertTileWait(f, 'left', monitor, 3000);
+        assert.deepEqual(feature.getFloatingFrame(window), floating);
+        await advanceTileClock(2999);
+        assertTileWait(f, 'left', monitor, 3000);
+        client.resume();
+        await advanceTileClock(1);
+        assertRequestEnded(state);
+        assert.equal(state.tile, null, 'a matching frame without its monitor expires');
+        assert.deepEqual(window.get_frame_rect(), target, 'a window on another monitor is not pulled back');
+        assert.deepEqual(feature.getFloatingFrame(window), target);
+    }
+    assert(!resizeTimeouts.size);
+    stop(f);
+}
+
+async function testOverviewRefusal(owed) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const floating = window.get_frame_rect();
+    const client = deferTileConfigures(window);
+    const refused = [];
+    feature._desksOverview = () => ({
+        syncOverviewSnap(_window, _tiling, tile, notice) {
+            if (notice)
+                refused.push(tile);
+        },
+    });
+    if (owed) {
+        const first = feature.snap(window, 'right');
+        checkTileRequest(state);
+        await advanceTileClock(1000);
+        assert.equal(await first, true);
+        assertTileWait(f, 'right', 0);
+    }
+    const done = feature.snap(window, 'left', 0, 0.4);
+    assert.equal(checkTileRequest(state).owed, owed);
+    await advanceTileClock(300);
+    // This would still look like a stock half to getTile() after refusal.
+    const wrong = tileRect(area, 'left');
+    client.frame(wrong);
+    assert.deepEqual(checkTileRequest(state).frame, wrong);
+    client.resume();
+    await advanceTileClock(700);
+    assert.equal(await done, owed);
+    if (owed) {
+        const awaiting = state.tile;
+        assertTileWait(f, 'left', 0, 2300);
+        assert(!refused.length);
+        await advanceTileClock(2300);
+        assert.deepEqual(refused, [awaiting], 'the overview receives one notice even if the refused frame looks tiled');
+        assert.equal(feature.getTile(window), null);
+        assert.equal(state.tile, null);
+        assert.deepEqual(window.get_frame_rect(), floating);
+        assert.deepEqual(feature.getFloatingFrame(window), floating);
+    } else {
+        assert(!refused.length, 'the snap result reports the refusal at the limit');
+        assert.deepEqual(window.get_frame_rect(), floating, 'the early refusal moves the window back');
+    }
+    assertRequestEnded(state);
+    assert(!resizeTimeouts.size);
+    delete feature._desksOverview;
+    stop(f);
+}
+
+async function testMaximizedRefusal(picked, saved = true) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const floating = window.get_frame_rect();
+    window.maximize();
+    flush();
+    // An app that opens maximized has no floating frame until Mutter restores it.
+    if (!saved)
+        state.floating = null;
+    assert.equal(!!feature.getFloatingFrame(window), saved);
+    const done = feature.snap(window, 'left', 0, 0.4, feature.getSnapMonitor(0),
+        picked ? {source: floating, reveal() {}} : null);
+    const client = deferTileConfigures(window);
+    if (picked)
+        shellwm.emit('size-changed', window.actor);
+    flush();
+    await settle();
+    assert(checkTileRequest(state), 'the tile is requested once the window is restored');
+    const preview = feature._resize.animations.get(window);
+    assert.equal(!!preview, picked);
+    if (picked) {
+        paintSnapshotFrame();
+        preview.motion.advance(preview.motion.duration);
+    }
+    client.frame(tileRect(area, 'left'));
+    client.resume();
+    await advanceTileClock(1000);
+    preview?.fade.advance(preview.fade.duration);
+    assert.equal(await done, false);
+    assert.deepEqual(window.get_frame_rect(), floating, 'a refused maximized window returns to its floating frame');
+    assertRequestEnded(state);
+    assert.equal(state.tile, null);
+    assert(!resizeTimeouts.size);
+    stop(f);
+}
+
+async function testInterruptedSnap() {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const floating = window.get_frame_rect();
+    const target = feature.snapGeometry(window, 'left', 0).rect;
+    const client = deferTileConfigures(window);
+    const done = feature.snap(window, 'left', 0, 0.5, feature.getSnapMonitor(0),
+        {source: floating, reveal() {}});
+    await advanceTileClock(100);
+    client.frame({...target, width: target.width + 20});
+    checkTileRequest(state);
+    await advanceTileClock(550);
+    feature._resize.finish(window);
+    await settle();
+    assert.equal(client.moves.length, 1, 'a still, oversized frame is no refusal before the configure deadline');
+    assert.equal(await done, true);
+    assertTileWait(f, 'left', 0, 2450);
+    client.answer(0);
+    assert.equal(feature.getTile(window), 'left');
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+    assertRequestEnded(state);
+    assert(!resizeTimeouts.size);
+    stop(f);
+}
+
+async function testLateConfigureTimeout() {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const target = feature.snapGeometry(window, 'left', 0).rect;
+    const client = deferTileConfigures(window);
+    const done = feature.snap(window, 'left');
+    await advanceTileClock(600);
+    client.frame({...target, width: target.width + 20});
+    // The main loop was busy at the 1 s deadline and runs the timeout 150 ms late.
+    tilingTime += 550000;
+    const [id] = resizeTimeouts.keys();
+    assert.equal(resizeTimeouts.size, 1);
+    expireResizeTimeout(id);
+    await settle();
+    assert.equal(client.moves.length, 1, 'the frame was 400 ms old at the deadline, so the snap keeps waiting');
+    assert.equal(await done, true);
+    assertTileWait(f, 'left', 0, 2450);
+    client.answer(0);
+    assert.equal(feature.getTile(window), 'left');
+    assert(!resizeTimeouts.size);
+    stop(f);
+}
+
+async function testSlowRestoreWithoutFloating(snap, follow, side = 'left', answer = 'floating') {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const before = copyRect(area);
+    const floating = window.get_frame_rect();
+    window.maximize();
+    flush();
+    state.floating = null;
+    // The client clears the maximized state long before it draws its restored frame.
+    window.unmaximize = () => { window.flags = 0; };
+    const client = deferTileConfigures(window);
+    const done = snap ? feature.snap(window, side) : feature.tile(window, side);
+    await settle();
+    await advanceTileClock(2000);
+    assert.equal(await done, true);
+    assertTileWait(f, side, 0);
+    if (follow) {
+        changePrimaryWorkArea({...before, width: before.width + 60});
+        await advanceTileClock(1000);
+        assert(assertTileWait(f, side, 0).restoring, 'the follow request still awaits the first restored frame');
+    }
+    let expectedFloating = floating;
+    if (answer === 'floating') {
+        client.frame(floating);
+    } else {
+        const expired = answer === 'expired before change';
+        if (expired)
+            await advanceTileClock(2100);
+        const next = expired ? {...before, x: before.x + 120} : {...before, width: before.width + 120};
+        changeWorkAreaBeforeResize(feature, next);
+        await advanceTileClock(answer === 'expired after change' ? 3100 : 1000);
+        const request = assertTileWait(f, side, 0);
+        expectedFloating = feature.getFloatingFrame(window);
+        const [, x, y, width, height] = answer === 'current' ? client.moves.at(-1) : client.moves[0];
+        const offset = expired ? 0 : side === 'left' ? 1 : 2;
+        const frame = {x: x + offset, y, width, height};
+        client.frame(frame);
+        assert(!request.restoring, 'the first tile answer ends restoration');
+        assert.deepEqual(feature.getFloatingFrame(window), expectedFloating, `${answer} keeps the floating frame`);
+        if (expired) {
+            assert.deepEqual([width, height], [request.rect.width, request.rect.height]);
+            flush();
+            assert.deepEqual(window.get_frame_rect(), frame, 'an expired earlier rect cannot trigger a put-back');
+        }
+    }
+    if (answer !== 'current') {
+        assertTileWait(f, side, 0, 3000);
+        client.answer(client.moves.length - 1);
+    }
+    assertRequestEnded(state);
+    assert.equal(feature.getTile(window), side);
+    assert.deepEqual(feature.getFloatingFrame(window), expectedFloating);
+    client.resume();
+    await feature.untile(window);
+    assert.deepEqual(window.get_frame_rect(), expectedFloating);
+    stop(f);
+    Object.assign(area, before);
+}
+
+async function testSnapChangedByUser(change) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const target = feature.snapGeometry(window, 'left', 0).rect;
+    const client = deferTileConfigures(window);
+    const done = feature.snap(window, 'left');
+    await advanceTileClock(300);
+    if (change === 'maximize') {
+        window.maximize();
+    } else {
+        window.monitor = 1;
+        client.frame({...target, x: layout.monitors[1].x + 50, width: target.width + 40});
+    }
+    const frame = window.get_frame_rect();
+    await advanceTileClock(700);
+    await settle();
+    assert.equal(client.moves.length, 1, `${change} during the wait sends no rollback`);
+    assert.equal(await done, null, `${change} during the wait is no refusal`);
+    assert.deepEqual(window.get_frame_rect(), frame);
+    assertRequestEnded(state);
+    assert.equal(feature.getTile(window), null);
+    assert(!resizeTimeouts.size);
+    stop(f);
+}
+
+async function testPreviewRefusalLimit(replyAt, redraws = false) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const floating = window.get_frame_rect();
+    const target = feature.snapGeometry(window, 'left', 0).rect;
+    const client = deferTileConfigures(window);
+    const done = feature.snap(window, 'left', 0, 0.5, feature.getSnapMonitor(0),
+        {source: floating, reveal() {}});
+    checkTileRequest(state);
+    const preview = feature._resize.animations.get(window);
+    paintSnapshotFrame();
+    preview.motion.advance(preview.motion.duration);
+    await advanceTileClock(replyAt);
+    client.frame({...target, width: target.width + 20});
+    checkTileRequest(state);
+    await advanceTileClock(1000 - replyAt);
+    assert(preview.fade?.is_playing());
+    await advanceTileClock(50);
+    if (redraws)
+        client.frame({...target, width: target.width + 30});
+    await advanceTileClock(50);
+    preview.fade.advance(preview.fade.duration);
+    client.resume();
+    assert.equal(await done, replyAt > 500, 'the 500 ms refusal threshold is measured at the configure deadline');
+    if (replyAt > 500) {
+        assertTileWait(f, 'left', 0, 1900 + replyAt);
+        client.answer(0);
+        assert.equal(feature.getTile(window), 'left');
+        assert.deepEqual(feature.getFloatingFrame(window), floating);
+    } else {
+        assert.deepEqual(window.get_frame_rect(), floating);
+    }
+    assertRequestEnded(state);
+    assert(!resizeTimeouts.size);
+    stop(f);
+}
+
+async function testSlowSnapFromMode(maximized) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    const floating = window.get_frame_rect();
+    if (maximized) {
+        window.maximize();
+        window.unmaximize = () => { window.flags = 0; };
+    } else {
+        window.minimized = true;
+    }
+    const startFrame = window.get_frame_rect();
+    const client = deferTileConfigures(window);
+    const done = feature.snap(window, 'left');
+    await settle();
+    assert.deepEqual(checkTileRequest(state).frame, startFrame);
+    await advanceTileClock(1000);
+    assert.equal(await done, true);
+    assertTileWait(f, 'left', 0);
+    if (maximized) {
+        client.frame(floating);
+        assertTileWait(f, 'left', 0, 3000);
+    }
+    client.answer(0);
+    assertRequestEnded(state);
+    assert.equal(feature.getTile(window), 'left');
+    client.resume();
+    await feature.untile(window);
+    assert.deepEqual(window.get_frame_rect(), floating);
+    stop(f);
+}
+
+async function testAwaitingTileCleanup(outcome) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const floating = window.get_frame_rect();
+    const monitor = ['monitor removal', 'monitor replacement', 'untile'].includes(outcome) ? 1 : 0;
+    const state = feature._windows.get(window);
+    const client = deferTileConfigures(window);
+    let notices = 0;
+    feature._desksOverview = () => ({
+        cancelOverviewSnap() {},
+        syncOverviewSnap(_window, _tiling, _tile, notice) {
+            if (notice)
+                notices++;
+        },
+    });
+    const done = feature.snap(window, 'left', monitor);
+    checkTileRequest(state);
+    await advanceTileClock(1000);
+    assert.equal(await done, true);
+    assertTileWait(f, 'left', monitor);
+    if (outcome === 'untile')
+        client.answer(0);
+    else
+        client.frame({...floating, width: floating.width + 60});
+    const {timerId} = assertTileWait(f, 'left', monitor, 3000);
+    client.resume();
+    const moveCount = feature._resize.moves.length;
+    switch (outcome) {
+    case 'resnap':
+        assert.equal(await feature.snap(window, 'right', monitor), true);
+        assert.equal(feature.getTile(window), 'right');
+        assert.deepEqual(feature.getFloatingFrame(window), floating);
+        break;
+    case 'move':
+        begin(f);
+        assertRequestEnded(state);
+        display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+        assert.deepEqual(feature.getFloatingFrame(window), window.get_frame_rect());
+        break;
+    case 'touch':
+        display.emit('grab-op-begin', window, Meta.GrabOp.MOVING, {get_role: () => 0});
+        display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+        break;
+    case 'resize':
+        display.emit('grab-op-begin', window, 4, sprite);
+        display.emit('grab-op-end', window, 4);
+        break;
+    case 'maximize':
+        window.maximize();
+        break;
+    case 'fullscreen':
+        window.fullscreen = true;
+        window.emit('notify::fullscreen');
+        break;
+    case 'other monitor':
+        // A keyboard move between monitors starts no grab.
+        window.move_to_monitor(1);
+        display.emit('window-entered-monitor', 1, window);
+        break;
+    case 'monitor removal':
+        monitorCount = 1;
+        layout.emit('monitors-changed');
+        monitorCount = layout.monitors.length;
+        break;
+    case 'monitor replacement': {
+        const original = logicalMonitors[monitor];
+        logicalMonitors[monitor] = {get_number: () => monitor};
+        layout.emit('monitors-changed');
+        logicalMonitors[monitor] = original;
+        break;
+    }
+    case 'untile':
+        await feature.untile(window);
+        assert.deepEqual(window.get_frame_rect(), floating);
+        break;
+    case 'unmanaged':
+        window.emit('unmanaged');
+        assert(!feature._windows.has(window));
+        break;
+    case 'disable':
+        stop(f);
+        break;
+    }
+    if (outcome !== 'resnap')
+        assert.equal(state.tile, null);
+    assertRequestEnded(state);
+    assert(!resizeTimeouts.has(timerId) && !resizeTimeouts.size, outcome);
+    await advanceTileClock(3000);
+    assert.equal(notices, 0, `${outcome} shows no refusal notice`);
+    if (outcome !== 'resnap' && outcome !== 'untile')
+        assert.equal(feature._resize.moves.length, moveCount, `${outcome} sends no restore configure`);
+    if (outcome !== 'disable')
+        stop(f);
+}
+
+async function testInterruptedTileRequest(path, outcome) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const state = feature._windows.get(window);
+    if (path === '_moveTile')
+        await feature.tile(window, 'left');
+    const client = deferTileConfigures(window);
+    if (outcome === 'throw')
+        window.move_resize_frame = () => { throw new Error('configure failed'); };
+    const done = path === '_moveTile'
+        ? feature._moveTile(window, feature.snapGeometry(window, 'left', 0, 0.6).rect, 0.6)
+        : feature.snap(window, 'left');
+    if (outcome === 'throw') {
+        assert.equal(await done.catch(error => error.message), 'configure failed');
+    } else {
+        checkTileRequest(state);
+        if (outcome === 'maximize') {
+            feature._maximizeQuarter(window, state);
+            await done;
+        } else {
+            layout.monitors[0].inFullscreen = true;
+            await advanceTileClock(1000);
+            assert.equal(await done, path === 'snap' ? null : undefined);
+            layout.monitors[0].inFullscreen = false;
+        }
+    }
+    assertRequestEnded(state);
+    assert(!resizeTimeouts.size);
+    client.resume();
+    stop(f);
+}
+
+async function testTwoSlowTiles(partnerFirst) {
+    const f = fixture(true, true);
+    const {feature, window: left} = f;
+    const right = new Window();
+    const group = globals.window_group;
+    group.add_child(left.actor);
+    group.add_child(right.actor);
+    windows.push(right);
+    display.emit('window-created', right);
+    const waitForTile = async (window, side) => {
+        const state = feature._windows.get(window);
+        const floating = window.get_frame_rect();
+        const client = deferTileConfigures(window);
+        const done = feature.snap(window, side, 0);
+        checkTileRequest(state);
+        await advanceTileClock(1000);
+        assert.equal(await done, true);
+        assertTileWait({feature, window}, side, 0);
+        return () => {
+            client.answer(0);
+            assertRequestEnded(state);
+            assert.equal(feature.getTile(window), side);
+            assert.deepEqual(feature.getFloatingFrame(window), floating);
+        };
+    };
+    const answerLeft = await waitForTile(left, 'left');
+    const answerRight = await waitForTile(right, 'right');
+    assert(feature.isTileAwaiting(left, 'left', 0) && feature.isTileAwaiting(right, 'right', 0));
+    const [first, second] = partnerFirst ? [answerRight, answerLeft] : [answerLeft, answerRight];
+    first();
+    flush();
+    assert(!feature._dividers.size);
+    second();
+    flush();
+    assert(feature._dividers.get(0)?.hasPair(left, right));
+    assert(!resizeTimeouts.size);
+    right.emit('unmanaged');
+    stop(f);
+    group.remove_child(right.actor);
+    group.remove_child(left.actor);
+}
+
+// A slow client answers the drag's floating configure only after Escape has restored the tile.
+async function testCancelledDragOut(side, outcome) {
+    const f = fixture(false, true);
+    const {feature, window} = f;
+    const floating = window.get_frame_rect();
+    assert.equal(await feature.tile(window, side), true);
+    flush();
+    const state = feature._windows.get(window);
+    const {tile} = state;
+    const tiled = window.get_frame_rect();
+    const commit = window.move_resize_frame.bind(window);
+    let configure;
+    window.move_resize_frame = (...args) => { configure = args; };
+    begin(f, [tiled.x + 50, tiled.y + 10]);
+    pointer = [pointer[0] + 60, pointer[1] + 60];
+    cursor.emit('position-invalidated');
+    flush();
+    assert.deepEqual(configure.slice(3), [floating.width, floating.height], 'drag-out requests the floating size');
+    for (const callback of filters.values())
+        callback({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Escape});
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    flush();
+    assert.equal(state.tile, tile, 'Escape restores the tile');
+    const late = state.cancelledDrag?.timeoutId;
+
+    // Mutter can announce the restored tile before the client catches up.
+    window.emit('position-changed');
+    if (outcome === 'other monitor')
+        window.monitor = 1;
+    commit(...configure);
+    flush();
+    assert.equal(state.tile, tile, `${side}: a late floating frame keeps the restored tile`);
+    assert.deepEqual(state.floating, floating, 'a late floating frame keeps the floating position');
+    assert.equal(resizeTimeouts.size, 1, 'the wait is bounded');
+
+    let kept = false;
+    if (outcome === 'restored' || outcome === 'other monitor') {
+        commit(true, tiled.x, tiled.y, tiled.width, tiled.height);
+        flush();
+        assert.equal(state.tile, tile, 'the restored frame keeps the tile before its monitor updates');
+        window.monitor = 0;
+        display.emit('window-entered-monitor', 0, window);
+        flush();
+        assert.equal(state.tile, tile, 'the restored frame keeps the tile');
+        expireResizeTimeout(late);
+        flush();
+        kept = true;
+    } else if (outcome === 'refused') {
+        expireResizeTimeout(late);
+        flush();
+    } else if (outcome === 'elsewhere') {
+        commit(true, floating.x, floating.y, floating.width + 40, floating.height);
+        flush();
+    } else if (outcome === 'one pixel') {
+        commit(true, floating.x, floating.y, floating.width + 1, floating.height);
+        flush();
+    } else if (outcome === 'maximized') {
+        window.maximize();
+        flush();
+        assert.deepEqual(state.stockRestore, {...floating, restorePosition: true, area: copyRect(area)},
+            'maximizing a late frame after Escape keeps the floating position and size');
+    } else if (outcome === 'fullscreen') {
+        window.fullscreen = true;
+        window.emit('notify::fullscreen');
+        flush();
+    } else if (outcome === 'touch' || outcome === 'keyboard') {
+        const [op, source] = outcome === 'touch' ? [Meta.GrabOp.MOVING, {get_role: () => null}]
+            : [Meta.GrabOp.KEYBOARD_MOVING, null];
+        display.emit('grab-op-begin', window, op, source);
+        assert.equal(state.cancelledDrag, null);
+        assert.equal(state.tile, null, `a ${outcome} move drops a ${side} tile the window has left`);
+        display.emit('grab-op-end', window, op);
+        flush();
+    } else if (outcome === 'grabbed') {
+        begin(f, [window.frame.x + 50, window.frame.y + 10]);
+        assert.equal(state.cancelledDrag, null, 'a new grab ends the wait');
+        assert.equal(feature._drag.original.tile, null, 'a second Escape cannot bring back a tile the window has left');
+        display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+        flush();
+    } else if (outcome === 'tiled') {
+        window.move_resize_frame = commit;
+        assert.equal(await feature.tile(window, 'right'), true);
+        flush();
+        assert.equal(feature.getTile(window), 'right', 'a new tile replaces the waiting one');
+        assert(state.tile !== tile);
+    } else if (outcome === 'unmanaged') {
+        window.emit('unmanaged');
+    }
+    if (kept) {
+        assert.equal(state.tile, tile, 'the tile survives the end of the wait');
+        assert.deepEqual(feature.getFloatingFrame(window), floating);
+    } else if (!['tiled', 'unmanaged', 'disabled'].includes(outcome)) {
+        assert.equal(state.tile, null, `${side}: ${outcome} ends the tile`);
+    }
+    if (outcome !== 'disabled') {
+        assert.equal(state.cancelledDrag, null, `${outcome} ends the wait`);
+        assert.equal(resizeTimeouts.size, 0, `${outcome} removes the timeout`);
+    }
+    stop(f);
+    assert.equal(resizeTimeouts.size, 0, 'disable removes the timeout');
+}
+
+// The drag can take the window to another monitor. Mutter then restores its frame before its monitor.
+async function testCancelledMonitor(side) {
+    const f = fixture(false, true);
+    const {feature, window} = f;
+    const floating = window.get_frame_rect();
+    assert.equal(await feature.tile(window, side), true);
+    flush();
+    const state = feature._windows.get(window);
+    const {tile} = state;
+    const tiled = window.get_frame_rect();
+    begin(f, [tiled.x + 50, tiled.y + 10]);
+    pointer = [pointer[0] + 60, pointer[1] + 60];
+    cursor.emit('position-invalidated');
+    flush();
+    window.monitor = 1;
+    display.emit('window-entered-monitor', 1, window);
+    assert.equal(state.monitor, 1, 'the dragged window enters the other monitor');
+    for (const callback of filters.values())
+        callback({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Escape});
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    window.move_resize_frame(true, tiled.x, tiled.y, tiled.width, tiled.height);
+    flush();
+    assert.equal(state.tile, tile, `${side}: the restored frame keeps its tile on the old monitor`);
+    assert.deepEqual(state.floating, floating, 'the tile size never becomes the floating size');
+    window.monitor = 0;
+    display.emit('window-entered-monitor', 0, window);
+    expireResizeTimeout(state.cancelledDrag.timeoutId);
+    flush();
+    assert.equal(state.tile, tile);
+    assert.equal(feature.getTile(window), side);
+    assert.deepEqual(feature.getFloatingFrame(window), floating);
+    stop(f);
+}
+
+function testKeepInArea() {
+    const before = {x: 0, y: 0, width: 800, height: 600};
+    const rect = {x: 16, y: 40, width: 400, height: 300};
+    const leftBar = {...before, x: 56, width: before.width - 56};
+    assert.deepEqual(keepInArea(rect, before, {...before}), rect, 'an unchanged work area keeps the frame');
+    assert.deepEqual(keepInArea(rect, before, leftBar), {...rect, x: 56}, 'a left bar moves the frame right');
+    assert.deepEqual(keepInArea(rect, before, {...before, width: 408, height: 320}),
+        {...rect, x: 8, y: 20}, 'a smaller right and bottom edge move the frame left and up');
+    assert.deepEqual(keepInArea(rect, before, {...before, width: 380, height: 280}),
+        {...rect, x: 0, y: 0}, 'the left and top edges win when the frame is too large');
+    const offLeft = {...rect, x: -40};
+    assert.deepEqual(keepInArea(offLeft, before, {...before}), offLeft, 'the frame stays partly off-screen');
+    assert.deepEqual(keepInArea(offLeft, before, {...before, height: 500}), offLeft,
+        'an unrelated work area change keeps the off-screen position');
+    assert.deepEqual(keepInArea(offLeft, before, leftBar), offLeft, 'the left edge was already outside the old area');
+    const offRight = {...rect, x: 450};
+    assert.deepEqual(keepInArea(offRight, before, {...before, width: 700}), offRight,
+        'the right edge was already outside the old area');
+}
+
+function testClampToArea() {
+    const workArea = {x: 56, y: 36, width: 800, height: 600};
+    const frame = {x: 116, y: 90, width: 900, height: 700};
+    assert.deepEqual(clampToArea(frame, workArea), {...frame, x: workArea.x, y: workArea.y},
+        'clamping an oversized frame keeps the top and left edges visible');
+}
+
+async function testStockRestore(side, {halfTile = false, bar = false, partlyOffscreen = false} = {}) {
+    const f = fixture(false, true);
+    const {feature, window} = f;
+    const before = copyRect(area);
+    const floating = window.get_frame_rect();
+    if (bar || partlyOffscreen) {
+        floating.x = partlyOffscreen ? monitor.x - 40 : before.x + 16;
+        window.move_resize_frame(true, floating.x, floating.y, floating.width, floating.height);
+    }
+    assert.equal(await feature.tile(window, side), true);
+    if (halfTile) {
+        window.nativeRestore = window.get_frame_rect();
+        window.flags = Meta.MaximizeFlags.VERTICAL;
+        const half = tileRect(area, 'left');
+        window.move_resize_frame(true, half.x, half.y, half.width, half.height);
+    } else {
+        window.maximize();
+    }
+    if (bar) {
+        const extension = feature._extension;
+        extension.disablingExtension = false;
+        feature.disable();
+        area.x += 56;
+        area.width -= 56;
+        display.emit('workareas-changed');
+        f.feature = new WindowTilingFeature(extension, f.settings);
+        f.feature.enable();
+        extension.disablingExtension = true;
+    }
+    window.unmaximize();
+    flush();
+    await settle();
+    const restored = window.get_frame_rect();
+    const target = bar ? {...floating, x: area.x} : floating;
+    stop(f);
+    Object.assign(area, before);
+    assert.deepEqual(restored, target, bar ? 'restore after a feature reload clears the new left bar'
+        : `${side}: ${halfTile ? 'stock half tile' : 'own maximize'} restores the floating frame`);
+}
+
+async function testRestoreOnTileMonitor(side, keyboard = false) {
+    const f = fixture(false, true);
+    const {feature, window} = f;
+    const floating = window.get_frame_rect();
+    const destination = layout.monitors[1];
+    const getWorkArea = layout.getWorkAreaForMonitor;
+    const before = getWorkArea(1);
+    begin(f, [floating.x + 50, floating.y + 10]);
+    window.move_to_monitor(1);
+    window.move_resize_frame(true, destination.x + 40, destination.y + 40, floating.width, floating.height);
+    display.emit('window-entered-monitor', 1, window);
+    pointer = [destination.x, destination.y + (side === 'left' ? 300 : 0)];
+    if (side === 'left')
+        shellwm.emit('show-tile-preview', window, tileRect(before, side), 1);
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    flush();
+    await settle();
+    assert.equal(feature.getTile(window), side, 'the drop tiles on the second monitor');
+    assert.deepEqual(feature.getFloatingFrame(window), floating, 'the drop remembers the first monitor frame');
+
+    const target = {...before, x: before.x + 56, width: before.width - 56};
+    layout.getWorkAreaForMonitor = index => index === 1 ? target : getWorkArea(index);
+    display.emit('workareas-changed');
+    flush();
+    await settle();
+    if (keyboard)
+        bindings.get('maximize')(display, window);
+    else
+        window.maximize();
+    assert.equal(window.get_maximize_flags(), Meta.MaximizeFlags.BOTH);
+    const restoreArea = feature._windows.get(window).stockRestore.area;
+    if (keyboard)
+        bindings.get('unmaximize')(display, window);
+    else
+        window.unmaximize();
+    flush();
+    await settle();
+    const restored = window.get_frame_rect();
+    stop(f);
+    layout.getWorkAreaForMonitor = getWorkArea;
+    assert.deepEqual(restored, {...floating, x: target.x, y: target.y + target.height - floating.height},
+        `${side}: unmaximize restores the floating size inside the second monitor's work area`);
+    assert.deepEqual(restoreArea, target, 'unmaximize uses the work area from the second monitor at maximize time');
+}
+
+async function testBarWhileTiled(action, dropSide = null) {
+    const f = fixture(false, true);
+    const {window} = f;
+    const before = copyRect(area);
+    const floating = {...window.get_frame_rect(), x: area.x + 16};
+    window.move_resize_frame(true, floating.x, floating.y, floating.width, floating.height);
+    const side = action === 'keyboard' || dropSide ? 'top-right' : 'right';
+    assert.equal(await f.feature.tile(window, side), true);
+    if (action === 'retile from maximize' || action === 'drag from maximize')
+        window.maximize();
+    if (action === 'drag from stock half') {
+        window.nativeRestore = window.get_frame_rect();
+        window.flags = Meta.MaximizeFlags.VERTICAL;
+        const {x, y, width, height} = tileRect(area, 'right');
+        window.move_resize_frame(true, x, y, width, height);
+    }
+
+    area.x += 56;
+    area.width -= 56;
+    display.emit('workareas-changed');
+    flush();
+    await settle();
+    if (action === 'retile' || action === 'retile from maximize')
+        assert.equal(await f.feature.tileQuarter(window, 'top-right'), true);
+    if (dropSide) {
+        const tiled = window.get_frame_rect();
+        begin(f, [tiled.x + 50, tiled.y + 10]);
+        if (window.get_maximize_flags())
+            window.unmaximize();
+        pointer = [pointer[0] - 60, pointer[1] + 60];
+        cursor.emit('position-invalidated');
+        flush();
+        assert(f.feature._drag.restored, 'the window drags out of its tile');
+        if (dropSide === 'left') {
+            pointer = [area.x, area.y + 300];
+            shellwm.emit('show-tile-preview', window, tileRect(area, dropSide), 0);
+        } else {
+            pointer = [monitor.x, monitor.y];
+        }
+        display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+        flush();
+        await settle();
+        assert.equal(f.feature.getTile(window), dropSide, `the drag drops on ${dropSide}`);
+    }
+    if (action === 'reload') {
+        const extension = f.feature._extension;
+        extension.disablingExtension = false;
+        f.feature.disable();
+        f.feature = new WindowTilingFeature(extension, f.settings);
+        f.feature.enable();
+        extension.disablingExtension = true;
+        assert.equal(f.feature.getTile(window), side, 'reload retains the right half');
+    }
+    if (action === 'keyboard') {
+        bindings.get('maximize')(display, window);
+        assert.equal(window.flags, Meta.MaximizeFlags.BOTH);
+        bindings.get('unmaximize')(display, window);
+    } else {
+        window.maximize();
+        window.unmaximize();
+    }
+    flush();
+    await settle();
+    const restored = window.get_frame_rect();
+    const target = {...floating, x: area.x};
+    stop(f);
+    Object.assign(area, before);
+    assert.deepEqual(restored, target, `${action}${dropSide ? ` to ${dropSide}` : ''} restores clear of the new bar`);
+}
+
+async function testDragMaximizeRestore(touch = false) {
+    const f = fixture(false);
+    const {feature, window} = f;
+    const {width, height} = window.get_frame_rect();
+    assert.equal(await feature.tileQuarter(window, 'top-left'), true);
+    const tiled = window.get_frame_rect();
+    if (touch) {
+        display.emit('grab-op-begin', window, Meta.GrabOp.MOVING, {get_role: () => null});
+        assert.equal(feature._drag, null, 'a touch move has no pointer drag state');
+    } else {
+        begin(f, [tiled.x + 50, tiled.y + 10]);
+        pointer = [pointer[0] + 60, pointer[1] + 60];
+        cursor.emit('position-invalidated');
+        flush();
+        assert(feature._drag.restored, 'the pointer drags the window out of its quarter');
+    }
+    window.maximize();
+    window.nativeRestore = tiled;
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    window.unmaximize();
+    flush();
+    await settle();
+    const restored = window.get_frame_rect();
+    stop(f);
+    assert.deepEqual(restored, {...tiled, width, height},
+        `${touch ? 'touch' : 'pointer'} drag maximize restores only the floating size`);
+}
+
+async function testBarAcrossDragMaximize() {
+    const before = copyRect(area);
+    const restored = {}, targets = {};
+    for (const [path, picker] of [['Mutter', false], ['layout picker', true]]) {
+        const f = fixture(picker);
+        const {feature, window} = f;
+        const floating = {...window.get_frame_rect(), x: area.x + 16};
+        window.move_resize_frame(true, floating.x, floating.y, floating.width, floating.height);
+        assert.equal(await feature.tileQuarter(window, 'top-left'), true);
+        area.x += 56;
+        area.width -= 56;
+        display.emit('workareas-changed');
+        flush();
+        await settle();
+
+        const tiled = window.get_frame_rect();
+        begin(f, [tiled.x + 50, tiled.y + 10]);
+        pointer = [pointer[0] + 60, pointer[1] + 60];
+        cursor.emit('position-invalidated');
+        flush();
+        assert(feature._drag.restored, `${path}: the window drags out of the quarter`);
+        if (picker) {
+            hover(f, 3, 11, 11);
+            assert.equal(feature._drag.zone.side, 'full');
+        } else {
+            pointer = [monitor.x + Math.floor(monitor.width / 2), monitor.y];
+            window.maximize();
+        }
+        display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+        flush();
+        await settle();
+        assert.equal(window.get_maximize_flags(), Meta.MaximizeFlags.BOTH, `${path}: the drag maximizes`);
+        assert(!Object.hasOwn(feature._windows.get(window).stockRestore, 'restorePosition'),
+            `${path}: drag maximize saves a size-only restore`);
+
+        const maximized = window.get_frame_rect();
+        begin(f, [maximized.x + 50, maximized.y + 10]);
+        window.unmaximize();
+        pointer = [monitor.x + monitor.width - 1, monitor.y];
+        display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+        flush();
+        await settle();
+        assert.equal(feature.getQuarter(window), 'top-right', `${path}: the next drag drops into a quarter`);
+
+        window.maximize(); // The window's own button.
+        window.unmaximize();
+        flush();
+        await settle();
+        restored[path] = window.get_frame_rect();
+        targets[path] = {...floating, x: area.x};
+        stop(f);
+        Object.assign(area, before);
+    }
+    assert.deepEqual(restored, targets, 'the own button restores clear of the new bar after either drag maximize');
+}
+
+async function testStockRestoreCleared() {
+    for (const reason of ['fullscreen', 'monitor change']) {
+        const f = fixture(false);
+        const {feature, window} = f;
+        assert.equal(await feature.tileQuarter(window, 'top-left'), true);
+        window.maximize();
+        const state = feature._windows.get(window);
+        assert(state.stockRestore, 'maximize saves a floating frame');
+        if (reason === 'fullscreen') {
+            window.fullscreen = true;
+            window.emit('notify::fullscreen');
+        } else {
+            window.monitor = 1;
+            display.emit('window-entered-monitor', 1, window);
+        }
+        assert.equal(state.stockRestore, null, `${reason} clears the stored floating frame`);
+        stop(f);
+    }
+}
+
+async function testQuarterRestoreWorkArea() {
+    const originalArea = copyRect(area);
+    const originalMonitorX = monitor.x;
+    monitor.x = area.x = 0;
+    const before = copyRect(area);
+    for (const bar of [true, false]) {
+        const f = fixture(false);
+        const {feature, window} = f;
+        const floating = {...window.get_frame_rect(), x: bar ? 0 : -40};
+        const {x, y, width, height} = floating;
+        window.move_resize_frame(true, x, y, width, height);
+        assert.equal(await feature.tileQuarter(window, 'top-left'), true);
+        feature._maximizeQuarter(window, feature._windows.get(window));
+        if (bar) {
+            area.x = 56;
+            area.width -= 56;
+            display.emit('workareas-changed');
+        }
+        window.unmaximize();
+        flush();
+        await settle();
+        assert.deepEqual(window.get_frame_rect(), {...floating, x: bar ? 56 : x},
+            bar ? 'the restored frame clears the new left bar' : 'the restored frame stays partly off-screen');
+        stop(f);
+        Object.assign(area, before);
+    }
+    await testCancelledRestore('same monitor');
+    Object.assign(area, originalArea);
+    monitor.x = originalMonitorX;
+}
+
+// Mutter maximizes a cancelled drag again, on the monitor the window reached.
+async function testCancelledRestore(outcome) {
+    const f = fixture(false);
+    const {feature, window} = f;
+    if (outcome === 'same monitor') {
+        const {y, width, height} = window.get_frame_rect();
+        window.move_resize_frame(true, area.x, y, width, height);
+    }
+    const floating = window.get_frame_rect();
+    assert.equal(await feature.tileQuarter(window, 'top-left'), true);
+    const state = feature._windows.get(window);
+    feature._maximizeQuarter(window, state);
+    const restore = {...floating, restorePosition: true, area: copyRect(area)};
+    assert.deepEqual(state.stockRestore, restore);
+    const maximized = window.get_frame_rect();
+    begin(f, [maximized.x + 50, maximized.y + 10]);
+    const commit = window.move_resize_frame.bind(window);
+    let configure;
+    window.move_resize_frame = (...args) => { configure = args; };
+    window.flags = 0;
+    pointer = [pointer[0] + 60, pointer[1] + 60];
+    cursor.emit('position-invalidated');
+    flush();
+    assert.deepEqual(configure.slice(3), [floating.width, floating.height]);
+    if (outcome === 'other monitor') {
+        window.monitor = 1;
+        display.emit('window-entered-monitor', 1, window);
+    }
+    for (const callback of filters.values())
+        callback({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Escape});
+    window.flags = Meta.MaximizeFlags.BOTH;
+    window.fullscreen = outcome === 'fullscreen';
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    commit(...configure);
+    flush();
+    assert.equal(state.cancelledDrag, null, 'a maximized window has no tile to wait for');
+    if (outcome === 'fullscreen') {
+        assert.equal(state.stockRestore, null, 'fullscreen clears the restore size at once');
+    } else {
+        const {width, height} = state.stockRestore;
+        assert.deepEqual([width, height], [floating.width, floating.height], `${outcome}: Escape keeps the restore size`);
+        assert.equal(state.monitor, window.monitor);
+        if (outcome === 'other monitor') {
+            const target = layout.getWorkAreaForMonitor(1);
+            assert(state.stockRestore.x >= target.x && state.stockRestore.x + width <= target.x + target.width &&
+                state.stockRestore.y >= target.y && state.stockRestore.y + height <= target.y + target.height,
+            'the restore position is on the monitor that shows the window');
+            assert.equal(state.stockRestore.restorePosition, true);
+            assert.deepEqual(state.stockRestore.area, target);
+            // The work area can shrink while the window is maximized.
+            const workArea = layout.getWorkAreaForMonitor;
+            const bottom = state.stockRestore.y + height;
+            layout.getWorkAreaForMonitor = index => {
+                const full = workArea.call(layout, index);
+                return index === 1 ? {...full, height: bottom - 40 - full.y} : full;
+            };
+            window.move_resize_frame = commit;
+            window.unmaximize();
+            flush();
+            await settle();
+            layout.getWorkAreaForMonitor = workArea;
+            const restored = window.get_frame_rect();
+            assert.deepEqual([restored.width, restored.height], [width, height]);
+            assert.equal(restored.y + restored.height, bottom - 40, 'the restored window stays above the bar');
+        } else {
+            assert.deepEqual(state.stockRestore, restore);
+            area.x = 56;
+            area.width -= 56;
+            display.emit('workareas-changed');
+            window.move_resize_frame = commit;
+            window.unmaximize();
+            flush();
+            await settle();
+            assert.deepEqual(window.get_frame_rect(), {...floating, x: 56}, 'Escape keeps the restore area and floating size');
+        }
+    }
+    stop(f);
+}
+
+// Mutter puts a stock half back on its first monitor, but updates the window's monitor last.
+async function testCancelledStockHalf(quick) {
+    const f = fixture(false);
+    const {feature, window} = f;
+    const floating = window.get_frame_rect();
+    assert.equal(await feature.tileQuarter(window, 'top-left'), true);
+    const state = feature._windows.get(window);
+    const half = tileRect(area, 'left');
+    window.flags = Meta.MaximizeFlags.VERTICAL;
+    window.move_resize_frame(true, half.x, half.y, half.width, half.height);
+    flush();
+    const {stockRestore} = state;
+    assert.deepEqual([stockRestore.width, stockRestore.height], [floating.width, floating.height]);
+    begin(f, [half.x + 50, half.y + 10]);
+    window.flags = 0;
+    if (!quick) {
+        pointer = [pointer[0] + 60, pointer[1] + 60];
+        cursor.emit('position-invalidated');
+        flush();
+    }
+    window.monitor = 1;
+    display.emit('window-entered-monitor', 1, window);
+    for (const callback of filters.values())
+        callback({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Escape});
+    window.flags = Meta.MaximizeFlags.VERTICAL;
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    window.emit('position-changed');
+    window.move_resize_frame(true, half.x, half.y, half.width, half.height);
+    flush();
+    assert.deepEqual(state.stockRestore, stockRestore, 'the restored half keeps its size on the old monitor');
+    window.monitor = 0;
+    display.emit('window-entered-monitor', 0, window);
+    expireResizeTimeout(state.cancelledDrag.timeoutId);
+    flush();
+    assert.deepEqual(state.stockRestore, stockRestore, 'the half keeps its restore size after the wait');
+    assert.deepEqual(state.floating, floating);
+    stop(f);
+}
+
+// A work area change during the wait must not resize a half that the window may have left.
+async function testCancelledWorkArea(refused, elsewhere = false) {
+    const f = fixture(false, true);
+    const {feature, window} = f;
+    assert.equal(await feature.tile(window, 'left'), true);
+    flush();
+    const state = feature._windows.get(window);
+    const tiled = window.get_frame_rect();
+    const commit = window.move_resize_frame.bind(window);
+    let configure;
+    window.move_resize_frame = (...args) => { configure = args; };
+    begin(f, [tiled.x + 50, tiled.y + 10]);
+    pointer = [pointer[0] + 60, pointer[1] + 60];
+    cursor.emit('position-invalidated');
+    flush();
+    for (const callback of filters.values())
+        callback({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Escape});
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    commit(...configure);
+    const moves = feature._resize.moves.length;
+    area.height -= 24;
+    try {
+        feature._queueDividers();
+        flush();
+        assert.equal(feature._resize.moves.length, moves, 'the wait outlasts a work area change');
+        assert(state.cancelledDrag && state.tile);
+        if (!refused)
+            commit(true, tiled.x, tiled.y, tiled.width, tiled.height);
+        window.move_resize_frame = commit;
+        if (elsewhere)
+            commit(true, tiled.x + 100, tiled.y, tiled.width - 100, tiled.height);
+        else
+            expireResizeTimeout(state.cancelledDrag.timeoutId);
+        flush();
+        await settle();
+        if (refused) {
+            assert.equal(state.tile, null, 'a half the window left is not resized');
+            assert.equal(feature._resize.moves.length, moves);
+        } else {
+            assert.deepEqual(window.get_frame_rect(), tileRect(area, 'left', {gap: 10}), 'the kept half fits the new work area');
+        }
+    } finally {
+        area.height += 24;
+    }
+    stop(f);
+}
+
+// Fullscreen during the drag drops the tile, and Escape must not bring it back.
+async function testCancelledFullscreen() {
+    const f = fixture(false);
+    const {feature, window} = f;
+    assert.equal(await feature.tileQuarter(window, 'top-left'), true);
+    begin(f, [window.frame.x + 50, window.frame.y + 10]);
+    pointer = [pointer[0] + 60, pointer[1] + 60];
+    cursor.emit('position-invalidated');
+    flush();
+    window.fullscreen = true;
+    window.emit('notify::fullscreen');
+    for (const callback of filters.values())
+        callback({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Escape});
+    display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
+    const state = feature._windows.get(window);
+    assert.equal(state.tile, null);
+    assert.equal(state.cancelledDrag, null);
     stop(f);
 }
 
@@ -1454,7 +3651,8 @@ async function testPickResize(outcome) {
         Object.assign(actor, {scale_x: 0.4, scale_y: 0.5, translation_x: 4, translation_y: -7});
         if (outcome === 'refused') {
             const [user, x, y, width, height] = configure;
-            moveFrame(user, x, y, width - 10, height);
+            moveFrame(user, x, y, width + 10, height);
+            tilingTime += 500000;
             window.move_resize_frame = moveFrame;
         }
         switch (outcome) {
@@ -1484,7 +3682,17 @@ async function testPickResize(outcome) {
         case 'disabled feature': stop(f); break;
         }
     }
-    assert.equal(await done, acknowledged, outcome);
+    // Ending the preview early says nothing about the client, which still answers the configure.
+    if (['timeout', 'killed', 'destroyed', 'fullscreen', 'session changed'].includes(outcome)) {
+        assert.equal(await done, true, outcome);
+        assert(feature.isTileAwaiting(window, 'right', 0));
+        moveFrame(...configure);
+        assert.equal(feature.getTile(window), 'right', 'the slow pick adopts its late frame');
+        assert.deepEqual(feature.getFloatingFrame(window), original);
+    } else {
+        // A closed window or a disabled feature ends the snap without a refusal.
+        assert.equal(await done, acknowledged || (outcome === 'refused' ? false : null), outcome);
+    }
     await motionDone;
     assert.equal(feature.getOverviewSnapMotion(), null, 'handoff and cancellation both release overview collection');
     assert.equal(feature.getPendingTileRect(window), null, `${outcome}: resolving the move clears its pending target`);
@@ -1492,7 +3700,7 @@ async function testPickResize(outcome) {
         assert.deepEqual([actor.opacity, actor.scale_x, actor.scale_y, actor.translation_x, actor.translation_y],
             [255, 1, 1, 0, 0], `${outcome}: restore opacity, scale and translation`);
     if (outcome === 'refused')
-        assert.deepEqual(window.get_frame_rect(), original, 'a partial configure rolls back to the original frame');
+        assert.deepEqual(window.get_frame_rect(), original, 'a frame that needs more room rolls back to the original frame');
     assert(!snapshot || snapshot.destroyed, `${outcome}: destroy the snapshot`);
     assert.equal(stage.signals.length, outcome === 'disabled feature' ? 0 : stageSignals,
         `${outcome}: disconnect the resize stage signals`);
@@ -1657,7 +3865,8 @@ for (const [phase, outcomes] of [
             if (outcome !== 'throw') {
                 assert(configure && actor.frozen && actor.thawCount === 0, `${outcome}: retain the freeze through restore`);
                 const [user, x, y, width, height] = configure;
-                moving(user, x, y, width - 5, height);
+                // Only a frame that needs more room is a refusal.
+                moving(user, x, y, width + (outcome === 'refused' ? 5 : -5), height);
                 wm._sizeChangedWindow(shellwm, actor);
                 flush();
                 assert(actor.frozen && !actor.stockStarts, 'an intermediate size cannot start stock or release the hold');
@@ -1683,6 +3892,7 @@ for (const [phase, outcomes] of [
             const animation = resize.animations.get(window);
             window.move_resize_frame = moving;
             animation.motion.advance(animation.motion.duration);
+            tilingTime += 500000;
             expireResizeTimeout(animation.waitId);
             animation.fade.advance(animation.fade.duration);
             assert.equal(await done, false);
@@ -1722,6 +3932,12 @@ for (const [phase, outcomes] of [
         await settle();
         assert(actor.thawCount === (outcome === 'destroy' ? 0 : actor.freezeCount) && actor.freezeCount > 0,
             `${phase} ${outcome}: balance each freeze or let actor destruction retire it`);
+        const state = feature._windows.get(window);
+        if (state && checkTileRequest(state)?.timerId) {
+            assert(['animated timeout', 'plain timeout', 'kill', 'destroy'].includes(outcome), outcome);
+            await advanceTileClock(3000);
+            assertRequestEnded(state);
+        }
         assert(!resize._holds.size && !resize._waits.size && !resize.animations.size && !resizeTimeouts.size,
             `${phase} ${outcome}: retire all resize state`);
         if (outcome !== 'disable')
@@ -1958,30 +4174,63 @@ async function testKeyboardQuarters() {
 async function testDesktopHalfOverview() {
     const f = fixture(true, true, 'always', {snapAssist: true});
     const {feature, settings, window} = f;
+    const above = new Actor();
+    windowGroup.add_child(window.actor);
+    windowGroup.add_child(above);
     const requests = [], opens = [];
-    let allowed = true;
-    const desksOverview = {
-        startHalfSession(anchor, side, index, geometry) {
+    let allowed = true, refuseShow = false;
+    // Drive the landing and picker without constructing the picker widgets.
+    const source = read('features/desksOverview.js');
+    const UI = new Function('Clutter', 'Main', 'global', 'unit', 'oppositeSide',
+        `${plain(read('lib/windowResize.js'))}\nreturn ${source.slice(source.indexOf('class DesksOverview {'))}`)(
+        {...Clutter, ClickGesture: Signals, PanGesture: Signals}, Main, globals, () => theme.scale_factor, oppositeSide);
+    const desksOverview = Object.assign(new UI({}, feature._extension, settings), {
+        _enabled: true, _halfOpacity: new Actor(), _controls: {_updateThumbnailsBox() {}, _workspacesDisplay: {_workspacesViews: []}},
+        _syncHalfSessionBars() {}, _syncHalfChrome() {}, _syncSearch() {}, _syncProgress() {}, _pauseHalfClips() {},
+        _clearSnapFeedback() {}, _finishHide() {}, _ensureThumbnails() {},
+        _prepareHalfPicker(half) { half.prepared = true; },
+        _newHalfSession(_tiling, anchor, side, index, workspace, split) {
             requests.push({anchor, side, index});
-            if (!allowed)
-                return false;
-            return this.half = {anchor, side, index, clone: {}, pending: true, split: geometry.split};
+            return allowed && {window: anchor, side, monitor: index, workspace, split, clone: null, chrome: new Map()};
         },
-        finishPendingHalfSession(half, accepted) {
-            assert.equal(this.half, half);
-            if (accepted)
-                half.pending = false;
-            else
-                this.half = null;
-        },
-        syncOverviewSnap() {},
-        cancelOverviewSnap() { this.half = null; },
-    };
-    feature._extension._features = new Map([['desks', {_overview: desksOverview}]]);
+    });
+    feature._extension._features = new Map([['desks', {_overview: desksOverview}], ['window-tiling', feature]]);
     overview.show = () => {
-        assert(desksOverview.half?.clone && desksOverview.half.pending, 'the pending clone precedes show()');
-        opens.push(desksOverview.half);
-        overview.visible = overview.visibleTarget = true;
+        const half = desksOverview._half;
+        if (half)
+            assert(half.prepared && (half.landing ? half.clone === null : half.clone), 'show starts with one window');
+        opens.push(half);
+        if (!refuseShow)
+            overview.visible = overview.visibleTarget = true;
+    };
+    const wrap = source.slice(source.indexOf("        for (const name of ['show', 'hide'])"),
+        source.indexOf("        this._patch(Object.getPrototypeOf(Main.overview), '_changeShownState'"));
+    new Function('Main', 'feature', wrap).call({_patch(_target, name, patch) {
+        if (name === 'show')
+            overview.show = patch(overview.show);
+    }}, Main, desksOverview);
+    const identity = actor => actor.scale_x === 1 && actor.scale_y === 1 && actor.translation_x === 0 && actor.translation_y === 0;
+    const paint = () => {
+        const {landing, clone, prepared} = desksOverview._half;
+        assert(landing === window.actor && landing.redraw && clone === null && !prepared && !overview.visibleTarget);
+        assert(!desksOverview._workspaceScrollLocked && above.get_previous_sibling() === landing);
+        stage.emit('after-paint', {get_layout: rect => Object.assign(rect, layout.monitors[1])});
+        assert.equal(showIdles.size, 0, 'another output cannot start the picker');
+        stage.emit('after-paint', stageView);
+        assert(!overview.visibleTarget && showIdles.size === 1, 'the desktop paints before show');
+    };
+    const dispatch = () => {
+        for (const [id, run] of showIdles) {
+            showIdles.delete(id);
+            assert.equal(run(), GLib.SOURCE_REMOVE);
+        }
+    };
+    const open = () => {
+        paint();
+        dispatch();
+        const {clone, landing} = desksOverview._half;
+        assert(overview.visibleTarget && !landing && identity(window.actor) && clone.reactive &&
+            clone.parent === layout.overviewGroup && layout.overviewGroup.children.length === 1);
     };
     let hides = 0;
     overview.hide = () => {
@@ -1996,6 +4245,7 @@ async function testDesktopHalfOverview() {
         display.emit('grab-op-end', window, Meta.GrabOp.MOVING);
         flush();
         await settle();
+        open();
     };
 
     try {
@@ -2004,10 +4254,26 @@ async function testDesktopHalfOverview() {
         assert.equal(requests.length, 0, 'restore and overview tiling never request a desktop half session');
         await feature.untile(window);
 
+        const {actor} = window;
+        const groups = [windowGroup, Main.uiGroup, layout.overviewGroup];
+        const children = groups.map(group => group.get_children());
+        Object.defineProperty(actor, 'opacity', {configurable: true,
+            get() { return 255; }, set() { throw new Error('landing wrote opacity'); }});
         bindings.get('toggle-tiled-left')(display, window);
         await settle();
         assert.deepEqual(requests.map(({side, index}) => [side, index]), [['left', 0]], 'the desktop binding requests the session');
-        assert.equal(opens[0]?.anchor, window);
+        assert(!desksOverview._half.pending && !opens.length, 'a fast configure still waits for paint');
+        assert(groups.every((group, i) => group.children.length === children[i].length &&
+            group.children.every((child, j) => child === children[i][j])), 'the desktop stack is unchanged');
+        assert.deepEqual(paintedSnapshotRect(actor), window.frame, 'a frozen actor covers the newly configured buffer');
+        actor.x++;
+        actor.emit('notify::position');
+        actor.width++;
+        actor.emit('notify::size');
+        assert.deepEqual(paintedSnapshotRect(actor), window.frame);
+        open();
+        Object.defineProperty(actor, 'opacity', {value: 255, writable: true});
+        assert.equal(opens[0]?.window, window);
         assert.equal(feature._resize.moves.at(-1).source, null, 'the overview clone takes over the desktop resize');
         overview.hide();
         await feature.tileFromUser(window, 'left');
@@ -2038,14 +4304,15 @@ async function testDesktopHalfOverview() {
 
         let finishTile;
         const pending = feature.tileFromUser(window, 'left', 0, geometry => {
-            assert(overview.visibleTarget && desksOverview.half?.pending && geometry.split === desksOverview.half.split,
-                'the picker is visible before requesting geometry');
+            assert(!overview.visibleTarget && desksOverview._half?.pending && geometry.split === desksOverview._half.split &&
+                desksOverview._half.landing === actor, 'the request sees the landing before show');
             return new Promise(resolve => { finishTile = resolve; });
         });
+        open();
         assert.equal(opens.length, 4, 'a pending configure opens the session');
         finishTile(false);
         assert.equal(await pending, false);
-        assert(!overview.visible && !desksOverview.half && hides === 4, 'a refused tile clears and hides the overview');
+        assert(!overview.visible && !desksOverview._half && hides === 4, 'a refused tile clears and hides the overview');
 
         const failure = new Error('tile failed');
         try {
@@ -2054,12 +4321,12 @@ async function testDesktopHalfOverview() {
         } catch (error) {
             assert.equal(error, failure);
         }
-        assert(!overview.visible && !desksOverview.half && hides === 5, 'a thrown tile also clears and hides the overview');
+        assert(!overview.visible && !desksOverview._half && hides === 4 && identity(actor), 'a thrown tile cancels before show');
 
         allowed = false;
         assert.equal(await feature.tileFromUser(window, 'left'), true);
         assert.equal(requests.length, 6, 'the user tile asks Desks to check its eligibility');
-        assert.equal(opens.length, 5, 'an ineligible session leaves only the tile');
+        assert.equal(opens.length, 4, 'an ineligible session leaves only the tile');
         await feature.untile(window);
 
         allowed = true;
@@ -2080,13 +4347,17 @@ async function testDesktopHalfOverview() {
         const moveFrame = window.move_resize_frame;
         let configure;
         window.move_resize_frame = (...args) => { configure = args; };
+        window.actor.unminimizing = true;
+        window.actor.opacity = 117;
         const unfocused = feature.tileFromUser(window, 'right');
         assert(configure, 'the tile is waiting for a Wayland configure');
         assert.deepEqual(feature.getPendingTileRect(window), feature.snapGeometry(window, 'right', 0).rect,
             'a desktop tile also exposes its target before configure');
         display.focus_window = other;
         display.emit('notify::focus-window');
-        assert(!overview.visible && !desksOverview.half, 'a focus change hides the picker while the tile is pending');
+        assert(!overview.visible && !desksOverview._half, 'a focus change hides the picker while the tile is pending');
+        assert(actor.unminimizing && actor.opacity === 117, 'the running unminimize survives picker setup and cancellation');
+        wm._unminimizeWindowDone(shellwm, actor);
         window.move_resize_frame = moveFrame;
         window.move_resize_frame(...configure);
         assert.equal(await unfocused, true, 'switching focus lets the tile finish');
@@ -2097,20 +4368,23 @@ async function testDesktopHalfOverview() {
         await feature.untile(window);
         const floating = window.get_frame_rect();
         const target = feature.snapGeometry(window, 'left', 0).rect;
-        for (const shortfall of [2, 7]) {
+        for (const widthDelta of [-2, -7, 12]) {
             let recorded;
             window.move_resize_frame = (user, x, y, width, height) => {
                 recorded = feature._windows.get(window).tile;
-                moveFrame.call(window, user, x, y, width - shortfall, height);
+                moveFrame.call(window, user, x, y, width + widthDelta, height);
             };
             const tiled = feature.tileFromUser(window, 'left');
             window.move_resize_frame = moveFrame;
             assert.deepEqual(recorded?.rect, target, 'the desktop tile is remembered before moving');
-            assert.equal(feature._resize._waits.has(window), shortfall > 2, 'the picker move uses the default tolerance of two pixels');
-            feature._resize.finish(window); // Simulate the configure wait expiring for the larger shortfall.
+            const waits = Math.abs(widthDelta) > 2;
+            assert.equal(feature._resize._waits.has(window), waits, 'the picker move uses the default tolerance of two pixels');
+            if (waits)
+                expireResizeTimeout(feature._resize._waits.get(window).id);
             assert.equal(await tiled, true, 'a rounded configure succeeds');
-            assert.equal(window.frame.width, target.width - shortfall, 'the accepted frame is kept');
-            assert(overview.visibleTarget && desksOverview.half && !desksOverview.half.pending,
+            assert.equal(window.frame.width, target.width + widthDelta, 'the accepted frame is kept');
+            open();
+            assert(overview.visibleTarget && desksOverview._half && !desksOverview._half.pending,
                 'the picker stays open after the rounded configure');
             overview.hide();
             flush();
@@ -2131,6 +4405,194 @@ async function testDesktopHalfOverview() {
             await feature.tileFromUser(window, 'left');
             assert.deepEqual(window.get_frame_rect(), floating, 'toggling the adjusted tile restores its floating frame');
         }
+
+        const clean = (request, reason) => {
+            const {half, window} = request;
+            stage.emit('after-paint', stageView);
+            assert(!showIdles.size && !feature._pendingHalfOverview && !desksOverview._half && !half.clone &&
+                !half.landing && identity(window.actor), `${reason} releases the landing`);
+            for (const emitter of [window, window.actor, stage, display, overview, sessionMode, workspaces])
+                assert(!emitter.signals.some(s => s.owner === half || s.owner === request), `${reason} releases callbacks`);
+        };
+
+        settings.quarters = false;
+        window.move_resize_frame = () => {};
+        const superseded = feature.tileFromUser(window, 'left');
+        const request = feature._pendingHalfOverview;
+        const beforeMaximize = opens.length;
+        paint();
+        bindings.get('maximize')(display, window);
+        shellwm.emit('kill-window-effects', actor);
+        assert.equal(await superseded, true, 'the interrupted resize reports completion');
+        assert.equal(feature._windows.get(window).tile, null, 'maximizing supersedes the tile');
+        dispatch();
+        assert.equal(opens.length, beforeMaximize, 'the superseded tile opens no picker');
+        clean(request, 'superseded tile');
+        window.move_resize_frame = moveFrame;
+        window.unmaximize();
+        flush();
+        await settle();
+        settings.quarters = true;
+
+        const during = (object, key, value, run) => {
+            const previous = object[key];
+            object[key] = value;
+            run();
+            object[key] = previous;
+        };
+        const expire = () => expireResizeTimeout(feature._resize._waits.get(window).id);
+        const cancel = {
+            desk: () => workspaces.emit('active-workspace-changed'),
+            closed: () => window.emit('unmanaging'),
+            minimized: () => during(window, 'minimized', true, () => {
+                window.emit('notify::minimized');
+                shellwm.emit('kill-window-effects', actor);
+            }),
+            workspace: () => during(window, 'workspace', {}, () => window.emit('workspace-changed')),
+            monitor: () => desksOverview._hideHalfForDisplayChange(),
+            fullscreen: () => during(monitor, 'inFullscreen', true, () => desksOverview._hideHalfForDisplayChange()),
+            overview() {
+                overview.show();
+                assert(overview.visibleTarget && !opens.at(-1), 'a foreign show keeps the full overview');
+                overview.hide();
+            },
+            modal: () => during(Main, 'modalCount', 1, dispatch),
+            grab: () => during(stage, 'grabActor', {}, () => stage.emit('notify::is-grabbed')),
+            lock: () => during(sessionMode, 'isLocked', true, () => sessionMode.emit('updated')),
+            'desks disabled': () => desksOverview.cancelOverviewSnap(),
+            'assist off': () => during(settings, 'snapAssist', false, dispatch),
+            refused() {
+                refuseShow = true;
+                dispatch();
+                refuseShow = false;
+                assert(!overview.visibleTarget && matches(paintedSnapshotRect(actor), target, 0) &&
+                    matches(window.frame, floating, 0) && feature._resize._waits.has(window),
+                    'a refused grab keeps the target covering a slow client');
+            },
+            timeout: expire,
+            'timeout after show'() {
+                dispatch();
+                assert(overview.visibleTarget);
+                expire();
+            },
+            failed: () => finishTile(false),
+        };
+        display.focus_window = window;
+        for (const [reason, interrupt] of Object.entries(cancel)) {
+            const before = opens.length;
+            window.move_resize_frame = (...args) => { configure = args; };
+            const result = feature.tileFromUser(window, 'left', 0, reason === 'failed'
+                ? () => new Promise(resolve => { finishTile = resolve; }) : null);
+            const request = feature._pendingHalfOverview;
+            assert.deepEqual(paintedSnapshotRect(actor), target, 'the landing uses the logical tile on the negative-origin monitor');
+            paint();
+            interrupt();
+            window.move_resize_frame = moveFrame;
+            const timeout = reason.startsWith('timeout');
+            if (!timeout && reason !== 'failed')
+                window.move_resize_frame(...configure);
+            assert.equal(await result, reason !== 'failed', reason);
+            clean(request, reason);
+            assert.equal(opens.length, before + Number(['overview', 'refused', 'timeout after show'].includes(reason)), reason);
+            if (reason === 'failed')
+                continue;
+            if (timeout) {
+                assert(!overview.visible && matches(window.frame, floating, 0));
+                window.move_resize_frame(...configure);
+            }
+            assert.equal(feature.getTile(window), 'left', reason);
+            await feature.untile(window);
+            assert.deepEqual(window.frame, floating, `${reason} restores the original floating frame before the next request`);
+        }
+
+        for (const drag of [false, true]) {
+            const state = feature._windows.get(window);
+            const client = deferTileConfigures(window);
+            const left = feature.tileFromUser(window, 'left');
+            open();
+            await advanceTileClock(1000);
+            assert.equal(await left, true);
+            assertTileWait(f, 'left', 0);
+            assert(!overview.visible && !desksOverview._half);
+            let right;
+            if (drag) {
+                begin(f);
+                hover(f, 0, 52, 34);
+                assert.equal(feature._drag.zone.side, 'right');
+                await drop();
+            } else {
+                right = feature.tileFromUser(window, 'right');
+                open();
+            }
+            assert(checkTileRequest(state).owed);
+            await advanceTileClock(300);
+            client.answer(0);
+            assert.deepEqual(window.frame, target, 'the first frame arrives during the second request');
+            await advanceTileClock(700);
+            if (right)
+                assert.equal(await right, true);
+            assertTileWait(f, 'right', 0, 2300);
+            assert.equal(state.tile.configuredFrame, undefined);
+            assert(!overview.visible && !desksOverview._half, 'the picker closes at the timeout');
+            client.answer(1);
+            assert.equal(feature.getTile(window), 'right');
+            assertRequestEnded(state);
+            assert(!resizeTimeouts.size);
+            client.resume();
+            await feature.untile(window);
+            assert.deepEqual(window.frame, floating);
+        }
+
+        for (const scale of [1, 1.6666667, 2]) {
+            monitorScales[0] = scale;
+            theme.scale_factor = scale === 2 ? 2 : 1;
+            for (const reason of ['refused', 'new grab', 'toggle']) {
+                await feature.tileFromUser(window, 'right');
+                const request = feature._pendingHalfOverview;
+                assert.deepEqual(paintedSnapshotRect(actor), feature.snapGeometry(window, 'right', 0).rect,
+                    `the landing uses stage pixels at scale ${scale}`);
+                paint();
+                if (reason === 'refused') {
+                    refuseShow = true;
+                    dispatch();
+                    refuseShow = false;
+                } else if (reason === 'new grab') {
+                    display.emit('grab-op-begin', window, Meta.GrabOp.MOVING, sprite);
+                    feature._cancelDrag();
+                } else {
+                    await feature.tileFromUser(window, 'right');
+                }
+                clean(request, reason);
+                feature._cancelPendingHalfOverview();
+                clean(request, 'double cancel');
+                if (reason !== 'toggle')
+                    await feature.untile(window);
+                assert(!feature.getTile(window));
+            }
+        }
+        monitorScales[0] = theme.scale_factor = 1;
+
+        actor.translation_x = 17;
+        const launch = shellwm.connect('kill-window-effects', (_wm, actor) => { actor.translation_x = 0; });
+        const busy = feature.tileFromUser(window, 'left', 0, () => false);
+        shellwm.disconnect(launch);
+        assert(overview.visibleTarget && desksOverview._half.clone && actor.translation_x === 17,
+            'the picker opens synchronously while the launch effect keeps its transform');
+        await busy;
+        actor.translation_x = 0;
+
+        animationSettings.enable_animations = false;
+        window.move_resize_frame = (...args) => { configure = args; };
+        const immediate = feature.tileFromUser(window, 'left');
+        assert(overview.visibleTarget && desksOverview._half.pending, 'animations off opens synchronously');
+        expireResizeTimeout(feature._resize._waits.get(window).id);
+        await immediate;
+        assert(overview.visibleTarget && !desksOverview._half.pending, 'animations off keeps the picker after timeout');
+        window.move_resize_frame = moveFrame;
+        window.move_resize_frame(...configure);
+        overview.hide();
+        await feature.untile(window);
+        animationSettings.enable_animations = true;
 
         const beforePick = feature._resize.moves.length;
         const source = {x: -650, y: 300, width: 200, height: 100};
@@ -2156,12 +4618,27 @@ async function testDesktopHalfOverview() {
         assert.equal(feature._resize.moves.at(-1).preview, pick, 'the move uses the snapshot prepared in the pick handler');
         assert(pick.snapshot.destroyed);
 
-        const disabling = feature.tileFromUser(window, 'right', 0, () => new Promise(resolve => { finishTile = resolve; }));
+        const destroyed = new Window();
+        windowGroup.add_child(destroyed.actor);
+        display.emit('window-created', destroyed);
+        const pendingDestroy = feature.tileFromUser(destroyed, 'left');
+        const destroying = feature._pendingHalfOverview;
+        destroyed.actor.destroy();
+        destroyed.emit('unmanaged');
+        await pendingDestroy;
+        clean(destroying, 'source destroy');
+
+        const disabling = feature.tileFromUser(window, 'left', 0, () => new Promise(resolve => { finishTile = resolve; }));
+        const disabled = feature._pendingHalfOverview;
+        paint();
         stop(f);
+        clean(disabled, 'disable');
         finishTile(true);
         assert.equal(await disabling, true);
-        assert(!overview.visible && !desksOverview.half, 'a tile that finishes after disable cannot reopen the overview');
+        assert(!overview.visible && !desksOverview._half, 'a tile that finishes after disable cannot reopen the overview');
     } finally {
+        windowGroup.remove_child(window.actor);
+        above.destroy();
         display.focus_window = null;
         overview.visible = overview.visibleTarget = false;
         delete overview.show;
@@ -2175,7 +4652,7 @@ async function testWindowFillets() {
     const group = globals.window_group;
     const edgeY = area.y + area.height;
     const bar = {_edgeName: 'bottom', _restingRect: {x: area.x, y: edgeY, width: area.width},
-        syncTileFillets(rects, radius) { this.fillets = rects; this.radius = radius; }};
+        syncTileFillets(rects, radius) { this.fillets = rects; this.radius = radius; }, windowTileSettled() {}};
     feature._extension._features = new Map([['taskbar', {
         getBarActor: index => index === 0 ? bar : null,
     }]]);
@@ -3306,6 +5783,8 @@ async function testSplitDeskSwitch() {
 }
 
 async function run() {
+    testKeepInArea();
+    testClampToArea();
     await testTilingSettings();
     await testKeyboardQuarters();
     await testDesktopHalfOverview();
@@ -3390,6 +5869,7 @@ async function run() {
         if (side === 'full') {
             assert.equal(f.window.flags, 3);
             assert.equal(state.tile, null);
+            assert(!Object.hasOwn(state.stockRestore, 'area'), 'maximizing a floating window carries no previous work area');
             f.window.unmaximize();
             flush(); await settle();
             assert.equal(f.window.frame.width, floating.width);
@@ -3433,8 +5913,10 @@ async function run() {
     // size through repeated quarters/native modes, and share drag-out restoration.
     for (const monitorIndex of [0, 1]) {
         const f = fixture(false);
-        f.window.monitor = monitorIndex;
-        f.feature._syncWindow(f.window);
+        const {x, y} = layout.getWorkAreaForMonitor(monitorIndex);
+        const {width, height} = f.window.get_frame_rect();
+        f.window.move_to_monitor(monitorIndex);
+        f.window.move_resize_frame(true, x + 200, y + 164, width, height);
         const floating = copyRect(f.window.frame);
         assert(f.feature.canTileQuarter(f.window));
         assert.equal(f.feature.getQuarter(f.window), null);
@@ -3552,6 +6034,31 @@ async function run() {
     assert.equal(restore.feature.getTile(restore.window), null, 'tile query is inert after disable');
     assert.equal(restore.feature.tile(restore.window, 'left', 0), false, 'tile action is inert after disable');
     assert.equal(restore.feature.getFloatingFrame(restore.window), null, 'floating query is inert after disable');
+
+    const restoredMax = fixture(false);
+    const restoredFrame = {x: -900, y: 300, width: 550, height: 410};
+    const unwatched = new Window();
+    restoredMax.feature.setFloatingFrame(unwatched, restoredFrame);
+    assert.equal(restoredMax.feature.getFloatingFrame(unwatched), null, 'the setter ignores unwatched windows');
+    assert.equal(await restoredMax.feature.tile(restoredMax.window, 'top-left', 0), true);
+    restoredMax.window.maximize();
+    // Mutter keeps the configured desk frame for native unmaximize.
+    restoredMax.window.nativeRestore = copyRect(restoredFrame);
+    const supplied = copyRect(restoredFrame);
+    restoredMax.feature.setFloatingFrame(restoredMax.window, supplied);
+    supplied.x += 10;
+    restoredMax.window.emit('size-changed');
+    restoredMax.window.emit('position-changed');
+    assert.deepEqual(restoredMax.feature.getFloatingFrame(restoredMax.window), restoredFrame,
+        'configure signals during maximize preserve a copy of the recorded floating frame');
+    restoredMax.window.unmaximize();
+    flush();
+    await settle();
+    assert.deepEqual(restoredMax.window.get_frame_rect(), restoredFrame,
+        'unmaximize keeps the desk frame after a quarter tile');
+    stop(restoredMax);
+    restoredMax.feature.setFloatingFrame(restoredMax.window, restoredFrame);
+    assert.equal(restoredMax.feature.getFloatingFrame(restoredMax.window), null, 'the setter is inert after disable');
 
     const leaving = fixture();
     begin(leaving); hover(leaving, 0, 11, 11);
@@ -3692,28 +6199,38 @@ async function run() {
     snapped.maximize();
     const hotplug = snapTiling.snap(snapped, 'top-left', 0, 0.4, targetMonitor);
     logicalMonitors[0] = {get_number: () => 0};
-    assert.equal(await hotplug, false, 'a reused index during unmaximize rejects the snap');
+    assert.equal(await hotplug, null, 'a reused index during unmaximize ends the snap');
     assert.equal(snapTiling._resize.moves.length, movesBeforeHotplug, 'neither hotplug case requests a tile resize');
     assert.deepEqual(snapped.frame, snapFloating);
     logicalMonitors[0] = targetMonitor;
 
     let finishResize;
     const originalMove = snapTiling._resize.move;
-    snapTiling._resize.move = () => new Promise(resolve => { finishResize = resolve; });
+    snapTiling._resize.move = (window, rect, ...args) => matches(rect, snapFloating, 0)
+        ? originalMove.call(snapTiling._resize, window, rect, ...args)
+        : new Promise(resolve => {
+            finishResize = () => {
+                args.at(-1)();
+                resolve();
+            };
+        });
     const refusedSnap = snapTiling.snap(snapped, 'top-left', 0, 0.4);
     assert.equal(snapTiling._windows.get(snapped).tile, null, 'pending snaps keep the previous record');
+    snapped.move_resize_frame(true, snapFloating.x + 20, snapFloating.y, snapFloating.width, snapFloating.height);
+    await advanceTileClock(1000);
     finishResize();
     assert.equal(await refusedSnap, false, 'a client that refuses the requested frame fails the snap');
     assert.equal(snapTiling.getTile(snapped), null, 'the refused quarter leaves no tile');
     assert.equal(snapTiling._windows.get(snapped).tile, null, 'the refused quarter leaves no persistent record');
-    snapTiling._resize.move = (window, rect, source, tolerance) => {
-        if (rect.height < snapFloating.height)
-            rect = {...rect, height: snapFloating.height};
-        return originalMove.call(snapTiling._resize, window, rect, source, tolerance);
-    };
-    assert.equal(await snapTiling.snap(snapped, 'top-left', 0, 0.4), false);
-    assert.deepEqual(snapped.frame, snapFloating, 'a partial configure restores the previous floating frame');
     snapTiling._resize.move = originalMove;
+    const resizeSnapped = snapped.move_resize_frame;
+    snapped.move_resize_frame = (user, x, y, width, height) =>
+        resizeSnapped.call(snapped, user, x, y, width, Math.max(height, snapFloating.height));
+    const partialSnap = snapTiling.snap(snapped, 'top-left', 0, 0.4);
+    await advanceTileClock(1000);
+    assert.equal(await partialSnap, false);
+    assert.deepEqual(snapped.frame, snapFloating, 'a partial configure restores the previous floating frame');
+    snapped.move_resize_frame = resizeSnapped;
     stop(snapFixture);
 
     const overviewBindings = fixture();
@@ -3850,7 +6367,9 @@ async function run() {
         }
         return rightMove.call(this, user, x, y, width, height);
     };
-    const retried = await commit(0.55);
+    const retry = commit(0.55);
+    await advanceTileClock(1000);
+    const retried = await retry;
     right.move_resize_frame = rightMove;
     await settleDividers();
     assert(retried < 0.55 && retried === feature.getSplit(right), 'retry takes the width the client accepted');
@@ -3939,7 +6458,9 @@ async function run() {
         return rightMove.call(this, user, x - 20, y, width + 20, height);
     };
     const moves = feature._resize.moves.length;
-    assert.equal(await commit(0.55), null, 'a second refusal aborts the pair');
+    const failed = commit(0.55);
+    await advanceTileClock(2000);
+    assert.equal(await failed, null, 'a second refusal aborts the pair');
     right.move_resize_frame = rightMove;
     await settleDividers();
     assert.equal(feature._resize.moves.length - moves, 4, 'a refused resize gets one retry per client');
@@ -3950,10 +6471,109 @@ async function run() {
     area.height += 24;
     await testSplitSwap();
     await testDesktopTilePreview();
+    await testStockRestore('top-left');
+    await testStockRestore('left');
+    await testStockRestore('top-left', {halfTile: true});
+    await testStockRestore('top-left', {bar: true});
+    await testStockRestore('left', {partlyOffscreen: true});
+    await testRestoreOnTileMonitor('top-left', true);
+    await testRestoreOnTileMonitor('left');
+    await testDragMaximizeRestore();
+    await testDragMaximizeRestore(true);
+    await testBarAcrossDragMaximize();
+    for (const action of ['own button', 'keyboard', 'retile', 'reload', 'retile from maximize'])
+        await testBarWhileTiled(action);
+    for (const [action, side] of [['drag tile', 'top-left'], ['drag tile', 'left'],
+        ['drag from maximize', 'top-left'], ['drag from stock half', 'left']])
+        await testBarWhileTiled(action, side);
+    await testStockRestoreCleared();
+    for (const side of ['top-left', 'left']) {
+        for (const outcome of ['restored', 'other monitor', 'refused', 'elsewhere', 'one pixel', 'maximized', 'fullscreen',
+            'grabbed', 'touch', 'keyboard', 'tiled', 'unmanaged', 'disabled'])
+            await testCancelledDragOut(side, outcome);
+        await testCancelledMonitor(side);
+    }
+    await testQuarterRestoreWorkArea();
+    for (const outcome of ['other monitor', 'fullscreen'])
+        await testCancelledRestore(outcome);
+    await testCancelledFullscreen();
+    for (const quick of [false, true])
+        await testCancelledStockHalf(quick);
+    for (const refused of [false, true])
+        await testCancelledWorkArea(refused);
+    await testCancelledWorkArea(true, true);
     for (const side of ['left', 'top-left']) {
         await testLateDesktopTile(side, true);
         await testLateDesktopTile(side, false);
     }
+    for (const path of ['snap', 'half', 'quarter', 'Snap Assist', '_moveTile']) {
+        for (const [outcome, at] of [['match', 400], ['never', 0], ['wrong at 300', 300], ['smaller at 300', 300], ['wrong at 800', 800],
+            ['wrong then match', 800]])
+            await testTileLimit(path, outcome, at);
+    }
+    for (const side of ['right', 'top-left'])
+        await testSlowSnapDrag(side);
+    await testSuccessiveSlowSnaps();
+    await testSlowWorkAreaMove();
+    await testQuartersFollowWorkArea();
+    for (const outcome of ['control', 'immediate', 'deferred', 'queued before enable', 'shorter monitor', 'unplugged'])
+        await testWorkAreaBeforeResize(outcome);
+    testUpdateRegionsRestoration();
+    await testTileFollowDeadline();
+    for (const side of ['left', 'top-left']) {
+        for (const outcome of ['one change', 'both answers', 'last answer', 'silent'])
+            await testSlowTileFollow(side, outcome);
+        for (const bothAnswers of [true, false])
+            await testReversedWorkArea(side, bothAnswers);
+        await testIdleKeyboardGrabFollowsWorkArea(side);
+    }
+    for (const side of ['left', 'right', 'top-left', 'bottom-right']) {
+        for (const outcome of ['finished', 'changing', 'awaiting', 'finished expiry', 'wait expires',
+            'wait expires near the size', 'different position',
+            'pointer drag', 'pointer to earlier rect', 'keyboard to earlier rect', 'third stale frame', 'multiple earlier rects'])
+            await testStaleTilePosition(side, outcome);
+    }
+    await testTileFollowMinimum('top-right', 'width');
+    await testTileFollowMinimum('bottom-left', 'height');
+    await testTileFollowUnknownMinimum();
+    for (const moveMonitor of [false, true])
+        await testTileFollowPositionOnly(moveMonitor);
+    await testWorkAreaWithRetile();
+    for (const outcome of ['within limit', 'late', 'monitor never changes', 'frame already matches'])
+        await testSlowSnapMonitor(outcome);
+    for (const owed of [false, true])
+        await testOverviewRefusal(owed);
+    for (const picked of [false, true]) {
+        await testMaximizedRefusal(picked);
+        await testMaximizedRefusal(picked, false);
+    }
+    await testInterruptedSnap();
+    await testLateConfigureTimeout();
+    for (const snap of [false, true]) {
+        for (const follow of [false, true])
+            await testSlowRestoreWithoutFloating(snap, follow);
+    }
+    await testSlowRestoreWithoutFloating(false, true, 'left', 'expired after change');
+    await testSlowRestoreWithoutFloating(false, true, 'left', 'expired before change');
+    await testSlowRestoreWithoutFloating(false, true, 'top-left', 'earlier');
+    await testSlowRestoreWithoutFloating(false, true, 'top-left', 'current');
+    for (const change of ['maximize', 'other monitor'])
+        await testSnapChangedByUser(change);
+    await testPreviewRefusalLimit(300, true);
+    for (const replyAt of [500, 501])
+        await testPreviewRefusalLimit(replyAt);
+    for (const maximized of [false, true])
+        await testSlowSnapFromMode(maximized);
+    for (const outcome of ['resnap', 'move', 'touch', 'resize', 'maximize', 'fullscreen', 'other monitor',
+        'monitor removal', 'monitor replacement', 'untile', 'unmanaged', 'disable'])
+        await testAwaitingTileCleanup(outcome);
+    await testInterruptedTileRequest('snap', 'invalid zone');
+    for (const path of ['snap', '_moveTile']) {
+        for (const outcome of ['maximize', 'throw'])
+            await testInterruptedTileRequest(path, outcome);
+    }
+    for (const partnerFirst of [false, true])
+        await testTwoSlowTiles(partnerFirst);
     await testSplitLiveResize();
     await testSplitAutomaticPlaceholder();
     await testSplitDeskSwitch();

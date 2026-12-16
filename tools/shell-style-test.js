@@ -7,6 +7,10 @@ const root = path.join(__dirname, '..');
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 const plain = source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 
+const stNamespace = new Function('St', read('lib/st.js').replace(/^import .*;$/gm, '').replace('export default', 'return'));
+const currentSt = {ReducedMotion: {REDUCE: 1}};
+assert.equal(stNamespace(currentSt), currentSt);
+
 class Signals {
     constructor(allowed) { this.allowed = allowed; this.signals = []; }
     connectObject(...args) {
@@ -174,8 +178,10 @@ Main.panel = {statusArea: {}};
 const PopupMenu = {PopupMenu: class { open() {} }, PopupSubMenu: class { open() {} }};
 const open = PopupMenu.PopupMenu.prototype.open;
 const panelClasses = new Function(`${plain(read('lib/menuOwner.js'))}\nreturn PANEL_CLASSES;`)();
-const UnifiedMenus = new Function('Main', 'St', 'PopupMenu', 'MenuOwner', 'isForeignMenu', 'PANEL_CLASSES', ...Object.keys(api),
-    `${plain(read('lib/unifiedMenus.js'))}\nreturn UnifiedMenus;`)(Main, St, PopupMenu, class { enable() {} disable() {} }, () => false, panelClasses, ...Object.values(api));
+const glass = new Function(`${plain(read('lib/glassRegistration.js'))}\nreturn {registerGlassProvider, unregisterGlassProvider};`)();
+const UnifiedMenus = new Function('Main', 'St', 'PopupMenu', 'MenuOwner', 'isForeignMenu', 'PANEL_CLASSES',
+    ...Object.keys(api), ...Object.keys(glass), `${plain(read('lib/unifiedMenus.js'))}\nreturn UnifiedMenus;`)(
+    Main, St, PopupMenu, class { enable() {} disable() {} }, () => false, panelClasses, ...Object.values(api), ...Object.values(glass));
 setDynamicShell(false);
 const menus = new UnifiedMenus();
 menus.enable();
@@ -261,9 +267,31 @@ const sprite = new Widget();
 drawer._createFolderIcon = () => sprite;
 assert.equal(method('features/appDrawer.js', 'getDragActor').call({folderId: 'folder', _drawer: drawer}), sprite);
 const desktop = {_layer: new Widget(), _pinnedLayer: new Widget(), _folder: {panel: new Widget()}};
-const calendar = {_panel: new Widget()};
+const calendar = {_panel: new Widget(), _styleWarmup: {queue() {}}};
 const plate = new Widget();
-const quickSwitch = {_row: new Widget(), _panel: new Widget()};
+const switchShadows = new Set();
+const switchTheme = new Signals(['notify::scale-factor']);
+const switchWm = {_startSwitcher() {}, setCustomKeybindingHandler() {}};
+const switchBindings = {...api, St: {...St, Widget, ThemeContext: {get_for_stage: () => switchTheme}},
+    Main: {...Main, wm: switchWm, layoutManager: new Signals(['monitors-changed', 'system-modal-opened'])},
+    global: {stage: {}, display: new Signals(['workareas-changed']), workspace_manager: new Signals(['active-workspace-changed'])},
+    GObject: {registerClass: klass => klass}, Shell: {ActionMode: {NORMAL: 1}}, cubicBezier: () => value => value,
+    ShadowPreparation: class {
+        constructor(blur, radius) { this.key = [blur, radius]; switchShadows.add(this); }
+        destroy() { assert(switchShadows.delete(this), 'Quick Switch releases its preparation once'); }
+    },
+    removeSoftShadow() {},
+    addSoftShadow(actor, {radius, layers}) {
+        actor.shadowAlpha = layers[0].alpha;
+        assert.deepEqual([...switchShadows].map(shadow => shadow.key), [[layers[0].blur, radius]]);
+    }};
+const QuickSwitchFeature = new Function(...Object.keys(switchBindings),
+    `${plain(read('features/quickSwitch.js'))}\nreturn QuickSwitchFeature;`)(...Object.values(switchBindings));
+const quickSwitch = new QuickSwitchFeature(null, new Signals(['changed::taskbar-always-show', 'changed::taskbar-position']));
+assert.equal(switchShadows.size, 0);
+quickSwitch.enable();
+assert.deepEqual([...switchShadows].map(shadow => shadow.key), [[40, 28]], 'Quick Switch prepares its popup on enable');
+Object.assign(quickSwitch, {_row: new Widget(), _panel: new Widget()});
 const setup = {actor: new Widget()};
 const views = [
     [taskbar, method('features/taskbar.js', '_syncStyle')],
@@ -271,8 +299,6 @@ const views = [
     [desktop, method('features/desktop.js', '_syncStyle')],
     [calendar, method('features/calendar.js', '_syncStyle')],
     [plate, method('lib/iconPlate.js', '_syncGlyphScheme')],
-    [quickSwitch, method('features/quickSwitch.js', '_syncStyle', {PREFIX: 'andromeda-quick-switch',
-        removeSoftShadow() {}, addSoftShadow(actor, {layers}) { actor.shadowAlpha = layers[0].alpha; }})],
     [setup, method('features/magicPointerSetup.js', '_syncStyle', {PREFIX: 'setup'})],
 ];
 for (const [owner, sync] of views)
@@ -314,6 +340,8 @@ sprite.emit('destroy');
 session.emit('updated');
 for (const [owner] of views)
     disconnectShellStyle(owner);
+quickSwitch.disable();
+assert.equal(switchShadows.size, 0, 'Quick Switch disable releases the prepared shadow');
 flush();
 assert.equal(sources.size + settings.signals.length + session.signals.length, 0);
 
@@ -328,14 +356,15 @@ assert.deepEqual(errors, [], 'every style callback completes without an exceptio
 // Theme switches and tray rebuilds must reuse shader source identity. Cogl's
 // program cache keys snippets by identity, even when their GLSL is identical.
 for (const [file, start, end, names] of [
-    ['features/notifications.js', 'let imageSnippet', '// Measure the stock ScaleLayout',
+    ['features/notifications.js', 'const NotificationImageEffect =', '// Measure the stock ScaleLayout',
         ['NotificationImageEffect', 'NotificationCircleEffect']],
-    ['lib/labelMarquee.js', 'let fadeSnippet', 'export const LabelMarquee', ['LabelFadeEffect']],
+    ['lib/labelMarquee.js', 'const LabelFadeEffect =', 'export const LabelMarquee', ['LabelFadeEffect']],
 ]) {
     const text = read(file);
     const begin = text.includes(start) ? text.indexOf(start) : text.indexOf(`const ${names[0]} =`);
     const chunk = text.slice(begin, text.indexOf(end, begin));
-    const effects = new Function('Clutter', 'Cogl', 'GObject', `${chunk}\nreturn [${names.join(',')}];`)(
+    const helper = read('lib/shaderEffect.js').replace(/^import .*;\n|^export /gm, '');
+    const effects = new Function('Clutter', 'Cogl', 'GObject', `${helper}\n${chunk}\nreturn [${names.join(',')}];`)(
         {ShaderEffect: class {}}, {SnippetHook: {FRAGMENT: 1}, Snippet: {new: () => ({set_replace() {}})}},
         {registerClass: klass => klass});
     const snippets = effects.map(Effect => new Effect().vfunc_get_static_snippet());

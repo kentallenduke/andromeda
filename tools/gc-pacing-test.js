@@ -507,6 +507,52 @@ for (const valid of [true, false]) {
     f.pacer.disable();
 }
 
+// A theme swap and an overview close share a single quiet collection.
+{
+    const f = fixture();
+    f.pacer.enable();
+    const checked = [], done = [];
+    for (const request of ['theme', 'overview']) {
+        f.pacer.collectAtIdle(() => {
+            checked.push(request);
+            return true;
+        }, fallback => {
+            equal(f.collections, [SECOND + QUIET], 'complete each request after the shared collection');
+            done.push([request, fallback]);
+        });
+    }
+    f.advance(SECOND + QUIET);
+    equal(checked, ['theme', 'overview'], 'check both predicates');
+    equal(done, [['theme', false], ['overview', false]], 'settle both requests without fallback');
+    equal(f.pacer.counters.collects, 1, 'count the batch as one collection');
+    deadlines(f, 301 * SECOND + QUIET);
+    f.pacer.disable();
+}
+
+// Callbacks can cancel a later request or queue one for the next quiet wait.
+{
+    const f = fixture();
+    f.pacer.enable();
+    const checked = [], done = [];
+    const request = (name, valid) => () => { checked.push(name); return valid; };
+    const complete = name => fallback => done.push([name, fallback]);
+    f.pacer.collectAtIdle(request('denied', false), fallback => {
+        done.push(['denied', fallback]);
+        cancel();
+        f.pacer.collectAtIdle(request('added', true), complete('added'));
+    });
+    const cancel = f.pacer.collectAtIdle(request('cancelled', true), complete('cancelled'));
+    f.advance(SECOND + QUIET);
+    equal(checked, ['denied'], 'skip cancelled and newly queued predicates in this batch');
+    equal(done, [['denied', false]], 'complete only the denied request');
+    equal(f.collections, [], 'a denied request does not collect');
+    f.advance(SECOND + 2 * QUIET);
+    equal(checked, ['denied', 'added'], 'check the new request on the next wait');
+    equal(done, [['denied', false], ['added', false]], 'settle the newly queued request');
+    equal(f.collections, [SECOND + 2 * QUIET], 'collect only for the newly queued request');
+    f.pacer.disable();
+}
+
 // Overview collection still works before acquisition. Continuous painting is bounded to five seconds.
 {
     const f = fixture();

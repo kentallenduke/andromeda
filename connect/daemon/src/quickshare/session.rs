@@ -1695,8 +1695,15 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
             .prepare(destination.clone(), id.into(), offer.files.clone())
             .await
         {
-            Err(error) if no_space(error.as_ref()) => {
-                return reject(wire, Status::NotEnoughSpace, "no-space").await;
+            Err(error)
+                if no_space(error.as_ref()) || crate::open_files::exhausted(error.as_ref()) =>
+            {
+                let reason = if no_space(error.as_ref()) {
+                    "no-space"
+                } else {
+                    "failed"
+                };
+                return reject(wire, Status::NotEnoughSpace, reason).await;
             }
             result => result?,
         };
@@ -1789,15 +1796,17 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
                 if grant.is_some() {
                     publication.cool_down();
                 }
-                if let Err(error) = failed {
-                    if !no_space(error.as_ref()) {
+                let reason = match failed {
+                    Err(error) if crate::open_files::exhausted(error.as_ref()) => "failed",
+                    Err(error) if !no_space(error.as_ref()) => {
                         if grant.is_some() {
                             let _ = wire.sharing(&wire::response(Status::Reject)).await;
                         }
                         return Err(error);
                     }
-                }
-                return reject(wire, Status::NotEnoughSpace, "no-space").await;
+                    _ => "no-space",
+                };
+                return reject(wire, Status::NotEnoughSpace, reason).await;
             }
         }
     }

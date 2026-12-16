@@ -15,6 +15,7 @@ import {wrapNotificationAddAction} from '../lib/notificationOverflow.js';
 
 // Feature instances come and go on rebases; an offer belongs to the login, not an instance.
 let readThisLogin = false;
+let snapshotWriter = null;
 const MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 
 export function pendingSnapshot(snapshot, handled, now) {
@@ -25,16 +26,57 @@ export function pendingSnapshot(snapshot, handled, now) {
         snapshot.windows.every(validRecord);
 }
 
-async function ensureDirectory(file, cancellable) {
+async function ensureDirectory(file) {
     try {
-        await io(file, 'make_directory_async', 'make_directory_finish', GLib.PRIORITY_DEFAULT, cancellable);
+        await io(file, 'make_directory_async', 'make_directory_finish', GLib.PRIORITY_DEFAULT, null);
     } catch (error) {
         if (error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
             return;
         if (!error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
             throw error;
-        await ensureDirectory(file.get_parent(), cancellable);
-        await ensureDirectory(file, cancellable);
+        await ensureDirectory(file.get_parent());
+        await ensureDirectory(file);
+    }
+}
+
+// GNOME can disable and re-enable the feature on lock. Let the final write drain
+// across that gap, and serialize it with writes from the new instance.
+class SnapshotWriter {
+    constructor(file) {
+        this.file = file;
+        this._queued = this._writingPayload = this._lastPayload = null;
+    }
+
+    get newestPayload() {
+        return this._queued?.payload ?? this._writingPayload ?? this._lastPayload;
+    }
+
+    queue(snapshot) {
+        const payload = JSON.stringify(snapshot);
+        if (payload === this.newestPayload)
+            return;
+        this._queued = {payload, text: JSON.stringify({...snapshot, savedAt: Date.now()})};
+        this._write();
+    }
+
+    async _write() {
+        if (this._writingPayload || !this._queued)
+            return;
+        const {payload, text} = this._queued;
+        this._queued = null;
+        this._writingPayload = payload;
+        try {
+            await ensureDirectory(this.file.get_parent());
+            await io(this.file, 'replace_contents_bytes_async', 'replace_contents_finish',
+                new GLib.Bytes(new TextEncoder().encode(text)), null, false,
+                Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+            this._lastPayload = payload;
+        } catch (error) {
+            console.warn(`andromeda session save: ${error.message}`);
+        } finally {
+            this._writingPayload = null;
+            this._write();
+        }
     }
 }
 
@@ -56,15 +98,14 @@ export class SessionRestoreFeature {
                 this._watch(window);
             this._schedule();
         });
-        this._lastPayload = this._queued = this._exitSnapshot = null;
+        this._exitSnapshot = null;
         this._pending = this._notification = this._source = this._launch = null;
         this._cancellable = new Gio.Cancellable();
         this._generation = {};
-        this._file = Gio.File.new_for_path(GLib.build_filenamev([
+        snapshotWriter ??= new SnapshotWriter(Gio.File.new_for_path(GLib.build_filenamev([
             GLib.get_user_state_dir(), 'andromeda', 'session.json',
-        ]));
-        const first = !readThisLogin;
-        readThisLogin = true;
+        ])));
+        this._writer = snapshotWriter;
         this._settled = false;
         if (Main.layoutManager._startingUp) {
             Main.layoutManager.connectObject('startup-complete', () => {
@@ -93,6 +134,8 @@ export class SessionRestoreFeature {
             if (this._recordingAllowed()) {
                 this._schedule();
                 this._offer();
+            } else if (Main.sessionMode.currentMode === 'unlock-dialog' || Main.sessionMode.isLocked) {
+                this.flush();
             } else {
                 this._removeTimeout('_debounce');
             }
@@ -107,7 +150,12 @@ export class SessionRestoreFeature {
         }, this);
         for (const window of global.display.list_all_windows())
             this._watch(window);
-        this.ready = this._read(first, this._generation);
+        // The exit's state outlives a rebase; ours is read from it, never guessed.
+        if (sessionExit.ending)
+            this._sessionExit(true, true);
+        else
+            this._clearClean();
+        this.ready = this._read(this._generation);
     }
 
     _recordingAllowed() {
@@ -135,10 +183,10 @@ export class SessionRestoreFeature {
             window.disconnectObject(this);
     }
 
-    async _read(first, generation) {
+    async _read(generation) {
         let snapshot = null;
         try {
-            const [, bytes] = await io(this._file, 'load_contents_async', 'load_contents_finish', this._cancellable);
+            const [, bytes] = await io(this._writer.file, 'load_contents_async', 'load_contents_finish', this._cancellable);
             snapshot = JSON.parse(new TextDecoder().decode(bytes));
         } catch (error) {
             if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) &&
@@ -147,14 +195,15 @@ export class SessionRestoreFeature {
         }
         if (this._generation !== generation)
             return;
-        if (first && pendingSnapshot(snapshot, this._settings.get_int64('session-restore-handled'), Date.now())) {
+        if (!readThisLogin && pendingSnapshot(snapshot, this._settings.get_int64('session-restore-handled'), Date.now())) {
             this._settings.set_int64('session-restore-handled', snapshot.savedAt);
             if (this._settings.get_string('session-restore-mode') !== 'never')
                 this._pending = snapshot;
         }
+        readThisLogin = true;
         this._ready = true;
-        if (this._exitSnapshot)
-            this._queueSnapshot(this._exitSnapshot);
+        if (this._frozen)
+            this._markClean();
         else
             this._schedule();
         this._offer();
@@ -176,9 +225,19 @@ export class SessionRestoreFeature {
         this._debounce = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2000, () => {
             this._debounce = 0;
             if (this._recordingAllowed())
-                this._queueSnapshot(this._snapshot(false));
+                this._writer.queue(this._snapshot(false));
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    // Powering off from the lock screen keeps the last snapshot, so locking doesn't drop a change
+    // that is still waiting. The extension calls this before window tiling goes away on lock
+    // or runtime teardown.
+    flush() {
+        if (!this._debounce || this._frozen)
+            return;
+        this._removeTimeout('_debounce');
+        this._writer.queue(this._snapshot(false));
     }
 
     _snapshot(clean) {
@@ -186,59 +245,52 @@ export class SessionRestoreFeature {
             windows: captureRecords(this._extension._features?.get('window-tiling'))};
     }
 
-    _sessionExit(ending) {
+    _sessionExit(ending, joined = false) {
         if (!this._enabled)
             return;
         if (ending) {
-            if (!this._recordingAllowed())
+            if (this._frozen)
+                return;
+            // An exit that began before this recorder has already closed windows: keep
+            // what this login last saved. Otherwise save what is open now.
+            if (!joined && this._recordingAllowed())
+                this._exitSnapshot = this._snapshot(true);
+            else if (!joined && !Main.sessionMode.isLocked)
                 return;
             this._removeTimeout('_debounce');
-            this._exitSnapshot = this._snapshot(true);
             this._frozen = true;
             if (this._ready)
-                this._queueSnapshot(this._exitSnapshot);
+                this._markClean();
         } else if (this._frozen) {
             this._frozen = false;
             this._exitSnapshot = null;
             if (this._ready && this._recordingAllowed())
-                this._queueSnapshot(this._snapshot(false));
+                this._writer.queue(this._snapshot(false));
+            else
+                this._clearClean();
         }
     }
 
-    _queueSnapshot(snapshot) {
-        const payload = JSON.stringify(snapshot);
-        if (payload === (this._queued?.payload ?? this._writingPayload ?? this._lastPayload))
+    _clearClean() {
+        // A rebase can deliver the cancellation while no recorder is connected.
+        const payload = this._writer.newestPayload;
+        if (!payload)
             return;
-        this._queued = {payload, text: JSON.stringify({...snapshot, savedAt: Date.now()})};
-        this._write();
+        const snapshot = JSON.parse(payload);
+        if (snapshot.clean)
+            this._writer.queue({...snapshot, clean: false});
     }
 
-    async _write() {
-        if (this._writingPayload || !this._queued)
-            return;
-        const {payload, text} = this._queued;
-        this._queued = null;
-        this._writingPayload = payload;
-        const generation = this._generation;
-        try {
-            await ensureDirectory(this._file.get_parent(), this._cancellable);
-            if (this._generation !== generation)
+    _markClean() {
+        if (!this._exitSnapshot) {
+            // The writer holds this login's latest state, even if the file read
+            // still saw a previous login or an older write.
+            const payload = this._writer.newestPayload;
+            if (!payload)
                 return;
-            await io(this._file, 'replace_contents_bytes_async', 'replace_contents_finish',
-                new GLib.Bytes(new TextEncoder().encode(text)), null, false,
-                Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, this._cancellable);
-            if (this._generation === generation)
-                this._lastPayload = payload;
-        } catch (error) {
-            if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                console.warn(`andromeda session save: ${error.message}`);
-        } finally {
-            if (this._generation === generation) {
-                this._writingPayload = null;
-                if (this._enabled)
-                    this._write();
-            }
+            this._exitSnapshot = {...JSON.parse(payload), clean: true};
         }
+        this._writer.queue(this._exitSnapshot);
     }
 
     _offer() {
@@ -310,7 +362,10 @@ export class SessionRestoreFeature {
             notification.body = 'Restoring apps…';
             notification.clearActions();
         }
-        const handle = launchRecords(snapshot.windows, {mode: 'restore'});
+        const taskbar = this._extension._features.get('taskbar');
+        const handle = launchRecords(snapshot.windows, {
+            ...taskbar?.sessionRestoreFeedback(), cancellable: this._cancellable,
+        });
         this._launch = handle;
         let stopped = false;
         notification?.addAction('Stop', () => {
@@ -356,6 +411,7 @@ export class SessionRestoreFeature {
     }
 
     disable() {
+        this.flush();
         this._enabled = false;
         this._generation = null;
         this._launch?.cancel();
@@ -376,6 +432,6 @@ export class SessionRestoreFeature {
         this._unhookAction = null;
         this._source?.destroy();
         this._source = this._notification = this._restoreAction = this._pending = null;
-        this._queued = this._writingPayload = this._lastPayload = this._exitSnapshot = null;
+        this._exitSnapshot = null;
     }
 }

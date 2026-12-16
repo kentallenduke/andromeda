@@ -64,7 +64,7 @@ Pages, using the board's text exactly. Counter text at the top of the numbered p
 
 | Row | Passes when | Otherwise |
 |---|---|---|
-| GNOME version | Major 51: `GNOME 51`, `Supported` | Major 50: caution, `GNOME 50`, `Not tested. Andromeda is built for GNOME 51, so some things may not work.` Anything else: **error**, `GNOME <n>`, `Needs GNOME 50 or 51` |
+| GNOME version | Major 51: `GNOME 51`, `Supported` | Major 50: caution, `GNOME 50`, `Works, but Andromeda is built and tested mainly for GNOME 51` Anything else: **error**, `GNOME <n>`, `Needs GNOME 50 or 51` |
 | Linux distribution, from `/etc/os-release` | `ID=fedora` and `VERSION_ID=45`: `<NAME> <VERSION_ID>`, `Tested` | `ID=ubuntu`: caution, `Ubuntu isn't fully supported`. Anything else: caution, `This distribution hasn't been tested`. Title from `NAME` and `VERSION_ID`. A missing or unreadable file counts as anything else, titled `Unknown distribution` |
 | Required packages | Typelibs `Gtk-4.0` and `Adw-1`; programs `python3`, `pkexec`, `dconf`: `GTK 4, Libadwaita, Python 3, Polkit and dconf are installed` | **Error**: `Missing: <names>` |
 | Magic Pointer | Native Chromium browser: `Uses <browser name>`. Otherwise, typelib `WebKit-6.0`, and not Ubuntu: `Works best with a Chromium browser` | Without either usable engine: caution, `Needs a Chromium browser or webkitgtk6.0` |
@@ -227,7 +227,7 @@ To do before claiming support, in order:
 5. Magic Pointer: Ubuntu's AppArmor restriction on unprivileged user namespaces can break `bwrap`, which WebKitGTK's sandbox uses.
 6. Yaru's shell theme replaces the stock one, so every St selector needs a look.
 
-26.10 ships GNOME 51. 26.04 LTS ships GNOME 50, which is the check page's "Not tested" state.
+26.10 ships GNOME 51. 26.04 LTS ships GNOME 50, which is the check page's caution state.
 
 ## CachyOS (assessed 2026-11-07 from the code and web sources, not run there)
 
@@ -1042,8 +1042,11 @@ Cause: `_run()` starts the helper (`setup --login`) first, and the helper copies
 
 - On a first run (not a rerun, not a Try again) whose helper steps include `login`, select the cursor theme
   (`_selectCursorTheme`, unchanged rules: only when `/usr/share/icons/Andromeda/cursor.theme` exists, save
-  `cursor-theme-original` once) **before** the helper starts, then `Gio.Settings.sync()` so dconf has written the
-  value before the helper reads the user's database. A failure there is the same report item as today ("The cursor
+  `cursor-theme-original` once) **before** the helper starts, then wait until dconf has written the
+  value, because the helper reads the user's database. Since 2026-12-15 the wait is `whenStored()` with a 5 s limit:
+  `Gio.Settings.sync()` blocks Shell until dconf answers (spec 20 Rev 14b). During it the button says `Waiting…`, and
+  Back, Cancel or closing the dialog stops setup as at the password prompt. After 5 s the helper starts anyway and the log gets a
+  warning. There is no wait when the cursor wasn't changed. A failure there is the same report item as today ("The cursor
   theme wasn't selected"), and setup goes on.
 - The later call in `_writeChoices` stays; it does nothing when the value is already `Andromeda`.
 - If the operation ends before `_writeChoices` runs (`_fail`, the dialog is closed or `cancel()` runs mid-run) and
@@ -1469,3 +1472,34 @@ The top bar setup pill was a fixed 24px tall. Like every other top bar highlight
 It fills the bar between 6px top and bottom margins, so below text scale 1 it stays as tall as the other
 highlights (24px in the 36px bar). At text scale 1 it is unchanged. The setup probe checks that the pill matches the
 panel's highlight height, and at scale 2 it requests the physical layout mode so St really runs at scale 2.
+
+## Rev 19: Ubuntu gets Flatpak for Glint's Chromium (2026-12-14)
+
+Rev 17 installs Chromium from Flathub on Ubuntu, but only when `flatpak` is in PATH. Ubuntu 26.10 doesn't ship it, so
+in the VM setup never installed Chromium and told the user to find a browser. The Ubuntu message also came before
+the Flatpak check, so it stayed the same with `flatpak` installed.
+
+- **Installer:** the `apt-get` path in `install.sh` adds `flatpak` as an optional package, after the required ones. A failure
+  prints the usual `Could not install optional package flatpak.` and the install continues.
+- **Message:** `magicReason` checks `chromiumAvailable || flatpakChromiumAvailable` before Ubuntu. Ubuntu shows
+  `Setup can install Chromium for it` with `flatpak`, and `Install Google Chrome or get Chromium from Flathub` without it.
+- Uninstall leaves `flatpak` installed, like the other build packages. Rev 17's marker still covers Chromium itself.
+
+### Testing
+- `tools/install-test.py`: the `apt-get` commands, and a failed `flatpak` install warns and continues.
+- `tools/setup-test.js`: both Ubuntu messages, with and without `flatpak`.
+- Ubuntu 26.10 VM from the clean copy: the installer adds Flatpak, the check page shows the new message, setup installs
+  Chromium, and Glint opens it.
+
+**VM result (2026-12-14, Ubuntu 26.10, GNOME 51.0, clean copy):** the installer added Flatpak 1.18.4, the check page said
+`Setup can install Chromium for it`, and setup installed Chromium 159 from Flathub after its one password prompt and wrote
+the marker. After a restart Glint opened Gemini in that Chromium. File drops into it weren't checked.
+
+## Rev 20: Restart now asks first when other people are signed in (2026-12-14)
+`_reboot()` checks `othersSignedIn()` before logind. See spec 28 Rev 11.
+
+## Firewall (spec 60 Firewall Rev, 2026-12-14)
+With ufw on, the check page says that the firewall may block phones and the Ready page asks with a `Firewall` row that starts blocked. Only if
+the person allows it does setup run a `firewall` admin step.
+
+**Spec 77 Rev 5 (2026-12-14).** When GSConnect is only on as an extension the guard will turn off, setup says `Setup turns off GSConnect. Phone Link replaces it` and keeps the pairing page. See spec 77 R.

@@ -1958,3 +1958,220 @@ the main frames; disable and purge also remove the mapped run copy; the main the
 
 **Owed on a real machine**: restart and shut down (logo, looping bar, the line); `ls /run/plymouth/themes/andromeda`
 after a boot; one "Restart & Install" update, watching the end.
+
+## *Rev 48* dnf's first line no longer stays on the update screen (user report 2026-12-14)
+User, with a photo of the XPS during an update: "It says 'Starting offline transaction. This will take a while.'
+followed by 'Installing updates. Do not turn off your computer.' After the starting offline transaction, that text
+should go away."
+
+**Cause** (read from dnf5 5.4.9.0 and Plymouth's source): `dnf5 offline _execute` sends "Starting offline transaction.
+This will take a while." (or "Starting system upgrade. ...") first and runs `change-mode --updates` only after it has
+resolved the transaction. The line therefore arrives in `boot-up` mode, where Rev 43's `SuppressMessages` did not
+apply. two-step checks that key only when a message arrives and never hides its message label when the mode changes,
+so the line stayed above our sentence for the whole update.
+
+**Theme** (`plymouth/andromeda.plymouth`): `[boot-up]` gains `SuppressMessages=true`. Nothing else changes; the loop
+variant already has it. `refresh-boot-animation` sees the changed theme file and rebuilds the initramfs, as for any
+theme change.
+
+**What you see**: for the first few seconds of an update boot, the logo and the boot bar with no text; then the update
+bar and "Installing updates. Do not turn off your computer." alone.
+
+**Cost**: no program can print a line under the boot bar any more. Disk password prompts and their text are not
+messages and still show. On Fedora nothing installed sends one during an ordinary boot (only dracut's live-image
+script does). On Debian and Ubuntu, initramfs tools may send some, such as a failed disk unlock; the password prompt
+still comes back.
+
+**Dropped**: a unit that switches to `updates` before dnf starts. It would keep boot messages, but adds another system
+unit for one line of text.
+
+**Tests** (`tools/helper-test.sh`): every mode section of both shipped theme files has `SuppressMessages=true`.
+
+**Owed on a real machine**: one "Restart & Install" update: only our sentence under the bar, from start to end.
+
+## *Rev 49* Restore the greeter on GNOME Shell 51.2 (2026-12-14)
+
+Shell 51.2 made `LoginDialog._user` a getter backed by `_userName`. Writing it during prompt reset threw
+and left the greeter with stock styling. Never write a `LoginDialog`'s `_user` directly. Use the shared
+selection helper for both account picks and resets so the greeter supports either property layout.
+
+- After username submission, fade both entry text actors when the next question arrives. Shell 51.2 sets
+  the question before swapping entries, while 51.1 swaps first.
+- After a swap during an active question, transfer sensitivity and keyboard focus to the incoming entry
+  if the outgoing entry was reactive.
+- Clear preemptive input and the queued answer before the greeter resets on Back. Ordinary authentication
+  retries use stock reset behavior.
+
+## *2026-12-14* Two fixes from the version 44 sweep
+- **The name and avatar stay through a reset on GNOME 51.** GNOME 50 needs a repeated `setUser(null)`, because it switches back to the username entry; GNOME 51 keeps
+  its widget, as before version 44 (`lib/bouncer.js`).
+- **A typed name doesn't outlive its attempt.** `_resetPrompt()` and every `setUser(null)` forget the name typed for Other user and empty and hide the label, so a
+  later smartcard or remote prompt can't show it. Retries for the same person pass their user and keep the name.
+- **Only the username question sets the typed name.** `_activateNext` keeps the submitted text as the name only while `LoginDialog._nextSignalId` is set, which is
+  stock's own wait for its username answer (GNOME 50, 51.1 and 51.2). An answer to a PAM text question (a one-time code, a smartcard or remote sign-in's own question)
+  never shows as an account name, also when it is typed ahead after a failed try. `_otherUser` stays set for a prompt without a user: it still holds the hidden label's height and the shared wallpaper.
+- `isDisposed()` (`lib/a11y.js`) reads GJS's own string. Shell's `Clutter.Actor.toString` never names a disposed actor, so the username fade wrote to a destroyed label.
+- **Test:** `tools/lock-login-test.js`, `tools/screen-capture-test.js`, probe `loginGridRev34`.
+
+## *Rev 50* The boot animation on Ubuntu (user request 2026-12-14)
+
+Ubuntu 26.04 and 26.10 ship Plymouth 24.004.60 with `two-step`, the `spinner` theme, `dracut` and `quiet splash`, but no
+`plymouth-set-default-theme`. Tried by hand in the 26.10 VM with a stand-in for that command: the helper installed the
+theme, the bar filled and faded on boot, "Restarting..." showed, and turning it off brought Ubuntu's splash back. The
+artwork, frame fitting, loop variant and update-screen files are unchanged on Ubuntu, except for the runtime defaults below.
+
+### Choosing the theme (helper)
+The helper uses `plymouth-set-default-theme` whenever it exists, exactly as now. Without it, it uses Ubuntu's selector when
+`update-alternatives` and `update-initramfs` are found (PATH, then `/usr/sbin`, `/usr/bin`) and
+`update-alternatives --query default.plymouth` exits 0. With neither, the behavior of spec 124 Rev 2 stays.
+
+| Step | Ubuntu selector |
+|---|---|
+| Current theme | `Value:` of `update-alternatives --query default.plymouth`, file name without `.plymouth` |
+| Select | `update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth /usr/share/plymouth/themes/andromeda/andromeda.plymouth 50`, then `--set default.plymouth <that path>` |
+| Restore | `--set` the saved theme when there is one and its file exists, then always `--remove default.plymouth <andromeda path>` |
+| Rebuild | `update-initramfs -c -k <version> -b <staging directory>`, then swap (below) |
+
+- Run the selector commands with `LC_ALL=C`; parse only the first `Status:` and `Value:` lines.
+- **Saved theme:** `plymouth-previous-theme` is written only when `Status:` was `manual`. Automatic mode writes nothing, and
+  `--remove` returns the link to automatic and the best theme (`bgrt`, 110; ours is 50, so it never wins by itself).
+  Enable and refresh with Andromeda already selected leave the saved file alone. Purge restores it like disable.
+- **`plymouthd.conf`:** a `Theme` in `[Daemon]` of `/etc/plymouth/plymouthd.conf` overrides the alternative. When it is set to
+  anything, status reports `active` from that name, and enable fails before changing anything with
+  `/etc/plymouth/plymouthd.conf selects a theme. Remove its Theme line to use the boot animation.`
+  Disable and purge with `Theme=andromeda` there keep the existing error.
+- Run `--remove` while the theme directory still exists, then delete the directory.
+
+### Rebuilding the boot image safely
+`dracut` copies over the existing image and deletes it if that copy fails, and `update-initramfs` only keeps a hard link to the
+same file. For the Ubuntu selector only, the helper therefore builds the new image beside the live one and swaps it in with
+one rename. The live image is never opened for writing, so a full disk, a crash or a power cut leaves it as it was.
+*(Changed after review: the first build backed up the live image and rebuilt it in place. A power cut could leave a partial
+image, and a second `dracut` run could delete it after the backup was gone.)*
+
+1. **Version:** resolve `/boot/initrd.img`; its target must be a regular file in `/boot` named `initrd.img-<version>`. If the link
+   is missing, use `os.uname().release`. `<version>` must match `[A-Za-z0-9.+~_-]+` and not be `all`. No such image, or an
+   empty one: fail before any change.
+2. **Space:** free space in `/boot` must be at least twice the image size. Otherwise fail before any change with
+   `Not enough space in /boot to rebuild the boot image.`
+   Before measuring, remove directories a cut-short run left: root-owned real directories named `.andromeda-initrd.*`.
+   Nothing else in `/boot` is removed.
+3. **Build:** make a mode 0700 directory `/boot/.andromeda-initrd.<random>` and run
+   `update-initramfs -c -k <version> -b <directory>`.
+4. **Check** that `<directory>/initrd.img-<version>` is a regular, non-empty file, or fail with `The boot image was not rebuilt.`
+   Set it to the live image's owner and mode and fsync it.
+5. **Swap** as the last step, after the selection and the theme files are in place: check that the live image still exists (the
+   kernel may have been removed meanwhile) with the same inode and `st_mtime_ns` (else `The boot image changed during the
+   rebuild. Try again.`), `os.replace` over it, and fsync `/boot`.
+6. **Failure** before the swap: restore the selection and the theme files. Always remove the directory.
+
+Other installed kernels keep their image. A later kernel update builds its own image with the selected theme.
+Accepted: a power cut between the selection and the swap leaves the old splash in a working image; turning the boot animation
+off and on again fixes it.
+
+### The looping bar on restart and shutdown
+Ubuntu's `plymouthd` opens `themes/default.plymouth` directly, so it never looks in `/run/plymouth/themes` for Rev 47's variant: a
+restart showed "Restarting..." without the bar. It reads `/run/plymouth/plymouthd.defaults` before
+`/usr/share/plymouth/plymouthd.defaults`, so on Ubuntu the tmpfiles file gets a second line (`f+`, 0644 root) that writes
+`[Daemon]`, `Theme=andromeda` and Ubuntu's own values `ShowDelay=0`, `DeviceTimeout=8`, `UseSimpledrm=1` there. The boot splash starts
+before tmpfiles runs, so it keeps the main theme. Disable and purge delete that file only when its bytes are ours.
+Accepted: after picking another theme with `update-alternatives` while the boot animation is still on, restart and shutdown keep
+Andromeda's bar until it is turned off.
+
+### Only undo what Andromeda changed
+- Disable and purge rebuild and swap the image only when Andromeda is the selected theme. When it isn't (never turned on, or the
+  user picked another theme since), they don't look at `/boot`, don't change the selection, only `--remove` our entry if it is
+  registered, and delete our files. An unusual `/boot` can't block uninstall. Purge never selects `bgrt` itself on Ubuntu.
+- The saved selection on Ubuntu is the exact absolute `Value:` path, restored only when it is still a registered alternative
+  and a file, and isn't ours. Otherwise the selection returns to automatic.
+- `update-alternatives --query` fails the same way for a missing group and for a read error. The group is missing only when
+  `/var/lib/dpkg/alternatives/default.plymouth` doesn't exist. If it exists and the query fails, status says unavailable, and
+  enable, disable and purge fail before any change.
+- An unreadable `plymouthd.conf` doesn't fail unprivileged `status`; the selection then decides `active`. Privileged actions
+  read it and fail if they can't.
+
+### Availability and text
+- `bootAnimationStatus()`: Fedora is unchanged. `distro.ID === 'ubuntu'` is available with `update-alternatives`, `update-initramfs`,
+  the `spinner` directory and `two-step.so` in `/usr/lib/x86_64-linux-gnu/plymouth` or `/usr/lib/aarch64-linux-gnu/plymouth`;
+  otherwise `Needs plymouth`. Programs are looked up like `plymouth-set-default-theme` today. Other systems say
+  `Only available on Fedora and Ubuntu`. Atomic is unchanged.
+- The helper's enable error becomes `Plymouth requires a theme selector, the spinner theme and the two-step plugin`.
+- Setup, Settings and uninstall already follow `bootAnimationStatus()`, so they need no new text. The terminal uninstall prompt in
+  `install.sh` has its own Fedora check; it gets the same Ubuntu condition.
+- Docs: README and FAQ say where the boot animation works; `docs/ubuntu-test-plan.md` check 4 drops the Fedora-only message and
+  checks the boot animation instead; spec 124 Rev 2's Plymouth paragraph points here.
+
+### Testing
+- `tools/helper-test.sh` with fake `update-alternatives`, `update-initramfs` and a fake `/boot` beside the test destination: enable
+  from automatic and from manual (with a theme file whose name differs from its directory), disable and purge from both and
+  when never enabled with no `/boot/initrd.img`, refresh, current-theme parsing, `Theme=` in `plymouthd.conf` and an
+  unreadable one, too little space, a build that fails, writes nothing or writes an empty image, a failure after the build,
+  the kernel removed during the build, leftover directories, a failing query, and the version rules. After every failure
+  the live image has its original inode and bytes, the selection
+  is the original one and no staging directory is left. Fedora's command list stays byte for byte the same.
+- `tools/setup-test.js`: Ubuntu available, missing each requirement, and the new text for other systems. `tools/install-test.py`:
+  the uninstall prompt on Ubuntu.
+- VMs: 26.10: setup with the boot animation, boot, restart and shut down, turn it off, uninstall, a kernel image rebuild, and the
+  password screen on an encrypted disk. 26.04 LTS ships GNOME 50, which Andromeda doesn't support (user decision 2026-12-15).
+
+**Verified (2026-12-15, Ubuntu 26.10 VM, GNOME 51, kernel 7.3, dracut 112, LUKS on LVM, `quiet splash`, build = this branch).**
+`tools/vm/andromeda-vm new ubuntu-lts --iso ubuntu-26.10-desktop-amd64.iso --unattended --encrypt` made the encrypted install.
+Check shows `Boot animation · Plymouth is installed`; Ready lists it under Always installed. Setup selects `andromeda` and rebuilds
+the image, which then holds the theme's frames and Plymouth's password agent. Each boot shows Plymouth's password dialog (lock icon,
+entry, keyboard layout) on black at the theme's dialog position; after the passphrase the bar fills under the firmware logo and fades
+to Andromeda's login screen. Restart from setup and from `systemctl reboot` shows "Restarting..." with the looping bar, then the
+password dialog. `update-initramfs -u -k all` keeps the theme in both images. The Settings switch turns it off (`bgrt`, image
+rebuilt, theme directory gone) and on again. Uninstall from a terminal restores `bgrt` and rebuilds the image, and the next boot
+shows Ubuntu's own spinner, passphrase prompt and stock GDM. The shutdown before the first restart prints text because the
+installer left `GRUB_CMDLINE_LINUX_DEFAULT` empty (the desktop installer sets `quiet splash`); the VM was given `quiet splash`.
+
+## *Rev 51* The boot animation on CachyOS (user request 2026-12-14)
+
+- `bootAnimationStatus()` treats `cachyos` like `fedora`: `plymouth-set-default-theme`, the `spinner` directory and `two-step.so` in
+  `/usr/lib64/plymouth` or `/usr/lib/plymouth`. Other systems say `Only available on Fedora, Ubuntu and CachyOS`. Plain Arch stays
+  off: it isn't tested. The uninstall prompt in `install.sh` follows.
+- The enable and disable commands are Fedora's. CachyOS links Plymouth's `plymouth-update-initrd` to its own `update-initramfs`, which
+  picks `limine-mkinitcpio`, mkinitcpio, dracut or booster, so `-R` should cover each of its boot loaders. Only systemd-boot with
+  mkinitcpio was tried.
+- Bottom logo: CachyOS's `spinner/watermark.png` is Arch's. On `ID=cachyos` the theme and its loop variant use
+  `plymouth/watermark-cachyos.png` (72x72, from CachyOS Hello's icon) instead. Other systems keep the spinner's.
+- Purge restores the stock theme: `cachyos-bootanimation` on CachyOS if it's installed, else `bgrt`. It follows spec 28's rule for the
+  rest: whatever is active or saved, and no rebuild if the stock theme is already selected. Fedora and Ubuntu are unchanged.
+- VM: setup with the boot animation, boot, restart, shut down and the logo; uninstall returns `cachyos-bootanimation` in the image.
+- Known limit: `tools/helper-test.sh` expects the spinner's logo in its general cases, so it fails if it's run on a CachyOS computer.
+
+**Verified (2026-12-14, CachyOS VM, systemd-boot + mkinitcpio, build = 60-firewall + this branch).** Check shows `Boot animation ·
+Plymouth is installed`; Ready lists it under Always installed. After setup the theme is `andromeda`, and restart shows the fade with
+CachyOS's logo on shutdown and boot. Uninstall sets `cachyos-bootanimation` again, and the next boot shows CachyOS's own splash and
+stock GDM. Not checked: Limine or GRUB, encrypted disk, a kernel update while it is on.
+
+## *Rev 52* Every administrator prompt names what it's for (found in the Ubuntu 26.10 VM, 2026-12-15)
+
+The Settings switch for the boot animation asked for the password with pkexec's generic text ("Authentication is needed to run
+`/usr/libexec/andromeda-admin plymouth-… andromeda@kent' as the super user"). Polkit's `admin` action was keyed to the
+`/usr/libexec/andromeda-admin` symlink, and pkexec 127 resolves the program's symlinks before it compares `exec.path` (checked in the
+VM with a test policy: a symlink-keyed action never matches; `pkexec <symlink> b` matches the action keyed to the real file with
+`argv1` `b`). Every command sent through the symlink fell back to `org.freedesktop.policykit.exec`, on every system.
+
+- `helper/io.github.kentallenduke.Andromeda.policy`: the `admin` action is replaced by one action per command, each keyed to
+  `/usr/libexec/andromeda/andromeda-admin` plus `argv1`, `auth_admin` for active sessions only, as before:
+
+| Action | `argv1` | Message |
+|---|---|---|
+| `login-screen-install` | `install` | Authentication is required to show Andromeda on the login screen |
+| `login-screen` | `configure` | Authentication is required to update the login screen |
+| `login-screen-remove` | `remove` | Authentication is required to restore the stock login screen |
+| `boot-animation-on` | `plymouth-enable` | Authentication is required to turn on the boot animation |
+| `boot-animation-off` | `plymouth-disable` | Authentication is required to turn off the boot animation |
+| `firewall` | `firewall-allow` | Authentication is required to open the firewall for Phone Link and Swoop Share |
+| `purge` | `purge` | Authentication is required to uninstall Andromeda |
+| `wifi-direct-install` | `wifi-direct-install` | Authentication is required to set up fast Swoop Share transfers |
+
+- `lib/adminHelper.js`: `adminArgv` passes the executable for every command, so older pkexec, which compares the path as given,
+  matches too. The installed-policy check substitutes only the executable's path; `packaging/policy.py` drops the symlink substitution.
+  The symlink stays for `sudo` and `paths.json`. An older installed policy shows "Login screen helper is out of date" as before.
+- Tests: `tools/admin-helper-test.js` reads every pkexec call site in the sources (`adminArgv`, every literal in the login screen
+  rows' `run(...)`, the Wi-Fi Direct grant and revoke,
+  the updater's `install-update`) and requires each to match exactly one action with its own message, both as given and with the
+  symlink resolved; it fails on the previous policy. `tools/helper-test.sh` and `tools/package-test.sh` check the new actions.
+- The helper's comment above the `--wifi-direct` symlink check still describes the old policy; the check itself is unchanged.

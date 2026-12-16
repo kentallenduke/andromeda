@@ -7,6 +7,7 @@ mod features;
 mod home;
 mod lan;
 mod link;
+mod open_files;
 mod pairing;
 mod quickshare;
 mod received;
@@ -511,8 +512,32 @@ async fn shutdown(
     connection.close().await
 }
 
+/// A share holds every source file open (up to 1000), and several transfers can run at once, so the
+/// default soft limit of 1024 open files is too low. Raise the soft limit to the inherited hard limit,
+/// however the daemon was started (systemd unit or plain D-Bus activation).
+fn raise_open_file_limit() {
+    if let Ok(mut limit) = open_files::limit() {
+        if limit.rlim_cur < limit.rlim_max {
+            limit.rlim_cur = limit.rlim_max;
+            // SAFETY: the struct is valid and only the soft limit is increased.
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+        }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    raise_open_file_limit();
+    run_daemon()
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> std::process::ExitCode {
+async fn run_daemon() -> std::process::ExitCode {
+    #[cfg(test)]
+    if std::env::var_os("ANDROMEDA_TEST_NOFILE_CHILD").is_some() {
+        let limit = open_files::limit().unwrap();
+        println!("NOFILE {} {}", limit.rlim_cur, limit.rlim_max);
+        return std::process::ExitCode::SUCCESS;
+    }
     init_logging();
     quickshare::init_trace();
     quickshare::init_mtu_override();
@@ -531,6 +556,34 @@ async fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_daemon_startup_limit(hard: libc::rlim_t) {
+        let child = open_files::test_subprocess(
+            "tests::daemon_startup_raises_the_soft_open_file_limit",
+            (hard / 2).min(1024),
+            hard,
+        );
+        let expected = format!("NOFILE {hard} {hard}");
+        assert!(String::from_utf8_lossy(&child.stdout)
+            .lines()
+            .any(|line| line == expected));
+    }
+
+    #[test]
+    fn daemon_startup_raises_the_soft_open_file_limit() {
+        let limit = open_files::limit().unwrap();
+        if std::env::var_os("ANDROMEDA_TEST_NOFILE_CHILD").is_some() {
+            assert_eq!(limit.rlim_cur, (limit.rlim_max / 2).min(1024));
+            assert_eq!(super::main(), std::process::ExitCode::SUCCESS);
+            return;
+        }
+        check_daemon_startup_limit(limit.rlim_max.min(4096));
+    }
+
+    #[test]
+    fn daemon_startup_raises_the_soft_limit_under_a_constrained_hard_limit() {
+        check_daemon_startup_limit(open_files::limit().unwrap().rlim_max.min(1024));
+    }
 
     struct Fixture(Store);
     impl Drop for Fixture {

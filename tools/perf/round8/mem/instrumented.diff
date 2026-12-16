@@ -1,0 +1,499 @@
+diff --git a/extension.js b/extension.js
+index 6023d99da..f6d8e210e 100644
+--- a/extension.js
++++ b/extension.js
+@@ -1,6 +1,7 @@
+ import GLib from 'gi://GLib';
+ import Gio from 'gi://Gio';
+ import St from 'gi://St';
++import GObject from 'gi://GObject'; // PERF7
+ 
+ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+@@ -184,6 +185,49 @@ const FEATURES = [
+     ['nudges', ['nudges.js', 'NudgesFeature'], ['user']],
+ ];
+ const featureModules = new Map();
++if (GLib.getenv('PERF7_THEMELOG')) { // PERF7
++    const where = () => new Error().stack.split('\n').slice(2, 7).map(l => l.replace(/^(.*?)@.*\/([^/]+:\d+):\d+$/, '$1@$2')).join(' < ');
++    const load = St.Theme.prototype.load_stylesheet;
++    let serial = 0;
++    const ids = new WeakMap();
++    const id = theme => {
++        if (!ids.has(theme))
++            ids.set(theme, ++serial);
++        return ids.get(theme);
++    };
++    St.Theme.prototype.load_stylesheet = function (file) {
++        console.log(`PERF7 theme#${id(this)} load_stylesheet ${file.get_basename().slice(0, 34)} :: ${where()}`);
++        GLib.getenv(`P7:tag:theme${id(this)}-load-${file.get_basename().slice(0, 28)}`);
++        try {
++            return load.call(this, file);
++        } finally {
++            GLib.getenv('P7:tag:after-theme');
++        }
++    };
++    const init = GObject.Object.prototype._init;
++    St.Theme.prototype._init = function (props = {}) {
++        const n = id(this);
++        console.log(`PERF7 theme#${n} new default=${props.default_stylesheet?.get_basename().slice(0, 34)} :: ${where()}`);
++        GLib.getenv(`P7:tag:theme${n}-new`);
++        try {
++            return init.call(this, props);
++        } finally {
++            GLib.getenv('P7:tag:after-theme');
++        }
++    };
++    const unload = St.Theme.prototype.unload_stylesheet;
++    St.Theme.prototype.unload_stylesheet = function (file) {
++        console.log(`PERF7 theme#${id(this)} unload_stylesheet ${file.get_basename().slice(0, 34)} :: ${where()}`);
++        return unload.call(this, file);
++    };
++    const set = St.ThemeContext.prototype.set_theme;
++    St.ThemeContext.prototype.set_theme = function (theme) {
++        console.log(`PERF7 set_theme theme#${id(theme)} default=${theme.default_stylesheet?.get_basename().slice(0, 30)} custom=${theme.get_custom_stylesheets().map(f => f.get_basename().slice(0, 30)).join(',')} :: ${where()}`);
++        return set.call(this, theme);
++    };
++}
++const PERF7_SKIP = new Set((GLib.getenv('PERF7_SKIP') ?? '').split(',').filter(Boolean)); // PERF7
++const PERF7_ONLY = GLib.getenv('PERF7_ONLY') ? new Set(GLib.getenv('PERF7_ONLY').split(',')) : null; // PERF7
+ 
+ export default class Andromeda extends Extension {
+     enable() {
+@@ -553,6 +597,16 @@ export default class Andromeda extends Extension {
+     }
+ 
+     _enableRuntimeFeatures() {
++        GLib.getenv('P7:tag:runtime-enable'); // PERF7
++        if (GLib.getenv('PERF7_SERIES')) { // PERF7
++            let ticks = 0;
++            GLib.timeout_add(GLib.PRIORITY_HIGH, 100, () => {
++                GLib.getenv(`P7:stats:t${++ticks}`);
++                if (ticks === Number(GLib.getenv('PERF7_DUMP_TICK')))
++                    GLib.getenv('P7:dump:tick');
++                return ticks < 150;
++            });
++        }
+         const {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit,
+             PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor} = runtime;
+         this._runtimeEnabled = true;
+@@ -636,6 +690,8 @@ export default class Andromeda extends Extension {
+             this._powerSaverAnimations.enable();
+         }
+         this._syncFeatures();
++        if ((GLib.getenv('PERF7_GC') ?? '').includes('enable')) // PERF7
++            this.featureReady().then(() => GLib.idle_add(GLib.PRIORITY_LOW, () => (GLib.getenv('P7:stats:gc-enable-before'), imports.system.gc(), GLib.getenv('P7:stats:gc-enable-after'), GLib.SOURCE_REMOVE)));
+         Main.sessionMode.connectObject('updated', () => {
+             const mode = Main.sessionMode.currentMode;
+             const userSession = isUserSession(Main.sessionMode);
+@@ -718,6 +774,8 @@ export default class Andromeda extends Extension {
+     _wantsFeature(name, modes, mode = normalizeSessionMode(Main.sessionMode)) {
+         if (!this._runtimeEnabled)
+             return false;
++        if (PERF7_SKIP.has(name) || PERF7_ONLY && !PERF7_ONLY.has(name)) // PERF7
++            return false;
+         const key = this._featureKey(name);
+         const snapAssist = name === 'window-tiling' && this._settings.get_boolean('window-tiling-snap-assist');
+         return (name !== 'magic-pointer' || this._compatibility.magicAvailable ||
+@@ -899,9 +957,11 @@ export default class Andromeda extends Extension {
+             const timing = batch?.settingsImports.has(name) ? null : batch;
+             let feature;
+             try {
++                GLib.getenv(`P7:tag:${name}`); // PERF7
+                 feature = new module[className](this, this._settings);
+                 this._features.set(name, feature);
+                 this._timeFeatureCall(timing, name, feature, 'enable');
++                GLib.getenv('P7:tag:after-enable'); // PERF7
+             } catch (error) {
+                 this._features.delete(name);
+                 this._featureErrors.add(path);
+diff --git a/features/desksOverview.js b/features/desksOverview.js
+index 433d1b2cd..738e4e67e 100644
+--- a/features/desksOverview.js
++++ b/features/desksOverview.js
+@@ -1543,7 +1543,7 @@ export class DesksOverview {
+         // Collect the last open's wrappers after construction, so GC doesn't
+         // interrupt the slices or land in the next opening animation.
+         let collect = false;
+-        this._prebuildWarmup = addIdleWarmup(this._controls, () => canPrebuildOverview({
++        this._prebuildWarmup = addIdleWarmup(this._controls, () => !GLib.getenv('PERF7_NO_PREBUILD') && canPrebuildOverview({ // PERF7
+             user: isUserSession(Main.sessionMode), locked: Main.sessionMode.isLocked,
+             monitors: Main.layoutManager.monitors.length,
+             gesture: this._gesture || this._adjustment.gestureInProgress || display._gestureActive ||
+diff --git a/features/desktopMenu.js b/features/desktopMenu.js
+index f4b90b927..507101616 100644
+--- a/features/desktopMenu.js
++++ b/features/desktopMenu.js
+@@ -748,8 +748,9 @@ export class DesktopMenuFeature {
+         this._recentWallpapers = this._readRecentWallpapers();
+         this._background.connectObject('changed', (_settings, key) => {
+             if (key === 'picture-uri' || key === 'picture-uri-dark') {
+-                // GNOME rereads a slideshow's file when the wallpaper changes to it.
+-                this._thumbnailSlides.clear();
++                // GNOME rereads a slideshow's file when the wallpaper changes to it. The others keep
++                // their parsed copy: Andromeda's 1.5 MB slideshow takes 30 ms and 2 million allocations.
++                this._thumbnailSlides.delete(this._background.get_string(key));
+                 this._queueWallpaperChange();
+             } else {
+                 this._queueAll();
+diff --git a/features/dynamicColor.js b/features/dynamicColor.js
+index 569b5457a..e01ea2ec0 100644
+--- a/features/dynamicColor.js
++++ b/features/dynamicColor.js
+@@ -2846,6 +2846,8 @@ export class DynamicColorFeature {
+         this._shellSlice = null;
+         this._shellReload = null;
+         this._setThemePatch = null;
++        this._collectId = 0;
++        this._collectCancel = null;
+     }
+ 
+     enable() {
+@@ -3886,6 +3888,20 @@ export class DynamicColorFeature {
+         }));
+     }
+ 
++    // A retired or replaced theme keeps its parsed CSS (14 MB a theme) until a collection that
++    // its small JS wrapper never triggers. Collect soon, before newer data fills the heap above it.
++    _queueCollect() {
++        if (!this._enabled || this._collectId || this._collectCancel)
++            return;
++        // The restyle after a swap releases the retired theme's nodes first.
++        this._collectId = GLib.timeout_add(GLib.PRIORITY_LOW, 250, () => {
++            this._collectId = 0;
++            this._collectCancel = this._extension._features.get('gc-pacing')?.pacer?.collectAtIdle(
++                () => true, () => { this._collectCancel = null; }) ?? null;
++            return GLib.SOURCE_REMOVE;
++        });
++    }
++
+     _queueRuntimePrune() {
+         if (!this._enabled || this._runtimePruneQueued)
+             return;
+@@ -4064,7 +4080,11 @@ export class DynamicColorFeature {
+                 const defaultStamp = shellSheetStamp(set.shell);
+                 if (this._validatedDefaults.get(variant) === defaultStamp)
+                     break;
+-                new St.Theme().load_stylesheet(set.shell);
++                // The wrapper would keep this parsed copy (4 MB) until the next GC; nothing else uses the check theme.
++                const check = new St.Theme();
++                check.load_stylesheet(set.shell);
++                if (!GLib.getenv('PERF7_NOFIX')) // PERF7
++                    check.unload_stylesheet(set.shell);
+                 this._validatedDefaults.set(variant, defaultStamp);
+                 yield;
+             }
+@@ -4175,12 +4195,20 @@ export class DynamicColorFeature {
+                     if (!theme)
+                         return false;
+                 } else {
+-                    theme = new St.Theme({application_stylesheet: prev.application_stylesheet, default_stylesheet: defaultSheet});
+-                    for (const sheet of this._shellThemeSheets(prev, null, ownSheet)) {
+-                        try {
+-                            theme.load_stylesheet(sheet);
+-                        } catch (e) {
+-                            console.warn(`andromeda: can't restore stylesheet ${sheet.get_basename()}: ${e.message}`);
++                    const sheets = this._shellThemeSheets(prev, null, ownSheet);
++                    // The live theme already is this default with these sheets: parsing them again (10 MB,
++                    // 60 ms) would only build a theme that the comparison below throws away.
++                    if (prev !== this._installedTheme && defaultSheet.equal(prev.default_stylesheet) &&
++                        this._sameSheets(sheets, prev.get_custom_stylesheets()) && !GLib.getenv('PERF7_NOFIX')) { // PERF7
++                        theme = prev;
++                    } else {
++                        theme = new St.Theme({application_stylesheet: prev.application_stylesheet, default_stylesheet: defaultSheet});
++                        for (const sheet of sheets) {
++                            try {
++                                theme.load_stylesheet(sheet);
++                            } catch (e) {
++                                console.warn(`andromeda: can't restore stylesheet ${sheet.get_basename()}: ${e.message}`);
++                            }
+                         }
+                     }
+                 }
+@@ -4199,6 +4227,12 @@ export class DynamicColorFeature {
+             if (!sameForeign) {
+                 this._themeContext.set_theme(theme);
+                 dynamicColorStats.themeSwaps++;
++                if (!GLib.getenv('PERF7_NOFIX') && !GLib.getenv('PERF7_GC')) // PERF7
++                    this._queueCollect();
++                if ((GLib.getenv('PERF7_GC') ?? '').includes('late')) // PERF7
++                    GLib.timeout_add(GLib.PRIORITY_LOW, 250, () => (GLib.getenv('P7:stats:gc-late-before'), imports.system.gc(), GLib.getenv('P7:stats:gc-late-after'), GLib.SOURCE_REMOVE));
++                if ((GLib.getenv('PERF7_GC') ?? '').includes('publish')) // PERF7
++                    GLib.idle_add(GLib.PRIORITY_LOW, () => (GLib.getenv('P7:stats:gc-publish-before'), imports.system.gc(), GLib.getenv('P7:stats:gc-publish-after'), GLib.SOURCE_REMOVE));
+             }
+             setShellVariant(set ? set.data.variant === 'light' : null);
+             this._setLightOverview(set?.data.lightOverview ?? false);
+@@ -4330,6 +4364,12 @@ export class DynamicColorFeature {
+         if (stamps && this._current(inputs) && !cancellable.is_cancelled() && this._themeContext.get_theme() === live &&
+             this._sameSheets(live.get_custom_stylesheets(), sheets))
+             this._readyThemes.set(variant, {theme, set, ...stamps});
++        if (!GLib.getenv('PERF7_NOFIX') && !GLib.getenv('PERF7_GC')) // PERF7
++            this._queueCollect();
++        if ((GLib.getenv('PERF7_GC') ?? '').includes('late')) // PERF7
++            GLib.timeout_add(GLib.PRIORITY_LOW, 250, () => (GLib.getenv('P7:stats:gc-lateready-before'), imports.system.gc(), GLib.getenv('P7:stats:gc-lateready-after'), GLib.SOURCE_REMOVE));
++        if ((GLib.getenv('PERF7_GC') ?? '').includes('ready')) // PERF7
++            GLib.idle_add(GLib.PRIORITY_LOW, () => (GLib.getenv('P7:stats:gc-ready-before'), imports.system.gc(), GLib.getenv('P7:stats:gc-ready-after'), GLib.SOURCE_REMOVE));
+     }
+ 
+     // The status bar reads this class to give the overview's top bar dark text.
+@@ -4705,6 +4745,11 @@ export class DynamicColorFeature {
+             this._setThemePatch = null;
+         }
+         this._readyThemes.clear();
++        if (this._collectId)
++            GLib.source_remove(this._collectId);
++        this._collectId = 0;
++        this._collectCancel?.();
++        this._collectCancel = null;
+         const shuttingDown = this._extension._shuttingDown;
+         setDynamicShell(false, !this._greeter && shuttingDown);
+         if (this._greeter || shuttingDown)
+diff --git a/tools/dynamic-color-test.js b/tools/dynamic-color-test.js
+index 2aeeec97d..f8fbadbda 100644
+--- a/tools/dynamic-color-test.js
++++ b/tools/dynamic-color-test.js
+@@ -41,6 +41,7 @@ class Theme {
+         stylesheetLoads++;
+         this.sheets.push(file);
+     }
++    unload_stylesheet(file) { this.sheets = this.sheets.filter(sheet => !sheet.equal(file)); }
+ }
+ // Run the color/CSS builders and theme swaps without loading Shell.
+ const deps = {Gio, GLib, isUserSession, colorWrites, identitySync, io, parseShellManifest, createScheme, GOOGLE_BLUE, MIN_CHROMA,
+@@ -128,7 +129,7 @@ for (const hue of [0, 140, 269, 359]) {
+     const directory = Gio.File.new_for_path(fixture);
+     const gtk3 = directory.get_child('gtk-3.0');
+     const accents = [];
+-    const feature = new DynamicColorFeature({}, null);
++    const feature = new DynamicColorFeature({_features: new Map()}, null);
+     feature._current = () => true;
+     feature._gtkDirs = () => [directory.get_child('gtk-4.0'), gtk3];
+     feature._applyAppIcons = async (_inputs, value) => { accents.push(value); return false; };
+@@ -280,7 +281,7 @@ const seed = 0xff408b40;
+ const fallback = read('stylesheet.css');
+ 
+ {
+-    const feature = new DynamicColorFeature({uuid: 'fixture'}, null);
++    const feature = new DynamicColorFeature({uuid: 'fixture', _features: new Map()}, null);
+     const seed = 0xff327f0e;
+     const light = buildScheme(seed, false, 'standard', 'standard');
+     const dark = buildScheme(seed, true, 'standard', 'standard');
+@@ -454,7 +455,7 @@ async function assertReadyThemes(fixture) {
+         wantsLightShell: () => wanted === 'light',
+     };
+     const {DynamicColorFeature: Feature, shellSet: makeSet, stockIdentity} = loadColor(...Object.values(fixtureDeps));
+-    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}};
++    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}, _features: new Map()};
+     const makeTheme = (file, sheets, app = application) => {
+         const theme = new Theme({default_stylesheet: file, application_stylesheet: app});
+         for (const sheet of sheets)
+diff --git a/tools/performance-test.js b/tools/performance-test.js
+index bbfb7a24c..fff269caf 100644
+--- a/tools/performance-test.js
++++ b/tools/performance-test.js
+@@ -833,7 +833,7 @@ function colorFixture(holdWrites = false) {
+             .replace('export class DynamicColorFeature', 'class DynamicColorFeature') +
+         '\nreturn {Feature: DynamicColorFeature, isLightShell, generatorIdentity, seedCache, colorIdle: () => colorWrites.pending};')(...Object.values(deps));
+     const apps = [];
+-    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}};
++    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}, _features: new Map()};
+     const newFeature = () => {
+         const feature = new Feature(extension, settings);
+         Object.assign(feature, {_scheduleApply() {}, _queuePrepare() {}, _setLightOverview() {},
+diff --git a/tools/probe/probe-ext/extension.js b/tools/probe/probe-ext/extension.js
+index c5e247683..9edc9ef0c 100644
+--- a/tools/probe/probe-ext/extension.js
++++ b/tools/probe/probe-ext/extension.js
+@@ -56198,9 +56198,128 @@ async function run() {
+     if (mode === 'gc-idle') {
+         const secs = Number(GLib.getenv('PERF_IDLE_SECS') || 60);
+         log(`gc-idle: START ${secs}s andromeda=${Main.extensionManager.lookup('andromeda@kent')?.state ?? 'absent'}`);
+-        await wait(secs * 1000);
+-        System.gc();
+-        System.dumpHeap(`${out}/heap.dump`);
++        // PERF7 (temporary): memory stats through the p7 preload helper, growth actions, trim.
++        const p7 = cmd => GLib.getenv(`P7:${cmd}`);
++        const p7gc = async label => {
++            System.gc();
++            await wait(400);
++            System.gc();
++            await wait(400);
++            p7(`stats:${label}`);
++        };
++        const p7smaps = label => {
++            const [, bytes] = GLib.file_get_contents('/proc/self/smaps');
++            GLib.file_set_contents(`${out}/smaps-${label}.txt`, bytes);
++        };
++        p7('stats:start');
++        p7('dump:start');
++        const p7children = [];
++        const p7windows = Number(GLib.getenv('PERF7_WINDOWS') || 0);
++        if (p7windows) {
++            const path = GLib.getenv('PROBE_EXTENSION_DIR');
++            await spawnPerfWindows(path, p7children, {desks: 2, per: Math.ceil(p7windows / 2), maximize: false,
++                waitForWindow: (d, i, predicate) => poll(predicate, 10000, 50)});
++            log(`perf7: ${global.get_window_actors().length} windows`);
++        }
++        for (let t = 0; t < secs; t += 5) {
++            await wait(5000);
++            p7(`stats:idle-${t + 5}`);
++        }
++        await p7gc('after-gc');
++        // Source compression and other work finished by a later collection: settle before the final sample.
++        for (let i = 1; i <= 3; i++) {
++            await wait(1500);
++            await p7gc(`settle-${i}`);
++        }
++        p7smaps('after-gc');
++        p7('info:after-gc');
++        p7('dump:after-gc');
++        if (GLib.getenv('PERF7_LIVE') === '1')
++            p7('live:after-gc');
++        const actions = (GLib.getenv('PERF7_ACTIONS') || '').split(',').filter(Boolean);
++        if (actions.length) {
++            const reps = Number(GLib.getenv('PERF7_REPS') || 20);
++            const a = Main.extensionManager.lookup('andromeda@kent')?.stateObj;
++            const features = a?._features ?? new Map();
++            const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
++            const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
++            const papers = ['petals_light.webp', 'petals_dark.webp'].map(name => `file:///usr/share/backgrounds/fedora-workstation/${name}`);
++            const menu = name => async () => {
++                const m = Main.panel.statusArea[name].menu;
++                m.open(true);
++                await wait(450);
++                m.close(true);
++                await wait(450);
++            };
++            const steps = {
++                qs: menu('quickSettings'),
++                date: menu('dateMenu'),
++                overview: async () => {
++                    Main.overview.show();
++                    await poll(() => Main.overview.visible && !Main.overview.animationInProgress, 3000, 25);
++                    await wait(200);
++                    Main.overview.hide();
++                    await poll(() => !Main.overview.visible && !Main.overview.animationInProgress, 3000, 25);
++                    await wait(300);
++                },
++                drawer: async () => {
++                    const drawer = features.get('app-drawer');
++                    drawer.open();
++                    await poll(() => drawer.isOpen && !drawer.isAnimating, 3000, 25);
++                    await wait(200);
++                    drawer.close();
++                    await poll(() => !drawer.isOpen && !drawer.isAnimating, 3000, 25);
++                    await wait(300);
++                },
++                whatsnew: async () => {
++                    const before = new Set(global.get_window_actors().map(actor => actor.meta_window));
++                    features.get('updater')._openWhatsNew();
++                    let window = null;
++                    await poll(() => (window = global.get_window_actors().map(actor => actor.meta_window)
++                        .find(w => !before.has(w) && w.get_window_type() === Meta.WindowType.NORMAL)), 8000, 50);
++                    await wait(700);
++                    window?.delete(global.get_current_time());
++                    await poll(() => !window || !global.get_window_actors().some(actor => actor.meta_window === window), 5000, 50);
++                    await wait(500);
++                },
++                wallpaper: async (rep) => {
++                    background.set_string('picture-uri', papers[(rep + 1) % 2]);
++                    background.set_string('picture-uri-dark', papers[(rep + 1) % 2]);
++                    await wait(Number(GLib.getenv('PERF7_WALLPAPER_WAIT') || 2500));
++                },
++                scheme: async (rep) => {
++                    iface.set_string('color-scheme', rep % 2 ? 'default' : 'prefer-dark');
++                    await wait(2000);
++                },
++                accent: async (rep) => {
++                    iface.set_string('accent-color', ['teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'slate', 'blue'][rep % 9]);
++                    await wait(1500);
++                },
++            };
++            for (const action of actions) {
++                log(`perf7: ${action} x${reps}`);
++                for (let rep = 0; rep < reps; rep++) {
++                    try {
++                        await steps[action](rep);
++                    } catch (error) {
++                        log(`perf7: ${action} rep ${rep} failed: ${error.message}`);
++                        break;
++                    }
++                    if (rep === 0 || rep === Math.floor(reps / 2) - 1)
++                        await p7gc(`${action}-${rep + 1}`);
++                }
++                await wait(1500);
++                await p7gc(`${action}-${reps}`);
++            }
++            p7smaps('after-actions');
++            p7('dump:after-actions');
++        }
++        p7('trim:after-trim');
++        p7smaps('after-trim');
++        for (const child of p7children)
++            child.force_exit();
++        if (GLib.getenv('PERF7_HEAPDUMP') === '1')
++            System.dumpHeap(`${out}/heap.dump`);
+         log('gc-idle: END');
+         await finishMutterProfile();
+         log('DONE');
+diff --git a/tools/probe/runprobe.sh b/tools/probe/runprobe.sh
+index 3709859b7..9a4b2597d 100755
+--- a/tools/probe/runprobe.sh
++++ b/tools/probe/runprobe.sh
+@@ -262,6 +262,9 @@ cleanup() {
+   if [ -n "$RT" ]; then
+     fusermount3 -u "$RT/doc" 2>/dev/null || true
+   fi
++  if [ -n "${PERF7_SAVE_CACHE:-}" ] && [ -d "$H/.cache/andromeda" ]; then # PERF7
++    mkdir -p "$PERF7_SAVE_CACHE" && cp -a "$H/.cache/andromeda" "$PERF7_SAVE_CACHE/" || true
++  fi
+   if [ -z "$keep_home" ]; then
+     rm -rf -- "$H" "$RT" 2>/dev/null || true
+   fi
+@@ -277,6 +280,7 @@ mkdir -p "$H/.local/share/gnome-shell/extensions" "$H/.local/share/applications"
+ printf 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n' > "$H/.config/user-dirs.dirs"
+ # Fixture directories (GLib.dir_make_tmp) share HOME's filesystem, so trash works wherever <outdir> is.
+ ln -s "$EXT" "$H/.local/share/gnome-shell/extensions/andromeda@kent"
++if [ -n "${PERF7_SEED_CACHE:-}" ]; then cp -a "$PERF7_SEED_CACHE/andromeda" "$H/.cache/"; fi # PERF7
+ ln -s "$HERE/probe-ext" "$H/.local/share/gnome-shell/extensions/probe@kent"
+ if [[ "${SESSION_MODE:-user}" = user &&
+       ( "${PROBE_STEPS:-}" =~ (^|,)[[:space:]]*taskbarPressSquish[[:space:]]*(,|$) ||
+@@ -466,6 +470,8 @@ KF
+ if [ -n "$GC_PACING" ]; then
+   echo "gc-pacing-enabled=$GC_PACING" >> "$H/.config/glib-2.0/settings/keyfile"
+ fi
++# PERF7 (temporary): extra Andromeda keys, space separated key=value.
++for kv in ${PERF7_KEYS:-}; do echo "$kv" >> "$H/.config/glib-2.0/settings/keyfile"; done
+ SETUP_ENV=()
+ if [ "${PROBE_MODE:-}" = setup ]; then
+   SETUP_ENV+=(ANDROMEDA_SETUP_DRY_RUN=1)
+@@ -600,6 +606,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
+   ANDROMEDA_PROBE_LOCK_GEOMETRY="${ANDROMEDA_PROBE_LOCK_GEOMETRY:-}" \
+   "${MONITOR_ENV[@]}" "${SETUP_ENV[@]}" ${PROBE_G_DEBUG:+G_DEBUG="$PROBE_G_DEBUG"} \
+   PROBE_GC_PROFILE="${PROBE_GC_PROFILE:-}" PROBE_PERF_MARKS="${PROBE_PERF_MARKS:-}" \
++  PERF7_SKIP="${PERF7_SKIP:-}" PERF7_ONLY="${PERF7_ONLY:-}" PERF7_ACTIONS="${PERF7_ACTIONS:-}" PERF7_REPS="${PERF7_REPS:-}" PERF7_WALLPAPER_WAIT="${PERF7_WALLPAPER_WAIT:-}" PERF7_GC="${PERF7_GC:-}" PERF7_NOFIX="${PERF7_NOFIX:-}" PERF7_NO_PREBUILD="${PERF7_NO_PREBUILD:-}" PERF7_WINDOWS="${PERF7_WINDOWS:-}" PERF7_GJSDEBUG="${PERF7_GJSDEBUG:-}" PERF7_THEMELOG="${PERF7_THEMELOG:-}" PERF7_SERIES="${PERF7_SERIES:-}" PERF7_DUMP_TICK="${PERF7_DUMP_TICK:-}" PERF7_LIVE="${PERF7_LIVE:-}" PERF7_HEAPDUMP="${PERF7_HEAPDUMP:-}" PERF7_PRELOAD="${PERF7_PRELOAD:-}" PERF7_SHELL_ENV="${PERF7_SHELL_ENV:-}" P7_OUT="$OUT" PERF_IDLE_SECS="${PERF_IDLE_SECS:-}" \
+   timeout --kill-after=5 "$LIMIT" dbus-run-session -- sh -c '
+     /usr/libexec/at-spi-bus-launcher --launch-immediately &
+     a11y_bus_pid=$!
+@@ -628,7 +635,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
+         exec 9>"$PROBE_OUT/gjs.syscap"
+         export GJS_ENABLE_PROFILER=1 GJS_TRACE_FD=9
+       fi
+-      exec env ${PROBE_GC_PROFILE:+JS_GC_PROFILE="$PROBE_GC_PROFILE"} \
++      exec env ${PROBE_GC_PROFILE:+JS_GC_PROFILE="$PROBE_GC_PROFILE"} ${PERF7_PRELOAD:+LD_PRELOAD="$PERF7_PRELOAD"} $PERF7_SHELL_ENV ${PERF7_GJSDEBUG:+P7_GJS_TOPICS="JS ERROR;JS LOG;JS IMPORT"} \
+         G_MESSAGES_DEBUG=Cogl COGL_DEBUG="winsys${PROBE_COGL_DEBUG:+,$PROBE_COGL_DEBUG}" gnome-shell "$@"
+     ) &
+     shell_pid=$!
+diff --git a/tools/session-theme-swap-test.js b/tools/session-theme-swap-test.js
+index 8bdca6889..7eed640aa 100644
+--- a/tools/session-theme-swap-test.js
++++ b/tools/session-theme-swap-test.js
+@@ -325,7 +325,7 @@ async function run() {
+         const theme = new St.Theme({default_stylesheet: mainDefault});
+         for (const sheet of [alpha, beta, raw])
+             theme.load_stylesheet(sheet);
+-        feature = new Feature({_shuttingDown: false, uuid: 'fixture'}, null);
++        feature = new Feature({_shuttingDown: false, uuid: 'fixture', _features: new Map()}, null);
+         scheduled = 0;
+         Object.assign(feature, {_enabled: true, _exportMode: 'user', _themeContext: ctx,
+             _seed: null, _settings: {...signalOwner, get_boolean: () => false, get_string: () => 'standard'},

@@ -145,7 +145,7 @@ function stopClient(child) {
 }
 
 export async function largeTextSurfaces(ext, check, api) {
-    const {log, poll, wait, paintFrame, probeDesktop, probeScale, featureReady, media} = api;
+    const {log, poll, wait, paintFrame, probeDesktop, probeScale, featureReady, deskCountFixture, media} = api;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const factor = iface.get_double('text-scaling-factor');
     if (factor === 1 || Main.sessionMode.currentMode !== 'user') {
@@ -220,13 +220,13 @@ export async function largeTextSurfaces(ext, check, api) {
             .slice(0, 8).map(actor => `${actor.constructor.name}.${actor.style_class ?? ''}`);
         check(`${prefix}: ${name} allocated after paint`, false, {frames, pending});
     };
-    const withMenu = async (name, menu, run = () => inspect(name, menu.box)) => {
+    const withMenu = async (name, menu, run = () => inspect(name, menu.box), open = () => menu.open()) => {
         if (!menu) {
             skip(name, 'menu unavailable');
             return;
         }
         try {
-            menu.open();
+            open();
             await wait(800);
             check(`${prefix}: ${name} opens`, menu.isOpen);
             if (menu.isOpen)
@@ -351,7 +351,22 @@ export async function largeTextSurfaces(ext, check, api) {
 
         const status = Main.panel.statusArea;
         await runSurface('calendar', () => withMenu('calendar', status.dateMenu.menu));
-        await runSurface('desk menu', () => withMenu('desk menu', feature('desk-label')?._panel.menu));
+        await runSurface('desk menu', async () => {
+            set('desks-enabled', true);
+            const desk = await featureReady(ext, 'desk-label');
+            const fixture = deskCountFixture(Math.max(2, global.workspace_manager.n_workspaces));
+            try {
+                await fixture.apply();
+                const index = Main.layoutManager.primaryIndex;
+                const findPill = () => feature('taskbar')?.getBarActor(index)?.deskPill;
+                if (await until('primary desk pill ready', () =>
+                    findPill()?.shown && findPill().mapped && findPill().has_allocation() && !findPill().sliding)) {
+                    await withMenu('desk menu', desk._panel.menu, undefined, () => desk.openMenuFrom(findPill(), index));
+                }
+            } finally {
+                await fixture.restore();
+            }
+        });
         Main.layoutManager.setDummyCursorGeometry(monitor.x + monitor.width / 3, monitor.y + monitor.height / 3, 0, 0);
         await runSurface('desktop menu', () => withMenu('desktop menu', Main.layoutManager._backgroundGroup.get_children()
             .find(actor => actor.visible && actor._backgroundMenu)?._backgroundMenu));
@@ -416,7 +431,7 @@ export async function largeTextSurfaces(ext, check, api) {
                     }
                     drawer._entry.set_text('settings');
                     if (await until('drawer results shown', () => drawer._results.mapped &&
-                        drawer._results.get_children().length > 0))
+                        drawer._resultChildren(drawer._results).length > 0))
                         await inspect('drawer search', drawer._panel);
                 }
             } finally {

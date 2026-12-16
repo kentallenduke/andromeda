@@ -12,14 +12,14 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
     if (!isolated)
         return;
 
-    const {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} =
+    const {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk4WindowCss, gtk3WindowCss, windowGlyphSvg} =
         await import(`file://${ext.path}/lib/appWindowShape.js`);
+    const {buttonSides} = await import(`file://${ext.path}/lib/buttonLayout.js`);
     const {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, readText} = await import(`file://${ext.path}/lib/appColors.js`);
     const read = path => readText(Gio.File.new_for_path(path));
     const stateFile = Gio.File.new_for_path(`${data}/andromeda/window-shape.json`);
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const toolkits = ['gtk-4.0', 'gtk-3.0'];
-    const restoreSvg = restoreGlyphSvg();
     const colorImport = `@import url("${GTK_FILE}");`;
     const windowImport = `@import url("${WINDOW_FILE}");`;
     const block = shape => [GTK_BLOCK_START, colorImport, ...(shape ? [windowImport] : []), GTK_BLOCK_END].join('\n');
@@ -45,7 +45,7 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
             wm.get_string(layoutKey) === original && wm.get_user_value(layoutKey) === null);
         check(`app window shape: ${phase} leaves no layout journal`, !stateFile.query_exists(null));
     };
-    const shapeFiles = toolkits.flatMap(toolkit => [WINDOW_FILE, RESTORE_FILE].map(name =>
+    const shapeFiles = toolkits.flatMap(toolkit => [WINDOW_FILE, ...WINDOW_GLYPH_FILES].map(name =>
         Gio.File.new_for_path(`${config}/${toolkit}/${name}`)));
     const shapeFilesRemoved = () => shapeFiles.every(file => !file.query_exists(null));
     const toggle = async (key, enabled) => {
@@ -70,17 +70,27 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
     const checkStylesheets = async phase => {
         const dark = iface.get_string('color-scheme') === 'prefer-dark' ||
             iface.get_string('gtk-theme').toLowerCase().includes('dark');
-        for (const [toolkit, css] of [[toolkits[0], gtk4WindowCss()], [toolkits[1], gtk3WindowCss(dark)]]) {
+        const {left: leftButtons, right: rightButtons} = buttonSides(wm.get_string(layoutKey));
+        const options = {leftButtons, rightButtons};
+        for (const [toolkit, css, fill] of [
+            [toolkits[0], gtk4WindowCss(options), 'color-mix(in srgb, currentColor 12%, transparent)'],
+            [toolkits[1], gtk3WindowCss(dark, options), 'alpha(currentColor, 0.12)'],
+        ]) {
+            const written = await read(`${config}/${toolkit}/${WINDOW_FILE}`);
             check(`app window shape: ${phase} ${toolkit} stylesheet matches`,
-                await read(`${config}/${toolkit}/${WINDOW_FILE}`) === css);
-            check(`app window shape: ${phase} ${toolkit} restore glyph matches`,
-                await read(`${config}/${toolkit}/${RESTORE_FILE}`) === restoreSvg);
+                written === css);
+            check(`app window shape: ${phase} ${toolkit} uses 12 px glyphs with a 12% fill`,
+                written === css && written.includes('background-size: 12px 12px;') &&
+                written.includes(`background-color: ${fill};`));
+            for (const name of WINDOW_GLYPH_FILES)
+                check(`app window shape: ${phase} ${toolkit} ${name} matches`,
+                    await read(`${config}/${toolkit}/${name}`) === windowGlyphSvg(name));
             check(`app window shape: ${phase} ${toolkit} imports colors before windows`,
                 (await read(`${config}/${toolkit}/gtk.css`))?.includes(block(true)));
         }
     };
 
-    check('app window shape: on by default', keys.every(key => settings.get_boolean(key)));
+    check('app window shape: on by default', settings.get_boolean(shapeKey) && settings.get_boolean(appsKey));
     try {
         checkLayout('on by default');
         await checkStylesheets('on by default');
@@ -88,8 +98,8 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
         await toggle(shapeKey, false);
         for (const toolkit of toolkits) {
             check(`app window shape: off removes ${toolkit} stylesheet`, await read(`${config}/${toolkit}/${WINDOW_FILE}`) === null);
-            check(`app window shape: off removes ${toolkit} restore glyph`,
-                await read(`${config}/${toolkit}/${RESTORE_FILE}`) === null);
+            for (const name of WINDOW_GLYPH_FILES)
+                check(`app window shape: off removes ${toolkit} ${name}`, await read(`${config}/${toolkit}/${name}`) === null);
             const css = await read(`${config}/${toolkit}/gtk.css`);
             check(`app window shape: off keeps the ${toolkit} colors import`,
                 css?.includes(block(false)) && !css.includes(windowImport));
@@ -101,8 +111,8 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
         for (const toolkit of toolkits) {
             check(`app window shape: Color apps off removes ${toolkit} stylesheet`,
                 await read(`${config}/${toolkit}/${WINDOW_FILE}`) === null);
-            check(`app window shape: Color apps off removes ${toolkit} restore glyph`,
-                await read(`${config}/${toolkit}/${RESTORE_FILE}`) === null);
+            for (const name of WINDOW_GLYPH_FILES)
+                check(`app window shape: Color apps off removes ${toolkit} ${name}`, await read(`${config}/${toolkit}/${name}`) === null);
         }
     } finally {
         for (const [i, key] of keys.entries()) {

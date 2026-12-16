@@ -2,7 +2,7 @@
 
 The Googlebook is in gestural nav mode (`config_navBarInteractionMode` 2), so one finger up from the bottom goes to Overview (launcher `OtherActivityInputConsumer`), and mouse drags are ignored (`ignoreNonTrackpadMouseEvent`). Touch only, so pointer and touchpad are unchanged.
 
-- Up from the taskbar opens the app drawer, following the finger (Rev 2; it opened the overview before). Claimed past 16 px, mostly vertical; icons still tap, long-press and drag.
+- Up from a bottom taskbar opens the overview, following the finger (Rev 3; Rev 2 opened the app drawer). Inward from a side taskbar still opens the drawer (spec 38). Claimed past 16 px, mostly vertical; icons still tap, long-press and drag.
 - Down in the window picker exits the overview, following the finger. `PortraitStatesTouchController` doesn't do this on the Googlebook: added on user request.
 - Down on the open drawer, when scrolled to the top, closes it.
 - Release: past half, or a flick, commits. Velocity from the last 100 ms.
@@ -43,3 +43,25 @@ Unverified in a shell (no probes while prototyping).
 - Disable mid-gesture: the drawer feature's own disable ends its gesture; the swipe's `disable` must not call into a disabled drawer (check `context.drawer` is still the live feature and tracking).
 
 Unverified in a shell (no probes while prototyping).
+
+## *Rev 3* Up from the taskbar opens the overview again (user request 2026-12-13)
+"Swiping up from the taskbar should open overview mode instead of the app drawer. It should be progressive: swiping up but still holding your finger should animate the overview mode, and letting go should finish the overview mode animation and transition." Replaces Rev 2 for the bottom bar.
+
+Touch only. Unchanged: a side bar's inward swipe (opens the drawer, spec 38), pull down, long press, "down exits the overview", the drawer's own close gesture, and the two-finger touchpad scroll that opens the drawer (spec 10).
+
+In `lib/touchSwipe.js`, `TouchOverviewSwipe`, for the opening context (`context.bar` on a bottom bar, finger above its start):
+- **Never try the drawer.** The drawer branch in `begin` is for `context.axis === 'x'` only.
+- **Travel** is half the height of the bar's monitor, not stock's `global.screen_height`, which spans stacked monitors and would need half a screen of finger travel just to pass the middle. Progress is `clamp((upward distance - origin) / travel, 0, 1)`; `origin` is the distance already covered at recognition, so the first frame doesn't jump by the threshold.
+- **The overview starts at the first progress above 0**, not at recognition. `begin` only records the origin. The first such update calls `Main.overview._gestureBegin(this)`, then `_gestureUpdate`; if the swipe isn't confirmed, it cancels. A finger that lifts or is cancelled before that has not touched the overview, so there is nothing to undo (a stock begin that never shows leaves `_leavingOverview` set). If something else opens the overview in between, or another overview gesture begins (a three-finger touchpad swipe), the swipe cancels.
+- **While held**, the overview stays at the finger's progress, in both directions, with no timeout.
+- **Release finishes the opening**: it opens from 20% progress, or on an upward flick (0.6 px/ms) at any progress. It closes below 20%, or on a downward flick. Cancel returns to the closed desktop, as today. The ease is the one `desksOverview.js` already applies in `gestureEnd`.
+
+Checks: `tools/touch-swipe-test.js` (pure logic) and probe step `taskbar-swipe` (virtual touchscreen): held at a partial progress, following back down, release past 20%, release below 20%, upward flick, lift right after recognition followed by a normal open, and the drawer staying closed throughout.
+
+### Cases
+- **The drawer by touch**: tap the launcher, on the desktop or with the overview open (then the overview closes and the drawer opens on the desktop, as before). There is no second swipe: up from the taskbar does nothing while the overview is open. Not requested, and not checked against the Googlebook.
+- **Stops or reverses**: the overview holds at the finger's progress for as long as the finger is down and follows it back. Returning to the start keeps the gesture alive one pixel of travel above 0 (stock `_gestureUpdate` ignores 0, which would freeze the overview at its last position), and moving up again continues. The release rule then decides from the last position and the last 100 ms of movement.
+- **Fullscreen window**: the taskbar on that monitor is hidden, so there is no swipe to start. Another monitor's taskbar still works. If the bar's monitor enters fullscreen before the overview has started, the swipe cancels; after that the overview owns the screen.
+- **On an app icon**: a tap, a long press and a sideways drag behave as before. Only a mostly upward move past 16 px (1.5 times the sideways distance) becomes the swipe, and it cancels the tap.
+- **Two monitors**: a swipe on either bar opens the overview on both, as every other way in does. Travel comes from the monitor of the bar under the finger.
+- **Reduce Motion or animations off**: the overview still follows the finger, since the movement is the user's own. After release it uses the same setting-aware ease as the touchpad gesture.

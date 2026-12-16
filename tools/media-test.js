@@ -1220,6 +1220,24 @@ function seekGeometry() {
         }
     }
 }
+function seekDirection() {
+    const sliderSource = source.slice(source.indexOf('class MediaSlider'), source.indexOf('const MediaTopRow'));
+    const constants = source.match(/^const SEEK_(?:WAVELENGTH|PERIOD_MS) = .+;/gm).join('\n');
+    const Slider = new Function('animationElapsed', 'advanceSpring', `${constants}
+        return class {${method(sliderSource, '_advanceAnimation')}};`)(elapsed => elapsed, (_value, _velocity, target) => [target, 0]);
+    const slider = Object.assign(new Slider(), {_phase: 7, _amplitude: 1.5, _velocity: 0, _targetAmplitude: 1.5,
+        queue_redraw() {}, _syncAnimation() {}});
+    // The shader draws sin(x + phase), so a crest moves towards the end as the phase falls.
+    slider._advanceAnimation(250);
+    assert(Math.abs(slider._phase - 5) < 1e-9, 'the wave moves towards the end at 8 dp per second');
+    slider._advanceAnimation(1000);
+    assert(Math.abs(slider._phase - 17) < 1e-9, 'the phase wraps below zero without a jump');
+    slider._advanceAnimation(6250);
+    assert(Math.abs(slider._phase - 7) < 1e-9, 'a delta spanning several periods stays in range');
+    slider._targetAmplitude = 0;
+    slider._advanceAnimation(250);
+    assert(Math.abs(slider._phase - 7) < 1e-9, 'the phase stops while paused or scrubbing');
+}
 function pillMarquee() {
     const laters = new Map();
     let nextLater = 0;
@@ -1326,5 +1344,6 @@ raising();
 layout();
 carousel();
 seekGeometry();
+seekDirection();
 pillMarquee();
 console.log('media: art crop sizing, byte uploads, retries, interrupted fades, cancellation, ownership, palette helper and fallback, navigation, playback, raising, carousel, seeking and pill marquee relayout PASS');

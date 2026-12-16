@@ -239,15 +239,23 @@ const appSystem = Object.assign(new Signals(), {
 const shell = {AppState: {STOPPED: 0, RUNNING: 2}, AppSystem: {get_default: () => appSystem},
     WindowTracker: {get_default: () => ({get_window_app: window => window.app})}};
 const favorites = Object.assign(new Signals(), {
-    ids: new Set(),
-    isFavorite(id) { return this.ids.has(id); },
-    getFavorites() { return [...this.ids].map(id => apps.get(id)); },
-    addFavorite(id) { assert(!this.ids.has(id), 'Favorite addition is idempotent'); this.ids.add(id); this.emit('changed'); },
-    removeFavorite(id) { assert(this.ids.delete(id), 'Favorite removal is idempotent'); this.emit('changed'); },
+    // The app behind this pin is missing for now, so stock's list doesn't show it.
+    raw: ['missing.desktop'],
+    ids() { return this.raw.filter(id => id !== 'missing.desktop'); },
+    isFavorite(id) { return this.ids().includes(id); },
+    getFavorites() { return this.ids().map(id => apps.get(id)); },
+    _showNotification() {},
 });
 const favoriteSettings = Object.assign(new Signals(), {
     writable: true,
     is_writable(key) { return key === 'favorite-apps' && this.writable; },
+    get_strv() { return [...favorites.raw]; },
+    set_strv(_key, ids) {
+        assert(ids.join() !== favorites.raw.join(), 'pinning writes only a change');
+        favorites.raw = ids;
+        favorites.emit('changed');
+        return true;
+    },
 });
 const parentalControls = Object.assign(new Signals(), {
     blockedId: null,
@@ -408,23 +416,25 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
 const {isHiddenPlayerWindow, WindowParentWatch} = new Function('global',
     read('lib/hiddenWindows.js').replace(/^export /gm, '') +
     '\nreturn {isHiddenPlayerWindow, WindowParentWatch};')(shellGlobal);
+const saveFavorite = new Function('GLib', read('lib/favoriteOrder.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
+    '\nreturn saveFavorite;')({dgettext: (_domain, title) => title});
 const actions = new Function('Gio', 'GLib', 'Shell', 'Main', 'global', 'isHiddenPlayerWindow',
     read('lib/appMenuActions.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
-    '\nreturn {appMenuRunning, canFavoriteApp, canOpenAppWindow, canShowAppDetails, closeApp, hasDesktopEntry, newAppWindow, setAppFavorite, SETTINGS_APP_ID, showAppDetails};')(
+    '\nreturn {appMenuRunning, canFavoriteApp, canOpenAppWindow, canShowAppDetails, closeApp, hasDesktopEntry, newAppWindow, SETTINGS_APP_ID, showAppDetails};')(
     bus, glib, shell, main, shellGlobal, isHiddenPlayerWindow);
 // Run the feature's actual backend selection, controller and D-Bus implementation with stand-ins for Shell UI.
 const featureSource = read('features/appUninstall.js').replace(/^import [^;]+;\n/gm, '').replace(/^export /gm, '');
 const controllerSource = featureSource.replace(/function label\([\s\S]*?(?=class AppUninstallFeature)/, '');
 const [AppUninstallFeature, realBackend, stopAppUninstall] = new Function('Gio', 'GioUnix', 'GLib', 'GObject', 'Shell', 'Main',
     'MessageTray', 'UninstallDialog', 'global', 'AppFavorites', 'ParentalControlsManager', 'WindowParentWatch', 'appIsCustomized',
-    'appMenuRunning', 'canFavoriteApp', 'canOpenAppWindow', 'canShowAppDetails', 'closeApp', 'hasDesktopEntry', 'newAppWindow', 'setAppFavorite', 'SETTINGS_APP_ID', 'showAppDetails',
+    'appMenuRunning', 'canFavoriteApp', 'canOpenAppWindow', 'canShowAppDetails', 'closeApp', 'hasDesktopEntry', 'newAppWindow', 'saveFavorite', 'SETTINGS_APP_ID', 'showAppDetails',
     'classifyAppUninstall', 'flatpakDataState', 'isProtectedApp', 'packageRemovalText', 'protectedPackage', 'uninstallText',
     'removeCustomOverride', 'webAppText', 'logError', 'console', 'themeSound',
     `${controllerSource}\nreturn [AppUninstallFeature, realBackend, stopAppUninstall];`)(
     bus, {DesktopAppInfo: desktopAppInfo}, glib, GObject, shell, main, tray, TestDialog, shellGlobal,
     {getAppFavorites: () => favorites}, {getDefault: () => parentalControls}, WindowParentWatch, appIsCustomized,
     actions.appMenuRunning, actions.canFavoriteApp, actions.canOpenAppWindow, actions.canShowAppDetails,
-    actions.closeApp, actions.hasDesktopEntry, actions.newAppWindow, actions.setAppFavorite, actions.SETTINGS_APP_ID,
+    actions.closeApp, actions.hasDesktopEntry, actions.newAppWindow, saveFavorite, actions.SETTINGS_APP_ID,
     actions.showAppDetails,
     entry => classifyAppUninstall(entry, classificationOptions), flatpakDataState, isProtectedApp,
     packageRemovalText, protectedPackage, uninstallText, removeCustomOverride, webAppText,
@@ -584,6 +594,7 @@ assert(stateChanged.splice(0).includes(flatpak) && !appState(flatpak)[6] && appS
 parentalControls.blockedId = null;
 assert(invoke('SetFavorite', system, false).value === null && invoke('SetFavorite', system, false).value === null &&
     !favorites.isFavorite(system) && stateChanged.splice(0).join() === system, 'SetFavorite removes the app once');
+assert(favorites.raw.join() === 'missing.desktop', 'pinning from Files keeps the pin of a missing app');
 sample.setState(shell.AppState.RUNNING);
 syncRunning();
 assert(state(system) === 'true,false,false,true,false,false,true' && stateChanged.splice(0).join() === system,

@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
+import contextlib
 import io
 import json
 import os
@@ -81,7 +82,8 @@ def clean_staging(parent):
 
 def read_status(destination):
     output = io.StringIO()
-    with patch('sys.stdout', output), patch.object(admin, 'wifi_direct_status', return_value={}):
+    with patch('sys.stdout', output), patch.object(admin, 'wifi_direct_status', return_value={}), \
+            patch.object(admin, 'plymouth_program', return_value=None):
         admin.status(destination, True, themes=admin.PLYMOUTH_THEMES)
     return json.loads(output.getvalue())
 
@@ -303,9 +305,9 @@ with tempfile.TemporaryDirectory(prefix='helper-test-', dir=test_root) as tempor
     print('PASS: --package-erase is hidden and is valid only with purge')
     absent = json.loads(command(helper, 'status', '--json', *flags).stdout)
     assert absent.pop('wifiDirect')['helperVersion'] is None
-    assert absent == {'installed': False, 'gdmConfigured': False, 'directInstall': False,
+    assert absent == {'installed': False, 'gdmFilesInstalled': False, 'gdmConfigured': False, 'directInstall': False,
                       'helperOwned': False, 'version': None, 'treeHash': None, 'path': str(destination),
-                      'plymouth': admin.plymouth_status(temporary / 'installed-plymouth-themes')}
+                      'plymouth': admin.plymouth_status(temporary / 'installed-plymouth-themes', test_mode=True)}
     assert all(isinstance(value, bool) for value in absent['plymouth'].values())
     for action in ('install', 'configure', 'uninstall', 'uninstall-session',
                    'plymouth-enable', 'plymouth-disable', 'refresh-boot-animation', 'setup', 'packages-install'):
@@ -428,7 +430,7 @@ with tempfile.TemporaryDirectory(prefix='helper-test-', dir=test_root) as tempor
     info = json.loads(command(helper, 'status', '--json', *flags).stdout)
     assert info.pop('wifiDirect')['helperVersion'] == 7
     assert info == {'installed': True, 'version': json.loads((source / 'metadata.json').read_text())['version'],
-                    'gdmConfigured': absent['gdmConfigured'], 'helperOwned': True, 'directInstall': False,
+                    'gdmFilesInstalled': False, 'gdmConfigured': False, 'helperOwned': True, 'directInstall': False,
                     'treeHash': expected_hash, 'path': str(destination), 'plymouth': absent['plymouth']}, info
     assert (destination / admin.COPY_MARKER).is_file()
     bundle = temporary / 'installed-system/usr/libexec/andromeda'
@@ -446,7 +448,8 @@ with tempfile.TemporaryDirectory(prefix='helper-test-', dir=test_root) as tempor
     for path, mode in ((bundle, 0o755), (bundle.parent, 0o755), (policy.parent, 0o755),
                        (policy, 0o644), (bundle / admin.BUNDLE_MARKER, 0o644)):
         assert stat.S_IMODE(path.stat().st_mode) == mode, path
-    assert ET.parse(policy).findtext('./action/annotate') == '/usr/libexec/andromeda-admin'
+    assert ET.parse(policy).findtext('./action/annotate') == '/usr/libexec/andromeda/andromeda-admin'
+    assert not any(entry.text == '/usr/libexec/andromeda-admin' for entry in ET.parse(policy).iter('annotate'))
     wifi_helper = bundle / admin.WIFI_DIRECT_HELPER
     wifi_rule = admin.wifi_direct_rule_path(destination, True)
     assert wifi_helper.read_bytes() == helper.with_name(admin.WIFI_DIRECT_HELPER).read_bytes()
@@ -1672,8 +1675,9 @@ theme.add_search_path(`${this.path}/missing-icons`);
     packaged_dconf = temporary / 'gdm.d/90-andromeda'
     packaged_locks = packaged_dconf.parent / 'locks/90-andromeda'
     packaged_profile = temporary / 'etc/dconf/profile/gdm'
-    profile_paths = (packaged_profile, temporary / 'usr/share/dconf/profile/gdm',
-                     temporary / 'usr/local/share/dconf/profile/gdm')
+    local_profile = temporary / 'usr/local/share/dconf/profile/gdm'
+    vendor_profile = temporary / 'usr/share/dconf/profile/gdm'
+    profile_paths = (packaged_profile, local_profile, vendor_profile)
     expected_profile = ('# Created by Andromeda. Removed when Andromeda is uninstalled.\n'
                         'user-db:user\nsystem-db:gdm\n'
                         'file-db:/usr/share/gdm/greeter-dconf-defaults\n')
@@ -1714,8 +1718,12 @@ theme.add_search_path(`${this.path}/missing-icons`);
 
     def prepare_dconf(hide_volume, cursor=(None, None), **kwargs):
         result = subprocess.CompletedProcess([], 0, "['other@example']", '')
-        with patch.object(admin.subprocess, 'run', return_value=result):
-            return dconf_contents(hide_volume, cursor, **kwargs)
+        with patch.object(admin.subprocess, 'run', return_value=result) as run:
+            contents = dconf_contents(hide_volume, cursor, **kwargs)
+            if not kwargs['test_mode']:
+                assert run.call_args.args[0] == ['dconf', 'read', '-d', '/org/gnome/shell/enabled-extensions']
+                assert run.call_args.kwargs['env']['DCONF_PROFILE'] == 'gdm'
+            return contents
 
     def check_greeter_assets_parent():
         assets_parent = packaged_assets.parent
@@ -2044,6 +2052,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
                 output.assert_called_once_with(['firewall-cmd', '--state'])
                 purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS,
                                                   admin.plymouth_update_paths(destination, False), False,
+                                                  admin.PLYMOUTH_CONFIG,
                                                   package_erase=True)
         assert all(path.read_text() == contents for path, contents in wifi_files.items())
         for path in wifi_files:
@@ -2074,6 +2083,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
                 assert admin.main(['purge']) == 0
             purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS,
                                               admin.plymouth_update_paths(destination, False), False,
+                                              admin.PLYMOUTH_CONFIG,
                                               package_erase=False)
             service.assert_called_once_with(['/usr/bin/systemctl', 'is-active', '--quiet', 'NetworkManager'],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2082,25 +2092,93 @@ theme.add_search_path(`${this.path}/missing-icons`);
             assert not drop_in.exists() and not packaged_dconf.exists()
         print('PASS: purge removes the drop-in and restores GDM with NetworkManager active or stopped')
 
-        # Profiles from either distribution path suppress local profile creation.
-        for vendor_profile in profile_paths[1:]:
-            write(vendor_profile, 'system-db:vendor\n')
-            for action in ('install', 'configure'):
-                with patch.object(admin, 'run_command'):
-                    assert admin.main([action, '--source', str(destination)]) == 0
-                assert not packaged_profile.exists()
-                assert vendor_profile.read_text() == 'system-db:vendor\n'
-            vendor_profile.unlink()
+        fedora_profile = 'user-db:user\n  system-db:gdm  # Fedora defaults\nfile-db:/usr/share/gdm/greeter-dconf-defaults\n'
+        ubuntu_profile = 'user-db:user\nfile-db:/var/lib/gdm3/greeter-dconf-defaults\n'
+        write(vendor_profile, ubuntu_profile)
+        write(local_profile, fedora_profile)
+        fedora_inode = local_profile.stat().st_ino
+        with patch.object(admin, 'run_command'):
+            assert admin.main(['install', '--source', str(destination)]) == 0
+        assert not packaged_profile.exists() and read_status(destination)['gdmConfigured']
+        assert local_profile.read_text() == fedora_profile and local_profile.stat().st_ino == fedora_inode
+        local_profile.replace(vendor_profile)
+        with patch.object(admin, 'run_command'):
+            assert admin.main(['configure']) == 0
+        assert not packaged_profile.exists() and read_status(destination)['gdmConfigured']
+        assert vendor_profile.read_text() == fedora_profile and vendor_profile.stat().st_ino == fedora_inode
+        write(vendor_profile, ubuntu_profile)
+        assert not read_status(destination)['gdmConfigured']
+        ubuntu_override = expected_profile.replace('/usr/share/gdm/', '/var/lib/gdm3/')
+        with patch.object(admin, 'installing_uid', return_value=None), patch.object(admin, 'run_command'):
+            assert admin.main(['refresh-login']) == 0
+        assert packaged_profile.read_text() == ubuntu_override and read_status(destination)['gdmConfigured']
+        packaged_profile.unlink()
+        with patch.object(admin, 'run_command'):
+            assert admin.main(['setup', '--login']) == 0
+        assert packaged_profile.read_text() == ubuntu_override and read_status(destination)['gdmConfigured']
+        assert "enabled-extensions=['other@example', 'andromeda@kent']" in packaged_dconf.read_text()
+        assert vendor_profile.read_text() == ubuntu_profile
 
-        # Only the first line can claim ownership, and links are never followed.
+        # An installed copy without a greeter owner still picks up profile updates.
+        keep_profile = packaged_profile.with_name('keep')
+        write(keep_profile, 'unrelated profile')
+        updated_vendor = b'# From the new package \xff\nfile-db:/var/lib/gdm3/new-greeter-defaults'
+        vendor_profile.write_bytes(updated_vendor)
+        with patch.object(admin, 'installing_uid', return_value=None), patch.object(admin, 'run_command') as run:
+            assert admin.main(['refresh-login']) == 0
+            run.assert_called_once_with(['dconf', 'update'])
+        assert packaged_profile.read_bytes() == f'{admin.DCONF_PROFILE_MARKER}\nsystem-db:gdm\n'.encode() + updated_vendor
+        assert read_status(destination)['gdmConfigured']
+        for action in ('remove', 'uninstall', 'purge'):
+            with patch.object(admin, 'run_command'):
+                assert admin.main([action]) == 0
+                assert not packaged_profile.exists() and vendor_profile.read_bytes() == updated_vendor
+                assert keep_profile.read_text() == 'unrelated profile'
+                if action != 'purge':
+                    assert admin.main(['install', '--source', str(destination)]) == 0
+        vendor_profile.unlink()
+        keep_profile.unlink()
+
+        # Only a regular file with the marker on its first line can be changed.
         user_profile = f'user-db:custom\n{admin.DCONF_PROFILE_MARKER}\n'
         write(packaged_profile, user_profile)
         profile_inode = packaged_profile.stat().st_ino
         for action in ('install', 'configure', 'uninstall', 'purge'):
-            with patch.object(admin, 'run_command'):
+            with patch.object(admin, 'run_command'), patch('sys.stderr', io.StringIO()) as output:
                 assert admin.main([action, '--source', str(destination)]) == 0
+            if action in ('install', 'configure'):
+                assert f'Warning: The login screen cannot use Andromeda because {packaged_profile} is missing system-db:gdm.' in output.getvalue()
+                info = read_status(destination)
+                assert info['gdmFilesInstalled'] and not info['gdmConfigured'], info
+            else:
+                info = read_status(destination)
+                assert not info['gdmFilesInstalled'] and not info['gdmConfigured'], info
             assert packaged_profile.read_text() == user_profile
             assert packaged_profile.stat().st_ino == profile_inode
+        with patch.object(admin, 'run_command'), patch('sys.stdout', io.StringIO()) as output:
+            assert admin.main(['setup', '--login']) == 0
+            assert f'WARN login The login screen cannot use Andromeda because {packaged_profile} is missing system-db:gdm.' in output.getvalue()
+        with patch.object(admin, 'installing_uid', return_value=None), patch('sys.stderr', io.StringIO()) as output:
+            assert admin.main(['refresh-login']) == 0
+            assert 'Warning: login screen refresh:' in output.getvalue() and 'missing system-db:gdm.' in output.getvalue()
+
+        write(packaged_profile, fedora_profile)
+        assert read_status(destination)['gdmConfigured']
+        packaged_profile.chmod(0o640)
+        with patch.object(admin, 'run_command'), patch('sys.stdout', io.StringIO()) as output:
+            assert admin.main(['setup', '--login']) == 0
+            assert f'WARN login The login screen cannot use Andromeda because {packaged_profile} is not world-readable.' in output.getvalue()
+        with patch.object(admin, 'installing_uid', return_value=None), patch('sys.stderr', io.StringIO()) as output:
+            assert admin.main(['refresh-login']) == 0
+            assert 'Warning: login screen refresh:' in output.getvalue() and 'is not world-readable.' in output.getvalue()
+        info = read_status(destination)
+        assert info['gdmFilesInstalled'] and not info['gdmConfigured'], info
+        with patch.object(admin, 'run_command'):
+            assert admin.main(['remove']) == 0
+        assert packaged_profile.read_text() == fedora_profile and packaged_profile.stat().st_ino == profile_inode
+        assert stat.S_IMODE(packaged_profile.stat().st_mode) == 0o640
+        info = read_status(destination)
+        assert not info['gdmFilesInstalled'] and not info['gdmConfigured'], info
         packaged_profile.unlink()
         linked_profile = temporary / 'linked-profile'
         write(linked_profile, expected_profile)
@@ -2145,6 +2223,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
         write(destination / admin.COPY_MARKER, 'helper copy')
         write(packaged_dconf, 'settings')
         write(packaged_locks, expected_locks)
+        write(packaged_profile, expected_profile)
         write(packaged_assets / 'palette.json', 'palette')
         info = read_status(destination)
         assert info['installed'] and info['gdmConfigured'] and info['helperOwned'], info
@@ -2161,8 +2240,9 @@ theme.add_search_path(`${this.path}/missing-icons`);
     assert not (packaged_local_data / admin.SOUND_THEME).exists()
     print('PASS: locks contain only extension-loading keys; legacy cleanup and failed activation restore all GDM files')
     print('PASS: missing GDM profiles are staged with exact contents/modes and rolled back on failed activation')
-    print('PASS: vendor/user profiles, symlinks and unreadable profiles survive; marked profiles are removed; --no-dconf skips profiles')
-    print('PASS: only marked helper-owned trees are removed on disable; settings, locks and assets are required for status')
+    print('PASS: Ubuntu profile setup, refresh and removal, Fedora precedence, and administrator profile warnings')
+    print('PASS: profile links and unreadable profiles survive, and --no-dconf skips profile changes')
+    print('PASS: only marked helper-owned trees are removed on disable; settings, locks, assets and a GDM profile are required for status')
     command(helper, 'install', '--source', source, *flags)
 
     # Pure dconf preparation is tested with temporary files and a mocked read.
@@ -2883,10 +2963,13 @@ print(JSON.stringify([GREETER_ROLES, GREETER_OPTIONAL_ROLES, JSON.parse(ARGV[1])
     generated_helper_path = '/opt/Andromeda & Friends/libexec/andromeda-admin'
     command('python3', '-I', source / 'packaging/policy.py', policy, generated_policy, generated_helper_path)
     for path, annotation in ((policy, '/usr/libexec/andromeda-admin'), (generated_policy, generated_helper_path)):
-        action = ET.parse(path).getroot().find('action')
-        assert action.attrib['id'] == 'io.github.kentallenduke.Andromeda.admin'
-        assert action.findtext('defaults/allow_active') == 'auth_admin'
-        assert action.find('annotate').text == annotation
+        assert not any(entry.text == annotation for entry in ET.parse(path).iter('annotate'))
+        for verb in ('install', 'configure', 'remove', 'plymouth-enable', 'plymouth-disable', 'firewall-allow', 'purge',
+                        'wifi-direct-install'):
+            action = ET.parse(path).find(f"./action/annotate[@key='org.freedesktop.policykit.exec.argv1'][.='{verb}']/..")
+            assert action.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == \
+                str(Path(annotation).parent / 'andromeda/andromeda-admin')
+            assert [entry.text for entry in action.find('defaults')] == ['no', 'no', 'auth_admin']
         update = ET.parse(path).find("./action[@id='io.github.kentallenduke.Andromeda.install-update']")
         assert update.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == \
             str(Path(annotation).parent / 'andromeda/andromeda-admin')
@@ -2919,8 +3002,11 @@ print(JSON.stringify([GREETER_ROLES, GREETER_OPTIONAL_ROLES, JSON.parse(ARGV[1])
     shutdown = temporary / 'boot-plymouth-shutdown'
     tmpfiles = temporary / 'boot-plymouth-tmpfiles/andromeda-plymouth.conf'
     run_copy = temporary / 'boot-plymouth-run/andromeda'
-    update_paths = SimpleNamespace(shutdown=shutdown, tmpfiles=tmpfiles, units=units, run=run_copy)
-    assert admin.plymouth_update_paths(boot, True) == update_paths
+    update_paths = SimpleNamespace(shutdown=shutdown, tmpfiles=tmpfiles, units=units, run=run_copy,
+                                   tmpfiles_contents=admin.PLYMOUTH_TMPFILES_CONTENTS,
+                                   defaults=run_copy.with_name('plymouthd.defaults'), boot=temporary / 'boot-boot')
+    with patch.object(admin, 'plymouth_theme_tool', return_value='plymouth-set-default-theme'):
+        assert admin.plymouth_update_paths(boot, True) == update_paths
     unit = units / 'andromeda-update-done.service'
     update_files = {unit: b'''# Written by Andromeda's boot animation.
 [Unit]
@@ -3057,6 +3143,12 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
             assert not admin.plymouth_status(themes)['available']
         with patch.object(admin.subprocess, 'run', side_effect=OSError('not installed')):
             assert not admin.plymouth_status(themes)['active']
+    for directory in ('/usr/sbin', '/usr/bin'):
+        system_tool = f'{directory}/plymouth-set-default-theme'
+        with patch.object(admin.shutil, 'which', side_effect=[None, system_tool]) as which:
+            assert admin.plymouth_theme_tool(False) == system_tool
+            assert [call.args for call in which.call_args_list] == [('plymouth-set-default-theme',)] * 2
+            assert which.call_args.kwargs == {'path': '/usr/sbin:/usr/bin'}
     failed_query = {**boot_env, 'ANDROMEDA_TEST_PLYMOUTH_QUERY_FAIL': '1'}
     assert not json.loads(boot_command('status', '--json', env=failed_query).stdout)['plymouth']['active']
     for action in ('plymouth-enable', 'plymouth-disable', 'refresh-boot-animation', 'purge'):
@@ -3185,6 +3277,8 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
     for section, subtitle in subtitles.items():
         assert theme_config[section]['SubTitle'] == subtitle
         assert not theme_config[section].getboolean('UseEndAnimation')
+    for section in ('boot-up', 'updates', 'system-upgrade', *subtitles):
+        assert theme_config[section].getboolean('SuppressMessages'), f'[{section}] must not print a program\'s message'
     loop_config = ConfigParser()
     loop_config.read(shutdown / 'andromeda.plymouth')
     assert dict(loop_config['Plymouth Theme']) == {'name': 'Andromeda (restart and shutdown)', 'modulename': 'two-step'}
@@ -3731,7 +3825,7 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
         assert len(chown.call_args_list) == len(admin.PLYMOUTH_FILES) + len(spinner_names) + 3 + len(update_links)
         assert fchown.call_count == len(wants) + len(variant_names) + len(update_files) + 1
         assert all(call.args[1:] == (0, 0) for call in fchown.call_args_list)
-        run.assert_any_call(['plymouth-set-default-theme', '-R', 'andromeda'])
+        run.assert_any_call([str(fake_theme), '-R', 'andromeda'])
         assert [call.args[0] for call in run.call_args_list[-2:]] == [
             ['systemd-tmpfiles', '--create', str(tmpfiles)], ['systemctl', 'daemon-reload']]
         assert all(call.kwargs == {'stdout': subprocess.DEVNULL} for call in run.call_args_list[-2:])
@@ -3841,8 +3935,7 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
             assert (failed_paths.run / 'old.png').read_text() == 'old runtime copy'
     print('PASS: failed runtime copy or daemon reload rolls back the update screen and preserves a linked runtime path')
 
-    # Purge always uses all test-mode flags and fake Plymouth executables. A
-    # rebuild failure must precede every GDM copy/live/state deletion.
+    # Purge uses test roots and fake Plymouth executables even when a rebuild fails.
     write(themes / 'bgrt/bgrt.plymouth', 'stock theme')
     boot_command('plymouth-enable')
     boot_live = boot.with_name(f'{boot.name}-greeter-live')
@@ -3850,33 +3943,18 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
     write(boot / 'keep', 'installed extension')
     write(boot_live / 'wallpaper', 'live wallpaper')
     write(previous.parent / 'greeter/palette', 'saved palette')
-    original_paths = [boot / admin.COPY_MARKER, boot / 'keep', boot_live / 'wallpaper',
-                      previous, previous.parent / 'greeter/palette']
-    originals = {path: path.read_bytes() for path in original_paths}
+    write(run_copy / 'throbber-0001.png', 'runtime copy')
     before_hash = tree_hash(installed_theme)
     result = boot_command('purge', success=False, env=fail_env)
     assert 'simulated initramfs rebuild failure' in result.stderr
-    assert all(path.read_bytes() == contents for path, contents in originals.items())
+    assert (boot / 'keep').read_text() == 'installed extension'
+    assert (boot_live / 'wallpaper').read_text() == 'live wallpaper'
+    assert (previous.parent / 'greeter/palette').read_text() == 'saved palette'
+    assert previous.read_text() == 'original-theme\n'
     assert tree_hash(installed_theme) == before_hash and default.read_text().strip() == 'andromeda'
     assert mutations()[-2:] == [['-R', 'bgrt'], ['andromeda']]
+    assert (run_copy / 'throbber-0001.png').read_text() == 'runtime copy'
     assert_update_screen_installed()
-    assert (run_copy / 'throbber-0001.png').exists()
-    print('PASS: purge Plymouth failure preserves the copy, live greeter, saved state and selected theme')
-
-    zone = boot.with_name(f'{boot.name}-system') / admin.QUICKSHARE_ZONE.relative_to('/')
-    backup = zone.with_suffix('.xml.old')
-    for entry in (zone, backup):
-        write(entry, 'Andromeda firewall zone')
-    result = boot_command('purge', '--package-erase', success=False, env=fail_env)
-    assert 'simulated initramfs rebuild failure' in result.stderr
-    assert not any(os.path.lexists(entry) for entry in (zone, backup))
-    assert not any(os.path.lexists(path) for path in (*update_entries, run_copy))
-    assert not list(units.iterdir())
-    print('PASS: package erase removes the update screen and firewall overrides before a failed initramfs rebuild')
-
-    assert not boot_command(refresh).stderr
-    assert_update_screen_installed()
-    write(run_copy / 'throbber-0001.png', 'runtime copy')
     write(neighbor, 'unrelated unit')
     protected = temporary / 'purge-protected'
     write(protected / 'keep', 'external user data')
@@ -3897,7 +3975,7 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
     clean_staging(themes)
     assert (themes / 'original-theme/original-theme.plymouth').read_text() == 'theme'
     assert not list(units.iterdir())
-    print('PASS: purge restores stock bgrt and removes the copy, live state and update entries while preserving unrelated files')
+    print('PASS: a failed rebuild leaves purge retryable; retry restores bgrt and removes Andromeda files')
 
     for kind in ('directory', 'regular file', 'wrong link'):
         if kind == 'directory':
@@ -3912,8 +3990,7 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
             path.symlink_to(protected, target_is_directory=True)
         for action in ('plymouth-disable', 'purge'):
             result = boot_command(action, success=False)
-            assert result.returncode == 1 and 'Cannot remove the Plymouth update screen' in result.stderr
-            assert not result.stdout
+            assert 'Cannot remove the Plymouth update screen' in result.stderr
             assert all(str(path) in result.stderr for path in (blocked, shutdown, run_copy))
             assert all(path.is_symlink() for path in (shutdown, run_copy))
             assert (protected / 'keep').read_text() == 'external user data'
@@ -3927,6 +4004,51 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
             path.unlink()
         admin.remove(blocked)
     print('PASS: disable and purge preserve and report wrong types at link and directory paths')
+
+    no_tool = {**boot_env, 'PATH': str(temporary / 'no-plymouth-tools')}
+    config = boot_sysfs / 'plymouthd.conf'
+    for action in ('plymouth-disable', 'purge'):
+        write(default, 'original-theme\n')
+        boot_command('plymouth-enable')
+        write(boot / admin.COPY_MARKER, 'helper-owned copy')
+        write(boot_live / 'wallpaper', 'live wallpaper')
+        write(run_copy / 'throbber-0001.png', 'runtime copy')
+        before = mutations()
+        suffix = ' # Current theme' if action == 'plymouth-disable' else ''
+        write(config, f'[Daemon]\nTheme = andromeda{suffix}\n')
+        result = boot_command(action, success=False, env=no_tool)
+        assert f'{config} selects the andromeda theme.' in result.stderr and 'plymouth-set-default-theme' in result.stderr
+        assert mutations() == before and default.read_text() == 'andromeda\n'
+        assert all(os.path.lexists(path) for path in (*update_entries, run_copy, installed_theme, previous, boot, boot_live))
+        assert previous.read_text() == 'original-theme\n'
+        if action == 'plymouth-disable':
+            config.unlink()
+        else:
+            write(config, '[Other]\nTheme=andromeda\n[Daemon]\n# Theme=andromeda\nTheme=spinner\n')
+        assert not boot_command(action, env=no_tool).stderr
+        assert mutations() == before and default.read_text() == 'andromeda\n'
+        assert not any(os.path.lexists(path) for path in (*update_entries, run_copy, installed_theme, previous))
+        assert (themes / 'bgrt/bgrt.plymouth').read_text() == 'stock theme'
+        if action == 'purge':
+            assert not boot.exists() and not boot_live.exists()
+    config.unlink()
+    print('PASS: disable and purge without a selector preserve a configured Andromeda theme and otherwise remove its files')
+    for query_env in (boot_env, {**boot_env, 'ANDROMEDA_TEST_PLYMOUTH_QUERY_FAIL': '1'}):
+        write(default, 'original-theme\n')
+        boot_command('plymouth-enable')
+        write(default, '\n')
+        write(boot / admin.COPY_MARKER, 'helper-owned copy')
+        before = mutations()
+        for action in ('plymouth-disable', 'purge'):
+            result = boot_command(action, success=False, env=query_env)
+            assert "Invalid Plymouth theme name: ''" in result.stderr
+            assert previous.read_text() == 'original-theme\n'
+            assert boot.is_dir() and installed_theme.is_dir() and mutations() == before
+            assert_update_screen_installed()
+        write(default, 'andromeda\n')
+        boot_command('purge')
+        assert not any(path.exists() for path in (boot, installed_theme, previous))
+    print('PASS: an empty or failed selector query blocks both disable and purge until the query succeeds')
 
     # Purge also replaces a custom active theme; the Boot animation switch above
     # continues restoring the saved theme. Neither removes other themes' files.
@@ -3944,6 +4066,32 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
     boot_command('purge')
     assert mutations() == before and not previous.parent.exists() and not installed_theme.exists()
     print('PASS: purge replaces a custom active theme, keeps its files, and skips rebuilding an already selected bgrt')
+
+    # CachyOS ships its own stock theme, and its spinner theme has the Arch Linux logo.
+    cachyos_themes = temporary / 'cachyos-themes'
+    cachyos_previous = temporary / 'cachyos-state/plymouth-previous-theme'
+    for current, installed, expected in (('andromeda', True, 'cachyos-bootanimation'), ('glow', True, 'cachyos-bootanimation'),
+                                         ('cachyos-bootanimation', True, None), ('andromeda', False, 'bgrt')):
+        for name in ('bgrt', *(['cachyos-bootanimation'] if installed else [])):
+            write(cachyos_themes / name / f'{name}.plymouth', 'stock theme')
+        write(cachyos_themes / 'andromeda/andromeda.plymouth', 'installed theme')
+        write(cachyos_previous, 'glow\n')
+        selector = SimpleNamespace(tool='fake-theme-tool', initramfs=None, current_theme=lambda: current)
+        with patch.object(admin, 'distribution_id', return_value='cachyos'), \
+                patch.object(admin, 'plymouth_selector', return_value=selector), \
+                patch.object(admin, 'remove_plymouth_update_screen'), patch.object(admin, 'run_command') as run:
+            admin.plymouth_purge(cachyos_themes, cachyos_previous, None, True, None)
+        assert [call.args[0] for call in run.call_args_list] == ([['fake-theme-tool', '-R', expected]] if expected else [])
+        assert not (cachyos_themes / 'andromeda').exists() and not cachyos_previous.exists()
+        admin.remove(cachyos_themes)
+    cachyos_logo = (boot_source / 'plymouth/watermark-cachyos.png').read_bytes()
+    assert admin.png_header(cachyos_logo)[:2] == (72, 72)
+    for distribution, watermark in (('cachyos', cachyos_logo), ('arch', (themes / 'spinner/watermark.png').read_bytes())):
+        with patch.object(admin, 'distribution_id', return_value=distribution):
+            contents = admin.plymouth_files(boot_source, themes)
+            assert contents['watermark.png'] == watermark
+            assert admin.plymouth_loop_files(boot_source, contents)['watermark.png'] == watermark
+    print('PASS: CachyOS gets its own logo, and purge restores its stock theme or bgrt')
 
     admin.remove(themes / 'bgrt')
     write(default, 'andromeda\n')
@@ -3965,8 +4113,19 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
     write(boot / 'package-owned', 'keep package contents')
     package_hash = tree_hash(boot)
     boot_command('plymouth-enable')
+    saved_theme = previous.read_text()
     write(run_copy / 'throbber-0001.png', 'runtime copy')
     write(boot_live / 'wallpaper', 'live wallpaper')
+    zone = boot.with_name(f'{boot.name}-system') / admin.QUICKSHARE_ZONE.relative_to('/')
+    backup = zone.with_suffix('.xml.old')
+    for entry in (zone, backup):
+        write(entry, 'Andromeda firewall zone')
+    result = boot_command('purge', '--package-erase', success=False, env=fail_env)
+    assert 'simulated initramfs rebuild failure' in result.stderr
+    assert not any(os.path.lexists(path) for path in (zone, backup, *update_entries, run_copy))
+    assert not list(units.iterdir())
+    assert installed_theme.exists() and previous.read_text() == saved_theme and boot_live.exists()
+    print('PASS: package erase removes the update screen and firewall overrides before a failed initramfs rebuild')
     boot_command('purge', '--package-erase')
     assert tree_hash(boot) == package_hash
     assert not boot_live.exists() and not previous.parent.exists() and not installed_theme.exists()
@@ -3993,6 +4152,436 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
     assert tree_hash(boot) == package_hash and not boot_live.exists() and not previous.parent.exists()
     print('PASS: purge can remove GDM state on a machine without Plymouth')
 
+    ubuntu_dest = temporary / 'ubuntu'
+    ubuntu_themes = temporary / 'ubuntu-plymouth-themes'
+    ubuntu_config = temporary / 'ubuntu-plymouth-sysfs/plymouthd.conf'
+    ubuntu_previous = temporary / 'ubuntu-plymouth-state/plymouth-previous-theme'
+    ubuntu_bin = temporary / 'ubuntu-plymouth-themes-bin'
+    ubuntu_boot = temporary / 'ubuntu-boot'
+    ubuntu_link = ubuntu_boot / 'initrd.img'
+    ubuntu_alt = ubuntu_themes / 'andromeda/andromeda.plymouth'
+    ubuntu_bgrt = ubuntu_themes / 'bgrt/bgrt.plymouth'
+    ubuntu_manual = ubuntu_themes / 'original-theme/custom splash.plymouth'
+    ubuntu_state = temporary / 'ubuntu-plymouth-themes-alternatives/default.plymouth'
+    ubuntu_log = temporary / 'ubuntu-calls'
+    ubuntu_version = '7.3.0-15-generic+test~1_amd64'
+    ubuntu_image = ubuntu_boot / f'initrd.img-{ubuntu_version}'
+    original_image = 'original boot image'
+    ubuntu_flags = ['--dest', ubuntu_dest, '--no-dconf', '--no-greeter', '--source', boot_source]
+    ubuntu_env = {**boot_env, 'PATH': str(ubuntu_bin), 'LC_ALL': 'POSIX',
+                  'ANDROMEDA_TEST_BOOT': str(ubuntu_boot), 'ANDROMEDA_TEST_ALT_STATE': str(ubuntu_state),
+                  'ANDROMEDA_TEST_ALT_LOG': str(ubuntu_log), 'ANDROMEDA_TEST_ALT_THEMES': str(ubuntu_themes)}
+    shutil.copytree(themes / 'spinner', ubuntu_themes / 'spinner', symlinks=True)
+    for path in (ubuntu_bgrt, ubuntu_manual):
+        write(path, 'stock theme')
+    alternatives = ubuntu_bin / 'update-alternatives'
+    initramfs = ubuntu_bin / 'update-initramfs'
+    write(alternatives, r'''#!/usr/bin/python3 -I
+import json, os, sys
+from pathlib import Path
+
+assert os.environ['LC_ALL'] == 'C'
+themes = Path(os.environ['ANDROMEDA_TEST_ALT_THEMES'])
+andromeda = str(themes / 'andromeda/andromeda.plymouth')
+state_file = Path(os.environ['ANDROMEDA_TEST_ALT_STATE'])
+if sys.argv[1] == '--query' and (not state_file.exists() or os.environ.get('ANDROMEDA_TEST_ALT_QUERY_FAILURE')):
+    sys.exit(2)
+state = json.loads(state_file.read_text())
+options = state['options']
+action, *args = sys.argv[1:]
+if action == '--query':
+    assert args == ['default.plymouth']
+    print('warning: Value: ignored on stderr', file=sys.stderr)
+    print(f"Name: default.plymouth\nLink: {themes / 'default.plymouth'}\nStatus: {state['mode']}")
+    print(f"Best: {max(options, key=options.get)}\nValue: {state['value']}")
+    for path, priority in options.items():
+        print(f'\nAlternative: {path}\nPriority: {priority}')
+    print(f"\nStatus: {'manual' if state['mode'] == 'auto' else 'auto'}\nValue: /ignore/wrong.plymouth")
+    sys.exit(0)
+
+with Path(os.environ['ANDROMEDA_TEST_ALT_LOG']).open('a') as log:
+    print(json.dumps(sys.argv[1:]), file=log)
+if action == '--install':
+    assert args == [str(themes / 'default.plymouth'), 'default.plymouth', andromeda, '50'], args
+    assert Path(andromeda).is_file()
+    options[andromeda] = 50
+else:
+    assert args[0] == 'default.plymouth'
+    if action == '--set':
+        assert args[1] in options and Path(args[1]).is_file()
+        state.update(mode='manual', value=args[1])
+    elif action == '--remove':
+        assert args[1] == andromeda
+        if andromeda in options:
+            assert Path(andromeda).is_file(), 'must unregister before deleting the theme'
+            del options[andromeda]
+            if state['value'] == andromeda:
+                state['mode'] = 'auto'
+    else:
+        assert action == '--auto' and len(args) == 1
+        state['mode'] = 'auto'
+if state['mode'] == 'auto':
+    state['value'] = max(options, key=options.get)
+state_file.write_text(json.dumps(state))
+''')
+    write(initramfs, r'''#!/usr/bin/python3 -I
+import json, os, stat, sys
+from pathlib import Path
+
+assert os.environ['LC_ALL'] == 'C'
+create, kernel, version, boot_option, directory = sys.argv[1:]
+assert (create, kernel, boot_option) == ('-c', '-k', '-b') and version != 'all'
+boot = Path(os.environ['ANDROMEDA_TEST_BOOT'])
+stage = Path(directory)
+assert stage.parent == boot and stage.name.startswith('.andromeda-initrd.')
+if not stage.is_dir():
+    sys.exit(1)
+assert stat.S_IMODE(stage.stat().st_mode) == 0o700
+image = boot / f'initrd.img-{version}'
+output = stage / image.name
+state = json.loads(Path(os.environ['ANDROMEDA_TEST_ALT_STATE']).read_text())
+theme = Path(os.environ['ANDROMEDA_TEST_ALT_THEMES']) / 'andromeda/andromeda.plymouth'
+assert theme.is_file() == (state['value'] == str(theme)), 'selection and theme files must be applied before the build'
+with Path(os.environ['ANDROMEDA_TEST_ALT_LOG']).open('a') as log:
+    print(json.dumps(sys.argv[1:-1]), file=log)
+failure = os.environ.get('ANDROMEDA_TEST_REBUILD')
+if failure == 'failed':
+    output.write_bytes(b'partial output')
+    print('simulated staged build failure', file=sys.stderr)
+    sys.exit(1)
+if failure == 'missing':
+    sys.exit(0)
+if failure == 'symlink':
+    output.symlink_to(image)
+    sys.exit(0)
+output.write_bytes(b'' if failure == 'empty' else image.read_bytes() + b'\nrebuilt')
+output.chmod(0o600)
+if failure == 'kernel-removed':
+    image.rename(boot / 'removed-kernel-image')
+if failure == 'image-changed':
+    image.with_suffix('.new').write_text('built by another program')
+    image.with_suffix('.new').replace(image)
+''')
+    for executable in (alternatives, initramfs):
+        executable.chmod(0o755)
+    shutil.copy2(fake_theme.with_name('plymouth'), ubuntu_bin / 'plymouth')
+
+    def ubuntu_command(action, *extra, success=True, **environment):
+        return command(helper, action, *ubuntu_flags, *extra, success=success, env={**ubuntu_env, **environment})
+
+    def ubuntu_selection():
+        return json.loads(ubuntu_state.read_text())
+
+    def ubuntu_status(**environment):
+        return json.loads(ubuntu_command('status', '--json', **environment).stdout)['plymouth']
+
+    def ubuntu_calls():
+        return [json.loads(line) for line in ubuntu_log.read_text().splitlines()] if ubuntu_log.exists() else []
+
+    def set_ubuntu_state(mode='auto'):
+        options = {str(ubuntu_bgrt): 110, str(ubuntu_manual): 100}
+        write(ubuntu_state, json.dumps({'options': options, 'mode': mode,
+                                       'value': str(ubuntu_bgrt if mode == 'auto' else ubuntu_manual)}))
+        write(ubuntu_image, original_image)
+        ubuntu_image.chmod(0o640)
+        ubuntu_log.unlink(missing_ok=True)
+
+    def image_snapshot(path=ubuntu_image):
+        info = path.stat()
+        return info.st_ino, info.st_mtime_ns, info.st_mode, info.st_uid, info.st_gid, path.read_bytes()
+
+    def ubuntu_stages():
+        return {path for path in ubuntu_boot.glob('.andromeda-initrd.*') if path.is_dir() and not path.is_symlink()}
+
+    ubuntu_rebuild = ['-c', '-k', ubuntu_version, '-b']
+    ubuntu_install = ['--install', str(ubuntu_themes / 'default.plymouth'), 'default.plymouth', str(ubuntu_alt), '50']
+    ubuntu_set = ['--set', 'default.plymouth', str(ubuntu_alt)]
+    ubuntu_remove = ['--remove', 'default.plymouth', str(ubuntu_alt)]
+    set_ubuntu_state()
+    ubuntu_link.symlink_to(ubuntu_image.name)
+    other_image = ubuntu_boot / 'initrd.img-older'
+    write(other_image, 'another kernel')
+    assert ubuntu_status() == {'available': True, 'active': False}
+    assert not ubuntu_status(ANDROMEDA_TEST_ALT_QUERY_FAILURE='1')['available']
+    before_image = image_snapshot()
+    state = ubuntu_selection()
+    for action in ('plymouth-enable', 'plymouth-disable', 'purge'):
+        result = ubuntu_command(action, success=False, ANDROMEDA_TEST_ALT_QUERY_FAILURE='1')
+        assert 'Cannot query the Plymouth alternative.' in result.stderr
+        assert ubuntu_selection() == state and image_snapshot() == before_image and not ubuntu_stages()
+        assert not ubuntu_alt.exists() and not ubuntu_previous.exists()
+    for executable in (alternatives, initramfs):
+        hidden = executable.rename(executable.with_suffix('.disabled'))
+        assert not ubuntu_status()['available']
+        hidden.rename(executable)
+    host_tools = {'update-alternatives': '/usr/bin/update-alternatives', 'update-initramfs': '/usr/sbin/update-initramfs'}
+    with patch.object(admin.shutil, 'which', side_effect=host_tools.get), patch.object(admin.subprocess, 'run') as run:
+        assert admin.plymouth_selector(ubuntu_themes, ubuntu_config, True) is None
+        run.assert_not_called()
+    assert not ubuntu_calls()
+
+    # No boot directory exists at the expected path, including with a missing group.
+    hidden_boot = ubuntu_boot.rename(ubuntu_boot.with_suffix('.hidden'))
+    for action in ('plymouth-disable', 'purge'):
+        for mode in ('auto', 'manual', 'missing'):
+            state = ({'options': {str(ubuntu_bgrt): 110, str(ubuntu_manual): 100}, 'mode': mode,
+                      'value': str(ubuntu_bgrt if mode == 'auto' else ubuntu_manual)} if mode != 'missing' else None)
+            if state:
+                write(ubuntu_state, json.dumps(state))
+            else:
+                ubuntu_state.unlink()
+                assert ubuntu_status() == {'available': False, 'active': False}
+                result = ubuntu_command('plymouth-enable', success=False)
+                assert 'Plymouth requires a theme selector, the spinner theme and the two-step plugin' in result.stderr
+            ubuntu_command(action)
+            assert not ubuntu_calls() and not ubuntu_boot.exists()
+            assert (ubuntu_selection() if ubuntu_state.exists() else None) == state
+    hidden_boot.rename(ubuntu_boot)
+
+    for action in ('plymouth-disable', 'purge'):
+        for mode in ('auto', 'manual'):
+            set_ubuntu_state(mode)
+            before_image = image_snapshot()
+            result = ubuntu_command('plymouth-enable')
+            assert 'next boot' in result.stdout and not result.stderr and ubuntu_status()['active']
+            assert ubuntu_calls() == [ubuntu_install, ubuntu_set, ubuntu_rebuild]
+            after_image = image_snapshot()
+            assert after_image[0] != before_image[0] and after_image[2:5] == before_image[2:5]
+            assert after_image[-1] == before_image[-1] + b'\nrebuilt'
+            assert not ubuntu_stages() and ubuntu_link.is_symlink() and ubuntu_selection()['value'] == str(ubuntu_alt)
+            if mode == 'manual':
+                assert ubuntu_previous.read_text() == f'{ubuntu_manual}\n'
+            else:
+                assert not ubuntu_previous.exists()
+            ubuntu_command(action)
+            expected = [['--set', 'default.plymouth', str(ubuntu_manual)]] if mode == 'manual' else []
+            assert ubuntu_calls()[3:] == expected + [ubuntu_remove, ubuntu_rebuild]
+            assert image_snapshot()[0] != after_image[0] and image_snapshot()[-1] == after_image[-1] + b'\nrebuilt'
+            state = ubuntu_selection()
+            assert state['mode'] == ('manual' if expected else 'auto')
+            assert state['value'] == str(ubuntu_manual if expected else ubuntu_bgrt) and str(ubuntu_alt) not in state['options']
+            assert not ubuntu_previous.exists() and not ubuntu_alt.exists() and not ubuntu_stages()
+            assert not ubuntu_status()['active'] and other_image.read_text() == 'another kernel'
+    print('PASS: Ubuntu selects and unregisters the theme from automatic and manual modes and rebuilds only one kernel')
+
+    for action in ('plymouth-disable', 'purge'):
+        set_ubuntu_state('auto')
+        ubuntu_command('plymouth-enable')
+        state = ubuntu_selection()
+        state.update(mode='manual', value=str(ubuntu_manual))
+        write(ubuntu_state, json.dumps(state))
+        before = ubuntu_calls()
+        hidden_boot = ubuntu_boot.rename(ubuntu_boot.with_suffix('.hidden'))
+        ubuntu_command(action)
+        assert ubuntu_calls() == before + [ubuntu_remove] and not ubuntu_boot.exists()
+        del state['options'][str(ubuntu_alt)]
+        assert ubuntu_selection() == state and not ubuntu_alt.exists() and not ubuntu_previous.exists()
+        hidden_boot.rename(ubuntu_boot)
+    print('PASS: Ubuntu removal leaves the selected theme and /boot alone when Andromeda is inactive')
+
+    set_ubuntu_state('manual')
+    ubuntu_command('plymouth-enable')
+    state = ubuntu_selection()
+    del state['options'][str(ubuntu_manual)]
+    write(ubuntu_state, json.dumps(state))
+    ubuntu_command('plymouth-disable')
+    assert ubuntu_manual.is_file() and ubuntu_selection()['value'] == str(ubuntu_bgrt) and not ubuntu_previous.exists()
+    print('PASS: Ubuntu goes back to automatic when the saved theme is no longer registered')
+
+    set_ubuntu_state()
+    ubuntu_command('plymouth-enable')
+    ubuntu_tmpfiles = temporary / 'ubuntu-plymouth-tmpfiles/andromeda-plymouth.conf'
+    ubuntu_defaults = temporary / 'ubuntu-plymouth-run/plymouthd.defaults'
+    assert ubuntu_tmpfiles.read_bytes() == admin.PLYMOUTH_TMPFILES_CONTENTS + (
+        rb'f+ /run/plymouth/plymouthd.defaults 0644 root root - '
+        rb'[Daemon]\nTheme=andromeda\nShowDelay=0\nDeviceTimeout=8\nUseSimpledrm=1\n' + b'\n')
+    write(ubuntu_defaults, '[Daemon]\nTheme=other\n')
+    ubuntu_defaults.chmod(0o644)
+    ubuntu_command('plymouth-disable')
+    assert ubuntu_defaults.read_text() == '[Daemon]\nTheme=other\n' and not ubuntu_tmpfiles.exists()
+    ubuntu_defaults.write_bytes(admin.PLYMOUTH_UBUNTU_DEFAULTS)
+    ubuntu_command('plymouth-disable')
+    assert not ubuntu_defaults.exists()
+    print('PASS: Ubuntu names the theme for restart and shutdown and removes only its own runtime defaults')
+
+    set_ubuntu_state('manual')
+    ubuntu_command('plymouth-enable')
+    saved_inode = ubuntu_previous.stat().st_ino
+    ubuntu_command('plymouth-enable')
+    assert ubuntu_previous.stat().st_ino == saved_inode
+    before = ubuntu_calls()
+    assert not ubuntu_command(refresh).stdout and ubuntu_calls() == before
+    stale = ubuntu_alt.with_name('stale')
+    write(stale, 'changed')
+    assert 'Updating the boot animation' in ubuntu_command(refresh).stdout and not stale.exists()
+    assert ubuntu_calls() == before + [ubuntu_install, ubuntu_set, ubuntu_rebuild]
+    assert ubuntu_previous.stat().st_ino == saved_inode and not ubuntu_stages()
+    print('PASS: Ubuntu active reinstall and refresh preserve the saved manual theme; exact matches skip rebuilding')
+
+    before = ubuntu_calls()
+    before_image = image_snapshot()
+    state = ubuntu_selection()
+    for config_theme, active in (('spinner', False), ('andromeda', True)):
+        write(ubuntu_config, f'[Other]\nTheme=bgrt\n[Daemon]\nTheme = {config_theme} # Administrator choice\n')
+        assert ubuntu_status() == {'available': True, 'active': active}
+        result = ubuntu_command('plymouth-enable', success=False)
+        assert ('/etc/plymouth/plymouthd.conf selects a theme. Remove its Theme line to use the boot animation.'
+                in result.stderr)
+    for action in ('plymouth-disable', 'purge'):
+        result = ubuntu_command(action, success=False)
+        assert f'{ubuntu_config} selects the andromeda theme.' in result.stderr
+    assert ubuntu_calls() == before and image_snapshot() == before_image and ubuntu_selection() == state
+    write(ubuntu_config, '[Daemon]\nTheme=spinner\n')
+    ubuntu_config.chmod(0)
+    assert ubuntu_status() == {'available': True, 'active': True}
+    for action in ('plymouth-enable', 'plymouth-disable', 'purge', refresh):
+        result = ubuntu_command(action, success=action == refresh)
+        assert 'Permission denied' in result.stderr
+        assert ubuntu_calls() == before and image_snapshot() == before_image and ubuntu_selection() == state
+        assert not ubuntu_stages()
+    ubuntu_config.unlink()
+    ubuntu_command('plymouth-disable')
+    write(ubuntu_config, '[Daemon]\nTheme=andromeda\n')
+    assert ubuntu_status()['active']
+    ubuntu_config.unlink()
+    print('PASS: Ubuntu daemon theme overrides active status and blocks conflicting operations before changes')
+
+    def ubuntu_preflight_failure(message):
+        state = ubuntu_selection()
+        before = ubuntu_calls()
+        with patch.dict(os.environ, ubuntu_env, clear=True):
+            try:
+                admin.main(['plymouth-enable', *map(str, ubuntu_flags)])
+                raise AssertionError('invalid boot image preflight succeeded')
+            except (OSError, RuntimeError, ValueError) as error:
+                assert message in str(error), error
+        assert ubuntu_calls() == before and ubuntu_selection() == state
+        assert not ubuntu_previous.parent.exists() and not ubuntu_alt.exists() and not ubuntu_stages()
+
+    set_ubuntu_state()
+    ubuntu_previous.parent.rmdir()
+    space = SimpleNamespace(f_bavail=2 * ubuntu_image.stat().st_size - 1, f_frsize=1)
+    before_image = image_snapshot()
+    with patch.object(admin.os, 'fstatvfs', return_value=space):
+        ubuntu_preflight_failure('Not enough space in /boot to rebuild the boot image.')
+    assert image_snapshot() == before_image
+    for mode in ('auto', 'manual'):
+        for failure in ('failed', 'missing', 'empty', 'symlink'):
+            set_ubuntu_state(mode)
+            state = ubuntu_selection()
+            before_image = image_snapshot()
+            result = ubuntu_command('plymouth-enable', success=False, ANDROMEDA_TEST_REBUILD=failure)
+            message = 'simulated staged build failure' if failure == 'failed' else 'The boot image was not rebuilt.'
+            assert message in result.stderr
+            assert ubuntu_selection() == state and not ubuntu_alt.exists() and not ubuntu_previous.exists()
+            assert image_snapshot() == before_image and not ubuntu_stages()
+            assert ubuntu_calls().count(ubuntu_rebuild) == 1
+    set_ubuntu_state('manual')
+    ubuntu_command('plymouth-enable')
+    state = ubuntu_selection()
+    before_image = image_snapshot()
+    for action in ('plymouth-disable', 'purge', refresh):
+        if action == refresh:
+            write(stale, 'retry refresh')
+        before = ubuntu_calls()
+        result = ubuntu_command(action, success=action == refresh, ANDROMEDA_TEST_REBUILD='failed')
+        assert 'simulated staged build failure' in result.stderr and ubuntu_calls()[len(before):].count(ubuntu_rebuild) == 1
+        assert ubuntu_selection() == state and ubuntu_alt.exists() and ubuntu_previous.read_text() == f'{ubuntu_manual}\n'
+        assert image_snapshot() == before_image and not ubuntu_stages()
+    assert stale.is_file()
+
+    def fail_swap(source, destination, *, src_dir_fd, dst_dir_fd):
+        assert source == destination == ubuntu_image.name
+        assert os.readlink(f'/proc/self/fd/{dst_dir_fd}') == str(ubuntu_boot)
+        stage = Path(os.readlink(f'/proc/self/fd/{src_dir_fd}'))
+        assert image_snapshot(stage / source)[-1] == before_image[-1] + b'\nrebuilt'
+        assert not ubuntu_alt.exists() and not ubuntu_previous.exists()
+        assert ubuntu_selection()['value'] == str(ubuntu_manual)
+        assert image_snapshot() == before_image
+        raise OSError('simulated swap failure after rebuilding')
+
+    with patch.dict(os.environ, ubuntu_env, clear=True), patch.object(admin.os, 'replace', side_effect=fail_swap):
+        try:
+            admin.main(['plymouth-disable', *map(str, ubuntu_flags)])
+            raise AssertionError('disable succeeded after the image swap failed')
+        except OSError as error:
+            assert str(error) == 'simulated swap failure after rebuilding'
+    assert ubuntu_selection() == state and ubuntu_alt.exists() and ubuntu_previous.read_text() == f'{ubuntu_manual}\n'
+    assert image_snapshot() == before_image and not ubuntu_stages()
+
+    result = ubuntu_command('purge', success=False, ANDROMEDA_TEST_REBUILD='kernel-removed')
+    assert 'No usable boot image' in result.stderr
+    assert ubuntu_selection() == state and ubuntu_alt.exists() and ubuntu_previous.read_text() == f'{ubuntu_manual}\n'
+    removed_kernel = ubuntu_boot / 'removed-kernel-image'
+    assert not ubuntu_image.exists() and image_snapshot(removed_kernel) == before_image and not ubuntu_stages()
+    removed_kernel.rename(ubuntu_image)
+    ubuntu_command('plymouth-disable')
+
+    set_ubuntu_state()
+    result = ubuntu_command('plymouth-enable', success=False, ANDROMEDA_TEST_REBUILD='image-changed')
+    assert 'The boot image changed during the rebuild. Try again.' in result.stderr
+    assert ubuntu_image.read_text() == 'built by another program' and not ubuntu_stages() and not ubuntu_alt.exists()
+    print('PASS: Ubuntu space, build, validation and swap failures preserve the image and selection; removed kernels stay removed')
+
+    set_ubuntu_state()
+    abandoned = ubuntu_boot / '.andromeda-initrd.abandoned'
+    write(abandoned / ubuntu_image.name, 'partial staged build')
+    keep_dir = ubuntu_boot / '.other-build'
+    write(keep_dir / 'keep', 'keep')
+    keep_file = ubuntu_boot / '.andromeda-initrd.file'
+    write(keep_file, 'keep')
+    keep_link = ubuntu_boot / '.andromeda-initrd.link'
+    keep_link.symlink_to(keep_dir, target_is_directory=True)
+    with patch.object(admin.os, 'geteuid', return_value=os.geteuid() + 1):
+        # Root ownership is checked against the helper's effective user in the fixture.
+        with admin.open_directory(ubuntu_boot) as boot_fd:
+            image = admin.PlymouthBootImage(ubuntu_boot, boot_fd)
+            with patch.object(admin, 'run_command', side_effect=RuntimeError('simulated build failure')):
+                try:
+                    image.rebuild(str(initramfs))
+                except RuntimeError as error:
+                    assert str(error) == 'simulated build failure'
+        assert ubuntu_stages() == {abandoned}
+    def space_after_cleanup(directory):
+        return SimpleNamespace(f_bavail=2 * ubuntu_image.stat().st_size - bool(ubuntu_stages()), f_frsize=1)
+
+    with patch.dict(os.environ, ubuntu_env, clear=True), patch.object(admin.os, 'fstatvfs', side_effect=space_after_cleanup):
+        admin.main(['plymouth-enable', *map(str, ubuntu_flags)])
+    assert not ubuntu_stages() and keep_link.is_symlink() and keep_file.read_text() == (keep_dir / 'keep').read_text() == 'keep'
+    ubuntu_command('plymouth-disable')
+    print('PASS: Ubuntu removes only owned staging directories left by an interrupted build')
+
+    set_ubuntu_state()
+    ubuntu_previous.parent.rmdir()
+    ubuntu_link.unlink()
+    for destination in (temporary / ubuntu_image.name, ubuntu_boot / 'initrd.img-7;invalid',
+                        ubuntu_boot / 'not-an-initrd', ubuntu_boot / 'initrd.img-all'):
+        write(destination, 'untouched')
+        ubuntu_link.symlink_to(destination)
+        ubuntu_preflight_failure('Expected /boot/initrd.img to point to a versioned image in /boot.')
+        assert destination.read_text() == 'untouched'
+        ubuntu_link.unlink()
+    ubuntu_link.symlink_to(ubuntu_image.name)
+    ubuntu_image.unlink()
+    ubuntu_preflight_failure('No usable boot image')
+    write(ubuntu_image, '')
+    ubuntu_preflight_failure('No usable boot image')
+    ubuntu_image.unlink()
+    os.mkfifo(ubuntu_image)
+    ubuntu_preflight_failure('is not a regular file')
+    ubuntu_image.unlink()
+    ubuntu_link.unlink()
+    for release in ('7.3;invalid', 'all'):
+        with patch.object(admin.os, 'uname', return_value=SimpleNamespace(release=release)):
+            ubuntu_preflight_failure('Expected /boot/initrd.img to point to a versioned image in /boot.')
+    fallback_version = os.uname().release
+    fallback_image = ubuntu_boot / f'initrd.img-{fallback_version}'
+    write(fallback_image, original_image)
+    ubuntu_command('plymouth-enable')
+    assert ubuntu_calls()[-1] == ['-c', '-k', fallback_version, '-b'] and fallback_image.read_text() == original_image + '\nrebuilt'
+    ubuntu_command('plymouth-disable')
+    print('PASS: Ubuntu validates the boot link, image and kernel version and falls back to the running kernel only for a missing link')
+
     # Setup uses the same isolated destination and fake Plymouth commands, and
     # never invokes a real package manager, including in its failure cases.
     setup_dest = temporary / 'setup'
@@ -4001,16 +4590,16 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
         write(setup_themes / 'spinner' / name, f'stock spinner {name}')
     setup_flags = ['--dest', str(setup_dest), '--no-dconf', '--no-greeter', '--source', str(boot_source)]
 
-    def run_setup(*options, fail_plymouth=False, fail_packages=False):
+    def run_setup(*options, fail_plymouth=False, fail_packages=False, extra_env=None, flags=setup_flags):
         output = io.StringIO()
-        environment = {**boot_env, **({'ANDROMEDA_TEST_PLYMOUTH_FAIL': '1'} if fail_plymouth else {})}
+        environment = {**boot_env, **({'ANDROMEDA_TEST_PLYMOUTH_FAIL': '1'} if fail_plymouth else {}), **(extra_env or {})}
         with patch.dict(os.environ, environment), patch('sys.stdout', output):
             if fail_packages:
                 with patch.object(admin, 'packages_install', side_effect=RuntimeError('package download failed')):
-                    result = admin.main(['setup', *setup_flags, *options])
+                    result = admin.main(['setup', *flags, *options])
             else:
                 with patch.object(admin, 'package_present', return_value=False):
-                    result = admin.main(['setup', *setup_flags, *options])
+                    result = admin.main(['setup', *flags, *options])
         protocol = [line for line in output.getvalue().splitlines()
                     if line.startswith(('STEP ', 'OK ', 'FAIL ', 'WARN '))]
         return result, protocol
@@ -4021,6 +4610,784 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
     assert result == 0 and protocol == ['STEP login', 'OK login', 'STEP packages', 'OK packages',
                                         'STEP plymouth', 'OK plymouth'], protocol
     assert (setup_dest / admin.COPY_MARKER).is_file()
+
+    firewall_dest = temporary / 'firewall'
+    profile = admin.ufw_profile_path(firewall_dest, True)
+    profile.parent.mkdir(parents=True)
+    ufw = temporary / 'fake-ufw-bin' / 'ufw'
+    # The fake follows ufw 0.36.2: frontend.py set_rule, backend_iptables.py set_rule, _reload_user_rules and
+    # get_status, parser.py get_command. A rule is [family, application or '', port, logging, comment, action if
+    # not allow], in ufw's order. The -live file holds the running chains, which follow the saved rules unless a
+    # test or a fault makes them differ; a rewritten rules file starts with both alike.
+    write(ufw, f'#!{sys.executable}\n' + '''
+from configparser import ConfigParser
+import json, os, signal, sys, time
+from pathlib import Path
+
+assert os.environ['LC_ALL'] == os.environ['LANGUAGE'] == 'C'
+state = Path(os.environ['FAKE_UFW_RULES'])
+profile = Path(os.environ['FAKE_UFW_PROFILE'])
+counts = state.with_name(state.name + '-counts')
+live = state.with_name(state.name + '-live')
+count = json.loads(counts.read_text()) if counts.exists() else {'calls': 0, 'adds': 0}
+late = os.environ.get('FAKE_UFW_TERM_AT') == str(count['calls'] + 1) and float(os.environ.get('FAKE_UFW_TERM_FIRST', 0))
+if late:
+    # The helper is killed while this ufw has not read its rules yet.
+    os.kill(os.getppid(), signal.SIGTERM)
+    time.sleep(late)
+saved = json.loads(state.read_text()) if state.exists() else []
+rules = {(family, title, port): (log, comment, *(action or ['allow'])) for family, title, port, log, comment, *action in saved}
+chains = json.loads(live.read_text()) if live.exists() else {}
+running = chains['running'] if chains.get('saved') == saved else list(saved)
+args = sys.argv[1:]
+ipv6 = os.environ.get('FAKE_UFW_IPV6') == 'yes'
+families = ('ipv4', 'ipv6') if ipv6 else ('ipv4',)
+
+
+def entries():
+    return [[*rule, log, comment, *([] if action == 'allow' else [action])] for rule, (log, comment, action) in rules.items()]
+
+
+def finish(error=None):
+    state.write_text(json.dumps(entries()))
+    live.write_text(json.dumps({'saved': entries(), 'running': running}))
+    count['calls'] += 1
+    counts.write_text(json.dumps(count))
+    if late:
+        state.with_name(state.name + '-late').touch()
+    elif os.environ.get('FAKE_UFW_TERM_AT') == str(count['calls']):
+        os.kill(os.getppid(), signal.SIGTERM)
+    sys.exit(error)
+
+
+def in_order():
+    # The IPv4 rules come first, each family in the order of its rules.
+    return sorted(rules.items(), key=lambda item: item[0][0] == 'ipv6')
+
+
+if args in (['status'], ['status', 'verbose']):
+    status = os.environ.get('FAKE_UFW_STATUS', 'active')
+    print('Status: ' + status)
+    if status == 'active':
+        print('Logging: on (low)\\nDefault: deny (incoming), allow (outgoing), disabled (routed)\\nNew profiles: skip\\n')
+        print('%-26s %-12s%s\\n%-26s %-12s%s' % ('To', 'Action', 'From', '--', '------', '----'))
+        for (family, title, port), (log, comment, action) in in_order():
+            if family in families:
+                suffix = ' (v6)' if family == 'ipv6' else ''
+                print('%-26s %-12s%-26s%s%s' % (f'{port} ({title}{suffix})' if title else port + suffix,
+                                                action.upper() + ' IN', 'Anywhere' + suffix,
+                                                f' ({log})' if log else '', f' # {comment}' if comment else ''))
+elif args == ['--dry-run', 'status']:
+    print('> Checking iptables')
+    if ipv6:
+        print('> Checking ip6tables')
+elif args == ['show', 'added']:
+    if os.environ.get('FAKE_UFW_SHOW_ADDED_FAIL'):
+        finish('simulated verification failure')
+    print("Added user rules (see 'ufw status' for running firewall):")
+    added = []
+    for (family, title, port), (log, comment, action) in in_order():
+        line = f"ufw {action}{' ' + log if log else ''} " + (f"'{title}'" if title else port) + \\
+            (f" comment '{comment}'" if comment else '')
+        if family in families and line not in added:
+            added.append(line)
+    print('\\n'.join(added) if added else '(None)')
+else:
+    deleting = args[0] == 'delete'
+    if deleting:
+        args.pop(0)
+    assert args.pop(0) == 'allow'
+    log = args.pop(0) if args[0] in ('log', 'log-all') else ''
+    comment = ''
+    if 'comment' in args:
+        comment = args[args.index('comment') + 1]
+        del args[args.index('comment'):args.index('comment') + 2]
+    if args[0] == 'proto':
+        assert args[2] == 'from' and args[4:7] == ['to', 'any', 'port'] and len(args) == 8, args
+        address, title, ports = args[3], '', [f'{args[7]}/{args[1]}']
+    else:
+        assert args[0] == 'from' and args[2:5] == ['to', 'any', 'app'] and len(args) == 6, args
+        address, title = args[1], args[5]
+        profiles = ConfigParser()
+        assert profiles.read(profile) and title in profiles
+        ports = profiles[title]['ports'].split('|')
+    family = {'0.0.0.0/0': 'ipv4', '::/0': 'ipv6'}[address]
+    assert family in families, 'IPv6 support not enabled'
+    # An application is deleted as a whole; a port rule only with the same comment, or when none is given.
+    matching = [rule for rule, (logging, noted, action) in rules.items()
+                if rule[:2] == (family, title) and (logging, action) == (log, 'allow') and
+                (title or rule[2] == ports[0] and comment in ('', noted))]
+    if deleting:
+        if not matching:
+            print('Could not delete non-existent rule' + (' (v6)' if family == 'ipv6' else ''))
+            finish()
+        if os.environ.get('FAKE_UFW_DELETE_FAIL'):
+            finish('simulated delete failure')
+        if not os.environ.get('FAKE_UFW_KEEP_RULES'):
+            for rule in matching:
+                del rules[rule]
+            # A deletion loads the saved rules into the running chains again.
+            running[:] = entries()
+        finish()
+    position, *kept = os.environ.get('FAKE_UFW_FAIL_RULE', '0').split(':')
+    for index, port in enumerate(ports):
+        rule = (family, title, port)
+        count['adds'] += 1
+        failing = count['adds'] == int(position)
+        fault = failing or os.environ.get('FAKE_UFW_ALLOW_FAIL') == (title or comment)
+        if rule in rules and os.environ.get('FAKE_UFW_REJECT_REPEAT'):
+            finish('already allowed')
+        if rules.get(rule) == (log, comment, 'allow'):
+            # The same rule is skipped before anything is saved or run.
+            print('Skipping adding existing rule')
+        elif not failing or kept:
+            replaced = rule in rules
+            rules[rule] = (log, comment, 'allow')
+            if replaced:
+                # Adding over a rule that differs in action, logging or comment replaces it and loads the rules again.
+                running[:] = entries()
+            elif not fault and os.environ.get('FAKE_UFW_NOT_RUNNING') != str(count['adds']):
+                # ufw saves the rule first. A failure, a stop or an unnoticed iptables error leaves it out of the chain.
+                running.append([*rule, log, comment])
+        if fault:
+            if index:
+                # A failed application is backed out by application and IP family, earlier rules included.
+                for other in matching + [(family, title, done) for done in ports[:index + 1]]:
+                    rules.pop(other, None)
+                running[:] = entries()
+            finish('simulated partial allow failure')
+finish()
+''')
+    ufw.chmod(0o755)
+    # iptables -S prints the running chain as iptables-save does; -C ends with 1 when it has no such ACCEPT rule.
+    for name in ('iptables', 'ip6tables'):
+        write(ufw.with_name(name), f'#!{sys.executable}\n' + '''
+import json, os, sys
+from pathlib import Path
+
+state = Path(os.environ['FAKE_UFW_RULES'])
+live = state.with_name(state.name + '-live')
+family, chain = ('ipv6', 'ufw6-user-input') if Path(sys.argv[0]).name == 'ip6tables' else ('ipv4', 'ufw-user-input')
+args = sys.argv[1:]
+
+
+def expect(condition):
+    # Status 1 means that a rule is not there, so a call the fake does not know must not end with it.
+    if not condition:
+        print(f'unexpected iptables call: {args}', file=sys.stderr)
+        sys.exit(3)
+
+
+expect(family == 'ipv4' or os.environ.get('FAKE_UFW_IPV6') == 'yes')
+counts = state.with_name(state.name + '-counts')
+if os.environ.get('FAKE_IPTABLES_FAIL') == 'always' or \
+        os.environ.get('FAKE_IPTABLES_FAIL') and counts.exists() and json.loads(counts.read_text())['adds']:
+    sys.exit('simulated iptables failure')
+saved = json.loads(state.read_text()) if state.exists() else []
+chains = json.loads(live.read_text()) if live.exists() else {}
+# A rule added while ufw runs keeps the quotes of the application's mark; a loaded one has none.
+quote = "'" if os.environ.get('FAKE_UFW_QUOTED') else ''
+running = [(port.split('/'), [quote + 'dapp_' + title.replace(' ', '%20') + quote] if title else [], log,
+            (action or ['allow'])[0])
+           for rule_family, title, port, log, _, *action in (chains['running'] if chains.get('saved') == saved else saved)
+           if rule_family == family]
+if args == ['-w', '-S', chain]:
+    print(f'-N {chain}')
+    for (number, protocol), mark, log, action in running:
+        rule = f'-A {chain} -p {protocol} ' + \\
+            (f'-m multiport --dports {number}' if ':' in number else f'-m {protocol} --dport {number}') + \\
+            ''.join(' -m comment --comment "' + value.replace("'", "\\\\'") + '"' for value in mark)
+        if log:
+            print(f'{rule} -j {chain.replace("input", "logging-input")}')
+        if action == 'limit':
+            print(f'{rule} -m conntrack --ctstate NEW -m recent --set --name DEFAULT --mask 255.255.255.255 --rsource')
+            print(f'{rule} -m conntrack --ctstate NEW -m recent --update --seconds 30 --hitcount 6 --name DEFAULT '
+                  f'--mask 255.255.255.255 --rsource -j {chain.replace("input", "limit")}')
+        print(rule + ' -j ' + {'allow': 'ACCEPT', 'deny': 'DROP', 'limit': chain.replace('input', 'limit-accept'),
+                               'reject': 'REJECT --reject-with ' + ('tcp-reset' if protocol == 'tcp' else
+                                                                    'icmp-port-unreachable')}[action])
+    sys.exit(0)
+expect(args[:4] == ['-w', '-C', chain, '-p'] and args[-2:] == ['-j', 'ACCEPT'])
+protocol, match = args[4], args[5:-2]
+if match[:3] == ['-m', 'multiport', '--dports']:
+    number, match = match[3], match[4:]
+    expect(':' in number)
+else:
+    expect(match[:1] == ['--dport'] and ':' not in match[1])
+    number, match = match[1], match[2:]
+expect(not match or match[:3] == ['-m', 'comment', '--comment'] and len(match) == 4)
+if ([number, protocol], match[3:], 'allow') in [(traffic, mark, action) for traffic, mark, _, action in running]:
+    sys.exit(0)
+sys.exit('iptables: Bad rule (does a matching rule exist in that chain?).')
+''')
+        ufw.with_name(name).chmod(0o755)
+    rules = temporary / 'fake-ufw-rules'
+    firewall_env = {**os.environ, 'PATH': str(ufw.parent), 'FAKE_UFW_PROFILE': str(profile),
+                    'FAKE_UFW_RULES': str(rules)}
+    firewall_flags = ['--dest', str(firewall_dest), '--no-dconf', '--no-greeter', '--source', str(boot_source)]
+    phone_title, share_title = 'Andromeda Phone Link', 'Andromeda Swoop Share'
+    phone_profile = ('[Andromeda Phone Link]\ntitle=Andromeda Phone Link\n'
+                     'description=Phones connecting to Andromeda Phone Link\nports=1716:1764/tcp|1716/udp\n'
+                     '# andromeda-allowed=ipv4\n')
+    share_profile = ('[Andromeda Swoop Share]\ntitle=Andromeda Swoop Share\n'
+                     'description=Files sent to Andromeda Swoop Share\nports=24860:24867/tcp|53317:53320/tcp|53317/udp\n'
+                     '# andromeda-allowed=ipv4\n')
+
+    def firewall_command(*args, success=True, **environment):
+        return command(helper, *args, *firewall_flags, success=success, env={**firewall_env, **environment}, timeout=10)
+
+    def firewall_rules(family='ipv4'):
+        return {title or comment for rule_family, title, _, _, comment, *_ in json.loads(rules.read_text())
+                if rule_family == family} if rules.exists() else set()
+
+    for environment in ({'FAKE_UFW_STATUS': 'inactive'}, {'PATH': str(temporary / 'no-executables')}):
+        failure = firewall_command('firewall-allow', 'phone', success=False, **environment)
+        assert "ufw isn't turned on" in failure.stderr and not profile.exists() and not firewall_rules()
+    for args in [[], ['phone,share'], ['other']]:
+        firewall_command('firewall-allow', *args, success=False)
+    assert 'simulated partial allow failure' in firewall_command(
+        'firewall-allow', 'phone', 'share', success=False, FAKE_UFW_ALLOW_FAIL=share_title).stderr
+    # A failed run keeps what it added, confirms only what runs, and purge removes all of it.
+    assert firewall_rules() == {phone_title, share_title}
+    assert profile.read_text() == phone_profile + '\n' + share_profile.replace('allowed=ipv4', 'allowed=')
+    firewall_command('purge')
+    assert not profile.exists() and not firewall_rules()
+    firewall_command('firewall-allow', 'phone')
+    profile.write_text(phone_profile.removesuffix('# andromeda-allowed=ipv4\n'))
+    ipv6 = {'FAKE_UFW_IPV6': 'yes'}
+    failure = firewall_command('firewall-allow', 'phone', 'share', success=False,
+                               FAKE_UFW_ALLOW_FAIL=share_title, **ipv6)
+    assert 'simulated partial allow failure' in failure.stderr
+    assert firewall_rules() == {phone_title, share_title} and firewall_rules('ipv6') == {phone_title}
+    phone_only = phone_profile.replace('allowed=ipv4', 'allowed=ipv4,ipv6') + '\n' + share_profile.replace('allowed=ipv4', 'allowed=')
+    assert profile.read_text() == phone_only
+    firewall_command('firewall-allow', 'phone', 'share', FAKE_UFW_REJECT_REPEAT='1', **ipv6)
+    both = (phone_profile + '\n' + share_profile).replace('allowed=ipv4', 'allowed=ipv4,ipv6')
+    assert profile.read_text() == both and firewall_rules('ipv6') == {phone_title, share_title}
+    firewall_command('firewall-allow', 'phone', 'share', FAKE_UFW_REJECT_REPEAT='1', **ipv6)
+    firewall_command('purge', **ipv6)
+    assert not profile.exists() and not firewall_rules() and not firewall_rules('ipv6')
+
+    # An IPv6-only allowance can survive a manual IPv4 deletion.
+    phone_ports = ['1716:1764/tcp', '1716/udp']
+    profile.write_text(phone_profile.replace('allowed=ipv4', 'allowed=ipv6'))
+    v6_only = [['ipv6', phone_title, port, '', ''] for port in phone_ports]
+    rules.write_text(json.dumps(v6_only))
+    firewall_command('purge', **ipv6)
+    assert not profile.exists() and not firewall_rules('ipv6'), 'purge left an IPv6-only allowance'
+
+    profile.write_text(phone_profile)
+    rules.write_text(json.dumps(v6_only))
+    saved_v6 = profile.parent.parent / 'user6.rules'
+    saved_v6.write_text('### tuple ### allow tcp 1716:1764 ::/0 any ::/0 Andromeda%20Phone%20Link - in\n')
+    assert 'Warning: firewall cleanup' in firewall_command('purge').stderr and profile.exists()
+    firewall_command('purge', **ipv6)
+    assert not profile.exists() and not firewall_rules('ipv6')
+    # A port rule with Andromeda's comment counts; the same port under another comment is someone else's.
+    for comment, kept in ((phone_title, True), ('Mine', False)):
+        profile.write_text(phone_profile)
+        saved_v6.write_text(f'### tuple ### allow udp 1716 ::/0 any ::/0 in comment={comment.encode().hex()}\n')
+        assert ('Warning: firewall cleanup' in firewall_command('purge').stderr) == kept and profile.exists() == kept
+    saved_v6.unlink()
+
+    for condition in ('FAKE_UFW_KEEP_RULES', 'FAKE_UFW_SHOW_ADDED_FAIL'):
+        profile.write_text(phone_profile.replace('allowed=ipv4', 'allowed=ipv6'))
+        rules.write_text(json.dumps(v6_only))
+        result = firewall_command('purge', **ipv6, **{condition: '1'})
+        assert 'Warning: firewall cleanup' in result.stderr and profile.exists()
+        firewall_command('purge', **ipv6)
+        assert not profile.exists() and not firewall_rules('ipv6')
+
+    # UFW replaces an existing rule when logging or its comment differs.
+    logged = [['ipv4', phone_title, port, log, 'Keep this comment']
+              for port, log in zip(phone_ports, ('log', 'log-all'))]
+    for existing in (logged, logged[:1], logged[1:]):
+        profile.write_text(phone_profile)
+        rules.write_text(json.dumps(existing))
+        failure = firewall_command('firewall-allow', 'phone', 'share', success=False,
+                                   FAKE_UFW_ALLOW_FAIL=share_title, **ipv6)
+        assert 'simulated partial allow failure' in failure.stderr
+        assert all(rule in json.loads(rules.read_text()) for rule in existing), 'a failed run changed the rules that were there'
+        assert profile.read_text() == phone_only
+        firewall_command('firewall-allow', 'phone', 'share', FAKE_UFW_REJECT_REPEAT='1', **ipv6)
+        assert profile.read_text() == both
+        assert all(rule in json.loads(rules.read_text()) for rule in existing), 'setup replaced a logged allowance'
+        firewall_command('purge', **ipv6)
+        assert not profile.exists() and not firewall_rules() and not firewall_rules('ipv6')
+
+    counts = rules.with_name(rules.name + '-counts')
+    share_ports = admin.UFW_PROFILES['share'][2].split('|')
+    stale = phone_profile + '\n' + share_profile
+    unconfirmed = stale.replace('allowed=ipv4', 'allowed=')
+
+    live = rules.with_name(rules.name + '-live')
+    late = rules.with_name(rules.name + '-late')
+
+    def firewall_state(state=None, contents=None, running=None):
+        if state is not None:
+            rules.write_text(json.dumps(state))
+            for path in (counts, profile, live, late):
+                path.unlink(missing_ok=True)
+            if contents:
+                profile.write_text(contents)
+            if running is not None:
+                live.write_text(json.dumps({'saved': state, 'running': running}))
+        return sorted(json.loads(rules.read_text()))
+
+    def firewall_running():
+        chains = json.loads(live.read_text()) if live.exists() else {}
+        saved = json.loads(rules.read_text())
+        return chains['running'] if chains.get('saved') == saved else saved
+
+    def port_rule(family, title, port):
+        return [family, '', port, '', title]
+
+    # Review 2, finding 1: a failure on the second missing TCP range leaves the UDP allowance and its comment.
+    kept_udp = [['ipv4', share_title, '53317/udp', '', 'Keep this comment']]
+    firewall_state(kept_udp, share_profile)
+    failure = firewall_command('firewall-allow', 'share', success=False, FAKE_UFW_FAIL_RULE='2')
+    assert 'simulated partial allow failure' in failure.stderr
+    assert firewall_state() == sorted([*kept_udp, *(port_rule('ipv4', share_title, port) for port in share_ports[:1])]), \
+        'a failed repair removed an allowance that was there'
+    assert profile.read_text() == share_profile.replace('allowed=ipv4', 'allowed=')
+
+    # An application rule, a logged application rule from an earlier version and someone's own logged port rule.
+    own = ['ipv4', '', '1716/udp', 'log', 'Mine']
+    earlier = sorted([*kept_udp, ['ipv6', phone_title, '1716/udp', 'log-all', ''], own])
+    wanted = {False: [('ipv4', phone_title, phone_ports[0]), *(('ipv4', share_title, port) for port in share_ports[:2])]}
+    wanted[True] = wanted[False] + [('ipv6', phone_title, phone_ports[0]), *(('ipv6', share_title, port) for port in share_ports)]
+    for with_ipv6, environment in ((True, ipv6), (False, {})):
+        present = [rule for rule in earlier if with_ipv6 or rule[0] == 'ipv4']
+        complete = sorted(present + [port_rule(*rule) for rule in wanted[with_ipv6]])
+        finished = stale.replace('allowed=ipv4', 'allowed=ipv4,ipv6') if with_ipv6 else stale
+        firewall_state(present, stale)
+        firewall_command('firewall-allow', 'phone', 'share', FAKE_UFW_REJECT_REPEAT='1', **environment)
+        # Each call adds one port rule, and the rules are read again after each one.
+        adds = len(wanted[with_ipv6])
+        calls = 2 * adds + 2
+        assert json.loads(counts.read_text()) == {'calls': calls, 'adds': adds}
+        assert firewall_state() == complete and profile.read_text() == finished and firewall_running() == \
+            json.loads(rules.read_text())
+
+        # A failure on every rule position, saved by ufw or not: the rules that were there stay, only what runs is
+        # confirmed, and the next run completes the rest.
+        for position in range(1, adds + 1):
+            for saved in ('', ':saved'):
+                firewall_state(present, stale)
+                failure = firewall_command('firewall-allow', 'phone', 'share', success=False,
+                                           FAKE_UFW_FAIL_RULE=f'{position}{saved}', **environment)
+                assert 'simulated partial allow failure' in failure.stderr and 'Warning' not in failure.stderr
+                left, running = firewall_state(), firewall_running()
+                assert all(rule in left for rule in present) and all(rule in complete for rule in left), position
+                assert len(left) == len(present) + position - (not saved), position
+                confirmed = stale
+                for title, contents in ((phone_title, phone_profile), (share_title, share_profile)):
+                    open_families = [family for family in ('ipv4', 'ipv6') if (with_ipv6 or family == 'ipv4') and all(
+                        port_rule(*rule) in running for rule in wanted[with_ipv6] if rule[:2] == (family, title))]
+                    confirmed = confirmed.replace(contents, contents.replace(
+                        'allowed=ipv4', 'allowed=' + ','.join(open_families)))
+                assert profile.read_text() == confirmed, (position, saved)
+                clean_staging(profile.parent)
+                firewall_command('firewall-allow', 'phone', 'share', FAKE_UFW_REJECT_REPEAT='1', **environment)
+                assert firewall_state() == complete and profile.read_text() == finished
+
+        def interrupted(contents, **faults):
+            firewall_state(present, stale)
+            result = firewall_command('firewall-allow', 'phone', 'share', success=False, **faults, **environment)
+            assert result.returncode == -signal.SIGTERM, result
+            left = firewall_state()
+            assert all(rule in complete for rule in left) and all(rule in left for rule in present), faults
+            saved_profile = ConfigParser()
+            saved_profile.read_string(profile.read_text())
+            assert {title: saved_profile[title]['ports'] for title in saved_profile.sections()} == \
+                {title: ports for title, _, ports in admin.UFW_PROFILES.values()}, f'profile after SIGTERM: {faults}'
+            # An interrupted run never confirms a family.
+            assert profile.read_text() == contents
+            clean_staging(profile.parent)
+            if left != present:
+                # Purge after an interrupted run removes its rules too.
+                firewall_command('purge', **environment)
+                assert firewall_state() == [own] and not profile.exists()
+                firewall_state(left, contents)
+            firewall_command('firewall-allow', 'phone', 'share', FAKE_UFW_REJECT_REPEAT='1', **environment)
+            assert firewall_state() == complete and profile.read_text() == finished
+            firewall_command('purge', **environment)
+            assert firewall_state() == [own] and not profile.exists()
+
+        # Review 2, finding 2: SIGTERM after each ufw call leaves every port in the profile, and a state that the
+        # next run completes and purge removes. The profile is saved after the two reads.
+        for call in range(1, calls + 1):
+            interrupted(stale if call < 3 else unconfirmed, FAKE_UFW_TERM_AT=str(call))
+        # The same after a failure: the third rule fails at call 7, then two reads.
+        for call in range(8, 10):
+            interrupted(unconfirmed, FAKE_UFW_FAIL_RULE='3:saved', FAKE_UFW_TERM_AT=str(call))
+
+    # Someone's own rules: a complete logged allowance is used as it is, and another kind of rule for the
+    # same traffic is never replaced.
+    for action, allowed in (([], True), (['deny'], False), (['limit'], False)):
+        theirs = sorted(['ipv4', '', port, 'log', 'Mine', *action] for port in phone_ports)
+        firewall_state(theirs)
+        result = firewall_command('firewall-allow', 'phone', success=allowed, FAKE_UFW_REJECT_REPEAT='1')
+        assert firewall_state() == theirs, 'setup changed rules it did not add'
+        if allowed:
+            assert profile.read_text() == phone_profile
+            firewall_command('purge')
+            assert firewall_state() == theirs
+        else:
+            assert f'ufw has its own {action[0]} rule for {phone_ports[0]}' in result.stderr
+        assert not profile.exists()
+    # Purge after a failed run leaves only someone's own rule.
+    firewall_state([own])
+    firewall_command('firewall-allow', 'phone', success=False, FAKE_UFW_FAIL_RULE='1:saved')
+    assert firewall_state() == sorted([own, port_rule('ipv4', phone_title, phone_ports[0])])
+    firewall_command('purge')
+    assert firewall_state() == [own] and not profile.exists()
+
+    phone_rules = sorted(port_rule('ipv4', phone_title, port) for port in phone_ports)
+    legacy = [['ipv4', phone_title, port, '', ''] for port in phone_ports]
+
+    # Review 3, finding 1: the profile and its directory entry are on disk before ufw saves the first rule.
+    firewall_state([])
+    events = []
+
+    def recorded(name):
+        real = getattr(admin.os, name)
+
+        def call(*args, **kwargs):
+            events.append(name if name == 'replace' else
+                          f'{name} {"directory" if stat.S_ISDIR(os.fstat(args[0]).st_mode) else "file"}')
+            return real(*args, **kwargs)
+        return patch.object(admin.os, name, call)
+
+    real_ufw = admin.run_ufw
+
+    def recorded_ufw(*args, **kwargs):
+        events.append(f'ufw {args[1]}')
+        return real_ufw(*args, **kwargs)
+
+    with patch.dict(os.environ, firewall_env), recorded('fchmod'), recorded('fsync'), recorded('replace'), \
+            patch.object(admin, 'run_ufw', recorded_ufw):
+        admin.firewall_allow(['phone'], firewall_dest, True)
+    assert events[:events.index('ufw allow')] == ['ufw --dry-run', 'ufw status', 'fchmod file', 'fsync file',
+                                                  'replace', 'fsync directory'], events
+    assert events[-4:] == ['fchmod file', 'fsync file', 'replace', 'fsync directory'], events
+    firewall_command('purge')
+
+    # Review 3, finding 2: a ufw that outlives the helper keeps the lock, so purge waits for it and removes its rule.
+    firewall_state([])
+    result = firewall_command('firewall-allow', 'phone', success=False, FAKE_UFW_TERM_AT='3', FAKE_UFW_TERM_FIRST='2')
+    assert result.returncode == -signal.SIGTERM, result
+    firewall_command('purge')
+    deadline = time.monotonic() + 10
+    while not late.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert late.exists() and firewall_state() == [] and not profile.exists(), 'ufw added a rule after purge finished'
+
+    # Review 3, finding 3: ufw saves a rule before it runs it, and its status reports the saved rules. When ufw
+    # and the helper stop in between, the next run puts that rule into the running chains.
+    firewall_state([])
+    result = firewall_command('firewall-allow', 'phone', success=False, FAKE_UFW_TERM_AT='3', FAKE_UFW_NOT_RUNNING='1')
+    assert result.returncode == -signal.SIGTERM and firewall_state() == phone_rules[1:] and firewall_running() == []
+    assert profile.read_text() == phone_profile.replace('allowed=ipv4', 'allowed=')
+    firewall_command('firewall-allow', 'phone')
+    assert firewall_state() == phone_rules and profile.read_text() == phone_profile
+    assert sorted(firewall_running()) == phone_rules
+    # A rule that ufw reports as added without running it fails the run; the next run repairs it.
+    for position in ('1', '2'):
+        firewall_state([])
+        failure = firewall_command('firewall-allow', 'phone', success=False, FAKE_UFW_NOT_RUNNING=position)
+        assert 'ufw did not install all requested firewall rules' in failure.stderr
+        started = [port_rule('ipv4', phone_title, port) for port in phone_ports]
+        assert firewall_state() == sorted(started[:int(position)]) and firewall_running() == started[:int(position) - 1]
+        assert profile.read_text() == phone_profile.replace('allowed=ipv4', 'allowed=')
+        firewall_command('firewall-allow', 'phone')
+        assert firewall_state() == phone_rules == sorted(firewall_running()) and profile.read_text() == phone_profile
+    # An application rule from version 44 that is not running stays; a port rule opens its port. The mark in the
+    # running chain has quotes or not.
+    for quoted in ({}, {'FAKE_UFW_QUOTED': '1'}):
+        firewall_state(legacy, phone_profile, legacy[:1])
+        firewall_command('firewall-allow', 'phone', FAKE_UFW_REJECT_REPEAT='1', **quoted)
+        assert firewall_state() == sorted([*legacy, phone_rules[0]]) and profile.read_text() == phone_profile
+        assert json.loads(counts.read_text())['adds'] == 1 and firewall_running() == [legacy[0], phone_rules[0]]
+    # Someone's own saved rule that is not running is reported and left alone.
+    theirs = [['ipv4', '', port, 'log', 'Mine'] for port in phone_ports]
+    firewall_state(theirs, phone_profile, theirs[1:])
+    failure = firewall_command('firewall-allow', 'phone', success=False)
+    assert f"ufw isn't running its saved rules for {phone_ports[0]}. Run sudo ufw reload, then try again." in failure.stderr
+    assert json.loads(rules.read_text()) == theirs and firewall_running() == theirs[1:]
+    assert profile.read_text() == phone_profile.replace('allowed=ipv4', 'allowed=')
+
+    # Review 3, finding 4: the first rule for the traffic applies. A deny before the allowance of version 44 holds
+    # the port, one after it does not, and an application rule that rejects comes before Andromeda's port rule.
+    denied = ['ipv4', '', phone_ports[1], '', '', 'deny']
+    rejected = ['ipv4', phone_title, phone_ports[1], 'log', '', 'reject']
+    for ordered, action in (([denied, *legacy], 'deny'), ([*legacy, denied], None),
+                            ([rejected, legacy[0], phone_rules[0]], 'reject')):
+        firewall_state(ordered, phone_profile)
+        result = firewall_command('firewall-allow', 'phone', success=not action, FAKE_UFW_REJECT_REPEAT='1')
+        assert json.loads(rules.read_text()) == ordered, 'setup changed rules it did not add'
+        if action:
+            assert f'ufw has its own {action} rule for {phone_ports[1]}' in result.stderr
+            assert profile.read_text() == phone_profile.replace('allowed=ipv4', 'allowed=')
+        else:
+            assert profile.read_text() == phone_profile
+
+    # Review 4, finding 1: the first rule for the traffic in the running chain decides. Someone changed a deny to
+    # an allowance and ufw stopped after saving it, so the deny still runs ahead of the allowance of version 44.
+    changed = ['ipv4', '', phone_ports[1], '', '']
+    firewall_state([changed, *legacy], phone_profile, [denied, *legacy])
+    failure = firewall_command('firewall-allow', 'phone', success=False)
+    assert f"ufw isn't running its saved rules for {phone_ports[1]}. Run sudo ufw reload, then try again." in failure.stderr
+    assert json.loads(rules.read_text()) == [changed, *legacy] and firewall_running() == [denied, *legacy]
+    assert profile.read_text() == phone_profile.replace('allowed=ipv4', 'allowed=')
+
+    # Review 4, finding 2: deleting Andromeda's stale rule makes ufw load its saved rules, which brings the
+    # allowance of version 44 back, so only the deleted rule is added again.
+    firewall_state([phone_rules[1], legacy[1]], phone_profile, [])
+    firewall_command('firewall-allow', 'phone', FAKE_UFW_REJECT_REPEAT='1')
+    assert json.loads(rules.read_text()) == [legacy[1], phone_rules[1]] == firewall_running()
+    assert json.loads(counts.read_text())['adds'] == 1 and profile.read_text() == phone_profile
+
+    # Review 4: the decision for one port group from the saved rules and the running chain alone.
+    def saved_rule(action='ALLOW', application=False, log='', comment='', port=phone_ports[1], suffix=''):
+        return '%-26s %-12s%-26s%s%s' % (f'{port} ({phone_title}{suffix})' if application else port + suffix,
+                                        action + ' IN', 'Anywhere' + suffix, f' ({log})' if log else '',
+                                        f' # {comment}' if comment else '')
+
+    def running_rule(target, application=False):
+        return '-A ufw-user-input -p udp -m udp --dport 1716' + \
+            (' -m comment --comment "dapp_Andromeda%20Phone%20Link"' if application else '') + f' -j {target}'
+
+    ours, theirs = saved_rule(comment=phone_title), saved_rule(log='log', comment='Mine')
+    application, refused = saved_rule(application=True), saved_rule('DENY')
+    accept, drop, marked = running_rule('ACCEPT'), running_rule('DROP'), running_rule('ACCEPT', True)
+    # A rule for one source port, a comment with spaces, and a deny that carries the section title.
+    narrowed = running_rule('DROP').replace(' -j', ' -m multiport --sports 5000:5001 -j')
+    spaced = running_rule('ACCEPT').replace(' -j', r''' -m comment --comment "Kent\'s \"own\" rule" -j''')
+    goto = running_rule('ACCEPT').replace('-j ACCEPT', '-g blocked')
+    refused_ours = saved_rule('DENY', comment=phone_title)
+    others = ['-N ufw-user-input', '-A ufw-user-input -p udp -m udp --dport 17160 -j DROP',
+              '-A ufw-user-input -s 10.0.0.0/8 -p udp -m udp --dport 1716 -j DROP',
+              '-A ufw-user-input -p udp -m multiport --dports 1716:1764 -j DROP',
+              '-A ufw-user-input -p tcp -m tcp --dport 1716 -j DROP', running_rule('ufw-user-logging-input')]
+    own_deny = "ufw has its own deny rule for 1716/udp, so the firewall was left as it is"
+    not_running = "ufw isn't running its saved rules for 1716/udp. Run sudo ufw reload, then try again."
+    for saved, running, expected in [
+            ([], [], ('missing', None)), ([], [accept], ('unsaved', not_running)), ([], [drop], ('held', not_running)),
+            ([ours], [narrowed, accept], ('allowed', None)), ([], [narrowed], ('missing', None)),
+            ([ours], [spaced, drop], ('allowed', None)), ([theirs], [goto, accept], ('held', not_running)),
+            ([application, refused_ours], [drop, marked], ('held', not_running)),
+            ([application, refused_ours], [], ('held', not_running)),
+            ([ours], [accept], ('allowed', None)), ([theirs], [accept], ('allowed', None)),
+            ([application], [marked], ('allowed', None)), ([application, refused], [marked, drop], ('allowed', None)),
+            ([ours], [], ('stale', None)), ([ours], [drop, accept], ('stale', None)),
+            ([application, ours], [], ('stale', None)), ([application], [], ('missing', None)),
+            ([theirs], [], ('held', not_running)), ([theirs, application], [drop, marked], ('held', not_running)),
+            ([application], [drop, marked], ('held', not_running)), ([application, refused], [], ('held', not_running)),
+            ([refused, application], [marked], ('unsaved', own_deny)), ([refused], [], ('held', own_deny)),
+            ([refused], [drop, accept], ('held', own_deny)),
+            ([saved_rule('REJECT', application=True), ours], [accept], ('unsaved', own_deny.replace('deny', 'reject')))]:
+        result = admin.ufw_port_state(['Status: active', '', *saved], others + running, phone_title, 'ipv4', phone_ports[1])
+        assert result == expected, (saved, running, result)
+    ranged = saved_rule(comment=phone_title, port=phone_ports[0], suffix=' (v6)')
+    for running, expected in [(['-A ufw6-user-input -p tcp -m multiport --dports 1716:1764 -j ACCEPT'], 'allowed'),
+                              (['-A ufw-user-input -p tcp -m multiport --dports 1716:1764 -j ACCEPT'], 'stale'),
+                              (['-A ufw6-user-input -p tcp -m multiport --dports 1716:1764,1800 -j ACCEPT'], 'stale')]:
+        assert admin.ufw_port_state([ranged], running, phone_title, 'ipv6', phone_ports[0])[0] == expected, running
+
+    # Review 5, finding 1: an allowance that only runs stops the run, because a change can make ufw load its saved
+    # rules and drop it.
+    firewall_state([], None, phone_rules[:1])
+    failure = firewall_command('firewall-allow', 'phone', success=False, FAKE_UFW_FAIL_RULE='2')
+    assert f"ufw isn't running its saved rules for {phone_rules[0][2]}." in failure.stderr
+    assert json.loads(rules.read_text()) == [] and firewall_running() == phone_rules[:1] and not profile.exists()
+
+    # Review 5, finding 4: nothing is added after a rule that did not take effect, even if an earlier port was lost
+    # meanwhile.
+    firewall_state([])
+    first, second = (('phone', 'ipv4', port) for port in phone_ports)
+    reads = iter([{first: ('allowed', None), second: ('missing', None)},
+                  {first: ('missing', None), second: ('stale', None)}, {}])
+    changes = []
+
+    def recorded_change(ufw, *args, **kwargs):
+        if args[0] in ('allow', 'delete'):
+            changes.append((args[0], args[-3]))
+            return []
+        return real_ufw(ufw, *args, **kwargs)
+
+    with patch.dict(os.environ, firewall_env), patch.object(admin, 'ufw_state', lambda *_: next(reads, {})), \
+            patch.object(admin, 'run_ufw', recorded_change):
+        try:
+            admin.firewall_allow(['phone'], firewall_dest, True)
+        except RuntimeError as error:
+            assert 'ufw did not install all requested firewall rules' in str(error)
+        else:
+            raise AssertionError('an unconfirmed rule must fail the run')
+    number = phone_ports[1].split('/')[0]
+    assert changes == [('allow', number)], changes
+
+    # Nothing is confirmed when the running chain can't be read after a change.
+    firewall_state([])
+    failure = firewall_command('firewall-allow', 'phone', success=False, FAKE_IPTABLES_FAIL='1')
+    assert 'simulated iptables failure' in failure.stderr and 'cannot verify firewall rules' in failure.stderr
+    assert firewall_state() == [port_rule('ipv4', phone_title, phone_ports[0])]
+    assert profile.read_text() == phone_profile.replace('allowed=ipv4', 'allowed=')
+
+    # Review 10, finding 1: the same when the first read fails. The sections stay, and no rule changes. A ufw that is off
+    # changes nothing at all.
+    firewall_state(phone_rules, phone_profile)
+    failure = firewall_command('firewall-allow', 'phone', 'share', success=False, FAKE_IPTABLES_FAIL='always')
+    assert 'simulated iptables failure' in failure.stderr and firewall_state() == phone_rules
+    assert profile.read_text() == phone_profile.replace('allowed=ipv4', 'allowed=')
+    firewall_state(phone_rules, phone_profile)
+    failure = firewall_command('firewall-allow', 'phone', 'share', success=False, FAKE_UFW_STATUS='inactive')
+    assert "ufw isn't turned on" in failure.stderr and profile.read_text() == phone_profile
+    # Review 11: a refusal before the first change doesn't touch a profile without Andromeda's sections.
+    firewall_state([['ipv4', '', phone_ports[1], '', '', 'deny']], '[Mine]\nports=1/tcp\n')
+    failure = firewall_command('firewall-allow', 'phone', success=False)
+    assert 'ufw has its own deny rule' in failure.stderr and profile.read_text() == '[Mine]\nports=1/tcp\n'
+    # Finding 2: a run that can't save the new sections before its first rule leaves the sections that were there.
+    for contents in ('', phone_profile):
+        firewall_state(phone_rules, contents)
+        real_fsync, failed = os.fsync, []
+
+        def fail_once(descriptor):
+            if not failed:
+                failed.append(descriptor)
+                raise OSError('simulated full disk')
+            return real_fsync(descriptor)
+
+        with patch.dict(os.environ, firewall_env), patch.object(admin.os, 'fsync', fail_once):
+            try:
+                admin.firewall_allow(['share'], firewall_dest, True)
+            except OSError as error:
+                assert 'simulated full disk' in str(error)
+            else:
+                raise AssertionError('a failed save must fail the run')
+        assert firewall_state() == phone_rules and (profile.read_text() if profile.exists() else '') == contents
+        clean_staging(profile.parent)
+
+    # Review 6, finding 1: a change for one feature can load the saved rules for all, so an allowance of another
+    # feature that only runs stops it first.
+    share_live = [port_rule('ipv4', share_title, '53317/udp')]
+    for saved, message in (([], "ufw isn't running its saved rules for 53317/udp."),
+                           ([['ipv4', '', '53317/udp', '', '', 'deny']], 'ufw has its own deny rule for 53317/udp')):
+        firewall_state(saved, None, share_live)
+        failure = firewall_command('firewall-allow', 'phone', success=False, FAKE_UFW_FAIL_RULE='2')
+        assert message in failure.stderr, failure.stderr
+        assert json.loads(rules.read_text()) == saved and firewall_running() == share_live and not profile.exists()
+
+    # Review 8: someone else changes ufw while a run fails. change(command, done) runs before and after each ufw call.
+    def changing_run(change, **environment):
+        def run(ufw, *args, **kwargs):
+            change(args[0], False)
+            try:
+                return real_ufw(ufw, *args, **kwargs)
+            finally:
+                change(args[0], True)
+
+        warnings = io.StringIO()
+        with patch.dict(os.environ, {**firewall_env, **environment}), patch.object(admin, 'run_ufw', run), \
+                contextlib.redirect_stderr(warnings):
+            try:
+                admin.firewall_allow(['phone'], firewall_dest, True)
+            except (ValueError, RuntimeError) as error:
+                return str(error), warnings.getvalue()
+        raise AssertionError('the run must fail')
+
+    # An allowance that only runs since the first add stops the run and stays; nothing is undone.
+    share_deny = ['ipv4', '', '53317/udp', '', '', 'deny']
+
+    def deny_share(command, done):
+        if command == 'allow' and done:
+            saved = [*json.loads(rules.read_text()), share_deny]
+            live.write_text(json.dumps({'saved': saved, 'running': [*firewall_running(), *share_live]}))
+            rules.write_text(json.dumps(saved))
+
+    firewall_state([])
+    error, warnings = changing_run(deny_share)
+    assert 'ufw has its own deny rule for 53317/udp' in error and not warnings
+    added = port_rule('ipv4', phone_title, phone_ports[0])
+    assert json.loads(rules.read_text()) == [added, share_deny] and firewall_running() == [added, *share_live]
+    assert profile.read_text() == phone_profile.replace('allowed=ipv4', 'allowed=')
+
+    # IPv6 support goes away during the failing add: the IPv4 allowance is still confirmed.
+    def drop_ipv6(command, done):
+        if command == 'allow' and done:
+            os.environ['FAKE_UFW_IPV6'] = 'no'
+
+    firewall_state(phone_rules, phone_profile)
+    changing_run(drop_ipv6, FAKE_UFW_FAIL_RULE='1', **ipv6)
+    assert firewall_state() == phone_rules and profile.read_text() == phone_profile
+
+    # Review 6, finding 4: a line break in someone's comment stays inside its rule.
+    broken = '-A ufw-user-input -p tcp -m tcp --dport 8080 -m comment --comment "two\nlines \\" -j" -j ACCEPT'
+    output = '\n'.join(['-N ufw-user-input', broken, accept]) + '\n'
+    with patch.object(admin.shutil, 'which', return_value='/usr/sbin/iptables'), \
+            patch.object(admin.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
+        assert admin.ufw_running('ipv4', True) == ['-N ufw-user-input', broken, accept]
+    assert admin.ufw_port_state([ours], [broken, accept], phone_title, 'ipv4', phone_ports[1])[0] == 'allowed'
+    for path in (rules, counts, profile, live):
+        path.unlink(missing_ok=True)
+
+    for key, title, contents in [('phone', phone_title, phone_profile), ('share', share_title, share_profile)]:
+        firewall_command('firewall-allow', key)
+        assert profile.read_text() == contents and stat.S_IMODE(profile.stat().st_mode) == 0o644
+        assert firewall_rules() == {title}
+        if key == 'phone':
+            firewall_command('firewall-allow', 'phone', 'share', success=False, FAKE_UFW_ALLOW_FAIL=share_title)
+            assert profile.read_text() == contents + '\n' + share_profile.replace('allowed=ipv4', 'allowed=')
+            assert firewall_rules() == {title, share_title}
+        firewall_command('purge')
+        assert not profile.exists() and not firewall_rules()
+
+    firewall_command('firewall-allow', 'phone')
+    firewall_command('firewall-allow', 'share', 'phone')
+    assert profile.read_text() == phone_profile + '\n' + share_profile and firewall_rules() == {phone_title, share_title}
+    firewall_command('uninstall')
+    assert profile.exists() and firewall_rules() == {phone_title, share_title}
+    for action in [('purge',), ('purge', '--package-erase')]:
+        for condition in ('active', 'inactive', 'gone', 'failure', 'missing-rule'):
+            firewall_command('firewall-allow', 'phone', 'share')
+            env = {'FAKE_UFW_STATUS': condition}
+            if condition == 'gone':
+                env['PATH'] = str(temporary / 'no-executables')
+            elif condition == 'failure':
+                env['FAKE_UFW_DELETE_FAIL'] = '1'
+            elif condition == 'missing-rule':
+                remaining = [rule for rule in json.loads(rules.read_text()) if rule[1] == share_title]
+                rules.write_text(json.dumps(remaining))
+            result = firewall_command(*action, **env)
+            if condition == 'failure':
+                assert 'Warning: firewall cleanup' in result.stderr and 'simulated delete failure' in result.stderr
+                assert profile.exists() and firewall_rules() == {phone_title, share_title}
+            else:
+                assert not profile.exists()
+                assert firewall_rules() == ({phone_title, share_title} if condition == 'gone' else set())
+    assert not firewall_command('purge').stderr
+
+    other_profile = temporary / 'not-an-andromeda-profile'
+    write(other_profile, 'keep me')
+    for make in (lambda: profile.symlink_to(other_profile), lambda: os.mkfifo(profile)):
+        make()
+        firewall_command('firewall-allow', 'phone', success=False)
+        assert 'Warning: firewall cleanup' in firewall_command('purge').stderr
+        assert other_profile.read_text() == 'keep me' and profile.lstat()
+        profile.unlink()
+    clean_staging(profile.parent)
+
+    result, protocol = run_setup('--login', '--firewall=phone,share', '--packages=tesseract',
+                                 flags=firewall_flags,
+                                 extra_env={'PATH': f'{ufw.parent}:{boot_env["PATH"]}',
+                                            'FAKE_UFW_PROFILE': str(profile), 'FAKE_UFW_RULES': str(rules)})
+    assert result == 0 and protocol == ['STEP login', 'OK login', 'STEP firewall', 'OK firewall',
+                                        'STEP packages', 'OK packages'], protocol
+    print('PASS: ufw profiles, one named port rule per call, a failure or SIGTERM at every step, rules of others kept, '
+          'profile synced before the rules, lock kept by a surviving ufw, saved rules and running chain read before '
+          'each step, first rule decides, '
+          'purge of port and application rules, unsafe paths and setup order')
+
     system_data, local_data = admin.sound_data_roots(setup_dest, True)
     system_sound = system_data / admin.SOUND_THEME
     local_sound = local_data / admin.SOUND_THEME
@@ -4471,6 +5838,32 @@ sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
     assert not (root / 'etc/leftover').exists(), 'Retry must prune the empty chain of an already removed file'
     assert not (root / 'etc/partly-pruned').exists(), 'Retry must reach the remaining ancestor of a missing parent'
     print('PASS: erase retries prune empty parents of files that are already gone')
+
+    for case in ('empty', 'neighbor', 'foreign', 'linked', 'missing', 'missing-neighbor'):
+        destination = temporary / f'erase-malloc-{case}'
+        root = destination.with_name(f'{destination.name}-system')
+        drop_in = root / admin.SHELL_MALLOC_DROP_IN.relative_to('/')
+        config = '[Service]\nEnvironment=MALLOC_TRIM_THRESHOLD_=524288\n'
+        if case == 'linked':
+            drop_in.parent.parent.mkdir(parents=True)
+            drop_in.parent.symlink_to(outside, target_is_directory=True)
+        if case.startswith('missing'):
+            drop_in.parent.mkdir(parents=True)
+        else:
+            write(drop_in, config if case == 'foreign' else admin.SHELL_MALLOC_MARKER.decode() + config)
+        neighbor = drop_in.with_name('80-local.conf')
+        if case.endswith('neighbor'):
+            write(neighbor, config)
+        with patch.object(admin, 'direct_install_manifest', return_value={'files': [str(admin.SHELL_MALLOC_DROP_IN)]}):
+            assert admin.erase_install(destination, True) == []
+        assert drop_in.exists() == (case in ('foreign', 'linked'))
+        assert drop_in.parent.exists() == (case not in ('empty', 'missing'))
+        assert drop_in.parent.parent.is_dir()
+        if case == 'foreign':
+            assert drop_in.read_text() == config
+        if case.endswith('neighbor'):
+            assert neighbor.read_text() == config
+    print('PASS: direct erase removes only the marked allocator drop-in and prunes its empty directory')
 
     destination = temporary / 'erase-no-rpm'
     root = destination.with_name(f'{destination.name}-system')

@@ -76,9 +76,12 @@ meson.add_install_script(python, '-I', files('packaging/wallpaper-calendar.py'),
 
 systemd = dependency('systemd', required: false)
 systemd_system_dir = '/usr/lib/systemd/system'
+systemd_user_dir = get_option('prefix') / 'lib/systemd/user'
 if systemd.found()
   systemd_system_dir = systemd.get_variable(pkgconfig: 'systemdsystemunitdir',
     default_value: systemd_system_dir)
+  systemd_user_dir = systemd.get_variable(pkgconfig: 'systemduserunitdir',
+    default_value: systemd_user_dir)
 endif
 configure_file(input: 'data/systemd/andromeda-wallpaper.service.in',
   output: 'andromeda-wallpaper.service',
@@ -87,6 +90,12 @@ configure_file(input: 'data/systemd/andromeda-wallpaper.service.in',
   install_dir: systemd_system_dir, install_mode: 'rw-r--r--')
 install_symlink('andromeda-wallpaper.service', pointing_to: '../andromeda-wallpaper.service',
   install_dir: systemd_system_dir / 'graphical.target.wants')
+
+allocator_drop_in = []
+if get_option('system-malloc-drop-in')
+  meson.add_install_script(python, '-I', files('packaging/install-malloc-drop-in.py'))
+  allocator_drop_in = ['/usr/lib/systemd/user/org.gnome.Shell@.service.d/50-andromeda-malloc.conf']
+endif
 
 install_data('data/gnome-background-properties/andromeda.xml',
   install_dir: datadir / 'gnome-background-properties', install_mode: 'rw-r--r--')
@@ -179,22 +188,6 @@ install_data('helper/andromeda-admin', install_dir: helper_dir,
   install_mode: 'rwxr-xr-x')
 install_data('helper/andromeda-update', install_dir: '/usr/libexec/andromeda',
   install_mode: 'rwxr-xr-x')
-promotion_dir = '/usr/libexec/andromeda'
-install_data('tools/promote.sh', install_dir: promotion_dir, install_mode: 'rwxr-xr-x')
-install_data('tools/promote.py', 'tools/release-notes.py', 'tools/promotion-notify.js',
-  install_dir: promotion_dir, install_mode: 'rw-r--r--')
-install_data('data/org.gnome.Andromeda.Promotion.desktop', install_dir: datadir / 'applications')
-install_data('data/dbus-1/services/org.gnome.Andromeda.Promotion.service',
-  install_dir: datadir / 'dbus-1/services')
-systemd_user_dir = get_option('prefix') / 'lib/systemd/user'
-if systemd.found()
-  systemd_user_dir = systemd.get_variable(pkgconfig: 'systemduserunitdir',
-    default_value: systemd_user_dir)
-endif
-foreach unit : ['andromeda-promote.service', 'andromeda-promote.timer']
-  configure_file(input: 'data/systemd/user/' + unit + '.in', output: unit,
-    configuration: {'PROMOTEDIR': promotion_dir}, install_dir: systemd_user_dir, install_mode: 'rw-r--r--')
-endforeach
 install_data('helper/andromeda-wifi-direct', 'helper/andromeda-wifi-direct-access',
   install_dir: wifi_direct_dir, install_mode: 'rwxr-xr-x')
 install_data('helper/49-andromeda-wifi-direct.rules', install_dir: wifi_direct_dir,
@@ -287,5 +280,14 @@ endif
 meson.add_install_script(python, '-I', files('packaging/install-manifest.py'),
   helper_dir, '--tree', extension_dir, '--tree', datadir / 'sounds/andromeda-os',
   installed_cursors, shared_install_sources,
-  wallpaper_xml, '--firefox-source', firefox_policy_source,
+  wallpaper_xml, allocator_drop_in, '--firefox-source', firefox_policy_source,
+  '--retired', extension_dir / 'lib/promotionPreferences.js',
+  '--retired', '/usr/libexec/andromeda/promote.sh',
+  '--retired', '/usr/libexec/andromeda/promote.py',
+  '--retired', '/usr/libexec/andromeda/release-notes.py',
+  '--retired', '/usr/libexec/andromeda/promotion-notify.js',
+  '--retired', datadir / 'applications/org.gnome.Andromeda.Promotion.desktop',
+  '--retired', datadir / 'dbus-1/services/org.gnome.Andromeda.Promotion.service',
+  '--retired', systemd_user_dir / 'andromeda-promote.service',
+  '--retired', systemd_user_dir / 'andromeda-promote.timer',
   skip_if_destdir: true)

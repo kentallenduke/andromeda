@@ -102,8 +102,9 @@ horizontally on the monitor (amended 2026-11-08).
 | Keyboard backlight | bottom center | pill radius 48, padding 8 6; icon 22px with padding 0 10 then one segment per level: 52×40, margin 0 2, radius 4, first segment 28 on its outer corners, last segment 28 on its outer corners; filled = accent, empty = tile |
 | Generic | bottom center | 56 tall pill, radius 28, padding 0 24 0 8, spacing 12: 40 accent circle with the 20px icon in onPrimary, then the label 14px weight 600. No label → just the circle with padding 0 8 |
 
-Muted volume (icon `audio-volume-muted-*` or level 0): fill and thumb keep the accent; the
-24px icon shows the muted glyph (it's the given icon).
+Muted volume (icon `audio-volume-muted-*` or level 0): the 24px icon shows the muted glyph (it's the
+given icon). The meter keeps its level in gray (spec 01, "A muted volume slider keeps its level",
+2026-12-15; the fill and thumb kept the accent before).
 
 ## Probe
 In `tools/probe/probe-ext/extension.js` add an OSD step: call
@@ -240,3 +241,26 @@ Rev 4 follow-ups (known limits, not regressions): Quick Share's D-Bus `OpenSetti
 open on a secondary monitor keeps the secondary anchor (as base); a Media chip Audio shortcut still waiting for the
 bar slide isn't cancelled when the chip is destroyed; the probe's first-frame sample uses the next stage paint
 (could be a warm-up frame) and skips the Audio check when no output menu exists.
+
+## Rev 5 — media keys with nothing playing (user, 2026-12-15: option A)
+
+With no MPRIS player, gnome-settings-daemon answers a media key with `ShowOSD` and only the icon
+`action-unavailable-symbolic`, which the generic OSD drew as a bare prohibition sign. It looked like an error.
+Mockups: https://claude.ai/artifact/TmYpn5KkTLqQDVL66qYT9J (A picked; B a gray key without words and C an
+"Open <last player>" button not taken).
+
+- `showAll` with that icon, no label and no level becomes the normal generic pill: the pressed key's icon in the
+  accent circle and the label "Nothing playing" (the Now Playing widget's words). Same size, place and timing.
+- The request doesn't name the key. `OsdFeature` listens to `global.display` `accelerator-activated` and compares the
+  action with `get_keybinding_action(keycode, 0 or Control)` for the fixed media keycodes in `lib/mediaKeys.js`: play
+  `media-playback-start`, pause `media-playback-pause`, next / previous `media-skip-forward` / `-backward`, stop
+  `media-playback-stop`, fast forward / rewind `media-seek-forward` / `-backward` (all `-symbolic`).
+- Any other shortcut clears the remembered key, so a media action on a custom shortcut shows `audio-x-generic-symbolic`.
+- Requests with a label or a level, per-monitor `show()` and other icons are unchanged.
+
+Known limits: another extension calling `showAll` with the same bare icon gets the same text. Two different media
+keys pressed before the first request arrives both show the last key's icon. With "On-screen
+displays" off, GNOME's own OSD still shows its icon.
+
+Probe (`osds`): grab play, next, previous, Ctrl+next and one other shortcut, press each on a virtual keyboard, send the request and
+check the icon and label on every monitor.

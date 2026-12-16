@@ -421,8 +421,8 @@ class SetupDialog extends ModalDialog.ModalDialog {
         const needsAttention = rows.some(({state}) => state !== 'ok');
         if (cannotContinue) {
             const note = blocked.gnome && blocked.packages
-                ? "Setup can't continue unless GNOME 50 or 51 is running and the missing packages are installed."
-                : blocked.gnome ? "Setup can't continue unless GNOME 50 or 51 is running."
+                ? "Setup can't continue unless GNOME 51 or later is running and the missing packages are installed."
+                : blocked.gnome ? "Setup can't continue unless GNOME 51 or later is running."
                     : "Setup can't continue until the missing packages are installed.";
             this._body.add_child(label(note, 'andromeda-test-note andromeda-test-note-bad'));
         } else if (needsAttention) {

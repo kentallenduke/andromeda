@@ -20,7 +20,9 @@ export async function soundToggles(ext, check, {featureReady, log}) {
     const settings = ext.stateObj._settings;
     const sound = new Gio.Settings({schema_id: 'org.gnome.desktop.sound'});
     const banners = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
-    const keys = ['notification-sounds-enabled', 'dialog-sounds-enabled'];
+    const volumeKey = 'volume-sound-enabled';
+    const volumeEvent = 'audio-volume-change';
+    const keys = ['notification-sounds-enabled', 'dialog-sounds-enabled', volumeKey];
     const saved = keys.map(key => settings.get_value(key));
     const savedEvents = sound.get_value('event-sounds'), savedBanners = banners.get_value('show-banners');
     const savedBannerBlock = Main.messageTray.bannerBlocked;
@@ -35,6 +37,7 @@ export async function soundToggles(ext, check, {featureReady, log}) {
     const calls = [];
     const details = () => ({theme: sound.get_string('theme-name'),
         paths: Object.fromEntries(names.map(name => [name, themeSoundPath(name)])),
+        volume: String(themeSoundPath(volumeEvent)),
         calls: calls.map(({name, file}) => ({name, file}))});
     const report = check;
     check = (label, passed) => report(label, passed, details(), true);
@@ -46,8 +49,14 @@ export async function soundToggles(ext, check, {featureReady, log}) {
     let source, alerts, lastSound;
     try {
         await syncBundledSoundTheme(ext.path, {systemData: []});
+        await featureReady(ext, 'sound-theme');
+        settings.set_boolean(volumeKey, true);
         selectTheme('andromeda-os');
         check('sound-events: Andromeda OS keeps muted events silent', themeSoundPath('completion-rotation') === DISABLED);
+        settings.set_boolean(volumeKey, false);
+        check('sound-toggles: live volume key disables the volume change event', themeSoundPath(volumeEvent) === DISABLED);
+        settings.set_boolean(volumeKey, true);
+        check('sound-toggles: live volume key restores the volume change sound', typeof themeSoundPath(volumeEvent) === 'string');
         player.play_from_file = (file, _description, token) => calls.push({file: file.get_path(), token});
         player.play_from_theme = (name, _description, token) => calls.push({name, token});
         // Banner requests still reach the alert hook; avoid showing fixture UI.

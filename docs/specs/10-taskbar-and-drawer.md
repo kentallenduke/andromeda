@@ -115,7 +115,7 @@ Token names below are Material roles from features/dynamicColor.js for the curre
 - **Divider**: a vertical line 3 wide × 21 tall with round caps and `outline` fill. Measured spacing: the launcher pill's right edge to the
   line's center is 24; the line's center to the first app icon's visible left edge is 28.
 - **App icons**: icon drawn at 40 (44 × 0.92) inside a 48×48 button. Side margins are 8 dp each (12 − (48 − 40) / 2), for 64 dp
-  between centers. Hover/pressed uses `onSurface` at 8/12% on the 48×48 button, radius 8.
+  between centers. ~~Hover/pressed uses `onSurface` at 8/12% on the 48×48 button, radius 8.~~ No fill since spec 130.
 - **Running indicator**: a line 12×2, radius 1, centered, 4 below the icon's bottom edge,
   `tertiary`. An app whose windows are all minimized shows a 6×2 line in `outline` instead.
   There is no separate focused-app style (drop part 1's 12-wide focused dot).
@@ -265,8 +265,12 @@ and [apps container](https://android.googlesource.com/platform/packages/apps/Lau
    pinned apps in favorites order, then running non-pinned apps in the order they started
    running (first seen running by the feature; at enable/rebuild, seed from `get_running()`
    once). An app that stops running leaves the list; if it starts again it goes to the end.
-   Pinning/unpinning and drag-to-reorder behave as before. Minimize, unminimize, focus and
-   workspace switches never change the order.
+   Taskbar, launcher and Files pinning, unpinning and reordering update the stored `favorite-apps` list
+   in one write. Missing apps and apps hidden by parental controls keep their stored pins.
+   A pin goes directly before the next visible favorite or directly after the last one.
+   Undo applies to the current list, preserving other entries and restoring an unpinned app to its
+   original slot when its neighbors are still there. Minimize, unminimize, focus and workspace
+   switches never change the order.
 2. **Lighter drawer scrim.** The user asked to reduce the earlier **64%** dark / **32%**
    light scrim. Use **black 32%** in dark and **black 20%** in light.
 3. **No overview at login when the taskbar is on.** GNOME 51 opens the overview after login
@@ -560,6 +564,7 @@ Tab was moving focus all along: St doesn't paint an inset shadow on a transparen
 
 ## *Rev 19* Drawer button glyph (user choice 2026-11-06)
 The launcher pill shows a 3×3 dot grid (`icons/apps-grid-symbolic.svg`, 24 px, our own) instead of the ring, colored like the ring was: onSurfaceVariant at rest, onPrimary when open.
+Replaced on 2026-12-13 by three dots and a lens (`icons/apps-search-symbolic.svg`), spec 91 Rev 3.
 
 ## *Rev 20* Type in overview to search (user request 2026-11-06)
 

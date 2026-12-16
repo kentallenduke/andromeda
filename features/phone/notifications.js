@@ -233,6 +233,7 @@ export class PhoneNotifications {
     _overrideLinkActivation(notification) {
         const feature = this;
         const original = notification.activate;
+        // stock: ui/messageTray.js Notification
         notification.activate = function activate() {
             if (feature._active && this.activate === activate && isUserSession(Main.sessionMode)) {
                 if (feature._expandLinkStack(this))

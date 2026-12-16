@@ -37,7 +37,7 @@ const clutter = {EVENT_PROPAGATE: 0, EVENT_STOP: 1, EventType: {BUTTON_PRESS: 2,
 const Feature = new Function('Main', 'PopupMenu', 'InjectionManager', 'Clutter', 'watchPanelMenuManagers', 'global',
     source.slice(source.indexOf('export class')).replace('export class', 'return class'))(
     main, {PopupDummyMenu: DummyMenu}, InjectionManager, clutter, watchPanelMenuManagers, {stage});
-function manager(legacy = false) {
+function manager() {
     const menus = [];
     const result = {activeMenu: null, enters: 0, changes: 0, menus,
         _findMenuForSource(source) {
@@ -55,7 +55,7 @@ function manager(legacy = false) {
             this.activeMenu = menu;
             menu.isOpen = true;
         }};
-    result[legacy ? '_onMenuSourceEnter' : '_checkHoveredMenu'] = () => result.enters++;
+    result._checkHoveredMenu = () => result.enters++;
     return result;
 }
 function menu(owner, dummy = false) {
@@ -152,7 +152,6 @@ primary._changeMenu(qs);
 picked = action.sourceActor;
 assert(feature._switchOnPress(press) === clutter.EVENT_PROPAGATE && !qs.isOpen && !action.isOpen && toggles === 1,
     'other action-only sources receive their original press after the old grab closes');
-const legacy = manager(true);
 primary._changeMenu(qs);
 picked = tray.sourceActor;
 let routed = null;
@@ -164,15 +163,11 @@ tray.sourceActor._andromedaPanelPress = event => {
 assert(feature._switchOnPress(press) === clutter.EVENT_STOP && routed === press && !tray.isOpen,
     'compound sources route the original press without opening their menu');
 delete tray.sourceActor._andromedaPanelPress;
-const removeLegacy = registerPanelMenuManager(legacy);
-legacy._onMenuSourceEnter({});
-assert(!legacy.enters, 'older source-enter callbacks use the same guard');
 const extraEnter = extra._checkHoveredMenu;
 unregister();
 assert(extra._checkHoveredMenu !== extraEnter && !feature._managers.has(extra), 'unregister restores an extra manager immediately');
 extraEnter({});
 assert(extra.enters === 1, 'a retained extra-manager wrapper delegates immediately after unregister');
-removeLegacy();
 feature.disable();
 assert(primary._checkHoveredMenu === originalEnter && primary._changeMenu === originalChange && !filters.size && !feature._managers.size,
     'disable restores methods and removes the filter');
@@ -192,7 +187,10 @@ print('panel menus: hover, one-click switches, extra managers, Activities, keybo
         copy() { return new ActorBox(this); }
     }
     let key, focused, hit;
-    const panel = {get_text_direction: () => 1};
+    class Panel {
+        get_text_direction() { return 1; }
+    }
+    const panel = new Panel();
     class Button {
         constructor(x) {
             this.allocation = new ActorBox({x1: 0, x2: 40, y1: 0, y2: 36});
@@ -221,10 +219,14 @@ print('panel menus: hover, one-click switches, extra managers, Activities, keybo
     panel._leftBox = group(936, clock);
     panel._centerBox = group(500);
     panel._rightBox = group(0, other, qsButton);
-    const PanelEdges = new Function('Main', 'Clutter', 'PanelMenu',
+    const signals = {connectObject() {}, disconnectObject() {}};
+    const edgeClutter = {...clutter, ActorBox, TextDirection: {RTL: 1}, KEY_Left: 1, KEY_Right: 2,
+        EventType: {KEY_PRESS: 1, KEY_RELEASE: 2}, ModifierType: {CONTROL_MASK: 4}, Text: class {}};
+    const PanelEdges = new Function('Main', 'Clutter', 'PanelMenu', 'InjectionManager', 'St', 'global', 'PanelEdgePick',
         edgeSource.slice(edgeSource.indexOf('export class PanelEdges')).replace('export class', 'return class'))(
-        {panel}, {ActorBox, TextDirection: {RTL: 1}, KEY_Left: 1, KEY_Right: 2}, {Button, ButtonBox: Button});
-    const edges = new PanelEdges();
+        {panel, layoutManager: signals, sessionMode: signals}, edgeClutter, {Button, ButtonBox: Button},
+        InjectionManager, {ThemeContext: {get_for_stage: () => signals}}, {stage}, class {});
+    const edges = new PanelEdges(signals);
     edges._groups = [panel._leftBox, panel._rightBox];
     edges._pickEffect = {enabled: true};
     edges._edges = [clock, qsButton].map(button => ({button, actor: {mapped: true, should_pick: () => true,
@@ -237,4 +239,30 @@ print('panel menus: hover, one-click switches, extra managers, Activities, keybo
     assert(edges._navigateRTL(qsButton) && focused === other, 'Right moves inward from the RTL quick settings button');
     key = 1;
     assert(edges._navigateRTL(other) && focused === qsButton, 'Left returns to the RTL quick settings button');
+
+    const handlers = new Map();
+    class MenuActor {
+        connectObject(name, handler, destroy, destroyed, owner) {
+            assert(name === 'captured-event::key' && destroy === 'destroy' && owner === edges, 'capture before stock');
+            handlers.set(this, handler);
+            this.destroy = () => { handlers.delete(this); destroyed(); };
+        }
+        disconnectObject(owner) {
+            assert(owner === edges && handlers.delete(this), 'disconnect only live popups');
+        }
+    }
+    Object.assign(panel, signals, {statusArea: {quickSettings: qsButton, dateMenu: clock},
+        contains: () => true, add_effect() {}, remove_effect() {}, remove_style_class_name() {}, queue_relayout() {}});
+    Object.assign(panel._leftBox, signals);
+    Object.assign(panel._rightBox, signals);
+    for (const button of [qsButton, clock]) {
+        button.menu = {actor: new MenuActor()};
+        button.get_text_direction = () => panel.get_text_direction();
+    }
+    edges._syncBarSize = edges._sync = () => {};
+    edges.enable();
+    assert(!handlers.size, 'Shell 51 uses its key controllers without a capture handler');
+    edges.disable();
+    assert(!handlers.size, 'teardown has no popup capture handlers to remove');
+    assert(!edgeSource.includes('captured-event::key'), 'RTL navigation uses Shell key controllers');
 }

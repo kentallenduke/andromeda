@@ -1,5 +1,6 @@
 // No display, Shell, D-Bus or settings writes: gjs -m tools/menu-owner-test.js
 import Gio from 'gi://Gio';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
@@ -60,6 +61,7 @@ class Actor {
     }
 }
 class BaseMenu {
+    open() {}
     constructor(sourceActor = null) {
         this.sourceActor = sourceActor;
         this.items = [];
@@ -110,8 +112,10 @@ const frame = (uuid, base = '/home/person/.local/share', file = 'extension.js') 
 let stack = '';
 let stacks = 0;
 class StackError { constructor() { this.stack = stack; stacks++; } }
-const api = new Function('Main', 'Panel', 'PopupMenu', 'Error', 'AXB35_POWER_UUID', `${plain(read('lib/menuOwner.js'))}
-    return {MenuOwner, isForeignMenu, callerUuid, PANEL_CLASSES};`)(Main, {Panel}, PopupMenu, StackError, companionUuid);
+const api = new Function('Main', 'Panel', 'PopupMenu', 'Error', 'AXB35_POWER_UUID', 'isDisposed', 'Clutter', 'St', 'PopupAnimation', `${plain(read('lib/menuOwner.js'))}
+    return {MenuOwner, hasMenuSource, isForeignMenu, callerUuid, PANEL_CLASSES};`)(Main, {Panel}, PopupMenu, StackError, companionUuid,
+    actor => actor.disposed, {EventType: {KEY_PRESS: 1, KEY_RELEASE: 2}}, {DirectionType: {TAB_FORWARD: 1}},
+    {NONE: 0, FADE: 2, FULL: -1});
 const {MenuOwner, isForeignMenu, callerUuid, PANEL_CLASSES} = api;
 for (const [trace, expected] of [
     [frame(own), own], [frame(own, '/usr/share'), own], [frame(other), other],
@@ -339,16 +343,16 @@ class KeepDisplayOnToggle extends QuickMenuToggle {}
 const power = new PowerProfilesToggle();
 grid.add_child(power);
 
-const UnifiedMenus = new Function('Main', 'St', 'PopupMenu', 'MenuOwner', 'isForeignMenu', 'PANEL_CLASSES',
+const UnifiedMenus = new Function('Main', 'St', 'PopupMenu', 'MenuOwner', 'hasMenuSource', 'isForeignMenu', 'PANEL_CLASSES',
     'wantsLightClass', 'usesStaticColors', 'connectShellStyle', 'disconnectShellStyle', 'addDeviceHairline', 'removeDeviceHairline',
-    'addSoftShadow', 'removeSoftShadow', 'MenuTray', 'deferIconScales',
+    'addSoftShadow', 'removeSoftShadow', 'MenuTray', 'deferIconScales', 'registerGlassProvider', 'unregisterGlassProvider',
     `${plain(read('lib/unifiedMenus.js'))}\nreturn UnifiedMenus;`)(Main, {Widget: Actor}, PopupMenu,
-    MenuOwner, isForeignMenu, PANEL_CLASSES, () => true, () => false, () => {}, () => {},
+    MenuOwner, api.hasMenuSource, isForeignMenu, PANEL_CLASSES, () => true, () => false, () => {}, () => {},
     actor => { actor.hairline = true; hairlines++; }, actor => { actor.hairline = false; hairlines--; },
     (actor, params) => (actor.shadow = params), actor => {
         assert(!actor.disposed, 'never remove an effect from a disposed actor');
         actor.shadow = null;
-    }, MenuTray, deferIconScales);
+    }, MenuTray, deferIconScales, registerGlassProvider, unregisterGlassProvider);
 const originalOpen = Menu.prototype.open;
 const unified = new UnifiedMenus({uuid: own});
 unified.enable();

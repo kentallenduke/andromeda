@@ -1,5 +1,5 @@
 use super::{info::peer_string, Result};
-use crate::{home::Home, received::Inbox, send_files::MAX_FOLDER_DEPTH};
+use crate::{home::Home, open_files, received::Inbox, send_files::MAX_FOLDER_DEPTH};
 use andromeda_connect_quickshare::{
     names::{numbered, sanitize, Names},
     payload::Progress,
@@ -619,6 +619,7 @@ struct Download {
     committed: bool,
     transfer: String,
     space: Option<Reservation>,
+    descriptors: open_files::Reservation,
 }
 struct Part {
     id: i64,
@@ -664,8 +665,12 @@ impl Download {
         {
             return Err("invalid transfer id".into());
         }
+        let mut descriptors = open_files::Reservation::default();
+        descriptors.resize(2)?;
+        let dir = destination.open_directory()?;
+        descriptors.resize(1)?;
         Ok(Self {
-            dir: destination.open_directory()?,
+            dir,
             path: destination.path.clone(),
             files: Vec::new(),
             reserved: HashSet::new(),
@@ -674,6 +679,7 @@ impl Download {
             committed: false,
             transfer: transfer.into(),
             space: None,
+            descriptors,
         })
     }
     fn exists(dir: &File, name: &str) -> Result<bool> {
@@ -778,6 +784,9 @@ impl Download {
         if let Some(space) = &self.space {
             space.check(&self.dir)?;
         }
+        // Keep room for the staging directory, the publish walk and reopening a child during cleanup.
+        self.descriptors
+            .resize(self.files.len().saturating_add(2 + MAX_FOLDER_DEPTH))?;
         for part in &mut self.files {
             let c = cstr(&part.temporary)?;
             // SAFETY: held directory fd and a single-component C string; exclusive no-follow open.
@@ -1055,7 +1064,7 @@ mod tests {
             || Ok(()),
         )
         .unwrap();
-        assert_eq!(files.sources.len(), 1);
+        assert_eq!(files.sources.files.len(), 1);
         assert_eq!(files.metadata[0].name, "keep");
         assert!(Files::open_share(
             vec![alias.join("alex/redirect").to_str().unwrap().into()],

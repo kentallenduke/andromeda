@@ -47,15 +47,17 @@ export class PressedPillFeature {
         const feature = this;
         // Shell 51's MotionController uses an arrow callback that looks this
         // method up at dispatch. Keep normal _changeMenu calls stock for key focus.
-        const method = typeof manager._checkHoveredMenu === 'function'
-            ? '_checkHoveredMenu' : '_onMenuSourceEnter';
-        injections.overrideMethod(manager, method, original => function (...args) {
+        // stock: ui/popupMenu.js PopupMenuManager
+        injections.overrideMethod(manager, '_checkHoveredMenu', original => function (...args) {
             if (!feature._enabled || !feature._managers.has(manager))
                 return original.apply(this, args);
             return Clutter.EVENT_PROPAGATE;
         });
+        // stock: ui/popupMenu.js PopupMenuManager
         injections.overrideMethod(manager, '_changeMenu', original => function (menu, ...args) {
-            if (!feature._enabled || !feature._managers.has(manager) || !(menu instanceof PopupMenu.PopupDummyMenu))
+            if (!feature._enabled || !feature._managers.has(manager))
+                return original.call(this, menu, ...args);
+            if (!(menu instanceof PopupMenu.PopupDummyMenu))
                 return original.call(this, menu, ...args);
             // Keyboard focus can also reach Activities (or another action-only
             // button). Leave focus on its source without ever opening a dummy grab.

@@ -5,7 +5,7 @@ use super::{
     tls::Identity,
 };
 use crate::{
-    send_files::{Files, Reader, CHUNK},
+    send_files::{Files, Reader, Sources, CHUNK},
     Result,
 };
 use andromeda_connect_quickshare::{payload::MAX_BYTES, Error};
@@ -19,8 +19,7 @@ use hyper_util::rt::TokioIo;
 use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap, fmt::Write, fs::File, future::Future, net::SocketAddrV4, sync::Arc,
-    time::Duration,
+    collections::BTreeMap, fmt::Write, future::Future, net::SocketAddrV4, sync::Arc, time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -73,7 +72,7 @@ pub(super) async fn connect_tls<S: AsyncRead + AsyncWrite + Unpin>(
 
 pub(in crate::quickshare) struct Payload {
     files: Vec<model::File>,
-    sources: Vec<File>,
+    sources: Sources,
     text: Option<Bytes>,
 }
 
@@ -123,7 +122,7 @@ impl Payload {
         }
         Ok(Self {
             files: vec![],
-            sources: vec![],
+            sources: Sources::default(),
             text: Some(body.into()),
         })
     }
@@ -530,6 +529,7 @@ fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
 
     #[test]
     fn text_checks_the_serialized_offer_against_the_json_cap() {
@@ -671,7 +671,7 @@ mod tests {
                 sha256: None,
                 preview: None,
             }],
-            sources: vec![File::open("/dev/zero").unwrap()],
+            sources: Sources::unreserved(vec![File::open("/dev/zero").unwrap()]),
             text: None,
         };
         let (events, mut updates) = mpsc::channel(8);
@@ -732,7 +732,7 @@ mod tests {
         crate::state::write_new(&path, &payload).unwrap();
         let source = File::open(&path).unwrap();
         fs::remove_file(path).unwrap();
-        let reader = Reader::new(vec![source]);
+        let reader = Reader::new(Sources::unreserved(vec![source]));
         let (events, _updates) = mpsc::channel(8);
         for expected in [&[][..], payload.as_slice()] {
             let size = expected.len() as u64;

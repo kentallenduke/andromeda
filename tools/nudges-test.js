@@ -105,8 +105,6 @@ for (const scale of [1, 2]) {
         [-1150 + 12 * scale, Math.round(505 - size.height / 2)], `left taskbar at scale ${scale}`);
     equal(place({x: -60, y: 80, width: 60, height: 850}, 'left'),
         [-60 - 12 * scale - size.width, Math.round(505 - size.height / 2)], `right taskbar at scale ${scale}`);
-    equal(place({x: -1110.4, y: 30, width: 90, height: 50}, 'below', {align: 'start', offset: -130, gap: 10}),
-        [-1200, 80 + 10 * scale], `clamped beneath the desk label at scale ${scale}`);
 }
 
 print('Nudge triggers, eligibility, state, bundled icons, live shortcuts and placement checks passed');

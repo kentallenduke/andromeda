@@ -45,6 +45,8 @@ Spec 106 (2026-11-30) puts a dictionary in drawer search: an answer card from a 
 
 Spec 87 (2026-11-28) shows downloads in Stash while they run, with a progress bar per row and a ring on the top bar button: Swoop Share receives (A), browser downloads through the Andromeda Downloads extension for the Chromium family and Firefox plus a native messaging host (B), and partial files in Downloads when no extension is installed (C).
 
+Spec 127 (2026-12-12) redesigns Stash (direction A, Shelf): the shared menu panel of specs 118/119, captures as a mosaic that fills the width, two-line file rows with size and age, Copy, Pin and More on hover or focus, an item menu with its own surface, and a Clear button. It replaces the look in spec 08.
+
 Spec 68 (2026-11-16) adds the Sleepy cat toy widget: it naps on its card, curls up when the pointer comes near, wakes on a click, purrs silently and rarely wanders onto a window's top edge. One per desktop. Breathing stops when idle or covered. Rev 1 crossfades between poses and eases every motion so state changes no longer snap. Check: `gjs -m tools/cat-test.js`.
 
 Spec 65 (2026-11-15) adds an Andromeda Settings tile to the app drawer (a desktop entry that opens preferences) and Andromeda settings rows in drawer search, merged into the Settings section and opening preferences on that row. Rev 1 adds switches right in those results for rows with an on/off key, kept live from `changed::` and insensitive while a required key is off.
@@ -53,11 +55,13 @@ Spec 66 (2026-11-15) schedules the dark theme from sunset to sunrise (default) o
 
 Spec 67 (2026-11-15) adds a Keep display on tile (ChromeOS's name) that inhibits idle until turned off or for 30 min / 1 h / 2 h, released while locked. Replaces Caffeine.
 
-Spec 69 (2026-11-16) puts ChromeOS's desk button on the top bar: the current desk's name after the clock, in place of GNOME's Activities dots, with previous/next arrows on hover, scroll to switch, and a drop-down of live desk cards plus New desk. Key `desk-label-enabled` (row Desk label) turns it off and brings GNOME's dots back.
+Spec 69 (2026-11-16) puts ChromeOS's desk button on the top bar: the current desk's name after the clock, in place of GNOME's Activities dots, with previous/next arrows on hover, scroll to switch, and a drop-down of live desk cards plus New desk. Key `desk-label-enabled` (row Desk label) turns it off and brings GNOME's dots back. Removed 2026-12-15: the desk switcher lives only on the taskbar (spec 108 Rev 5).
 
 Spec 71 (2026-11-18) strengthens the top bar scrim over busy wallpapers: when the bar region's adjacent-pixel luminance difference is at least 0.03 (star trails), the 70 dp SysUiScrim becomes a 96 dp black gradient at 55% with a smoothstep fade. Googlebook has no equivalent; it keeps the fixed SysUiScrim.
 
 Spec 115 (2026-12-06) adds lock screen clock styles: ten original faces (Adwaita Sans/Mono, analog, weather, and bundled OFL Caveat and Fredoka), Android's nine clock colors with a tone slider, and Large/Small size, picked on the Lock & Login preferences page. Lock screen only; the login screen keeps the default clock.
+
+[Spec 133](133-stock-api-check.md) (2026-12-14) is dev tooling: it checks Andromeda's stock Shell imports, patched methods and private-field writes against the stock JS of each supported GNOME version, lists what changed in the patched stock code between versions, and runs from a systemd user unit when gnome-shell updates. Nothing ships in the extension. Check: `python3 -I tools/stock-check/check.py`.
 
 [Spec 121](121-at-a-glance.md) (2026-12-09) adds Android's At a Glance: when an event is 30 min away or under way, it replaces the weather on the top bar clock and on the lock screen's date row. It also gets a card in the calendar's Day view and a state in the At a Glance widget (a headline layout at two rows). Focus sessions show in the calendar and the widget. Key `glance-hide-details` (row "Hide event details") keeps titles off the top bar and the lock screen. Later revisions add flights, time to leave and packages. Check: `gjs -m tools/glance-test.js`.
 
@@ -73,7 +77,7 @@ Spec 79 (2026-11-21) requires GDM: the RPM requires `gdm`, and in a session that
 
 Spec 81 (2026-11-21) follows time-of-day slideshow wallpapers like ChromeOS's Chromebook Plus ones: dynamic color, the lock screen and the top bar sample the slideshow's current image (the fade's target from the moment a fade starts), and while both background keys point at a slideshow with light and dark images the dark theme follows it at once instead of spec 66's schedule. Fixes the wallpaper blur's GnomeBG slideshow constructor (`file`, not `filename`). Check: `gjs -m tools/wallpaper-slides-test.js`.
 
-Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window shapes through the app-theming `gtk.css` blocks: 16 px corners (GTK 3: top only), a 42 px title bar, 32 px pill and circle header buttons, and window buttons as a 32 px circle in a 48 px slot. The extension leaves `button-layout` to GNOME. [Spec 93 Rev 6](93-one-line-install.md#rev-6-2026-11-30-minimize-maximize-and-close-by-default-on-every-install) sets the system default at install time. Key `app-window-shape` (row Googlebook windows), active only with Color apps. The app-name chip, its menu and the centered title can't be changed from CSS and are not attempted.
+Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window shapes through the app-theming `gtk.css` blocks: 16 px corners (GTK 3: top only), a 36 px title bar (42 px before Rev 9, 38 px in Rev 9), 30 px pill and circle header buttons, and window buttons as 20 px circles (spec 129 Rev 3). The extension leaves `button-layout` to GNOME. [Spec 93 Rev 6](93-one-line-install.md#rev-6-2026-11-30-minimize-maximize-and-close-by-default-on-every-install) sets the system default at install time. Key `app-window-shape` (row Googlebook windows), active only with Color apps. The app-name chip, its menu and the centered title can't be changed from CSS and are not attempted.
 
 [Spec 83](83-public-release.md) (2026-11-25) records the public release changes to source code, artwork, documentation, credits and licensing, and adds the public-source lint guard.
 
@@ -85,7 +89,7 @@ Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window s
 
 [Spec 89](89-redundant-share-apps.md) (2026-11-28) tells users once per install when Swoop Share or Phone Link covers an installed copy of Packet, LocalSend or KDE Connect, with an Uninstall action when available.
 
-[Spec 91](91-taskbar-icon-motion.md) (2026-11-28) animates the taskbar's Apps pill (L1 Gather on drawer open and close) and Phone Link pill (P3 Hop on panel open and close, P4 connect and disconnect, P5 buzz on a new phone notification, P6 pairing), ported 1:1 from the approved preview; no key, always on.
+[Spec 91](91-taskbar-icon-motion.md) (2026-11-28) animates the taskbar's Apps pill (L1 Gather on drawer open and close) and Phone Link pill (P3 Hop on panel open and close, P4 connect and disconnect, P5 buzz on a new phone notification, P6 pairing), ported 1:1 from the approved preview; no key, always on. Rev 3 (2026-12-13): the Apps pill shows three dots and a lens, like Android 17, and L1 gathers them.
 
 [Spec 98](98-status-icon-arrivals.md) (2026-11-29) animates status icons joining the Quick Settings pill like Android's StatusIconContainer: the icon's space opens over 200 ms (0.4, 0, 0.2, 1) so the pill and the items beside it slide over, and the icon fades in in place (200 ms after 50 ms). Leaving icons fade out as their space closes (150/200 ms). Primary top bar in the user session; part of `status-icons`, no new key.
 
@@ -126,13 +130,15 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 
 [Spec 120](120-top-bar-large-text.md) (2026-12-09) makes the top bar follow Large Text: highlights are 24sp tall and the bar grows from 36px only when they need it.
 
-[Spec 122](122-dev-channel.md) adds a Dev channel gated by private-repository access and an opt-in job that prepares a nightly from a swept, soaked and unheld Dev build. Publishing requires the owner to press Publish.
+[Spec 122](122-dev-channel.md) adds a Dev channel gated by private-repository access. Rev 5 removes scheduled nightly preparation from About and keeps release publishing manual.
 
 [Spec 124](124-ubuntu-cachyos.md) (2026-12-10) brings Andromeda to Ubuntu and CachyOS. Section H makes Andromeda recognize Ubuntu's GNOME user session. Ubuntu remains untested pending the VM run.
 
 [Spec 125](125-atomic-fedora.md) (2026-12-10) adds layered RPM installation for atomic Fedora. Silverblue and Bazzite are in testing and haven't been verified yet.
 
-[Spec 126](126-rewrite-selected-text.md) (2026-12-10) adds Super+Shift+W to rewrite selected text with a local model.
+[Spec 126](126-rewrite-selected-text.md) (2026-12-10) rewrites selected text with a local model. Rev 1 (2026-12-14) moves it into Quick Insert and removes its own card and Super+Shift+W.
+
+[Spec 128](128-clipboard-quiet-rows.md) (2026-12-12) redesigns the clipboard popup: the shared menu panel, a type icon or picture on every row, × and pin only on hover or selection, and number keys that paste an item directly. Super+C now opens on the newest copy even with pins. It replaces the look in spec 08.
 
 ## Workflow (per spec)
 
@@ -147,6 +153,9 @@ sources (AOSP, Chromium, GNOME, Material, public videos and help pages).
    read-only). Verify each finding against the code before acting on it.
 4. The user logs out and in to try it (Wayland can't reload extensions in place). Skip the
    GDM copy while the hold below is in place.
+5. Before each nightly push, run `tools/stock-check/run.sh` against the installed Shell and
+   `python3 -I tools/stock-check/check.py` against every cached tree supported by `metadata.json`.
+   Review the stock patch changes in the report printed by `run.sh`.
 
 `tools/probe/select.sh <base>` schedules `startupModules` in GDM when `extension.js` or
 a module in its greeter import graph changes. The graph follows the GDM feature registry,
@@ -256,6 +265,7 @@ These features stay, with no row in preferences, and all but Light overview are 
 - Appearance (spec 12 Rev 50): `window-tiling-overview-snap`.
 - Top Bar and Taskbar (spec 24 Rev 16): `fullscreen-bar-slide-enabled`.
 - Top Bar and Taskbar (spec 24 Rev 24): `fullscreen-front-window-enabled`.
+- About (spec 131): `firmware-updates-enabled`.
 - Extension guard (spec 77): `extension-guard-enabled`.
 - Top Bar (spec 84): `secondary-top-bar-enabled`.
 - Top Bar (spec 99): `ddc-brightness-enabled`.
@@ -332,3 +342,19 @@ The one exception, by the user's decision: `drawer-web-suggestions` stays defaul
 Spec 38 Rev 4 (2026-11-30) adds an opt-in Windows 11 mode to the taskbar (defaults keep the Googlebook look): "Center taskbar items" off lines the apps up from the left (top of a side bar) and opens the drawer above the launcher; "Show window titles" gives one button per window with its title on a bottom bar, falling back to one icon per app, then overflow, when they don't fit.
 
 Spec 123 (2026-12-09) adds compact mode for small screens: a 28 dp top bar and a 36 dp taskbar (Windows 10 "small taskbar buttons" style, Googlebook layout kept). A "Bar size" row picks Automatic (default: compact on monitors 800 logical px tall or less), Normal or Compact. The taskbar never turns compact on its own because it is full. Window titles stay a separate toggle, off by default.
+
+[Spec 129](129-window-buttons-hidden-bars.md) (2026-12-12) gives window buttons rounded glyphs and adds a "Window buttons" row that moves them to the left, and (Rev 2) a "Circle backgrounds" switch for either side. Rev 3 makes them 20 px circles and drops that switch; Rev 4 gives Close a soft red hover, with a 36 px title bar (spec 82 Rev 10). Its second part, "Hide bars when a window is maximized", shipped in version 40 and was removed on 2026-12-13; don't rebuild it.
+
+[Spec 132](132-launch-feedback.md) (2026-12-13) answers a launch from the taskbar, by Super+number or a click: the icon hops, and if no window is there after 350 ms a ring turns around it and a window-sized card grows out of it, which the real window then replaces.
+
+[Spec 130](130-icon-hover.md) (2026-12-13) makes icons in the drawer, on the desktop and in open folders grow to 1.1 on hover like the Googlebook instead of showing a fill, and removes the hover and pressed fills from taskbar app and window buttons, which don't grow. No key. Check: `gjs -m tools/icon-grow-test.js`.
+
+[Spec 131](131-firmware-updates.md) (2026-12-13) adds ChromeOS's peripheral firmware updates on top of fwupd: a Firmware updates page under About for external devices, one install dialog with progress and reconnect prompts, and a notification for critical updates only. BIOS and other internal firmware stay in GNOME Software. Key `firmware-updates-enabled`, no row.
+
+[Spec 134](134-magic-lamp-minimize.md) (2026-12-15) adds Magic Lamp, a minimize effect that pours the window into its taskbar icon and back in 400 ms, as a choice next to today's effect, now named Shrink, which stays the default. Key `minimize-effect` (row "Minimize effect").
+
+[Spec 135](135-battery-firmware.md) (2026-12-15) adds "Charge to 100% once" and the battery used during the last sleep to the Power Mode page in Quick Settings, and "Restart to firmware settings" to the power menu while Alt is held. State key `battery-charge-once`, no row. Check: `gjs -m tools/battery-care-test.js`.
+
+[Spec 136](136-frosted-glass.md) (2026-12-15) brings frosted glass back as a choice, off by default: menus, panels, banners, pop-ups, the app drawer and the taskbar blur what's behind them. Someone with Blur my Shell installed is told about it once. Key `frosted-glass-enabled` (row "Frosted glass"). Checks: `gjs -m tools/glass-test.js`, `PROBE_MODE=frosted-glass`.
+
+[Spec 137](137-osd-motion.md) (2026-12-15) makes every on-screen display's icon move, also on a single press, and lets the bottom pill rise and open. Checks: `gjs -m tools/osd-icon-motion-test.js`, `gjs -m tools/osd-motion-test.js`, probe step `osdMotion`.

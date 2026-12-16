@@ -22,6 +22,7 @@ export class WallpaperParallaxFeature {
         this._controller = Main.wm._workspaceAnimation;
         this._injections = new InjectionManager();
         const feature = this;
+        // stock: ui/workspaceAnimation.js WorkspaceAnimationController
         this._injections.overrideMethod(Object.getPrototypeOf(this._controller), '_prepareWorkspaceSwitch',
             original => function (...args) {
                 const result = original.apply(this, args);

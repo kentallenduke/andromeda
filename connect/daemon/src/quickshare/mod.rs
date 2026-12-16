@@ -51,12 +51,13 @@ use crate::{
 use andromeda_connect_quickshare::{self as qs, endpoint::Endpoint};
 use std::{
     collections::HashMap,
-    net::{SocketAddr, SocketAddrV4},
+    io,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::{Arc, OnceLock, RwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, TcpSocket},
     sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore},
     task::JoinSet,
     time::Instant,
@@ -70,6 +71,32 @@ const START_GRACE: Duration = Duration::from_secs(5);
 const CONTROL_WAIT: Duration = Duration::from_secs(5);
 // Below the Shell's 15 s call timeout: an answer or cancel never applies after the Shell gave up on it.
 const CONTROL_DEADLINE: Duration = Duration::from_secs(10);
+
+fn bind_share_port<T>(
+    port: Option<u16>,
+    mut bind: impl FnMut(u16) -> io::Result<T>,
+) -> io::Result<T> {
+    if let Some(port) = port {
+        return bind(port);
+    }
+    // The ufw application profile allows these ports for Quick Share.
+    for port in 24860..=24867 {
+        match bind(port) {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            result => return result,
+        }
+    }
+    bind(0)
+}
+
+fn bind_main_listener(port: Option<u16>) -> io::Result<TcpListener> {
+    bind_share_port(port, |port| {
+        let socket = TcpSocket::new_v4()?;
+        socket.set_reuseaddr(true)?;
+        socket.bind((Ipv4Addr::UNSPECIFIED, port).into())?;
+        socket.listen(128)
+    })
+}
 
 pub fn init_trace() {
     TRACE.get_or_init(|| std::env::var_os("ANDROMEDA_CONNECT_QS_TRACE").is_some_and(|v| v == "1"));
@@ -340,6 +367,9 @@ async fn prepare_files<T: Send + 'static>(
         return Err(preparation_timeout());
     }
     result.map_err(|error| {
+        if crate::open_files::exhausted(error.as_ref()) {
+            return fdo::Error::LimitsExceeded(crate::send_files::TOO_MANY_FILES.0.into());
+        }
         let message = match error.downcast_ref::<qs::Error>() {
             Some(error) if *error == crate::send_files::TOO_MANY_FILES => error.0,
             Some(error) if *error == outbound::TOO_MUCH_METADATA => error.0,
@@ -1184,9 +1214,8 @@ async fn run(
             let port = std::env::var("ANDROMEDA_CONNECT_QS_PORT")
                 .ok()
                 .and_then(|s| s.parse::<u16>().ok())
-                .filter(|p| *p > 0)
-                .unwrap_or(0);
-            match TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await {
+                .filter(|p| *p > 0);
+            match bind_main_listener(port) {
                 Ok(socket) => {
                     listener = Some(socket);
                     retry_listen = None;
@@ -1432,6 +1461,141 @@ mod tests {
         task::{Context, Waker},
     };
     use zbus::{export::futures_core::Stream, message::Type, MatchRule, MessageStream};
+
+    #[test]
+    fn file_preparation_budgets_active_transfers_under_low_nofile() {
+        use std::{fs, path::PathBuf};
+        if std::env::var_os("ANDROMEDA_TEST_NOFILE_CHILD").is_none() {
+            crate::open_files::test_subprocess(
+                "quickshare::tests::file_preparation_budgets_active_transfers_under_low_nofile",
+                1024,
+                1024,
+            );
+            return;
+        }
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        let path = std::env::temp_dir().join(format!("andromeda-fd-test-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let fixture = Fixture(path);
+        let folder = fixture.0.join("folder");
+        let leaf =
+            (1..crate::send_files::MAX_FOLDER_DEPTH).fold(folder.clone(), |path, _| path.join("d"));
+        fs::create_dir_all(&leaf).unwrap();
+        let sources: Vec<_> = (0..1000)
+            .map(|index| {
+                let path = leaf.join(index.to_string());
+                fs::write(&path, b"").unwrap();
+                path.to_str().unwrap().to_owned()
+            })
+            .collect();
+        let home = Home::open(fixture.0.clone()).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let prepare = |paths| prepare_files(paths, home.clone(), file_deadline(), (), Ok);
+                assert!(
+                    matches!(prepare(vec![folder.to_str().unwrap().into()]).await,
+                Err(fdo::Error::LimitsExceeded(message)) if message == "Too many files")
+                );
+                let active = prepare(sources[..400].to_vec()).await.unwrap();
+                let reader = crate::send_files::Reader::new(active.sources);
+                let second = prepare(sources[400..800].to_vec()).await.unwrap();
+                assert_eq!(second.sources.files.len(), 400);
+                drop(second);
+                let receive = |count| {
+                    let worker = download::Worker::with_statvfs(|_| Ok(u64::MAX));
+                    let directory = fixture.0.join("downloads");
+                    async move {
+                        let files = (0..count)
+                            .map(|id: i64| download::OfferedFile {
+                                id,
+                                name: id.to_string(),
+                                size: 0,
+                                parent_folder: None,
+                            })
+                            .collect();
+                        worker
+                            .prepare(directory, "pending".into(), files)
+                            .await
+                            .unwrap();
+                        let result = worker.start(0).await;
+                        (worker, result)
+                    }
+                };
+                let (too_large, error) = receive(500).await;
+                assert!(crate::open_files::exhausted(error.unwrap_err().as_ref()));
+                assert_eq!(
+                    fs::read_dir(fixture.0.join("downloads")).unwrap().count(),
+                    0
+                );
+                too_large.cleanup().await.unwrap();
+                let (incoming, started) = receive(200).await;
+                assert!(started.unwrap());
+                assert!(prepare(sources[..200].to_vec()).await.is_ok());
+                assert!(matches!(
+                    prepare(sources[..300].to_vec()).await,
+                    Err(fdo::Error::LimitsExceeded(_))
+                ));
+                reader.close().await.unwrap();
+                assert!(prepare(sources[..200].to_vec()).await.is_ok());
+                incoming.cleanup().await.unwrap();
+                assert!(prepare(sources[..700].to_vec()).await.is_ok());
+            });
+    }
+
+    #[test]
+    fn share_listeners_try_the_firewall_range_before_an_ephemeral_port() {
+        let mut occupied = Vec::new();
+        for next in 24860..=24867 {
+            let mut attempts = Vec::new();
+            let selected = bind_share_port(None, |port| {
+                attempts.push(port);
+                if occupied.contains(&port) {
+                    Err(io::ErrorKind::AddrInUse.into())
+                } else {
+                    Ok(port)
+                }
+            })
+            .unwrap();
+            assert_eq!(selected, next);
+            occupied.push(next);
+            assert_eq!(attempts, occupied);
+        }
+        let mut attempts = Vec::new();
+        let fallback = bind_share_port(None, |port| {
+            attempts.push(port);
+            if port == 0 {
+                Ok(43210)
+            } else {
+                Err(io::ErrorKind::AddrInUse.into())
+            }
+        })
+        .unwrap();
+        assert_eq!(fallback, 43210);
+        occupied.push(0);
+        assert_eq!(attempts, occupied);
+
+        let selected = bind_share_port(Some(1234), Ok).unwrap();
+        assert_eq!(selected, 1234);
+        let error = bind_share_port::<()>(Some(24862), |port| {
+            assert_eq!(port, 24862);
+            Err(io::ErrorKind::AddrInUse.into())
+        });
+        assert_eq!(error.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+
+        let error = bind_share_port::<()>(None, |port| {
+            assert_eq!(port, 24860);
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(error.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn temporary_visibility_expires_once_and_the_loop_blocks() {

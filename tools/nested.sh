@@ -75,7 +75,10 @@ for name in NESTED_SCALE NESTED_TEXT_SCALE; do
 done
 MODE=user
 SCHEME=default
+FWUPD_ENV=()
 if [ -z "${NESTED_SYSTEM_BUS:-}" ]; then
+  # Settings opened in this shell must not reach the real fwupd.
+  FWUPD_ENV=(FWUPD_DBUS_SOCKET=unix:path=/nonexistent/andromeda-no-fwupd)
   SCHEME=$(gsettings get org.gnome.desktop.interface color-scheme | tr -d "'")
 fi
 PLAIN=
@@ -334,6 +337,8 @@ ${NESTED_TEXT_SCALE:+text-scaling-factor=$NESTED_TEXT_SCALE}
 [org/gnome/desktop/wm/preferences]
 button-layout='appmenu:minimize,maximize,close'
 [org/gnome/shell/extensions/andromeda]
+# A test shell leaves the real fwupd alone; use NESTED_SYSTEM_BUS with tools/fake-fwupd.py.
+firmware-updates-enabled=false
 KF
 if ! SOUND_THEME=$(gsettings get org.gnome.desktop.sound theme-name 2>/dev/null); then
   SOUND_THEME=
@@ -556,6 +561,7 @@ run_shell() {
     ${PARENT_DISPLAY:+WAYLAND_DISPLAY="$PARENT_DISPLAY"} ${XDG_RUNTIME_DIR:+PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR"} \
     ${XDG_RUNTIME_DIR:+PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"} "${GREETER_ENV[@]}" "${PROBE_ENV[@]}" \
     ${NESTED_SYSTEM_BUS:+DBUS_SYSTEM_BUS_ADDRESS="$NESTED_SYSTEM_BUS"} \
+    "${FWUPD_ENV[@]}" \
     NESTED_SESSION_PREPARE="${NESTED_SESSION_PREPARE:-}" \
     NESTED_REAP_HOME="$HERE/reap-home.sh" NESTED_LAUNCHER_PID="$BASHPID" \
     ${NESTED_DEBUG:+SHELL_DEBUG=backtrace-warnings} ${FAKE_FINGERPRINT_OUT:+FAKE_FINGERPRINT_OUT="$FAKE_FINGERPRINT_OUT"} \

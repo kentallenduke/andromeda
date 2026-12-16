@@ -22,7 +22,8 @@ import {classifyAppUninstall, flatpakDataState, isProtectedApp, packageRemovalTe
 import {appIsCustomized} from '../lib/appIconOverrides.js';
 import {liveAppIcon} from '../lib/appIdentity.js';
 import {appMenuRunning, canFavoriteApp, canOpenAppWindow, canShowAppDetails, closeApp, hasDesktopEntry, newAppWindow,
-    setAppFavorite, SETTINGS_APP_ID, showAppDetails} from '../lib/appMenuActions.js';
+    SETTINGS_APP_ID, showAppDetails} from '../lib/appMenuActions.js';
+import {saveFavorite} from '../lib/favoriteOrder.js';
 import {WindowParentWatch} from '../lib/hiddenWindows.js';
 import {addDialogShadow} from '../lib/softShadow.js';
 import {themeSound} from '../lib/soundTheme.js';
@@ -565,6 +566,7 @@ class UninstallDialog extends ModalDialog.ModalDialog {
 
 export class AppUninstallFeature {
     constructor(extension) {
+        this._extension = extension;
         this._settingsTitle = extension.metadata.name;
     }
 
@@ -603,7 +605,8 @@ export class AppUninstallFeature {
                 (app, on) => {
                     if (!canFavoriteApp(app, this._parentalControls))
                         throw new Error('Taskbar favorites cannot be changed for this app.');
-                    setAppFavorite(this._favorites, app.get_id(), on);
+                    if (on !== this._favorites.isFavorite(app.get_id()))
+                        saveFavorite(global.settings, this._favorites, app, on ? -1 : null);
                 }),
         });
         this._dbus.export(bus, OBJECT_PATH);
@@ -891,6 +894,11 @@ export class AppUninstallFeature {
                 removeCustomOverride(target);
             } catch (error) {
                 logError(error, 'Removing the app customization after uninstall');
+            }
+            try {
+                this._extension._features?.get('notification-retention')?.removeApp(target.appId);
+            } catch (error) {
+                logError(error, 'Removing notifications after uninstall');
             }
         } catch (error) {
             result.error = error;

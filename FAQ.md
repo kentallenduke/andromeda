@@ -63,10 +63,9 @@ may not exist in stock GNOME. My mess goes to me, not to them.
 
 ## Which systems does it run on?
 
-Fedora 45 with GNOME 51 is the tested system. The installer can also install Andromeda on Ubuntu
-26.04 or later and on Arch-based systems like CachyOS. Those installs are in testing and haven't
-been verified yet. GNOME 50 loads, but it's untested, so no promises there. Each new GNOME release
-will likely need a new Andromeda version.
+Fedora 45 with GNOME 51 is the tested system. Ubuntu 26.10 ships GNOME 51 and is supported.
+Ubuntu 26.04 LTS ships GNOME 50 and is unsupported. CachyOS works in a virtual machine but is still in
+testing on real computers, and other Arch-based systems are untested. Each new GNOME major version needs an updated Andromeda release.
 
 ## Does it work in my language?
 
@@ -105,9 +104,9 @@ gnome-extensions enable andromeda@kent
 
 ### The Extensions app shows an error, or says Andromeda isn't compatible
 
-Check your GNOME version with `gnome-shell --version`. Andromeda supports GNOME 51, and GNOME 50 loads
-but is untested. A newer GNOME release needs a new Andromeda version. Andromeda also turns itself off
-under a login manager other than GDM.
+Check your GNOME version with `gnome-shell --version`. Andromeda requires GNOME 51 or later.
+GNOME Shell loads the extension when its major version appears in the extension metadata.
+Andromeda also requires GDM as the login manager.
 
 ### Something looks broken or stopped working
 
@@ -156,8 +155,14 @@ use it.
 
 ### The login screen, boot animation or sound options are missing
 
+The boot animation is available on Fedora, Ubuntu 26.10 or later, and CachyOS with Plymouth installed.
 The same install command layers a matching Andromeda RPM on atomic Fedora systems such as Silverblue and Bazzite.
-Atomic Fedora support, including the login screen and sound theme, is in testing and hasn't been verified yet, and the boot animation is unavailable.
+Atomic Fedora support, including the login screen, works in virtual machines but is still in testing on real computers, and the boot animation is unavailable.
+
+### Phone Link or Swoop Share can't see my device
+
+With your permission, setup can open ufw for Phone Link (TCP `1716–1764`, UDP `1716`) and Swoop Share
+(TCP `24860–24867` and `53317–53320`, UDP `53317`).
 
 ### I want my old GNOME back
 

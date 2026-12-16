@@ -6,7 +6,7 @@ import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickMenuToggle, QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
@@ -14,12 +14,13 @@ import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUti
 
 import {isUserSession} from '../lib/sessionMode.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
-import {holdStable} from '../lib/a11y.js';
+import {holdStable, isDisposed} from '../lib/a11y.js';
 import {deferIconScales} from '../lib/deskIcon.js';
 import {tileLabelsBox} from '../lib/labelMarquee.js';
-import {TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, placeTile, resetTiles} from '../lib/qsTiles.js';
+import {TILE_IDS, TILE_NAMES, readTileLayout, discoverTiles, placeTile, dropAnchor, resetTiles} from '../lib/qsTiles.js';
 import {motionTime} from '../lib/motion.js';
 import {notifyTileVisibility} from '../lib/qsTileWatch.js';
+import {warmStyleSlice} from '../lib/styleWarmup.js';
 import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
 
 const CATALOGUE_ICONS = {
@@ -190,15 +191,17 @@ class EditGridLayout extends Clutter.LayoutManager {
             const span = child._qsEditSpan ?? 1;
             return child.get_preferred_height(column < 0 ? -1 : column * span + gap * (span - 1))[1];
         })));
-        const height = heights.reduce((sum, h) => sum + h, 0) + Math.max(0, heights.length - 1) * gap;
+        const height = Math.max(this.heldHeight ?? 0,
+            heights.reduce((sum, h) => sum + h, 0) + Math.max(0, heights.length - 1) * gap);
         return [height, height];
     }
 
-    vfunc_allocate(container, box) {
-        const gap = 8 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const column = Math.max(0, (box.get_width() - 3 * gap) / 4);
-        let y = box.y1;
-        for (const row of this._rows(container)) {
+    // Where each child goes in box: the one packing both allocation and a release use.
+    _place(container, {x1, x2, y1, gap, rtl}) {
+        const column = Math.max(0, (x2 - x1 - 3 * gap) / 4);
+        const places = [];
+        let y = y1;
+        for (const [rowIndex, row] of this._rows(container).entries()) {
             const height = Math.max(...row.map(child => {
                 const span = child._qsEditSpan ?? 1;
                 return child.get_preferred_height(column * span + gap * (span - 1))[1];
@@ -207,23 +210,51 @@ class EditGridLayout extends Clutter.LayoutManager {
             for (const child of row) {
                 const span = child._qsEditSpan ?? 1;
                 const width = column * span + gap * (span - 1);
-                let x = box.x1 + col * (column + gap);
-                if (container.text_direction === Clutter.TextDirection.RTL)
-                    x = box.x2 - (x - box.x1) - width;
-                const target = [x, y];
-                if (child._qsEditPosition && target.some((v, i) => v !== child._qsEditPosition[i]))
-                    this.placed?.(child, child._qsEditPosition, target);
-                child._qsEditPosition = target;
-                child._qsEditBounds = [y, y + height];
-                child._qsEditRect = [x, y, width, height];
-                const allocation = new Clutter.ActorBox();
-                allocation.set_origin(x, y);
-                allocation.set_size(width, height);
-                child.allocate(allocation);
+                let x = x1 + col * (column + gap);
+                if (rtl)
+                    x = x2 - (x - x1) - width;
+                places.push({child, rect: [x, y, width, height], cell: [rowIndex, col, span]});
                 col += span;
             }
             y += height + gap;
         }
+        return {places, grid: {x1, x2, y1, gap, rtl, column}};
+    }
+
+    // The current children packed in the grid the user sees. A release reads
+    // these, so a release before a queued refresh is allocated ends exactly like one after it.
+    pendingSlots(container, painted) {
+        const {places, grid} = this._place(container, painted);
+        return {slots: places.map(({rect, cell}) => ({rect, cell})), grid};
+    }
+
+    vfunc_allocate(container, box) {
+        this.allocatedHeight = box.get_height();
+        // Only the number grows here; the height it describes is the one being allocated, so no relayout is needed.
+        if (this.heldHeight)
+            this.heldHeight = Math.max(this.heldHeight, this.allocatedHeight);
+        // The slots as painted. They outlive their actors: motion is matched against the frame the user saw.
+        const slots = [];
+        const {places, grid} = this._place(container, {x1: box.x1, x2: box.x2, y1: box.y1,
+            gap: 8 * St.ThemeContext.get_for_stage(global.stage).scale_factor,
+            rtl: container.text_direction === Clutter.TextDirection.RTL});
+        for (const {child, rect, cell} of places) {
+            const [x, y, width, height] = rect;
+            const target = [x, y];
+            if (child._qsEditPosition && target.some((v, i) => v !== child._qsEditPosition[i]))
+                this.placed?.(child, child._qsEditPosition, target);
+            child._qsEditPosition = target;
+            child._qsEditBounds = [y, y + height];
+            child._qsEditRect = rect;
+            child._qsEditCell = cell;
+            slots.push({rect, cell});
+            const allocation = new Clutter.ActorBox();
+            allocation.set_origin(x, y);
+            allocation.set_size(width, height);
+            child.allocate(allocation);
+        }
+        this.slots = slots;
+        this.grid = grid;
         this.allocated?.();
     }
 });
@@ -239,6 +270,7 @@ export class QSEdit {
         this._enabled = true;
         this._dead = false;
         this._applyDeferredDuringClose = false;
+        this._pageStylePath = null;
         this._deadActors = new WeakSet();
         this._grid = this._owner._grid;
         this._menu = this._owner._menu;
@@ -274,6 +306,7 @@ export class QSEdit {
         const enabled = () => this._enabled;
         // Stock divides a spanned child's width by its span without subtracting
         // the gaps inside it. That would grow two 168px tiles to a 360px grid.
+        // stock: ui/quickSettings.js QuickSettingsLayout
         layout._getMaxChildWidth = function (container) {
             if (!enabled())
                 return maxWidth.call(this, container);
@@ -289,12 +322,11 @@ export class QSEdit {
             }
             return [minWidth, natWidth];
         };
-        this._raw = this._settings.get_string('qs-tiles');
-        this._customized = !!readTileLayout(this._raw);
-        this._layout = readTileLayout(this._raw) ?? {order: [], known: []};
+        this._loadLayout(this._settings.get_string('qs-tiles'));
         const complete = this._menu._completeAddItem;
         this._completeDescriptor = Object.getOwnPropertyDescriptor(this._menu, '_completeAddItem');
         const editor = this;
+        // stock: ui/quickSettings.js QuickSettingsMenu
         this._menu._completeAddItem = function (item, span) {
             const result = complete.call(this, item, span);
             if (editor._enabled) {
@@ -321,7 +353,10 @@ export class QSEdit {
         this._menu.actor.connectObject('destroy', actor => this._onGridDestroyed(actor),
             'parent-set', () => this._queueApply(false), this);
         this._menu.box.connectObject('destroy', actor => this._onGridDestroyed(actor),
-            'notify::text-direction', () => this._invalidatePage(), this);
+            'notify::text-direction', () => {
+                this._invalidatePage();
+                this._endForNewLayout();
+            }, this);
         if (this._menu.actor.get_stage())
             this._installSlot();
         for (const child of this._stockOrder)
@@ -332,9 +367,7 @@ export class QSEdit {
                 return;
             this._cancelDrag();
             this._cancelWrite();
-            this._raw = raw;
-            this._customized = !!readTileLayout(raw);
-            this._layout = readTileLayout(raw) ?? {order: [], known: []};
+            this._loadLayout(raw);
             this._history = [];
             this._queueApply();
         }, 'changed::qs-tiles-seen', () => {
@@ -392,7 +425,10 @@ export class QSEdit {
                 grid.notify(axis);
         };
         slot.connectObject('notify::x', () => forwardPosition('x'),
-            'notify::y', () => forwardPosition('y'), 'notify::text-direction', () => this._invalidatePage(),
+            'notify::y', () => forwardPosition('y'), 'notify::text-direction', () => {
+                this._invalidatePage();
+                this._endForNewLayout();
+            },
             'destroy', actor => {
                 this._slot = null;
                 this._onGridDestroyed(actor);
@@ -429,7 +465,7 @@ export class QSEdit {
 
     get _needsPrebuild() {
         return this._enabled && !this._dead && !this.editing && !this._gridState &&
-            this._pageNeedsUpdate();
+            (this._pageNeedsUpdate() || this._pageStylePath !== null);
     }
 
     get _canPrebuild() {
@@ -438,7 +474,7 @@ export class QSEdit {
 
     get _prebuilt() {
         return this._enabled && !this._dead && this._menu.actor.get_stage() &&
-            !this._pageNeedsUpdate() && !this._owner._styleWarmStack;
+            !this._pageNeedsUpdate() && this._pageStylePath === null && !this._owner._styleWarmStack;
     }
 
     _pageNeedsUpdate() {
@@ -513,6 +549,37 @@ export class QSEdit {
         }, Meta.LaterType.RESIZE);
     }
 
+    // Runs a queued apply now. False when none was queued.
+    _flushApply() {
+        if (!this._laters.delete(this._applyLater))
+            return false;
+        global.compositor.get_laters().remove(this._applyLater);
+        this._applyLater = 0;
+        this._apply();
+        this._owner._scheduleStyleWarmup?.();
+        return true;
+    }
+
+    // The one gate for input that edits the layout: buttons, keys, the resize handle and a drag's release. The queued
+    // refresh runs first, so the edit works on the tiles that are there. Then the tile the input names must still be
+    // on the page as the actor the input came from: its preview (the default, for the selected tile) or its add-list
+    // button. Undo and Reset name no tile and pass no arguments. False means the input is spent.
+    _editInput(...target) {
+        // The editor has ended: it is fading out, or a new layout closes it before the next frame.
+        if (!this._editPaint)
+            return false;
+        const [id, actor = this._previews.get(id)] = target;
+        const catalogue = !!actor && this._catalogueEntries.get(id)?.button === actor;
+        this._flushApply();
+        if (!target.length)
+            return true;
+        // A refresh rebuilds every add-list button (editing renders the whole page at once), so an add-list click
+        // needs only its entry to still be offered.
+        if (catalogue)
+            return this._catalogueEntries.has(id);
+        return !!actor && this._previews.get(id) === actor;
+    }
+
     _track(actor) {
         if (actor === this._owner._buildRow)
             return;
@@ -550,6 +617,7 @@ export class QSEdit {
                 const original = actor[method];
                 record.methods.push({actor, method, descriptor: Object.getOwnPropertyDescriptor(actor, method)});
                 const editor = this;
+                // stock: gi://Clutter Actor
                 actor[method] = function (...args) {
                     if (editor._enabled && editor._records.get(actor) === record && !record.writing)
                         visibility.update(value);
@@ -580,9 +648,10 @@ export class QSEdit {
             // stock availability sources too, including adapter/sensor return.
             if (id === 'bluetooth')
                 this._watchBinding(record, actor._client, 'available', visibility);
-            else if (id === 'airplane')
+            else if (id === 'airplane') {
                 this._watchBinding(record, actor._manager, 'show-airplane-mode', visibility);
-            else if (id === 'rotation')
+                this._watchAirplaneIndicator(record);
+            } else if (id === 'rotation')
                 this._watchBinding(record, actor._systemActions, 'can-lock-orientation', visibility);
             else if (id === 'night-light')
                 this._watchBinding(record, global.backend?.get_monitor_manager(), 'night-light-supported', visibility);
@@ -716,7 +785,8 @@ export class QSEdit {
             Object.defineProperty(actor, key, {configurable: true, enumerable: descriptor.enumerable,
                 get: descriptor.get,
                 set(value) {
-                    if (editor._enabled && editor._records.get(record.actor) === record && !record.writing)
+                    if (editor._enabled && editor._records.get(record.actor) === record && !record.writing &&
+                        (value !== state.value || descriptor.get.call(this) !== value))
                         state.update(value);
                     descriptor.set.call(this, value);
                 }});
@@ -732,11 +802,46 @@ export class QSEdit {
         source.connectObject(`notify::${property}`, () => state.update(source[property.replaceAll('-', '_')]), record);
     }
 
+    _watchAirplaneIndicator(record) {
+        const indicator = Main.panel.statusArea.quickSettings._rfkill;
+        const {actor} = record;
+        if (indicator?._rfkillToggle !== actor || isDisposed(indicator))
+            return;
+
+        const editor = this;
+        const manager = actor._manager;
+        const original = indicator._sync;
+        const descriptor = Object.getOwnPropertyDescriptor(indicator, '_sync');
+        // The patch and the rfkill callback end with the tile or with the indicator, whichever goes first:
+        // the indicator's icon is disposed with it.
+        const watch = {};
+        record.unwatchIndicator = () => {
+            record.unwatchIndicator = null;
+            manager.disconnectObject(watch);
+            indicator.disconnectObject(watch);
+            if (descriptor)
+                Object.defineProperty(indicator, '_sync', descriptor);
+            else
+                delete indicator._sync;
+        };
+        // Stock also syncs on checked changes. Watch rfkill availability directly because the tile can stay hidden.
+        // stock: ui/status/rfkill.js Indicator
+        indicator._sync = function () {
+            if (!editor._enabled || !record.unwatchIndicator)
+                return original.call(this);
+            this._indicator.visible = !!manager.show_airplane_mode && actor.checked;
+        };
+        manager.connectObject('notify::show-airplane-mode', () => indicator._sync(), watch);
+        indicator.connectObject('destroy', () => record.unwatchIndicator(), watch);
+        indicator._sync();
+    }
+
     _unobserve(record) {
         this._cancelSource(record.seenTimer);
         record.seenTimer = 0;
         for (const source of record.bindingSources)
             source.disconnectObject(record);
+        record.unwatchIndicator?.();
         for (const actor of record.observed) {
             if (!this._deadActors.has(actor))
                 actor.disconnectObject(record);
@@ -963,7 +1068,9 @@ export class QSEdit {
     }
 
     _stockTileIds() {
-        const ids = this._stockOrder.map(actor => this._records.get(actor)?.id)
+        const paired = this._owner._nightLight?.toggle;
+        const ids = this._stockOrder.filter(actor => actor === paired || actor.get_parent() === this._grid)
+            .map(actor => this._records.get(actor)?.id)
             .filter(id => id && !this._owned.has(id));
         return [...ids.filter(id => !['quick-note', 'background-apps'].includes(id)),
             ...ids.filter(id => id === 'background-apps'), ...ids.filter(id => id === 'quick-note')];
@@ -974,18 +1081,19 @@ export class QSEdit {
         const drag = this._drag?.before ? this._drag : null;
         const layout = drag ? {order: drag.before, known: this._layout.known} : this._layout;
         const length = layout.order.length;
-        const reconciled = this._customized ? layout : resetTiles(layout, ids);
-        const discovered = this._customized && discoverTiles(reconciled, ids);
-        if (discovered) {
-            const additions = reconciled.order.slice(length);
+        // With nothing saved, nothing is remembered: a tile that left is not a removed one when the first edit saves.
+        const reconciled = this._customized ? layout : resetTiles({order: [], known: []}, ids);
+        const additions = this._customized ? discoverTiles(layout, ids) : [];
+        if (additions.length) {
+            const addedIds = additions.map(entry => entry.id);
             for (const snapshot of this._history)
-                snapshot.push(...additions.map(entry => ({...entry})));
+                discoverTiles(snapshot, addedIds);
             this._scheduleWrite();
         }
         if (!drag) {
             this._layout = reconciled;
-        } else if (discovered || (!this._customized &&
-            (ids.length !== length || ids.some((id, index) => id !== drag.before[index].id)))) {
+        } else if (reconciled.order.length !== length ||
+            reconciled.order.some((entry, index) => entry.id !== drag.before[index].id)) {
             this._rebaseDrag(drag, reconciled);
         }
     }
@@ -1020,6 +1128,17 @@ export class QSEdit {
 
     _interactive() {
         return this.editing && !this._dead && this._menu.isOpen && !this._owner._shadeReveal?.closing;
+    }
+
+    // A new display scale, monitor layout or text direction lays everything out anew. An open editor ends: its drag moves
+    // nothing, and the next visit builds the page for the new layout.
+    _endForNewLayout() {
+        if (!this._editPaint)
+            return;
+        this._stopPaintWatch();
+        this.abandonDrag();
+        // Can run in the middle of a layout or a direction change through the actor tree.
+        this._later(() => this.leave(false));
     }
 
     _dragLive(drag) {
@@ -1114,6 +1233,13 @@ export class QSEdit {
             this._render();
     }
 
+    _loadLayout(raw) {
+        this._raw = raw;
+        const saved = readTileLayout(raw);
+        this._customized = !!saved;
+        this._layout = saved ?? {order: [], known: []};
+    }
+
     _cancelWrite() {
         this._cancelSource(this._writeTimer);
         this._writeTimer = 0;
@@ -1137,9 +1263,12 @@ export class QSEdit {
 
     _change(change) {
         this._rollbackDrag();
-        const before = JSON.stringify(this._layout.order);
+        // Take the snapshot from the live tiles: a tile that arrived or left since the last
+        // queued reconciliation must be in (or out of) both the change and its Undo.
+        this._reconcileLayout();
+        const before = JSON.stringify(this._layout);
         change();
-        if (before === JSON.stringify(this._layout.order))
+        if (before === JSON.stringify(this._layout))
             return false;
         this._history.push(JSON.parse(before));
         this._customized = true;
@@ -1150,11 +1279,11 @@ export class QSEdit {
     }
 
     add(id) {
-        if (this._layout.order.some(entry => entry.id === id))
-            return;
-        if (this.editing)
-            this._scrollToId = id;
         this._change(() => {
+            if (this._layout.order.some(entry => entry.id === id))
+                return;
+            if (this.editing)
+                this._scrollToId = id;
             this._layout.order.push({id, size: 'small'});
             if (!this._layout.known.includes(id))
                 this._layout.known.push(id);
@@ -1200,10 +1329,10 @@ export class QSEdit {
 
     undo() {
         this._rollbackDrag();
-        const order = this._history.pop();
-        if (!order)
+        const layout = this._history.pop();
+        if (!layout)
             return;
-        this._layout.order = order;
+        this._layout = layout;
         this._customized = true;
         this._markPageDirty();
         this._apply();
@@ -1211,9 +1340,14 @@ export class QSEdit {
     }
 
     reset() {
-        this._change(() => {
-            this._layout = resetTiles(this._layout, this._stockTileIds());
+        const changed = this._change(() => {
+            this._layout = resetTiles(this._layout, this._stockTileIds(), this._extraSettings.keys());
         });
+        if (changed)
+            return;
+        // Reset also saves when the layout already matches the default.
+        this._customized = true;
+        this._scheduleWrite();
     }
 
     confirmReset() {
@@ -1254,7 +1388,11 @@ export class QSEdit {
         actions.add_child(this._resetCancel);
         actions.add_child(this._resetConfirm);
         this._resetCancel.connectObject('clicked', () => this._closeReset(), this);
-        this._resetConfirm.connectObject('clicked', () => { this.reset(); this._closeReset(); }, this);
+        this._resetConfirm.connectObject('clicked', () => {
+            if (this._editInput())
+                this.reset();
+            this._closeReset();
+        }, this);
         // Keep scrim and card events from reaching the editor below, but let the buttons' own
         // events through: Clutter 51 cancels a ClickGesture whose event an ancestor stops, so
         // stopping them here meant Cancel and Reset never clicked. Crossing events must
@@ -1315,6 +1453,11 @@ export class QSEdit {
         }
         this._history.length = 0;
         this.editing = true;
+        this._painted = null;
+        this._editPaint = global.stage.connect('after-paint', (_stage, view) => this._editorPainted(view));
+        this._gridTag = {};
+        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', () => this._endForNewLayout(), this._gridTag);
+        Main.layoutManager.connectObject('monitors-changed', () => this._endForNewLayout(), this._gridTag);
         // A clean page sized for another monitor (Quick Settings opened from a secondary
         // bar, spec 84) must take the update path so its scroll fits this work area.
         const monitor = Main.layoutManager.findMonitorForActor(this._menu.sourceActor) ?? Main.layoutManager.primaryMonitor;
@@ -1343,11 +1486,17 @@ export class QSEdit {
         this._sources.add(this._mountId);
     }
 
-    _prebuildSlice() {
+    _prebuildSlice(canContinue = () => this._owner._canWarmStyle()) {
         const start = GLib.get_monotonic_time();
         // The queued live-grid apply resumes warm-up after reconciling the tiles.
-        if (!this._canPrebuild || !this._menu.actor.get_stage() || !this._owner._canWarmStyle())
+        if (!this._canPrebuild || !this._menu.actor.get_stage() || !canContinue())
             return false;
+        if (!this._pageNeedsUpdate()) {
+            const path = this._pageStylePath;
+            if (path && !warmStyleSlice(this._page, path, () => this._pageStylePath === path && canContinue()))
+                this._pageStylePath = null;
+            return this._needsPrebuild;
+        }
         if (this._pageInvalid) {
             this._disposePage();
             return true;
@@ -1355,11 +1504,11 @@ export class QSEdit {
         if (!this._page || this._pageDirty || this._pageBuild) {
             this._startPageBuild();
             try {
-                while (this._owner._canWarmStyle() && !this._pageDirty && GLib.get_monotonic_time() - start < 4000) {
+                while (canContinue() && !this._pageDirty && GLib.get_monotonic_time() - start < 4000) {
                     if (this._pageBuild.next().done) {
                         this._pageBuild = null;
                         if (this._pageMounted && !this._pageGeometryDirty)
-                            this._owner._queueStyleWarmup?.();
+                            this._queuePageStyles();
                         break;
                     }
                 }
@@ -1372,9 +1521,9 @@ export class QSEdit {
             if (!this._pageMounted)
                 this._insertPage();
             else
-                this._owner._queueStyleWarmup?.();
+                this._queuePageStyles();
         }
-        return !!this._owner._canWarmStyle();
+        return !!canContinue();
     }
 
     _startPageBuild() {
@@ -1412,13 +1561,16 @@ export class QSEdit {
         top.add_child(this._back);
         top.add_child(new St.Label({text: 'Edit tiles', style_class: 'andromeda-qs-edit-title',
             x_expand: true, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
-        this._undoButton = this._button('edit-undo-symbolic', 'Undo', () => this.undo());
+        this._undoButton = this._button('edit-undo-symbolic', 'Undo', () => this._editInput() && this.undo());
         top.add_child(this._undoButton);
         this._removeButton = new St.Button({label: 'Remove', can_focus: true,
             style_class: 'andromeda-qs-edit-pill andromeda-qs-remove-pill',
             y_align: Clutter.ActorAlign.CENTER, track_hover: true});
-        this._removeButton.connectObject('clicked', () => this.remove(),
-            'destroy', actor => this._deadActors.add(actor), this);
+        this._removeButton.connectObject('clicked', () => {
+            const id = this._selected;
+            if (this._editInput(id))
+                this.remove(id);
+        }, 'destroy', actor => this._deadActors.add(actor), this);
         top.add_child(this._removeButton);
         content.add_child(top);
         // vfade: content scrolled under the top bar or the panel's bottom padding fades out
@@ -1430,6 +1582,15 @@ export class QSEdit {
         this._scroll.child = this._body;
         content.add_child(this._scroll);
         this._current = this._editGrid('andromeda-qs-edit-current');
+        // Clutter also notifies the first time an actor takes its parent's direction, which the page already has.
+        let direction = this._page.get_text_direction();
+        this._current.connectObject('notify::text-direction', actor => {
+            if (actor.get_text_direction() === direction)
+                return;
+            direction = actor.get_text_direction();
+            this._invalidatePage();
+            this._endForNewLayout();
+        }, this);
         this._body.add_child(this._current);
         this._available = new EditBox({orientation: Clutter.Orientation.VERTICAL,
             style_class: 'andromeda-qs-edit-available', y_expand: false});
@@ -1468,7 +1629,12 @@ export class QSEdit {
     _insertPage() {
         this._slot.insert_child_below(this._page, this._slot.get_last_child());
         this._pageMounted = true;
-        this._owner._queueStyleWarmup?.();
+        this._queuePageStyles();
+    }
+
+    _queuePageStyles() {
+        this._pageStylePath = [];
+        this._owner._scheduleStyleWarmup();
     }
 
     _refreshPage() {
@@ -1485,7 +1651,7 @@ export class QSEdit {
                 // Finish the build synchronously when entry beats the idle.
             }
             this._pageBuild = null;
-            this._owner._queueStyleWarmup?.();
+            this._queuePageStyles();
         }
         this._syncPageGeometry();
     }
@@ -1532,6 +1698,8 @@ export class QSEdit {
                         this._scrollAddedIntoView();
                     });
                 }
+                // The card can grow under a still pointer (a discovered tile adds a row): the drag samples the card
+                // again after it is painted (see _editorPainted), never on the allocation stack.
             };
         }
         layout.placed = (actor, old, target) => {
@@ -1889,7 +2057,7 @@ export class QSEdit {
         button.child = box;
         preview.add_child(button);
         const handle = this._button('pan-end-symbolic', 'Resize tile', () => {
-            if (this._interactive() && this._previews.get(id) === preview)
+            if (this._interactive() && this._editInput(id, preview))
                 this.resize(id);
         });
         handle.style_class = 'andromeda-qs-edit-handle';
@@ -1908,13 +2076,20 @@ export class QSEdit {
                 if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.TOUCH_BEGIN) {
                     const buttonNumber = type === Clutter.EventType.BUTTON_PRESS ? event.get_button() : null;
                     // The menu's capture handler consumes a press that competes with a live drag.
-                    if (this._drag || (buttonNumber !== null && buttonNumber !== 1) || this._previews.get(id) !== preview)
+                    // Nothing can be dragged before its grid was painted, or once a new layout ends the editor.
+                    if (this._drag || !this._painted || (buttonNumber !== null && buttonNumber !== 1) ||
+                        this._previews.get(id) !== preview)
                         return Clutter.EVENT_STOP;
                     const record = [...this._records.values()].find(record => record.id === id);
                     const [x, y] = event.get_coords();
+                    if (!this._customized)
+                        this._reconcileLayout();
                     this._drag = {id, preview, record, resize, x, y, slot: event.get_event_sequence()?.get_slot() ?? null,
                         device: event.get_source_device(), button: buttonNumber, anchor: null, size: null,
                         before: this._layout.order.map(entry => ({...entry}))};
+                    // The card on screen at the press, not one scrolled or laid out since; each paint replaces it.
+                    this._drag.last = [x, y];
+                    this._drag.frame = this._painted;
                     this._selected = id;
                     button.grab_key_focus();
                     this._renderSelection();
@@ -2015,7 +2190,7 @@ export class QSEdit {
                 label.clutter_text.line_alignment = Pango.Alignment.CENTER;
                 content.add_child(label);
                 button.child = content;
-                button.connectObject('clicked', () => this.add(entry.id), this);
+                button.connectObject('clicked', () => this._editInput(entry.id, button) && this.add(entry.id), this);
                 grid.add_child(button);
                 this._catalogueEntries.set(entry.id, {button, badge, included,
                     gicon: entry.gicon, key: entry.gicon.to_string()});
@@ -2042,30 +2217,114 @@ export class QSEdit {
     }
 
     _currentPoint(x, y) {
-        // Start at the ScrollView, whose transform does not scroll. StViewport
-        // translates its content by the integer adjustment value. Testing the
-        // visible viewport first also excludes tiles clipped behind the top bar.
-        const [ok, sx, sy] = this._scroll.transform_stage_point(x, y);
-        const viewport = this._scroll.allocation;
-        if (!ok || sx < 0 || sy < 0 || sx >= viewport.get_width() || sy >= viewport.get_height())
-            return null;
-        const body = this._body.allocation;
-        const current = this._current.allocation;
-        const px = sx - body.x1 - current.x1;
-        const py = sy + Math.trunc(this._scroll.vadjustment.value) - body.y1 - current.y1;
-        return px >= 0 && py >= 0 && px < current.get_width() && py < current.get_height() ? [px, py] : null;
+        return this._framePoint(this._paintedFrame(x, y), x, y);
     }
 
-    _dragTarget(point, draggedId) {
+    // The card as it is now: where the ScrollView sits on stage (its transform does not scroll; StViewport translates
+    // its content by the integer adjustment value), the visible viewport, which also excludes tiles clipped behind the
+    // top bar, and Current tiles inside it. Read after each paint (_editorPainted), it is the card the user sees.
+    _paintedFrame(x, y) {
+        // Two points give the ScrollView's inverse transform, including the editor's entry scale (0.92 to 1), so a
+        // release elsewhere maps through the same transform. The editor is never rotated.
+        const [ok, sx, sy] = this._scroll.transform_stage_point(x, y);
+        const [ok2, sx2, sy2] = this._scroll.transform_stage_point(x + 100, y + 100);
+        if (!ok || !ok2 || sx2 === sx || sy2 === sy)
+            return null;
+        const viewport = this._scroll.allocation;
+        const body = this._body.allocation;
+        const current = this._current.allocation;
+        const {slots, grid} = this._current.layout_manager;
+        const scaleX = (sx2 - sx) / 100;
+        const scaleY = (sy2 - sy) / 100;
+        return {originX: x - sx / scaleX, originY: y - sy / scaleY, scaleX, scaleY,
+            width: viewport.get_width(), height: viewport.get_height(),
+            x: body.x1 + current.x1, y: body.y1 + current.y1 - Math.trunc(this._scroll.vadjustment.value),
+            cardWidth: current.get_width(), cardHeight: current.get_height(), slots, grid};
+    }
+
+    // The stage paints one monitor at a time, so only a paint of the editor's own view shows its current layout. The
+    // layout has just run for that paint, so reading the geometry here can't force another.
+    _editorPainted(view) {
+        // A parked page keeps its old stage views, and a page just shown has no layout yet: neither was painted.
+        if (this._dead || this._deadActors.has(this._page) || !this._scroll?.mapped || !this._scroll.has_allocation() ||
+            !this._current.has_allocation() || !this._scroll.peek_stage_views().includes(view))
+            return;
+        this._painted = this._paintedFrame(0, 0) ?? this._painted;
+        const drag = this._drag;
+        // The hint follows in a later (no restyle here), and only when it changes, so a still drag doesn't keep frames
+        // coming.
+        if (!drag || !this._dragLive(drag))
+            return;
+        drag.frame = this._painted;
+        if (!drag.moved || drag.resize || drag.hintLater)
+            return;
+        if ((this._framePoint(drag.frame, ...drag.last) === null) !== Boolean(drag.outside)) {
+            drag.hintLater = this._later(() => {
+                drag.hintLater = 0;
+                if (this._drag === drag && this._dragLive(drag))
+                    this._setDragOutside(drag, this._framePoint(drag.frame, ...drag.last) === null);
+            });
+        }
+    }
+
+    _stopPaintWatch() {
+        if (this._editPaint) {
+            global.stage.disconnect(this._editPaint);
+            St.ThemeContext.get_for_stage(global.stage).disconnectObject(this._gridTag);
+            Main.layoutManager.disconnectObject(this._gridTag);
+        }
+        this._editPaint = 0;
+        this._painted = null;
+    }
+
+    _framePoint(frame, x, y) {
+        if (!frame)
+            return null;
+        const [sx, sy] = [(x - frame.originX) * frame.scaleX, (y - frame.originY) * frame.scaleY];
+        if (sx < 0 || sy < 0 || sx >= frame.width || sy >= frame.height)
+            return null;
+        const [px, py] = [sx - frame.x, sy - frame.y];
+        return px >= 0 && py >= 0 && px < frame.cardWidth && py < frame.cardHeight ? [px, py] : null;
+    }
+
+    // The grid row and fractional column under the pointer, or null in a gap.
+    _dragCell(point, release = false, card = null) {
         if (!point)
             return null;
-        // Use the destination boxes, not the actors sliding between them.
-        return [...this._previews].find(([id, actor]) => {
-            if (id === draggedId || !actor._qsEditRect)
-                return false;
-            const [ax, ay, width, height] = actor._qsEditRect;
-            return point[0] >= ax && point[1] >= ay && point[0] < ax + width && point[1] < ay + height;
-        });
+        // Use the destination boxes, not the actors sliding between them: a refresh may have destroyed the preview that
+        // was painted under the pointer. A motion reads the painted card's boxes, a release the ones the refresh leaves.
+        const layout = this._current.layout_manager;
+        const painted = card ?? layout;
+        if (!painted.grid)
+            return null;
+        // The direction these slots were packed in, not one that changed since.
+        const {slots, grid} = release ? layout.pendingSlots(this._current, painted.grid) : painted;
+        const {rtl} = grid;
+        for (const {rect, cell} of slots) {
+            const [ax, ay, width, height] = rect;
+            // From the logical start edge, so a tile's end edge belongs to the next column in both directions.
+            const offset = rtl ? ax + width - point[0] : point[0] - ax;
+            if (offset < 0 || offset >= width || point[1] < ay || point[1] >= ay + height)
+                continue;
+            // The slot only says which row was hit and that it was a tile, not a gap. The column comes from the grid
+            // itself, so a still pointer reads the same column from the painted and from the refreshed slots.
+            const {gap, column} = grid;
+            const along = rtl ? grid.x2 - point[0] : point[0] - grid.x1;
+            // One linear scale whose integer boundaries are the centres of the gaps: each tile's body maps inside its
+            // own columns, and a wide tile's physical middle, the centre of its inner gap, is exactly its midpoint,
+            // with each side of it on its own side.
+            const [row, start, span] = cell;
+            return [row, Math.min(start + span - 1e-6, Math.max(start, (along + gap / 2) / (column + gap)))];
+        }
+        return null;
+    }
+
+    _setDragOutside(drag, outside) {
+        if (outside === !!drag.outside)
+            return;
+        drag.outside = outside;
+        drag.ghost?.ease({opacity: outside ? 128 : 220, duration: 100, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+        this._setRemoveHint(outside);
     }
 
     _setRemoveHint(outside) {
@@ -2194,6 +2453,12 @@ export class QSEdit {
             }
             if (this._resetOverlay)
                 return Clutter.EVENT_PROPAGATE;
+            // An edit key acts on the page the queued refresh leaves: the selected tile or its neighbor may be gone.
+            const edits = [Clutter.KEY_Delete, Clutter.KEY_BackSpace].includes(key) ||
+                (event.get_state() & Clutter.ModifierType.CONTROL_MASK) &&
+                [Clutter.KEY_Left, Clutter.KEY_Right, Clutter.KEY_space].includes(key);
+            if (this._selected && edits && !this._editInput(this._selected))
+                return Clutter.EVENT_STOP;
             if (this._selected && [Clutter.KEY_Delete, Clutter.KEY_BackSpace].includes(key)) {
                 this.remove();
                 return Clutter.EVENT_STOP;
@@ -2242,12 +2507,20 @@ export class QSEdit {
             (type === Clutter.EventType.BUTTON_RELEASE && event.get_button() !== drag.button))
             return Clutter.EVENT_PROPAGATE;
         const {preview} = drag;
-        if (!this._dragLive(drag) || type === Clutter.EventType.TOUCH_CANCEL) {
+        // Whether a release removes the tile is decided by the card last painted, the one the user saw.
+        const releasePoint = !end ? null : this._framePoint(drag.frame, ...event.get_coords());
+        // A release commits what the queued refresh leaves, so that refresh runs first: tiles that arrived or left since
+        // the last motion are then in the records, the previews and the drag's starting order, and the provisional order
+        // no longer leans on a neighbor that is gone.
+        if (!this._dragLive(drag) || type === Clutter.EventType.TOUCH_CANCEL ||
+            (end && !(this._editInput(drag.id, drag.preview) && this._dragLive(drag)))) {
             this._rollbackDrag();
             return Clutter.EVENT_STOP;
         }
         const [x, y] = event.get_coords();
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        if (!end)
+            drag.last = [x, y];
         drag.moved ||= Math.hypot(x - drag.x, y - drag.y) > 8 * scale;
         if (!drag.resize && drag.moved && !drag.ghost) {
             const [px, py] = preview.get_transformed_position();
@@ -2267,17 +2540,18 @@ export class QSEdit {
                 this._placeDrag(drag);
             }
         } else if (drag.moved) {
-            const point = this._currentPoint(x, y);
+            // Keep the tallest height until the drop: a reorder that saves a row must not leave the pointer outside.
+            // The layout holds it as minimum and natural height; an actor's min_height alone can pass its natural height.
+            const layout = this._current.layout_manager;
+            layout.heldHeight = Math.max(layout.heldHeight ?? 0, layout.allocatedHeight ?? 0);
+            const point = end ? releasePoint : this._framePoint(drag.frame, x, y);
             outside = point === null;
-            if (!end && outside !== !!drag.outside) {
-                drag.outside = outside;
-                drag.ghost?.ease({opacity: outside ? 128 : 220, duration: 100, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
-                this._setRemoveHint(outside);
-            }
-            const target = this._dragTarget(point, drag.id);
-            if (target) {
-                const shown = this._layout.order.map(entry => entry.id).filter(id => this._previews.has(id));
-                drag.anchor = {id: target[0], after: shown.indexOf(drag.id) < shown.indexOf(target[0])};
+            if (!end)
+                this._setDragOutside(drag, outside);
+            const cell = this._dragCell(point, end, drag.frame);
+            const anchor = cell && dropAnchor(drag.before, this._layout.order, drag.id, cell, id => this._previews.has(id));
+            if (anchor) {
+                drag.anchor = anchor;
                 this._placeDrag(drag);
             }
         }
@@ -2299,7 +2573,8 @@ export class QSEdit {
                 const neighbor = previews[index] ?? previews.at(-1);
                 (neighbor?._button ?? this._current).grab_key_focus();
             } else if (JSON.stringify(this._layout.order) !== JSON.stringify(drag.before)) {
-                this._history.push(drag.before);
+                // Copy the entries: the live order shares them, and a later resize mutates them in place.
+                this._history.push({order: drag.before.map(entry => ({...entry})), known: [...this._layout.known]});
                 this._customized = true;
                 this._scheduleWrite();
             }
@@ -2319,6 +2594,7 @@ export class QSEdit {
             return;
         }
         this.editing = false;
+        this._stopPaintWatch();
         this._rollbackDrag();
         this._scrollToId = null;
         this._closeReset();
@@ -2377,7 +2653,7 @@ export class QSEdit {
             resetPlacement(preview);
         for (const {button} of this._catalogueEntries.values())
             resetPlacement(button);
-        this._owner._scheduleStyleWarmup?.();
+        this._queuePageStyles();
         this._onLayoutSettled?.();
     }
 
@@ -2395,6 +2671,7 @@ export class QSEdit {
         this._releasePageIconScales = null;
         this._page = null;
         this._pageMounted = false;
+        this._pageStylePath = null;
         this._pageInvalid = false;
         this._pageBuild = null;
         this._catalogueEntries.clear();
@@ -2420,6 +2697,7 @@ export class QSEdit {
     }
 
     _cancelWork() {
+        this._stopPaintWatch();
         this._removeEscapeFilter();
         this._tileIcons.clear();
         Main.layoutManager.disconnectObject(this);
@@ -2443,7 +2721,17 @@ export class QSEdit {
     _clearDrag() {
         if (this._drag?.outside && this._removeButton && !this._deadActors.has(this._removeButton))
             this._setRemoveHint(false);
-        this._drag?.ghost?.destroy();
+        if (this._drag && this._current && !this._deadActors.has(this._page)) {
+            const layout = this._current.layout_manager;
+            if (layout.heldHeight) {
+                layout.heldHeight = 0;
+                layout.layout_changed();
+            }
+        }
+        const drag = this._drag;
+        if (drag?.hintLater && this._laters.delete(drag.hintLater))
+            global.compositor.get_laters().remove(drag.hintLater);
+        drag?.ghost?.destroy();
         this._drag = null;
     }
 

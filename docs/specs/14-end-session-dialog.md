@@ -284,6 +284,8 @@ The overview path keeps Rev 6's preview and thumbnail fade; the real windows beh
 ### 2. No wallpaper flash at shutdown
 Cause: when gnome-session ends the shell, `lib/sessionCleanup.js`'s `uiGroup.destroy` wrapper calls `extension.disable()` first. That reaches `sessionExit.release()` → `restore()`, which destroys the black cover and puts the panel, taskbar and window opacity back, so the wallpaper (and any not-yet-killed window) shows again until uiGroup is destroyed and the stage goes black.
 
+If the shell ends while locked (v45), `lib/stockSessionFixes.js` releases the unlock dialog's grab before `uiGroup` is destroyed, also during first setup. Stock puts that grab on `uiGroup`, whose destruction releases it; the dialog then released it again, threw "incorrect pop" and skipped the rest of its cleanup. The login dialog doesn't release its grab when destroyed, so the greeter is left alone.
+
 Fix: in that wrapper, before `disable()`, when an exit has played or is playing (`sessionExit.ending`, or the hand-off has happened), add one opaque black `St.Widget` straight to `global.stage` (not inside uiGroup), stage-sized, above every other stage child, `reactive: false`, with a persistent accessible state. It survives the uiGroup teardown and stays until the shell exits. `restore()` called because of shutdown (`extension._shuttingDown`) must also not destroy the wallpaper cover or emit visible restores; the stage cover makes that safe either way. A normal disable (no shutdown) restores exactly as before. Don't add the stage cover on a shutdown without a played exit (crash restart, `--replace`).
 
 ### Probe (`sessionExit` step)
@@ -595,3 +597,187 @@ synchronously, the cover at 255 at once.
 Restart from the login screen: the sign-in parts fade and shrink, the top bar slides up, the wallpaper fades to
 black, then the restart screen. Sign out with a window and some desktop icons: the windows and icons leave together,
 then the bars and the wallpaper.
+
+## *Rev 16* Powering off from the lock screen fades like everywhere else (user report 2026-12-14)
+User: "if the user locks their screen and then powers down/reboots their system, the wallpaper doesn't animate out
+like in our newest specs."
+
+### Cause
+Rev 15 handles the page above the desktop wallpaper only when `Main.sessionMode.isGreeter`. The lock screen has the same
+structure: `Main.screenShield._dialog` paints its own wallpaper above `Main.layoutManager._backgroundGroup`. So its cover
+faded out of sight, its clock and sign-in parts stayed, and the screen cut to black when the Shell quit.
+
+### Behavior
+- **Step 1** while `Main.sessionMode.isLocked`: every visible child of the lock page's main box (the parent of
+  `_dialog._stack`: clock, lock icon, charging text, notifications, the prompt, the bouncer card and the bottom buttons)
+  leaves as Rev 15's sign-in parts do: opacity 0, scale 0.96 about its own center, 150 ms `EASE_OUT_QUAD`, scale 1 with
+  reduced motion. The children ease one by one, not the box, because the bouncer card's background blur
+  can't sample the wallpaper from inside a translucent parent. The wallpaper, scrim and veil are the dialog's other
+  children and stay. The desktop layer and pinned notes are behind the lock screen and don't move.
+- When that motion ends the box itself goes to opacity 0 in one step (`STEP_END`, 150 ms). Step 2 can wait up to 4 s for
+  apps to close, and a notification or monitor change in that time must not bring a part back.
+- **Step 2:** a stage-sized cover above the screen shield and window groups fades to black over 250 ms.
+- `restore()` (blocked dialog, cancel, refused restart) puts the lock screen back.
+- Lock, unlock and suspend are untouched.
+
+### Checks
+- `tools/session-exit-test.js`: animated, reduced motion and animations off on a lock page.
+- Probe `sessionExitLocked`: a real lock, Power off confirmed with the signal stubbed, once from the clock and once
+  from the prompt. The parts fade first, the cover passes through partial opacity, it is opaque at the hand-off and
+  `restore()` resets everything.
+
+### Live check
+Lock, then Power off from Quick Settings on the lock screen: the clock fades and shrinks a little, the top bar slides
+up, the wallpaper fades to black.
+
+### Monitor changes and re-locking during shutdown
+
+- A monitor or scale change resizes the lock screen's layers during the 150 ms fade. The password card hides if the
+  primary monitor drops below 1600 × 900 logical pixels. The exit controls opacity and scale until it restores the
+  current lock page.
+- The lock-screen exit's cover is a child of `uiGroup`, inserted directly below `modalDialogGroup`. That is above
+  both window groups, the screen shield and the top bar, so it stays mapped when logind unlocks and locks again
+  during the hand-off, and below the dialog group, so a shutdown dialog that gnome-session opens again with
+  inhibitors (Rev 11) keeps its buttons visible. A replacement lock page stays invisible until the exit is canceled.
+- `tools/session-exit-test.js` exercises crossing the card-size threshold mid-fade, both halves of a re-lock
+  during the hand-off and the cover's place below the dialog group.
+
+### Exit lifecycle (2026-12-15)
+
+`lib/sessionExit.js` keeps one state for the exit on its module object, which outlives every feature instance:
+
+| State | Meaning |
+|---|---|
+| none | no exit |
+| `closing` | windows close and the chime plays before stock takes the confirmation |
+| first stock confirmation | `closing` while stock owns the first reply. It can wait for GNOME Software before sending |
+| `handed-off` | stock `_confirm` has sent the signal; gnome-session is ending the session |
+| confirming again | `handed-off`, and stock `_confirm` is sending a second confirmation from a dialog GNOME opened again (it can wait on gnome-software for an offline update) |
+| hooks off | `handed-off`, after a rebase took Andromeda's hooks, cover and shield away |
+
+GNOME turns Andromeda off and on again whenever an extension enabled before it is disabled, for example on lock (a
+rebase: `disable()` without `disablingExtension`). Outcomes (`sessionExit.outcome`): `canceled`, `refused` and `ended`
+(`restore(true)` at Shell shutdown, from any state). "Ends" below means: state none, the cover, the shield and the
+hidden pointer go away, and `session-exit` (false) is emitted once. Shell shutdown keeps the final black frames.
+
+**Transition table.** Rows are states, columns are events; every cell is one check in `tools/session-exit-test.js`
+(named `<state> x <event>`). "confirm" is stock's button (it closes the dialog, then confirms when that 100 ms fade
+has finished) or the countdown (it confirms the open dialog). "refuse" is apps keeping their windows.
+
+| | confirm | `Close` (gnome-session) | Cancel | refuse | rebase-disable | enable / a feature acquires | real disable |
+|---|---|---|---|---|---|---|---|
+| **none** | to `closing`: `session-exit` (true), the dialog is held, the input shielded | stock only, with the button fade case below | stock only, with the button fade case below | - | hooks off (see button fade) | hooks on | hooks off (see button fade) |
+| **closing** | ignored | stock only; the exit goes on and the hand-off holds the dialog again | ends `canceled` with the one `Canceled` stock sent; nothing reaches gnome-session | ends `refused`; the dialog stays for the list of blocking apps, or is canceled once when there is none | ends `canceled`; `Canceled` is sent once | nothing | as rebase-disable |
+| **handed-off** | stays `handed-off`. The shield and the hidden pointer return when the dialog lets go of its grab, which happens at the start of a button fade. Stock sends the reply without a second chime or signal | ends `refused` without `Canceled` (see button fade below) | ends `canceled` with the one `Canceled` stock sent, including through a stale binding | - (arrives as `Close`) | to hooks off. Restore the screen, input and pointer, settle any fade and keep the dialog held without a signal | nothing is added twice | settle any fade and forget the exit locally without an outcome or signal. A held hidden dialog is `CLOSED` again |
+| **confirming again** | ignored | ends `refused` once, without `Canceled`; stock finishing later hands nothing off | ends `canceled` once | - | to hooks off; the pending confirmation is forgotten, not canceled, and stock still sends it | nothing is added twice | forgotten; stock still sends it |
+| **hooks off** | stock only. The countdown leaves the dialog faded, so the exit is `handed-off` at enable. A button pressed with the hooks already off closes it, which reads as `canceled` at enable (note) | stock closes the held dialog. At enable the exit ends `canceled` | as `Close`, with one `Canceled` | - | nothing | A `CLOSED` or `CLOSING` dialog ends the exit `canceled` in `enable()` (or the first `acquire()`), before a feature reads `ending`. Otherwise the exit stays `handed-off`. The shield and pointer return with the hooks and the cover with the first feature. An open modal dialog keeps the input | forgotten, as above |
+
+The following cells cover events during a stock fade, a stock confirmation, or a hook change.
+
+| State | Event | Transition |
+|---|---|---|
+| **button fade** | last release with sound off, rebase-disable or real disable | Remove all hooks first and finish the fade synchronously. The button's `closed` callback confirms once through stock. A first confirmation stays on the stock path, with no Andromeda cover or clean snapshot mark. After hand-off the dialog stays held through the rebase. |
+| **button fade** | Close or Cancel with hooks on | Invalidate the pending confirmation before finishing the fade. The button callback disconnects without confirming or setting Boot Options. A handed-off exit ends `refused` on `Close` and `canceled` on Cancel. |
+| **button fade** | fade ends with hooks on | The button callback confirms through the current exit hook. Boot Options registers its callback before closing, so it runs once even when the fade takes zero time. The choice stays with the confirmation through the app list and Continue. When the restart is ready, the hook waits for logind before giving stock the confirmation. A failed setting call is logged and the ordinary restart goes ahead. Without a proxy the hook uses stock's setter. |
+| **waiting for Boot Options** | Cancel or teardown cancels the confirmation | Stock receives no confirmation. If logind's setter succeeds after cancellation, Andromeda takes the request back. A successful request still tracked by the exit is also taken back on refusal or cancellation after stock confirms. |
+| **Boot Options with hooks off** | stock confirms or handles the reboot outcome | Stock owns the boot-menu request while the hooks are off. |
+| **OpenAsync waiting for GNOME Software** | Cancel, D-Bus Close or a newer OpenAsync | Invalidate the older open and give its D-Bus invocation the empty reply. The older call leaves the dialog and timer alone when it resumes, and D-Bus Close stops the existing timer. A newer OpenAsync builds and opens the dialog through stock. |
+| **dialog hooks on** | dialog destroyed | Detach the method and button hooks during destroy and drop the stored dialog. Later release and disable skip that instance. |
+| **handed-off** | Cancel through a stale binding | Both the button and Escape look up the current `dialog.cancel`. Stock sends `Canceled` and the exit ends `canceled`. Unhook restores both original bindings. |
+| **first stock confirmation** | teardown | Restore the screen, input, pointer and stock methods. A rebase preserves the pending exit and the next enable resumes the cover and shield. While the hooks are off, stock handles `Close` and Cancel and completes the reply it already owns. Its reply takes the pending exit to `handed-off`. Real disable forgets the exit locally. |
+| **countdown fade** | disable, `Close`, Cancel or a new opening | Finish a running nonmodal fade and clear saved focus wherever it was, including on Install pending updates. On a new opening, clear the saved reference before stock rebuilds the buttons, even if the fade already ended. The next stock `open()` takes a modal grab and focuses the new default button. |
+| **hooks off after Close** | enable with sound off | Reconciliation ends the exit `canceled` and emits `session-exit(false)` once. Subsequent idle teardown emits nothing. |
+
+Rules the code follows so that the table holds:
+
+- **The dialog of a confirmed exit is held, never closed** (`_holdDialog()`, called in `play()` and `_handOff()`).
+  Stock's buttons close the dialog before they call `_confirm`, so it is already `CLOSED` there; it is marked
+  `FADED_OUT`, the state stock's own countdown leaves, from which `open()` and `close()` work as from `CLOSED`.
+  A closing fade still running is ended first (`_closeComplete()`, so a listener for `closed` is not left waiting).
+  `_reconcile()` reads a `CLOSED` or `CLOSING` dialog as a dismissal in `enable()` and when the hooks are installed.
+- **`restore()` records whether it ended an exit and changes the state first**, then touches the dialog and stage.
+  It cancels the dialog itself only while Andromeda still owns a `closing` exit. The `cancel` and `Close` hooks
+  pass `keepDialog` when stock has already closed the dialog.
+- The pending button fade is tracked while the hooks are installed. A first stock confirmation already in flight
+  keeps its exit state through a rebase. During this interval `Close` follows the `closing` row and a Cancel
+  action leaves the reply to stock.
+- **`_handOff()` is the one place the state becomes `handed-off`.** It holds the dialog and calls `_resume()`.
+- The dialog instance patches `_confirm`, `cancel`, `_updateButtons`, `OpenAsync`, `open`, `_startTimer`, `Close` and `close`.
+  The `close(true)` path records the button fade and restores the shield after the hand-off. `_updateButtons`
+  reapplies the Cancel and Boot Options actions whenever stock builds a new row of buttons. Teardown restores
+  a descriptor only while Andromeda's wrapper still owns it.
+  [GNOME Shell 51.1's exit dialog](https://github.com/GNOME/gnome-shell/blob/51.1/js/ui/endSessionDialog.js#L368-L465),
+  [button dispatch](https://github.com/GNOME/gnome-shell/blob/51.1/js/ui/dialog.js#L102-L140) and
+  [modal transitions](https://github.com/GNOME/gnome-shell/blob/51.1/js/ui/modalDialog.js#L147-L245).
+- **Teardown suspends an exit once stock owns the confirmation.** `release()` and `disable()` put the screen,
+  input, pointer and dialog methods back.
+  The exit continues without another `session-exit` signal.
+  After the next `enable()` `sessionExit.ending` is still true. The taskbar stays hidden (it reads
+  `ending` after its `acquire()`), the recorder keeps its clean mark (spec 64) and the shutdown cover is still added.
+- A real disable of Andromeda (`disable(true)`) forgets a pending or completed stock confirmation locally.
+- Note, hooks off x confirm (button pressed after unhook): stock's button leaves the dialog `CLOSED` exactly as
+  Cancel does, and nothing in the Shell tells them apart. It is read as `canceled`, the side that cannot leave a
+  black screen: the last frames are not covered and the snapshot is not marked clean, the shutdown itself goes on.
+  It needs main-loop turns with Andromeda disabled, which a rebase has only when an extension enabled before
+  Andromeda has an asynchronous `enable()`, and a dialog GNOME opened again in that time.
+- **The screen is covered again after a rebase** (`_resume()`). As soon as the hooks are back the input shield and
+  the hidden pointer return, and the first feature that acquires the exit adds one opaque black cover, with no fade,
+  in `uiGroup` directly below `modalDialogGroup` (above the windows, the panel, the taskbar and the lock screen, below
+  a dialog GNOME opens again). Stock disables synchronously and then awaits each `enable()` in order
+  (`_callExtensionDisableWithRebase`), and Andromeda's own `enable()` is synchronous once its runtime is loaded, so
+  no frame is painted in between unless another extension that is enabled before Andromeda has an asynchronous
+  `enable()`; nothing of Andromeda's may stay on the stage while it is disabled, so those frames show what stock
+  shows. A sound-only exit (no feature holds it) had no cover and gets none. A dialog that is open and
+  modal at that moment keeps its input and the pointer; the shield returns when it is confirmed. The cover and the
+  shield go away like the first ones: on Cancel or `Close`, on the next teardown, and kept for the final frames at
+  Shell shutdown.
+- `lib/sessionCleanup.js` reads only `sessionExit.ending` for its shutdown cover; it keeps no hand-off flag of its own.
+- `tools/session-exit-test.js`: the transition table, one check per cell, with stock's button and countdown where they
+  differ (a refused shutdown whose `Close` arrives during a rebase; `Close` and Cancel while stock awaits the second
+  confirmation; finishing the button fade on teardown, including after the hand-off; Close and Cancel during the
+  fade with hooks on; Boot Options with zero fade time, delayed logind replies, setter failure and cancellation;
+  stale opens after Cancel, Close or a newer open; dialog destruction and descriptor ownership; reopening
+  with fresh focus after a countdown fade). Also the
+  cover, shield and pointer after each rebase, after a second rebase, with a dialog open at the rebase, for a
+  sound-only exit and at shutdown. `tools/taskbar-overflow-test.js`: the taskbar reads `ending` after `acquire()`.
+
+## *Rev 17* Other people who are signed in (user request 2026-12-14)
+User: "check how we're handling powering down a setup with multiple users still logged in", then yes to the four
+follow-ups found there. The other two parts are in spec 28 Rev 11 (restart buttons) and spec 64 (power off while locked).
+
+### Behavior
+- **Who counts:** `lib/otherSessions.js` `otherSessions()`: logind sessions of another uid with `Class` `user` and a
+  `State` other than `closing`. The user's own SSH and console sessions don't count. On the login screen everyone does.
+- **The list is ours:** `_loadSessions` is replaced while the feature is on. Stock caps the list at five including the
+  user's own sessions, which could hide another person, and a slow reply could land in the next dialog. Ours filters
+  first, then shows up to five rows. The `_sessions` array that `OpenAsync` creates per request identifies it; an
+  answer for an older array is dropped, so Sign out never gets a list.
+- **Names:** the account's full name, or the login name if there is none, with stock's `(remote)` or `(console)` suffix.
+  Account details can load after the row appears, so the title follows the user's `notify::is-loaded` and `changed`.
+- **While logind answers** no countdown runs and the text shows the full time. Nobody else: the full countdown starts.
+  If logind fails, the countdown runs as in stock (logind is also what powers off).
+- **No countdown** for Power off, Restart and Restart and install updates while someone else is signed in. The dialog
+  waits for an answer. Description: `Powering off signs everyone out. Unsaved work may be lost.`, `Restarting signs
+  everyone out. Unsaved work may be lost.` or `Restarting to install updates signs everyone out. Unsaved work may be
+  lost.` Title and buttons are unchanged. Sign out never lists other people and keeps its countdown.
+- **With blocking apps too:** the blocked title, text and "anyway" button win. When the apps are gone, the text above
+  comes back and the countdown stays off. Rev 14's one replay of a click the user already made still applies.
+- A session that ends while the list loads is skipped; the others still count.
+- Turned off with the dialog open: stock's countdown runs again. A list that was still loading stays empty.
+  Turned on again with the dialog still open (GNOME does this when another extension is disabled): the list is
+  built again, with no countdown meanwhile. Once Andromeda owns the list, it discards rows and session entries
+  from a stock lookup already in flight. The current Power off list stays accurate and any subsequent Sign out
+  keeps its own countdown and empty list.
+- Turning the feature off restores the list's original `add_child` property. If the method was inherited, the
+  list resumes looking it up on the prototype, including after a rebase.
+- **Canceled exit on the lock screen:** after Rev 16's `restore()` puts the saved values back, it runs the lock page's
+  own `_setTransitionProgress()` with its current adjustment. The page can have changed from the prompt to the clock
+  while the exit ran, which left the clock invisible until the next page change.
+
+### Checks
+`tools/end-session-dialog-test.js` (names, late names and answers from either lookup, countdown off and back, blocked apps, inherited method restoration),
+`tools/other-sessions-test.js` (who counts),
+`tools/session-exit-test.js` (page sync after the saved values, and none without an exit) and probe `endSession`.
+
+### Live check
+With a second person signed in: Power off shows their full name, has no countdown and waits.

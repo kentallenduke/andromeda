@@ -1,6 +1,8 @@
 // Display-free input and ownership regressions: gjs -m tools/qs-details-input-test.js
+import {sleepUsageText} from '../lib/batteryCare.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import * as bluetoothQuiet from '../lib/bluetoothQuiet.js';
 
 const assert = (condition, message) => {
     if (!condition)
@@ -242,13 +244,127 @@ class Manager {
 }
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.resolve_relative_path('features/qsDetails.js').load_contents(null)[1]);
+for (const filterFirst of [true, false]) {
+    const start = source.indexOf('        if (client) {', source.indexOf('    _radio(page, wifi)'));
+    const end = source.indexOf('        const scanOwner', start);
+    const connectScan = new Function('GLib', 'client', 'menu', 'page', 'scan', 'syncScan', 'watchBluetoothActivity',
+        `let pulseId = 0;\n${source.slice(start, end)}`);
+    const store = [];
+    const devices = Object.assign(new Signals(), {
+        get_devices: () => ({get_n_items: () => store.length, get_item: i => store[i]}),
+    });
+    const client = Object.assign(new Signals(), {_client: devices, _adapter: '/adapter', active: true});
+    const addDevice = (path, paired) => devices.emit('device-added', Object.assign(new Signals(), {
+        get_object_path: () => path, alias: path, paired, trusted: false, connected: false,
+    }));
+    devices.connect('device-added', (_devices, device) => {
+        store.push(device);
+        device.connect('notify::alias', () => {
+            GLib.idle_add_once(GLib.PRIORITY_DEFAULT, () => client.emit('devices-changed'));
+        });
+        client.emit('devices-changed');
+    });
+    devices.connect('device-removed', (_devices, path) => {
+        store.splice(store.findIndex(device => device.get_object_path() === path), 1);
+        client.emit('device-removed', path);
+        client.emit('devices-changed');
+    });
+    let deliveries = 0;
+    client.connect('devices-changed', () => deliveries++);
+    let restore = filterFirst ? bluetoothQuiet.quietBluetoothDevices(client) : null;
+    const menu = Object.assign(new Signals(), {isOpen: false});
+    const timers = new Set();
+    let nextTimer = 0, pulses = 0, cleanup;
+    const fakeGLib = {
+        timeout_add(_priority, duration) {
+            assert(duration === 1500, 'the scan pulse duration stays unchanged');
+            timers.add(++nextTimer);
+            return nextTimer;
+        },
+        source_remove(id) { assert(timers.delete(id), 'remove a live scan pulse'); },
+    };
+    connectScan.call({_scope(_page, _actors, disconnect) { cleanup = disconnect; }},
+        fakeGLib, client, menu, {}, {}, () => { pulses++; }, bluetoothQuiet.watchBluetoothActivity);
+    client.emit('devices-changed');
+    assert(!pulses && !timers.size, 'a closed details page has no scan pulse');
+    menu.isOpen = true;
+    menu.emit('open-state-changed');
+    if (!filterFirst) {
+        addDevice('/unpatched', false);
+        assert(nextTimer === 2 && timers.size === 1 && devices.signals.size === 2,
+            'an unpatched client pulses once using the stock signal');
+        restore = bluetoothQuiet.quietBluetoothDevices(client);
+    }
+    client.emit('devices-changed');
+    const beforeScan = nextTimer;
+    const beforeDelivery = deliveries;
+    addDevice('/unpaired', false);
+    const oldTimer = nextTimer;
+    const unpaired = store.at(-1);
+    unpaired.alias = 'Resolved name';
+    unpaired.emit('notify::alias');
+    flush();
+    assert(nextTimer === beforeScan + 2 && timers.size === 1 && !timers.has(oldTimer) &&
+        deliveries === beforeDelivery, 'a late alias renews the scan pulse without reaching stock listeners');
+    devices.emit('device-removed', '/unpaired');
+    const afterRemoval = nextTimer;
+    addDevice('/paired', true);
+    assert(afterRemoval === beforeScan + 3 && nextTimer === afterRemoval + 1 &&
+        timers.size === 1 && deliveries === beforeDelivery + 1,
+        'a filtered removal and a passed-through paired arrival each pulse exactly once');
+    menu.isOpen = false;
+    menu.emit('open-state-changed');
+    const afterClose = pulses;
+    client.emit('devices-changed');
+    assert(pulses === afterClose && !timers.size && devices.signals.size === 2,
+        'closing cancels the pulse and closed activity stays invisible');
+    menu.isOpen = true;
+    menu.emit('open-state-changed');
+    assert(devices.signals.size === 2 && timers.size === 1, 'reopening uses only stock raw listeners');
+    const beforeTeardown = pulses;
+    const teardown = filterFirst ? [cleanup, restore] : [restore, cleanup];
+    for (const stop of teardown) {
+        stop();
+        client.emit('devices-changed');
+        client.emit('notify::adapter-state');
+        menu.emit('open-state-changed');
+        assert(pulses === beforeTeardown && !timers.size && client.signals.size === 1 && !menu.signals.size,
+            'tearing down either owner immediately disconnects the scan and clears its pulse');
+    }
+}
 const pageDefinitions = source.slice(source.indexOf('const PAGES'), source.indexOf('const ActiveAppsToggle'));
 const {QuickShareToggle: quickSharePage} = new Function(`${pageDefinitions}\nreturn PAGES;`)();
-const QSDetails = new Function('GLib', 'Clutter', 'St', 'Main', 'PopupMenu', 'QuickMenuToggle', 'PAGES', 'global',
+class PopupSwitchMenuItem extends Actor {
+    constructor(text, active) {
+        super({text, state: active, classes: new Set()});
+    }
+    // As stock: a change made in code is reported too.
+    setToggleState(state) {
+        if (this.state === state)
+            return;
+        this.state = state;
+        this.emit('toggled', state);
+    }
+}
+const batteryCare = Object.assign(new Signals(), {available: false, once: false, lastSleep: null, requests: [],
+    users: new Set(),
+    watch(callback) {
+        this.users.add(callback);
+        return () => this.users.delete(callback);
+    },
+    async setOnce(once) { this.requests.push(once); },
+    set(props) {
+        Object.assign(this, props);
+        for (const callback of this.users)
+            callback();
+    }});
+const QSDetails = new Function('GLib', 'Clutter', 'St', 'Main', 'PopupMenu', 'QuickMenuToggle', 'PAGES', 'batteryCare', 'GLASS_INK_CLASS',
+    'sleepUsageText', 'global',
     source.slice(source.indexOf('export class QSDetails')).replace('export class', 'return class'))(
-    GLib, Clutter, {BoxLayout: Actor, Label: class extends Actor { clutter_text = {}; }, Settings: {get: () => new Signals()},
+    GLib, Clutter, {Widget: Actor, BoxLayout: Actor, Label: class extends Actor { clutter_text = {}; }, Settings: {get: () => new Signals()},
         DirectionType: {TAB_FORWARD: 'forward', TAB_BACKWARD: 'backward'}}, Main,
-    {PopupMenuBase, PopupSeparatorMenuItem: class {}}, QuickMenuToggle, {QuickShareToggle: quickSharePage},
+    {PopupMenuBase, PopupSeparatorMenuItem: class {}, PopupSwitchMenuItem}, QuickMenuToggle, {QuickShareToggle: quickSharePage},
+    batteryCare, 'andromeda-glass-ink', sleepUsageText,
     {stage, compositor: {get_laters: () => ({remove() {}})}});
 class InputDetails extends QSDetails {
     _button(_icon, _name, action) {
@@ -339,6 +455,7 @@ const {details, menu, item, outer} = f;
 assert(!item._menuManager._menus.includes(item.menu), 'details removes initial manager membership');
 const counts = () => `${Main.pushes},${Main.pops},${Main.modalCount}`;
 const baseline = counts();
+menu.actor.grab_key_focus();
 item.menu.open();
 assert(counts() === baseline && stage.focus === menu.actor,
     'pointer open keeps the root focused and never pushes a details modal');
@@ -620,6 +737,22 @@ for (const destroyPage of [false, true]) {
     menu.setHeaderSubtitle('');
     assert(!mirror.visible && mirror.text === '', 'clearing the stock subtitle hides and clears the mirror');
 
+    const [once, sleep] = menu.box.get_children().slice(-2);
+    assert(once.text === 'Charge to 100% once' && !once.visible && !sleep.visible,
+        'the battery rows stay hidden without a charge limit or a measured sleep');
+    batteryCare.set({available: true, lastSleep: {percent: 3, minutes: 440}});
+    assert(once.visible && !once.state && sleep.text === 'Last sleep: 3% used in 7 h 20 min' && sleep.visible,
+        'a charge limit and a measured sleep show their rows');
+    once.setToggleState(true);
+    batteryCare.set({once: true});
+    assert(batteryCare.requests.join() === 'true' && once.state, 'the switch asks for one full charge');
+    once.setToggleState(false);
+    batteryCare.set({once: true});
+    assert(batteryCare.requests.join() === 'true,false' && once.state, 'an update in between sends nothing of its own');
+    batteryCare.requests.length = 0;
+    batteryCare.set({available: false, once: false, lastSleep: null});
+    assert(!once.visible && !once.state && !sleep.visible && !batteryCare.requests.length, 'the rows hide again');
+
     const other = add().item;
     flush();
     other.menu.setHeaderSubtitle('Other page subtitle');
@@ -662,14 +795,16 @@ for (const destroyPage of [false, true]) {
         toggle.destroy();
         assert(!hasMirrorSignals() && !hasContrastSignal() && !menu.box.has_style_class_name(contrastClass),
             'page teardown releases the mirror and High Contrast styling immediately');
+        assert(!batteryCare.users.size, 'page teardown stops watching the battery');
         flush();
-        assert(mirror.dead, 'retiring the page destroys the mirror');
+        assert(mirror.dead && once.dead && sleep.dead, 'retiring the page destroys the mirror and the battery rows');
     }
     power.destroy();
     flush();
     assert(!hasMirrorSignals() && mirror.dead && !hasContrastSignal() && !menu.box.has_style_class_name(contrastClass),
         'disable destroys the mirror and clears the High Contrast hook and class');
     assert(menu._header.visible, 'disable restores stock header visibility');
+    assert(once.dead && sleep.dead && !batteryCare.users.size, 'disable removes the battery rows');
     menu.setHeaderSubtitle('APU drawing 50 W now');
 }
 print('QS details input: PASS (focus, grabs, teardown, re-enable, Power Mode subtitle, contrast and icon alignment)');

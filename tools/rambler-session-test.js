@@ -395,7 +395,7 @@ function insertionFixture(clock) {
         'IM_FOCUS_TIMEOUT', 'waitForInputFocus', `${plain('lib/insertText.js')}\nreturn insertText;`);
     const insert = buildInsert(clutter, Gio, glib, st, main, {display, stage,
         get_pointer: () => [0, 0, state.mods]}, () => {}, INPUT_TIMEOUT, IM_FOCUS_TIMEOUT, waitForInputFocus);
-    return {window, state, display, main, masks, pasted, staged, insert};
+    return {window, state, display, stage, main, masks, pasted, staged, insert};
 }
 
 async function advanceInsertion(clock, duration) {
@@ -529,6 +529,44 @@ const regressions = {
         await advanceInsertion(clock, 16);
         check(!await commit && !f.state.committed && !f.pasted.length,
             'a late refusal suppresses the input-method commit');
+    },
+    async closedShellEntryFocus() {
+        const clock = fixture().clock;
+        const f = insertionFixture(clock);
+        class ShellFocus { static $gtype = {name: 'ClutterTextInputFocus'}; }
+        f.main.inputMethod.currentFocus = new ShellFocus();
+        const paste = f.insert('😀', {window: f.window, waitForImFocus: true});
+        await advanceInsertion(clock, 1000);
+        check(await paste && !f.state.committed && f.pasted.join() === '😀',
+            "a closed Shell entry's focus is never committed to; the text is pasted");
+        const commit = f.insert('😀', {window: f.window, waitForImFocus: true});
+        await advanceInsertion(clock, 48);
+        f.main.inputMethod.currentFocus = {};
+        await advanceInsertion(clock, 16);
+        check(await commit && f.state.committed && f.pasted.length === 1, 'a client that takes over in time gets the commit');
+        f.main.inputMethod.currentFocus = new ShellFocus();
+        const popup = f.insert('😀', {window: f.window, waitForImFocus: true});
+        await advanceInsertion(clock, 100);
+        f.main.modalCount = 1;
+        await advanceInsertion(clock, 500);
+        check(!await popup && f.pasted.length === 1, 'a popup opened during the wait never gets the paste key');
+        f.main.modalCount = 0;
+        const moved = f.insert('😀', {window: f.window, waitForImFocus: true});
+        await advanceInsertion(clock, 100);
+        f.display.focus_window = {};
+        await advanceInsertion(clock, 32);
+        f.display.focus_window = f.window;
+        await advanceInsertion(clock, 500);
+        check(!await moved && f.pasted.length === 1, 'a window switch during the wait drops the insertion');
+        f.state.committed = false;
+        const reopened = f.insert('😀', {window: f.window, waitForImFocus: true});
+        await advanceInsertion(clock, 100);
+        // The reopened popup's entry has key focus while the app window stays focused.
+        f.stage.key_focus = {};
+        f.main.modalCount = 1;
+        await advanceInsertion(clock, 500);
+        check(!await reopened && !f.state.committed && f.pasted.length === 1,
+            'a popup reopened during the wait never gets the commit in its own entry');
     },
     async sharedInsertionDeadline() {
         const session = fixture();

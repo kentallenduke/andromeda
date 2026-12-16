@@ -2,6 +2,7 @@ import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 
 import {batteryColors} from '../lib/batteryColors.js';
+import {Signals} from './widget-test-utils.js';
 
 function equal(actual, expected, title) {
     if (JSON.stringify(actual) !== JSON.stringify(expected))
@@ -49,8 +50,26 @@ const source = new TextDecoder().decode(file.load_contents(null)[1]);
 const batteryModule = source.replace(/^import[^;]+;\n/gm, '').replace(/^export /gm, '');
 let panelHeight;
 const main = {panel: {get_transformed_extents: () => ({get_y: () => 0, get_height: () => panelHeight})}};
-const {BatteryFeature, paintBattery} = new Function('Cairo', 'batteryColors', 'Main',
-    `${batteryModule}\nreturn {BatteryFeature, paintBattery};`)(Cairo, batteryColors, main);
+class DrawingArea extends Signals {
+    get_stage() { return true; }
+    restyle(height, foreground = white) {
+        this._theme?.revoke();
+        this._theme = Proxy.revocable({
+            lookup_length(property, inherit) {
+                equal([property, inherit], ['-andromeda-battery-height', false], 'Battery height lookup');
+                return [height !== undefined, height];
+            },
+            get_foreground_color: () => ({...foreground}),
+        }, {});
+        this.emit('style-changed');
+    }
+    get_theme_node() { return this._theme.proxy; }
+    set_size(...size) { this.size = size; }
+    queue_repaint() { this.repaintQueued = true; }
+}
+const {BatteryFeature, paintBattery} = new Function('Cairo', 'batteryColors', 'Main', 'St', 'Clutter',
+    `${batteryModule}\nreturn {BatteryFeature, paintBattery};`)(Cairo, batteryColors, main,
+    {DrawingArea}, {ActorAlign: {CENTER: 0}});
 const cr = new Cairo.Context(new Cairo.ImageSurface(Cairo.Format.ARGB32, 27, 13));
 const fills = [];
 let color;
@@ -80,17 +99,55 @@ try {
 print('PASS: battery foreground colors, profile fills, full battery and cut-out digits');
 
 const feature = new BatteryFeature();
-const icon = (found, height) => ({
-    get_stage: () => true,
-    get_theme_node: () => ({
-        lookup_length(property, inherit) {
-            equal([property, inherit], ['-andromeda-battery-height', false], 'Battery height lookup');
-            return [found, height];
-        },
-    }),
-});
-equal(feature._iconHeight(icon(false, 0), 13), 13, 'The unstyled Quick Settings icon uses the default height');
-equal(feature._iconHeight(icon(true, 17.5), 13), 18, 'The styled icon rounds the theme height');
+const drawing = feature._createIcon();
+{
+    let syncs = 0;
+    feature._queueSync = () => syncs++;
+    feature._enabled = true;
+    feature._themeContext = {scale_factor: 1};
+    drawing.restyle(13);
+    equal(syncs, 1, 'Restyles sync before the first applied size');
+    const state = {attribution: null};
+    feature._sizeIcon(drawing, state);
+    drawing.restyle(13.1);
+    equal(syncs, 1, 'Overview keeps the rounded height and foreground');
+    drawing.restyle(13, black);
+    equal(syncs, 2, 'A scheme switch changes the foreground without resizing');
+    feature._sizeIcon(drawing, state);
+    drawing.restyle(13, brown);
+    equal(syncs, 3, 'An accent change updates the foreground');
+    feature._sizeIcon(drawing, state);
+    drawing.restyle(17.5, brown);
+    equal(syncs, 4, 'Large Text changes the battery height');
+    feature._sizeIcon(drawing, state);
+    equal(drawing.size, [37, 18], 'Sizing uses the new rounded height');
+    drawing.mapped = true;
+    drawing.repaintQueued = false;
+    drawing.emit('notify::mapped');
+    equal(drawing.repaintQueued, true, 'Mapping still repaints');
+    drawing.restyle(16, brown);
+    equal(syncs, 5, 'Compact top bar changes the themed height');
+    feature._sizeIcon(drawing, state);
+    feature._chip = {};
+    drawing.restyle(16, brown);
+    equal(syncs, 6, 'An active charging chip still refreshes its geometry after restyling');
+    feature._chip = null;
+    const toggle = feature._createIcon();
+    toggle.restyle();
+    feature._sizeIcon(toggle, state);
+    equal(toggle.size, [27, 13], 'The unstyled Quick Settings icon uses the default height');
+    drawing.restyle(16, brown);
+    equal(syncs, 7, 'Each drawing remembers its own style');
+    feature._themeContext.scale_factor = 2;
+    toggle.restyle();
+    equal(syncs, 8, 'The fallback height follows the scale factor');
+    feature._sizeIcon(toggle, state);
+    equal(toggle.size, [54, 26], 'The toggle doubles at scale 2');
+    feature._enabled = false;
+    feature._themeContext = null;
+    drawing.restyle(17.5);
+    equal(syncs, 8, 'Restyling during disable does not read the disconnected theme context');
+}
 
 feature._chipState = {level: 60, attribution: 'bolt', profile: 'charging', glyphs: []};
 feature._batteryWidth = 31;
@@ -111,7 +168,8 @@ for (const [scale, iconHeight, barHeight, size, paintScale] of [
 ]) {
     panelHeight = barHeight;
     feature._themeContext = {scale_factor: scale};
-    feature._icon = icon(true, iconHeight);
+    drawing.restyle(iconHeight);
+    feature._icon = drawing;
     const scales = [];
     feature._chip = {
         mapped: true,

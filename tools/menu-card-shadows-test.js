@@ -7,6 +7,7 @@ const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 let scale = 1;
 class Effect {
     get_actor() { return this.actor; }
+    queue_repaint() {}
 }
 class Actor {
     constructor(params = {}) {

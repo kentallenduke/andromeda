@@ -1,6 +1,5 @@
 import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
-import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GnomeBG from 'gi://GnomeBG?version=4.0';
@@ -8,13 +7,16 @@ import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import {adjustAnimationTime, ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import {BackgroundMenu} from 'resource:///org/gnome/shell/ui/backgroundMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {registerShader} from '../lib/shaderEffect.js';
+import {reserveCaptureHeight} from '../lib/glassMath.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {deferIconScales} from '../lib/deskIcon.js';
 import {addSoftShadow, prepareShadowAtlas, removeSoftShadow} from '../lib/softShadow.js';
@@ -22,8 +24,9 @@ import {RevealBounds, RevealClip} from '../lib/roundedClip.js';
 import {cancelFirstPaint, holdFirstPaint, iconsReady, MenuMotion} from '../lib/menuMotion.js';
 import {TrayRowsLayout} from '../lib/menuTray.js';
 import {trackDesktopMenuFocus} from '../lib/desktopMenuFocus.js';
-import {desktopHost, enumerate, io, watchDesktop} from '../lib/desktopStore.js';
+import {desktopHost, enumerate, io, isRegularFile, watchDesktop} from '../lib/desktopStore.js';
 import {pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant} from '../lib/desktopWallpapers.js';
+import {SlideshowCache} from '../lib/slideshowCache.js';
 import {templateIconName} from '../lib/templateIcon.js';
 import {clipboardFiles, desktopMenuItem} from './desktop.js';
 import {animationElapsed, motionTime, scaleStiffness} from '../lib/motion.js';
@@ -47,7 +50,6 @@ const SECTION_VISIBLE_ROWS = 7;
 // Material 3 Expressive multi-browse carousel: one large, one medium and one small item, 8 dp
 // apart, with 28 dp (extra-large) corners. 144 + 72 + 40 + 2 * 8 = 272 = MENU_WIDTH - 2 * 12.
 const CAROUSEL = {large: 144, medium: 72, small: 40, gap: 8, height: 80, radius: 28};
-let sectionSnippet = null;
 
 // Popup springs use stiffness 300. Section size and content use damping 1.
 function popupSpring(ms, damping, from = 0, to = 1, velocity = 0, stiffness = 300) {
@@ -85,7 +87,7 @@ class MenuSectionBounds extends RevealBounds {
 
 // Stock/foreign rows remain in menu.box. Mask its two sections together, leaving
 // the separately painted shadows outside this offscreen and the gap transparent.
-const MenuSectionClip = GObject.registerClass(
+const MenuSectionClip = registerShader(
 class MenuSectionClip extends Clutter.ShaderEffect {
     setSections(width, height, mainBottom, homeTop, scale, inputHeight = height) {
         const sections = [width, height, mainBottom, homeTop, scale, inputHeight];
@@ -114,19 +116,14 @@ class MenuSectionClip extends Clutter.ShaderEffect {
             }
         }
     }
-
-    vfunc_get_static_snippet() {
-        if (!sectionSnippet) {
-            sectionSnippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT,
-                `uniform sampler2D tex; uniform vec2 sectionSize; uniform vec2 sectionOffset;
+}, `uniform sampler2D tex; uniform vec2 sectionSize; uniform vec2 sectionOffset;
                  uniform vec4 sectionRect; uniform float sectionRadius;
                  float roundedSection(vec2 p, vec2 origin, vec2 size) {
                      float radius = min(sectionRadius, min(size.x, size.y) * 0.5);
                      vec2 q = abs(p - origin - size * 0.5) - size * 0.5 + vec2(radius);
                      float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
                      return size.y > 0.0 ? clamp(0.5 - d / max(fwidth(d), 0.000001), 0.0, 1.0) : 0.0;
-                 }`, null);
-            sectionSnippet.set_replace(`
+                 }`, `
                 vec2 uv = cogl_tex_coord_in[0].xy;
                 vec2 p = uv * sectionSize + sectionOffset;
                 float mainCoverage = roundedSection(p, vec2(0.0), vec2(sectionRect.x, sectionRect.z));
@@ -134,10 +131,6 @@ class MenuSectionClip extends Clutter.ShaderEffect {
                     vec2(sectionRect.x, sectionRect.y - sectionRect.w));
                 cogl_color_out = cogl_color_in * texture2D(tex, uv) * max(mainCoverage, homeCoverage);
             `);
-        }
-        return sectionSnippet;
-    }
-});
 
 // Resize only the viewport. Its top-aligned rows (or capped scroll view) keep
 // one allocation throughout the reveal, including the natural-height handoff.
@@ -389,6 +382,27 @@ class MenuSurface extends St.Widget {
     resetHeight() {
         this._contentBounds.height = 0;
         this._state.menu.box.invalidate_paint_volume();
+    }
+
+    glassBounds(rect) {
+        const {anchor, menu} = this._state;
+        if (!anchor || !this._contentBounds.height)
+            return rect;
+        const pointer = menu._boxPointer;
+        const area = pointer._workArea;
+        const gap = 8 * unit();
+        const parent = pointer.get_parent();
+        const [topValid, , top] = parent.transform_stage_point(area.x, area.y + gap);
+        const [bottomValid, , bottom] = parent.transform_stage_point(area.x, area.y + area.height - gap);
+        if (!topValid || !bottomValid)
+            return rect;
+        // Clamp the reserved box the same way as the real pointer in _reposition().
+        const allocated = this.allocation.get_height();
+        const fromBottom = anchor.side === St.Side.BOTTOM;
+        return reserveCaptureHeight(rect, allocated, this._contentBounds.height, {
+            origin: pointer.allocation.y1, padding: pointer.allocation.get_height() - allocated,
+            top, bottom, pin: fromBottom ? anchor.bottom : anchor.y, fromBottom,
+        });
     }
 
     vfunc_allocate(box) {
@@ -725,6 +739,19 @@ export class DesktopMenuFeature {
     constructor(extension, settings) {
         this._extension = extension;
         this._settings = settings;
+        this._slideshowCache = new SlideshowCache(async (file, cancellable) => {
+            const info = await io(file, 'query_info_async', 'query_info_finish',
+                'etag::value,standard::size,unix::inode,time::changed,time::changed-usec',
+                Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
+            const etag = info.get_attribute_string('etag::value');
+            return etag && `${etag}:${info.get_attribute_as_string('standard::size')}:${info.get_attribute_as_string('unix::inode')}:` +
+                `${info.get_attribute_as_string('time::changed')}:${info.get_attribute_as_string('time::changed-usec')}`;
+        }, async (file, cancellable) => {
+            const slideshow = new GnomeBG.BGSlideShow({file});
+            if (!await io(slideshow, 'load_async', 'load_finish', cancellable))
+                return null;
+            return slideshow.get_num_slides() ? slideshow : null;
+        });
     }
 
     _icon(name) {
@@ -734,6 +761,10 @@ export class DesktopMenuFeature {
     enable() {
         this._enabled = true;
         this._menus = new Map();
+        this._glass = registerGlassProvider(update => {
+            for (const state of this._menus.values())
+                this._registerGlass(state, update);
+        });
         this._managers = new Set();
         this._pending = 0;
         this._wallpaperPending = 0;
@@ -850,6 +881,7 @@ export class DesktopMenuFeature {
         menu.actor.add_style_class_name('andromeda-desktop-rev2');
         trackDesktopMenuFocus(menu, this);
         const feature = this;
+        // stock: ui/boxpointer.js BoxPointer
         menu._boxPointer._reposition = function (box, ...args) {
             const result = state.reposition.call(this, box, ...args);
             if (!feature._enabled || feature._menus.get(menu) !== state)
@@ -869,6 +901,7 @@ export class DesktopMenuFeature {
             }
             return result;
         };
+        // stock: ui/boxpointer.js BoxPointer
         menu._boxPointer._updateFlip = function (box, ...args) {
             if (!feature._enabled || feature._menus.get(menu) !== state)
                 return state.updateFlip.call(this, box, ...args);
@@ -882,6 +915,8 @@ export class DesktopMenuFeature {
         state.surface = new MenuSurface(state);
         menu._boxPointer.bin.set_child(state.surface);
         this._installMotion(state);
+        if (this._glass.update)
+            this._registerGlass(state, this._glass.update);
         menu.box.connectObject('child-added', () => this._queueGroups(state),
             'child-removed', () => this._queueGroups(state),
             'notify::width', () => {
@@ -1519,6 +1554,12 @@ export class DesktopMenuFeature {
         });
     }
 
+    _registerGlass({menu, surface}, update) {
+        update(menu._boxPointer, () => ({flatten: true, ink: surface,
+            sources: [surface.main, surface.home].map((actor, i) => ({actor, shadow: surface._shadows[i]})),
+            captureBounds: rect => surface.glassBounds(rect)}));
+    }
+
     _restoreMotion(state) {
         this._cancelSectionWarmup(state);
         state.motion.destroy();
@@ -1703,7 +1744,7 @@ export class DesktopMenuFeature {
             const directory = Gio.File.new_for_path('/usr/share/gnome-background-properties');
             const files = (await enumerate(directory, 'standard::name', cancellable))
                 .filter(info => info.get_name().endsWith('.xml')).sort((a, b) => a.get_name().localeCompare(b.get_name()));
-            const wallpapers = [];
+            const listed = [];
             for (const info of files) {
                 const [, bytes] = await io(directory.get_child(info.get_name()), 'load_contents_async', 'load_contents_finish',
                     cancellable);
@@ -1711,10 +1752,20 @@ export class DesktopMenuFeature {
                 for (const match of text.matchAll(/<wallpaper\b[^>]*>([\s\S]*?)<\/wallpaper>/g)) {
                     const light = match[1].match(/<filename(?:\s[^>]*)?>([\s\S]*?)<\/filename>/)?.[1];
                     const dark = match[1].match(/<filename-dark(?:\s[^>]*)?>([\s\S]*?)<\/filename-dark>/)?.[1];
-                    if (light)
-                        wallpapers.push({light: uri(xmlText(light)), dark: uri(xmlText(dark ?? light))});
+                    if (!light)
+                        continue;
+                    const lightUri = uri(xmlText(light));
+                    const darkUri = dark === undefined ? lightUri : uri(xmlText(dark));
+                    if (lightUri && darkUri)
+                        listed.push({light: lightUri, dark: darkUri});
                 }
             }
+            // A list can name files that aren't installed, and a path can sit on a stalled mount:
+            // ask without blocking Shell, and drop only the entries that aren't regular files.
+            const present = await Promise.all(listed.map(async ({light, dark}) =>
+                await isRegularFile(Gio.File.new_for_uri(light), cancellable) &&
+                (dark === light || await isRegularFile(Gio.File.new_for_uri(dark), cancellable))));
+            const wallpapers = listed.filter((_entry, index) => present[index]);
             if (this._enabled && !cancellable.is_cancelled()) {
                 this._wallpapers = wallpapers;
                 this._queueAll();
@@ -1735,11 +1786,8 @@ export class DesktopMenuFeature {
         const cancellable = this._cancellable;
         let file = Gio.File.new_for_uri(value);
         if (file.get_basename()?.endsWith('.xml')) {
-            if (!this._thumbnailSlides.has(value)) {
-                const slideshow = new GnomeBG.BGSlideShow({file});
-                this._thumbnailSlides.set(value, io(slideshow, 'load_async', 'load_finish', cancellable)
-                    .then(() => !cancellable.is_cancelled() && slideshow.get_num_slides() ? slideshow : null));
-            }
+            if (!this._thumbnailSlides.has(value))
+                this._thumbnailSlides.set(value, this._slideshowCache.load(value, file, cancellable));
             const slideshow = await this._thumbnailSlides.get(value);
             if (!slideshow || cancellable.is_cancelled())
                 return null;
@@ -1796,6 +1844,8 @@ export class DesktopMenuFeature {
 
     _rememberWallpaper() {
         const current = this._wallpaper();
+        // Prune once for paired settings signals, keeping current and recently requested slideshows.
+        this._slideshowCache.prune(current.light, current.dark);
         if (current.light === this._currentWallpaper.light && current.dark === this._currentWallpaper.dark)
             return;
         this._recentWallpapers = pushRecentWallpaper(this._recentWallpapers, this._currentWallpaper,
@@ -1805,17 +1855,21 @@ export class DesktopMenuFeature {
         this._queueAll();
     }
 
-    _wallpaperRow(state, refreshSlides = false) {
+    _wallpaperRow(state, opening = false) {
         const current = this._wallpaper();
         // Follow the desktop background (stock background.js), not the Shell's style variant:
         // a "default" color scheme shows picture-uri under a dark Shell.
         const dark = St.Settings.get().color_scheme === St.SystemColorScheme.PREFER_DARK;
         const variant = entry => wallpaperVariant(entry, dark);
-        const entries = wallpaperEntries(current, this._recentWallpapers, this._wallpapers, dark);
+        // The stock list can arrive while the menu is open. Rebuilding then would destroy the item
+        // that holds keyboard focus, so an opening keeps the list it started with; the close applies the new one.
+        if (opening || !state.menu.isOpen)
+            state.wallpapers = this._wallpapers;
+        const entries = wallpaperEntries(current, this._recentWallpapers, state.wallpapers, dark);
         const scale = unit();
         const resourceScale = state.background.peek_stage_views()[0]?.get_scale() ?? state.background.get_resource_scale();
         const key = JSON.stringify([dark, scale, resourceScale, entries, this._recentWallpapers]);
-        if (state.wallpaperKey === key && (!refreshSlides ||
+        if (state.wallpaperKey === key && (!opening ||
             !state.wallpaperSlides.some(({slideshow, path}) => this._thumbnailSlidePath(slideshow) !== path)))
             return;
         state.wallpaperKey = key;
@@ -1929,10 +1983,12 @@ export class DesktopMenuFeature {
                 console.warn(`andromeda desktop menu cleanup: ${error.message}`);
             }
         };
+        cleanup(() => unregisterGlassProvider(this._glass));
         cleanup(() => this._unwatch?.());
         cleanup(() => this._cancellable?.cancel());
         this._thumbnailFiles.clear();
         this._thumbnailSlides.clear();
+        this._slideshowCache.clear();
         if (this._warmSyncIdle)
             cleanup(() => GLib.source_remove(this._warmSyncIdle));
         this._warmSyncIdle = 0;

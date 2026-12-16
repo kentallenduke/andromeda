@@ -59,14 +59,29 @@ class ActorBox {
 class Actor {
     constructor(width = 0, children = []) {
         Object.assign(this, {natural: width, children, visible: true, mapped: true, opacity: 192,
-            reactive: true, can_focus: true, translation_y: 0,
+            _reactive: true, _canFocus: true, translation_y: 0,
             margin_left: 0, margin_right: 0, margin_top: 0, margin_bottom: 0,
             allocation: new ActorBox({x1: 0, x2: 0, y1: 0, y2: 36})});
         this.signals = [];
     }
+    get reactive() { return this._reactive; }
+    set reactive(value) {
+        if (this._reactive === value)
+            return;
+        this._reactive = value;
+        this.emit('notify::reactive');
+    }
+    get can_focus() { return this._canFocus; }
+    set can_focus(value) {
+        if (this._canFocus === value)
+            return;
+        this._canFocus = value;
+        this.emit('notify::can-focus');
+    }
     get_children() { this._alive(); return this.children; }
     get_first_child() { return this.children[0]; }
     get_parent() { return this.parent; }
+    contains(actor) { return this === actor || this.children.some(child => child.contains(actor)); }
     get_paint_opacity() { return Math.floor((this.parent?.get_paint_opacity() ?? 255) * this.opacity / 255); }
     get_preferred_width() { return [Math.min(8, this.natural), this.natural]; }
     get_allocation_box() { throw new Error('Must use the stored allocation'); }
@@ -105,9 +120,8 @@ class Actor {
     }
     destroy() {
         this._alive();
-        for (const {name, callback} of this.signals) {
-            if (name === 'destroy') callback();
-        }
+        this.emit('destroy');
+        this.signals.length = 0;
         for (const child of this.children) child.destroy();
         if (this.parent)
             this.parent.children = this.parent.children.filter(child => child !== this);
@@ -443,6 +457,46 @@ for (const rtl of [false, true]) {
     overflow._finishArrival(record);
     assert(!box.has_clip, 'settling the drop releases the clip when the last drop ends');
 
+    // The box holds [focus, neighbor], so the neighbor is at the screen edge.
+    let layouts = 0;
+    box.get_allocation_box = () => layouts++;
+    overflow._startArrival(record, 36, 6, 0);
+    overflow._startArrival(other, 36, 6, 0);
+    globals.stage.emit('after-paint');
+    overflow.landArrivals(neighbor);
+    assert(!other.arrival && neighbor.translation_y === 0 && record.arrival?.drop.running && layouts === 1,
+        'a popup at the screen edge leaves a drop on the clock side running');
+    overflow._startArrival(other, 36, 6, 0);
+    record.candidate = true;
+    overflow.landArrivals(focus);
+    overflow._syncArrivals();
+    assert(!record.arrival && !other.arrival && focus.translation_y === 0 && layouts === 2,
+        'a popup lands its button and the drops that push it, and no queued drop starts');
+    overflow._startArrival(record, 36, 6, 0);
+    // The layout moves the item into overflow before _hidden follows.
+    box.get_allocation_box = () => {
+        layouts++;
+        overflow._pendingHidden = [neighbor];
+    };
+    overflow.landArrivals(neighbor);
+    assert(!record.arrival && !overflow._hidden.length && layouts === 4,
+        'the popup of an item that just went into overflow lands every drop that moves the dots');
+    overflow._pendingHidden = [];
+    box.get_allocation_box = () => layouts++;
+    record.lastSlot = lastSlot;
+    setFocusVisible(false);
+    runLaters();
+    assert(overflow._leaves.get(focus)?.slot.running, 'an item is leaving when the popup opens');
+    overflow.landArrivals(neighbor);
+    assert(!overflow._leaves.size, 'a popup closes the gaps of leaving items');
+    runLaters();
+    const settledLayouts = layouts;
+    overflow.landArrivals(neighbor);
+    assert(layouts === settledLayouts, 'a popup over a settled bar forces no layout');
+    setFocusVisible(true);
+    runLaters();
+    overflow._finishArrival(record);
+
     setMenuOpen(false);
     record.lastSlot = lastSlot;
     setFocusVisible(false);
@@ -492,9 +546,79 @@ item.destroy();
 feature._restore(record);
 assert(record.nodes.size === 0, 'destroyed source trees are never touched during restoration');
 
+{
+    const bar = new Actor(), item = new Actor(40), chip = new Actor(40);
+    bar.add_child(item);
+    item.add_child(chip);
+    bar.set_child_above_sibling = () => {};
+    const dots = {container: new Actor(), menu: {isOpen: false, close() { this.isOpen = false; }},
+        grab_key_focus: () => { globals.stage.key_focus = dots; }};
+    const overflow = Object.assign(new PanelOverflowFeature({}), {
+        _enabled: true, _hidden: [], _pendingHidden: [], _records: new Map(), _arrivalItems: new Map(),
+        _rightBox: bar, _dots: dots, _syncTargets: () => {},
+    });
+    const setHidden = items => {
+        overflow._setHidden(items);
+        runLaters();
+    };
+    const setSensitive = sensitive => {
+        chip.reactive = sensitive;
+        chip.can_focus = sensitive;
+    };
+
+    setSensitive(false);
+    setHidden([item]);
+    dots.menu.isOpen = true;
+    setSensitive(true);
+    runLaters();
+    assert(!chip.reactive && !chip.can_focus && dots.menu.isOpen,
+        'an initially insensitive chip stays off when its owner enables it with the dots menu open');
+    setHidden([]);
+    assert(chip.reactive && chip.can_focus && !overflow._records.size && !item.signals.length && !chip.signals.length,
+        'the chip returns to the bar with input on and no suppression handlers');
+
+    globals.stage.key_focus = chip;
+    setHidden([item]);
+    assert(globals.stage.key_focus === dots, 'hiding a chip with key focus moves it to the dots');
+    setSensitive(true);
+    runLaters();
+    assert(!chip.reactive && !chip.can_focus && globals.stage.key_focus === dots,
+        'enabling an already suppressed chip keeps input off and focus on the dots');
+
+    const {nodes} = overflow._records.get(item);
+    item.destroy();
+    runLaters();
+    assert(!nodes.size && !overflow._records.size && !item.signals.length && !chip.signals.length,
+        'destroying a hidden chip clears its handlers and suppression record');
+    globals.stage.key_focus = null;
+}
+
+const kept = new Actor(40), removed = new Actor(40);
+const suppressed = [];
+const removal = Object.assign(new PanelOverflowFeature({}), {
+    _enabled: true, _hidden: [], _pendingHidden: [kept, removed], _records: new Map(), _arrivalItems: new Map(),
+    _rightBox: {get_children: () => [kept], set_child_above_sibling: () => {}},
+    _dots: {container: new Actor()}, _suppress: target => suppressed.push(target), _syncTargets: () => {},
+});
+removal._syncHidden();
+assert(suppressed.length === 1 && suppressed[0] === kept && removal._hidden.length === 1 && !removal._records.has(removed),
+    'an item removed between the layout that hid it and the later is never touched');
+const restored = new Actor(40), dropped = new Actor(40);
+let present = [kept, restored, dropped];
+Object.assign(removal, {
+    _hidden: [kept, restored], _pendingHidden: [kept, dropped], _records: new Map([[kept, {}], [restored, {}]]),
+    _restore: () => { present = [kept, restored]; },
+});
+removal._rightBox.get_children = () => present;
+suppressed.length = 0;
+removal._syncHidden();
+assert(suppressed.length === 1 && suppressed[0] === kept && removal._hidden.length === 1 &&
+    removal._hidden[0] === kept, 'an item removed while another one is restored is never touched');
+
 const activateItem = new Actor();
 feature._hidden = [activateItem];
 feature._pendingHidden = [activateItem];
+feature._rightBox = {get_children: () => [activateItem]};
 feature._menus = new Set();
 feature._records = new Map();
 feature._tooltip = {hide: () => {}};
@@ -513,6 +637,11 @@ feature._pendingHidden = [];
 runLaters();
 assert(actions.length === previousActions + 1, 'a source removed before deferred activation is never touched');
 feature._pendingHidden = [activateItem];
+feature._rightBox.get_children = () => [];
+feature._activate(activateItem, true);
+runLaters();
+assert(actions.length === previousActions + 2, 'a source that left the bar before the hidden lists follow is never touched');
+feature._rightBox.get_children = () => [activateItem];
 const primary = new Button();
 feature._indicator = () => primary;
 feature._activate(activateItem, false);

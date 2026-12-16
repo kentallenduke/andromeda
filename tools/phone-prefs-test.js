@@ -3,6 +3,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {WIFI_DIRECT_PACKAGE_REQUIRED, wifiDirectAccessArgv} from '../lib/adminHelper.js';
+import {FIREWALL_FEATURES} from '../lib/compatibility.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from '../lib/quickShare.js';
 
@@ -148,9 +149,32 @@ const wifi = {
         return {cleanupPending, message: cleanupPending ? 'Wi-Fi link removal could not be confirmed.' : ''};
     },
 };
+let firewallStatus = {active: false, allowed: new Set()};
+const firewallCalls = [];
+Object.defineProperty(fakeGio, 'Subprocess', {value: {
+    new(argv) {
+        let status;
+        let stderr;
+        return {
+            communicate_utf8_async(_input, _cancellable, callback) {
+                firewallCalls.push({argv, finish(code, message = '') {
+                    status = code;
+                    stderr = message;
+                    callback();
+                }});
+            },
+            communicate_utf8_finish: () => [true, '', stderr],
+            get_successful: () => status === 0,
+            get_if_exited: () => true,
+            get_exit_status: () => status,
+        };
+    },
+}});
 const Pages = new Function('Adw', 'Gtk', 'Gio', 'GLib', 'PhoneDevices', 'CONNECT_BUS_NAME', 'CONNECT_OBJECT_PATH',
-    'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', ...Object.keys(wifi), `${source}\nreturn PreferencesPages;`)(
+    'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'firewallStatus', 'FIREWALL_FEATURES', 'adminArgv', ...Object.keys(wifi),
+    `${source}\nreturn PreferencesPages;`)(
     Adw, Gtk, fakeGio, GLib, Devices, CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, quickShareWifiOnlyNotice,
+    () => firewallStatus, FIREWALL_FEATURES, (path, ...args) => ['pkexec', '/usr/libexec/andromeda-admin', ...args, '--source', path],
     ...Object.values(wifi));
 const pages = new Pages({path: root.get_path()});
 pages._checks = {phone: {available: true}};
@@ -175,6 +199,50 @@ await settleWifi();
 const wifiDirect = page.rows[1].rows[1];
 const wifiButton = wifiDirect.suffixes[0];
 assert(wifiDirect.visible && wifiButton.label === 'Allow…', 'Quick Share offers the explicit grant');
+const firewallRow = page.rows[1].rows[2];
+const firewallButton = firewallRow.suffixes[0];
+assert(firewallRow.title === 'Firewall' && firewallButton.label === 'Allow…' && !firewallRow.visible,
+    'An inactive firewall stays hidden beside Swoop Share and Wi-Fi Direct');
+firewallStatus = {active: true, allowed: new Set()};
+settings.set_boolean('phone-enabled', true);
+const firewallWarning = names => `May block ${names}. Allowing opens it on every network, including public Wi-Fi.`;
+assert(firewallRow.visible && firewallRow.subtitle === firewallWarning('Phone Link and Swoop Share'),
+    'Active ufw offers both blocked enabled features');
+firewallButton.emit('clicked');
+firewallButton.emit('clicked');
+assert(!firewallRow.sensitive && firewallCalls.length === 1 && firewallCalls[0].argv.join('|') ===
+    `pkexec|/usr/libexec/andromeda-admin|firewall-allow|phone|share|--source|${root.get_path()}`,
+    'Allow disables the row and sends one authorized helper request with both feature arguments');
+firewallCalls[0].finish(126, 'Authentication dismissed');
+await settleWifi();
+assert(firewallRow.sensitive && firewallRow.subtitle === firewallWarning('Phone Link and Swoop Share'),
+    'Canceling the password dialog preserves the row and subtitle');
+firewallButton.emit('clicked');
+firewallCalls[1].finish(1, "ufw isn't turned on");
+await settleWifi();
+assert(firewallRow.visible && firewallRow.sensitive && firewallRow.subtitle === "ufw isn't turned on",
+    'A failed allow shows the helper error and permits retry');
+settings.set_boolean('quick-share-enabled', false);
+assert(firewallRow.subtitle === firewallWarning('Phone Link'), 'The row follows Swoop Share being turned off');
+firewallButton.emit('clicked');
+assert(firewallCalls[2].argv.slice(2, 5).join('|') === 'firewall-allow|phone|--source', 'Allow sends only the blocked enabled feature');
+firewallStatus.allowed.add('phone');
+firewallCalls[2].finish(0);
+await settleWifi();
+assert(!firewallRow.visible, 'Success hides the row when all enabled features are allowed');
+const firewallPage = new Widget();
+const firewall = pages._firewallRow(firewallPage, settings);
+firewallPage.emit('map');
+firewallPage.emit('unmap');
+firewallStatus.allowed.delete('phone');
+assert(!firewall.row.visible, 'Unmapped Firewall row does not poll for changes');
+firewallPage.emit('map');
+assert(firewall.row.visible && firewall.row.subtitle === firewallWarning('Phone Link'), 'Mapping Devices reads the latest profile');
+firewall.destroy();
+settings.set_boolean('phone-enabled', false);
+settings.set_boolean('quick-share-enabled', true);
+assert(firewallRow.visible && firewallRow.subtitle === firewallWarning('Swoop Share'), 'Phone Link off leaves only Swoop Share');
+firewallStatus = {active: false, allowed: new Set()};
 settings.set_boolean('quick-share-enabled', false);
 assert(!wifiDirect.visible, 'Quick Share off hides Allow');
 grantPresent = true;

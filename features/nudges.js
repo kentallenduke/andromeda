@@ -1,4 +1,3 @@
-import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -12,7 +11,6 @@ import {normalizeSessionMode} from '../lib/sessionMode.js';
 import {ANDROMEDA, MUTTER_KEYS, QUARTER_TILING_KEY, WM_KEYS} from '../lib/shortcutCatalog.js';
 import {taskbarEdge} from '../lib/taskbarGeometry.js';
 import {launchTips} from '../lib/tipsLauncher.js';
-import {topBarRect} from '../lib/topBars.js';
 
 const SHOW_MS = 8000;
 const STATE = 'tips-nudge-state';
@@ -66,8 +64,7 @@ export class NudgesFeature {
             if (this._settings.get_strv('tips-used').includes(this._cardId))
                 this._card?.hide();
         }, 'changed::taskbar-position', () => this._card?.hide(),
-        'changed::taskbar-enabled', () => this._card?.hide(),
-        'changed::desk-switcher-placement', () => this._card?.hide(), this);
+        'changed::taskbar-enabled', () => this._card?.hide(), this);
         for (const [id, key] of FEATURE_KEYS) {
             this._settings.connectObject(`changed::${key}`, () => {
                 if (this._cardId === id && !this._settings.get_boolean(key))
@@ -132,19 +129,8 @@ export class NudgesFeature {
         });
     }
 
-    _anchor(id, monitor) {
-        const index = monitor.index;
-        if (id === 'desks') {
-            const label = this._features.get('desk-label')?.getTopBarLabelRect(index);
-            const bar = label && topBarRect(index);
-            if (bar) {
-                const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
-                const rect = {x: label.x, y: bar.y, width: label.width, height: bar.height};
-                return {rect, monitor, side: 'below', gap: 10, align: rtl ? 'end' : 'start',
-                    offset: rtl ? 130 : -130, inset: 0};
-            }
-        }
-        const rect = this._features.get('taskbar')?.getBarRect(index);
+    _anchor(monitor) {
+        const rect = this._features.get('taskbar')?.getBarRect(monitor.index);
         return rect && {rect, monitor, side: BAR_SIDE[taskbarEdge(this._settings)], gap: 12, inset: 0};
     }
 
@@ -173,7 +159,7 @@ export class NudgesFeature {
         });
         if (blocker === 'ineligible')
             return false;
-        const anchor = this._anchor(id, monitor);
+        const anchor = this._anchor(monitor);
         if (!anchor)
             return false;
         if (blocker) {

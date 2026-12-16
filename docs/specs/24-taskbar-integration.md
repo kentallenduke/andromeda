@@ -549,6 +549,8 @@ Behavior (supersedes Rev 16's curve, duration and start lines; everything else i
     (only while armed). On the first emission whose actor is on that monitor and in `Main.wm._resizing`, start every unstarted slide
     timeline of that monitor in one loop. Stock's handler runs first, so the window's ease has already started.
   - A 400 ms `GLib.timeout_add` fallback starts them anyway (hung client, no size change).
+  - While the zoom runs, the slides take its elapsed time on every tick, theirs and the window's (2026-12-13). A window that spans two
+    monitors can zoom on the other monitor's clock; with only the first tick aligned, the bars trailed it by up to about 35 ms.
   - Nothing pending (workspace switch, fullscreen window closed, zoom already running): today's path. Entry starts after the overlay's
     first after-paint; exit starts at once.
   - While armed, the entry clones sit at rest and the exit bars stay at their off-screen offset with the clip, as today.
@@ -1008,3 +1010,18 @@ The user: "make it so the app drawer has a tooltip that says 'Launcher' when hov
 - Accepted: `lockTopBar` and the launcher tooltip checks run at the probe's startup scale and on the bottom bar only.
   The lock fix is stacking only (scale-free) and side tooltips share the app buttons' code. Follow-up: run both at
   `PROBE_SCALE` and on left/right bars.
+
+## *Rev 29* The launcher pills take the bar's 8% accent tint (user decision 2026-12-14)
+User pick (option A, "+8%") after comparing Googlebook, today, +5%, +8%, +12% and the Googlebook bar on 12 of their wallpapers in
+dark and light. Our pill already matches the Googlebook's `materialColorSurfaceContainerHighest`, but our bar carries the 8% primary
+layer from Rev 3 and the Googlebook's bar doesn't, so the pill sat only about 4 tones above the bar and blended in. +12% went brown or
+pink on warm wallpapers; +5% stayed flat in dark.
+
+- `features/dynamicColor.js`: `launcherPill` = `layer(c.surfaceContainerHighest, c.primary, 0.08)`, the same layer as the bar. Hover
+  and pressed are computed from it, so they follow. The checked state (primary) is unchanged.
+- The `.andromeda-taskbar-launcher-pill` class also draws the Phone Link pill and the desk button's filled track, so all three get the
+  tint (intended; the user was told).
+- `stylesheet.css` fallbacks: `#35343a` → `#413f4a` (dark) and `#e2e2e9` → `#d8d6e3` (light), the same 8% of the fallback primary
+  `#d0bcff` / `#6750a4`, in the plain, hover and pressed rules.
+- Example (bee-eaters wallpaper): dark `#23271d` → `#2f3427`, light `#e0e4d4` → `#d4dac7`.
+- Owed: a look at scales 1, 1.667 and 2, dark and light, after the next sign-in.

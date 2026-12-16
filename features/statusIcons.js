@@ -188,7 +188,9 @@ export class StatusIconsFeature {
         seen.add(actor);
         const icon = actor instanceof St.Icon;
         const isLabel = actor instanceof St.Label;
-        if (!this._gapActors.has(actor)) {
+        let state = this._gapActors.get(actor);
+        if (!state) {
+            state = {};
             const actors = this._gapActors;
             const queue = () => this._queueGaps();
             const added = () => {
@@ -213,8 +215,15 @@ export class StatusIconsFeature {
                     queue();
                 },
             ];
-            if (actor instanceof St.Widget)
-                signals.push('style-changed', queue, 'notify::style', queue);
+            if (actor instanceof St.Widget) {
+                signals.push('style-changed', () => {
+                    if (this._gapLater)
+                        return;
+                    const inputs = this._gapStyle(actor);
+                    if (!inputs || !state.inputs || inputs.some((value, i) => value !== state.inputs[i]))
+                        queue();
+                }, 'notify::style', queue);
+            }
             if (icon) {
                 signals.push('notify::gicon', queue, 'notify::fallback-gicon', queue, 'notify::icon-size', queue,
                     'resource-scale-changed', queue);
@@ -228,8 +237,10 @@ export class StatusIconsFeature {
                     signals.push('notify::layout-manager', queue, 'notify::orientation', queue);
             }
             actor.connectObject(...signals, this._gapOwner);
-            this._gapActors.set(actor, {});
+            this._gapActors.set(actor, state);
         }
+        if (actor instanceof St.Widget)
+            state.inputs = this._gapStyle(actor);
 
         const node = {actor, visible: actor.visible, isLabel};
         if (node.visible && (!parent || shown.has(parent)))
@@ -246,6 +257,33 @@ export class StatusIconsFeature {
             }
         }
         return node;
+    }
+
+    _gapStyle(actor) {
+        if (!actor.get_stage())
+            return null;
+        // Arrivals save preferred widths at unconstrained height. Keep only values
+        // since St disposes the old theme nodes when the theme changes.
+        const node = actor.get_theme_node();
+        const {LEFT, RIGHT} = St.Side;
+        const inputs = [node.get_width(), node.get_min_width(), node.get_max_width(),
+            node.get_horizontal_padding(), node.get_border_width(LEFT), node.get_border_width(RIGHT),
+            node.get_margin(LEFT), node.get_margin(RIGHT)];
+        if (actor instanceof St.Icon) {
+            inputs.push(actor.icon_size > 0 ? actor.icon_size : Math.round(node.get_length('icon-size')),
+                node.get_icon_style());
+        } else if (actor instanceof St.Label) {
+            inputs.push(node.get_font().to_string(), node.get_letter_spacing(), node.get_font_features());
+        } else {
+            inputs.push(actor.has_style_class_name('power-status'));
+            if (actor instanceof St.BoxLayout)
+                inputs.push(node.get_length('spacing'));
+            if (actor instanceof St.DrawingArea) {
+                const [found, height] = node.lookup_length('-andromeda-battery-height', false);
+                inputs.push(found ? Math.round(height) : null);
+            }
+        }
+        return inputs;
     }
 
     _measureGapLeaf(actor) {
@@ -446,6 +484,7 @@ export class StatusIconsFeature {
                 this._sourceAlignment = alignment;
             }
         };
+        // stock: ui/boxpointer.js BoxPointer
         pointer._reposition = reposition;
         this._releaseArrivalMenu = () => {
             active = false;
@@ -945,6 +984,7 @@ export class StatusIconsFeature {
         this._network = network;
         this._watchActors(network, network._wirelessToggle, network._primaryIndicator);
         const feature = this;
+        // stock: ui/status/network.js Indicator
         network._updateIcon = function () {
             Object.getPrototypeOf(this)._updateIcon.call(this);
             feature._syncNetwork();

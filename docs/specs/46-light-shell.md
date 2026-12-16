@@ -37,6 +37,13 @@ User: "check the other popups for the same light bug", then "yes" to fixing them
   first listener, dropped with the last), callbacks run in an idle (`GLib.idle_add`, removed when the
   last listener goes) so a burst of changes runs each callback once.
 
+- `lib/stockSessionFixes.js` (v45) keeps the session's `stylesheetName` when a session mode's own stylesheet is missing.
+  Ubuntu's theme resource only has `Yaru/gnome-shell*.css`, so on its lock screen (`gnome-shell.css`) every Dark Mode,
+  High Contrast or dynamic color change made stock throw "Argument file2 may not be null". The lock screen now follows
+  those changes there. Themes that have the file, Fedora's included, are unaffected.
+  The name survives Andromeda restarting at lock. The lock mode's own `colorScheme` still applies (GNOME prefers dark there).
+  Probe: `exitLocked`, which also ends the shell while locked (spec 14).
+
 ### Callers (replace `Main.getStyleVariant()` light/dark checks, re-sync on the helper's signal)
 - `lib/unifiedMenus.js` — `.andromeda-menus-light` on uiGroup (this fixes the 112 light-prefixed
   stylesheet rules at once).

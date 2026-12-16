@@ -1,7 +1,6 @@
-// Drop target for the shell-drawn desktop (spec 31 Rev 9). Wayland hands a client drag only
-// to a client surface, so the desktop feature keeps this transparent window under every other
-// window and lets the pointer reach it only while a drag is in progress. It reports where files
-// are dropped and with which action; the shell copies or moves them.
+// Drop target for the shell-drawn desktop (spec 31 Rev 45). Wayland hands a client drag only
+// to a client surface. The shell scales this small transparent window's actor over the desktop
+// and lets the pointer reach it only during a drag. Report positions in surface coordinates.
 // Usage: gjs -m desktop-drop.js <desktop directory>
 import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
@@ -34,7 +33,9 @@ class DropSurface extends Gtk.Widget {
     }
 
     vfunc_measure() {
-        return [1, 1, -1, -1];
+        // Wayland's fractional scales are multiples of 1/120, so 120 px always fill whole buffer pixels.
+        // Mutter rounds other sizes up, which stretches the scaled actor and shifts drops near the far edges.
+        return [120, 120, -1, -1];
     }
 
     vfunc_snapshot(snapshot) {
@@ -129,7 +130,7 @@ app.connect('activate', () => {
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
         Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
     const window = new Gtk.ApplicationWindow({application: app, title: 'Andromeda desktop drop target',
-        decorated: false, resizable: true, default_width: 1, default_height: 1,
+        decorated: false, resizable: false,
         focusable: false, css_classes: ['andromeda-desktop-drop']});
     const area = new DropSurface();
     window.set_child(area);

@@ -80,6 +80,8 @@ if name == 'systemd-run':
     assert settings['ANDROMEDA_UPDATE_STATE_DIR'] == os.environ['ANDROMEDA_UPDATE_STATE_DIR']
     if 'TEST_REPLACE_TARGET_ON_UNIT_START' in os.environ:
         state_file.write_text(json.dumps({**state(), 'target': os.environ['TEST_REPLACE_TARGET_ON_UNIT_START']}))
+    if 'TEST_SWITCH_CHANNEL_ON_UNIT_START' in os.environ:
+        os.environ['ANDROMEDA_UPDATE_CHANNEL'] = os.environ['TEST_SWITCH_CHANNEL_ON_UNIT_START']
     if os.environ.get('TEST_RUN_UNIT') == '1':
         sys.exit(subprocess.run([arg for arg in args[4:] if not arg.startswith('--setenv=')]).returncode)
 elif name == 'systemctl':
@@ -91,8 +93,17 @@ elif name == 'systemctl':
 elif name == 'meson':
     if args[0] == 'setup':
         assert args[:3] == ['setup', 'build', '--prefix=/usr']
-        assert args[3:] == (['--reconfigure'] if Path('build').exists() else [])
+        expected = ['-Dsystem-malloc-drop-in=false'] if Path('packaging/install-malloc-drop-in.py').is_file() else []
+        # Like Meson, refuse an option that the existing build directory has not learned from a plain reconfigure.
+        known = Path('build/known-options')
+        if Path('build').exists():
+            assert args[3:] in (['--reconfigure'], expected + ['--reconfigure'])
+            if args[3:] != ['--reconfigure'] and not known.exists():
+                sys.exit('ERROR: Unknown option: "system-malloc-drop-in".')
+        else:
+            assert args[3:] == expected
         Path('build').mkdir(exist_ok=True)
+        known.touch()
     else:
         assert args == ['compile', '-C', 'build']
         assert_job_locked()
@@ -111,6 +122,8 @@ elif name == 'meson':
 elif name == 'pkexec':
     assert args == ['/usr/libexec/andromeda/andromeda-admin', 'install-update']
     assert_job_locked()
+    if Path('packaging/install-malloc-drop-in.py').is_file():
+        assert Path('build/allocator-installed').is_file()
     print('Install output')
     status = int(os.environ.get('TEST_INSTALL_EXIT', '0'))
     if status == 0:
@@ -187,6 +200,7 @@ class UpdateWorkerTest(unittest.TestCase):
         for bare in (self.stable, self.private):
             self.git('init', '-q', '--bare', '--initial-branch=stable', bare, cwd=self.root)
         shutil.copy2(REPO / 'install.sh', self.seed / 'install.sh')
+        shutil.copy2(REPO / 'metadata.json', self.seed / 'metadata.json')
         vendor = self.seed / 'tools/vendor-connect.sh'
         vendor.parent.mkdir()
         vendor.write_text('#!/bin/sh\necho fixture vendor\n')
@@ -207,8 +221,12 @@ class UpdateWorkerTest(unittest.TestCase):
         for name in ('git', 'gh', 'systemctl', 'systemd-run', 'pkexec', 'meson', 'gsettings',
                      'dnf', 'sudo', 'gnome-extensions'):
             (self.bin / name).symlink_to(stub.name)
-        for name in ('bash', 'dirname', 'id', 'realpath'):
+        for name in ('bash', 'dirname', 'id', 'python3', 'realpath'):
             (self.bin / name).symlink_to(shutil.which(name))
+        # install.sh refuses GNOME older than 51 before doing anything.
+        shell = self.bin / 'gnome-shell'
+        shell.write_text('#!/bin/bash\necho "GNOME Shell 51.1"\n')
+        shell.chmod(0o755)
         self.env['PATH'] = str(self.bin)
 
     def git(self, *args, cwd=None):
@@ -580,6 +598,104 @@ export const RELEASES = [{
                 self.state_file.write_text(json.dumps({'schema': 1, 'channel': 'dev', 'phase': phase, 'target': target}))
                 self.assertIn('Review the current update', self.worker(command, target, code=1).stderr)
                 self.assertFalse(self.calls_file.exists())
+                self.assertEqual((self.state()['phase'], self.state()['target']), ('idle', None))
+
+    def test_dev_actions_drop_mismatched_offers_while_a_check_holds_its_lock(self):
+        target = self.commit('Dev release')
+        self.publish(self.private, 'master')
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='branch')
+        offer = self.state()
+        self.assertEqual((offer['channel'], offer['branch'], offer['target']), ('branch', 'master', target))
+        self.calls_file.unlink()
+        notes = self.state_dir / f'whats-new-{target}.json'
+        with (self.state_dir / 'check.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for selected, branch in (('stable', ''), ('branch', 'release/new'), ('branch', '')):
+                for phase, args in (
+                        ('available', ('start', target)),
+                        ('failed', ('start', target)),
+                        ('ready-to-install', ('install', target)),
+                        ('available', ('run', target)),
+                        ('ready-to-install', ('run', target, '--install-only'))):
+                    with self.subTest(selected=selected, branch=branch, phase=phase, args=args):
+                        # Older Dev offers do not establish which branch supplied the commit.
+                        state = {**offer, 'phase': phase}
+                        if selected == 'branch' and not branch:
+                            del state['branch']
+                        self.state_file.write_text(json.dumps(state))
+                        notes.touch()
+                        result = self.worker(*args, code=1, timeout=5,
+                                             ANDROMEDA_UPDATE_CHANNEL=selected, ANDROMEDA_UPDATE_BRANCH=branch)
+                        self.assertIn('Review the current update', result.stderr)
+                        state = self.state()
+                        self.assertEqual((state['phase'], state['target'], state['channel'], state['branch']),
+                                         ('idle', None, selected, (branch or 'master') if selected == 'branch' else None))
+                        self.assertFalse(notes.exists())
+        self.assertFalse(self.calls_file.exists())
+        self.state_file.write_text(json.dumps(offer))
+        self.worker('start', target, ANDROMEDA_UPDATE_CHANNEL='branch')
+        self.assertTrue(any(call[0] == 'systemd-run' for call in self.calls()))
+
+    def test_unit_rechecks_channel_after_start_dispatch(self):
+        target = self.commit('Dev release')
+        self.publish(self.private, 'master')
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='branch')
+        self.calls_file.unlink()
+        self.worker('start', target, TEST_RUN_UNIT='1', ANDROMEDA_UPDATE_CHANNEL='branch',
+                    TEST_SWITCH_CHANNEL_ON_UNIT_START='stable', code=1)
+        self.assertEqual((self.state()['phase'], self.state()['target']), ('idle', None))
+        self.assertFalse(any(call[0] in ('git', 'meson', 'pkexec') for call in self.calls()))
+
+    def test_switch_channel_replaces_the_dev_offer_with_a_public_beta_switch(self):
+        public_target = self.commit('Public beta release')
+        self.publish()
+        self.git('checkout', '--detach', self.base)
+        installed = self.commit('Installed Dev release')
+        self.build_info.write_text(json.dumps({'commit': installed}))
+        dev_target = self.commit('New Dev release')
+        self.publish(self.private, 'master')
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='branch')
+        self.assertEqual(self.state()['target'], dev_target)
+
+        self.calls_file.unlink()
+        remotes = {'stable': (self.root / 'missing.git').as_uri(), 'private': self.private.as_uri()}
+        self.worker('check', code=1, ANDROMEDA_UPDATE_TEST_REMOTES=json.dumps(remotes))
+        listing, = [call for call in self.calls() if 'ls-remote' in call[1]]
+        self.assertEqual(listing[2], ['idle', 0])
+        state = self.state()
+        self.assertEqual((state['phase'], state['channel'], state['target'], state['error']),
+                         ('idle', 'stable', None, 'network'))
+        self.worker('start', dev_target, code=1)
+
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='branch')
+        self.worker('check', '--channel', 'stable', '--switch-channel')
+        state = self.state()
+        self.assertEqual((state['phase'], state['channel'], state['target'], state['ancestor']),
+                         ('available', 'stable', public_target, False))
+
+    def test_branch_change_drops_old_offer_before_the_network_check(self):
+        target = self.commit('Shared Dev release')
+        branch = 'release/new'
+        self.publish(self.private, 'master')
+        self.publish(self.private, branch)
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='branch')
+        self.set_phase('ready-to-install', 95)
+        self.calls_file.unlink()
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='branch', ANDROMEDA_UPDATE_BRANCH=branch,
+                    TEST_GIT_AUTH_FAIL='1', code=1)
+        listing, = [call for call in self.calls() if 'ls-remote' in call[1]]
+        self.assertEqual(listing[2], ['idle', 0])
+        state = self.state()
+        self.assertEqual((state['phase'], state['branch'], state['target'], state['error']),
+                         ('idle', branch, None, 'github-auth'))
+        self.assertIsNotNone(state['checked'])
+
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='branch')
+        self.set_phase('ready-to-install', 95)
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='branch', ANDROMEDA_UPDATE_BRANCH=branch)
+        state = self.state()
+        self.assertEqual((state['phase'], state['channel'], state['branch'], state['target']),
+                         ('available', 'branch', branch, target))
 
     def test_private_branch_validation_and_auth_errors(self):
         target = self.commit('private change')
@@ -658,13 +774,28 @@ export const RELEASES = [{
                 run.assert_called_once_with(argv, stdout=subprocess.PIPE, check=True)
 
     def test_run_builds_the_checked_commit_and_finishes(self):
-        target = self.commit('new release')
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        self.build_info.write_text(json.dumps({'commit': self.base, 'tree': tree}))
+        (self.seed / 'tracked').write_text('updated content')
+        installer = self.seed / 'packaging/install-malloc-drop-in.py'
+        installer.parent.mkdir()
+        installer.write_text('from pathlib import Path\nimport sys\n'
+                             'assert sys.argv[1:] == ["--user"]\n'
+                             'with Path("build/allocator-installed").open("a") as log:\n'
+                             '    print("installed", file=log)\n')
+        self.git('add', 'tracked', str(installer.relative_to(self.seed)))
+        target = self.commit('same-version update')
+        self.assertEqual(self.git('rev-parse', f'{self.base}:metadata.json'),
+                         self.git('rev-parse', f'{target}:metadata.json'))
         self.publish()
         self.worker('check')
+        state = self.state()
+        self.assertEqual((state['phase'], state['installed'], state['target']), ('available', self.base, target))
         self.git('update-ref', 'refs/andromeda-update/stable', self.base, cwd=self.source)
         self.log.write_text('log from a previous run\n')
         self.worker('run', target)
         self.assertEqual(self.git('rev-parse', 'HEAD', cwd=self.source), target)
+        self.assertEqual(json.loads(self.build_info.read_text())['commit'], target)
         state = self.state()
         self.assertEqual((state['phase'], state['percent'], state['step'], state['installed']),
                          ('installed', 100, 'done', target))
@@ -688,10 +819,26 @@ export const RELEASES = [{
         self.assertIn(['pkexec', ['/usr/libexec/andromeda/andromeda-admin', 'install-update'],
                        ['installing', 95], None], self.calls())
         self.assertTrue((self.root / '.local/state/andromeda/stock-wallpaper-set').is_file())
+        self.assertEqual((self.source / 'build/allocator-installed').read_text(), 'installed\n')
         self.assertFalse(any(call[0] == 'gsettings' for call in self.calls()))
         self.assertEqual([call[1:3] for call in self.calls() if call[0] == 'systemctl'], [
             [['--user', 'daemon-reload'], ['installing', 99]],
             [['--user', 'try-restart', 'andromeda-connectd.service'], ['installing', 99]]])
+
+    def test_update_over_a_build_directory_without_the_allocator_option(self):
+        (self.source / 'build').mkdir()
+        installer = self.seed / 'packaging/install-malloc-drop-in.py'
+        installer.parent.mkdir(exist_ok=True)
+        installer.write_text('from pathlib import Path\nPath("build/allocator-installed").touch()\n')
+        self.git('add', 'packaging')
+        target = self.commit('next version')
+        self.publish()
+        self.worker('check')
+        self.worker('run', target)
+        self.assertEqual((self.state()['phase'], self.state()['installed']), ('installed', target))
+        setup = ['setup', 'build', '--prefix=/usr']
+        self.assertEqual([call[1] for call in self.calls() if call[0] == 'meson' and call[1][0] == 'setup'],
+                         [[*setup, '--reconfigure'], [*setup, '-Dsystem-malloc-drop-in=false', '--reconfigure']])
 
     def test_failed_build_and_password_deferral_then_install_only(self):
         target = self.commit('next version')
@@ -800,9 +947,10 @@ export const RELEASES = [{
         self.worker('run', target, TEST_BUILD_EXIT='10', code=10)
         failed_at = self.state()['failedAt']
         self.assertIsNotNone(datetime.fromisoformat(failed_at).tzinfo)
-        self.worker('check', '--channel', 'branch', '--branch', 'master', TEST_GIT_AUTH_FAIL='1', code=1)
+        remotes = {'stable': (self.root / 'missing.git').as_uri(), 'private': self.private.as_uri()}
+        self.worker('check', code=1, ANDROMEDA_UPDATE_TEST_REMOTES=json.dumps(remotes))
         self.assertEqual((self.state()['phase'], self.state()['failedAt'], self.state()['error'], self.state()['checkError']),
-                         ('failed', failed_at, 'build-failed', 'github-auth'))
+                         ('failed', failed_at, 'build-failed', 'network'))
         self.worker('check')
         self.assertEqual((self.state()['phase'], self.state()['failedAt'], self.state()['error'], self.state()['checkError']),
                          ('failed', failed_at, 'build-failed', None))
@@ -841,9 +989,10 @@ export const RELEASES = [{
     def test_build_only_dry_run_from_checkout_and_pipe(self):
         env = {**self.env, 'XDG_DATA_HOME': str(self.root / 'data')}
         (self.source / 'build').mkdir()
-        for command, source, suffix, kwargs in (
-            (['bash', self.source / 'install.sh'], self.source, ' --reconfigure', {}),
-            (['bash', '-s', '--'], self.root / '.local/share/andromeda-source', '',
+        reconfigure = 'meson setup build --prefix=/usr --reconfigure'
+        for command, source, first, suffix, kwargs in (
+            (['bash', self.source / 'install.sh'], self.source, [reconfigure], ' --reconfigure', {}),
+            (['bash', '-s', '--'], self.root / '.local/share/andromeda-source', [], '',
              {'input': (REPO / 'install.sh').read_text()}),
         ):
             result = subprocess.check_output([*command, '--build-only', '--dry-run'], env=env, cwd=self.root,
@@ -851,8 +1000,10 @@ export const RELEASES = [{
             escaped_source = str(source).replace(' ', '\\ ')
             self.assertEqual(result.splitlines(), [f'cd -- {escaped_source}',
                                                      'Vendoring Andromeda Connect dependencies',
-                                                     'tools/vendor-connect.sh', 'Building Andromeda',
-                                                     f'meson setup build --prefix=/usr{suffix}', 'meson compile -C build'])
+                                                     'tools/vendor-connect.sh', 'Building Andromeda', *first,
+                                                     'meson setup build --prefix=/usr -Dsystem-malloc-drop-in=false' + suffix,
+                                                     'meson compile -C build',
+                                                     'python3 -I packaging/install-malloc-drop-in.py --user'])
         self.assertFalse(self.calls_file.exists())
 
     @unittest.skipIf(os.geteuid() == 0, 'The installer refuses root even in dry-run')

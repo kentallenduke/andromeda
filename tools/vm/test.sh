@@ -15,9 +15,23 @@ state=${XDG_STATE_HOME:-"$HOME/.local/state"}/andromeda-vm-test
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 kit=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 checks=install
+declare -ar desktop_questions=(
+    'Taskbar|Is the Andromeda taskbar visible?'
+    'App drawer|Does the app drawer open?'
+    'Quick Settings|Does Quick Settings open with the Andromeda layout?'
+    'Overview and desks|Do the overview and desks work?'
+    'Notifications|Do notifications appear in the Andromeda style?'
+    'Lock screen|Can you lock and unlock with the Andromeda lock screen?'
+    'Wallpaper picker|Does the wallpaper picker open and apply a wallpaper?'
+    'Light and dark themes|Does the desktop recolor when you switch between light and dark?'
+    'Glint|Does Glint open?'
+    'Screenshot tool|Does the screenshot tool take a screenshot?'
+    'Sounds|Can you hear the Andromeda sounds?'
+    'Login screen|Did the Andromeda login screen appear after restarting?'
+)
 
 usage() {
-    echo 'Usage: bash test.sh [uninstall] [--dry-run]'
+    echo 'Usage: bash test.sh [uninstall] [--dry-run] [--answers FILE] [--yes]'
 }
 
 die() {
@@ -134,13 +148,11 @@ install_paths() {
         /usr/share/andromeda /usr/share/icons/Andromeda /usr/local/share/icons/Andromeda \
         /usr/share/glib-2.0/schemas/20_andromeda.gschema.override \
         /usr/share/gnome-background-properties/andromeda.xml \
-        /usr/share/dbus-1/services/org.gnome.Andromeda.{Connect,Promotion}.service \
-        /usr/share/applications/org.gnome.Andromeda.Promotion.desktop \
+        /usr/share/dbus-1/services/org.gnome.Andromeda.Connect.service \
         /usr/share/polkit-1/actions/io.github.kentallenduke.Andromeda.policy \
         /usr/libexec/andromeda /usr/libexec/andromeda-admin /usr/libexec/andromeda-connectd \
         /usr/lib/andromeda /usr/lib/andromeda-connectd /usr/lib/andromeda-admin \
-        /usr/lib/systemd/user/andromeda-{connectd,wifi-direct-add,wifi-direct-del,promote}.service \
-        /usr/lib/systemd/user/andromeda-promote.timer \
+        /usr/lib/systemd/user/andromeda-{connectd,wifi-direct-add,wifi-direct-del}.service \
         /usr/lib/systemd/system/{,graphical.target.wants/}andromeda-wallpaper.service \
         /usr/lib/udev/rules.d/70-andromeda-logitech-bolt.rules \
         /usr/lib/firewalld/zones/andromeda-quickshare.xml \
@@ -342,15 +354,65 @@ fetch_installer() {
     mv -T -- "$state/install.sh.new" "$state/install.sh"
 }
 
+# Exit status 3: cleaned up for this account only, because other accounts keep Andromeda.
+run_uninstaller() {
+    # install.sh asks on its controlling terminal after discarding queued input.
+    python3 -I -c '
+import os
+import pty
+import sys
+
+interactive = os.isatty(0)
+accounts_prompt = b"Keep it installed for them (k), remove it for everyone (r), or cancel (c)? [K/r/c] "
+kept_text = b"Andromeda is still installed for "
+kept = False
+prompts = {
+    b"Uninstall Andromeda? [y/N] ": b"y\n",
+    b"Restart now? Unsaved work in open apps will be lost. [y/N] ": b"n\n",
+} if sys.argv[1] == "true" else {}
+if not interactive:
+    prompts[accounts_prompt] = b"c\n"
+pending = b""
+lookback = max(map(len, [*prompts, kept_text]))
+
+def read_output(fd):
+    global kept, pending
+    output = os.read(fd, 4096)
+    pending += output
+    kept = kept or kept_text in pending
+    for prompt, answer in list(prompts.items()):
+        if prompt in pending:
+            os.write(fd, answer)
+            del prompts[prompt]
+    pending = pending[-lookback:]
+    return output
+
+def read_input(fd):
+    return os.read(fd, 4096) if interactive else b""
+
+status = os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], read_output, read_input))
+if not interactive and accounts_prompt not in prompts:
+    sys.exit("Uninstall canceled because other accounts still use Andromeda and no interactive input is available.")
+if status == 0 and kept:
+    sys.exit(3)
+sys.exit(status if status >= 0 else 128 - status)
+' "$confirm_uninstall" bash "$1" --uninstall
+}
+
 uninstall_script() {
+    local installer=$state/install.sh
     if [[ -f $state/source/install.sh ]]; then
-        bash "$state/source/install.sh" --uninstall
+        installer=$state/source/install.sh
     elif [[ $route == local-rpm && -f $kit/source.tar.gz ]]; then
         tar -xOzf "$kit/source.tar.gz" install.sh > "$state/install.sh.new" || return
         mv -T -- "$state/install.sh.new" "$state/install.sh" || return
-        bash "$state/install.sh" --uninstall
     else
-        fetch_installer && bash "$state/install.sh" --uninstall
+        fetch_installer || return
+    fi
+    if [[ $confirm_uninstall == true || -t 0 ]]; then
+        run_uninstaller "$installer"
+    else
+        bash "$installer" --uninstall
     fi
 }
 
@@ -379,13 +441,41 @@ extension_state() {
     awk -F ': *' '$1 ~ /^[[:space:]]*State$/ {print $2; exit}' <<< "$info"
 }
 
+# featureReady() rejects with the same IDs shown on the setup result page.
+# Shell normally disables Eval. In that case use the named import/enable errors.
+feature_failures() {
+    local reply
+    if reply=$(gdbus call --session --timeout 20 --dest org.gnome.Shell \
+        --object-path /org/gnome/Shell --method org.gnome.Shell.Eval \
+        'Main.extensionManager.lookup("andromeda@kent").stateObj.featureReady()
+            .then(features => features.size ? "ready" : "runtime-off",
+                error => "failed=" + error.features.join(","))' 2>/dev/null) &&
+        [[ $reply == '(true,'* ]]; then
+        if [[ $reply == *'"ready"'* ]]; then
+            return
+        elif [[ $reply == *'"runtime-off"'* ]]; then
+            echo 'Andromeda runtime'
+            return
+        elif [[ $reply =~ failed=([a-z0-9,-]+) ]]; then
+            echo "${BASH_REMATCH[1]//,/, }"
+            return
+        fi
+    fi
+    [[ $journal_features != '?' ]] || return 1
+    printf '%s\n' "$journal_features"
+}
+
 check_extension() {
-    local current
+    local current failed
     current=$(extension_state) || current=unavailable
-    if [[ $current == ACTIVE ]]; then
-        record PASS 'Andromeda extension' 'gnome-extensions reports State: ACTIVE.'
-    else
+    if [[ $current != ACTIVE ]]; then
         record FAIL 'Andromeda extension' "gnome-extensions reports state ${current:-unknown}."
+    elif ! failed=$(feature_failures); then
+        record SKIP 'Andromeda extension' 'Active, but Shell and its journal could not confirm which features started.'
+    elif [[ -n $failed ]]; then
+        record FAIL 'Andromeda extension' "Active, but these parts didn't start: $failed."
+    else
+        record PASS 'Andromeda extension' 'Active with no reported feature failures.'
     fi
 }
 
@@ -490,24 +580,46 @@ check_replaced_extensions() {
 
 check_journal() {
     local log=$state/logs/journal.log
-    if ! journalctl --user -b --no-pager -o json --output-fields=MESSAGE |
+    journal_features='?'
+    if ! journalctl --user -b --no-pager -o json --output-fields=MESSAGE,_COMM,SYSLOG_IDENTIFIER |
         python3 -I -c '
 import json
 import re
 import sys
 
+error = re.compile(r"JS ERROR|CRITICAL|Error:", re.I)
+feature = re.compile(r"Andromeda feature ([a-z0-9-]+) didn\x27t start", re.I)
+failed = set()
+unconfirmed = False
 for record in sys.stdin:
-    message = json.loads(record).get("MESSAGE", "")
-    if isinstance(message, str) and "andromeda" in message.lower() and re.search("JS ERROR|CRITICAL", message, re.I):
-        for line in message.splitlines():
-            if re.search("andromeda|JS ERROR|CRITICAL", line, re.I):
-                print(line)
-' | sanitize > "$log"; then
+    entry = json.loads(record)
+    if entry.get("_COMM") == "sudo" or entry.get("SYSLOG_IDENTIFIER") == "sudo":
+        continue
+    message = entry.get("MESSAGE", "")
+    if not isinstance(message, str) or "andromeda" not in message.lower():
+        continue
+    # A stack trace belongs to the same record as its feature ID.
+    ids = feature.findall(message)
+    if ids:
+        failed.update(ids)
+    elif error.search(message):
+        unconfirmed = True
+    else:
+        continue
+    for line in message.splitlines():
+        if "andromeda" in line.lower() or error.search(line):
+            print(line)
+with open(sys.argv[1], "w") as summary:
+    print("?" if unconfirmed else ", ".join(sorted(failed)), file=summary)
+' "$state/journal-features" | sanitize > "$log"; then
         record SKIP 'GNOME Shell journal' 'The current user journal could not be read.'
-    elif [[ -s $log ]]; then
-        record FAIL 'GNOME Shell journal' 'Found JS ERROR or CRITICAL messages mentioning Andromeda in logs/journal.log.'
+        return
+    fi
+    journal_features=$(<"$state/journal-features")
+    if [[ -s $log ]]; then
+        record FAIL 'GNOME Shell journal' 'Found errors or CRITICAL messages mentioning Andromeda in logs/journal.log.'
     else
-        record PASS 'GNOME Shell journal' 'No JS ERROR or CRITICAL messages mentioning Andromeda in the current user journal.'
+        record PASS 'GNOME Shell journal' 'No errors or CRITICAL messages mentioning Andromeda in the current user journal.'
     fi
 }
 
@@ -528,8 +640,42 @@ check_coredumps() {
     fi
 }
 
+load_answers() {
+    local line check answer detail entry number=0
+    local -A known=()
+    for entry in "${desktop_questions[@]}"; do
+        known[${entry%%|*}]=1
+    done
+    while IFS= read -r line || [[ -n $line ]]; do
+        number=$((number + 1))
+        line=${line%$'\r'}
+        [[ -n $line ]] || continue
+        check=${line%%$'\t'*}
+        [[ -n $check && ${known[$check]+set} ]] || die "Unknown check name in answers file on line $number: $check"
+        [[ $line == *$'\t'* ]] || die "Give a tab-separated answer on line $number of the answers file."
+        answer=${line#*$'\t'}
+        detail=''
+        if [[ $answer == *$'\t'* ]]; then
+            detail=${answer#*$'\t'}
+            answer=${answer%%$'\t'*}
+        fi
+        [[ $answer == [yns] ]] || die "Use y, n, or s on line $number of the answers file."
+        answer_values[$check]=$answer
+        answer_details[$check]=$detail
+    done < "$1"
+}
+
 ask() {
     local check=$1 question=$2 answer detail
+    if [[ -n $answers_file ]]; then
+        case ${answer_values[$check]-} in
+            y) record PASS "$check" "${answer_details[$check]:-Checked by the tester.}" ;;
+            n) record FAIL "$check" "${answer_details[$check]:-The tester reported a failure.}" ;;
+            s) record SKIP "$check" "${answer_details[$check]:-Skipped by the tester.}" ;;
+            '') record SKIP "$check" 'No answer was entered.' ;;
+        esac
+        return
+    fi
     while true; do
         printf '%s [y/n/s] ' "$question"
         if ! IFS= read -r answer; then
@@ -551,8 +697,10 @@ ask() {
 }
 
 desktop_checks() {
+    local entry journal_features
     checks=desktop
     : > "$state/$checks.tsv"
+    check_journal
     check_extension
     check_session_mode
     check_installed_files
@@ -560,21 +708,11 @@ desktop_checks() {
     check_login_screen
     check_connect
     check_replaced_extensions
-    check_journal
     check_coredumps
 
-    ask 'Taskbar' 'Is the Andromeda taskbar visible?'
-    ask 'App drawer' 'Does the app drawer open?'
-    ask 'Quick Settings' 'Does Quick Settings open with the Andromeda layout?'
-    ask 'Overview and desks' 'Do the overview and desks work?'
-    ask 'Notifications' 'Do notifications appear in the Andromeda style?'
-    ask 'Lock screen' 'Can you lock and unlock with the Andromeda lock screen?'
-    ask 'Wallpaper picker' 'Does the wallpaper picker open and apply a wallpaper?'
-    ask 'Light and dark themes' 'Does the desktop recolor when you switch between light and dark?'
-    ask 'Glint' 'Does Glint open?'
-    ask 'Screenshot tool' 'Does the screenshot tool take a screenshot?'
-    ask 'Sounds' 'Can you hear the Andromeda sounds?'
-    ask 'Login screen' 'Did the Andromeda login screen appear after restarting?'
+    for entry in "${desktop_questions[@]}"; do
+        ask "${entry%%|*}" "${entry#*|}"
+    done
 
     write_results
     set_stage tested
@@ -582,8 +720,14 @@ desktop_checks() {
 }
 
 uninstall_guest() {
+    local status=0
     if [[ ! -f $state/session-cleaned ]]; then
-        uninstall_script || return
+        uninstall_script || status=$?
+        if (( status == 3 )); then
+            echo 'Other accounts keep Andromeda, so its package stays installed.'
+            return 0
+        fi
+        (( status == 0 )) || return "$status"
         touch -- "$state/session-cleaned" || return
     fi
     if [[ $route == *-rpm ]]; then
@@ -641,18 +785,30 @@ dry_run() {
 }
 
 main() {
-    local action=run dry=false option stage=install route boot
+    local action=run dry=false stage=install route boot answers_file='' confirm_uninstall=false
+    local -A answer_values=() answer_details=()
     if (( $# == 1 )) && [[ $1 == --help || $1 == -h ]]; then
         usage
         return
     fi
-    for option in "$@"; do
-        case $option in
+    while (( $# )); do
+        case $1 in
             --dry-run) [[ $dry == false ]] || { usage >&2; return 2; }; dry=true ;;
             uninstall) [[ $action == run ]] || { usage >&2; return 2; }; action=uninstall ;;
+            --answers)
+                [[ -z $answers_file && -f ${2:-} && -r $2 ]] || { usage >&2; return 2; }
+                answers_file=$2
+                shift ;;
+            --yes) confirm_uninstall=true ;;
             *) usage >&2; return 2 ;;
         esac
+        shift
     done
+    if [[ $confirm_uninstall == true && ( $action != uninstall || -z $answers_file ) ]]; then
+        usage >&2
+        return 2
+    fi
+    [[ -z $answers_file ]] || load_answers "$answers_file"
     [[ ! -f $state/stage ]] || stage=$(<"$state/stage")
     if [[ $action == uninstall && $dry == false && $stage != tested ]]; then
         die 'Run the desktop checks before uninstalling.'
@@ -677,7 +833,9 @@ main() {
         checks=uninstall
         : > "$state/$checks.tsv"
         record_session
-        printf 'If the uninstaller asks to restart now, answer no so this script can finish saving results.\n'
+        if [[ $confirm_uninstall == false ]]; then
+            printf 'If the uninstaller asks to restart now, answer no so this script can finish saving results.\n'
+        fi
         if logged uninstall uninstall_guest; then
             record PASS 'Uninstall' 'The documented uninstall completed.'
             set_stage uninstalled

@@ -137,7 +137,8 @@ for name in ('AGENTS.md', 'meson.build', 'meson.options', 'cursors', 'build', 't
 hidden = list(extension.rglob('.*'))
 assert not hidden, hidden
 for name in ('README.md', 'LICENSE', 'NOTICE.md', 'gdm-install.sh', 'andromeda-rambler.py', 'rambler_cleanup.py',
-             'data/rambler-requirements.txt', 'features/rewriteText.js', 'lib/rewrite.js', 'lib/quickInsertSheet.js',
+             'data/rambler-requirements.txt', 'lib/rewrite.js', 'lib/selectedText.js', 'lib/quickInsertRewrite.js',
+             'lib/quickInsertSheet.js',
              'lib/clipboardPaste.js'):
     assert (extension / name).is_file(), name
 assert (extension / 'data/rambler-requirements.txt').read_bytes() == (source / 'data/rambler-requirements.txt').read_bytes()
@@ -294,6 +295,10 @@ assert override.read_bytes() == (
     b"picture-uri-dark='file:///usr/share/backgrounds/andromeda/andromeda-outline.xml'\n"
     b"\n[org.gnome.desktop.screensaver]\n"
     b"picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-outline.xml'\n"
+    b"\n# Ubuntu's installer blanks both, because its tiling assistant binds Super+Up and Super+Down. Andromeda turns that off.\n"
+    b"[org.gnome.desktop.wm.keybindings:ubuntu]\n"
+    b"maximize=['<Super>Up']\n"
+    b"unmaximize=['<Super>Down', '<Alt>F5']\n"
 ), override
 assert not (override.parent / 'gschemas.compiled').exists(), 'DESTDIR must skip system schema compilation'
 assert not list(stage.rglob('install-manifest.json')), 'DESTDIR must skip the direct install manifest'
@@ -322,6 +327,13 @@ destinations = json.loads(original_list)
 build_info_destination = str(Path(paths['extension']) / 'build-info.json')
 assert build_info_destination in destinations.values()
 assert str(override_destination) in destinations.values()
+promotion_files = {
+    'promotionPreferences.js', 'promote.sh', 'promote.py', 'release-notes.py', 'promotion-notify.js',
+    'org.gnome.Andromeda.Promotion.desktop', 'org.gnome.Andromeda.Promotion.service',
+    'andromeda-promote.service', 'andromeda-promote.timer',
+}
+assert not promotion_files.intersection(Path(dest).name for dest in destinations.values())
+assert not any(path.name in promotion_files for path in stage.rglob('*'))
 cli_destination = Path(paths['extension']) / 'uninstall-cli.js'
 assert staged(cli_destination).read_bytes() == (source / cli_destination.name).read_bytes()
 installed_paths = runpy.run_path(str(source / 'packaging/install-manifest.py'))['installed_paths']
@@ -639,6 +651,15 @@ run_scriptlet(postun, '0')
 assert reload_log.read_text().splitlines() == ['firewalld reload', 'general reload conf']
 print('PASS: RPM erase runs helper cleanup and service reloads, upgrades skip both, and helper failure is nonfatal')
 
+malloc_file = Path('org.gnome.Shell@.service.d/50-andromeda-malloc.conf')
+malloc_drop_in = staged(Path('/usr/lib/systemd/user') / malloc_file)
+malloc_source = source / 'data/systemd/user' / malloc_file
+assert malloc_drop_in.read_bytes() == malloc_source.read_bytes()
+assert stat.S_IMODE(malloc_drop_in.stat().st_mode) == 0o644
+assert f'%dir %{{_userunitdir}}/{malloc_file.parent}' in recipe.splitlines()
+assert f'%{{_userunitdir}}/{malloc_file}' in recipe.splitlines()
+print('PASS: RPM ships the allocator drop-in')
+
 expected_hash = command('python3', '-I', source / 'helper/treehash.py', source)
 installed_hash = command('python3', '-I', source / 'helper/treehash.py', extension)
 assert len(expected_hash) == 64 and installed_hash == expected_hash, (expected_hash, installed_hash)
@@ -695,15 +716,17 @@ archive_build_info = temporary / 'archive-build-info.json'
 command(sys.executable, '-I', source / 'packaging/build-info.py', temporary / 'without-vendor', archive_build_info)
 assert json.loads(archive_build_info.read_text()) == dict.fromkeys(build_info)
 actions = ET.parse(policy).getroot()
-action = actions.find("action[@id='io.github.kentallenduke.Andromeda.admin']")
-assert action.find('annotate').text == paths['helper']
-assert action.findtext('defaults/allow_active') == 'auth_admin'
-assert 'Wi-Fi Direct' not in action.findtext('message')
+assert not any(entry.text == paths['helper'] for entry in actions.iter('annotate'))
+for verb in ('install', 'configure', 'remove', 'plymouth-enable', 'plymouth-disable', 'firewall-allow', 'purge', 'wifi-direct-install'):
+    action = actions.find(f"action/annotate[@key='org.freedesktop.policykit.exec.argv1'][.='{verb}']/..")
+    assert action.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == str(libexecdir / 'andromeda/andromeda-admin')
+    assert [entry.text for entry in action.find('defaults')] == ['no', 'no', 'auth_admin']
+    assert action.findtext('message').startswith('Authentication is required to ')
 setup = actions.find("action[@id='io.github.kentallenduke.Andromeda.setup']")
 assert setup.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == str(libexecdir / 'andromeda/andromeda-admin')
 assert setup.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']") == 'setup'
 assert setup.findtext('defaults/allow_active') == 'auth_admin'
-assert all(text in setup.findtext('message') for text in ('login screen', 'boot animation', 'required apps', 'Swoop Share Wi-Fi Direct access'))
+assert setup.findtext('message') == 'Authentication is required to set up Andromeda, including the login screen, required apps and Swoop Share Wi-Fi Direct access'
 uninstall = actions.find("action[@id='io.github.kentallenduke.Andromeda.uninstall']")
 assert uninstall.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == str(libexecdir / 'andromeda/andromeda-admin')
 assert uninstall.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']") == 'uninstall-session'

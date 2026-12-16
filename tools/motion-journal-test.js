@@ -16,7 +16,7 @@ const journal = JSON.stringify({before, temporary: 'reduce'});
 const unset = JSON.stringify({before: null, temporary: 'reduce'});
 const directory = GLib.dir_make_tmp('andromeda-motion-journal-XXXXXX');
 const schemaFile = `${directory}/org.gnome.Andromeda.MotionTest.gschema.xml`;
-const sync = Gio.Settings.sync;
+const {sync} = Gio.Settings;
 try {
     GLib.file_set_contents(schemaFile, `<schemalist>
       <schema id="org.gnome.Andromeda.MotionTest" path="/org/gnome/Andromeda/MotionTest/">
@@ -35,8 +35,9 @@ try {
     const motion = new Gio.Settings(params);
     const readMotion = () => motion.get_user_value(motionKey)?.deep_unpack() ?? null;
     const synced = [];
-    const recordSync = () => synced.push([readMotion(), settings.get_string(journalKey)]);
-    Gio.Settings.sync = recordSync;
+    // Uninstall waits for dconf here. Shell passes nothing, and must not wait by itself.
+    const stored = () => synced.push([readMotion(), settings.get_string(journalKey)]);
+    Gio.Settings.sync = () => { throw new Error('Gio.Settings.sync() blocks Shell until dconf answers'); };
 
     for (const [description, saved, current, expected, restored] of [
         ['restore an explicit value', journal, 'reduce', 'no-preference', true],
@@ -45,15 +46,17 @@ try {
         ['clear an unparsable journal', '{', 'reduce', 'reduce', false],
         ['leave an empty journal alone', '', 'reduce', 'reduce', false],
     ]) {
-        motion.set_string(motionKey, current);
-        settings.set_string(journalKey, saved);
-        synced.length = 0;
-        assert(repairMotionJournal(settings, motion), `${description}: recovery is complete`);
-        assert(readMotion() === expected, `${description}: the motion user value matches`);
-        assert((settings.get_user_value(journalKey)?.deep_unpack() ?? null) === (saved ? null : ''),
-            `${description}: nonempty journals are cleared`);
-        assert(JSON.stringify(synced) === JSON.stringify(restored ? [[expected, saved]] : []),
-            `${description}: a restore syncs before the journal is cleared`);
+        for (const wait of [undefined, stored]) {
+            motion.set_string(motionKey, current);
+            settings.set_string(journalKey, saved);
+            synced.length = 0;
+            assert(repairMotionJournal(settings, motion, wait), `${description}: recovery is complete`);
+            assert(readMotion() === expected, `${description}: the motion user value matches`);
+            assert((settings.get_user_value(journalKey)?.deep_unpack() ?? null) === (saved ? null : ''),
+                `${description}: nonempty journals are cleared`);
+            assert(JSON.stringify(synced) === JSON.stringify(restored && wait ? [[expected, saved]] : []),
+                `${description}: a restore can wait before the journal is cleared`);
+        }
     }
 
     const {is_writable, set_value} = motion;
@@ -65,29 +68,28 @@ try {
         return GLib.LogWriterOutput.UNHANDLED;
     });
     try {
-        for (const [description, saved] of [['locked key', journal], ['rejected write', journal], ['reset lost at sync', unset]]) {
+        for (const [description, saved] of [['locked key', journal], ['rejected write', journal], ['reset lost while waiting', unset]]) {
             motion.set_string(motionKey, 'reduce');
             settings.set_string(journalKey, saved);
             warnings = 0;
             synced.length = 0;
             motion.is_writable = () => description !== 'locked key';
             motion.set_value = () => false;
-            Gio.Settings.sync = () => {
-                recordSync();
-                if (description === 'reset lost at sync')
+            const lost = () => {
+                stored();
+                if (description === 'reset lost while waiting')
                     motion.set_string(motionKey, 'reduce');
             };
-            assert(!repairMotionJournal(settings, motion), `${description}: recovery is incomplete`);
+            assert(!repairMotionJournal(settings, motion, lost), `${description}: recovery is incomplete`);
             assert(readMotion() === 'reduce' && settings.get_string(journalKey) === saved,
                 `${description}: the temporary value and journal are kept for a retry`);
             assert(warnings === 1, `${description}: reports one warning`);
             assert(synced.length === (description === 'locked key' ? 0 : 1),
-                `${description}: attempted restores sync before recovery is checked`);
+                `${description}: attempted restores wait before recovery is checked`);
         }
     } finally {
         motion.is_writable = is_writable;
         motion.set_value = set_value;
-        Gio.Settings.sync = recordSync;
     }
     assert(repairMotionJournal(settings, motion) && readMotion() === null && !settings.get_string(journalKey),
         'retry restores the originally unset preference and clears the journal');

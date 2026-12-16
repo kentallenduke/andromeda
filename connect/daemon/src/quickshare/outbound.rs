@@ -7,7 +7,7 @@ use super::{
     session::{Packet, Wire},
     Action, Event, Info, Result,
 };
-use crate::send_files::{Files, Reader};
+use crate::send_files::{Files, Reader, Sources};
 use andromeda_connect_quickshare::{
     self as qs,
     crypto::ClientHandshake,
@@ -22,7 +22,6 @@ use s::connection_response_frame::Status;
 use s::v1_frame::FrameType;
 use std::{
     collections::HashSet,
-    fs::File,
     future::Future,
     io,
     net::{IpAddr, SocketAddrV4},
@@ -54,7 +53,7 @@ impl Default for Timeouts {
     }
 }
 pub(super) struct Payload {
-    sources: Vec<File>,
+    sources: Sources,
     intro: s::IntroductionFrame,
     text: Option<Vec<u8>>,
     total: u64,
@@ -149,7 +148,7 @@ impl Payload {
         let size = i64::try_from(text.len())?;
         let id = i64::from_be_bytes(qs::random::<8>()?);
         Ok(Self {
-            sources: vec![],
+            sources: Sources::default(),
             text: Some(text.into_bytes()),
             total: u64::try_from(size)?,
             intro: s::IntroductionFrame {
@@ -793,6 +792,7 @@ mod tests {
     use prost::Message;
     use qs::crypto::ServerHandshake;
     use std::{
+        fs::File,
         io::Read,
         os::{fd::AsRawFd, unix::fs::symlink},
         path::PathBuf,
@@ -1262,7 +1262,7 @@ mod tests {
             .collect();
         let result = Payload::files(Files {
             metadata,
-            sources: vec![],
+            sources: Sources::default(),
             total: 0,
         });
         assert_eq!(
@@ -1286,14 +1286,14 @@ mod tests {
         assert_eq!(payload.intro.file_metadata[0].size, Some(8));
         // SAFETY: the owned file is live throughout the fcntl call.
         assert_ne!(
-            unsafe { libc::fcntl(payload.sources[0].as_raw_fd(), libc::F_GETFD) }
+            unsafe { libc::fcntl(payload.sources.files[0].as_raw_fd(), libc::F_GETFD) }
                 & libc::FD_CLOEXEC,
             0
         );
         std::fs::remove_file(&path).unwrap();
         fixture.file("Sample.JPG", b"replacement");
         let mut bytes = vec![];
-        payload.sources[0].read_to_end(&mut bytes).unwrap();
+        payload.sources.files[0].read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"original");
         assert!(file_payload(vec![]).is_err());
         // This existing relative file must fail validation before any open.
@@ -1386,7 +1386,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_walk_caps_depth_and_total_files_across_roots() {
+    fn folder_walk_caps_depth() {
         use crate::send_files::{MAX_FOLDER_DEPTH, TOO_MANY_FILES};
         let fixture = Fixture::new();
         let root = fixture.0.join("tree");
@@ -1406,7 +1406,30 @@ mod tests {
                 .downcast_ref::<qs::Error>(),
             Some(&TOO_MANY_FILES)
         );
+    }
 
+    #[test]
+    fn folder_walk_caps_total_files_across_roots() {
+        use crate::{
+            open_files::{self, HEADROOM},
+            send_files::TOO_MANY_FILES,
+        };
+        use qs::payload::MAX_FILES;
+        if std::env::var_os("ANDROMEDA_TEST_NOFILE_CHILD").is_none() {
+            let hard = open_files::limit().unwrap().rlim_max.min(4096);
+            // The two shallow roots need one directory, iterator and entry fd.
+            if hard >= (MAX_FILES + HEADROOM + 3) as libc::rlim_t {
+                open_files::test_subprocess(
+                    "quickshare::outbound::tests::folder_walk_caps_total_files_across_roots",
+                    hard,
+                    hard,
+                );
+            } else {
+                eprintln!("Inherited hard limit cannot fit 1000 files with descriptor headroom");
+            }
+            return;
+        }
+        let fixture = Fixture::new();
         let roots = ["one", "two"].map(|name| fixture.0.join(name));
         for root in &roots {
             std::fs::create_dir(root).unwrap();
@@ -1418,7 +1441,10 @@ mod tests {
             .iter()
             .map(|p| p.to_str().unwrap().to_owned())
             .collect::<Vec<_>>();
-        assert_eq!(file_payload(paths.clone()).unwrap().sources.len(), 1000);
+        assert_eq!(
+            file_payload(paths.clone()).unwrap().sources.files.len(),
+            1000
+        );
         std::fs::write(roots[1].join("extra"), b"").unwrap();
         assert_eq!(
             file_payload(paths)
@@ -1479,7 +1505,7 @@ mod tests {
             let completion = Duration::from_millis(100);
             let sender = tokio::spawn(async move {
                 let mut wire = Wire::new(local);
-                let reader = Reader::new(vec![]);
+                let reader = Reader::new(Sources::default());
                 let result = send(
                     &mut wire,
                     "send",
@@ -1809,7 +1835,7 @@ mod tests {
             let (local, remote) = tokio::io::duplex(64 * 1024);
             let (events, mut incoming) = mpsc::channel(32);
             let sender = tokio::spawn(async move {
-                let reader = Reader::new(vec![]);
+                let reader = Reader::new(Sources::default());
                 let mut wire = Wire::new(local);
                 let result = send(
                     &mut wire,
@@ -2113,7 +2139,7 @@ mod tests {
                 let (events, mut incoming) = mpsc::channel(32);
                 let mut sender = tokio::spawn(async move {
                     let mut wire = Wire::new(local);
-                    let reader = Reader::new(vec![]);
+                    let reader = Reader::new(Sources::default());
                     let result = send(
                         &mut wire,
                         "send",

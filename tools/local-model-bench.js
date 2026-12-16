@@ -3,7 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {ask, findServer, listModels, pickModel} from '../lib/localModel.js';
+import {ask, findServer, GLINT_PROMPT, listModels, pickModel} from '../lib/localModel.js';
 import {localModelSettings} from '../lib/localModelHandoff.js';
 
 const [folder, ...names] = ARGV;
@@ -44,7 +44,8 @@ for (const image of images.sort((a, b) => a.get_basename().localeCompare(b.get_b
         let first = 0;
         try {
             const answer = await ask({server, model, images: [bytes],
-                messages: [{role: 'user', content: 'What is shown in this image?'}], onDelta: text => {
+                messages: [{role: 'system', content: GLINT_PROMPT}, {role: 'user', content: 'What is shown in this image?'}],
+                onDelta: text => {
                     if (!first && /[\p{L}\p{N}]/u.test(text))
                         first = GLib.get_monotonic_time();
                 }});

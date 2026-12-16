@@ -1,4 +1,4 @@
-import {SliderFill, SliderOverlayLayout} from '../lib/slider.js';
+import {setSliderMuted, SliderFill, SliderOverlayLayout} from '../lib/slider.js';
 import {SliderGlyph} from '../lib/sliderGlyph.js';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
@@ -7,13 +7,14 @@ import GObject from 'gi://GObject';
 import Gvc from 'gi://Gvc';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
-import St from 'gi://St';
+import St from '../lib/st.js';
 
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickMenuToggle, QuickSlider, QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
+import {sessionExit} from '../lib/sessionExit.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {readBatteryState, paintBattery, batteryIconSize} from './battery.js';
 
@@ -25,6 +26,7 @@ import {QSQuickNote} from './qsQuickNote.js';
 import {destroyFromStockParent, holdStable, stable} from '../lib/a11y.js';
 import {audioDeviceName} from '../lib/audioDevice.js';
 import {acquireOutputIcons} from '../lib/audioIcons.js';
+import {quietBluetoothDevices} from '../lib/bluetoothQuiet.js';
 import {runningBuildLabel} from '../lib/buildLabel.js';
 import {wrapTileLabel, restoreTileLabel, tileLabelsBox} from '../lib/labelMarquee.js';
 import {MotionTrace} from '../lib/motionTrace.js';
@@ -41,8 +43,9 @@ import {setTimelineBezier} from '../lib/easing.js';
 import {motionTime, STANDARD} from '../lib/motion.js';
 import {connectShellStyle, disconnectShellStyle, usesStaticColors} from '../lib/shellStyle.js';
 import {trackSliderDrag} from '../lib/sliderDrag.js';
+import {keepMutedLevel, unmuteOnRelease} from '../lib/mutedLevel.js';
 import {smoothWheelScroll} from '../lib/smoothScroll.js';
-import {holdStyleWarmup, releaseStyleWarmup} from '../lib/styleWarmup.js';
+import {addIdleWarmup, warmStyleSlice, WarmupOrder} from '../lib/styleWarmup.js';
 import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
 
 let mediaModule = null;
@@ -87,8 +90,6 @@ class AllocationBindConstraint extends Clutter.Constraint {
 });
 
 export class QuickSettingsFeature {
-    static #styleWarmIdleMs = 1000;
-    static #styleWarmSliceUs = 2000;
     static #brightnessSliders = ['BrightnessItem', 'DdcBrightnessItem'];
 
     constructor(extension, settings) {
@@ -100,7 +101,14 @@ export class QuickSettingsFeature {
         this._enabled = true;
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._mediaGeneration = {};
-        this._menu = Main.panel.statusArea.quickSettings.menu;
+        const quickSettings = Main.panel.statusArea.quickSettings;
+        this._menu = quickSettings.menu;
+        this._restoreBluetooth = null;
+        const quietBluetooth = () => {
+            if (this._enabled && !this._restoreBluetooth && quickSettings._bluetooth)
+                this._restoreBluetooth = quietBluetoothDevices(quickSettings._bluetooth._client);
+        };
+        quietBluetooth();
         resetPopupAnchor(this._menu);
         this._actors = new Set();
         this._deadActors = new WeakSet();
@@ -136,6 +144,7 @@ export class QuickSettingsFeature {
         }, 'open-state-changed', queueTileLabels, this);
         // Upstream adds its items asynchronously, and other extensions add theirs later.
         this._grid.connectObject('child-added', (grid, child) => {
+            quietBluetooth();
             this._restyle(child);
             const row = this._buildRow;
             if (this._enabled && !this._gridDestroying && this._alive(row) && row !== grid.get_last_child())
@@ -161,7 +170,7 @@ export class QuickSettingsFeature {
             this._grid.layout_manager.child_set_property(this._grid, row, 'column-span', 4);
         }
         this._pinOverlay();
-        this._details = new QSDetails(this._menu, {SliderFill, SliderOverlayLayout},
+        this._details = new QSDetails(this._menu, {SliderFill, SliderOverlayLayout, setSliderMuted},
             () => {
                 if (!this._shadeReveal?.running)
                     return false;
@@ -200,7 +209,7 @@ export class QuickSettingsFeature {
 
     _setupStyleWarmup() {
         const {actor, _boxPointer: pointer} = this._menu;
-        const {uiGroup, layoutManager, overview, sessionMode} = Main;
+        const {uiGroup, layoutManager, sessionMode} = Main;
         const first = new Clutter.Actor({width: 0, height: 0, reactive: false});
         const top = new Clutter.Actor({name: 'andromeda-qs-stack-sentinel', width: 0, height: 0, reactive: false});
         this._styleSentinels = [first, top];
@@ -216,7 +225,7 @@ export class QuickSettingsFeature {
         }, owner);
 
         quietFocus(actor, owner);
-        this._styleIdleMonitor = global.backend.get_core_idle_monitor();
+        this._registerStyleWarmup(actor);
         const queue = () => this._queueStyleWarmup();
         const resume = () => this._scheduleStyleWarmup();
         const popupMappedChanged = popup => {
@@ -242,10 +251,9 @@ export class QuickSettingsFeature {
             else
                 resume();
         };
-        layoutManager.connectObject('startup-complete', resume, 'monitors-changed', geometryChanged, owner);
+        layoutManager.connectObject('monitors-changed', geometryChanged, owner);
         this._themeContext.connectObject('changed', themeChanged, 'notify::scale-factor', themeChanged, owner);
         global.display.connectObject('workareas-changed', geometryChanged, owner);
-        overview.connectObject('hidden', resume, owner);
         // Main.popModal() has no signal. The layout manager gets its final pop
         // even if a non-modal Clutter grab keeps the stage grabbed.
         const original = layoutManager.modalEnded;
@@ -257,6 +265,7 @@ export class QuickSettingsFeature {
                 resume();
             return result;
         };
+        // stock: ui/layout.js LayoutManager
         layoutManager.modalEnded = modalEnded;
         this._restoreStyleModalEnded = () => {
             if (layoutManager.modalEnded !== modalEnded)
@@ -274,8 +283,21 @@ export class QuickSettingsFeature {
         }, owner);
         connectShellStyle(() => this._queueStaticIcons(), owner);
         this._queueStaticIcons();
-        this._armStyleIdleWatch();
         queue();
+        resume();
+    }
+
+    _registerStyleWarmup(actor) {
+        this._styleWarmup = addIdleWarmup(actor, () => this._canWarmStyle() &&
+            (!this._edit?._needsPrebuild || this._edit._canPrebuild), canContinue => {
+            this._warmStyleSlice(canContinue);
+            return this._styleWarmStack !== null;
+        }, WarmupOrder.QUICK_SETTINGS);
+        this._editWarmup = addIdleWarmup(actor, () => this._canWarmStyle() &&
+            this._edit?._needsPrebuild && this._edit._canPrebuild, canContinue => {
+            this._edit._prebuildSlice(canContinue);
+            return !!this._edit?._needsPrebuild;
+        }, WarmupOrder.QUICK_SETTINGS_EDIT);
     }
 
     _queueStaticIcons() {
@@ -359,115 +381,41 @@ export class QuickSettingsFeature {
         if (!this._styleOwner)
             return;
         this._styleWarmStack = [];
-        this._scheduleStyleWarmup();
+        this._styleWarmup.queue();
     }
 
-    _armStyleIdleWatch() {
-        const monitor = this._styleIdleMonitor;
-        if (this._styleIdleWatch)
-            monitor.remove_watch(this._styleIdleWatch);
-        // Input idle still matters when the session inhibits screen blanking.
-        this._styleIdleWatch = monitor.add_idle_watch_full(
-            QuickSettingsFeature.#styleWarmIdleMs, () => this._scheduleStyleWarmup(),
-            Meta.IdleMonitorWatchFlags.UNINHIBITABLE);
-    }
-
-    _canWarmStyle(rearmIdleWatch = false) {
-        const {layoutManager, overview, modalCount} = Main;
-        if (!this._styleOwner || this._gridDestroying || layoutManager._startingUp)
+    _canWarmStyle() {
+        if (!this._styleOwner || this._gridDestroying)
             return false;
-        if (this._styleIdleMonitor.get_idletime() < QuickSettingsFeature.#styleWarmIdleMs) {
-            // Releasing an inhibitor can reset idle time without rearming a fired watch.
-            if (rearmIdleWatch)
-                this._armStyleIdleWatch();
-            return false;
-        }
         const {actor, isOpen, _boxPointer: pointer} = this._menu;
-        return !overview.visible && !overview.visibleTarget && !overview.animationInProgress && modalCount === 0 &&
-            !isOpen && this._alive(actor) && this._alive(pointer) && !actor.mapped && !pointer.mapped &&
+        return !isOpen && this._alive(actor) && this._alive(pointer) && !actor.mapped && !pointer.mapped &&
             actor.get_stage() && this._styleMonitorIndex() >= 0;
     }
 
     _scheduleStyleWarmup() {
-        const owner = this._styleOwner;
-        if (!owner || this._styleWarmId || (!this._styleWarmStack && !this._edit?._needsPrebuild))
+        if (!this._styleOwner)
             return;
-        // Check the gate after unmap, modal and layout callbacks have settled.
-        this._styleWarmId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
-            let keepSource = false;
-            try {
-                if (this._canRunStyleWarmup()) {
-                    if (this._edit?._needsPrebuild)
-                        this._edit._prebuildSlice();
-                    else
-                        this._warmStyleSlice();
-                    // Style and build callbacks can synchronously queue either kind of work.
-                    keepSource = this._styleOwner === owner && this._canRunStyleWarmup();
-                }
-                return keepSource ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
-            } finally {
-                if (!keepSource && this._styleOwner === owner) {
-                    this._styleWarmId = 0;
-                    releaseStyleWarmup(owner);
-                }
-            }
-        });
-        holdStyleWarmup(owner);
+        if (this._edit?._needsPrebuild) {
+            if (!this._editWarmup.pending)
+                this._editWarmup.queue();
+        } else {
+            this._editWarmup.cancel();
+        }
+        this._styleWarmup.resume();
     }
 
-    _canRunStyleWarmup() {
-        return (this._edit?._needsPrebuild ? this._edit._canPrebuild : !!this._styleWarmStack) &&
-            this._canWarmStyle(true);
-    }
-
-    _warmStyleSlice() {
-        // Pausing preserves synthetic focus too: removing it restyles the whole subtree.
-        if (!this._canWarmStyle())
-            return;
+    _warmStyleSlice(canContinue) {
         const {actor} = this._menu;
         const stack = this._styleWarmStack;
-        const start = GLib.get_monotonic_time();
+        const deadline = GLib.get_monotonic_time() + 2000;
+        const canWalk = () => this._styleWarmStack === stack && canContinue();
         if (!stack.length) {
             this._warmStyleMaxHeight(actor);
-            if (this._styleWarmStack !== stack || !this._canWarmStyle())
+            if (!canWalk())
                 return;
         }
-
-        // Only the DFS indices survive the idle. Rebuild the path to the
-        // next child's parent, stopping at any index that disappeared.
-        const childAt = (parent, index) => index < parent.get_n_children() ? parent.get_child_at_index(index) : null;
-        const parents = [actor];
-        for (let depth = 0; depth < stack.length - 1; depth++) {
-            const parent = childAt(parents.at(-1), stack[depth]);
-            if (!parent) {
-                stack.length = depth + 1;
-                break;
-            }
-            parents.push(parent);
-        }
-        do {
-            const child = stack.length ? childAt(parents.at(-1), stack.at(-1)) : actor;
-            if (!child) {
-                stack.pop();
-                parents.pop();
-                if (stack.length)
-                    stack[stack.length - 1]++;
-                continue;
-            }
-            // Include hidden subtrees such as the parked edit page. St skips
-            // the recompute for widgets whose style is already current.
-            if (child instanceof St.Widget) {
-                child.ensure_style();
-                if (this._styleWarmStack !== stack || !this._canWarmStyle())
-                    return;
-            }
-            if (stack.length)
-                parents.push(child);
-            stack.push(0);
-        } while (stack.length && GLib.get_monotonic_time() - start < QuickSettingsFeature.#styleWarmSliceUs);
-        if (stack.length)
-            return;
-        this._styleWarmStack = null;
+        if (!warmStyleSlice(actor, stack, canWalk, {deadline, skip: child => child === this._edit?._page}))
+            this._styleWarmStack = null;
     }
 
     _stopStyleWarmup(actor) {
@@ -475,17 +423,14 @@ export class QuickSettingsFeature {
         if (!owner)
             return;
         this._styleOwner = null;
-        if (this._styleWarmId) {
-            GLib.source_remove(this._styleWarmId);
-            this._styleWarmId = 0;
-            releaseStyleWarmup(owner);
-        }
+        this._styleWarmup.remove();
+        this._editWarmup.remove();
         disconnectShellStyle(owner);
         this._restoreStyleModalEnded();
         this._restoreStyleModalEnded = null;
-        const {uiGroup, layoutManager, overview, sessionMode} = Main;
+        const {uiGroup, layoutManager, sessionMode} = Main;
         for (const emitter of [uiGroup, layoutManager, this._themeContext, global.display,
-            overview, sessionMode, this._menu])
+            sessionMode, this._menu])
             emitter.disconnectObject(owner);
         for (const watched of [actor, this._menu._boxPointer, this._grid]) {
             if (this._alive(watched))
@@ -494,9 +439,6 @@ export class QuickSettingsFeature {
         if (this._staticIconsIdle)
             GLib.source_remove(this._staticIconsIdle);
         this._staticIconsIdle = 0;
-        this._styleIdleMonitor.remove_watch(this._styleIdleWatch);
-        this._styleIdleWatch = 0;
-        this._styleIdleMonitor = null;
         this._styleWarmStack = null;
         if (this._alive(actor) && this._styleMaxHeight) {
             const current = actor.get_style();
@@ -734,6 +676,7 @@ export class QuickSettingsFeature {
             ? details._active.menu.box : null);
         const hookPage = page => {
             for (const method of ['open', 'close'])
+                // stock: ui/quickSettings.js QuickToggleMenu
                 trace.hook(page.menu, method, `page:${title(page)}.${method}`);
         };
         for (const page of details._pages.values())
@@ -750,7 +693,9 @@ export class QuickSettingsFeature {
             '_resetShare', '_stopTransition', '_stopView', '_restore', '_finishClose',
             '_releaseTransitionLayout', '_animateHeight'])
             trace.hook(details, method, `details.${method}`, state);
+        // stock: ui/quickSettings.js QuickSettingsMenu
         trace.hook(qs, 'open', 'qs.open', () => trace.start('panel-open-call'));
+        // stock: ui/quickSettings.js QuickSettingsMenu
         trace.hook(qs, 'close', 'qs.close');
     }
 
@@ -884,6 +829,8 @@ export class QuickSettingsFeature {
         this._lockdownSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});
         this._actionBindings = [];
         const powerItems = new Map();
+        let canFirmware = false;
+        let toFirmware = false;
         // Googlebook's order (lock, sign out, restart, power off) with Sleep beside Lock: the
         // actions that keep the session come first, then each one ends a little more.
         for (const [label, icon, capability, method] of [
@@ -895,6 +842,11 @@ export class QuickSettingsFeature {
         ]) {
             const entry = new PopupMenu.PopupImageMenuItem(label, icon);
             entry.connectObject('activate', () => {
+                // Closing the menu puts the Restart row back.
+                if (method === 'activateRestart' && toFirmware)
+                    sessionExit.armFirmware();
+                else
+                    sessionExit.disarmFirmware();
                 this._menu.close();
                 // Stock activators reject actions hidden by its lock-screen policy.
                 if (method === 'activatePowerOff' && !actions.canPowerOff)
@@ -929,6 +881,28 @@ export class QuickSettingsFeature {
         actions.connectObject('notify::can-power-off', syncPower,
             'notify::can-restart', syncPower, this);
         this._lockdownSettings.connectObject('changed::disable-log-out', syncPower, this);
+        const restart = powerItems.get('can-restart');
+        const syncFirmware = alt => {
+            toFirmware = alt && canFirmware && isUserSession(Main.sessionMode);
+            restart.label.text = toFirmware ? 'Restart to firmware settings' : 'Restart';
+        };
+        // As GNOME's Boot Options: holding Alt swaps the row.
+        const altCapture = new Clutter.KeyController();
+        const altKey = pressed => {
+            const [, key] = altCapture.get_key();
+            if (key === Clutter.KEY_Alt_L || key === Clutter.KEY_Alt_R)
+                syncFirmware(pressed);
+            // Menu rows ignore Enter and Space while a modifier is down.
+            else if (pressed && toFirmware && restart.active &&
+                [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(key)) {
+                restart.activate(Clutter.get_current_event());
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        };
+        altCapture.connectObject('key-press', () => altKey(true), 'key-release', () => altKey(false), this);
+        this._powerMenu.actor.add_action_full('andromeda-alt-capture', Clutter.EventPhase.CAPTURE, altCapture);
+        const altHeld = () => !!(global.get_pointer()[2] & Clutter.ModifierType.MOD1_MASK);
         // St's :first-child/:last-child count hidden items, so mark the visible ends.
         const syncEnds = () => {
             const shown = this._powerMenu._getMenuItems().filter(i => i.visible);
@@ -947,8 +921,19 @@ export class QuickSettingsFeature {
                 return;
             power.checked = open;
             chevron.icon_name = open ? 'pan-up-symbolic' : 'pan-down-symbolic';
-            if (open)
-                actions.forceUpdate();
+            if (!open) {
+                syncFirmware(false);
+                return;
+            }
+            actions.forceUpdate();
+            const menu = this._powerMenu;
+            sessionExit.canRestartToFirmware().catch(() => false).then(can => {
+                if (this._powerMenu !== menu || !menu.isOpen)
+                    return;
+                // Without GNOME's prompt no dialog would open to confirm it.
+                canFirmware = can && new Gio.Settings({schema_id: 'org.gnome.SessionManager'}).get_boolean('logout-prompt');
+                syncFirmware(altHeld());
+            });
         }, this);
         this._menu.connectObject('open-state-changed', (_menu, open) => {
             if (!open)
@@ -1094,6 +1079,7 @@ export class QuickSettingsFeature {
         const original = Object.hasOwn(pointer, '_reposition') ? pointer._reposition : null;
         const prototype = Object.getPrototypeOf(pointer);
         const feature = this;
+        // stock: ui/boxpointer.js BoxPointer
         pointer._reposition = function (box, ...args) {
             // Resolve the prototype method at call time so WindowMenuAnchor can still wrap it.
             const result = (original ?? prototype._reposition).call(this, box, ...args);
@@ -1742,6 +1728,7 @@ export class QuickSettingsFeature {
                 row.label.text = audioDeviceName(name,
                     stream?.get_name(), device.port_name);
             };
+            // stock: ui/status/volume.js StreamSlider
             item._addDevice = function (id) {
                 const result = addDevice.call(this, id);
                 if (feature._enabled && feature._mediaGeneration === generation)
@@ -1752,6 +1739,7 @@ export class QuickSettingsFeature {
                 relabel(id);
             saved.notifyVolumeChange = Object.getOwnPropertyDescriptor(item, '_notifyVolumeChange');
             const notifyVolumeChange = item._notifyVolumeChange;
+            // stock: ui/status/volume.js StreamSlider
             item._notifyVolumeChange = function () {
                 if (!feature._enabled || feature._mediaGeneration !== generation)
                     return notifyVolumeChange.call(this);
@@ -1764,6 +1752,11 @@ export class QuickSettingsFeature {
                 const player = global.display.get_sound_player();
                 player.play_from_theme('audio-volume-change', 'Volume changed', this._volumeCancellable);
             };
+            saved.restoreMutedLevel = keepMutedLevel(item);
+            const syncMuted = () => setSliderMuted([fill, thumb, icon], !!item.stream?.is_muted);
+            item.connectObject('stream-updated', syncMuted, this);
+            slider.connectObject('drag-end', () => unmuteOnRelease(item.stream, slider), this);
+            syncMuted();
         }
         const installGlyph = kind => {
             const saved = this._sliders.get(item);
@@ -1868,20 +1861,7 @@ export class QuickSettingsFeature {
         };
         animationSettings.connectObject('notify::enable-animations', settle,
             'notify::reduced-motion', settle, overlay);
-        // Muted (or at zero), the fill and thumb turn gray, like ChromeOS. Upstream shows that
-        // state with the muted icon variant, for both the speaker and the microphone.
-        const syncMuted = () => {
-            const name = item.gicon?.to_string?.() ?? item.iconName ?? '';
-            for (const actor of [fill, thumb]) {
-                if (name.includes('muted'))
-                    actor.add_style_pseudo_class('muted');
-                else
-                    actor.remove_style_pseudo_class('muted');
-            }
-        };
         item.connectObject(
-            'notify::icon-name', syncMuted,
-            'notify::gicon', syncMuted,
             'destroy', () => {
                 if (item === this._nightLight?.brightness) {
                     this._unpairNightLight(item);
@@ -1897,11 +1877,10 @@ export class QuickSettingsFeature {
             }, this);
         if (QuickSettingsFeature.#brightnessSliders.includes(item.constructor.name))
             item.connectObject('notify::visible', () => this._queueEdit(), this);
-        syncMuted();
     }
 
     _unstyleSlider(item, {box, icon, bin, overlay, cancelLater, tune, iconChild, menuVisible, menuVisibleId,
-        addDevice, restoreDevices, notifyVolumeChange, releaseOutputIcons, drag}) {
+        addDevice, restoreDevices, notifyVolumeChange, restoreMutedLevel, releaseOutputIcons, drag}) {
         cancelLater();
         if (!this._alive(item)) {
             releaseOutputIcons?.();
@@ -1923,6 +1902,8 @@ export class QuickSettingsFeature {
                 Object.defineProperty(item, '_notifyVolumeChange', notifyVolumeChange);
             else
                 delete item._notifyVolumeChange;
+            if (this._alive(item.slider))
+                restoreMutedLevel();
         }
         if (tune) {
             if (this._alive(item._menuButton)) {
@@ -1950,8 +1931,10 @@ export class QuickSettingsFeature {
         }
         if (this._alive(overlay))
             overlay.destroy();
-        if (this._alive(icon))
+        if (this._alive(icon)) {
             icon.remove_style_class_name('chromeos-qs-slider-icon-rest');
+            setSliderMuted([icon], false);
+        }
         if (this._alive(box))
             box.remove_style_class_name('chromeos-qs-slider');
         if (this._alive(item._menuButton))
@@ -1961,6 +1944,8 @@ export class QuickSettingsFeature {
     disable() {
         // Closing the editor and restoring stock actors can emit signals during teardown.
         this._enabled = false;
+        this._restoreBluetooth?.();
+        this._restoreBluetooth = null;
         cancelQuickSettingsOpen(this);
         resetPopupAnchor(this._menu);
         this._stopStyleWarmup(this._menu.actor);

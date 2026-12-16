@@ -7,15 +7,17 @@ import {WEB_ASSISTANTS} from '../lib/assistants.js';
 import {CHROMIUM_FLATPAK_ID, FLATPAK_BROWSERS} from '../lib/compatibility.js';
 
 import {AdminHelperError} from '../lib/adminHelper.js';
-import {run, restoreUser, removeExtension, removeBundledOcean, removeBundledSoundTheme, requestRestart,
+import {DISABLED_EXTENSIONS, UBUNTU_SESSION_EXTENSIONS} from '../lib/extensionGuard.js';
+import {packageRemovalCommand, run, restoreGuardExtensions, restoreUser, removeExtension, removeBundledOcean, removeBundledSoundTheme, requestRestart,
     startUninstallSession, uninstallFinishBody, USER_STEPS} from '../lib/uninstall.js';
 import {readInstalledFlatpaks, recordInstalledFlatpaks, recordInstalledPackages} from '../lib/setupPackages.js';
 import {main as uninstallCli} from '../uninstall-cli.js';
 import {RELOAD_ICON_THEME, syncAppReach, writeReloadIconTheme} from '../lib/appColors.js';
+import {ACCENT_PORTAL_CONFIG, ACCENT_PORTAL_FILE} from '../lib/accentPortal.js';
 import {getAppMotionSettings} from '../lib/motionJournal.js';
 import {syncBrowserHosts} from '../lib/browserHost.js';
 import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
-import {WINDOW_FILE, RESTORE_FILE} from '../lib/appWindowShape.js';
+import {WINDOW_FILE, WINDOW_GLYPH_FILES} from '../lib/appWindowShape.js';
 import {phoneSettings} from '../lib/phoneDevices.js';
 import {ABOUT_ICON_PATH, APP_COLOR_ICON_DIR, SETTINGS_ICON_PATH, TIPS_ICON_NAME, TIPS_ICON_PATH,
     setAppColorIconSessionCheck, syncAppColorIcons} from '../lib/appColorIcons.js';
@@ -64,6 +66,10 @@ const config = GLib.get_user_config_dir();
 const cache = GLib.get_user_cache_dir();
 const runtime = GLib.get_user_runtime_dir();
 const stateDir = GLib.get_user_state_dir();
+const mallocDirectory = `${config}/systemd/user/org.gnome.Shell@.service.d`;
+const mallocDropIn = `${mallocDirectory}/50-andromeda-malloc.conf`;
+const mallocContents = '# Andromeda managed: return freed GNOME Shell memory to the system.\n[Service]\n';
+const daemonReload = call => Array.isArray(call) && call.join(' ') === 'systemctl --user daemon-reload';
 const extension = `${data}/gnome-shell/extensions/${UUID}`;
 const source = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const settings = new Gio.Settings({schema_id: 'org.gnome.shell.extensions.andromeda'});
@@ -115,7 +121,7 @@ function makeSource(path) {
 function stubs({system = false, active = false, cancel = false, invalid = false,
     helperOwned = false, states = [2], onState = null, onStop = null, resetApps = null, rpmError = null,
     dconfError = null, disableError = null, directInstall = false, others = [], eraseError = null,
-    initialReply = null, gitOutput = '', gitError = null, layered = false} = {}) {
+    initialReply = null, gitOutput = '', gitError = null, layered = false, bootAvailable = true, gdmFilesInstalled = false} = {}) {
     const calls = [];
     const sessionCalls = [];
     let elapsed = 0;
@@ -127,6 +133,7 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
         adminArgv: (path, ...args) => ['pkexec', `${path}/gdm-install.sh`, ...args],
         now: () => elapsed,
         systemStateExists: () => system,
+        bootAnimationAvailable: () => bootAvailable,
         startSession(argv) {
             calls.push(argv);
             assert(argv[0] === 'pkexec' && argv[2] === 'uninstall-session', 'Unexpected administrator action');
@@ -170,9 +177,10 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
                 return '';
             }
             if (argv[0] === 'systemctl') {
-                if (argv[2] === 'daemon-reload' || argv.includes('andromeda-promote.timer') ||
-                    argv.includes('andromeda-promote.service'))
+                if (argv[2] === 'daemon-reload')
                     return '';
+                if (argv.includes('andromeda-promote.timer') || argv.includes('andromeda-promote.service'))
+                    throw new Error('Unit not found');
                 assert(argv.join(' ') === 'systemctl --user stop andromeda-connectd.service', 'Unexpected systemctl command');
                 onStop?.();
                 return '';
@@ -204,7 +212,7 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
             assert(argv.length === 3 && argv[0].endsWith('/gdm-install.sh') &&
                 argv[1] === 'status' && argv[2] === '--json', 'Unexpected subprocess');
             return JSON.stringify(invalid ? {} : {installed: helperOwned || layered, directInstall, layered,
-                gdmConfigured: false, plymouth: {active: false}});
+                gdmConfigured: false, gdmFilesInstalled, plymouth: {active: false}});
         },
         disableSelf(uuid) {
             calls.push(['disableSelf', uuid]);
@@ -430,6 +438,7 @@ settings.set_int('desks-saved-count', 7);
 mutter.set_boolean('dynamic-workspaces', true);
 wm.set_int('num-workspaces', 3);
 wm.set_strv('workspace-names', ['My desk', 'Another desk']);
+wm.set_string('button-layout', 'close,minimize,appmenu:maximize');
 settings.set_value('bold-text-original', new GLib.Variant('a{ss}', {
     'font-name': 'Fixture Sans 13', 'document-font-name': 'Fixture Serif 12',
 }));
@@ -442,7 +451,7 @@ sound.set_string('theme-name', 'tonal');
 iface.set_string('accent-color', 'red');
 GLib.mkdir_with_parents(`${data}/flatpak`, 0o700);
 write(`${data}/flatpak/overrides/global`, '# user override\n[Context]\nfilesystems=home:ro;\n');
-await syncAppReach(iface, 'green');
+await syncAppReach(iface, 'green', settings);
 // A later user edit must survive journal undo byte-for-byte outside our entries.
 write(`${data}/flatpak/overrides/global`, read(`${data}/flatpak/overrides/global`)
     .replace('filesystems=', 'filesystems=/user-added:ro;') + '[Environment]\nUSER_SETTING=keep\n');
@@ -471,12 +480,18 @@ write(firefoxJournal, JSON.stringify({...firefoxJournalState, status: 'pending'}
 if (exists(`${browserSource}/browser/andromeda-stash.xpi`))
     assert(exists(firefoxPolicy), 'Stash browser policy uninstall fixture installed');
 const block = name => `/* ${name} dynamic color: start */\n@import url("${name}-colors.css");\n/* ${name} dynamic color: end */\n`;
+const accentPortal = `${data}/${ACCENT_PORTAL_FILE}`;
+const portalConfig = `${data}/${ACCENT_PORTAL_CONFIG}`;
+const portalBase = '[preferred]\ndefault=gnome;gtk;\n';
+const managedPortalConfig = '# Managed by Andromeda for the wallpaper accent\n[preferred]\norg.freedesktop.impl.portal.Settings=andromeda;\n';
+write(accentPortal, '[portal]\nDBusName=org.gnome.Andromeda.Portal\n');
+write(portalConfig, managedPortalConfig);
 write(`${config}/gtk-3.0/gtk.css`, block('andromeda') + block('tonal') + 'label { color: red; }\n');
 write(`${config}/gtk-4.0/gtk.css`, block('chromeos-gnome') + block('andromeda') + '  \n');
 for (const gtk of ['gtk-3.0', 'gtk-4.0']) {
     for (const name of ['andromeda', 'tonal', 'chromeos-gnome'])
         write(`${config}/${gtk}/${name}-colors.css`, 'generated');
-    for (const name of [WINDOW_FILE, RESTORE_FILE])
+    for (const name of [WINDOW_FILE, ...WINDOW_GLYPH_FILES])
         write(`${config}/${gtk}/${name}`, 'generated window shape');
 }
 const userStyle = `${config}/gtk-3.0/my-style.css`;
@@ -580,9 +595,13 @@ for (const [directory, file] of dictationPaths)
     write(`${directory}/${file}`, 'dictation data');
 write(`${stateDir}/andromeda/session.json`, 'previous session');
 const promotionFiles = [`${config}/andromeda/promote-hold`, `${stateDir}/andromeda/installs.jsonl`,
-    `${stateDir}/andromeda/sweeps/commit.json`, `${stateDir}/andromeda/promotion.json`];
+    `${stateDir}/andromeda/sweeps/commit.json`, `${stateDir}/andromeda/promotion.json`,
+    `${data}/systemd/timers/stamp-andromeda-promote.timer`];
 for (const file of promotionFiles)
     write(file, 'promotion fixture');
+const timerEnrollment = Gio.File.new_for_path(`${config}/systemd/user/timers.target.wants/andromeda-promote.timer`);
+GLib.mkdir_with_parents(timerEnrollment.get_parent().get_path(), 0o700);
+timerEnrollment.make_symbolic_link(`${root}/missing/andromeda-promote.timer`, null);
 write(`${stateDir}/andromeda/quick-share-received.json`, 'received files');
 write(`${stateDir}/andromeda/stock-wallpaper-set`, '');
 background.set_string('picture-uri', outlineWallpaper);
@@ -616,8 +635,38 @@ for (const provider of WEB_ASSISTANTS) {
     write(`${data}/andromeda/assistant-icons/${provider.id}.png`, 'owned site icon');
 }
 settings.set_int('magic-pointer-sensitivity', 3);
-shell.set_strv('enabled-extensions', ['before@example', UUID, 'after@example']);
-shell.set_strv('disabled-extensions', ['disabled@example']);
+const [dock, indicators, desktopIcons, tilingAssistant] = UBUNTU_SESSION_EXTENSIONS;
+const listedExtension = 'caffeine@patapon.info';
+const initiallyEnabled = ['before@example', UUID, 'after@example'];
+const initiallyDisabled = ['disabled@example', listedExtension, dock, desktopIcons, tilingAssistant];
+const guardRecord = [`${listedExtension}|listed`, dock, `${desktopIcons}|listed`, `${tilingAssistant}|bad`];
+const systemData = GLib.get_system_data_dirs()[0];
+for (const uuid of [dock, tilingAssistant])
+    write(`${systemData}/gnome-shell/extensions/${uuid}/metadata.json`, '{}');
+for (const uuid of [listedExtension, indicators])
+    write(`${data}/gnome-shell/extensions/${uuid}/metadata.json`, '{}');
+shell.set_strv('enabled-extensions', initiallyEnabled);
+shell.set_strv('disabled-extensions', initiallyDisabled);
+settings.set_strv(DISABLED_EXTENSIONS, guardRecord);
+
+const setStrv = Object.getOwnPropertyDescriptor(Gio.Settings.prototype, 'set_strv');
+Gio.Settings.prototype.set_strv = function (key, value) {
+    if (key === 'disabled-extensions' && !value.includes(dock))
+        return false;
+    return setStrv.value.call(this, key, value);
+};
+try {
+    const failed = await run({settings, path: worktree}, stubs());
+    assert(failed.failures.length === 1 && failed.failures[0].startsWith('Restore extensions:') &&
+        settings.get_strv(DISABLED_EXTENSIONS).join() === guardRecord.join() && exists(extension),
+    'A failed restoration reports the step and keeps its record and the extension for retry');
+    assert(!shell.get_strv('enabled-extensions').includes(listedExtension) &&
+        shell.get_strv('disabled-extensions').includes(dock), 'A failed restoration does not apply either Shell key');
+} finally {
+    Object.defineProperty(Gio.Settings.prototype, 'set_strv', setStrv);
+}
+shell.set_strv('enabled-extensions', initiallyEnabled);
+shell.set_strv('disabled-extensions', initiallyDisabled);
 notifications.set_boolean('show-banners', false);
 const motion = getAppMotionSettings();
 const reducedMotion = new GLib.Variant('s', 'reduce').print(true);
@@ -627,16 +676,19 @@ if (motion) {
 }
 
 const stateBeforeStop = [`${data}/andromeda/clipboard/pins.json`, `${stateDir}/andromeda/session.json`,
-    `${config}/gtk-4.0/gtk.css`, `${reloadTheme}/index.theme`, scriptPath('Unpin from Tote'), extension];
+    `${config}/gtk-4.0/gtk.css`, `${reloadTheme}/index.theme`, scriptPath('Unpin from Tote'), accentPortal, portalConfig, extension];
 let absentAtStop;
 let iconAtStop;
 const disableWrites = [];
 const shellChanged = shell.connect('changed', (_settings, key) => disableWrites.push(key));
+write(mallocDropIn, mallocContents);
+const otherDropIn = `${mallocDirectory}/80-local.conf`;
+write(otherDropIn, '[Service]\n');
 const ops = stubs({
     onState() {
         assert(disableWrites.join() === 'enabled-extensions,disabled-extensions' &&
             shell.get_strv('enabled-extensions').join() === 'before@example,after@example' &&
-            shell.get_strv('disabled-extensions').join() === `disabled@example,${UUID}`,
+            shell.get_strv('disabled-extensions').join() === [...initiallyDisabled, UUID].join(),
         'The injected disable operation must update both Shell keys before polling');
     },
     onStop() {
@@ -646,10 +698,20 @@ const ops = stubs({
     },
 });
 const progressWithoutPurge = [];
+let restoredAfterDisable = false;
+const restoreChanged = shell.connect('changed::disabled-extensions', () => {
+    if (!shell.get_strv('disabled-extensions').includes(dock))
+        restoredAfterDisable ||= ops.calls.includes(1000) && shell.get_strv('disabled-extensions').includes(UUID) &&
+            settings.get_strv(DISABLED_EXTENSIONS).join() === guardRecord.join() && exists(extension);
+});
 const result = await run({settings, path: worktree,
     onProgress: fraction => progressWithoutPurge.push(fraction)}, ops);
 shell.disconnect(shellChanged);
+shell.disconnect(restoreChanged);
 assert(!result.failures.length, result.failures.join('\n'));
+assert(!exists(mallocDropIn) && exists(otherDropIn) && ops.calls.filter(daemonReload).length === 1,
+    'Uninstall removes only the marked allocator drop-in and reloads user units once');
+Gio.File.new_for_path(otherDropIn).delete(null);
 assert(!result.packageOwned && !exists(extension), 'The user extension symlink must be removed');
 const stop = ops.calls.findIndex(call => call[0] === 'systemctl');
 assert(absentAtStop?.length === 0 && iconAtStop === RELOAD_ICON_THEME && stop > ops.calls.indexOf(1000) &&
@@ -659,6 +721,8 @@ assert(promotionFiles.every(file => !exists(file)) && ops.calls.slice(stop + 1, 
     .map(argv => argv.slice(2).join(' ')).join('|') === 'disable --now andromeda-promote.timer|' +
     'stop andromeda-promote.service andromeda-promote-publish.service|clean --what=state andromeda-promote.timer',
 'Uninstall stops nightly preparation and clears the timer stamp, hold and state');
+assert(timerEnrollment.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) === Gio.FileType.UNKNOWN,
+    'Uninstall removes the old timer enrollment when the unit is missing');
 assert(JSON.stringify(ops.calls.filter(call => call[0] === 'dconf')) === JSON.stringify([legacyPhoneReset, oldSettingsReset]),
     'Dconf resets must target only Andromeda settings');
 assert(!ops.calls.some(call => ['python3', 'rpm'].includes(call[0])),
@@ -668,6 +732,8 @@ for (const [name, contents] of worktreeContents)
 assert(read(protectedFile) === 'user content must survive', 'A symlink target was touched');
 assert(!mutter.get_boolean('dynamic-workspaces') && wm.get_int('num-workspaces') === 7, 'Saved workspace settings were not restored');
 assert(!wm.get_user_value('workspace-names'), 'Desk names were not reset');
+assert(wm.get_user_value('button-layout').deep_unpack() === 'close,minimize,appmenu:maximize',
+    'Uninstall preserves the user’s GNOME window button layout');
 assert(iface.get_string('font-name') === 'Fixture Sans 13' && iface.get_string('document-font-name') === 'Fixture Serif 12', 'Saved fonts were not restored');
 assert(sound.get_string('theme-name') === 'original-theme', 'Saved legacy sound theme was not restored');
 assert(iface.get_string('cursor-theme') === 'OriginalCursor', 'Saved cursor theme was not restored');
@@ -683,6 +749,7 @@ assert(!exists(braveHost) && !exists(`${firefoxSandboxHost}/${nativeManifest}`) 
     read(firefoxOverride) === '# user Firefox override\n[Environment]\nKEEP=1\n',
 'Full uninstall removes Stash browser files and restores the Firefox override despite a pending journal');
 assert(read(`${config}/gtk-3.0/gtk.css`) === 'label { color: red; }\n' && !exists(`${config}/gtk-4.0/gtk.css`), 'GTK user rules or empty-file removal failed');
+assert(!exists(accentPortal) && !exists(portalConfig), 'Uninstall removes the accent portal descriptor and marked config');
 assert(read(`${data}/nautilus/scripts/Pin to Stash`).includes('user script') && !exists(`${data}/nautilus/scripts/Unpin from Stash`), 'Script ownership check failed');
 assert(!exists(scriptPath('Add to Desktop')), 'Add to Desktop script survived uninstall');
 assert(!exists(shareScript) && !exists(stashProvider) && !exists(homeProvider) && !exists(computerProvider) &&
@@ -709,7 +776,7 @@ for (const path of [`${data}/andromeda`, `${data}/tote`, `${cache}/andromeda`, `
 assert(read(`${servicesDir}/org.example.User.service`) === 'user service', 'Uninstall changed an unrelated D-Bus service');
 assert(read(browserEntry) === 'browser desktop entry', 'Uninstall changed the browser’s own desktop entry');
 for (const gtk of ['gtk-3.0', 'gtk-4.0']) {
-    for (const name of [WINDOW_FILE, RESTORE_FILE])
+    for (const name of [WINDOW_FILE, ...WINDOW_GLYPH_FILES])
         assert(!exists(`${config}/${gtk}/${name}`), `${gtk} window shape file survived: ${name}`);
 }
 assert(read(userStyle) === 'user style', 'Uninstall changed a user file beside the window shapes');
@@ -729,8 +796,11 @@ for (const entry of [phone, device]) {
 assert(unsafeDevice.get_string('name') === 'Unrelated nested setting', 'Reset followed an unsafe device ID');
 for (const key of settings.settings_schema.list_keys())
     assert(settings.get_user_value(key) === null, `Extension key was not reset: ${key}`);
-assert(shell.get_strv('enabled-extensions').join() === 'before@example,after@example' &&
-    shell.get_strv('disabled-extensions').join() === 'disabled@example', 'Other extensions were touched');
+assert(restoredAfterDisable && shell.get_strv('enabled-extensions').join() === `before@example,after@example,${listedExtension}` &&
+    shell.get_strv('disabled-extensions').join() === `disabled@example,${desktopIcons},${tilingAssistant}`,
+'Restore listed and session-mode extensions after the guard drains, before settings and files are removed');
+assert(uninstallFinishBody(result).includes('Turned back on Caffeine, Ubuntu Dock.'),
+    'Name the restored extensions and skip missing extensions and invalid records');
 assert(!notifications.get_boolean('show-banners'), 'Do Not Disturb was changed');
 assert(!motion || motion.get_user_value('reduced-motion')?.print(true) === reducedMotion,
     'Uninstall restores the saved motion preference before clearing settings');
@@ -743,9 +813,40 @@ assert(disableIndex === 1 && ops.calls[disableIndex + 1] === 'GetExtensionInfo' 
 print('PASS: symlinked worktree and nested targets survive; saved settings, GTK/Flatpak edits, owned data and settings are restored');
 print('PASS: best-effort daemon stop precedes deletion; state, window shapes, reload theme and legacy phone settings are cleaned up');
 
-const second = await run({settings, path: worktree}, stubs());
+write(mallocDropIn, '[Service]\nEnvironment=MALLOC_TRIM_THRESHOLD_=524288\n');
+const repeatOps = stubs();
+const second = await run({settings, path: worktree}, repeatOps);
 assert(!second.failures.length && !second.packageOwned && second.restart === false,
     `Second run must not ask for a restart after account cleanup alone: ${second.failures}`);
+assert(read(mallocDropIn) === '[Service]\nEnvironment=MALLOC_TRIM_THRESHOLD_=524288\n' &&
+    !repeatOps.calls.some(daemonReload), 'Uninstall leaves an unmarked allocator drop-in in place');
+Gio.File.new_for_path(mallocDropIn).delete(null);
+assert(!(await run({settings, path: worktree}, stubs())).failures.length && !exists(mallocDirectory),
+    'Uninstall retry prunes the empty allocator directory when the file is already gone');
+const redirectedDropIn = `${root}/user-files/50-andromeda-malloc.conf`;
+write(redirectedDropIn, mallocContents);
+link(mallocDirectory, `${root}/user-files`);
+const redirectOps = stubs();
+assert(!(await run({settings, path: worktree}, redirectOps)).failures.length && exists(redirectedDropIn) &&
+    !redirectOps.calls.some(daemonReload), 'Uninstall leaves a drop-in behind a linked systemd directory alone');
+Gio.File.new_for_path(mallocDirectory).delete(null);
+{
+    const disabled = shell.get_strv('disabled-extensions');
+    shell.set_strv('disabled-extensions', [...disabled.filter(uuid => uuid !== tilingAssistant), dock, indicators, listedExtension]);
+    const enabled = shell.get_strv('enabled-extensions');
+    assert(!restoreGuardExtensions(settings, {ID: 'debian', ID_LIKE: 'ubuntu'}).length, 'Only Ubuntu uses the legacy fallback');
+    settings.set_strv(DISABLED_EXTENSIONS, []);
+    assert(!restoreGuardExtensions(settings, {ID: 'ubuntu'}).length, 'An explicitly empty record suppresses the fallback');
+    settings.reset(DISABLED_EXTENSIONS);
+    assert(!restoreGuardExtensions(settings, {ID: 'ubuntu'}).length, 'A retry after the settings were cleared restores nothing');
+    settings.set_strv('extension-guard-allowed', []);
+    const restoredExtensions = restoreGuardExtensions(settings, {ID: 'ubuntu'});
+    assert(uninstallFinishBody({restoredExtensions}).includes('Turned back on Ubuntu Dock, Ubuntu AppIndicators.') &&
+        shell.get_strv('enabled-extensions').join() === enabled.join() &&
+        shell.get_strv('disabled-extensions').join() === `disabled@example,${desktopIcons},${listedExtension}`,
+    'Ubuntu legacy restoration names only installed disabled stock extensions and leaves enabled-extensions alone');
+    shell.set_strv('disabled-extensions', disabled);
+}
 if (motion) {
     const journal = JSON.stringify({before: reducedMotion, temporary: 'no-preference'});
     motion.set_string('reduced-motion', 'no-preference');
@@ -843,6 +944,26 @@ write(`${reloadTheme}/index.theme`, '[Icon Theme]\nName=Andromeda reload\n');
 iface.set_string('icon-theme', RELOAD_ICON_THEME);
 assert(!(await restoreFixture()).length && iface.get_user_value('icon-theme') === null && !exists(reloadTheme),
     'Without a saved icon theme, uninstall must reset the setting and remove the reload folder');
+{
+    // dconf rejects the restore: after the sync the alias is back, and its file still names the user's theme.
+    const {sync} = Gio.Settings;
+    await writeReloadIconTheme('MoreWaita');
+    iface.set_string('icon-theme', RELOAD_ICON_THEME);
+    Gio.Settings.sync = () => {
+        sync();
+        if (iface.get_string('icon-theme') === 'MoreWaita')
+            iface.set_string('icon-theme', RELOAD_ICON_THEME);
+    };
+    let rejected;
+    try {
+        rejected = await restoreFixture();
+    } finally {
+        Gio.Settings.sync = sync;
+    }
+    assert(rejected.length && exists(`${reloadTheme}/index.theme`), 'A rejected icon theme restore must be reported and keep the alias');
+    assert(!(await restoreFixture()).length && iface.get_string('icon-theme') === 'MoreWaita' && !exists(reloadTheme),
+        'The next uninstall must restore the icon theme from the kept alias');
+}
 const linkedTheme = `${root}/user-files/icon-theme`;
 write(`${linkedTheme}/index.theme`, '[Icon Theme]\nInherits=LinkedIcons,hicolor\n');
 link(reloadTheme, linkedTheme);
@@ -850,6 +971,19 @@ iface.set_string('icon-theme', RELOAD_ICON_THEME);
 assert(!(await restoreFixture()).length && iface.get_user_value('icon-theme') === null && !exists(reloadTheme) &&
     exists(`${linkedTheme}/index.theme`), 'Uninstall must remove the reload theme symlink without reading or removing its target');
 print('PASS: missing or symlinked icon theme data resets the original setting to its default');
+
+const yaruIndex = `${systemData}/icons/Yaru-olive/index.theme`;
+write(yaruIndex, '[Icon Theme]\nName=Yaru olive\n');
+iface.set_string('icon-theme', 'Yaru-wartybrown');
+await syncAppReach(iface, 'green', settings);
+assert(iface.get_string('icon-theme') === 'Yaru-olive', 'The uninstall fixture must apply the Yaru accent theme');
+await writeReloadIconTheme('Yaru-olive');
+iface.set_string('icon-theme', RELOAD_ICON_THEME);
+assert(!(await restoreFixture()).length && iface.get_string('icon-theme') === 'Yaru-wartybrown' &&
+    !exists(reloadTheme) && !exists(`${data}/andromeda/flatpak-override.json`) && exists(yaruIndex),
+'Uninstall must resolve the reload alias, restore the original Yaru theme and preserve the installed set');
+iface.reset('icon-theme');
+print('PASS: uninstall restores the original Yaru theme during an icon reload');
 
 {
     const applications = `${data}/applications`;
@@ -1161,10 +1295,19 @@ write(systemMetadata, '{}');
 assert((await removeExtension('/usr/share/gnome-shell/extensions/andromeda@kent', extensionOptions)).packageOwned && exists(extension), 'Package files must stay');
 Gio.File.new_for_path(`${config}/gtk-4.0`).delete(null);
 link(`${config}/gtk-4.0`, `${root}/user-files`);
+write(portalConfig, portalBase);
+const redirectedPortal = `${root}/user-files/andromeda.portal`;
+write(redirectedPortal, 'user portal contents');
+Gio.File.new_for_path(`${data}/xdg-desktop-portal/portals`).delete(null);
+link(`${data}/xdg-desktop-portal/portals`, `${root}/user-files`);
 const linkedParent = await restoreFixture();
 assert(linkedParent.some(failure => failure.includes('symlink')) && read(protectedFile) === 'user content must survive', 'Linked parent must be rejected without touching its target');
+assert(read(portalConfig) === portalBase && read(redirectedPortal) === 'user portal contents' &&
+    linkedParent.some(failure => failure.startsWith(ACCENT_PORTAL_FILE) && failure.includes('symlink')),
+'Uninstall keeps a user portal config and refuses a symlinked descriptor parent');
 // Removing this fixture link is safe: it is beneath the verified temporary config.
 Gio.File.new_for_path(`${config}/gtk-4.0`).delete(null);
+Gio.File.new_for_path(`${data}/xdg-desktop-portal/portals`).delete(null);
 await removeExtension(extension, extensionOptions);
 link(extension, `${root}/absent-worktree`);
 await removeExtension(worktree, extensionOptions);
@@ -1183,12 +1326,15 @@ for (const [rpmError, expected] of [[null, 'dnf'], ['File is not owned by any pa
 }
 print('PASS: system copy reports dnf for RPM ownership and Meson for rejected or missing RPM');
 
+write(mallocDropIn, mallocContents);
 const layered = stubs({layered: true});
 const layeredResult = await run({settings, path: worktree}, layered);
 assert(!layeredResult.failures.length && layeredResult.packageOwned && !layeredResult.restart &&
     layered.sessionCalls.join() === 'machine,close' && !layered.calls.some(call => call[0] === 'rpm') &&
     uninstallFinishBody(layeredResult).endsWith('Run sudo rpm-ostree uninstall andromeda, then restart your computer.'),
 'Layered uninstall purges settings and leaves RPM removal to the user');
+assert(!exists(mallocDirectory) && layered.calls.filter(daemonReload).length === 1,
+    'Layered uninstall removes the user allocator drop-in and its empty directory');
 
 for (const path of [worktree, '/usr/share/gnome-shell/extensions/andromeda@kent']) {
     write(systemMetadata, '{}');
@@ -1281,6 +1427,13 @@ assert(userProgress.length === USER_STEPS + 1 && userProgress.at(-1) >= 0.85 &&
     'Progress must report every user step using the full step count');
 assert(!progressWithoutPurge.includes(0.12) && progressWithoutPurge.at(-1) === 1,
     'Uninstall without a purge must skip its progress update and still finish');
+const loginOnlyProgress = [];
+const loginOnly = await run({settings, path: worktree, onProgress: (fraction, label) => {
+    if (fraction === 0.12)
+        loginOnlyProgress.push(label);
+}}, stubs({gdmFilesInstalled: true, bootAvailable: false}));
+assert(!loginOnly.failures.length && loginOnlyProgress.join() === 'Restoring the login screen…',
+    'Uninstall purges blocked login files and announces login screen restoration without the boot animation');
 let throwingUpdates = 0;
 const throwingResult = await run({settings, path: worktree, onProgress: () => {
     throwingUpdates++;
@@ -1356,6 +1509,7 @@ assert(read(packageRecord) === 'chromium\nfuse-sshfs\ntesseract\n',
     const flatpakInfo = [];
     const dialogs = [];
     let infoSucceeded = false;
+    let bootAvailable = false;
     let onInfo;
     class Widget {
         constructor(properties) { Object.assign(this, properties); }
@@ -1382,14 +1536,21 @@ assert(read(packageRecord) === 'chromium\nfuse-sshfs\ntesseract\n',
             get_successful: () => infoSucceeded,
         };
     }}};
-    const Prefs = new Function('Adw', 'Gtk', 'Gio', 'GLib', 'CHROMIUM_FLATPAK_ID', 'readInstalledFlatpaks',
+    const Prefs = new Function('Adw', 'Gtk', 'Gio', 'GLib', 'CHROMIUM_FLATPAK_ID', 'readInstalledFlatpaks', 'bootAnimationStatus',
         `${subprocess}\nreturn class {${method} _group(_title, rows) { return rows; } };`)(
         {ActionRow: Widget, AlertDialog: Widget, ResponseAppearance: {DESTRUCTIVE: true}},
-        {Button: Widget, CheckButton: Widget, Align: {CENTER: 0}}, stubGio, GLib, CHROMIUM_FLATPAK_ID, readInstalledFlatpaks);
+        {Button: Widget, CheckButton: Widget, Align: {CENTER: 0}}, stubGio, GLib, CHROMIUM_FLATPAK_ID, readInstalledFlatpaks,
+        () => ({available: bootAvailable}));
     const makeButton = () => new Prefs()._createUninstallGroup(settings).at(-1).activatable_widget;
     const prefsButton = makeButton();
     await prefsButton.clicked();
     assert(!dialogs.at(-1).extra && !flatpakInfo.length, 'The confirmation skips Flatpak info without a Chromium marker');
+    assert(dialogs.at(-1).body.startsWith('This restores the stock GNOME login screen and removes this extension.'),
+        'The confirmation uses the login-only wording when the boot animation is unavailable');
+    bootAvailable = true;
+    await prefsButton.clicked();
+    assert(dialogs.at(-1).body.startsWith('This restores stock GNOME, including the login screen and boot animation, and removes this extension.'),
+        'The confirmation includes the boot animation when it is available');
     for (const unreadable of [true, false]) {
         await withBadFlatpakRecord(unreadable, async () => {
             const before = dialogs.length;
@@ -1497,7 +1658,7 @@ assert(iface.get_user_value('cursor-theme') === null && iface.get_user_value('co
 assert(!columns || columns.get_strv('default-column-order').join() === order.filter(name => name !== column).join(),
     'Remove the Files size column and preserve the order of the remaining columns');
 assert(kept.packages.join() === 'chromium,fuse-sshfs,tesseract' && !exists(`${stateDir}/andromeda`) &&
-    uninstallFinishBody(kept).includes('sudo dnf remove chromium fuse-sshfs tesseract') &&
+    uninstallFinishBody(kept).includes(packageRemovalCommand(kept.packages)) &&
     uninstallFinishBody(kept).includes('Andromeda is still installed for alice, bob.') &&
     uninstallFinishBody(kept).includes(installerSource), 'Finish dialog must include retained accounts, source, and packages');
 assert(kept.flatpaks.includes(CHROMIUM_FLATPAK_ID) && uninstallFinishBody(kept).includes(chromiumHint) &&
@@ -1543,7 +1704,7 @@ assert(!erased.failures.length && erased.restart === true && direct.sessionCalls
     direct.calls.some(call => call.join?.(' ') === 'systemctl --user daemon-reload') &&
     !exists(systemMetadata) && !exists(installerSource) && read(`${share}/received.txt`) === 'user file' &&
     erased.packages.join() === 'tesseract' && !exists(`${stateDir}/andromeda`) &&
-    uninstallFinishBody(erased).includes('sudo dnf remove tesseract'),
+    uninstallFinishBody(erased).includes(packageRemovalCommand(erased.packages)),
 'A successful retry erases the system files and checkout, preserves received files, and reports and clears the package record');
 assert(uninstallFinishBody(erased).startsWith('Restart your computer to finish returning to stock GNOME.'),
     'A successful direct erase must open with the restart sentence');
@@ -1570,10 +1731,12 @@ for (const scenario of ['removed', 'failed', 'no marker', 'CLI']) {
     };
     let body;
     if (scenario === 'CLI') {
+        write(mallocDropIn, mallocContents);
         body = '';
         const status = await uninstallCli({settings, path: worktree, write: chunk => { body += chunk; },
             readLine: () => { throw new Error('CLI must not prompt about Chromium'); }, run: options => run(options, fixture)});
-        assert(status === 0, 'CLI uninstalls Andromeda successfully');
+        assert(status === 0 && !exists(mallocDirectory) && fixture.calls.filter(daemonReload).length === 1,
+            'CLI uninstalls Andromeda and removes its allocator drop-in');
     } else {
         const result = await run({settings, path: worktree, removeChromium: true}, fixture);
         assert(!result.failures.length, 'Flatpak removal is best effort');
@@ -1596,32 +1759,53 @@ for (const unreadable of [true, false]) {
 }
 print('PASS: Chromium uninstall checkbox, ownership marker, best-effort removal and CLI instructions');
 
-for (const [logindFails, sessionFails, expected] of [
+for (const [logindFails, sessionFails, expected, others = false] of [
     [false, false, 'rebooting'], [true, false, 'dialog'], [true, true, false],
+    [false, false, 'dialog', true], [false, true, false, true],
 ]) {
     const calls = [];
     const fakeBus = (bus, fails) => ({
         call(name, path, iface, method, params, replyType, flags, timeout, cancellable, callback) {
+            if (method === 'ListSessions') {
+                callback(this, new GLib.Variant('(a(susso))', [others ? [['9', new Gio.Credentials().get_unix_user() + 1,
+                    'sam', 'seat0', '/org/freedesktop/login1/session/_39']] : []]));
+                return;
+            }
+            if (method === 'GetAll') {
+                callback(this, new GLib.Variant('(a{sv})', [{
+                    Class: new GLib.Variant('s', 'user'), State: new GLib.Variant('s', 'online')}]));
+                return;
+            }
             calls.push([bus, name, path, iface, method, params?.deep_unpack() ?? null, replyType, flags, timeout, cancellable]);
             callback(this, null);
         },
-        call_finish() {
+        call_finish(reply) {
+            if (reply)
+                return reply;
             if (fails)
                 throw new Error(`${bus} reboot failed`);
+            return null;
         },
     });
     const result = await requestRestart({system: fakeBus('system', logindFails), session: fakeBus('session', sessionFails)});
     assert(result === expected, `Expected ${expected} from the restart request, got ${result}`);
     const flags = Gio.DBusCallFlags.NONE;
-    const expectedCalls = [['system', 'org.freedesktop.login1', '/org/freedesktop/login1',
+    const expectedCalls = others ? [] : [['system', 'org.freedesktop.login1', '/org/freedesktop/login1',
         'org.freedesktop.login1.Manager', 'Reboot', [false], null, flags, -1, null]];
-    if (logindFails) {
+    if (logindFails || others) {
         expectedCalls.push(['session', 'org.gnome.SessionManager', '/org/gnome/SessionManager',
             'org.gnome.SessionManager', 'Reboot', null, null, flags, GLib.MAXINT32, null]);
     }
-    assert(JSON.stringify(calls) === JSON.stringify(expectedCalls), 'Try non-interactive logind first, then GNOME on error');
+    assert(JSON.stringify(calls) === JSON.stringify(expectedCalls), 'Try non-interactive logind first unless someone else is signed in, then GNOME');
 }
 assert(uninstallFinishBody({removeCommand: 'dnf'}).includes('sudo dnf remove andromeda'), 'RPM finish command');
+for (const [program, atomic, expected] of [
+    ['apt-get', false, 'apt remove'], ['pacman', false, 'pacman -Rs'],
+    ['dnf', false, 'dnf remove'], [null, false, 'dnf remove'], ['apt-get', true, 'dnf remove'],
+]) {
+    assert(packageRemovalCommand(['chromium', 'tesseract'], {atomic, findProgram: name => name === program}) ===
+        `sudo ${expected} chromium tesseract`, `Package hint for ${program}, atomic=${atomic}`);
+}
 write(systemMetadata, '{}');
 for (const initialReply of ['Unknown action', '']) {
     const legacy = stubs({directInstall: true, initialReply});

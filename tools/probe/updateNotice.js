@@ -2,26 +2,32 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {UpdateNoticeFeature} from '../../features/updateNotice.js';
+import {runningCommit} from '../../lib/buildLabel.js';
 
-export async function updateNotice(ext, check, {featureReady, poll}) {
+export async function updateNotice(ext, check, {featureReady, poll}, sameVersion) {
     const active = await featureReady(ext, 'update-notice');
     if (!await poll(() => !Main.layoutManager._startingUp && !active._postId, 6000))
         throw new Error('Timed out waiting for the startup update notice check');
 
     const {metadata, _settings: settings} = ext.stateObj;
     const runningVersion = String(metadata['version-name'] ?? metadata.version ?? '');
+    // Source checkouts have no build-info.json.
+    const fixtureCommit = sameVersion && !runningCommit ? 'a'.repeat(40) : undefined;
+    const commit = runningCommit ?? fixtureCommit;
+    const runningBuild = commit ? `${runningVersion} ${commit}` : runningVersion;
     const key = 'last-run-version';
-    const savedVersion = settings.get_user_value(key);
-    const olderVersion = 'probe-previous-version';
-    const feature = new UpdateNoticeFeature(ext.stateObj, settings);
+    const savedBuild = settings.get_user_value(key);
+    const olderCommit = (commit?.[0] === 'a' ? 'b' : 'a').repeat(40);
+    const olderBuild = sameVersion ? `${runningVersion} ${olderCommit}` : 'probe-previous-version';
+    const feature = new UpdateNoticeFeature(ext.stateObj, settings, fixtureCommit);
     const previousSources = new Set(Main.messageTray.getSources());
     const notices = () => Main.messageTray.getSources().filter(source => !previousSources.has(source))
         .flatMap(source => source.notifications.filter(item => item.title === 'Update installed'));
 
     try {
-        settings.set_string(key, olderVersion);
+        settings.set_string(key, olderBuild);
         feature.enable();
-        check('update notice: waits before posting and remembering', settings.get_string(key) === olderVersion &&
+        check('update notice: waits before posting and remembering', settings.get_string(key) === olderBuild &&
             notices().length === 0);
         const posted = await poll(() => notices().length > 0, 5000, 50);
         const [notification, duplicate] = notices();
@@ -30,15 +36,18 @@ export async function updateNotice(ext, check, {featureReady, poll}) {
             !notification.isTransient && !notification.resident);
         check('update notice: Whats New and Dismiss actions',
             notification?.actions.map(action => action.label).join('|') === "What's New|Dismiss");
-        check('update notice: remembers the running version when posted', settings.get_string(key) === runningVersion);
+        if (sameVersion)
+            check('update notice: a changed commit shows nine characters',
+                notification?.body === `${runningVersion} · ${commit.slice(0, 9)}`);
+        check('update notice: remembers the running build when posted', settings.get_string(key) === runningBuild);
         notification?.actions.find(action => action.label === 'Dismiss')?.activate();
         check('update notice: Dismiss removes the notification', notices().length === 0);
         feature.enable();
-        check('update notice: checking the same version again stays silent', !feature._postId && notices().length === 0);
+        check('update notice: checking the same build again stays silent', !feature._postId && notices().length === 0);
     } finally {
         feature.disable();
-        if (savedVersion)
-            settings.set_value(key, savedVersion);
+        if (savedBuild)
+            settings.set_value(key, savedBuild);
         else
             settings.reset(key);
     }

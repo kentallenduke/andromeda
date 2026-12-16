@@ -37,10 +37,11 @@ SIZE = re.compile(r'\b(?:scale_factor|set_size|translation_\w+|allocate\w*|[a-z_
 TEXT = re.compile(r'\bSt\.Label\b|\b(?:font[\w-]*|text[-_]scal[\w-]*|text-[\w-]+'
                   r'|letter-spacing|line-height|bold[\s_-]*text|_saveOriginals)\b', re.I)
 TEXT_CLASS = re.compile(r'(?:^|-)(?:font|label|text|title|subtitle)(?:-|$)')
-OVERVIEW_ONLY = set('overviewStateRace desksRev3 desksDrag desksWindowDrag desksPreviewHover overviewSnap desksNewDeskPill '
-                    'desksCardScale desksLeftWall overviewDeskExit overviewExitShift deskLabel deskSwipeFollow snapAssist deskAi'.split())
+OVERVIEW_ONLY = set('overviewPrebuild overviewStateRace desksRev3 desksDrag desksWindowDrag desksPreviewHover overviewSnap desksNewDeskPill '
+                    'desksCardScale desksPreviewFade desksLeftWall overviewDeskExit overviewExitShift deskLabel deskSwipeFollow snapAssist snapLanding deskAi'.split())
 GDM_MODES = ('gdm', 'gdm-card')
 GDM_STARTUP = 'startupModules'
+QUARTER_WORK_AREA_MODE = 'quarter-work-area'
 LANES = {
     's1': ('1', '1366x768', '1'),
     's1667': ('1.6666667', '2560x1600', '1'),
@@ -355,7 +356,8 @@ def plan(base, override):
     areas = data['areas']
     names, css_hit = mapped_areas(changes, areas, classes)
     registry_changed = 'extension.js' in changes
-    broad = (len(names) > 4 or ('stylesheet.css' in changes and not css_hit)
+    # Glass spans several unrelated surfaces. Keep each surface's existing targeted checks.
+    broad = (len(names - {'frosted-glass'}) > 4 or ('stylesheet.css' in changes and not css_hit)
              or registry_changed or 'metadata.json' in changes)
     run = probe_dispatch()
     order, inferred_modes, startup = probe_metadata(run)
@@ -378,6 +380,8 @@ def plan(base, override):
         mode = inferred_modes.get(name)
         steps[name] = dict(modes=[mode] if mode else [], scaled=False, needs=[], secs={name: 30})
     selected = set(data['broad']) if broad else {step for name in names for step in areas[name]['steps']}
+    if 'frosted-glass' in names:
+        selected.update(areas['frosted-glass']['steps'])
     # Title coverage shares the taskbar-position mapping. Keep the dedicated run
     # in broad plans when the taskbar or its title logic is edited directly.
     if ((not broad and 'taskbar-position' in names) or
@@ -408,6 +412,8 @@ def plan(base, override):
 def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup, registry_changed):
     plans = []
     mode_slots = 2
+    # The quarter fixture needs its own display, even across multiple scale lanes.
+    plain_modes = {'', QUARTER_WORK_AREA_MODE}
     routed = set().union(*guarded.values())
     routes = defaultdict(set, {mode: roots.copy() for mode, roots in guarded.items()})
     for name in selected - routed:
@@ -436,6 +442,8 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup
         required = {(required_mode, GDM_STARTUP)}
         if registry_changed and 'unlockAnimation' in groups.get('unlock-animation', ()):
             required.add(('unlock-animation', 'unlockAnimation'))
+        if 'quarterWorkArea' in groups.get(QUARTER_WORK_AREA_MODE, ()):
+            required.add((QUARTER_WORK_AREA_MODE, 'quarterWorkArea'))
         required_modes = {mode for mode, _ in required}
 
         def seconds(mode, roots):
@@ -444,7 +452,7 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup
             return sum(steps[name]['secs'][name] for name in run_steps(mode, roots, steps))
 
         # Prioritize registry timing checks, then edited guards and new steps.
-        modes = sorted((name for name in groups if name),
+        modes = sorted((name for name in groups if name not in plain_modes),
                        key=lambda name: (name not in required_modes, name not in guarded,
                                          not bool(groups[name] & new), -len(groups[name]), name))
         for mode in modes[mode_slots:]:
@@ -470,6 +478,6 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup
                     groups[''].add(name)
         ordered = [(mode, sorted(run_steps(mode, roots, steps), key=order.get), seconds(mode, roots))
                    for mode, roots in sorted(groups.items()) if roots or mode in unfiltered]
-        mode_slots -= sum(bool(mode) for mode, _, _ in ordered)
+        mode_slots -= sum(mode not in plain_modes for mode, _, _ in ordered)
         plans.append((lane, ordered, sorted(deferred)))
     return plans

@@ -50,16 +50,18 @@ assert(preferredAction([], same) === Gdk.DragAction.COPY, 'no files prefers copy
     const target = new Target();
     const reports = [];
     connectDropTarget(target, same, (event, fields = {}) => reports.push({event, ...fields}));
-    assert(target.emit('enter', 10, 20) === Gdk.DragAction.COPY, 'enter without data offers copy');
+    const x = 63 + 255 / 256, y = 1 / 256;
+    assert(target.emit('enter', x, y) === Gdk.DragAction.COPY, 'enter without data offers copy');
+    assert(reports.at(-1).x === x && reports.at(-1).y === y, 'enter preserves Wayland subpixels near a corner');
     target.value = {get_files: () => [local('file:///same/a.txt')]};
     target.emit('notify::value');
     assert(target.statuses.length === 1 && target.statuses[0][0] === target.actions &&
         target.statuses[0][1] === Gdk.DragAction.MOVE, 'arriving data renegotiates the preferred action to move');
     target.drop.negotiated = Gdk.DragAction.MOVE;
-    assert(target.emit('drop', target.value, 10, 20) === true, 'file drops are accepted');
+    assert(target.emit('drop', target.value, x, y) === true, 'file drops are accepted');
     const drop = reports.find(report => report.event === 'drop');
-    assert(drop?.action === 'move' && drop.uris[0] === 'file:///same/a.txt' && drop.x === 10 && drop.y === 20,
-        'a stationary drop after preload moves');
+    assert(drop?.action === 'move' && drop.uris[0] === 'file:///same/a.txt' && drop.x === x && drop.y === y,
+        'a stationary drop after preload moves at the same fractional surface coordinates');
 }
 
 {

@@ -833,3 +833,101 @@ A follow-up public build after nightly-12112026, named for the next day. **metad
 `"version-name": "nightly-12122026"`. **lib/whatsNew.js:** a `nightly-12122026` release with two items: banners at the
 top right on the lock and sign-in screens (spec 03 Rev 2026-12-11) and Reduce Motion recovered after an interrupted app
 reload (spec 20 Rev 14). Pushed as a plain public stable update (no tag, GitHub release or RPM, user decision).
+
+## *Rev 43* Credits edit (user request 2026-12-11)
+UX/UI feedback reads "Justin W, Shane C, Brynn N, Kevin D and Kaden B": the user's own name comes off, and Kaden gets a
+last initial. Same text in About (`prefsPages.js`), the README and `tools/settings-index-test.js`.
+
+## *Rev 44* nightly-12132026 (user request 2026-12-11)
+Dev only, named for the next day. **metadata.json:** `"version": 38` (and `Release: 38` in `packaging/andromeda.spec`),
+`"version-name": "nightly-12132026"`. **lib/whatsNew.js:** a `nightly-12132026` release with four items: snapping and the
+overview (spec 12 Rev 75, spec 23 round 6), less background work (spec 23 round 6), flights in At a Glance (spec 121 Rev 3)
+and smaller touches. 1.0 Beta 10 drops off the list (spec 113). Pushed to the Dev repository only: no public update, tag,
+GitHub release or RPM.
+
+## *Rev 45* nightly-12122026-1 (user request 2026-12-12)
+Dev only, named for the day; a second nightly on the same day gets `-1` (then `-2`), and `lib/buildLabel.js` and
+`tips/model.js` order it after the plain name. **metadata.json:** `"version": 39` (and `Release: 39` in
+`packaging/andromeda.spec`), `"version-name": "nightly-12122026-1"`. **lib/whatsNew.js:** a `nightly-12122026-1` release
+with six items. It folds in the hours-old `nightly-12132026` entry and adds the idle shadows and lower memory use
+(spec 23 round 7), the meeting-first order in At a Glance (spec 121), and the desktop file fixes (spec 31 Rev 45-46).
+Pushed to the Dev repository only: no public update, tag, GitHub release or RPM.
+
+## *Rev 46* nightly-12132026, version 40 (user request 2026-12-12)
+Dev only. **metadata.json:** `"version": 40` (and `Release: 40` in `packaging/andromeda.spec`), `"version-name":
+"nightly-12132026"`. The name was already used for version 38; updates compare commits, and later pushes may keep it, with only
+the commit ID in the build label changing (spec 95 Rev 12). **lib/whatsNew.js:** a `nightly-12132026` release with six items:
+the Stash Shelf (spec 127), Clipboard number keys and its new look (spec 128), bars hidden while a window is maximized and
+window buttons on the left (spec 129), the volume change sound switch (spec 58 Rev 23) and smaller touches. 1.0 Beta 11 drops
+off the list (spec 113). Pushed to the Dev repository only: no public update, tag, GitHub release or RPM.
+
+## *Rev 47* nightly-12132026-1, version 41 (user request 2026-12-13)
+Dev only, the second nightly of the day. **metadata.json:** `"version": 41` (and `Release: 41` in `packaging/andromeda.spec`),
+`"version-name": "nightly-12132026-1"`. **lib/whatsNew.js:** a `nightly-12132026-1` release with four items: the app drawer
+button (spec 91 Rev 3), Brave's menu in the wallpaper's color (spec 20 Rev 16), windows that go back to their place when
+unmaximized (specs 21 and 64) and smaller touches (specs 21, 64, 88 and 127). `nightly-12112026` drops off the list (spec 113).
+Pushed to the Dev repository only: no public update, tag, GitHub release or RPM.
+
+## *Rev 48* nightly-12132026-2, version 42 (user request 2026-12-13)
+Dev only, the third nightly of the day. **metadata.json:** `"version": 42` (and `Release: 42` in `packaging/andromeda.spec`),
+`"version-name": "nightly-12132026-2"`. **lib/whatsNew.js:** a `nightly-12132026-2` release with thirteen items: launch feedback
+and restored apps on their desk (spec 132), icons that grow under the pointer (spec 130), the taskbar swipe to the overview
+(spec 27 Rev 3), the top bar's fade (spec 23), notifications that stay until cleared and the empty panel (spec 03), desk
+previews, slow apps and quarter windows (spec 12), firmware updates (spec 131), the Swoop Share chip (spec 60) and smaller
+touches (specs 01, 03, 10 and 23). `nightly-12122026` drops off the list (spec 113). Pushed to the Dev repository only: no public
+update, tag, GitHub release or RPM.
+
+## *Rev 49* nightly-12142026, version 43 (user request 2026-12-14)
+Dev only, a hotfix for GNOME Shell 51.2. **metadata.json:** `"version": 43` (and `Release: 43` in `packaging/andromeda.spec`),
+`"version-name": "nightly-12142026"`. **lib/whatsNew.js:** a `nightly-12142026` release with two items: the login screen that loads
+again, and the password field's focus and cleared password (spec 07, 2026-12-14). `nightly-12122026-1` drops off the list (spec 113).
+Pushed to the Dev repository only: no public update, tag, GitHub release or RPM.
+
+## *Rev 50* Credits move to the README (user request 2026-12-14)
+The About page loses its **Credits** group (Rev 41, Rev 43): Developer follows Details again. The README's Credits section
+becomes a one-line shout-out with the same names at the end of the page.
+- **Test:** `tools/settings-index-test.js` and `tools/extension-guard-test.js` expect no Credits group on About.
+
+## *Rev 51* nightly-12142026-2, version 44 (user request 2026-12-14)
+Dev only. **metadata.json:** `"version": 44` (and `Release: 44` in `packaging/andromeda.spec`), `"version-name": "nightly-12142026-2"`.
+**lib/whatsNew.js:** a `nightly-12142026-2` release with nine items (closed 2026-12-14 night: also smaller window buttons and
+title bar with Brave colors (specs 129 Rev 3, 82 Rev 9, 20 Rev 17-18), Glint's glow (spec 13 Rev AY), the Quick Settings default
+layout (spec 01), Bazzite (spec 77 Rev 5), and pill tint and the lock media card in smaller touches (specs 24 Rev 29, 06)). The first five: Rewrite in Drop-in and the end of Super+Shift+W (spec 126 Rev 1), faster first search and less memory in one item (spec 23, round 8),
+Ubuntu 26.04 LTS with the Super+arrow and uninstall fixes (specs 124, 77, 28), Power off and Restart with other people signed in and
+from the lock screen (specs 14, 64), and smaller touches (specs 13, 07).
+`nightly-12132026` drops off the list (spec 113). Pushed to the Dev repository only: no public update, tag, GitHub release or RPM.
+
+## *Rev 52* nightly-12152026-2, version 45 (user request 2026-12-15: every open branch goes into 45)
+Dev only. **metadata.json:** `"version": 45` (and `Release: 45` in `packaging/andromeda.spec`), `"version-name": "nightly-12152026-2"`.
+A partial 45 (`nightly-12152026`, bcae71dc8) was pushed to Dev by mistake earlier the same day; this release replaces its
+What's New entry. Nothing was reverted on Dev.
+**Support:** GNOME 51 or later. This release lists only `"51"` in `shell-version`. Add `"52"` when GNOME 52 ships,
+because GNOME Shell requires its running major version to be listed before it loads an extension.
+**In:** GNOME 51+ and the stock checker (specs 124, 133); boot animation on Ubuntu and CachyOS (spec 07 Revs 50 to 52); Yaru
+folders (spec 20); Edit tiles (spec 01); session exit, the taskbar's pins and drops (specs 10, 14, 38); the stock lock screen
+errors (spec 46); title bars (spec 129); firewall and folder shares (spec 60); Bazzite (spec 77); Glint and fullscreen
+(spec 13); Magic Lamp as a minimize option (spec 134); Shell no longer blocks on dconf (specs 20, 29); the Silverblue,
+Bazzite and CachyOS VM results (specs 124, 125).
+**Checks:** unit suite, lint, stock checker on 51.1 and 51.2, targeted probes per branch. The user deferred the full sweep to
+a quiet signed-out system in the daytime. Pushed to the Dev repository only.
+
+## *Rev 53* nightly-12152026-3, updated version 45 (user 2026-12-15: ship Gradia as an updated 45)
+Dev only. **metadata.json:** `"version": 45` stays, `"version-name": "nightly-12152026-3"`; `Release: 45` stays. It follows
+`nightly-12152026-2` (01ce96a84) and replaces its What's New entry, with three items added.
+**In:** Edit on a screenshot opens Gradia (spec 36); Charge to 100% once, battery used in the last sleep, and Restart to firmware
+settings (spec 135); the Review findings rule in AGENTS.md; the Yaru folders and ufw support are frozen (specs 20, 60).
+**Checks:** unit suite, lint, and targeted probes for the screenshot shelf and the power menu. The full sweep is still owed.
+
+## *Rev 54* nightly-12152026-4, version 45 that installs over version 42 (user report 2026-12-15)
+Dev only. **metadata.json:** `"version": 45` stays, `"version-name": "nightly-12152026-4"`; `Release: 45` stays. The What's New entry is
+renamed and otherwise unchanged. **In:** the updater builds over a build directory from version 42 or earlier (spec 93 Rev 17).
+
+## *Rev 55* nightly-12152026-5, version 46 (user request 2026-12-15: window controls and the volume slider in a new nightly, after frosted glass)
+Dev only. **metadata.json:** `"version": 46` (and `Release: 46` in `packaging/andromeda.spec`), `"version-name": "nightly-12152026-5"`.
+**In:** frosted glass switch, off by default, solid taskbar behind maximized or tiled windows, and the Blur my Shell notice (specs
+136, 77 Rev 6); the desk switcher only on the
+taskbar (spec 108 Rev 5); Glint in the capture toolbar (spec 36); 36 px title bars and the soft red Close (specs 82, 129);
+muted volume sliders and the Sound page drags (spec 01); brightness keys for DDC monitors (spec 99 Rev 2); media keys with
+nothing playing (spec 04 Rev 5); on-screen display motion, names for touchpad, rotation lock and eject, and a keyboard's Do Not
+Disturb key (spec 137).
+**Checks:** unit suite, lint, and targeted probes per branch and again on the merged code. The full sweep is still owed.

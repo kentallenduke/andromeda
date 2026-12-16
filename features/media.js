@@ -1234,8 +1234,11 @@ class MediaSlider extends Slider {
 
     _advanceAnimation(elapsed) {
         const target = this._targetAmplitude;
-        if (target > 0)
-            this._phase = (this._phase + animationElapsed(elapsed) / SEEK_PERIOD_MS * SEEK_WAVELENGTH) % SEEK_WAVELENGTH;
+        if (target > 0) {
+            // Decreasing phase moves the wave towards the end, like drawSquiggle()'s meters.
+            const step = animationElapsed(elapsed) / SEEK_PERIOD_MS * SEEK_WAVELENGTH % SEEK_WAVELENGTH;
+            this._phase = (this._phase + SEEK_WAVELENGTH - step) % SEEK_WAVELENGTH;
+        }
 
         [this._amplitude, this._velocity] = advanceSpring(
             this._amplitude, this._velocity, target, elapsed);
@@ -1607,6 +1610,10 @@ export class MediaCard {
         this._ripples = [];
         this._ripple = new St.Widget({style_class: 'chromeos-media-ripple',
             reactive: false, x_expand: true, y_expand: true});
+        // Ripples are placed at the play button and scaled past the card. Without a size of its
+        // own, the layer keeps them out of the card's preferred size, which sets the lock-screen
+        // column's width.
+        this._ripple.set({min_width: 0, natural_width: 0, min_height: 0, natural_height: 0});
         this._ripple.add_accessible_state(Atk.StateType.HORIZONTAL);
         this.actor.add_child(this._ripple);
         this._ripple.connectObject('notify::mapped', () => {

@@ -1,3 +1,0 @@
-[D-BUS Service]
-Name=org.gnome.Andromeda.Promotion
-Exec=/usr/bin/gjs -m /usr/libexec/andromeda/promotion-notify.js --gapplication-service

@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
+const {muteBoxPointer} = require('../lib/boxPointerInput.js');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 // A fixed width on either container overrides St's natural text measurement; a max-width
 // only clamps it, so the 400px cap keeps a long title on screen without fixing the width.
@@ -220,6 +221,10 @@ class Widget {
     set_allocation(box) { this.allocation = box; }
     set_clip(...clip) { this.clip = clip; }
     get_theme_node() { return {get_border_radius: () => pillRadius * pillScale}; }
+    get_effect(name) {
+        assert.equal(name, 'andromeda-soft-shadow');
+        return {setRadius: radius => { this.shadow.radius = radius; }};
+    }
     add_effect(effect) { this.effects.push(effect); effect.actor = this; }
     remove_effect(effect) { this.effects.splice(this.effects.indexOf(effect), 1); }
     connect(signal, callback) { this.signals.set(callback, signal); return callback; }
@@ -287,10 +292,11 @@ let now = 0;
 const motionGLib = {PRIORITY_DEFAULT_IDLE: 0, PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
     idle_add: (_priority, fn) => { idles.set(++nextId, fn); return nextId; },
     source_remove: id => idles.delete(id), get_monotonic_time: () => now};
-const {MenuMotion} = new Function('St', 'Clutter', 'GLib', 'global', 'motionTime', 'setTimelineBezier',
+const {MenuMotion} = new Function('St', 'Clutter', 'GLib', 'global', 'motionTime', 'setTimelineBezier', 'muteBoxPointer',
+    read('lib/offscreenRedirect.js').replace(/^export /gm, '') +
     read('lib/menuMotion.js').replace(/^import .*;$/gm, '').replace(/^export /gm, '') +
     '\nreturn {MenuMotion};')(st, clutter, motionGLib, globals, value => value,
-    (transition, ...curve) => { transition.curve = curve; });
+    (transition, ...curve) => { transition.curve = curve; }, muteBoxPointer);
 const popupMenu = {};
 const menuMain = {sessionMode: {hasWorkspaces: false},
     layoutManager: {findIndexForActor: () => 0, getWorkAreaForMonitor: () => workArea}};
@@ -299,6 +305,7 @@ const Feature = new Function('Gio', 'GLib', 'Clutter', 'WindowMenu', 'global', '
     'WindowMenuAppName', 'WindowMenuSurface', 'container', 'Shell', 'Meta', 'Atk', 'windowMenuItems', 'windowMenuDesks',
     'windowMenuTileSide', 'windowMenuShortcut', 'windowMenuFitY', 'appWindows', 'appIcon', 'logError', 'watchAppIdentity',
     read('lib/hiddenWindows.js').replace(/^export /gm, '') +
+    read('lib/glassRegistration.js').replace(/^export /gm, '') +
     source.slice(source.indexOf('export class WindowMenuFeature')).replace('export class', 'return class'))(
     {Settings: class {}}, motionGLib,
     clutter, StockMenu, globals, st,
@@ -333,7 +340,7 @@ menu.disconnectObject = () => {};
 menu.isOpen = true;
 menu.removeAll = () => { menu.cleared = true; };
 const restoredData = {menu, window, pills: [{actor: new Widget()}],
-    actorClass: 'stock-actor', boxClass: 'stock-box', redirect: 0};
+    actorClass: 'stock-actor', boxClass: 'stock-box', motion: {destroy: () => menu.actor.set_offscreen_redirect(0)}};
 const surface = restoredData.surface = new WindowMenuSurface(restoredData);
 const restoredShadows = [...surface._shadows.actors];
 feature._menus.set(menu, restoredData);
@@ -442,6 +449,7 @@ class Pointer {
     disconnect(id) { this.alive(); this.signals.delete(id); }
     get mapped() { return this.visible; }
     set_offscreen_redirect(value) { this.alive(); this.offscreen_redirect = value; }
+    get_offscreen_redirect() { return this.offscreen_redirect; }
     get_opacity_override() { this.alive(); return this.override; }
     set_opacity_override(value) { this.alive(); this.override = value; }
     set_pivot_point(...point) { this.alive(); this.pivot = point; }
@@ -639,9 +647,40 @@ motionSettings.enable_animations = true;
 motionSettings.reducedMotion = 0;
 
 // Compose with the real prototype anchor patch, in both disable orders.
+const panel = {contains: source => source.insidePanel};
+const panelBox = {get_fixed_position: () => [true, 1920, -40]};
 const {WindowMenuAnchor} = new Function('Main', 'Meta', 'BoxPointer', 'Graphene', 'global',
     read('lib/windowMenuAnchor.js').replace(/^import .*;$/gm, '').replace(/^export /gm, '') +
-    '\nreturn {WindowMenuAnchor};')({wm: {_windowMenuManager: {showWindowMenuForWindow() {}}}}, {}, Pointer, {}, globals);
+    '\nreturn {WindowMenuAnchor};')({wm: {_windowMenuManager: {showWindowMenuForWindow() {}}},
+    panel, layoutManager: {panelBox}}, {}, Pointer, {}, globals);
+{
+    const anchor = new WindowMenuAnchor();
+    anchor.enable();
+    for (const [insidePanel, x1, panelAllocates, expected] of [
+        [true, 10, true, ['panel']],
+        [true, 10, false, ['panel', 'forced']],
+        [true, Infinity, false, ['forced']],
+        [false, 10, false, ['forced']],
+    ]) {
+        const pointer = new Pointer();
+        const allocations = [];
+        let allocated = false;
+        panelBox.allocate_preferred_size = (x, y) => {
+            assert.deepEqual([x, y], [1920, -40], 'allocate at the fixed panel origin');
+            assert.deepEqual(pointer.calls, [], 'allocate the panel before stock opens the menu');
+            allocations.push('panel');
+            allocated = panelAllocates;
+        };
+        pointer._sourceActor = {insidePanel, mapped: true, has_allocation: () => allocated,
+            allocation: {x1, y1: 0, x2: 35, y2: 32}, get_allocation_box() { allocations.push('forced'); }};
+        pointer.open(0);
+        assert.deepEqual(allocations, expected, 'fall back when the panel layout cannot allocate the source');
+        assert.equal(pointer.relayouts ?? 0, Number(expected.includes('forced')),
+            'only forced layout needs a relayout after stock open');
+        assert.deepEqual(pointer.calls, [['open', 0]], 'all sources reach stock open once');
+    }
+    anchor.disable();
+}
 for (const anchorFirst of [false, true]) {
     const anchor = new WindowMenuAnchor();
     anchor.enable();

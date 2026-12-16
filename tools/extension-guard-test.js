@@ -2,21 +2,32 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {checkPolkitAction, wifiDirectAllowed} from '../lib/adminHelper.js';
 import * as guard from '../lib/extensionGuard.js';
+import {io} from '../lib/desktopStore.js';
+import {GSCONNECT_BUS_NAME, GSCONNECT_UUIDS} from '../lib/phoneConflict.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {isUserSession} from '../lib/sessionMode.js';
+import {isolateSystemBus} from './isolate-system-bus.js';
 
-const {ALLOWED_EXTENSIONS, COMPATIBLE_EXTENSIONS, DEVELOPER_MODE, DEVELOPER_MODE_ACTION, FEATURE_KEYS,
-    UNSUPPORTED_EXTENSION_ACTION, WARNINGS_SHOWN, isBlocked} = guard;
+isolateSystemBus(import.meta.url);
+GLib.setenv('GSETTINGS_BACKEND', 'memory', true);
+const {checkPolkitAction, wifiDirectAllowed} = await import('../lib/adminHelper.js');
+
+const {ALLOWED_EXTENSIONS, COMPATIBLE_EXTENSIONS, DEVELOPER_MODE, DEVELOPER_MODE_ACTION, DISABLED_EXTENSIONS, FEATURE_KEYS,
+    FROSTED_GLASS_HINT, UNSUPPORTED_EXTENSION_ACTION, WARNINGS_SHOWN, isBlocked} = guard;
 const ANDROMEDA = 'andromeda@kent';
 const CAFFEINE = 'caffeine@patapon.info';
 const DOCK = 'dash-to-dock@micxgx.gmail.com';
 const APP_INDICATOR = 'appindicatorsupport@rgcjonas.gmail.com';
 const UBUNTU_APP_INDICATORS = 'ubuntu-appindicators@ubuntu.com';
 const UBUNTU_TILING_ASSISTANT = 'tiling-assistant@ubuntu.com';
+const TILING_ASSISTANT = 'tiling-assistant@leleat-on-github';
 const WIGGLE = 'wiggle@mechtifs';
 const BLUR = 'blur-my-shell@aunetx';
+const LOGO_MENU = 'logomenu@aryan_k';
+const MAGIC_LAMP = 'compiz-alike-magic-lamp-effect@hermes83.github.com';
+const HOT_EDGE = 'hotedge@jonathan.jdoda.ca';
+const UNTESTED = 'just-perfection-desktop@just-perfection';
 const UNKNOWN = 'unknown@example.com';
 const ExtensionState = {ACTIVE: 1, INACTIVE: 2, INITIALIZED: 6, DEACTIVATING: 7, ACTIVATING: 8, UNINSTALLED: 99};
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
@@ -27,7 +38,8 @@ const equal = (actual, expected, message) => assert(JSON.stringify(actual) === J
     `${message}: got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
 const loadFeature = new Function('Gio', 'GLib', 'Clutter', 'Dialog', 'ModalDialog', 'ExtensionState', 'serializeExtension',
     'Main', 'MessageTray', 'global', 'checkPolkitAction', 'SETTINGS_INDEX', 'console',
-    'logError', 'isUserSession', ...Object.keys(guard), `${source('features/extensionGuard.js')}\nreturn ExtensionGuardFeature;`);
+    'logError', 'isUserSession', 'io', 'GSCONNECT_BUS_NAME', 'GSCONNECT_UUIDS', ...Object.keys(guard),
+    `${source('features/extensionGuard.js')}\nreturn ExtensionGuardFeature;`);
 
 class Signals {
     constructor(names) {
@@ -109,7 +121,10 @@ class Manager extends Signals {
     }
 
     add(uuid, state = ExtensionState.INACTIVE, enabled = state === ExtensionState.ACTIVE, name = uuid) {
-        this.extensions.set(uuid, {uuid, state, enabled, metadata: {name}});
+        const extension = {uuid, state, enabled, metadata: {name}};
+        extension.dir = {query_exists: () => extension.state !== ExtensionState.UNINSTALLED,
+            get_child: name => root.resolve_relative_path(`tools/${name}`)};
+        this.extensions.set(uuid, extension);
     }
 
     change(uuid, state, enabled = true) {
@@ -144,6 +159,12 @@ class Manager extends Signals {
         if (extension.state === ExtensionState.ACTIVE || extension.state === ExtensionState.ACTIVATING)
             this.change(uuid, ExtensionState.INACTIVE, false);
         return true;
+    }
+
+    _getEnabledExtensions() {
+        const enabled = this.settings.get_boolean('disable-user-extensions') ? [] : this.settings.get_strv('enabled-extensions');
+        const disabled = this.settings.get_strv('disabled-extensions');
+        return [...this.sessionMode.enabledExtensions, ...enabled].filter(uuid => !disabled.includes(uuid));
     }
 
     async _onEnabledExtensionsChanged() {
@@ -227,18 +248,20 @@ function remoteError(name, message) {
 
 function makeSettings(overrides = {}) {
     return new Settings({...Object.fromEntries(FEATURE_KEYS.map(key => [key, true])), [DEVELOPER_MODE]: false,
-        [ALLOWED_EXTENSIONS]: [], [WARNINGS_SHOWN]: [], 'prefs-initial-page': '', 'prefs-initial-search': 'previous',
+        [ALLOWED_EXTENSIONS]: [], [DISABLED_EXTENSIONS]: [], [WARNINGS_SHOWN]: [],
+        'frosted-glass-enabled': false, 'prefs-initial-page': '', 'prefs-initial-search': 'previous',
         ...overrides});
 }
 
-function fixture(values, shellValues) {
+function fixture(values, shellValues, sessionBus = null) {
     const settings = makeSettings(values);
     const shell = new Settings({'enabled-extensions': [], 'disabled-extensions': [],
         'disable-user-extensions': false, ...shellValues});
     const manager = new Manager(shell);
     const service = new ExtensionsService();
     const layoutManager = {_startingUp: false};
-    const sessionMode = Object.assign(new Signals(['updated']), {currentMode: 'user', isLocked: false});
+    const sessionMode = Object.assign(new Signals(['updated']), {currentMode: 'user', isLocked: false, enabledExtensions: []});
+    manager.sessionMode = sessionMode;
     const setLocked = locked => {
         sessionMode.currentMode = locked ? 'unlock-dialog' : 'user';
         sessionMode.isLocked = locked;
@@ -324,9 +347,10 @@ function fixture(values, shellValues) {
     };
     const Main = {extensionManager: manager, shellDBusService: {_extensionsService: service}, layoutManager, sessionMode,
         messageTray: {add: source => sources.push(source)}};
-    const Feature = loadFeature(Gio, glib, {KEY_Escape: 0xff1b}, Dialog, ModalDialog, ExtensionState, serializeExtension,
+    const gio = Object.create(Gio, {DBus: {value: {session: sessionBus}}});
+    const Feature = loadFeature(gio, glib, {KEY_Escape: 0xff1b}, Dialog, ModalDialog, ExtensionState, serializeExtension,
         Main, MessageTray, {settings: shell}, authorize, SETTINGS_INDEX, {warn: message => warnings.push(message)},
-        error => loggedErrors.push(error), isUserSession, ...Object.values(guard));
+        error => loggedErrors.push(error), isUserSession, io, GSCONNECT_BUS_NAME, GSCONNECT_UUIDS, ...Object.values(guard));
     const makeFeature = () => new Feature({uuid: ANDROMEDA, path: root.get_path(), openPreferences: () => prefsOpened++}, settings);
     const flush = () => {
         for (const [id, callback] of [...idles]) {
@@ -351,6 +375,365 @@ const switchStates = service => service.emissions.map(([uuid, {state}]) => [uuid
 async function settle() {
     for (let i = 0; i < 8; i++)
         await Promise.resolve();
+}
+
+{
+    const {feature, manager, settings, notifications, flush} = fixture({},
+        {'enabled-extensions': [LOGO_MENU, BLUR, MAGIC_LAMP]});
+    const blurHint = {key: 'frosted-glass-enabled',
+        text: 'For blurred menus, panels and a blurred taskbar, turn on Frosted glass in Andromeda settings.'};
+    for (const [uuid, name, has, hint] of [[LOGO_MENU, 'Logo Menu', 'a launcher'],
+        [BLUR, 'Blur my Shell', 'its own look for the top bar, overview and lock screen', blurHint],
+        [MAGIC_LAMP, 'Compiz alike magic lamp effect', 'its own minimize animation']]) {
+        equal(guard.BLOCKED_EXTENSIONS[uuid], hint ? {name, has, hint} : {name, has},
+            'Bazzite desktop duplicates are always blocked');
+        manager.add(uuid, ExtensionState.ACTIVE, true, name);
+    }
+    assert(!Object.hasOwn(guard.UNTESTED_EXTENSIONS, BLUR), 'Blur my Shell no longer has an untested warning');
+    assert(!COMPATIBLE_EXTENSIONS.includes(MAGIC_LAMP) && isBlocked(MAGIC_LAMP, settings),
+        'Magic Lamp is blocked, not compatible: Andromeda animates minimize itself');
+    assert(!isBlocked(HOT_EDGE, settings), 'Hot Edge is never blocked');
+    feature.enable();
+    flush();
+    equal(manager.disables, [LOGO_MENU, BLUR, MAGIC_LAMP], 'Startup disables the installed duplicates');
+    equal(notifications.map(({title, body, actions}) => [title, body, actions.map(action => action.label)]), [
+        ["Andromeda turned off Logo Menu", 'Andromeda already has a launcher, so Logo Menu stays off.', []],
+        ["Andromeda turned off Blur my Shell", 'Andromeda already has its own look for the top bar, overview and lock screen, so Blur my Shell stays off. For blurred menus, panels and a blurred taskbar, turn on Frosted glass in Andromeda settings.', ['Open Settings']],
+        ["Andromeda turned off Compiz alike magic lamp effect", 'Andromeda already has its own minimize animation, so Compiz alike magic lamp effect stays off.', []],
+    ], 'The duplicates use D');
+    equal(settings.get_strv(WARNINGS_SHOWN), [FROSTED_GLASS_HINT], 'A blocked Blur my Shell notice with the hint records it');
+    assert(guard.readGuardDisabled(settings).has(MAGIC_LAMP), 'Uninstall can turn Magic Lamp back on');
+    feature.disable();
+}
+
+{
+    const blurBase = 'Andromeda already has its own look for the top bar, overview and lock screen, so Blur my Shell stays off.';
+    const blurWithHint = `${blurBase} For blurred menus, panels and a blurred taskbar, turn on Frosted glass in Andromeda settings.`;
+    const hintTitle = 'Frosted glass is here';
+    const hintBody = 'You have Blur my Shell. Andromeda can now blur menus, panels and the taskbar itself. Turn on Frosted glass in Andromeda settings.';
+
+    // Blocked notice with Frosted glass off vs on.
+    for (const frosted of [false, true]) {
+        const {feature, manager, settings, notifications, flush, prefsOpened} = fixture({'frosted-glass-enabled': frosted});
+        manager.add(BLUR, ExtensionState.INACTIVE, false, 'Blur my Shell');
+        feature.enable();
+        assert(!manager.enableExtension(BLUR), 'Blur my Shell stays blocked regardless of Frosted glass');
+        flush();
+        equal(notifications.map(({title, body, urgency, actions}) => [title, body, urgency, actions.map(action => action.label)]), [
+            ["Blur my Shell can't be turned on", frosted ? blurBase : blurWithHint, 1, frosted ? [] : ['Open Settings']],
+        ], `Blur my Shell blocked notice with Frosted glass ${frosted ? 'on' : 'off'}`);
+        equal(settings.get_strv(WARNINGS_SHOWN), frosted ? [] : [FROSTED_GLASS_HINT],
+            'Record frosted-glass-hint only when the blocked notice carried the hint');
+        if (!frosted) {
+            notifications[0].actions[0].callback();
+            equal(settings.values['prefs-initial-page'], 'appearance/frosted-glass', 'Open Settings targets Frosted glass');
+            equal(settings.values['prefs-initial-search'], '', 'Open Settings clears an earlier search');
+            equal(prefsOpened(), 1, 'Open Settings opens preferences');
+        }
+        feature.disable();
+    }
+
+    // Nothing is posted or recorded while locked; the next start shows the notice.
+    {
+        const {feature, manager, settings, notifications, flush, setLocked} = fixture();
+        manager.add(BLUR, ExtensionState.INACTIVE, false, 'Blur my Shell');
+        setLocked(true);
+        feature.enable();
+        await settle();
+        flush();
+        equal([notifications.length, settings.get_strv(WARNINGS_SHOWN)], [0, []], 'No one-time notice while locked');
+        feature.disable();
+        setLocked(false);
+        feature.enable();
+        await settle();
+        flush();
+        equal(notifications.map(({title}) => title), [hintTitle], 'The next unlocked start shows the notice');
+        feature.disable();
+    }
+
+    // One-time notice waits for _initializationPromise, posts once when Blur my Shell is installed and off, and is not repeated.
+    {
+        const {feature, manager, settings, notifications, flush, advance, prefsOpened} = fixture();
+        manager.add(BLUR, ExtensionState.INACTIVE, false, 'Blur my Shell');
+        let finishInit;
+        manager._initializationPromise = new Promise(resolve => finishInit = resolve);
+        feature.enable();
+        await settle();
+        flush();
+        equal(notifications.length, 0, 'Wait for extension manager initialization before checking Blur my Shell');
+        feature.disable();
+        finishInit();
+        await settle();
+        flush();
+        equal(notifications.length, 0, 'Disabling before initialization finishes cancels the one-time notice');
+
+        manager._initializationPromise = new Promise(resolve => finishInit = resolve);
+        feature.enable();
+        finishInit();
+        await settle();
+        equal(notifications.length, 0, 'One-time notice is queued on the guard idle');
+        flush();
+        equal(notifications.map(({title, body, urgency, actions}) => [title, body, urgency, actions.map(action => action.label)]), [
+            [hintTitle, hintBody, 1, ['Open Settings']],
+        ], 'Post the one-time notice with normal urgency and Open Settings');
+        equal(settings.get_strv(WARNINGS_SHOWN), [FROSTED_GLASS_HINT], 'Record frosted-glass-hint after posting');
+        notifications[0].actions[0].callback();
+        equal(settings.values['prefs-initial-page'], 'appearance/frosted-glass', 'One-time notice opens the Frosted glass row');
+        equal(settings.values['prefs-initial-search'], '', 'One-time notice clears an earlier search');
+        equal(prefsOpened(), 1, 'One-time notice opens preferences');
+
+        feature.disable();
+        advance(11);
+        feature.enable();
+        await settle();
+        flush();
+        equal(notifications.length, 1, 'Do not show the one-time notice a second time');
+        feature.disable();
+    }
+
+    // Old untested warning UUID in extension-warnings-shown does not suppress the frosted glass notice.
+    {
+        const {feature, manager, settings, notifications, flush} = fixture({[WARNINGS_SHOWN]: [BLUR]});
+        manager.add(BLUR, ExtensionState.INACTIVE, false, 'Blur my Shell');
+        feature.enable();
+        await settle();
+        flush();
+        equal(notifications.map(({title, body}) => [title, body]), [[hintTitle, hintBody]],
+            'Show the one-time notice even when the Blur my Shell UUID is already in extension-warnings-shown');
+        equal(settings.get_strv(WARNINGS_SHOWN), [BLUR, FROSTED_GLASS_HINT], 'Append frosted-glass-hint alongside the old UUID');
+        feature.disable();
+    }
+
+    // Not shown when Blur my Shell is not installed.
+    {
+        const {feature, settings, notifications, flush} = fixture();
+        feature.enable();
+        await settle();
+        flush();
+        equal(notifications.length, 0, 'Post nothing when Blur my Shell is not installed');
+        equal(settings.get_strv(WARNINGS_SHOWN), [], 'Leave extension-warnings-shown untouched when Blur my Shell is absent');
+        feature.disable();
+    }
+
+    // Switch already on: post nothing, still record frosted-glass-hint so turning it off later does not post it.
+    {
+        const {feature, manager, settings, notifications, flush, advance} = fixture({'frosted-glass-enabled': true});
+        manager.add(BLUR, ExtensionState.INACTIVE, false, 'Blur my Shell');
+        feature.enable();
+        await settle();
+        flush();
+        equal(notifications.length, 0, 'Post nothing when Frosted glass is already on');
+        equal(settings.get_strv(WARNINGS_SHOWN), [FROSTED_GLASS_HINT], 'Record frosted-glass-hint even when Frosted glass is on');
+        feature.disable();
+        advance(11);
+        settings.set_boolean('frosted-glass-enabled', false);
+        feature.enable();
+        await settle();
+        flush();
+        equal(notifications.length, 0, 'Still post nothing after Frosted glass is turned off later');
+        feature.disable();
+    }
+
+    // Blocked notice with hint and one-time check in every order: never show both.
+    for (const order of ['flush-first', 'init-first', 'queued-before-block']) {
+        const {feature, manager, settings, notifications, flush} = fixture({},
+            order === 'queued-before-block' ? {} : {'enabled-extensions': [BLUR]});
+        manager.add(BLUR, order === 'queued-before-block' ? ExtensionState.INACTIVE : ExtensionState.ACTIVE,
+            order !== 'queued-before-block', 'Blur my Shell');
+        let finishInit;
+        if (order === 'flush-first')
+            manager._initializationPromise = new Promise(resolve => finishInit = resolve);
+        feature.enable();
+        if (order === 'flush-first') {
+            flush();
+            finishInit();
+            await settle();
+            flush();
+        } else if (order === 'init-first') {
+            await settle();
+            flush();
+        } else {
+            await settle();
+            manager.enableExtension(BLUR);
+            flush();
+        }
+        equal(notifications.map(({title, body}) => [title, body]), [
+            [order === 'queued-before-block' ? "Blur my Shell can't be turned on" : 'Andromeda turned off Blur my Shell', blurWithHint],
+        ], `${order}: show only the blocked notice with the hint, never both`);
+        equal(settings.get_strv(WARNINGS_SHOWN), [FROSTED_GLASS_HINT], `${order}: record frosted-glass-hint once`);
+        feature.disable();
+    }
+
+    // Rebase while queued, right after posting, and during Blur my Shell startup disable.
+    {
+        const {feature, makeFeature, manager, settings, notifications, sources, flush, prefsOpened} = fixture();
+        manager.add(BLUR, ExtensionState.INACTIVE, false, 'Blur my Shell');
+        let activeFeature = feature;
+        activeFeature.enable();
+        await settle();
+        equal([notifications.length, settings.get_strv(WARNINGS_SHOWN)], [0, []],
+            'Queued one-time notice is not recorded before posting');
+        activeFeature.disable();
+        activeFeature = makeFeature();
+        activeFeature.enable();
+        await settle();
+        flush();
+        equal(notifications.map(({title, body, actions}) => [title, body, actions.map(action => action.label)]), [
+            [hintTitle, hintBody, ['Open Settings']],
+        ], 'Rebase before flush keeps the one-time notice and shows it once');
+        equal(settings.get_strv(WARNINGS_SHOWN), [FROSTED_GLASS_HINT], 'Replayed one-time notice records frosted-glass-hint');
+        notifications[0].actions[0].callback();
+        equal([settings.values['prefs-initial-page'], prefsOpened()], ['appearance/frosted-glass', 1],
+            'Replayed one-time notice keeps a live Open Settings action');
+        activeFeature.disable();
+        activeFeature = makeFeature();
+        activeFeature.enable();
+        await settle();
+        flush();
+        equal(notifications.length, 1, 'A replayed one-time notice is not shown a second time');
+        activeFeature.disable();
+        assert(sources.length === 1, 'Only one source was created');
+    }
+
+    {
+        const {feature, makeFeature, manager, notifications, sources, flush} = fixture();
+        manager.add(BLUR, ExtensionState.INACTIVE, false, 'Blur my Shell');
+        let activeFeature = feature;
+        activeFeature.enable();
+        await settle();
+        flush();
+        equal(notifications.length, 1, 'Initial one-time notice posts');
+        activeFeature.disable();
+        assert(sources[0].destroyed, 'Rebase destroys the original source');
+        activeFeature = makeFeature();
+        activeFeature.enable();
+        await settle();
+        flush();
+        equal([notifications.length, sources.length, sources[1].notifications.length], [2, 2, 1],
+            'Rebase right after posting reposts the one-time notice once on the new source');
+        activeFeature.disable();
+        activeFeature = makeFeature();
+        activeFeature.enable();
+        await settle();
+        flush();
+        equal(notifications.length, 2, 'A further rebase does not repost again');
+        activeFeature.disable();
+    }
+
+    {
+        const {feature, makeFeature, manager, settings, notifications, flush} = fixture({}, {'enabled-extensions': [BLUR]});
+        const disableExtension = manager.disableExtension;
+        let activeFeature = feature;
+        manager.disableExtension = function (uuid) {
+            const result = disableExtension.call(this, uuid);
+            activeFeature.disable();
+            activeFeature = makeFeature();
+            activeFeature.enable();
+            return result;
+        };
+        manager.add(BLUR, ExtensionState.ACTIVE, true, 'Blur my Shell');
+        activeFeature.enable();
+        flush();
+        await settle();
+        flush();
+        equal(notifications.map(({title, body}) => [title, body]), [
+            ['Andromeda turned off Blur my Shell', blurWithHint],
+        ], 'Rebase during Blur my Shell startup disable replays only the blocked notice with the hint');
+        equal(settings.get_strv(WARNINGS_SHOWN), [FROSTED_GLASS_HINT], 'Replayed blocked notice records frosted-glass-hint');
+        activeFeature.disable();
+    }
+}
+
+{
+    const {feature, manager, settings, shell, layoutManager, notifications, flush, advance} =
+        fixture({}, {'enabled-extensions': [HOT_EDGE]});
+    manager.add(HOT_EDGE, ExtensionState.ACTIVE);
+    layoutManager._startingUp = true;
+    feature.enable();
+    flush();
+    equal(settings.get_strv(WARNINGS_SHOWN), [HOT_EDGE], 'Hot Edge shares the startup warning record');
+    feature.disable();
+    advance(11);
+    feature.enable();
+    flush();
+    equal(notifications.length, 1, 'A second startup suppresses the notice');
+    layoutManager._startingUp = false;
+    settings.set_boolean(DEVELOPER_MODE, true);
+    for (const developerMode of [true, false]) {
+        settings.set_boolean(DEVELOPER_MODE, developerMode);
+        manager.change(HOT_EDGE, ExtensionState.INACTIVE, false);
+        assert(manager.enableExtension(HOT_EDGE), 'Hot Edge can always be enabled');
+        manager.change(HOT_EDGE, ExtensionState.ACTIVE);
+        manager.change(HOT_EDGE, ExtensionState.ACTIVE);
+        flush();
+    }
+    equal(notifications.map(({title, body, urgency, actions}) => [title, body, urgency, actions.map(action => action.label)]),
+        Array.from({length: 3}, () => ['Hot Edge may get in the way',
+            "It opens the overview when the pointer presses on the bottom edge of the screen, where Andromeda's taskbar is. Turn it off if the overview opens by accident.",
+            1, ['Turn Off']]), 'Startup and subsequent enables show one notice each with the same action in developer mode');
+    equal(manager.disables, [], 'The guard leaves Hot Edge on until the action is pressed');
+    const turnOff = notifications.at(-1).actions[0].callback;
+    turnOff();
+    turnOff();
+    equal(manager.disables, [HOT_EDGE], 'Turn Off calls stock once');
+    equal(shell.get_strv('disabled-extensions'), [HOT_EDGE], 'Turn Off keeps Hot Edge disabled');
+    equal([...guard.readGuardDisabled(settings, {includeNotices: true})], [[HOT_EDGE, 'listed']],
+        'Turn Off keeps a notice record');
+    equal([...guard.readGuardDisabled(settings)], [], 'Exclude notices for callers that only handle blocked extensions');
+    manager.enableExtension(HOT_EDGE);
+    equal(settings.get_strv(DISABLED_EXTENSIONS), [], 'Turning Hot Edge back on forgets the saved record');
+    feature.disable();
+}
+
+for (const {path, uuid = GSCONNECT_UUIDS[1], owned = true, failed = false} of [
+    {path: 'startup'}, {path: 'state'}, {path: 'switch', uuid: GSCONNECT_UUIDS[0]},
+    {path: 'startup', owned: false}, {path: 'state', failed: true}, {path: 'manual'}, {path: 'rebase'},
+]) {
+    const calls = [];
+    const bus = {
+        call(name, objectPath, iface, method, args, replyType, flags, _timeout, _cancel, callback) {
+            calls.push([name, objectPath, iface, method, args.get_type_string(), args.deep_unpack(), replyType?.dup_string(), flags]);
+            callback(this, method === 'NameHasOwner' ? new GLib.Variant('(b)', [owned]) : failed ? new Error('test failure') : null);
+        },
+        call_finish(result) {
+            if (result instanceof Error)
+                throw result;
+            return result;
+        },
+    };
+    const {feature, manager, settings, shell, warnings, flush} = fixture({'phone-enabled': path !== 'switch'}, {}, bus);
+    manager.add(uuid);
+    if (path !== 'state') {
+        shell.set_strv('enabled-extensions', [uuid]);
+        manager.change(uuid, ExtensionState.ACTIVE);
+    }
+    feature.enable();
+    if (path === 'state') {
+        shell.set_strv('enabled-extensions', [uuid]);
+        manager.change(uuid, ExtensionState.ACTIVATING);
+        manager.change(uuid, ExtensionState.ACTIVE);
+    } else if (path === 'switch') {
+        settings.set_boolean('phone-enabled', true);
+    } else if (path === 'manual') {
+        manager.disableExtension(uuid);
+    }
+    equal(calls, [], `${path}: no bus call while the guard idle is pending`);
+    flush();
+    flush();
+    if (path === 'rebase') {
+        // Shell restarts Andromeda when GSConnect was enabled before it.
+        feature.disable();
+        feature.enable();
+    }
+    await settle();
+    equal(calls, path === 'manual' ? [] : [
+        ['org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner',
+            '(s)', [GSCONNECT_BUS_NAME], '(b)', Gio.DBusCallFlags.NO_AUTO_START],
+        ...(owned ? [[GSCONNECT_BUS_NAME, '/org/gnome/Shell/Extensions/GSConnect', 'org.gtk.Actions', 'Activate',
+            '(sava{sv})', ['quit', [], {}], undefined, Gio.DBusCallFlags.NO_AUTO_START]] : []),
+    ], `${path}: only a guard disable checks for the service and sends one quit if it is owned`);
+    equal(warnings, failed ? ['Andromeda extension guard: GSConnect quit: test failure'] : [], `${path}: log failure once`);
+    feature.disable();
 }
 
 {
@@ -424,10 +807,8 @@ async function settle() {
     flush();
     const [turnOff, remove] = notifications;
     equal(notifications.map(({title, body, urgency, actions}) => [title, body, urgency, actions.map(action => action.label)]), [
-        ['Use Uninstall to turn off Andromeda', "Turning it off here would leave Andromeda's login screen, boot animation " +
-            'and other system changes in place. Uninstall in Andromeda settings returns you to stock GNOME.', 1, ['Uninstall…']],
-        ['Use Uninstall to remove Andromeda', "Removing it here would leave Andromeda's login screen, boot animation " +
-            'and other system changes in place. Uninstall in Andromeda settings returns you to stock GNOME and removes Andromeda.',
+        ['Use Uninstall to turn off Andromeda', "Turning it off here would leave Andromeda's login screen and other system changes in place. Uninstall in Andromeda settings returns you to stock GNOME.", 1, ['Uninstall…']],
+        ['Use Uninstall to remove Andromeda', "Removing it here would leave Andromeda's login screen and other system changes in place. Uninstall in Andromeda settings returns you to stock GNOME and removes Andromeda.",
         1, ['Uninstall…']],
     ], 'Post L1 and L2 once each with normal urgency and one action');
     equal(service.emissions, [ExtensionState.INACTIVE, ExtensionState.ACTIVE].map(state => [ANDROMEDA,
@@ -534,25 +915,214 @@ async function settle() {
     equal(manager.disables, [CAFFEINE, DOCK], 'Disable each running blocked uuid once');
     equal(shell.get_strv('enabled-extensions'), [], 'Blocked extensions leave enabled-extensions');
     equal(shell.get_strv('disabled-extensions'), [CAFFEINE, DOCK], 'Blocked extensions stay off on the next login');
-    equal(notifications.map(notice => notice.title), [`${CAFFEINE} can't be turned on`, `${DOCK} can't be turned on`],
+    equal(notifications.map(notice => notice.title), [`Andromeda turned off ${CAFFEINE}`, `Andromeda turned off ${DOCK}`],
         'A deferred disable posts one D per uuid');
     feature.disable();
 }
 
 {
-    const {feature, manager, shell, flush} = fixture({}, {'enabled-extensions': [CAFFEINE, APP_INDICATOR, WIGGLE],
+    const {feature, manager, settings, shell, sessionMode, flush} = fixture({}, {'enabled-extensions': [CAFFEINE, APP_INDICATOR, WIGGLE],
         'disabled-extensions': [APP_INDICATOR]});
+    sessionMode.enabledExtensions = [DOCK, UBUNTU_TILING_ASSISTANT];
     manager.add(CAFFEINE, ExtensionState.INITIALIZED, true);
     manager.add(DOCK, ExtensionState.ACTIVE);
+    manager.add(UBUNTU_TILING_ASSISTANT, ExtensionState.ACTIVE);
     manager.add(APP_INDICATOR);
     feature.enable();
     equal(manager.disables, [], 'Startup sweep is deferred');
     flush();
-    equal(new Set(manager.disables).size, 3, 'Sweep covers configured and active blocked extensions');
+    equal(new Set(manager.disables).size, 4, 'Sweep covers configured and active blocked extensions');
     assert(manager.disables.includes(CAFFEINE) && manager.disables.includes(DOCK) &&
         !manager.disables.includes(APP_INDICATOR), 'An already-disabled configured extension is left alone');
     assert(shell.get_strv('disabled-extensions').includes(WIGGLE) &&
         !shell.get_strv('enabled-extensions').includes(WIGGLE), 'Reconcile a configured uuid stock has not loaded');
+    const record = () => settings.get_strv(DISABLED_EXTENSIONS).sort();
+    equal(record(), [`${CAFFEINE}|listed`, DOCK, UBUNTU_TILING_ASSISTANT].sort(),
+        'Record listed and session-mode extensions the guard disabled, excluding stale and already disabled UUIDs');
+    const disabled = shell.get_strv('disabled-extensions');
+    feature.disable();
+    equal(shell.get_strv('disabled-extensions'), disabled, 'Disabling Andromeda leaves other extensions off');
+    feature.enable();
+    assert(!manager.enableExtension(DOCK), 'A refused enable leaves the guard record intact');
+    equal(record(), [`${CAFFEINE}|listed`, DOCK, UBUNTU_TILING_ASSISTANT].sort(), 'A refused enable does not change the record');
+    manager.disableExtension(CAFFEINE);
+    equal(record(), [DOCK, UBUNTU_TILING_ASSISTANT].sort(), 'An explicit disable takes ownership even if the extension is off');
+    shell.set_strv('disabled-extensions', disabled.filter(uuid => uuid !== DOCK));
+    equal(record(), [UBUNTU_TILING_ASSISTANT], 'Removing a session extension from disabled-extensions forgets it');
+    const tiling = manager.lookup(UBUNTU_TILING_ASSISTANT);
+    const queryExists = tiling.dir.query_exists;
+    tiling.dir.query_exists = () => true;
+    manager.change(UBUNTU_TILING_ASSISTANT, ExtensionState.UNINSTALLED, false);
+    equal(record(), [UBUNTU_TILING_ASSISTANT], 'A Shell reload preserves the record while the extension is still installed');
+    tiling.dir.query_exists = queryExists;
+    manager.change(UBUNTU_TILING_ASSISTANT, ExtensionState.UNINSTALLED, false);
+    equal(record(), [], 'Removing an extension forgets its record');
+    feature.disable();
+}
+
+{
+    const schemaId = 'org.gnome.shell.extensions.tiling-assistant';
+    const journal = 'overridden-settings';
+    const temporary = GLib.dir_make_tmp('andromeda-tiling-assistant-XXXXXX');
+    const dir = Gio.File.new_for_path(temporary);
+    const paths = ['schemas', 'missing-key', 'wrong-type'].map(name => `${temporary}/${name}`);
+    const system = Gio.SettingsSchemaSource.get_default();
+    const names = ['org.gnome.mutter.edge-tiling', 'org.gnome.mutter.keybindings.toggle-tiled-left',
+        'org.gnome.mutter.keybindings.toggle-tiled-right', 'org.gnome.desktop.wm.keybindings.maximize',
+        'org.gnome.desktop.wm.keybindings.unmaximize', 'org.gnome.desktop.wm.keybindings.minimize'];
+    const targets = names.map(name => {
+        const split = name.lastIndexOf('.');
+        return [new Gio.Settings({schema_id: name.slice(0, split)}), name.slice(split + 1)];
+    });
+    const bind = keys => new GLib.Variant('as', keys);
+    const reset = new GLib.Variant('mb', null);
+    const values = () => targets.map(([settings, key]) => settings.get_user_value(key)?.deep_unpack() ?? null);
+    const seed = assistant => {
+        const saved = [reset, bind(['<Alt>Left']), reset, bind(['<Alt>Up']), bind(['<Alt>Down']), bind(['<Alt>m'])];
+        assistant.set_value(journal, new GLib.Variant('a{sv}', Object.fromEntries(names.map((name, i) => [name, saved[i]]))));
+        for (const [i, [settings, key]] of targets.entries())
+            settings.set_value(key, i === 0 ? new GLib.Variant('b', false) : bind(i === 3 ? ['<Alt>F10'] : []));
+    };
+    const overridden = [false, [], [], ['<Alt>F10'], [], []];
+    const restored = [null, ['<Alt>Left'], null, ['<Alt>F10'], ['<Alt>Down'], []];
+    const compileSchema = (path, key) => {
+        GLib.mkdir_with_parents(path, 0o700);
+        GLib.file_set_contents(`${path}/assistant.gschema.xml`, `<schemalist>
+          <schema id="${schemaId}" path="/org/gnome/shell/extensions/tiling-assistant/">${key}</schema>
+        </schemalist>`);
+        Gio.Subprocess.new(['glib-compile-schemas', '--strict', path], Gio.SubprocessFlags.NONE).wait_check(null);
+        return Gio.SettingsSchemaSource.new_from_directory(path, system, false);
+    };
+    try {
+        const local = compileSchema(paths[0], `<key name="${journal}" type="a{sv}"><default>{}</default></key>
+            <key name="tile-maximize" type="as"><default>['&lt;Super&gt;Up']</default></key>
+            <key name="restore-window" type="as"><default>[]</default></key>`);
+        const assistant = new Gio.Settings({settings_schema: local.lookup(schemaId, false)});
+        const noSchemaDir = dir.get_child('absent');
+        seed(assistant);
+        guard.restoreTilingAssistantOverrides(UNKNOWN, dir, false, system);
+        guard.restoreTilingAssistantOverrides(TILING_ASSISTANT, noSchemaDir, false, null);
+        const missingKey = compileSchema(paths[1], '');
+        guard.restoreTilingAssistantOverrides(TILING_ASSISTANT, noSchemaDir, false, missingKey);
+        equal(values(), overridden, 'Unrecognized UUID, missing schema and missing journal key leave bindings alone');
+        assert(assistant.get_user_value(journal), 'The assistant journal remains after a missing schema or key');
+        const wrongType = compileSchema(paths[2], `<key name="${journal}" type="s"><default>''</default></key>`);
+        const badAssistant = new Gio.Settings({settings_schema: wrongType.lookup(schemaId, false)});
+        badAssistant.set_string(journal, 'wrong type');
+        guard.restoreTilingAssistantOverrides(TILING_ASSISTANT, noSchemaDir, false, wrongType);
+        equal(values(), overridden, 'Wrong journal type leaves bindings alone');
+        equal(badAssistant.get_string(journal), 'wrong type', 'Wrong journal type is left in place');
+
+        seed(assistant);
+        guard.restoreTilingAssistantOverrides(UBUNTU_TILING_ASSISTANT, noSchemaDir, false, local);
+        equal(values(), restored, 'System schema fallback restores saved values and resets unset keys');
+        assert(!assistant.get_user_value(journal), 'Recovery clears the journal and preserves later edits and unknown keys');
+        targets[0][0].set_boolean('edge-tiling', false);
+        guard.restoreTilingAssistantOverrides(TILING_ASSISTANT, dir, false, system);
+        equal(values()[0], false, 'An override without a user journal is left alone');
+        assistant.set_value(journal, new GLib.Variant('a{sv}', {[names[0]]: bind([])}));
+        guard.restoreTilingAssistantOverrides(TILING_ASSISTANT, dir, false, system);
+        equal(values()[0], false, 'Malformed saved target value is ignored');
+        assert(!assistant.get_user_value(journal), 'An invalid entry does not prevent clearing the journal');
+
+        for (const saved of [null, new GLib.Variant('a{sv}', {[names[0]]: reset})]) {
+            for (const i of [3, 4])
+                targets[i][0].set_strv(targets[i][1], []);
+            if (saved)
+                assistant.set_value(journal, saved);
+            guard.restoreTilingAssistantOverrides(TILING_ASSISTANT, dir, false, system);
+            equal(values().slice(3, 5), [[], []], 'A later login leaves an empty shortcut without a journal entry alone');
+            if (saved)
+                assistant.set_value(journal, saved);
+            guard.restoreTilingAssistantOverrides(TILING_ASSISTANT, dir, true, system);
+            equal(values().slice(3, 5), [null, []],
+                'Turning the assistant off resets an unsaved empty shortcut that it binds itself, and no other');
+        }
+
+        seed(assistant);
+        const startup = fixture({}, {'enabled-extensions': [UBUNTU_TILING_ASSISTANT],
+            'disabled-extensions': [UBUNTU_TILING_ASSISTANT]});
+        startup.manager.add(UBUNTU_TILING_ASSISTANT, ExtensionState.INITIALIZED, false);
+        startup.manager.lookup(UBUNTU_TILING_ASSISTANT).dir = dir;
+        startup.feature.enable();
+        await settle();
+        equal(values(), restored, 'Startup repairs an installed assistant already held off by disabled-extensions');
+        equal(startup.manager.disables, [], 'Startup repair uses the existing disabled state');
+        startup.feature.disable();
+
+        seed(assistant);
+        const cold = fixture({}, {'enabled-extensions': [TILING_ASSISTANT]});
+        cold.manager.add(TILING_ASSISTANT, ExtensionState.INITIALIZED, true);
+        cold.manager.lookup(TILING_ASSISTANT).dir = dir;
+        let finishStartup;
+        cold.manager._initializationPromise = new Promise(resolve => finishStartup = resolve);
+        cold.feature.enable();
+        cold.flush();
+        await settle();
+        equal(cold.manager.disables, [TILING_ASSISTANT], 'Startup disables the configured assistant before it loads');
+        equal(values(), overridden, 'Recovery waits for Shell to finish processing its startup list');
+        finishStartup();
+        await settle();
+        equal(values(), restored, 'Guard disable repairs the settings of an assistant that never ran');
+        cold.feature.disable();
+
+        seed(assistant);
+        const pending = fixture();
+        pending.sessionMode.enabledExtensions = [UBUNTU_TILING_ASSISTANT];
+        pending.manager.add(UBUNTU_TILING_ASSISTANT, ExtensionState.INITIALIZED, false);
+        pending.manager.lookup(UBUNTU_TILING_ASSISTANT).dir = dir;
+        pending.manager.add(TILING_ASSISTANT);
+        pending.manager.lookup(TILING_ASSISTANT).dir = dir;
+        pending.feature.enable();
+        await settle();
+        equal(values(), overridden, 'A pending Ubuntu session enable protects the journal shared by both builds');
+        assert(assistant.get_user_value(journal), 'Startup leaves the pending assistant journal intact');
+        pending.feature.disable();
+
+        seed(assistant);
+        const active = fixture();
+        active.manager.add(TILING_ASSISTANT, ExtensionState.ACTIVE);
+        active.manager.lookup(TILING_ASSISTANT).dir = dir;
+        active.manager.disableExtension = uuid => {
+            active.shell.set_strv('disabled-extensions', [uuid]);
+            active.manager.change(uuid, ExtensionState.DEACTIVATING, false);
+            return true;
+        };
+        active.feature.enable();
+        await settle();
+        equal(values(), overridden, 'Startup leaves an active assistant alone');
+        active.flush();
+        await settle();
+        equal(values(), overridden, 'Guard disable waits through Shell deactivation');
+        assert(assistant.get_user_value(journal), 'The assistant keeps its journal through deactivation');
+        active.manager.change(TILING_ASSISTANT, ExtensionState.INACTIVE, false);
+        active.flush();
+        await settle();
+        equal(values(), restored, 'Guard disable repairs the journal after the assistant stops');
+        assert(!assistant.get_user_value(journal), 'Guard disable clears the recovered journal');
+        active.feature.disable();
+    } finally {
+        for (const [settings, key] of targets)
+            settings.reset(key);
+        for (const path of paths) {
+            GLib.unlink(`${path}/assistant.gschema.xml`);
+            GLib.unlink(`${path}/gschemas.compiled`);
+            GLib.rmdir(path);
+        }
+        GLib.rmdir(temporary);
+    }
+}
+
+{
+    const {feature, manager, settings, shell, flush} = fixture({}, {'enabled-extensions': [CAFFEINE]});
+    const set = shell.set_strv.bind(shell);
+    shell.set_strv = (key, value) => key !== 'disabled-extensions' && set(key, value);
+    manager.add(CAFFEINE, ExtensionState.ACTIVE);
+    feature.enable();
+    flush();
+    equal(settings.get_strv(DISABLED_EXTENSIONS), [`${CAFFEINE}|listed-only`], 'Record an explicit enable removed by a partial disable');
+    shell.set_strv('enabled-extensions', [CAFFEINE]);
+    equal(settings.get_strv(DISABLED_EXTENSIONS), [], 'An explicit enable forgets a partial disable');
     feature.disable();
 }
 
@@ -622,7 +1192,7 @@ async function settle() {
     equal(notifications.length, 2, 'The replacement guard waits for its first idle');
     flush();
     equal(notifications.slice(2).map(({title}) => title), ["Caffeine can't be turned on",
-        "AppIndicator can't be turned on", "Dash to Dock can't be turned on"],
+        "Andromeda turned off AppIndicator", "Dash to Dock can't be turned on"],
     'Repost the recent notice and show the queued notices, skipping a notice older than five seconds');
     equal([notifications[2].body, notifications[2].urgency], [notifications[1].body, notifications[1].urgency],
         'Preserve the notice content and urgency across rebase');
@@ -745,7 +1315,7 @@ async function settle() {
 
 {
     const {feature, manager, settings, layoutManager, notifications, flush, advance} = fixture();
-    manager.add(BLUR, ExtensionState.ACTIVE, true, 'Blur my Shell');
+    manager.add(UNTESTED, ExtensionState.ACTIVE, true, 'Just Perfection');
     layoutManager._startingUp = true;
     settings.connectObject(`changed::${WARNINGS_SHOWN}`, () => {
         equal(notifications.length, 1, 'Record a live warning after adding it to the tray');
@@ -753,24 +1323,24 @@ async function settle() {
     feature.enable();
     flush();
     equal(notifications.length, 1, 'Warn once for an already-active untested extension at startup');
-    equal(settings.get_strv(WARNINGS_SHOWN), [BLUR], 'Record the startup warning');
+    equal(settings.get_strv(WARNINGS_SHOWN), [UNTESTED], 'Record the startup warning');
     feature.disable();
     advance(11);
     feature.enable();
-    manager.change(BLUR, ExtensionState.INACTIVE, false);
-    manager.change(BLUR, ExtensionState.ACTIVE);
+    manager.change(UNTESTED, ExtensionState.INACTIVE, false);
+    manager.change(UNTESTED, ExtensionState.ACTIVE);
     flush();
     equal(notifications.length, 1, 'Suppress a warning already seen at startup');
     layoutManager._startingUp = false;
     for (let i = 0; i < 2; i++) {
-        manager.change(BLUR, ExtensionState.INACTIVE, false);
-        assert(manager.enableExtension(BLUR), 'Untested extension enables normally');
-        manager.change(BLUR, ExtensionState.ACTIVE);
-        manager.change(BLUR, ExtensionState.ACTIVE);
+        manager.change(UNTESTED, ExtensionState.INACTIVE, false);
+        assert(manager.enableExtension(UNTESTED), 'Untested extension enables normally');
+        manager.change(UNTESTED, ExtensionState.ACTIVE);
+        manager.change(UNTESTED, ExtensionState.ACTIVE);
         flush();
     }
     equal(notifications.map(({title, urgency}) => [title, urgency]),
-        Array.from({length: 3}, () => ["Blur my Shell hasn't been tested with Andromeda", 1]),
+        Array.from({length: 3}, () => ["Just Perfection hasn't been tested with Andromeda", 1]),
         'E warns once per user enable at normal urgency');
     equal(settings.writes, [WARNINGS_SHOWN], 'Do not rewrite extension-warnings-shown');
     equal(manager.disables, [], 'Untested extensions stay on');
@@ -779,19 +1349,19 @@ async function settle() {
 
 {
     const {feature, manager, settings, notifications, flush} = fixture();
-    manager.add(BLUR);
+    manager.add(UNTESTED);
     const warningWrites = [];
     settings.connectObject(`changed::${WARNINGS_SHOWN}`, () => warningWrites.push(notifications.length), settings);
     feature.enable();
-    manager.change(BLUR, ExtensionState.ACTIVE);
+    manager.change(UNTESTED, ExtensionState.ACTIVE);
     feature.disable();
     equal(settings.get_strv(WARNINGS_SHOWN), [], 'Saving a queued warning does not record it as shown');
     equal(notifications.length, 0, 'Disable saves the warning for replay');
-    manager.change(BLUR, ExtensionState.INACTIVE, false);
+    manager.change(UNTESTED, ExtensionState.INACTIVE, false);
     feature.enable();
     flush();
-    equal(notifications.map(({title}) => title), [`${BLUR} hasn't been tested with Andromeda`], 'Replay the saved warning');
-    equal(settings.get_strv(WARNINGS_SHOWN), [BLUR], 'Record the warning on replay');
+    equal(notifications.map(({title}) => title), [`${UNTESTED} hasn't been tested with Andromeda`], 'Replay the saved warning');
+    equal(settings.get_strv(WARNINGS_SHOWN), [UNTESTED], 'Record the warning on replay');
     equal(warningWrites, [1], 'Record the replayed warning after adding it to the tray');
     feature.disable();
 }
@@ -1204,14 +1774,14 @@ async function settle() {
     };
     const authorize = (action, request, options) => checkPolkitAction(action, request, {...options, bus: authority});
     const Pages = new Function('Adw', 'Gtk', 'Gio', 'Config', 'GalaxyView', 'checkPolkitAction', 'DEVELOPER_MODE_ACTION',
-        'ALLOWED_EXTENSIONS', 'DEVELOPER_MODE_KEY', 'UpdatesPreferences', 'PublishPreferences', 'PromotionPreferences', 'createClockPicker',
-        'resetAndromedaSettings', `${source('prefsPages.js')}\nreturn PreferencesPages;`)(Adw, Gtk, Gio,
+        'ALLOWED_EXTENSIONS', 'DEVELOPER_MODE_KEY', 'UpdatesPreferences', 'FirmwarePreferences', 'PublishPreferences', 'createClockPicker',
+        'resetAndromedaSettings', 'bootAnimationStatus', `${source('prefsPages.js')}\nreturn PreferencesPages;`)(Adw, Gtk, Gio,
         {PACKAGE_VERSION: '51'}, Widget, authorize, DEVELOPER_MODE_ACTION, ALLOWED_EXTENSIONS, DEVELOPER_MODE,
         class { group = new Widget({title: 'Updates'}); },
+        class { group = new Widget({title: '', visible: false}); },
         class { group = new Widget({title: 'Publish update', visible: false}); },
-        class { group = new Widget({title: 'Dev', visible: false}); },
         () => ({faces: new Widget(), chips: new Widget(), tone: new Widget(), destroy() {}}),
-        target => resets.push(target));
+        target => resets.push(target), () => ({available: false}));
     const resets = [];
     const pages = new Pages({metadata: {version: 1}});
     pages._settings = settings;
@@ -1222,8 +1792,8 @@ async function settle() {
     const about = pages._createAboutPage();
     const lock = pages._createLockPage(settings);
     equal(about.children.map(({title}) => title),
-        ['', 'Updates', 'Dev', 'Details', 'Credits', 'Developer', 'Publish update', 'Reset and uninstall'],
-        'About puts Updates above Details, Publish update below Developer and Reset and uninstall last');
+        ['', 'Updates', '', 'Details', 'Developer', 'Publish update', 'Reset and uninstall'],
+        'About puts the firmware group between Updates and Details and retains the developer sections');
     equal(about.children.at(-1).children.map(({title}) => title),
         ['Run setup again', 'Reset all settings', 'Uninstall Andromeda'], 'Uninstall is the last About row');
     equal(lock.children.at(-1).title, 'Startup', 'Lock & Login no longer ends with Uninstall');

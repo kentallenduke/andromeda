@@ -28,3 +28,21 @@ Capture `journalctl -b -o cat /usr/bin/gnome-shell` and the rpm-ostree transacti
 Evaluate the deferred Plymouth experiment in a separate snapshot if it is revisited. The
 [research procedure](../atomic-systems.md#boot-animation-without-slower-os-updates) covers the
 initramfs plugins and fonts, `/etc` tracking, and boot, shutdown and staged-update behavior.
+
+## VM results (2026-12-14/15, Claude)
+
+- **Silverblue 45** (GNOME 51.2, SELinux enforcing): the README install layered public 1-36; setup worked (Glint got
+  Flathub Chromium, Phone Link on). 1-36 left an empty login screen after sign-out (GNOME 51.2's getter-only `_user`,
+  fixed on master 087588f6a, in v44). Update to 1-44 was one `rpm-ostree uninstall andromeda --install=` transaction.
+  README uninstall then `sudo rpm-ostree uninstall andromeda` returned stock GDM with no Andromeda files.
+- **Bazzite 45 GNOME** (51.1, image 45.20261207): install, setup, login screen and desktop work. Bazzite's default
+  extensions are handled by spec 77 Rev 5/5b/5c. Rev 5c fixed a v44 bug: Bazzite lists GSConnect before Andromeda, so
+  GSConnect's service kept port 1716 until the next login. Uninstall with v44 (coordinator): clean, and the guard
+  turned the 7 extensions it had disabled back on. Run the in-session uninstall from the desktop session (or
+  `systemd-run --user --pty`): over plain SSH the login-screen restore fails with polkit "Not authorized".
+- **Step 6, upgrade/rebase with v44 layered:** stable had no newer image, so the test rebased to
+  `bazzite-gnome:testing` (testing-45.20261214.2, 178 upgraded, 206 removed, 4 added). The layered package carried over
+  with no dependency problem; after restart the Andromeda login screen, desktop and Phone Link worked with no Shell
+  errors or failed units. `rpm-ostree rollback` back to stable worked the same. Still open: a base with a newer GNOME
+  than `shell-version` lists (both images were GNOME 51.1), and a major Fedora rebase (no Fedora 46 images yet).
+- Not tested on either: display scales and Large Text, sounds, Wi-Fi Direct, daily wallpapers, multiple users.

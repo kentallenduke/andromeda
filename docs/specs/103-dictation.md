@@ -57,7 +57,7 @@ can't see Escape. The hold uses a modal grab, like stock `ui/switcherPopup.js`.
    - Start one 2 s deadline with the first safety check. It covers waiting for the shortcut's modifiers, IM focus,
      and the IM commit.
    - Wait up to 300 ms in 16 ms steps for `Main.inputMethod.currentFocus` using `waitForImFocus` in
-     `lib/insertText.js`, off by default for Quick Insert. If IM focus hasn't returned within 300 ms or the 2 s
+     `lib/insertText.js`, which Quick Insert also uses (2026-12-14). If IM focus hasn't returned within 300 ms or the 2 s
      deadline expires at any point, copy the text and show the paste hint.
    - Before committing through the IM, check that the original window is focused, `Main.modalCount === 0`, and
      Super, Alt, Ctrl and Shift are all released. Dictation opts into `waitForSafeInput` to retry those checks
@@ -349,3 +349,11 @@ lifts two items from Rev 2 G: "no setup card" and "no What's-new card" while Exp
   visible while Dictation is off and links to its settings.
 - Everything else in G stands: no top-bar, Quick Settings or app-drawer mic, no caret tip, no repeated tips, and
   Drop-in never turns Dictation on.
+
+## Rev (2026-12-11): the engine install keeps pip's downloads out of /tmp
+/tmp is RAM on Fedora. pip unpacks its wheels there (57 MB for openvino alone) and leaves them when it is killed, which
+happens when an install is canceled or the Shell quits; 780 MB had piled up on 2026-12-11. The helper now gives pip a
+`TMPDIR` inside the engine's own folder on disk. It is removed after a successful install, and with the whole folder
+after a failed or interrupted one.
+
+## Rev 4 (2026-12-11): the pill re-centers when its text settles to a different width on the first show at a fractional scale.

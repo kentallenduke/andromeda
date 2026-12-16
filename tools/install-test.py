@@ -23,6 +23,10 @@ from unittest.mock import patch
 
 INSTALLER = Path(__file__).resolve().parents[1] / 'install.sh'
 INSTALL_COMMAND = ['flock', '/run/andromeda-install.lock', 'meson', 'install', '-C', 'build']
+MALLOC_INSTALLER = Path('packaging/install-malloc-drop-in.py')
+USER_UNITS = '/usr/lib/systemd/user'
+MALLOC_DROP_IN = Path('org.gnome.Shell@.service.d/50-andromeda-malloc.conf')
+MALLOC_SOURCE = Path('data/systemd/user') / MALLOC_DROP_IN
 PACKAGE_COMMANDS = {
     'dnf': [
         'dnf install -y meson glib2-devel python3 gjs cargo rust gcc python3-cairo python3-gobject librsvg2 '
@@ -39,6 +43,8 @@ PACKAGE_COMMANDS = {
         'apt-get update',
         'apt-get install -y meson libglib2.0-bin python3 gjs cargo rustc gcc python3-cairo python3-gi python3-gi-cairo gir1.2-rsvg-2.0 '
         'python3-numpy python3-pil gstreamer1.0-plugins-good gstreamer1.0-pipewire git curl iw nftables',
+        'apt-get install -y flatpak',
+        'apt-get install -y fonts-adwaita-sans',
     ],
 }
 SYSTEM_METADATA = '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json'
@@ -50,6 +56,7 @@ RPM_NAME = 'andromeda-1-36.fc45.x86_64.rpm'
 RPM_CONTENTS = b'test rpm contents\n'
 RPM_RESTART = 'Restart your computer to apply the Andromeda RPM.\n'
 WALLPAPER = "'file:///usr/share/backgrounds/andromeda/andromeda-outline.xml'"
+SHELL_VERSION_COMMAND = ['gnome-shell', '--version']
 FIRST_INSTALL_ENDING = 'Log out and log back in. Andromeda will ask you to finish setting it up.'
 UPDATE_ENDING = 'Log out and log back in to finish updating Andromeda.'
 ENABLE_WARNING = 'Could not turn on Andromeda. Turn it on in the Extensions app after you log back in.'
@@ -61,12 +68,27 @@ SETTINGS = [
 
 
 class InstallManifestTest(unittest.TestCase):
+    def test_staged_allocator_drop_in(self):
+        source = INSTALLER.parent
+        with TemporaryDirectory(prefix='andromeda-malloc-stage-') as temporary:
+            target = Path(temporary) / USER_UNITS.lstrip('/') / MALLOC_DROP_IN
+            command = [sys.executable, '-I', source / MALLOC_INSTALLER]
+            env = {**os.environ, 'DESTDIR': temporary}
+            subprocess.run(command, check=True, env=env, capture_output=True)
+            self.assertEqual(target.read_bytes(), (source / MALLOC_SOURCE).read_bytes())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+            target.write_text('# Local allocator settings\n')
+            subprocess.run(command, check=True, env=env, capture_output=True)
+            self.assertEqual(target.read_text(), '# Local allocator settings\n')
+
     def test_rpm_release_tracks_metadata_version(self):
         root = INSTALLER.parent
         metadata = json.loads((root / 'metadata.json').read_text())
         rpm_spec = (root / 'packaging/andromeda.spec').read_text()
         self.assertRegex(rpm_spec, r'(?m)^Version:\s+1$')
         self.assertRegex(rpm_spec, rf'(?m)^Release:\s+{metadata["version"]}%\{{\?dist\}}$')
+        self.assertEqual(metadata['shell-version'], ['51'])
+        self.assertRegex(rpm_spec, r'(?m)^Requires:\s+gnome-shell >= 51$')
 
     def test_direct_install_and_firefox_ownership(self):
         script = INSTALLER.with_name('packaging') / 'install-manifest.py'
@@ -153,28 +175,41 @@ class InstallManifestTest(unittest.TestCase):
             info = root / 'meson-info/intro-installed.json'
             connect = root / 'org.gnome.Andromeda.Connect.service'
             stash = root / 'capgaddkbamplhgooopknikmbilgjdgd.json'
+            retired = root / 'andromeda-promote.timer'
+            unowned = root / 'andromeda-promote.service'
+            extension = root / 'andromeda@kent'
+            module = extension / 'lib/promotionPreferences.js'
+            module.parent.mkdir(parents=True)
             removed = root / 'andromeda-removed'
             unrelated = root / 'unrelated'
-            for path in (connect, removed, unrelated):
+            for path in (connect, retired, unowned, removed, unrelated, module):
                 path.touch()
             stash.symlink_to(root / 'missing-target')
             (root / 'linked').symlink_to(root, target_is_directory=True)
             manifest = helper / 'install-manifest.json'
 
-            def write(destinations):
+            def write(destinations, *, retire=()):
                 info.write_text(json.dumps({path.name: str(path) for path in destinations}))
                 with patch.dict(firefox, {'open_directory': lambda path, **opts:
                                          open_directory(path, create=opts.get('create', True))}):
-                    write_manifest(root, helper, [], [], None, owner=os.geteuid())
+                    write_manifest(root, helper, [], [extension], None, retired=retire, owner=os.geteuid())
                 return json.loads(manifest.read_text())
 
-            previous = write([connect, stash, removed])
+            destinations = [connect, stash, removed, retired, module]
+            write(destinations)
+            previous = write(destinations, retire=[str(module)])
+            self.assertIn(str(module), previous['files'])
+            self.assertTrue(module.exists())
             removed.unlink()
             previous['files'] += [str(unrelated), connect.name, f'/{connect}',
                                   f'{root}/./{connect.name}', str(root / 'linked' / connect.name), None]
             manifest.write_text(json.dumps(previous))
 
-            self.assertEqual(write([])['files'], sorted(map(str, (connect, stash))))
+            self.assertEqual(write([], retire=list(map(str, (retired, unowned, module))))['files'],
+                             sorted(map(str, (connect, stash))))
+            self.assertFalse(retired.exists())
+            self.assertFalse(module.exists())
+            self.assertTrue(unowned.exists())
             connect.unlink()
             self.assertEqual(write([])['files'], [str(stash)])
 
@@ -242,7 +277,13 @@ metadata = Path(os.environ['TEST_SYSTEM_METADATA'])
 with open(os.environ['TEST_CALLS'], 'a') as log:
     print(json.dumps([name, *args]), file=log)
 
-if name == 'sudo':
+if name == 'gnome-shell':
+    assert args == ['--version'], args
+    print(os.environ.get('TEST_SHELL_VERSION', 'GNOME Shell 51.2'))
+    sys.exit(int(os.environ.get('TEST_SHELL_VERSION_STATUS', '0')))
+elif os.environ.get('TEST_CHECKOUT'):
+    assert name in ('sudo', 'vendor-connect.sh', 'meson'), name
+elif name == 'sudo':
     if args[0] in ('flock', 'dnf', 'pacman', 'apt-get', 'rpm-ostree'):
         os.execvp(args[0], args)
     assert args[0] in ('chown', 'udevadm'), args
@@ -291,7 +332,8 @@ elif name == 'meson':
             sound.parent.mkdir(parents=True, exist_ok=True)
             sound.write_text('[Sound Theme]\n')
     else:
-        assert args in (['setup', 'build', '--prefix=/usr'], ['compile', '-C', 'build']), args
+        assert args in (['setup', 'build', '--prefix=/usr', '-Dsystem-malloc-drop-in=false'],
+                        ['compile', '-C', 'build']), args
         if args[0] == 'compile' and 'TEST_COMPILE_STATUS' in os.environ:
             print(r'  [1/3] Generating \cursors', end='', flush=True)
             time.sleep(0.25)
@@ -336,8 +378,10 @@ elif name == 'gnome-extensions':
 elif name == 'gjs':
     assert os.isatty(0), 'The CLI must read account answers from the terminal'
     assert os.getpid() == os.getsid(0), 'The CLI must replace the installer as session leader'
+elif name == 'systemctl':
+    assert args in (['--user', 'daemon-reload'], ['--user', 'try-restart', 'andromeda-connectd.service']), args
 else:
-    assert name in ('git', 'systemctl'), name
+    assert name == 'git', name
 '''
 
 
@@ -358,9 +402,23 @@ class InstallWallpaperTest(unittest.TestCase):
                                   .replace(SOUND_INDEX, '"$TEST_SOUND_INDEX"')
                                   .replace('/run/ostree-booted', '"$TEST_OSTREE_BOOTED"')
                                   .replace('/usr/share/andromeda/packaged-rpm', '"$TEST_RPM_MARKER"')
+                                  .replace('/usr/share/plymouth/themes/spinner', '"$TEST_PLYMOUTH_SPINNER"')
+                                  .replace('/usr/lib64/plymouth/two-step.so', '"$TEST_PLYMOUTH_PLUGIN"')
+                                  .replace('/usr/lib/plymouth/two-step.so', '"$TEST_PLYMOUTH_PLUGIN"')
+                                  .replace('/usr/lib/x86_64-linux-gnu/plymouth/two-step.so', '"$TEST_PLYMOUTH_X86_PLUGIN"')
+                                  .replace('/usr/lib/aarch64-linux-gnu/plymouth/two-step.so', '"$TEST_PLYMOUTH_ARM_PLUGIN"')
+                                  .replace('/usr/sbin/plymouth-set-default-theme', '"$TEST_PLYMOUTH_SBIN"')
+                                  .replace('/usr/bin/plymouth-set-default-theme', '"$TEST_PLYMOUTH_BIN"')
+                                  .replace('/usr/sbin/update-alternatives', '"$TEST_ROOT/sbin/update-alternatives"')
+                                  .replace('/usr/bin/update-alternatives', '"$TEST_ROOT/usr-bin/update-alternatives"')
+                                  .replace('/usr/sbin/update-initramfs', '"$TEST_ROOT/sbin/update-initramfs"')
+                                  .replace('/usr/bin/update-initramfs', '"$TEST_ROOT/usr-bin/update-initramfs"')
                                   .replace('/etc/os-release', '"$TEST_OS_RELEASE"'))
         self.ostree_booted = self.root / 'ostree-booted'
         self.rpm_marker = self.root / 'packaged-rpm'
+        self.user_units = self.root / 'systemd-user'
+        self.user_units.mkdir()
+        (self.user_units / 'org.gnome.Shell@.service').touch()
         self.os_release = self.root / 'os-release'
         self.slideshow = self.root / 'system/andromeda-outline.xml'
         self.sound_index = self.root / 'system/sounds/andromeda-os/index.theme'
@@ -371,6 +429,14 @@ class InstallWallpaperTest(unittest.TestCase):
         for directory in (source / '.git', source / 'tools'):
             directory.mkdir(parents=True)
         (source / 'metadata.json').write_text('{"version-name": "test"}')
+        for relative in (MALLOC_INSTALLER, MALLOC_SOURCE, Path('packaging/firefox-policy.py')):
+            target = source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            contents = (INSTALLER.parent / relative).read_text()
+            if relative == MALLOC_INSTALLER:
+                contents = contents.replace(USER_UNITS, str(self.user_units)).replace(
+                    '/usr/share/andromeda/packaged-rpm', str(self.rpm_marker))
+            target.write_text(contents)
         vendor = source / 'tools/vendor-connect.sh'
         vendor.write_text('#!/bin/sh\nexit 0\n')
         vendor.chmod(0o755)
@@ -380,7 +446,7 @@ class InstallWallpaperTest(unittest.TestCase):
         stub.write_text(STUB)
         stub.chmod(0o755)
         for name in ('sudo', 'flock', 'meson', 'gsettings', 'gdbus', 'findmnt', 'git', 'gjs',
-                     'systemctl', 'gnome-extensions', 'curl', 'uname'):
+                     'systemctl', 'gnome-extensions', 'gnome-shell', 'curl', 'uname'):
             (self.bin / name).symlink_to(stub.name)
         for name in ('bash', 'python3', 'mkdir', 'touch', 'rm', 'cat', 'id', 'ps', 'mktemp'):
             (self.bin / name).symlink_to(shutil.which(name))
@@ -391,7 +457,14 @@ class InstallWallpaperTest(unittest.TestCase):
                 'XDG_SESSION_TYPE': 'wayland', 'TEST_CALLS': str(self.calls), 'TEST_SYSTEM_METADATA': str(self.metadata),
                 'TEST_SLIDESHOW': str(self.slideshow), 'TEST_SOUND_INDEX': str(self.sound_index),
                 'TEST_OSTREE_BOOTED': str(self.ostree_booted), 'TEST_RPM_MARKER': str(self.rpm_marker),
-                'TEST_OS_RELEASE': str(self.os_release), **environment}
+                'TEST_OS_RELEASE': str(self.os_release),
+                'TEST_ROOT': str(self.root),
+                'TEST_PLYMOUTH_SPINNER': str(self.root / 'spinner'), 'TEST_PLYMOUTH_PLUGIN': str(self.root / 'two-step.so'),
+                'TEST_PLYMOUTH_X86_PLUGIN': str(self.root / 'x86-two-step.so'),
+                'TEST_PLYMOUTH_ARM_PLUGIN': str(self.root / 'arm-two-step.so'),
+                'TEST_PLYMOUTH_SBIN': str(self.root / 'sbin/plymouth-set-default-theme'),
+                'TEST_PLYMOUTH_BIN': str(self.root / 'usr-bin/plymouth-set-default-theme'),
+                **environment}
 
     def run_installer(self, *args, status=0, **environment):
         self.calls.unlink(missing_ok=True)
@@ -419,7 +492,8 @@ class InstallWallpaperTest(unittest.TestCase):
     def test_atomic_installs_the_matching_rpm(self):
         result = self.atomic_install((RPM_NAME, 'andromeda-debuginfo-1-36.fc45.x86_64.rpm',
                                       'andromeda-1-36.fc44.x86_64.rpm'))
-        _, api, download, privileged, transaction, *_ = self.commands()
+        shell, _, api, download, privileged, transaction, *_ = self.commands()
+        self.assertEqual(shell, SHELL_VERSION_COMMAND)
         self.assertEqual((api[7], download[7]), (LATEST_RELEASE, DOWNLOAD_ROOT + RPM_NAME))
         file = Path(download[-1])
         self.assertEqual(file.name, RPM_NAME)
@@ -433,7 +507,7 @@ class InstallWallpaperTest(unittest.TestCase):
     def test_atomic_replaces_the_layered_package_without_an_optional_digest(self):
         self.rpm_marker.touch()
         self.assertEqual(self.atomic_install(digest=None).stdout, RPM_RESTART)
-        _, _, download, privileged, transaction = self.commands()
+        _, _, _, download, privileged, transaction = self.commands()
         self.assertEqual(transaction, ['rpm-ostree', 'uninstall', 'andromeda', f'--install={download[-1]}'])
         self.assertEqual(privileged, ['sudo', *transaction])
 
@@ -443,21 +517,21 @@ class InstallWallpaperTest(unittest.TestCase):
             with self.subTest(names=names):
                 result = self.atomic_install(names, status=1)
                 self.assertEqual(result.stderr, 'The latest Andromeda release has no single RPM for Fedora 45 on x86_64.\n')
-                self.assertEqual([command[0] for command in self.commands()], ['uname', 'curl'])
+                self.assertEqual([command[0] for command in self.commands()], ['gnome-shell', 'uname', 'curl'])
                 (self.bin / 'rpm-ostree').unlink()
         result = self.atomic_install(status=1, TEST_ARCH='aarch64')
         self.assertEqual(result.stderr, 'The latest Andromeda release has no single RPM for Fedora 45 on aarch64.\n')
-        self.assertEqual([command[0] for command in self.commands()], ['uname'])
+        self.assertEqual([command[0] for command in self.commands()], ['gnome-shell', 'uname'])
 
     def test_atomic_refuses_a_digest_mismatch(self):
         result = self.atomic_install(digest='0' * 64, status=1)
         self.assertEqual(result.stderr, 'The downloaded Andromeda RPM does not match the SHA-256 digest from GitHub.\n')
-        self.assertEqual([command[0] for command in self.commands()], ['uname', 'curl', 'curl'])
+        self.assertEqual([command[0] for command in self.commands()], ['gnome-shell', 'uname', 'curl', 'curl'])
 
     def test_atomic_refuses_a_failed_download(self):
         result = self.atomic_install(status=1, TEST_DOWNLOAD_FAIL='1')
         self.assertEqual(result.stderr, 'Could not download the Andromeda RPM from GitHub.\n')
-        self.assertEqual([command[0] for command in self.commands()], ['uname', 'curl', 'curl'])
+        self.assertEqual([command[0] for command in self.commands()], ['gnome-shell', 'uname', 'curl', 'curl'])
 
     def test_read_only_usr_and_rpm_ostree_without_boot_marker_keep_the_old_refusal(self):
         expected = 'This installer writes to /usr, which is read-only on atomic systems such as Silverblue and Bazzite.\n'
@@ -549,7 +623,55 @@ class InstallWallpaperTest(unittest.TestCase):
         package_calls = [call for call in calls if call[0] in PACKAGE_COMMANDS or
                          (call[0] == 'sudo' and call[1] in PACKAGE_COMMANDS)]
         self.assertEqual(package_calls, expected_calls)
-        self.assertEqual(calls[1:1 + len(package_calls)], package_calls)
+        self.assertEqual(calls[:1], [SHELL_VERSION_COMMAND])
+        self.assertEqual(calls[2:2 + len(package_calls)], package_calls)
+
+    def assert_version_block(self, result, version, commands):
+        self.assertEqual(result.stderr, f'Andromeda needs GNOME 51 or later. This system has GNOME {version}.\n')
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(self.commands() if self.calls.exists() else [], commands)
+        self.assertFalse(self.metadata.exists())
+
+    def test_gnome_50_stops_each_install_path_before_changes(self):
+        old = {'TEST_SHELL_VERSION': 'GNOME Shell 50.7'}
+        for name in PACKAGE_COMMANDS:
+            with self.subTest(manager=name):
+                self.set_package_managers(name)
+                self.assert_version_block(self.run_installer(status=1, **old), '50.7', [SHELL_VERSION_COMMAND])
+        for option in ('--skip-deps', '--build-only', '--dry-run'):
+            with self.subTest(option=option):
+                self.assert_version_block(self.run_installer(option, status=1, **old), '50.7', [SHELL_VERSION_COMMAND])
+        self.assert_version_block(self.atomic_install(status=1, **old), '50.7', [SHELL_VERSION_COMMAND])
+
+    def test_readme_checkout_checks_gnome_before_installing_or_building(self):
+        readme = (INSTALLER.parent / 'README.md').read_text()
+        commands = readme.split('### From a checkout\n', 1)[1].split('```sh\n', 1)[1].split('```', 1)[0]
+        vendor = self.root / 'tools/vendor-connect.sh'
+        vendor.parent.mkdir()
+        vendor.symlink_to(self.bin / 'stub')
+        for version, status in (('50.7', 1), ('51.0', 0)):
+            with self.subTest(version=version):
+                self.calls.unlink(missing_ok=True)
+                result = subprocess.run(['bash', '-c', commands], cwd=self.root, capture_output=True, text=True,
+                                        env=self.install_environment(TEST_CHECKOUT='1',
+                                                                     TEST_SHELL_VERSION=f'GNOME Shell {version}'))
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                if status:
+                    self.assert_version_block(result, version, [SHELL_VERSION_COMMAND])
+                else:
+                    self.assertEqual([call[0] for call in self.commands()],
+                                     ['gnome-shell', 'sudo', 'vendor-connect.sh', 'meson', 'sudo'])
+
+    def test_unknown_shell_is_blocked_and_gnome_52_installs(self):
+        for output, status in (('GNOME Shell development', '0'), ('GNOME Shell 51.2', '1'), ('', '0')):
+            with self.subTest(output=output, status=status):
+                result = self.install(status=1, TEST_SHELL_VERSION=output, TEST_SHELL_VERSION_STATUS=status)
+                self.assert_version_block(result, 'unknown', [SHELL_VERSION_COMMAND])
+        (self.bin / 'gnome-shell').unlink()
+        self.assert_version_block(self.install(status=1), 'unknown', [])
+        (self.bin / 'gnome-shell').symlink_to('stub')
+        self.install(TEST_SHELL_VERSION='GNOME Shell 52.0')
+        self.assertIn(['sudo', *INSTALL_COMMAND], self.commands())
 
     def test_package_manager_order_and_commands(self):
         managers = list(PACKAGE_COMMANDS)
@@ -567,16 +689,17 @@ class InstallWallpaperTest(unittest.TestCase):
                 self.run_installer(status=7, TEST_PACKAGE_FAIL='meson')
                 required = commands[:2] if name == 'apt-get' else commands[:1]
                 self.assert_package_commands(required)
-                self.assertEqual(len(self.commands()), 1 + len(required) * 2)
+                self.assertEqual(len(self.commands()), 2 + len(required) * 2)
 
     def test_failed_apt_update_stops_install(self):
         self.set_package_managers('apt-get')
         self.run_installer(status=7, TEST_PACKAGE_FAIL='update')
         self.assert_package_commands(['apt-get update'])
-        self.assertEqual(len(self.commands()), 3)
+        self.assertEqual(len(self.commands()), 4)
 
     def test_failed_optional_package_warns_and_continues(self):
-        for name, package in (('dnf', 'python3-openvino'), ('pacman', 'ddcutil')):
+        for name, package in (('dnf', 'python3-openvino'), ('pacman', 'ddcutil'), ('apt-get', 'flatpak'),
+                              ('apt-get', 'fonts-adwaita-sans')):
             with self.subTest(manager=name):
                 self.set_package_managers(name)
                 result = self.run_installer(TEST_PACKAGE_FAIL=package)
@@ -589,7 +712,7 @@ class InstallWallpaperTest(unittest.TestCase):
         packages = PACKAGE_COMMANDS['dnf'][0].removeprefix('dnf install -y ')
         self.assertEqual(result.stderr, 'Install these packages, then rerun with --skip-deps.\n'
                          f'{packages}\nOptional packages: python3-openvino ddcutil\n')
-        self.assertEqual(self.commands(), [['findmnt', '-n', '-o', 'OPTIONS', '-T', '/usr']])
+        self.assertEqual(self.commands(), [SHELL_VERSION_COMMAND, ['findmnt', '-n', '-o', 'OPTIONS', '-T', '/usr']])
 
     def test_skip_deps_bypasses_package_managers(self):
         self.set_package_managers(*PACKAGE_COMMANDS)
@@ -598,7 +721,7 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertIn(['sudo', *INSTALL_COMMAND], self.commands())
 
     def test_uninstall_rejects_install_options(self):
-        for option in ('--build-only', '--skip-deps'):
+        for option in ('--build-only', '--skip-deps', '--check-version'):
             with self.subTest(option=option):
                 result = self.run_installer('--uninstall', option, status=2)
                 self.assertIn('cannot be combined', result.stderr)
@@ -617,8 +740,10 @@ class InstallWallpaperTest(unittest.TestCase):
         user_cli.write_text('user CLI')
 
         # A folder without metadata does not shadow a system installation.
-        result = self.run_installer('--dry-run', '--uninstall', XDG_DATA_HOME=str(data))
+        result = self.run_installer('--dry-run', '--uninstall', XDG_DATA_HOME=str(data),
+                                    TEST_SHELL_VERSION='GNOME Shell 50.7')
         self.assertEqual(result.stdout, f'gjs -m {cli} </dev/tty\n')
+        self.assertEqual([call[0] for call in self.commands()], ['gdbus'])
         (user / 'metadata.json').write_text('{}')
         result = self.run_installer('--dry-run', '--uninstall', XDG_DATA_HOME=str(data))
         self.assertEqual(result.stdout, f'gjs -m {user_cli} </dev/tty\n')
@@ -668,6 +793,53 @@ class InstallWallpaperTest(unittest.TestCase):
                 self.run_installer_pty('--uninstall', queued_input=b'n\nstale', uninstall_answer=b'yEs\n',
                                        redirect_stdout=redirect_stdout)
                 self.assertEqual(self.commands()[-1], ['gjs', '-m', str(cli), *flags])
+
+    def test_uninstall_confirmation_only_mentions_available_boot_animation(self):
+        self.metadata.parent.mkdir()
+        self.metadata.write_text('{}')
+        self.metadata.with_name('uninstall-cli.js').touch()
+        (self.root / 'spinner').mkdir()
+        (self.root / 'two-step.so').touch()
+        for distro, directory, available in (('ubuntu', self.bin, False), ('arch', self.bin, False),
+                                              ('cachyos', self.bin, True), ('fedora', self.bin, True),
+                                              ('fedora', self.root / 'sbin', True),
+                                              ('fedora', self.root / 'usr-bin', True), ('fedora', None, False)):
+            with self.subTest(distro=distro, directory=directory):
+                self.os_release.write_text(f'ID={distro}\n')
+                if directory is not None:
+                    directory.mkdir(exist_ok=True)
+                    tool = directory / 'plymouth-set-default-theme'
+                    tool.symlink_to(self.bin / 'stub')
+                output = self.run_installer_pty('--uninstall', status=1, uninstall_answer=b'n\n')
+                if directory is not None:
+                    tool.unlink()
+                self.assertIn('the login screen and boot animation' if available else 'the stock GNOME login screen', output)
+                self.assertEqual('boot animation' in output, available)
+
+    def test_ubuntu_uninstall_confirmation_checks_boot_animation(self):
+        self.metadata.parent.mkdir()
+        self.metadata.write_text('{}')
+        self.metadata.with_name('uninstall-cli.js').touch()
+        self.os_release.write_text('ID=ubuntu\n')
+        spinner = self.root / 'spinner'
+        spinner.mkdir()
+        alternatives = self.bin / 'update-alternatives'
+        initramfs = self.root / 'sbin/update-initramfs'
+        initramfs.parent.mkdir()
+        for plugin_name in ('x86-two-step.so', 'arm-two-step.so'):
+            with self.subTest(plugin=plugin_name):
+                plugin = self.root / plugin_name
+                plugin.touch()
+                alternatives.symlink_to(self.bin / 'stub')
+                initramfs.symlink_to(self.bin / 'stub')
+                output = self.run_installer_pty('--uninstall', status=1, uninstall_answer=b'n\n')
+                self.assertIn('the login screen and boot animation', output)
+                initramfs.unlink()
+                output = self.run_installer_pty('--uninstall', status=1, uninstall_answer=b'n\n')
+                self.assertIn('the stock GNOME login screen', output)
+                self.assertNotIn('boot animation', output)
+                alternatives.unlink()
+                plugin.unlink()
 
     def test_first_install_and_repeat(self):
         result = self.install()
@@ -752,7 +924,7 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertIn('gsettings get org.gnome.shell disable-user-extensions', lines)
         self.assertEqual(lines[-1], FIRST_INSTALL_ENDING)
         self.assertIn(f'touch -- {self.marker}', result.stdout)
-        self.assertEqual(self.commands(), [['findmnt', '-n', '-o', 'OPTIONS', '-T', '/usr']])
+        self.assertEqual(self.commands(), [SHELL_VERSION_COMMAND, ['findmnt', '-n', '-o', 'OPTIONS', '-T', '/usr']])
         self.assertFalse(self.metadata.exists())
         self.assertFalse(self.state.exists())
 
@@ -762,6 +934,50 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertFalse(downloads.exists())
         self.install()
         self.assertTrue((downloads / 'Swoop Share').is_dir())
+
+    def test_allocator_install_and_update(self):
+        config = self.root / 'config'
+        target = config / 'systemd/user' / MALLOC_DROP_IN
+        source = (INSTALLER.parent / MALLOC_SOURCE).read_text()
+        self.install(XDG_CONFIG_HOME=str(config))
+        self.assertEqual(target.read_text(), source)
+        self.assertIn(['systemctl', '--user', 'daemon-reload'], self.commands())
+        target.write_text(source.replace('131072', '262144'))
+        self.install(XDG_CONFIG_HOME=str(config))
+        self.assertEqual(target.read_text(), source)
+        target.write_text('[Service]\nEnvironment=MALLOC_TRIM_THRESHOLD_=524288\n')
+        self.install(XDG_CONFIG_HOME=str(config))
+        self.assertEqual(target.read_text(), '[Service]\nEnvironment=MALLOC_TRIM_THRESHOLD_=524288\n')
+
+    def test_allocator_system_drop_in_takes_precedence(self):
+        target = self.home / '.config/systemd/user' / MALLOC_DROP_IN
+        self.rpm_marker.touch()
+        self.install(XDG_CONFIG_HOME='')
+        self.assertEqual(target.read_bytes(), (INSTALLER.parent / MALLOC_SOURCE).read_bytes())
+        system_drop_in = self.user_units / MALLOC_DROP_IN
+        system_drop_in.parent.mkdir()
+        system_drop_in.write_bytes(target.read_bytes())
+        self.install()
+        self.assertFalse(target.parent.exists())
+        self.assertIn(['systemctl', '--user', 'daemon-reload'], self.commands())
+        self.rpm_marker.unlink()
+        self.install()
+        self.assertFalse(target.exists())
+
+    def test_allocator_without_user_units_is_quiet(self):
+        (self.user_units / 'org.gnome.Shell@.service').unlink()
+        (self.bin / 'systemctl').unlink()
+        result = self.install()
+        self.assertEqual(result.stderr, '')
+        self.assertFalse((self.home / '.config').exists())
+
+    def test_allocator_write_failure_warns_and_install_continues(self):
+        config = self.root / 'config'
+        config.mkdir()
+        (config / 'systemd').touch()
+        result = self.install(XDG_CONFIG_HOME=str(config))
+        self.assertRegex(result.stderr, r'\ACould not update the Andromeda GNOME Shell allocator drop-in: [^\n]+\n\Z')
+        self.assertEqual(result.stdout.splitlines()[-1], FIRST_INSTALL_ENDING)
 
     def test_reinstall_keeps_received_swoop_share_files(self):
         share = self.home / 'Downloads/Swoop Share'

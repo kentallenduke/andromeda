@@ -32,13 +32,13 @@ class Emitter {
     disconnect(signal) { this.signals.delete(signal); }
     emit(name, ...args) {
         for (const signal of [...this.signals]) {
-            if (signal.name === name)
+            if (this.signals.has(signal) && signal.name === name && !signal.blocked)
                 signal.callback(this, ...args);
         }
     }
 }
 const bindCoordinates = {SIZE: 0};
-const animationModes = {EASE_OUT_QUAD: 1, EASE_OUT_CUBIC: 2};
+const animationModes = {EASE_OUT_QUAD: 1, EASE_OUT_CUBIC: 2, STEP_END: 3};
 class BindConstraint {
     constructor(props) { Object.assign(this, props); }
 }
@@ -72,11 +72,18 @@ class Actor extends Emitter {
         }
     }
     queue_relayout() { this.relayouts = (this.relayouts ?? 0) + 1; }
-    add_child(actor) { actor.parent = this; this.children.push(actor); }
+    set(props) { Object.assign(this, props); }
+    set_size(width, height) { this.width = width; this.height = height; }
+    add_child(actor) { actor.parent = this; this.children.push(actor); this.emit('child-added', actor); }
     insert_child_above(actor, sibling) {
         this.add_child(actor);
         if (sibling)
             this.set_child_above_sibling(actor, sibling);
+    }
+    insert_child_below(actor, sibling) {
+        this.add_child(actor);
+        this.children = this.children.filter(child => child !== actor);
+        this.children.splice(this.children.indexOf(sibling), 0, actor);
     }
     set_child_above_sibling(actor, sibling) {
         this.children = this.children.filter(child => child !== actor);
@@ -109,7 +116,11 @@ const glib = {PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, SOURCE_CONTINUE: true,
         sources.set(id, {interval, deadline: now + interval, callback});
         return id;
     },
-    source_remove(id) { assert(sources.delete(id), 'only remove live sources'); }};
+    source_remove(id) { assert(sources.delete(id), 'only remove live sources'); },
+    Variant: class {
+        constructor(_type, value) { this.value = value; }
+        deepUnpack() { return this.value; }
+    }};
 function advance(ms) {
     const end = now + ms;
     while (true) {
@@ -162,6 +173,8 @@ const background = new Actor();
 stage.add_child(background);
 const uiGroup = new Actor();
 stage.add_child(uiGroup);
+const modalDialogGroup = new Actor({name: 'modalDialogGroup'});
+uiGroup.add_child(modalDialogGroup);
 const stSettings = {enable_animations: true, reducedMotion: 0};
 // Mutter keeps an inhibit count; uninhibiting below zero is a bug.
 const cursor = {inhibits: 0, calls: 0,
@@ -181,7 +194,7 @@ const pushes = [];
 const pops = [];
 const main = {
     panel: new Actor({height: 36, statusArea: {}}), wm: {_destroying: new Set()},
-    layoutManager: {_backgroundGroup: background, overviewGroup: new Actor(), uiGroup,
+    layoutManager: {_backgroundGroup: background, overviewGroup: new Actor(), uiGroup, modalDialogGroup,
         addTopChrome(actor) { uiGroup.add_child(actor); }},
     overview: {visible: false}, sessionMode: Object.assign(new Emitter(), {isGreeter: false}),
     screenShield: {_dialog: null},
@@ -205,30 +218,96 @@ const main = {
             grabs.at(-1)?.emit('notify::revoked');
     },
 };
-const State = {OPENED: 0, CLOSED: 1, FADED_OUT: 4};
+const State = {OPENED: 0, CLOSED: 1, OPENING: 2, CLOSING: 3, FADED_OUT: 4};
 class Dialog extends Emitter {
     constructor() {
         super();
         this.dialogLayout = new Actor();
+        this.dialogLayout._buttonKeys = {};
+        this.buttonLayout = {
+            get_children: () => [this.dialogLayout._buttonKeys.Escape?.button, this.bootButton].filter(Boolean),
+        };
+        this._savedKeyFocus = null;
         this.confirmed = 0;
         this.cancelled = 0;
         this.closeCalls = 0;
         this.state = State.CLOSED;
+        this.visible = false;
     }
     get _hasModal() { return !!this.grab; }
     _setState(state) { this.state = state; }
-    open() {
-        if (this.state === State.OPENED)
+    remove_transition() {}
+    hide() { this.visible = false; }
+    // As stock: open, close and the fade are no-ops from the states they lead to.
+    open(rebuild = true) {
+        if ([State.OPENED, State.OPENING].includes(this.state))
             return true;
-        this.state = State.OPENED;
+        if (rebuild)
+            this._updateButtons();
         this.grab = main.pushModal(this, {actionMode: actionModes.SYSTEM_MODAL});
-        this.cancelButton = this.cancel.bind(this);
+        const focus = this._savedKeyFocus || this.dialogLayout._buttonKeys.Escape.button;
+        assert(!focus.destroyed, 'pushModal must not focus a disposed button');
+        this.keyFocus = focus;
+        this._savedKeyFocus = null;
+        this.state = State.OPENING;
+        this.emit('notify::state');
+        this.state = State.OPENED;
+        this.visible = true;
         return true;
     }
+    OpenAsync() {
+        this._updateButtons();
+        return this.open(false);
+    }
+    _updateButtons() {
+        this.dialogLayout._buttonKeys.Escape?.button.destroy();
+        this.bootButton?.destroy();
+        this.bootButton = null;
+        const button = new Actor();
+        const action = this.cancel.bind(this);
+        button.connect('clicked', () => action());
+        this.dialogLayout._buttonKeys.Escape = {button, action};
+        this.cancelButton = () => button.emit('clicked');
+        if (this.bootOptionsAvailable) {
+            this.bootButton = this._rebootButtonAlt = new Actor();
+            this._rebootButtonAlt.connect('clicked', () => {
+                this.close(true);
+                const id = this.connect('closed', () => {
+                    this.disconnect(id);
+                    this._confirmRebootToBootLoaderMenu();
+                });
+            });
+        }
+    }
+    popModal() {
+        if (this.grab) {
+            this._savedKeyFocus = this.keyFocus;
+            main.popModal(this.grab);
+        }
+        this.grab = null;
+    }
     close() {
-        this._fadeOutDialog();
+        if ([State.CLOSED, State.CLOSING].includes(this.state))
+            return;
+        this.popModal();
+        this._savedKeyFocus = null;
+        this.state = State.CLOSING;
+        // Stock fades for OPEN_AND_CLOSE_TIME first; a test that sets `fades` finishes it itself.
+        if (!this.fades)
+            this._closeComplete();
+    }
+    _closeComplete() {
         this.state = State.CLOSED;
+        this.visible = false;
         this.emit('closed');
+    }
+    destroy() {
+        this.emit('destroy');
+        this.dialogLayout._buttonKeys.Escape?.button.destroy();
+        this.bootButton?.destroy();
+        this.signals.clear();
+        this.state = State.CLOSED;
+        this.visible = false;
     }
     Close() {
         this.closeCalls++;
@@ -242,28 +321,77 @@ class Dialog extends Emitter {
     }
     _fadeOutDialog() {
         this.faded = true;
-        if (this.grab)
-            main.popModal(this.grab);
-        this.grab = null;
+        if (![State.CLOSED, State.CLOSING, State.FADED_OUT].includes(this.state))
+            this.popModal();
     }
     _stopTimer() { this.timerStopped = true; }
-    _confirm() { this.confirmed++; }
+    get _loginManager() {
+        return {
+            setRebootToBootLoaderMenu: () => (this.bootOptions = (this.bootOptions ?? 0) + 1),
+            _proxy: {SetRebootToBootLoaderMenuAsync: async value => {
+                if (value === 60000000)
+                    this.bootOptions = (this.bootOptions ?? 0) + 1;
+                else {
+                    assert(value === 2n ** 64n - 1n, 'only the largest value takes the boot menu back');
+                    this.bootOptionsTakenBack = (this.bootOptionsTakenBack ?? 0) + 1;
+                }
+            }},
+        };
+    }
+    _confirmRebootToBootLoaderMenu() {
+        this._loginManager.setRebootToBootLoaderMenu();
+        return this._confirm('ConfirmedReboot');
+    }
+    // Stock awaits gnome-software for an offline update before it fades and sends the signal.
+    _confirm() {
+        this.confirmed++;
+        const send = () => {
+            this._fadeOutDialog();
+            this.sent = (this.sent ?? 0) + 1;
+        };
+        if (this.offlineUpdate)
+            return this.offlineUpdate.then(send);
+        send();
+    }
 }
 const errors = [];
 const path = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_child('lib/sessionExit.js');
 const source = new TextDecoder().decode(path.load_contents(null)[1]);
 const shellPid = 9000;
 let soundDuration = 1500;
-const {SessionExit, sessionExitHooks, sessionExit: sharedExit, playSessionExit} = new Function('isUserSession', 'Atk', 'Clutter', 'Gio', 'GLib', 'Meta', 'Shell',
+const {SessionExit, sessionExitHooks, sessionExit: sharedExit, playSessionExit} = new Function('isUserSession', 'Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'Meta', 'Shell',
     'St', '_', 'Main', 'ModalDialog', 'Signals', 'global', 'logError', 'soundWait', 'playLogoutSound',
     'isHiddenPlayerWindow', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {SessionExit, sessionExitHooks, sessionExit, playSessionExit};')(
-    isUserSession, {StateType: {HORIZONTAL: 0}}, {AnimationMode: animationModes, BindConstraint, BindCoordinate: bindCoordinates, Timeline},
-    {Subprocess: {new() { throw new Error('a test must never launch kill'); }}, SubprocessFlags: {NONE: 0},
+    isUserSession, {StateType: {HORIZONTAL: 0}}, {
+        AnimationMode: animationModes, BindConstraint, BindCoordinate: bindCoordinates, Timeline, KEY_Escape: 'Escape',
+    },
+    {Subprocess: {new() { throw new Error('a test must never launch kill'); }}, SubprocessFlags: {NONE: 0}, DBusCallFlags: {NONE: 0},
         Credentials: class { get_unix_pid() { return shellPid; } }},
-    glib, {WindowType: types}, {ActionMode: actionModes, WindowTracker: {get_default: () => ({get_window_app: window =>
+    glib, {
+        signal_handler_find: (button, {signalId}) => [...button.signals].find(signal => signal.name === signalId),
+        signal_handler_block: (_button, signal) => { signal.blocked = true; },
+        signal_handler_unblock: (_button, signal) => { signal.blocked = false; },
+    }, {WindowType: types}, {ActionMode: actionModes, WindowTracker: {get_default: () => ({get_window_app: window =>
         window.desktopId ? {get_id: () => window.desktopId} : null})}},
     {Widget: Actor, Settings: {get: () => stSettings}, ReducedMotion: {REDUCE: 1}}, text => text,
     main, {State}, {EventEmitter: Emitter}, shell, error => errors.push(error), () => 1600, () => soundDuration, isHiddenPlayerWindow);
+const lockSource = new TextDecoder().decode(path.get_parent().get_parent()
+    .resolve_relative_path('features/lockScreen.js').load_contents(null)[1]);
+const lockMethods = ['_syncLargeSize', 'syncProgress'].map(name =>
+    lockSource.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
+const bouncerSource = new TextDecoder().decode(path.get_parent().get_parent()
+    .resolve_relative_path('lib/bouncer.js').load_contents(null)[1]);
+const cardFunctions = ['bouncerCardGeometry', 'syncBouncerCard', 'allocateBouncer'].map(name =>
+    bouncerSource.match(new RegExp(`^export (function ${name}\\([\\s\\S]*?^})`, 'm'))[1]).join('\n');
+const {syncBouncerCard, allocateBouncer} = new Function('Clutter', 'addSoftShadow', 'addWallpaperBlur',
+    'removeSoftShadow', 'removeWallpaperBlur', `${cardFunctions}\nreturn {syncBouncerCard, allocateBouncer};`)(
+    {TextDirection: {RTL: 1}}, () => {}, () => ({}), () => {}, () => {});
+const lockFixture = exit => new Function('sessionExit', 'global', 'Main', 'St', 'AuthPrompt', 'sizeCurtain',
+    'syncBouncerCard', 'syncCurtainVeil', 'clamp', 'curtainProgress', 'NOTIFICATIONS_TRANSLATION',
+    `return class {${lockMethods}};`)(
+    exit, shell, main, {ThemeContext: {get_for_stage: () => ({scaleFactor: 1})},
+        Settings: {get: () => stSettings}, ReducedMotion: {REDUCE: 1}}, class {},
+    () => {}, syncBouncerCard, () => {}, p => p, () => ({root: 0, opacity: 0, clockOpacity: 255, upper: 0}), 0);
 const requests = [];
 const requestTimes = [];
 sessionExitHooks.launch = argv => { requests.push(argv); requestTimes.push(now); };
@@ -274,7 +402,7 @@ assert(sessionExitHooks.forceTermMs === 1500 && sessionExitHooks.forceKillMs ===
     'production force deadlines are 1.5 and three seconds');
 function createExit(animated = true, {showBlocked = false} = {}) {
     assert(!sources.size, 'previous exit has no leftover sources');
-    if (grabs.length || uiGroup.children.length)
+    if (grabs.length || uiGroup.children.some(actor => actor !== modalDialogGroup))
         throw new Error('previous exit left modal input behind');
     if (cursor.inhibits)
         throw new Error('previous exit left the cursor hidden');
@@ -472,6 +600,157 @@ for (const [animated, reduced] of [[true, false], [true, true], [false, false]])
     stSettings.reducedMotion = 0;
 }
 
+for (const [animated, reduced] of [[true, false], [true, true], [false, false]]) {
+    exit = createExit(animated);
+    main.sessionMode.isLocked = true;
+    stSettings.reducedMotion = reduced ? 1 : 0;
+    const lockDesktop = new Actor({name: 'andromeda-desktop'});
+    background.add_child(lockDesktop);
+    const dialog = main.screenShield._dialog = new Actor();
+    const lockGroup = new Actor();
+    uiGroup.add_child(lockGroup);
+    lockGroup.add_child(dialog);
+    const wallpaper = new Actor(), scrim = new Actor({opacity: 180}), mainBox = new Actor();
+    for (const actor of [wallpaper, scrim, mainBox])
+        dialog.add_child(actor);
+    dialog._stack = new Actor();
+    const synced = [];
+    dialog._adjustment = {value: 1};
+    const clock = new Actor({opacity: 245});
+    clock.set_pivot_point(0.1, 0.3);
+    const hidden = new Actor({visible: false});
+    const card = new Actor();
+    main.layoutManager.primaryMonitor = {width: 1800, height: 1000};
+    syncBouncerCard(card, main.layoutManager.primaryMonitor);
+    for (const actor of [clock, dialog._stack, card, hidden])
+        mainBox.add_child(actor);
+    dialog._setTransitionProgress = progress => {
+        synced.push([progress, mainBox.opacity, clock.opacity]);
+        clock.opacity = 100;
+    };
+    const parts = [clock, dialog._stack, card];
+    const still = [wallpaper, scrim, hidden, lockDesktop];
+    const initial = new Map([...parts, ...still, mainBox].map(actor => [actor, closeState(actor)]));
+    const confirmedAt = now;
+    promise = exit.play();
+    const scale = reduced ? 1 : 0.96;
+    assert(parts.every(actor => hasState(actor, [0, scale, scale, 0.5, 0.5]) &&
+        (animated ? closeEases(actor) : !actor.eases.length)),
+    `lock screen fades its visible parts with scale ${scale} and animations ${animated}`);
+    assert(still.every(actor => hasState(actor, initial.get(actor)) && !actor.eases.length),
+        'the lock wallpaper, scrim, hidden parts and covered desktop are untouched');
+    assert(hasState(mainBox, [0, ...initial.get(mainBox).slice(1)]) && (animated
+        ? mainBox.eases.length === 1 && mainBox.eases[0].duration === 150 && mainBox.eases[0].mode === animationModes.STEP_END
+        : !mainBox.eases.length), 'the box of lock parts hides in one step when their motion ends');
+    if (animated) {
+        const LockScreen = lockFixture(exit);
+        dialog.get_stage = () => stage;
+        dialog._promptBox = new Actor();
+        dialog._notificationsBox = new Actor();
+        const lock = Object.assign(new LockScreen(), {dialog, large: clock, _alive: true, _progress: 0.5,
+            _scrim: scrim, _veil: new Actor(), _themeContext: {scale_factor: 1}, _card: card,
+            backButton: new Actor(), signInButton: new Actor(), charging: new Actor(), lockIcon: new Actor(),
+            _syncBackdrop() {}, _syncNotifications() {}});
+        advance(75);
+        clock.opacity = 113;
+        card.opacity = 103;
+        main.layoutManager.primaryMonitor = {width: 2000, height: 1000};
+        lock._syncLargeSize();
+        assert(clock.opacity === 113, 'monitor resize preserves the current lock fade opacity');
+        assert(card.visible && card._geometry.width === 1440 && card.opacity === 103 && card.scale_x === scale,
+            'a monitor that still fits the card resizes it at the current exit opacity and scale');
+        const small = main.layoutManager.primaryMonitor = {width: 1599, height: 900};
+        lock._syncLargeSize();
+        const allocations = new Map();
+        allocateBouncer({visible: false, get_text_direction: () => 0}, null, small.width, small.height, 1,
+            (actor, ...box) => allocations.set(actor, box), null, card);
+        assert(!card.visible && !card._geometry && !allocations.has(card) && card.opacity === 103 && card.scale_x === scale,
+            'crossing the size threshold hides the card without reallocating it as a sheet or interrupting the exit fade');
+        advance(74);
+        assert(!exit.phases.length, 'lock screen waits for its parts to leave');
+        advance(101);
+    }
+    assert(exit.phases[0].at === confirmedAt + (animated ? 150 : 0), 'lock screen starts step two after the motion');
+    const cover = exit._cover._covers.get(lockGroup);
+    assert(exit._cover._covers.size === 2 && cover.get_parent() === uiGroup &&
+        cover.width === stage.width && cover.height === stage.height && cover.opacity === (animated ? 0 : 255),
+    'one stage-sized cover sits in the shell group for the lock exit');
+    // Authentication can send the page back to the clock while the exit runs.
+    dialog._adjustment.value = 0;
+    exit.restore();
+    assert(JSON.stringify(synced) === JSON.stringify([[0, 255, 245]]) && clock.opacity === 100,
+        'restore lets the lock screen set its current page, after the saved values');
+    clock.opacity = 245;
+    assert(!await promise && cover.destroyed && [...initial].every(([actor, state]) =>
+        hasState(actor, state) && !actor.signals.size), 'restore brings the lock screen back');
+    exit.restore();
+    assert(synced.length === 1, 'a restore without an exit leaves the lock screen alone');
+    lockGroup.destroy();
+    lockDesktop.destroy();
+    main.screenShield._dialog = null;
+    main.sessionMode.isLocked = false;
+    stSettings.reducedMotion = 0;
+}
+
+{
+    exit = createExit(true);
+    main.sessionMode.isLocked = true;
+    const windows = new Actor(), topWindows = new Actor();
+    const shield = new Actor();
+    uiGroup.add_child(windows);
+    uiGroup.add_child(shield);
+    uiGroup.add_child(topWindows);
+    // Stock order: the dialog group is above the windows, the shield and popups.
+    uiGroup.set_child_above_sibling(modalDialogGroup, topWindows);
+    const lockGroup = new Actor();
+    shield.add_child(lockGroup);
+    const addPage = () => {
+        const page = main.screenShield._dialog = new Actor({_stack: new Actor()});
+        const box = new Actor();
+        page.add_child(box);
+        box.add_child(page._stack);
+        lockGroup.add_child(page);
+        return page;
+    };
+    const first = addPage();
+    promise = exit.play();
+    advance(250);
+    const lockCover = exit._cover._covers.get(lockGroup);
+    const timeline = exit._cover._timeline;
+    timeline.progress = 1;
+    timeline.emit('completed');
+    windows.add_child(new Actor());
+    topWindows.add_child(new Actor());
+    main.sessionMode.isLocked = false;
+    shield.visible = false;
+    first.destroy();
+    const paints = actor => actor.visible && (!actor.get_parent() || paints(actor.get_parent()));
+    const layers = uiGroup.get_children();
+    assert(paints(lockCover) && lockCover.opacity === 255 &&
+        [shield, windows, topWindows].every(layer => layers.indexOf(lockCover) > layers.indexOf(layer)),
+    'an opaque lock exit cover remains mapped above the shield and surviving windows through unlock');
+    // gnome-session can open the dialog again with inhibitors after the hand-off.
+    const reopened = new Actor();
+    modalDialogGroup.add_child(reopened);
+    assert(lockCover.get_next_sibling() === modalDialogGroup && paints(reopened) &&
+        uiGroup.get_children().indexOf(modalDialogGroup) > uiGroup.get_children().indexOf(lockCover),
+    'the lock exit cover sits directly below the dialog group, so a reopened shutdown dialog stays visible');
+    reopened.destroy();
+    main.sessionMode.isLocked = true;
+    shield.visible = true;
+    const replacement = addPage();
+    assert(replacement.opacity === 0 && paints(lockCover) && lockCover.get_next_sibling() === modalDialogGroup,
+        'a replacement page during the hand-off cannot paint over the shutdown cover');
+    exit.restore();
+    assert(!await promise && lockCover.destroyed && replacement.opacity === 255 && !lockGroup.signals.size,
+        'a canceled exit restores the replacement and removes the page watcher');
+    shield.destroy();
+    windows.destroy();
+    topWindows.destroy();
+    main.screenShield._dialog = null;
+    main.sessionMode.isLocked = false;
+}
+
 for (const animated of [true, false]) {
     exit = createExit(animated);
     exit._soundEnabled = () => true;
@@ -543,8 +822,9 @@ window.unmanage();
 advance(10);
 assert(exit.phases[0].ending, 'animations off continues when the window disappears');
 advance(50);
-assert(await promise, 'animations off retains the 50ms handoff');
+assert(await promise && exit.handedOff && exit.outcome === null, 'animations off retains the 50ms handoff');
 exit.restore();
+assert(!exit.ending && exit.outcome === 'canceled', 'a plain restore ends the exit as canceled');
 
 exit = createExit();
 window = new Window();
@@ -590,6 +870,7 @@ advance(479);
 assert(exit.ending && !damageReport, 'a redrawing client is still closing at 499 ms');
 advance(1);
 await damagedConfirmation;
+assert(exit.outcome === 'refused', 'apps that keep their windows refuse the exit');
 assert(!exit.ending && damageReport.windows.length === 1 && damageReport.windows[0] === window &&
     !damageReport.prompts.size && damageReport.options.continueUntil === continuedUntil,
 'inline damage blocks at 500 ms with the original four-second continuation deadline');
@@ -805,6 +1086,7 @@ assert(background.get_next_sibling() === desktopCover, 'a restack puts the deskt
 windowActor.destroy();
 assert(cursor.inhibits === 1, 'an empty desktop hides the cursor at confirm');
 exit.restore(true);
+assert(exit.outcome === 'ended' && !exit.handedOff, 'shutdown ends the exit');
 assert(cursor.inhibits === 1 && cursor.calls === 1, 'shutdown keeps the cursor hidden over the final frames');
 assert(pops.length === 1 && pops[0] === shutdownGrab && shutdownGrab.actor.destroyed &&
     !grabs.length && !shutdownGrab.signals.size, 'shutdown pops the grab and destroys the shield exactly once');
@@ -1268,6 +1550,1134 @@ advance(50);
 await nextConfirmation;
 assert(backoutDialog.confirmed === 2, 'the next confirmation is handed off normally');
 exit.restore();
+
+// GNOME turns Andromeda off and on again (a rebase) when an earlier extension is disabled,
+// for example on lock. After the hand-off the session is still ending.
+for (const outcome of ['refused', 'canceled', 'closed while off', 'turned off']) {
+    exit = createExit(false);
+    main.sessionMode.currentMode = 'user';
+    const dialog = attachDialog(exit);
+    dialog.open();
+    const confirmation = dialog._confirm('ConfirmedShutdown');
+    const grab = pushes.at(-1);
+    const rebaseCover = exit._cover._covers.get(background);
+    assert(exit.ending && !exit.handedOff, `${outcome}: the exit is closing until stock has sent the confirmation`);
+    advance(50);
+    await confirmation;
+    assert(dialog.confirmed === 1 && exit.handedOff && exit.outcome === null, `${outcome}: the exit is handed off`);
+    const settings = Object.assign(new Emitter(), {get_boolean: () => false});
+    exit._settings = settings;
+    exit._syncLoginSound = () => {};
+    // Reverse teardown: the last feature lets go, then the extension disables the coordinator.
+    exit.release('test');
+    exit.disable(outcome === 'turned off');
+    assert(rebaseCover.destroyed && !exit._cover && grab.actor.destroyed && !grabs.length && !cursor.inhibits &&
+        main.panel.translation_y === 0 && !sources.size && !settings.signals.size &&
+        ['_confirm', 'cancel', 'Close', 'open', '_startTimer'].every(name => !Object.hasOwn(dialog, name)),
+    `${outcome}: teardown puts the screen, input and stock methods back`);
+    assert(!exit.events.some(event => !event.ending) && exit.outcome === null,
+        `${outcome}: teardown after the hand-off reports no cancellation`);
+    if (outcome === 'turned off') {
+        assert(!exit.ending, 'turning Andromeda off forgets the exit');
+        continue;
+    }
+    assert(exit.ending && exit.handedOff, `${outcome}: the handed-off exit survives the rebase`);
+    if (outcome === 'closed while off')
+        dialog.Close();
+    exit._settings = settings;
+    exit.acquire('test');
+    if (outcome === 'closed while off') {
+        assert(!exit.ending && exit.outcome === 'canceled' && exit.events.filter(event => !event.ending).length === 1,
+            'a dialog that was closed while the hooks were off ends the exit at the next enable');
+        assert(!exit._cover && !grabs.length && !cursor.inhibits && uiGroup.children.length === 1,
+            'an exit that ended while the hooks were off is not covered again');
+        exit.release('test');
+        continue;
+    }
+    // Teardown showed the desktop or the lock screen again, and the session is still ending.
+    const resumed = exit._cover?._covers.get(uiGroup);
+    assert(resumed && exit._cover._covers.size === 1 && resumed.opacity === 255 && !resumed.eases.length &&
+        !exit._cover._timeline && resumed.get_parent() === uiGroup && resumed.get_next_sibling() === modalDialogGroup &&
+        resumed.width === stage.width && resumed.height === stage.height && !sources.size,
+    `${outcome}: the first feature back covers the screen at once, opaque and directly below the dialogs`);
+    const resumedGrab = grabs.at(-1);
+    assert(grabs.length === 1 && resumedGrab.actor.name === 'andromeda-exit-input-shield' &&
+        resumedGrab.actionMode === actionModes.NONE && cursor.inhibits === 1,
+    `${outcome}: input is shielded and the pointer hidden again`);
+    exit.acquire('other');
+    assert(exit._cover._covers.get(uiGroup) === resumed && grabs.length === 1 && cursor.inhibits === 1 &&
+        uiGroup.children.filter(actor => actor.name === 'andromeda-wallpaper-cover').length === 1,
+    `${outcome}: a second feature adds no second cover`);
+    exit.release('other');
+    assert(!resumed.destroyed && grabs.length === 1, `${outcome}: the cover stays while one feature holds the exit`);
+    const before = [pushes.length, exit.events.length];
+    assert(await exit.play() === true && exit.handedOff && pushes.length === before[0] && exit.events.length === before[1],
+        `${outcome}: a confirmation after the rebase goes straight to gnome-session`);
+    if (outcome === 'refused')
+        dialog.Close();
+    else
+        dialog.cancel();
+    assert(!exit.ending && exit.outcome === outcome && exit.events.filter(event => !event.ending).length === 1,
+        `${outcome}: only gnome-session's Close or the dialog's Cancel ends a handed-off exit`);
+    assert(resumed.destroyed && !exit._cover && resumedGrab.actor.destroyed && !grabs.length && !cursor.inhibits,
+        `${outcome}: the end of the exit takes the cover and the shield away`);
+    exit.release('test');
+}
+
+// The cover after a rebase follows the same rules as the first one.
+{
+    const handOff = async () => {
+        exit = createExit(false);
+        main.sessionMode.currentMode = 'user';
+        const dialog = attachDialog(exit);
+        dialog.open();
+        const confirmation = dialog._confirm('ConfirmedShutdown');
+        advance(50);
+        await confirmation;
+        exit._settings = Object.assign(new Emitter(), {get_boolean: () => false});
+        exit._syncLoginSound = () => {};
+        return dialog;
+    };
+    const rebase = () => {
+        const settings = exit._settings;
+        exit.release('test');
+        exit.disable();
+        exit._settings = settings;
+    };
+    const coverOf = () => exit._cover?._covers.get(uiGroup);
+
+    // A second rebase, then Andromeda is turned off.
+    await handOff();
+    rebase();
+    exit.acquire('test');
+    const first = coverOf();
+    rebase();
+    assert(first.destroyed && !exit._cover && !grabs.length && !cursor.inhibits && exit.handedOff &&
+        uiGroup.children.length === 1, 'a second rebase takes the cover and the shield down like any teardown');
+    exit.acquire('test');
+    const second = coverOf();
+    assert(second && second !== first && second.opacity === 255 && second.get_next_sibling() === modalDialogGroup &&
+        grabs.length === 1 && cursor.inhibits === 1, 'and the next enable covers the screen again');
+    exit.release('test');
+    exit.disable(true);
+    assert(second.destroyed && !exit._cover && !grabs.length && !cursor.inhibits && !exit.ending &&
+        uiGroup.children.length === 1, 'turning Andromeda off removes the cover and forgets the exit');
+    exit._settings = Object.assign(new Emitter(), {get_boolean: () => false});
+    exit.acquire('test');
+    assert(!exit._cover && !grabs.length && uiGroup.children.length === 1, 'no exit, no cover at the next enable');
+    exit.release('test');
+
+    // GNOME opened the dialog again before the rebase finished: it keeps its input and the pointer.
+    const reopened = await handOff();
+    rebase();
+    reopened.state = State.CLOSED;
+    reopened.open();
+    exit.acquire('test');
+    assert(coverOf()?.opacity === 255 && coverOf().get_next_sibling() === modalDialogGroup && exit.handedOff &&
+        grabs.length === 1 && grabs[0] === reopened.grab && !cursor.inhibits,
+    'a dialog that is open at the rebase is covered from below and stays usable');
+    const reopenedCover = coverOf();
+    reopened.cancel();
+    assert(reopenedCover.destroyed && !exit.ending && !grabs.length, 'its Cancel ends the exit and uncovers the screen');
+    exit.release('test');
+
+    // Confirmed instead: the shield and the hidden pointer come back once the dialog lets go.
+    const confirmedAgain = await handOff();
+    rebase();
+    confirmedAgain.state = State.CLOSED;
+    confirmedAgain.open();
+    exit.acquire('test');
+    await confirmedAgain._confirm('ConfirmedShutdown');
+    assert(confirmedAgain.confirmed === 2 && exit.handedOff && coverOf()?.opacity === 255 && grabs.length === 1 &&
+        grabs[0].actor.name === 'andromeda-exit-input-shield' && cursor.inhibits === 1,
+    'a second confirmation after the rebase shields the input again');
+    exit.restore();
+    exit.release('test');
+
+    // Sound only (no feature holds the exit): the first exit had no cover, so none comes back.
+    await handOff();
+    exit.release('test');
+    assert(!exit._cover && !grabs.length && !cursor.inhibits && exit.handedOff, 'the last feature is gone for good');
+    const soundSettings = Object.assign(new Emitter(), {get_boolean: () => true});
+    exit._settings = soundSettings;
+    exit._syncHook();
+    assert(!exit._cover && uiGroup.children.length === 2 && grabs.length === 1 &&
+        grabs[0].actor.name === 'andromeda-exit-input-shield' && cursor.inhibits === 1,
+    'with the hooks back for the sound alone, the input is shielded and nothing is covered');
+    exit.acquire('test');
+    assert(coverOf()?.opacity === 255 && grabs.length === 1 && cursor.inhibits === 1,
+        'a feature that comes back then covers the screen, with the one shield');
+    exit.release('test');
+    exit.disable(true);
+    assert(!exit._cover && !grabs.length && !cursor.inhibits && !exit.ending && uiGroup.children.length === 1 &&
+        !soundSettings.signals.size, 'and turning Andromeda off takes all of it down');
+
+    // The Shell shuts down with the cover from after the rebase.
+    await handOff();
+    rebase();
+    exit.acquire('test');
+    const last = coverOf();
+    exit.restore(true);
+    assert(!last.destroyed && last.opacity === 255 && cursor.inhibits === 1 && exit.outcome === 'ended',
+        'shutdown keeps the cover and the hidden pointer for the final frames');
+    last.destroy();
+    cursor.inhibits = 0;
+    exit.release('test');
+}
+
+// Spec 14 "Exit lifecycle": one check per cell of the transition table.
+{
+    const held = dialog => ![State.CLOSED, State.CLOSING].includes(dialog.state);
+    const hookNames = ['_confirm', 'cancel', '_updateButtons', 'OpenAsync', 'Close', 'close', 'open', '_startTimer'];
+    const hooked = dialog => hookNames.every(name => Object.hasOwn(dialog, name));
+    const falses = () => exit.events.filter(event => !event.ending).length;
+    const covered = () => exit._cover?._covers.size > 0;
+    const shielded = () => grabs.at(-1)?.actor.name === 'andromeda-exit-input-shield' && grabs.at(-1).actor.reactive !== false &&
+        cursor.inhibits === 1;
+    const uncovered = () => !exit._cover && !grabs.length && !cursor.inhibits && main.panel.translation_y === 0;
+    const settle = async () => {
+        for (let i = 0; i < 6; i++)
+            await Promise.resolve();
+    };
+    // Each state is reached the way a session reaches it. `button` confirms like stock's own
+    // button, which closes the dialog first; the countdown confirms an open dialog.
+    const reach = async (state, {button = true, refusing = false, bootOptions = false, focusUpdates = false} = {}) => {
+        exit = createExit(false);
+        main.sessionMode.currentMode = 'user';
+        exit._settings = Object.assign(new Emitter(), {get_boolean: () => false});
+        exit._syncLoginSound = () => {};
+        const dialog = attachDialog(exit);
+        const cell = {dialog, canceled: 0, pending: []};
+        dialog.connect('Canceled', () => cell.canceled++);
+        dialog.bootOptionsAvailable = bootOptions;
+        dialog.open();
+        if (focusUpdates)
+            dialog.keyFocus = cell.updateCheckbox = new Actor();
+        cell.confirm = duringFade => {
+            const confirm = () => cell.pending.push(dialog._confirm('ConfirmedShutdown'));
+            if (button) {
+                const id = dialog.connect('closed', () => {
+                    dialog.disconnect(id);
+                    confirm();
+                });
+                dialog.fades = true;
+                dialog.close(true);
+                duringFade?.();
+                dialog.fades = false;
+                if (dialog.state === State.CLOSING)
+                    dialog._closeComplete();
+            } else {
+                confirm();
+            }
+            return cell.pending.at(-1);
+        };
+        // Stock's second _confirm waits here for gnome-software.
+        cell.reconfirm = duringFade => {
+            dialog.open();
+            dialog.offlineUpdate = new Promise(resolve => { cell.finishStock = resolve; });
+            return cell.confirm(duringFade);
+        };
+        cell.rebase = () => {
+            exit.release('test');
+            exit.disable();
+        };
+        cell.enable = (sound = false) => {
+            const settings = Object.assign(new Emitter(), {get_boolean: () => sound});
+            exit.enable(settings);
+            return settings;
+        };
+        cell.done = async () => {
+            cell.finishStock?.();
+            exit.restore();
+            await Promise.all(cell.pending);
+            exit.release('test');
+            if (exit._settings)
+                exit.disable(true);
+            for (const window of [...managed])
+                window.unmanage();
+            if (dialog.state !== State.CLOSED)
+                dialog.close();
+            cursor.inhibits = 0;
+        };
+        if (state === 'none')
+            return cell;
+        if (refusing)
+            cell.window = new Window();
+        cell.confirm();
+        if (state === 'closing')
+            return cell;
+        advance(50);
+        await cell.pending[0];
+        assert(exit.handedOff && dialog.sent === 1 && held(dialog) && covered() && shielded(),
+            `${state}: reached through a hand-off that holds the dialog, the cover and the shield`);
+        if (state === 'confirming again') {
+            cell.reconfirm();
+            // The wrapper calls stock after its own (already resolved) play().
+            for (let i = 0; i < 5; i++)
+                await Promise.resolve();
+            assert(dialog.confirmed === 2 && dialog.sent === 1 && exit._confirmation, 'stock is busy with the second confirmation');
+        } else if (state === 'hooks off') {
+            cell.rebase();
+            assert(exit.handedOff && !hooked(dialog) && uncovered() && held(dialog), 'the rebase left a held dialog and a clean screen');
+        }
+        return cell;
+    };
+
+    // --- none ---
+    let cell = await reach('none');
+    cell.confirm();
+    assert(exit.ending && !exit.handedOff && exit.events.length === 1 && exit.events[0].ending && !cell.dialog.sent &&
+        cell.dialog.state === State.FADED_OUT && !cell.dialog.visible && shielded(),
+    'none x confirm: closing; the button-closed dialog is held faded out and the input is shielded');
+    await cell.done();
+    cell = await reach('none', {button: false});
+    cell.confirm();
+    assert(exit.ending && cell.dialog.state === State.OPENED && cell.dialog.faded && !cell.dialog._hasModal,
+        'none x confirm (countdown): the open dialog fades and gives up its grab');
+    await cell.done();
+
+    // The countdown runs out while a button's fade is still closing the dialog.
+    cell = await reach('none');
+    cell.confirm(() => cell.pending.push(cell.dialog._confirm('ConfirmedShutdown')));
+    assert(exit.ending && exit.events.length === 1 && cell.dialog.state === State.FADED_OUT && !cell.dialog.visible &&
+        ![...cell.dialog.signals].some(signal => signal.name === 'closed') && grabs.length === 1,
+    "none x confirm (both): one exit, and the button's own wait for 'closed' is not left behind for a later Close");
+    advance(50);
+    await Promise.all(cell.pending);
+    assert(exit.handedOff && cell.dialog.confirmed === 1 && cell.dialog.sent === 1, 'and stock sends one confirmation');
+    await cell.done();
+
+    cell = await reach('none');
+    cell.dialog.Close();
+    assert(cell.dialog.closeCalls === 1 && cell.dialog.state === State.CLOSED && !exit.events.length && !exit.ending && !cell.canceled,
+        'none x Close: stock only');
+    await cell.done();
+
+    cell = await reach('none');
+    cell.dialog.cancel();
+    assert(cell.dialog.cancelled === 1 && cell.canceled === 1 && !exit.events.length && !exit.ending, 'none x Cancel: stock only');
+    await cell.done();
+
+    cell = await reach('none');
+    cell.rebase();
+    assert(!hooked(cell.dialog) && !exit.ending && exit.outcome === null && !cell.canceled && cell.dialog.state === State.OPENED &&
+        cell.dialog._hasModal, 'none x rebase-disable: the hooks come off and the open dialog is left alone');
+    cell.enable();
+    assert(!hooked(cell.dialog) && !exit.ending, 'none x enable: no feature and no sound, no hooks');
+    exit.acquire('test');
+    assert(hooked(cell.dialog) && !exit.ending && !exit._cover && grabs.length === 1 && grabs[0] === cell.dialog.grab,
+        'none x enable: a feature installs the hooks, nothing resumes');
+    exit.release('test');
+    exit.disable(true);
+    assert(!hooked(cell.dialog) && !exit.ending && exit.outcome === null && !cell.canceled && cell.dialog.state === State.OPENED &&
+        !exit._settings, 'none x real disable: the hooks come off and the open dialog is left alone');
+    await cell.done();
+
+    // --- closing ---
+    cell = await reach('closing');
+    cell.dialog._confirm('ConfirmedReboot');
+    assert(cell.dialog.confirmed === 0 && exit.events.length === 1 && pushes.filter(grab => grab.actor.name).length === 1,
+        'closing x confirm: one confirmation at a time');
+    await cell.done();
+
+    cell = await reach('closing');
+    cell.dialog.Close();
+    assert(exit.ending && !exit.handedOff && !falses() && !cell.canceled && shielded(), 'closing x Close: stock only, the exit goes on');
+    advance(50);
+    await cell.pending[0];
+    assert(exit.handedOff && cell.dialog.sent === 1 && held(cell.dialog), 'and its hand-off holds the dialog again');
+    await cell.done();
+
+    cell = await reach('closing');
+    cell.dialog.cancel();
+    advance(50);
+    await cell.pending[0];
+    assert(!exit.ending && exit.outcome === 'canceled' && cell.canceled === 1 && cell.dialog.cancelled === 1 && falses() === 1 &&
+        !cell.dialog.sent && cell.dialog.state === State.CLOSED && uncovered(),
+    'closing x Cancel: canceled with the one Canceled stock sent; nothing reaches gnome-session');
+    await cell.done();
+
+    cell = await reach('closing', {refusing: true});
+    advance(sessionExitHooks.closeTimeoutMs + 10);
+    await cell.pending[0];
+    assert(!exit.ending && exit.outcome === 'refused' && cell.canceled === 1 && falses() === 1 && !cell.dialog.sent &&
+        cell.dialog.state === State.CLOSED && uncovered(),
+    'closing x refuse: refused; with no list of blocking apps to show, the dialog is canceled once');
+    await cell.done();
+
+    for (const real of [false, true]) {
+        cell = await reach('closing');
+        exit.release('test');
+        exit.disable(real);
+        await cell.pending[0];
+        assert(!exit.ending && exit.outcome === 'canceled' && cell.canceled === 1 && falses() >= 1 && !cell.dialog.sent &&
+            !hooked(cell.dialog) && cell.dialog.state === State.CLOSED && uncovered(),
+        `closing x ${real ? 'real disable' : 'rebase-disable'}: the confirmation is taken back with one Canceled`);
+        await cell.done();
+    }
+
+    cell = await reach('closing');
+    exit.acquire('other');
+    assert(exit.ending && !exit.handedOff && exit.events.length === 1 && grabs.length === 1,
+        'closing x enable: another feature joining changes nothing');
+    exit.release('other');
+    await cell.done();
+
+    // --- handed-off ---
+    for (const button of [true, false]) {
+        const how = button ? 'button' : 'countdown';
+        cell = await reach('handed-off', {button});
+        const before = [exit.events.length, pushes.length];
+        // The button's fade: the dialog has let go and stock has not confirmed yet.
+        cell.reconfirm(() => assert(cell.dialog.state === State.CLOSING && !cell.dialog._hasModal && shielded() &&
+            grabs.length === 1 && covered() && cell.dialog.confirmed === 1,
+        'handed-off x confirm (button): the shield and hidden pointer are back while the dialog still fades'));
+        assert(!cell.dialog._hasModal && held(cell.dialog) && shielded() && grabs.length === 1 && cell.dialog.sent === 1,
+            `handed-off x confirm (${how}): the dialog lets go and the shield and hidden pointer are back before stock answers`);
+        cell.finishStock();
+        await cell.pending[1];
+        assert(exit.handedOff && cell.dialog.sent === 2 && exit.events.length === before[0] && pushes.length === before[1] + 1 &&
+            held(cell.dialog) && covered() && shielded() && !exit._confirmation,
+        `handed-off x confirm (${how}): straight to stock, still handed off, no second chime`);
+        await cell.done();
+
+        cell = await reach('handed-off', {button});
+        cell.dialog.Close();
+        assert(!exit.ending && exit.outcome === 'refused' && !cell.canceled && !cell.dialog.cancelled && falses() === 1 &&
+            cell.dialog.state === State.CLOSED && uncovered(), `handed-off x Close (${how}): refused, without Canceled`);
+        await cell.done();
+
+        cell = await reach('handed-off', {button});
+        cell.dialog.open();
+        cell.dialog.cancel();
+        assert(!exit.ending && exit.outcome === 'canceled' && cell.canceled === 1 && cell.dialog.cancelled === 1 && falses() === 1 &&
+            uncovered(), `handed-off x Cancel (${how}): canceled by the one Canceled stock sent`);
+        await cell.done();
+
+        cell = await reach('handed-off', {button});
+        cell.rebase();
+        assert(exit.handedOff && exit.outcome === null && !falses() && !cell.canceled && !hooked(cell.dialog) && uncovered() &&
+            held(cell.dialog), `handed-off x rebase-disable (${how}): screen, input and hooks go back; the state and the held dialog stay`);
+        await cell.done();
+
+        if (button) {
+            // The button of a dialog GNOME opened again is still fading it out at the rebase.
+            cell = await reach('handed-off');
+            cell.dialog.open();
+            cell.confirm(() => {
+                cell.rebase();
+                assert(exit.handedOff && cell.dialog.confirmed === 2 && cell.dialog.sent === 2 && !cell.canceled && !falses() &&
+                    cell.dialog.state === State.FADED_OUT && hookNames.every(name => !Object.hasOwn(cell.dialog, name)) && uncovered(),
+                'handed-off x rebase-disable (button fading): stock confirms and the dialog is held with the hooks off');
+                cell.enable();
+                exit.acquire('test');
+            });
+            await cell.pending[1];
+            assert(exit.handedOff && cell.dialog.confirmed === 2 && cell.dialog.state === State.FADED_OUT && covered() && shielded(),
+                'and the exit is still handed off, covered and shielded after the rebase');
+            await cell.done();
+        }
+
+        cell = await reach('handed-off', {button});
+        exit.release('test');
+        exit.disable(true);
+        assert(!exit.ending && exit.outcome === null && !falses() && !cell.canceled && !hooked(cell.dialog) && uncovered() &&
+            cell.dialog.state === (button ? State.CLOSED : State.FADED_OUT),
+        `handed-off x real disable (${how}): forgotten, and stock has its own dialog state back`);
+        await cell.done();
+    }
+    cell = await reach('handed-off');
+    const [cover] = exit._cover._covers.values();
+    exit.acquire('other');
+    assert(exit.handedOff && exit._cover._covers.size === 1 && exit._cover._covers.has(background) && !cover.destroyed &&
+        grabs.length === 1, 'handed-off x enable: another feature joining adds nothing');
+    exit.release('other');
+    await cell.done();
+
+    // --- handed-off, a second confirmation in flight ---
+    cell = await reach('confirming again');
+    cell.dialog._confirm('ConfirmedShutdown');
+    assert(cell.dialog.confirmed === 2, 'confirming again x confirm: one confirmation at a time');
+    await cell.done();
+
+    cell = await reach('confirming again');
+    exit.acquire('other');
+    assert(exit.handedOff && exit._confirmation && exit._cover._covers.size === 1 && grabs.length === 1 && shielded() &&
+        cell.dialog.sent === 1, 'confirming again x enable: another feature joining adds nothing and stock goes on');
+    exit.release('other');
+    cell.finishStock();
+    await cell.pending[1];
+    assert(exit.handedOff && cell.dialog.sent === 2, 'and stock sends the second confirmation');
+    await cell.done();
+
+    cell = await reach('confirming again');
+    let restores = 0;
+    const {restore: countedRestore} = SessionExit.prototype;
+    exit.restore = function (...args) {
+        if (++restores > 3)
+            throw new Error('Close recursed through restore');
+        return countedRestore.apply(this, args);
+    };
+    cell.dialog.Close();
+    delete exit.restore;
+    assert(restores === 1 && !exit.ending && exit.outcome === 'refused' && !cell.canceled && !cell.dialog.cancelled &&
+        falses() === 1 && cell.dialog.state === State.CLOSED && uncovered(),
+    'confirming again x Close: refused once, with no Cancel and no recursion');
+    cell.finishStock();
+    await cell.pending[1];
+    assert(!exit.ending && !exit._confirmation && falses() === 1, 'and stock finishing afterwards hands nothing off');
+    await cell.done();
+
+    cell = await reach('confirming again', {button: false});
+    cell.dialog.cancel();
+    assert(!exit.ending && exit.outcome === 'canceled' && cell.canceled === 1 && cell.dialog.cancelled === 1 && falses() === 1 &&
+        uncovered(), 'confirming again x Cancel: canceled once');
+    cell.finishStock();
+    await cell.pending[1];
+    assert(!exit.ending, 'and stock finishing afterwards hands nothing off');
+    await cell.done();
+
+    for (const real of [false, true]) {
+        cell = await reach('confirming again');
+        exit.release('test');
+        exit.disable(real);
+        assert(exit.handedOff === !real && !cell.canceled && !cell.dialog.cancelled && !falses() && uncovered() &&
+            !hooked(cell.dialog) && (real || held(cell.dialog)),
+        `confirming again x ${real ? 'real disable: forgotten' : 'rebase-disable: suspended'}, and the confirmation stock is sending is not canceled`);
+        cell.finishStock();
+        await cell.pending[1];
+        assert(exit.handedOff === !real && cell.dialog.sent === 2 && !cell.canceled, 'stock still sends it');
+        await cell.done();
+    }
+
+    // --- handed-off, hooks off ---
+    for (const button of [true, false]) {
+        const how = button ? 'button' : 'countdown';
+        cell = await reach('hooks off', {button});
+        cell.dialog.Close();
+        assert(cell.dialog.state === State.CLOSED && exit.handedOff && !falses(), `hooks off x Close (${how}): stock closes the held dialog`);
+        cell.enable();
+        assert(!exit.ending && exit.outcome === 'canceled' && falses() === 1 && uncovered(),
+            `hooks off x Close, then enable (${how}): the exit has ended before any feature reads it`);
+        exit.acquire('test');
+        assert(!exit.ending && uncovered() && hooked(cell.dialog), 'and the first feature back resumes nothing');
+        await cell.done();
+    }
+
+    cell = await reach('hooks off');
+    cell.dialog.open();
+    cell.dialog.cancel();
+    exit._settings = Object.assign(new Emitter(), {get_boolean: () => false});
+    exit.acquire('test');
+    assert(!exit.ending && exit.outcome === 'canceled' && falses() === 1 && uncovered() && cell.canceled === 1,
+        'hooks off x Cancel, then a feature: the exit ends at acquire(), before that feature can read it');
+    await cell.done();
+
+    cell = await reach('hooks off', {button: false});
+    cell.dialog.open();
+    cell.dialog._confirm('ConfirmedShutdown');
+    cell.enable();
+    exit.acquire('test');
+    assert(exit.handedOff && cell.dialog.sent === 2 && covered() && shielded(),
+        'hooks off x confirm (countdown): stock fades the dialog, and the exit is still handed off at enable');
+    await cell.done();
+    cell = await reach('hooks off');
+    cell.dialog.open();
+    cell.dialog.close();
+    cell.dialog._confirm('ConfirmedShutdown');
+    cell.enable();
+    assert(!exit.ending && exit.outcome === 'canceled' && cell.dialog.sent === 2,
+        "hooks off x confirm (button): stock's button closes the dialog like a Cancel, so the screen is uncovered (table note)");
+    await cell.done();
+
+    cell = await reach('hooks off');
+    cell.rebase = null;
+    exit._settings = Object.assign(new Emitter(), {get_boolean: () => false});
+    exit.disable();
+    assert(exit.handedOff && held(cell.dialog) && !falses() && uncovered(), 'hooks off x rebase-disable: nothing changes');
+    await cell.done();
+
+    cell = await reach('hooks off');
+    cell.enable(true);
+    assert(exit.handedOff && hooked(cell.dialog) && !exit._cover && shielded() && !falses(),
+        'hooks off x enable (sound only so far): the hooks, the shield and the hidden pointer are back');
+    exit.acquire('test');
+    assert(exit.handedOff && exit._cover._covers.get(uiGroup)?.opacity === 255 && shielded() && grabs.length === 1,
+        'hooks off x enable: the first feature covers the screen');
+    await cell.done();
+
+    cell = await reach('hooks off');
+    cell.dialog.open();
+    cell.enable();
+    exit.acquire('test');
+    assert(exit.handedOff && covered() && grabs.length === 1 && grabs[0] === cell.dialog.grab && !cursor.inhibits,
+        'hooks off x enable with a dialog GNOME opened again: covered below it, and the dialog keeps the input');
+    await cell.done();
+
+    for (const button of [true, false]) {
+        cell = await reach('hooks off', {button});
+        exit._settings = Object.assign(new Emitter(), {get_boolean: () => false});
+        exit.disable(true);
+        assert(!exit.ending && exit.outcome === null && !falses() && cell.dialog.state === (button ? State.CLOSED : State.FADED_OUT),
+            `hooks off x real disable (${button ? 'button' : 'countdown'}): forgotten, and stock has its own dialog state back`);
+        await cell.done();
+    }
+
+    {
+        const check = 'button fade x Close';
+        cell = await reach('handed-off');
+        cell.dialog.open();
+        cell.confirm(() => cell.dialog.Close());
+        assert(!exit.ending && exit.outcome === 'refused' && falses() === 1 && uncovered() &&
+            cell.dialog.sent === 1 && !cell.canceled, check);
+        cell.dialog.open();
+        const next = cell.confirm();
+        advance(50);
+        await next;
+        assert(exit.handedOff && cell.dialog.sent === 2, `${check}: the next opening confirms normally`);
+        await cell.done();
+    }
+
+    {
+        const check = 'first button fade x unhook';
+        for (const unhook of [() => exit.release('test'), () => exit.disable(), () => exit.disable(true)]) {
+            cell = await reach('none');
+            const {dialog} = cell;
+            const button = dialog.dialogLayout._buttonKeys.Escape.button;
+            const closedId = dialog.connect('closed', () => {
+                dialog.disconnect(closedId);
+                assert(hookNames.every(name => !Object.hasOwn(dialog, name)) &&
+                    button.signals.size === 1 && ![...button.signals][0].blocked,
+                `${check}: stock sees the original hooks and button bindings at 'closed'`);
+            });
+            cell.confirm(() => {
+                unhook();
+                assert(dialog.state === State.CLOSED && dialog.sent === 1 && dialog.confirmed === 1,
+                    `${check}: stock finishes the fade and confirms synchronously`);
+                assert(dialog.signals.size === 1 && !exit._confirmation, `${check}: no pending listener or confirmation`);
+            });
+            dialog.Close();
+            dialog.cancel();
+            if (exit._settings)
+                exit.disable();
+            cell.enable();
+            exit.acquire('test');
+            assert(dialog.sent === 1 && dialog.confirmed === 1 && cell.canceled === 1 &&
+                !exit.ending && !exit.events.length && uncovered(), `${check}: Close, Cancel and re-enable leave that reply alone`);
+            await cell.done();
+        }
+    }
+
+    {
+        const check = 'Boot Options x animations disabled';
+        cell = await reach('none', {bootOptions: true});
+        const {dialog} = cell;
+        dialog._rebootButtonAlt.emit('clicked');
+        advance(50);
+        await settle();
+        assert(dialog.bootOptions === 1 && dialog.sent === 1, `${check}: the click confirms once`);
+        dialog.bootOptionsAvailable = false;
+        dialog.OpenAsync();
+        dialog.Close();
+        assert(dialog.bootOptions === 1 && dialog.confirmed === 1 && dialog.sent === 1 &&
+            ![...dialog.signals].some(signal => signal.name === 'closed'), `${check}: later Close has no reboot action`);
+        await cell.done();
+    }
+
+    for (const result of ['success', 'failure', 'cancel', 'no proxy']) {
+        cell = await reach('none', {bootOptions: true});
+        const {dialog} = cell;
+        const requests = [];
+        const failure = new Error('Logind refused Boot Options');
+        let resolve, reject;
+        const reply = new Promise((res, rej) => { resolve = res; reject = rej; });
+        const manager = {setRebootToBootLoaderMenu: () => requests.push('stock')};
+        if (result !== 'no proxy') {
+            manager._proxy = {SetRebootToBootLoaderMenuAsync: async timeout => {
+                requests.push(timeout);
+                if (timeout === 60000000)
+                    await reply;
+            }};
+        }
+        Object.defineProperty(dialog, '_loginManager', {value: manager});
+        dialog._rebootButtonAlt.emit('clicked');
+        advance(50);
+        await settle();
+        if (result === 'no proxy') {
+            assert(requests.join() === 'stock' && dialog.sent === 1 && !exit._bootMenu,
+                'without a logind proxy, the stock setter runs before the restart');
+        } else {
+            assert(requests.join() === '60000000' && !dialog.sent,
+                'Boot Options waits for logind before confirming the restart');
+            if (result === 'cancel')
+                dialog.cancel();
+            if (result === 'failure')
+                reject(failure);
+            else
+                resolve();
+            await settle();
+            if (result !== 'cancel')
+                dialog.Close();
+            assert((dialog.sent ?? 0) === Number(result !== 'cancel'),
+                `Boot Options ${result}: only Cancel prevents the stock restart`);
+            assert(requests.length === (result === 'failure' ? 1 : 2) &&
+                (requests.length === 1 || requests[1] === 2n ** 64n - 1n),
+            `Boot Options ${result}: only a successful setting is taken back`);
+            if (result === 'failure')
+                assert(errors.pop() === failure, 'logind failure is logged before the ordinary restart');
+        }
+        await cell.done();
+    }
+
+    // Restart to firmware settings: as the boot menu, only with the restart, and taken back if it doesn't happen.
+    for (const outcome of ['ended', 'closed', 'canceled', 'refused by logind', 'app blocks',
+        'app blocks, closed, restart anyway', 'plain restart', 'shutdown']) {
+        const check = `firmware x ${outcome}`;
+        cell = await reach('none');
+        const {dialog} = cell;
+        const calls = [];
+        Object.defineProperty(dialog, '_loginManager', {value: {_proxy: {
+            call(method, parameters, _flags, _timeout, _cancellable, done) {
+                calls.push(parameters ? parameters.deepUnpack()[0] : method);
+                done(this, {});
+            },
+            call_finish() {
+                if (outcome === 'refused by logind' && calls.at(-1) === true)
+                    throw new Error('refused');
+                return {deepUnpack: () => ['yes']};
+            },
+        }}});
+        assert(await exit.canRestartToFirmware(), `${check}: logind allows it`);
+        calls.length = 0;
+        exit.armFirmware();
+        if (outcome === 'plain restart') {
+            advance(11000);
+            assert(!exit.firmware, `${check}: an unused request expires`);
+        }
+        dialog.OpenAsync();
+        assert(exit.firmware === (outcome !== 'plain restart'), `${check}: the dialog asks for it`);
+        assert(!calls.length, `${check}: logind waits for the confirmation`);
+        if (outcome === 'canceled') {
+            dialog.cancel();
+            assert(!exit.firmware && !calls.length, `${check}: nothing is left for the next restart`);
+            await cell.done();
+            continue;
+        }
+        let until = 0;
+        let window = null;
+        if (outcome.startsWith('app blocks')) {
+            window = new Window();
+            dialog._andromedaShowBlocked = (_windows, _prompts, {continueUntil}) => {
+                until = continueUntil;
+                dialog._andromedaBlocked = true;
+                dialog.open();
+            };
+        }
+        const confirmed = dialog._confirm(outcome === 'shutdown' ? 'ConfirmedShutdown' : 'ConfirmedReboot');
+        if (outcome.endsWith('restart anyway'))
+            dialog.Close();
+        advance(window ? 2000 : 50);
+        await settle();
+        if (window) {
+            assert(until && !calls.length && exit.firmware, `${check}: the request waits with the dialog`);
+            if (outcome.endsWith('restart anyway'))
+                cell.pending.push(dialog._confirm('ConfirmedReboot'));
+            window.unmanage();
+            dialog._andromedaBlocked = false;
+            assert(outcome.endsWith('restart anyway') || exit.replayConfirmation(dialog, until),
+                `${check}: the confirmation continues`);
+            advance(outcome.endsWith('restart anyway') ? 2000 : 50);
+            await settle();
+        }
+        await confirmed;
+        if (outcome === 'refused by logind') {
+            assert(errors.pop()?.message === 'refused' && !dialog.sent && calls.join() === 'true' && !exit.ending,
+                `${check}: no plain restart instead`);
+        } else if (['plain restart', 'shutdown'].includes(outcome)) {
+            assert(!calls.length && dialog.sent === 1, `${check}: no firmware request`);
+        } else {
+            assert(calls.join() === 'true' && dialog.sent === 1, `${check}: asked for once, before the restart`);
+            if (outcome === 'ended')
+                exit.restore(true);
+            else
+                dialog.Close();
+            assert(calls.join() === (outcome === 'ended' ? 'true' : 'true,false'),
+                `${check}: taken back only if the restart doesn't happen`);
+        }
+        await cell.done();
+        exit.disarmFirmware();
+    }
+
+    // Logind's answer comes after a Cancel, or stock's confirm fails once logind has accepted.
+    cell = await reach('none');
+    exit.armFirmware();
+    cell.dialog.OpenAsync();
+    assert(exit.firmware, 'firmware x rebase: armed with the dialog');
+    cell.rebase();
+    cell.dialog.cancel();
+    cell.enable();
+    exit.acquire('test');
+    assert(!exit.firmware, 'firmware x rebase: a Cancel while Andromeda is off leaves nothing armed');
+    await cell.done();
+
+    for (const outcome of ['canceled while logind answers', 'closed while logind answers', 'closed during the exit',
+        'stock confirm throws']) {
+        const check = `firmware x ${outcome}`;
+        cell = await reach('none');
+        const {dialog} = cell;
+        const calls = [];
+        let answer = null;
+        Object.defineProperty(dialog, '_loginManager', {value: {_proxy: {
+            call(_method, parameters, _flags, _timeout, _cancellable, done) {
+                const [value] = parameters.deepUnpack();
+                calls.push(value);
+                if (value && outcome.endsWith('logind answers'))
+                    answer = () => done(this, {});
+                else
+                    done(this, {});
+            },
+            call_finish: () => ({deepUnpack: () => []}),
+        }}});
+        const failure = new Error('stock failed');
+        if (outcome === 'stock confirm throws')
+            dialog.offlineUpdate = {then() { throw failure; }};
+        exit.armFirmware();
+        dialog.OpenAsync();
+        const confirmed = dialog._confirm('ConfirmedReboot');
+        if (outcome === 'closed during the exit')
+            dialog.Close();
+        advance(50);
+        await settle();
+        if (answer) {
+            assert(calls.join() === 'true' && !dialog.sent, `${check}: the restart waits for logind`);
+            if (outcome.startsWith('canceled'))
+                dialog.cancel();
+            else
+                dialog.Close();
+            answer();
+        }
+        await confirmed;
+        await settle();
+        if (outcome === 'stock confirm throws')
+            assert(errors.pop() === failure, `${check}: the error is logged`);
+        if (outcome.startsWith('closed')) {
+            assert(dialog.sent === 1 && calls.join() === 'true', `${check}: the confirmed restart still goes to firmware settings`);
+            dialog.Close();
+        } else {
+            assert(!dialog.sent, `${check}: no restart`);
+        }
+        assert(calls.join() === 'true,false' && !exit.firmware && !exit._firmwareProxy,
+            `${check}: logind's flag is cleared (${calls})`);
+        dialog.offlineUpdate = null;
+        await cell.done();
+    }
+
+    // The boot menu is asked for only when the restart goes to stock, and taken back if it doesn't happen.
+    for (const outcome of ['canceled', 'closed and confirmed', 'refused', 'ended']) {
+        const check = `Boot Options with an open app x ${outcome}`;
+        cell = await reach('none', {bootOptions: true});
+        const {dialog} = cell;
+        const window = new Window();
+        let until = 0;
+        dialog._andromedaShowBlocked = (_windows, _prompts, {continueUntil}) => {
+            until = continueUntil;
+            dialog._andromedaBlocked = true;
+            dialog.open();
+        };
+        dialog._rebootButtonAlt.emit('clicked');
+        advance(2000);
+        await settle();
+        assert(until && !dialog.bootOptions && !dialog.sent, `${check}: nothing is asked for while the app blocks`);
+        window.unmanage();
+        dialog._andromedaBlocked = false;
+        if (outcome === 'canceled') {
+            dialog.cancel();
+            await settle();
+            assert(!dialog.bootOptions && !dialog.sent, `${check}: the next restart is an ordinary one`);
+            await cell.done();
+            continue;
+        }
+        assert(exit.replayConfirmation(dialog, until), `${check}: the confirmation continues`);
+        advance(50);
+        await settle();
+        assert(dialog.bootOptions === 1 && dialog.sent === 1, `${check}: the menu is asked for once with the restart`);
+        if (outcome === 'refused')
+            dialog.Close();
+        else if (outcome === 'ended')
+            exit.restore(true);
+        assert((dialog.bootOptionsTakenBack ?? 0) === Number(outcome === 'refused'), `${check}: taken back only if refused`);
+        await cell.done();
+    }
+
+    for (const event of ['Close', 'cancel']) {
+        for (const bootOptions of [false, true]) {
+            const check = `button fade x ${event}${bootOptions ? ' (Boot Options)' : ''}`;
+            cell = await reach('none', {bootOptions});
+            const {dialog} = cell;
+            if (bootOptions) {
+                dialog.fades = true;
+                dialog._rebootButtonAlt.emit('clicked');
+                assert(dialog.state === State.CLOSING, `${check}: fade started`);
+                dialog[event]();
+                dialog.fades = false;
+            } else {
+                cell.confirm(() => dialog[event]());
+            }
+            dialog.OpenAsync();
+            dialog.Close();
+            assert(!dialog.confirmed && !dialog.bootOptions && !exit.ending &&
+                cell.canceled === Number(event === 'cancel') &&
+                ![...dialog.signals].some(signal => signal.name === 'closed'), check);
+            await cell.done();
+        }
+    }
+
+    {
+        cell = await reach('none');
+        const {dialog} = cell;
+        const button = dialog.dialogLayout._buttonKeys.Escape.button;
+        button.disconnect = function (signal) {
+            assert(!this.destroyed, 'teardown must skip the destroyed Cancel button');
+            Actor.prototype.disconnect.call(this, signal);
+        };
+        cell.confirm(() => dialog.destroy());
+        assert(exit._dialog === null && hookNames.every(name => !Object.hasOwn(dialog, name)) &&
+            button.signals.size === 1 && ![...button.signals][0].blocked,
+        'button fade x destroy: detach dialog and button hooks during destroy');
+        await cell.done();
+    }
+
+    {
+        cell = await reach('none');
+        const {dialog} = cell;
+        const otherClose = () => {};
+        cell.confirm(() => {
+            Object.defineProperty(dialog, 'close', {configurable: true, get: () => otherClose});
+            dialog.open = otherClose;
+            exit.release('test');
+        });
+        assert(Object.getOwnPropertyDescriptor(dialog, 'close')?.get && dialog.close === otherClose && dialog.open === otherClose,
+            'button fade x unhook: preserve another patch that now owns a descriptor');
+        await cell.done();
+    }
+
+    {
+        const check = 'handed-off x Cancel through a stale binding';
+        for (const earlierHook of [false, true]) {
+            for (const escape of [false, true]) {
+                cell = await reach(earlierHook ? 'handed-off' : 'hooks off');
+                cell.dialog.open();
+                if (earlierHook)
+                    cell.rebase();
+                const cancel = cell.dialog.dialogLayout._buttonKeys.Escape;
+                const originalAction = cancel.action;
+                const originalClick = [...cancel.button.signals];
+                cell.enable();
+                exit.acquire('test');
+                if (escape)
+                    cancel.action();
+                else
+                    cell.dialog.cancelButton();
+                assert(!exit.ending && exit.outcome === 'canceled' && cell.canceled === 1 &&
+                    falses() === 1 && uncovered(), check);
+                cell.rebase();
+                assert(cancel.action === originalAction && cancel.button.signals.size === 1 &&
+                    cancel.button.signals.has(originalClick[0]) && !originalClick[0].blocked,
+                `${check}: unhook restores both stock bindings`);
+                await cell.done();
+            }
+        }
+    }
+
+    {
+        const check = 'first stock confirmation x teardown';
+        for (const when of ['enable while waiting', 'enable after the reply', 'real disable']) {
+            const real = when === 'real disable';
+            cell = await reach('closing');
+            let finishUpdate;
+            cell.dialog.offlineUpdate = new Promise(resolve => { finishUpdate = resolve; });
+            advance(50);
+            await Promise.resolve();
+            assert(cell.dialog.confirmed === 1 && !cell.dialog.sent && exit.ending && !exit.handedOff,
+                `${check}: GNOME Software has yet to reply`);
+            exit.release('test');
+            exit.disable(real);
+            assert(!cell.canceled && !falses() && !hooked(cell.dialog) && uncovered() && exit.ending === !real, check);
+            if (when === 'enable while waiting') {
+                cell.enable();
+                exit.acquire('test');
+                assert(exit.ending && covered() && shielded() && !falses(),
+                    `${check}: features rejoin the pending exit without clearing the clean mark`);
+            }
+            finishUpdate();
+            await cell.pending[0];
+            assert(cell.dialog.sent === 1 && !cell.canceled && !falses() && exit.handedOff === !real,
+                `${check}: stock alone sends the reply`);
+            if (when === 'enable after the reply') {
+                cell.enable();
+                exit.acquire('test');
+                assert(exit.handedOff && covered() && shielded() && !falses(),
+                    `${check}: the completed exit survives until enable`);
+            }
+            await cell.done();
+        }
+    }
+
+    for (const event of ['Close', 'cancel']) {
+        cell = await reach('closing');
+        let finishFirst;
+        cell.dialog.offlineUpdate = new Promise(resolve => { finishFirst = resolve; });
+        advance(50);
+        await Promise.resolve();
+        cell.rebase();
+        cell.dialog[event]();
+        finishFirst();
+        await cell.pending[0];
+        cell.enable();
+        exit.acquire('test');
+        assert(exit.handedOff && cell.dialog.sent === 1 && held(cell.dialog) &&
+            cell.canceled === Number(event === 'cancel'), `first stock confirmation x rebase then ${event}: stock owns the reply`);
+        await cell.done();
+
+        cell = await reach('confirming again');
+        cell.rebase();
+        cell.dialog[event]();
+        cell.finishStock();
+        await cell.pending[1];
+        cell.enable();
+        exit.acquire('test');
+        assert(!exit.ending && cell.dialog.sent === 2 && falses() === 1 &&
+            cell.canceled === Number(event === 'cancel'), `confirming again x rebase then ${event}: the closed dialog ends the earlier exit`);
+        await cell.done();
+    }
+
+    {
+        const check = 'countdown fade x rebase-disable';
+        cell = await reach('handed-off', {button: false});
+        assert(cell.dialog.state === State.OPENED && !cell.dialog._hasModal, `${check}: fade is still running`);
+        const oldFocus = cell.dialog.keyFocus;
+        assert(cell.dialog._savedKeyFocus === oldFocus, `${check}: stock saved the old button focus`);
+        const transitions = new Set(['opacity']);
+        cell.dialog.dialogLayout.remove_transition = name => transitions.delete(name);
+        cell.rebase();
+        assert(!transitions.size && cell.dialog.state === State.FADED_OUT && !hooked(cell.dialog) &&
+            !cell.dialog._savedKeyFocus, check);
+        assert(cell.dialog.OpenAsync() && cell.dialog._hasModal && oldFocus.destroyed && cell.dialog.keyFocus !== oldFocus,
+            `${check}: stock focuses the new default button`);
+        await cell.done();
+    }
+
+    for (const event of ['OpenAsync', 'Close', 'cancel']) {
+        const check = `countdown fade x ${event}`;
+        cell = await reach('handed-off', {button: false});
+        const oldFocus = cell.dialog.keyFocus;
+        const transitions = new Set(['opacity']);
+        cell.dialog.dialogLayout.remove_transition = name => transitions.delete(name);
+        cell.dialog[event]();
+        if (event !== 'OpenAsync')
+            cell.dialog.OpenAsync();
+        assert(!transitions.size && oldFocus.destroyed && cell.dialog.keyFocus !== oldFocus, check);
+        await cell.done();
+    }
+    for (const event of ['cancel', 'Close', 'newer OpenAsync']) {
+        exit = createExit(false);
+        const pendingUpdates = [];
+        const original = Object.create(Dialog.prototype, {
+            OpenAsync: {value: async function ([type], invocation) {
+                this._type = type;
+                try {
+                    this._updatePrepared = await new Promise((resolve, reject) => pendingUpdates.push({resolve, reject}));
+                } catch {
+                    this._updatePrepared = false;
+                }
+                this._applications = [];
+                this.loadInhibitor = () => this._applications.length;
+                this._updateButtons();
+                this.open(false);
+                this._startTimer();
+                invocation.return_value(null);
+            }},
+            _startTimer: {value() { this.timerStarts = (this.timerStarts ?? 0) + 1; }},
+        });
+        Object.setPrototypeOf(exit._dialog, original);
+        const dialog = attachDialog(exit);
+        const replies = [];
+        const open = type => dialog.OpenAsync([type], {return_value: value => replies.push([type, value])});
+        const first = open(0);
+        pendingUpdates[0].resolve(true);
+        await first;
+
+        const {loadInhibitor} = dialog;
+        const oldButton = dialog.dialogLayout._buttonKeys.Escape.button;
+        const oldApplications = dialog._applications;
+        const delayed = open(0);
+        if (event === 'newer OpenAsync') {
+            const newer = open(2);
+            pendingUpdates[2].resolve(false);
+            await newer;
+        } else {
+            dialog[event]();
+        }
+        const currentButton = dialog.dialogLayout._buttonKeys.Escape.button;
+        pendingUpdates[1][event === 'Close' ? 'reject' : 'resolve'](false);
+        await delayed;
+        assert(replies.length === (event === 'newer OpenAsync' ? 3 : 2) && replies.every(([, value]) => value === null),
+            `${event}: every D-Bus open receives stock's empty reply`);
+        assert(loadInhibitor() === 0, `${event}: an inhibitor that loads after its open finished doesn't throw`);
+        assert(dialog.timerStarts === (event === 'newer OpenAsync' ? 2 : 1) &&
+            dialog.dialogLayout._buttonKeys.Escape.button === currentButton && !exit.ending,
+        `${event}: the stale open does not touch the buttons, timer or exit`);
+        if (event === 'newer OpenAsync')
+            assert(dialog._hasModal && oldButton.destroyed && dialog._type === 2, 'the latest open still runs stock');
+        else
+            assert(!dialog._hasModal && dialog._applications === oldApplications, `${event}: the dialog stays closed`);
+        dialog.Close();
+        exit.release('test');
+        assert(dialog.OpenAsync === original.OpenAsync, 'unhook restores the stock OpenAsync');
+    }
+
+    {
+        const check = 'finished countdown fade x OpenAsync';
+        cell = await reach('handed-off', {button: false});
+        cell.dialog.state = State.FADED_OUT;
+        const oldFocus = cell.dialog.keyFocus;
+        assert(cell.dialog.OpenAsync() && oldFocus.destroyed && cell.dialog.keyFocus !== oldFocus, check);
+        await cell.done();
+    }
+
+    for (const faded of [false, true]) {
+        cell = await reach('handed-off', {button: false, focusUpdates: true});
+        const {dialog, updateCheckbox} = cell;
+        assert(dialog._savedKeyFocus === updateCheckbox, 'countdown popModal saved the update checkbox');
+        if (faded)
+            dialog.state = State.FADED_OUT;
+        assert(dialog.OpenAsync() && dialog.keyFocus === dialog.dialogLayout._buttonKeys.Escape.button,
+            'countdown fade x OpenAsync: focus the new default even when the update checkbox had focus');
+        await cell.done();
+    }
+
+    {
+        const check = 'hooks off after Close x enable with sound off';
+        cell = await reach('hooks off');
+        cell.dialog.Close();
+        cell.enable();
+        assert(!exit.ending && exit.outcome === 'canceled' && falses() === 1 && uncovered(), check);
+        exit.acquire('test');
+        await cell.done();
+        assert(falses() === 1, `${check}: idle release and disable emit nothing`);
+    }
+}
+
+// Before the hand-off, teardown still takes the confirmation back.
+{
+    exit = createExit(false);
+    const dialog = attachDialog(exit);
+    const confirmation = dialog._confirm('ConfirmedShutdown');
+    exit.release('test');
+    await confirmation;
+    assert(!exit.ending && exit.outcome === 'canceled' && dialog.cancelled === 1 && !dialog.confirmed &&
+        exit.events.some(event => !event.ending), 'teardown while windows close cancels the exit');
+}
 
 exit = createExit();
 promise = exit.play();

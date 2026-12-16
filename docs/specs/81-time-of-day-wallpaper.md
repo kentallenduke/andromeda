@@ -312,7 +312,7 @@ In `andromeda-outline.xml` every `<static>` has:
 (`CAROUSEL.large` by three quarters of it), not the monitor's, so Outline gives its slices with no special case. A slideshow
 without sizes shows its current image, and each opening of the menu checks that image again: when it has changed since the tile
 was drawn, the row is rebuilt. The loaded slideshow is kept, so a check reads no file;
-a wallpaper change drops it, as GNOME does. During a fade the image is the incoming one.
+a wallpaper change checks the file again and rereads it only if it changed (spec 23, 2026-12-12). During a fade the image is the incoming one.
 
 **The check.** On the current wallpaper's tile the check covered the middle of the picture. It becomes 24 dp (icon 16 dp) in the tile's top end
 corner, 8 dp from both edges, mirrored in RTL. Colors and the fade on narrow items stay.

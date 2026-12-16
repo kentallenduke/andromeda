@@ -85,7 +85,7 @@ function fixture() {
             BindCoordinate: {SIZE: 0}, Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0, END: 1},
             get_default_text_direction: () => 0, TextDirection: {RTL: 1}},
         Atk: {StateType: {HORIZONTAL: 1}, Role: {DIALOG: 1}},
-        Pango: {EllipsizeMode: {NONE: 0}, WrapMode: {WORD_CHAR: 0}},
+        Pango: {EllipsizeMode: {NONE: 0}, WrapMode: {WORD_CHAR: 0}}, TextRow: Actor,
         Shell: {ActionMode: {POPUP: 1}}, Main: main,
         global: {...bindings.global, focus_manager: {
             add_group: actor => groups.add(actor), remove_group: actor => groups.delete(actor)}},

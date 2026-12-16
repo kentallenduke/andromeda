@@ -62,13 +62,15 @@ class SecondaryBarSurface extends St.BoxLayout {
 
 const SecondaryBar = GObject.registerClass(
 class SecondaryBar extends St.Widget {
-    _init(monitor, clockView, indicators, size) {
+    _init(monitor, clockView, indicators, size, height) {
+        this._restingRect = {x: Math.round(monitor.x), y: Math.round(monitor.y),
+            width: Math.round(monitor.width), height};
         super._init({
             style_class: size === 'compact' ? 'andromeda-secondary-bar andromeda-compact' : 'andromeda-secondary-bar',
             layout_manager: new Clutter.BinLayout(),
-            x: Math.round(monitor.x),
-            y: Math.round(monitor.y),
-            width: Math.round(monitor.width),
+            x: this._restingRect.x,
+            y: this._restingRect.y,
+            width: this._restingRect.width,
         });
         // Children are disposed with the bar; drop the references so nothing calls into them.
         this.connect('destroy', () => {
@@ -102,6 +104,20 @@ class SecondaryBar extends St.Widget {
         this.add_child(this.surface);
     }
 
+    // Shell reads these bounds to find the monitor and strut even while the bar is hidden.
+    // Don't measure the bar here: that clears its size request flags outside layout.
+    get_transformed_position() {
+        if (!this.has_allocation())
+            return [this._restingRect.x, this._restingRect.y];
+        return super.get_transformed_position();
+    }
+
+    get_transformed_size() {
+        if (!this.has_allocation())
+            return [this._restingRect.width, this._restingRect.height];
+        return super.get_transformed_size();
+    }
+
     vfunc_get_preferred_height(forWidth) {
         const [minimum, natural] = super.vfunc_get_preferred_height(forWidth);
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -114,6 +130,7 @@ export class SecondaryTopBarFeature {
         this._extension = extension;
         this._settings = settings;
         this._bars = new Map();
+        this._barHeights = new Map();
         this._calendarAnchor = new PopupAnchor();
         this._quickSettingsAnchor = new PopupAnchor();
         this._rebuildLater = 0;
@@ -167,21 +184,26 @@ export class SecondaryTopBarFeature {
         this._destroyBars();
         const setting = effectiveBarSetting(this._settings, Main.sessionMode.currentMode);
         for (const monitor of secondaryMonitors()) {
+            const size = barSizeFor(setting, monitor);
             const bar = new SecondaryBar(monitor, createClockView(this._settings, this._dateMenu),
-                this._quickSettings._indicators, barSizeFor(setting, monitor));
+                this._quickSettings._indicators, size, this._barHeights.get(size) ?? Main.layoutManager.panelBox.height);
             this._bars.set(monitor, bar);
             this._connectButton(bar.clockButton, this._dateMenu, this._calendarAnchor, monitor);
             this._connectButton(bar.statusPill, this._quickSettings, this._quickSettingsAnchor, monitor);
             addTopBarTooltip(bar.clockButton, fullDateText, {wrap: true});
             addTopBarTooltip(bar.statusPill, () => quickSettingsTooltipText(this._extension));
-            bar.connectObject('notify::height', () => this._geometryChanged(),
+            bar.connectObject('notify::height', () => {
+                if (bar.has_allocation()) {
+                    bar._restingRect.height = bar.height;
+                    this._barHeights.set(size, bar.height);
+                }
+                this._geometryChanged();
+            },
                 'notify::visible', () => this._extension._features.get('taskbar')?.queuePanelInset(), this);
             const layout = Main.layoutManager;
             layout.addChrome(bar, {affectsStruts: true, trackFullscreen: true});
             // Match panelBox's layer, below the side taskbars and menu actors.
             layout.uiGroup.set_child_above_sibling(bar, layout.panelBox);
-            // Chrome checks fullscreen before the new actor has its first allocation.
-            bar.visible = !(monitor.inFullscreen && global.window_group.visible);
             setSecondaryBar(monitor, bar);
             Main.ctrlAltTabManager.addGroup(bar, `Top Bar (${monitor.index + 1})`,
                 'shell-focus-top-bar-symbolic', {sortGroup: SortGroup.TOP});
@@ -190,7 +212,6 @@ export class SecondaryTopBarFeature {
             return;
         this._extension._features.get('app-drawer')?.syncStacking();
         this._syncPressedPill();
-        this._extension._features.get('desk-label')?.syncSecondaryLabels();
         const taskbar = this._extension._features.get('taskbar');
         this.syncTaskbarInsets(taskbar?._bars.filter(bar => bar._side) ?? []);
         this._geometryChanged();
@@ -298,7 +319,6 @@ export class SecondaryTopBarFeature {
         this._bars.clear();
         this._calendarAnchor.reset();
         this._quickSettingsAnchor.reset();
-        this._extension._features.get('desk-label')?.clearSecondaryLabels();
         for (const bar of bars) {
             if (isDisposed(bar))
                 continue;

@@ -3,12 +3,188 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
+const {DrawerRowPool} = require('../lib/drawerRowPool.js');
 const {isUserSession} = require('../lib/sessionMode.js');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
 const source = read('features/appDrawer.js');
+{
+    class Effect {
+        constructor() { this._init(); }
+        _init({enabled = true} = {}) { this.enabled = enabled; }
+        set_uniform_float(name, _count, values) { assert.equal(name, 'surfaceAlpha'); [this.alpha] = values; }
+        vfunc_paint(node, context, flags) { this.paint = {node, context, flags}; }
+        get_target_size() { return this.targetSize; }
+    }
+    const Clutter = {Effect, ShaderEffect: Effect, Constraint: class {}, EffectPaintFlags: {ACTOR_DIRTY: 1}};
+    const GObject = {registerClass: klass => klass};
+    const strip = file => read(file).replace(/^import .*;\n|^export /gm, '');
+    const DrawerSurface = new Function('Clutter', 'GObject', `${strip('lib/shaderEffect.js')}
+${strip('lib/drawerSurface.js')}\nreturn DrawerSurface;`)(Clutter, GObject);
+    for (const name of ['paint', 'pre_paint', 'post_paint', 'paint_node', 'paint_target'])
+        assert(!Object.hasOwn(DrawerSurface.prototype, `vfunc_${name}`));
+    const DrawerMotionTrace = new Function('Clutter', 'GObject', 'MotionTrace', 'DrawerSurface',
+        `${strip('lib/drawerMotionTrace.js')}\nreturn DrawerMotionTrace;`)(Clutter, GObject,
+        class { watch() {} hook() {} start() {} stop() {} }, DrawerSurface);
+    for (const enabled of [false, true]) {
+        const panel = {
+            effects: [],
+            get_effects() { return [...this.effects]; },
+            get_effect(name) { return this.effects.find(effect => effect.name === name); },
+            add_effect(effect) { this.effects.push(effect); },
+            add_effect_with_name(name, effect) { effect.name = name; this.add_effect(effect); },
+            remove_effect(effect) { this.effects.splice(this.effects.indexOf(effect), 1); },
+            connect() {}, disconnect() {},
+        };
+        const original = new DrawerSurface();
+        original.enabled = enabled;
+        original.setAlpha(enabled ? 0 : 1);
+        const prefix = new Effect(), bounds = new Effect(), first = new Effect(), last = new Effect();
+        panel.add_effect_with_name('prefix', prefix);
+        panel.add_effect_with_name('andromeda-drawer-bounds', bounds);
+        panel.add_effect_with_name('andromeda-drawer-surface', original);
+        panel.add_effect_with_name('first', first);
+        panel.add_effect_with_name('last', last);
+        const drawer = {_surface: original, _panel: panel, _extension: {path: ''},
+            _grid: {add_constraint() {}, remove_constraint() {}, connect() {}, disconnect() {}},
+            _actor: {visible: enabled}, isAnimating: enabled};
+        const trace = new DrawerMotionTrace(drawer);
+        const surface = drawer._surface;
+        assert.notEqual(surface.constructor, DrawerSurface);
+        const sourceTrace = panel.get_effect('andromeda-drawer-source-trace');
+        assert(sourceTrace);
+        assert.deepEqual(panel.get_effects(), [prefix, bounds, surface, first, last, sourceTrace]);
+        assert.equal(panel.get_effect('andromeda-drawer-surface'), surface);
+        assert.equal(panel.get_effect('last'), last);
+        assert.equal(surface.enabled, enabled);
+        assert.equal(surface.alpha, original.alpha, 'the traced surface preserves invisible warm paints');
+        surface.targetSize = [true, 256, 512];
+        surface.vfunc_paint('node', 'context', Clutter.EffectPaintFlags.ACTOR_DIRTY);
+        assert.deepEqual(surface.paint, {node: 'node', context: 'context', flags: Clutter.EffectPaintFlags.ACTOR_DIRTY});
+        assert.deepEqual(surface.stats.fbo, {width: 256, height: 512});
+        surface.targetSize = [false, 0, 0];
+        surface.vfunc_paint('node', 'context', 0);
+        assert.deepEqual([surface.stats.composites, surface.stats.dirtyPaints, surface.stats.fbo], [2, 1, null]);
+        surface.setAlpha(0.5);
+        surface.enabled = !enabled;
+        trace.destroy();
+        const restored = drawer._surface;
+        assert.equal(restored.constructor, DrawerSurface);
+        assert.deepEqual(panel.get_effects(), [prefix, bounds, restored, first, last]);
+        assert.equal(panel.get_effect('andromeda-drawer-surface'), restored);
+        assert.equal(restored.enabled, !enabled);
+        assert.equal(restored.alpha, 0.5);
+    }
+}
+{
+    const methods = ['_createAppButton', 'popupMenu'].map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
+    const {popupMenu, _createAppButton} = new Function('TaskbarAppMenu', 'St', 'Main', 'wantsLightClass', 'addGroupedMenuShadow',
+        'IconPlate', 'DRAWER_ICON_SIZE', `return {${methods.join(',')}};`)(
+        class {
+            actor = {add_style_class_name() {}, remove_style_class_name() {}, hide() {}};
+            _actionSection = {connectObject() {}};
+            constructor(_anchor, _side, options) { this.options = options; }
+            connectObject() {}
+            setApp(app) { this.app = app; }
+            open() {}
+        }, {Side: {TOP: 0}}, {uiGroup: {add_child() {}, set_child_above_sibling() {}}},
+        () => false, () => {}, class {}, 48);
+    const calls = [];
+    const drawer = {_enabled: true, isOpen: true, _closeMenu() {}, _menuManager: {addMenu() {}},
+        _taskbar: {
+            activateApp: app => calls.push(`activate ${app.get_name()}`),
+            launchNewWindowFromMenu(app, activate) {
+                calls.push(`menu ${app.get_name()}`);
+                activate();
+            },
+        },
+        _createCell: app => ({app, _drawer: drawer, _iconPlate: {}, _draggable: {_dndGesture: {}}, cancelDrag() {}}),
+        _wireButton: (button, activate) => { button.activate = activate; }};
+    const app = {get_name: () => 'fixture', activate: () => calls.push('stock activate')};
+    const button = _createAppButton.call(drawer, app, 1);
+    button.activate();
+    popupMenu.call(button);
+    assert.equal(button._menu.options.context, 'drawer');
+    const activate = () => calls.push('open new window');
+    button._menu.options.launchNewWindow(button._menu.app, activate);
+    drawer._taskbar = null;
+    button.activate();
+    button._menu.options.launchNewWindow(button._menu.app, activate);
+    assert.deepEqual(calls, ['activate fixture', 'menu fixture', 'open new window', 'stock activate', 'open new window']);
+}
 const {gridColumn, adjacentSlot} = new Function(`${read('lib/gridSlots.js').replace(/^export /gm, '')}
 return {gridColumn, adjacentSlot};`)();
+{
+    let textScale = 1, reads = 0, metrics = 0, ascent = 10;
+    const watch = () => ({
+        connectObject(signal, callback) { this[signal] = () => callback(this); },
+    });
+    const settings = {...watch(), get_double(key) {
+        assert.equal(key, 'text-scaling-factor');
+        reads++;
+        return textScale;
+    }};
+    const backend = watch();
+    const start = source.indexOf('\n', source.indexOf('        this._a11ySettings = new Gio.Settings')) + 1;
+    const end = source.indexOf('        this._themeContext =', start);
+    const captions = source.slice(source.indexOf('const DrawerRoot'), source.indexOf('const ResultTextLayout'));
+    class Label {
+        vfunc_allocate() { this.stockAllocations++; }
+        set_allocation() {}
+    }
+    const Caption = new Function('GObject', 'St', 'Pango', 'Gio', 'global', 'largeTextEnabled', 'wholeLineHeight', `
+        ${captions}
+        ${source.slice(start, end)}
+        return DrawerAppCaption;
+    `).call({}, {registerClass: klass => klass}, {Widget: class {}, Label},
+        {SCALE: 1024, WrapMode: {WORD_CHAR: 1}}, {Settings: function () { return settings; }},
+        {stage: {context: {get_backend: () => backend}}},
+        () => settings.get_double('text-scaling-factor') > 1, () => 36);
+    const node = {
+        get_font: () => 'Caption font',
+        adjust_for_width: width => width,
+        adjust_preferred_height: (min, natural) => [min, natural],
+        get_content_box: () => ({y1: 0, get_width: () => 48, get_height: () => 40}),
+    };
+    const caption = (theme = node) => Object.assign(new Caption(), {
+        stockAllocations: 0,
+        get_theme_node: () => theme,
+        get_parent: () => null,
+        clutter_text: {
+            get_pango_context: () => ({get_metrics(font) {
+                assert.equal(font, theme.get_font());
+                metrics++;
+                return {get_ascent: () => ascent * 1024, get_descent: () => 2.5 * 1024};
+            }}),
+            allocate(box) { this.box = box; },
+        },
+    });
+    const first = caption(), second = caption();
+    for (const label of [first, second, first]) {
+        assert.deepEqual(label.vfunc_get_preferred_height(48), [26, 26]);
+        label.vfunc_allocate({});
+    }
+    assert.equal(metrics, 1, 'captions sharing a theme node measure the two-line height once');
+    assert.equal(reads, 1, 'the caption vfuncs share the enable-time settings read');
+    assert.equal(first.stockAllocations, 2);
+
+    textScale = 1.25;
+    settings['changed::text-scaling-factor']();
+    assert.deepEqual(first.vfunc_get_preferred_height(48), [36, 36], 'an existing caption follows Large Text');
+    first.vfunc_allocate({});
+    assert.equal(first.clutter_text.box.y2, 36);
+    textScale = 1;
+    settings['changed::text-scaling-factor']();
+    first.vfunc_allocate({});
+    assert.equal(first.stockAllocations, 3, 'switching Large Text off restores the stock allocation');
+    assert.equal(reads, 3, 'each text-scale change reads the setting once');
+
+    ascent = 14;
+    assert.deepEqual(caption({...node}).vfunc_get_preferred_height(48), [34, 34], 'a new theme node is measured');
+    backend['font-changed']();
+    assert.deepEqual(second.vfunc_get_preferred_height(48), [34, 34], 'font options invalidate an unchanged theme node');
+    assert.equal(metrics, 3);
+}
 {
     const {slotAtPoint} = new Function(`${read('lib/drawerReorder.js').replace(/^export /gm, '')}
 return {slotAtPoint};`)();
@@ -122,7 +298,7 @@ return {folderPreview, FOLDER_ICON_SIZE};`)();
         '_shouldShowApp', '_visibleApps', '_refreshAppData', '_syncAppButton', '_attachGridButton', '_updateGridLayout', '_updateScrollSections',
         '_syncKeyboardLayout', '_moveFocusedGridEntry', '_adjacentSlot', '_moveGridEntry',
         '_changeFolderLayout', '_putInFolder', '_syncFolderDrop', '_finishFolderRename',
-        '_providerKey', '_reloadProviders'].map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
+        '_providerKey', '_reloadProviders', '_queueRowWarmup'].map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
     const idles = new Map();
     let idleId = 0;
     const glib = {idle_add(_priority, callback) { idles.set(++idleId, callback); return idleId; },
@@ -176,6 +352,7 @@ return {folderPreview, FOLDER_ICON_SIZE};`)();
     const drawer = new RefreshDrawer();
     let storedLayout = '', storedCustom = '';
     Object.assign(drawer, {_apps: [], _appButtons: new Map(), _folderButtons: new Map(), _styleWarmup: {queue() {}},
+        _rowWarmup: {queue() {}},
         _providers: [], _previous: new Map(), _terms: [],
         _settings: {
             get_string: key => key === 'drawer-layout' ? storedLayout : storedCustom,
@@ -428,25 +605,45 @@ return {folderPreview, FOLDER_ICON_SIZE};`)();
 console.log('app drawer: installed-change actor reuse, provider requery and keyboard moves during refresh PASS');
 {
     const sectionSource = source.slice(source.indexOf('    _section('), source.indexOf('    _syncResultSections('));
+    const placementSource = source.slice(source.indexOf('    _resultChildren('), source.indexOf('    _windowResultRow('));
     const subtitleSource = source.slice(source.indexOf('function resultSubtitle('), source.indexOf('const DrawerRoot'));
-    const {section, resultSubtitle} = new Function('Clutter', `${subtitleSource}
-        return {section: ({${sectionSource}})._section, resultSubtitle};`)({TextDirection: {RTL: 1}});
-    const header = {_drawerSectionTitle: 'Apps'};
-    const layout = {
-        attach(row, column) { row.parent = group; row.left_attach = column; },
-        get_child_meta(_group, row) { return row; },
-    };
-    const group = {layout_manager: layout};
-    const rows = Array.from({length: 5}, () => ({get_parent() { return this.parent; },
-        set_property(property, value) { assert.equal(property, 'left-attach'); this.left_attach = value; }}));
+    const {SectionDrawer, resultSubtitle} = new Function('Clutter', `${subtitleSource}
+        return {SectionDrawer: class {${sectionSource}${placementSource}}, resultSubtitle};`)(
+        {TextDirection: {RTL: 1}});
     for (const rtl of [false, true]) {
-        const drawer = {_resultSections: new Map([['applications', {header, group}]]),
-            _results: {get_text_direction: () => Number(rtl)}, _syncResultClass() {}, _placeResultActor() {}};
-        for (const shown of [rows, rows.slice(0, 2), [rows[1], rows[0], rows[2]]]) {
+        const firstStop = {}, lastStop = {};
+        const children = [firstStop, lastStop];
+        const group = {
+            layout_manager: {get_child_meta(_group, row) {
+                assert.equal(row.parent, group, 'a tile gets its cell after insertion inside the stops');
+                return row;
+            }},
+            get_children: () => children,
+            get_child_at_index: index => children[index],
+            insert_child_at_index(row, index) { children.splice(index, 0, row); row.parent = this; },
+            set_child_at_index(row, index) { children.splice(children.indexOf(row), 1); children.splice(index, 0, row); },
+        };
+        const rows = Array.from({length: 5}, () => ({left_attach: -1, top_attach: -1,
+            get_parent() { return this.parent; }, has_style_class_name: () => false, add_style_class_name() {},
+            set_property(property, value) { this[property.replace('-', '_')] = value; }}));
+        const header = {_drawerSectionTitle: 'Apps'};
+        const drawer = Object.assign(new SectionDrawer(), {_resultSections: new Map([['applications', {header, group}]]),
+            _results: {get_text_direction: () => Number(rtl)}});
+        for (const shown of [rows, rows.slice(0, 2), [rows[1], rows[0], rows[2]], rows.slice(1)]) {
             drawer._resultButtons = [];
-            section.call(drawer, 'applications', 'Apps', shown, true);
+            drawer._section('applications', 'Apps', shown, true);
+            for (const row of drawer._resultChildren(group)) {
+                if (!shown.includes(row)) {
+                    children.splice(children.indexOf(row), 1);
+                    row.parent = null;
+                    row.left_attach = row.top_attach = -1;
+                }
+            }
             const indices = shown.map((_row, i) => rtl ? shown.length - 1 - i : i);
             assert.deepEqual(shown.map(row => row.left_attach), indices);
+            assert(shown.every(row => row.top_attach === 0));
+            assert.deepEqual(children, [firstStop, ...shown, lastStop]);
+            assert.deepEqual(drawer._resultChildren(group), shown);
             assert.deepEqual(drawer._resultButtons, shown, 'keyboard order remains ranked when results are reused');
         }
         assert.equal(resultSubtitle('Settings', drawer._results), rtl ? '\u200f• Settings' : ' • Settings');
@@ -493,7 +690,7 @@ const methods = ['toggle', 'open', 'close', 'disable', '_prepareOpen', '_onGrabR
     '_cancelMoveFocus', '_stopAnimation', '_animate', '_setOpenProgress', 'endGesture',
     '_handleEvent', '_handlePress', '_cancelHandleDrag', '_clipSheet', '_setSheetTranslation', '_setGestureProgress',
     '_prepareSurface', '_finishSurfaceWarm', '_releaseSurface', '_waitForPaint', '_cancelRecentMotion', 'syncStacking',
-    '_animateSearchState', '_destroyClosingFolder']
+    '_animateSearchState', '_destroyClosingFolder', '_destroyParkedResults']
     .map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
 const {cubicBezier} = new Function(`${read('lib/easing.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn {cubicBezier};`)();
 const curves = source.slice(source.indexOf('const standard ='), source.indexOf('// Clutter smooth-scroll'));
@@ -594,7 +791,7 @@ const atk = {StateType: {HORIZONTAL: 1}};
 const gobject = {BindingFlags: {SYNC_CREATE: 2}};
 const Drawer = new Function('isUserSession', 'St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', 'motionTime', 'adjustAnimationTime',
     'cubicBezier', 'STANDARD', 'EMPHASIZED_ACCELERATE', 'setTimelineBezier', 'EMPHASIZED_DECELERATE', 'Shell', 'topBarActor',
-    'disconnectShellStyle', 'flushPendingMenus', 'BoxPointer', 'PanelMenu', 'GObject', 'cancelQuickSettingsOpen',
+    'disconnectShellStyle', 'flushPendingMenus', 'BoxPointer', 'PanelMenu', 'GObject', 'cancelQuickSettingsOpen', 'kickFrame', 'glassFor', 'unregisterGlassProvider',
     `${curves}\nreturn class {${methods}};`)(isUserSession, st, cl, {LaterType: {BEFORE_REDRAW: 0}}, {
         timeout_add(_priority, delay, callback) {
             assert.equal(delay, 250);
@@ -606,7 +803,8 @@ const Drawer = new Function('isUserSession', 'St', 'Clutter', 'Meta', 'GLib', 'g
     shellGlobal, main, Math.round,
     ms => ms * settings.slow_down_factor, cubicBezier, tokens.STANDARD, tokens.EMPHASIZED_ACCELERATE,
     (timeline, ...curve) => { timeline.curve = curve; }, [0.05, 0.7, 0.1, 1], shell, topBarActor, () => {}, () => {},
-    BoxPointer, {Button: PanelMenuButton}, gobject, () => {});
+    BoxPointer, {Button: PanelMenuButton}, gobject, () => {}, () => { frameKicks++; }, actor => actor?.glass, () => {});
+let frameKicks = 0;
 {
     const button = slot => ({slot, grab_key_focus() { stage.key_focus = this; }});
     class Widget {
@@ -694,11 +892,12 @@ function drawer(progress = 1) {
         _panel: {opacity: 255}, _sheetMotion: {translation_y: (1 - progress) * 800},
         _scrim: {opacity: Math.round(progress * 255)},
         _actor: {visible: true, hide() { this.visible = false; }}, _previous: new Set(),
+        _rowWarmup: {cancel() {}, queue() { assert(!d._actor.visible, 'queue rows after hiding the drawer'); }},
         _styleWarmup: {queue() { assert(!d._actor.visible, 'queue styles after hiding the drawer'); },
             remove() { assert(d._actor, 'remove style warm-up before destroying the drawer'); }},
         _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _browse: {remove_transition() {}},
         _cancelHandleDrag() {}, _closeMenu() {}, _closeFolder() {}, _destroyClosingFolder() {}, _cancelSearch() {},
-        _clearWindowSearch() {}, _cancelResultsRender() {}, _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
+        _clearResults() {}, _clearWindowSearch() {}, _cancelResultsRender() {}, _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
         _prepareOpen() { this.isOpen = true; this._actor.visible = true; return true; }});
     return d;
 }
@@ -782,9 +981,24 @@ settings.slow_down_factor = 1;
         for (const name of ['_appInfoMonitor', '_settings', '_backgroundGroup', '_themeContext', '_appSystem',
             '_searchSettings', '_parentalControls', '_clearIcon', '_handleBand'])
             d[name] = {disconnectObject};
+        let captionDisconnects = 0;
+        for (const name of ['_captionSettings', '_captionBackend']) {
+            d[name] = {disconnectObject(owner) {
+                assert.equal(owner, d);
+                captionDisconnects++;
+            }};
+        }
         for (const name of ['_panelKeywords', '_appButtons', '_folderButtons', '_appsById', '_backgroundActors', '_providerResults', '_resultRows',
             '_resultSections', '_foreignSettings'])
             d[name] = new Map();
+        d._foreignSettings.set('org.gnome.desktop.interface', {disconnectObject});
+        d._parkedRows = new DrawerRowPool();
+        let destroyed = 0, removed = false;
+        const actor = () => ({destroy() { destroyed++; }});
+        d._parkedRows.park('andromeda-settings:fixture', actor());
+        d._parkedSections = new Map([['applications', {header: actor(), group: actor()}]]);
+        d._rowBuild = {stylePath: [1, 0]};
+        d._rowWarmup = {remove() { removed = true; }};
         d._entry.clutter_text = {disconnectObject};
         d._grid = {};
         d._panel.disconnectObject = disconnectObject;
@@ -798,6 +1012,9 @@ settings.slow_down_factor = 1;
         }
         d._scrim.destroy ??= () => {};
         d.disable();
+        assert(removed && destroyed === 3 && !d._parkedRows.size && !d._parkedSections.size);
+        assert.equal(d._rowBuild, null, 'disable discards the unfinished search style walk');
+        assert.equal(captionDisconnects, 2, 'disabling the drawer disconnects both caption signals');
         assert.equal(d._styleWarmup, null, 'disabling the drawer clears the style warm-up handle');
         assert.equal(watchedEntry, null, 'disabling the drawer releases the search entry icon watch');
     };
@@ -993,7 +1210,7 @@ settings.slow_down_factor = 1;
         const d = drawer();
         const launcher = {checked: false};
         const bar = {launcher, monitorIndex: 0, _monitor: {inFullscreen: false}, _hideAfter: 0, deskPill: {syncHold() {}},
-            get_transformed_position: () => [0, 0], _overlapsWindow: () => true, _cancelHide() {},
+            _restingRect: {x: 0, y: 0, width: 0, height: 0}, translation_x: 0, translation_y: 0, _overlapsWindow: () => true, _cancelHide() {},
             _setShown(shown) { this.visible = shown; }, syncVisibility};
         d._taskbar = bar.feature = {_bars: [bar], _extension: {_features: new Map()}, _tooltip: {}, _previews: {},
             interactive: true, getBarActor: () => null, getPreviewsActor: () => null, setLauncherExpanded,
@@ -1129,15 +1346,25 @@ for (const phase of ['paint', 'later', 'running', 'gesture']) {
     const d = drawer(0);
     d._gesture = {tracking: true, closing: false, progress: 0, travel: 864};
     d._sheetMotion.translation_y = 864;
+    const glassOpacity = [];
+    d._sheetMotion.glass = {setSourceOpacity: (actor, opacity) => {
+        assert.equal(actor, d._panel);
+        glassOpacity.push(opacity);
+    }};
     d._prepareSurface(true);
+    assert.deepEqual(glassOpacity, [0], 'the backdrop is invisible during the warm paint');
+    const kicksBefore = frameKicks;
     d._waitForPaint(() => {});
+    assert.equal(frameKicks - kicksBefore, 1, 'warming requests the first frame');
     d._setGestureProgress(0.3);
     assert.equal(d._sheetMotion.translation_y, 0);
     assert.equal(d._warmTranslation, 864 * 0.7, 'finger updates survive the invisible warm paint');
     d.endGesture(true);
     assert(!d._timeline, 'an early release must not start the settle clock during warming');
     paint(); redraw();
+    assert.equal(frameKicks - kicksBefore, 2, 'after-paint requests a frame for the animation later');
     assert.equal(d._sheetMotion.translation_y, 864 * 0.7);
+    assert.deepEqual(glassOpacity, [0, 1], 'glass shows when the held paint finishes');
     assert.equal(d._timeline.duration, 210, 'settle uses the release progress and source duration');
     d._stopAnimation();
     assert(!d._surface.enabled && !d._afterPaint && paints.size + laters.size === 0);

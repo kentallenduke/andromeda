@@ -1,3 +1,4 @@
+import {getOffscreenRedirect, setOffscreenRedirect} from '../lib/offscreenRedirect.js';
 import Gio from 'gi://Gio';
 import {BANNER_DECAY, NotificationBannerTimer, notificationBannerBudget} from '../lib/notificationBannerTimer.js';
 import {ScreenSharing} from '../lib/screenSharing.js';
@@ -5,11 +6,12 @@ import {ScreenSharing} from '../lib/screenSharing.js';
 const normal = 1;
 const high = 2;
 const critical = 3;
+let failures = 0;
 
 function check(label, condition) {
     if (!condition)
-        throw new Error(label);
-    print(`PASS: ${label}`);
+        failures++;
+    print(`${condition ? 'PASS' : 'FAIL'}: ${label}`);
 }
 
 function fixture() {
@@ -98,19 +100,52 @@ function fixture() {
         _resetNotificationLeftTimeout() {}
         _updateNotificationTimeout(timeout) { this._notificationTimeoutId = timeout; }
         _notificationTimeout() { this.stockTimeouts++; }
-        _updateState() { this.expired = this._notificationTimeoutId === 0; }
+        _onIdleMonitorBecameActive() {
+            this._userActiveWhileNotificationShown = true;
+            this._updateNotificationTimeout(2000);
+            this._updateState();
+        }
+        _expireNotification() {
+            this._notificationExpired = true;
+            this._updateState();
+        }
+        _updateState() {
+            this.expired = this._notificationExpired || (this._userActiveWhileNotificationShown &&
+                this._notificationState === State.SHOWN && this._notificationTimeoutId === 0 &&
+                this._notification.urgency !== critical && !this._pointerInNotification);
+            if (this.expired || this._notificationRemoved)
+                this._hideNotification(!this._notificationRemoved);
+            this._notificationExpired = false;
+        }
         _updateShowingNotification() {
             this._notificationState = State.SHOWING;
             this._bannerBin.ease({opacity: 255});
             this._bannerBin.ease({y: 0, onComplete: () => {
                 this._notificationState = State.SHOWN;
-                this._updateNotificationTimeout(4000);
+                this._showNotificationCompleted();
+                this._updateState();
             }});
+        }
+        _showNotificationCompleted() {
+            if (this._notification.urgency !== critical)
+                this._updateNotificationTimeout(4000);
         }
         _hideNotification() {
             this._notificationState = State.HIDING;
             this._bannerBin.ease({opacity: 0});
-            this._bannerBin.ease({y: -500, onStopped: () => { this._notificationState = State.HIDDEN; }});
+            this._bannerBin.ease({y: -500, onStopped: () => {
+                this._notificationState = State.HIDDEN;
+                this._hideNotificationCompleted();
+            }});
+        }
+        _hideNotificationCompleted() {
+            const notification = this._notification;
+            this._notification = null;
+            if (!this._notificationRemoved && notification.isTransient)
+                notification.destroy();
+            this._notificationRemoved = false;
+            this._banner.emit('destroy');
+            this._banner = null;
         }
     }
     const stage = new Actor();
@@ -119,9 +154,9 @@ function fixture() {
     class Text {
         get_parent() { return this.parent; }
     }
-    const fixtureClock = fixture().clock;
+    const time = fixture();
     class Timer extends NotificationBannerTimer {
-        constructor(expire) { super(expire, fixtureClock); }
+        constructor(expire) { super(expire, time.clock); }
     }
     const EventType = {MOTION: 1};
     const EVENT_PROPAGATE = false;
@@ -137,8 +172,8 @@ function fixture() {
         .resolve_relative_path('features/notificationBanner.js');
     const js = new TextDecoder().decode(file.load_contents(null)[1]);
     const Banner = new Function('Clutter', 'GObject', 'St', 'MessageTray', 'InjectionManager',
-        'isDisposed', 'BANNER_DECAY', 'NotificationBannerTimer', 'notificationBannerBudget', 'global',
-        'Main', 'ScreenSharing',
+        'isDisposed', 'NotificationBannerTimer', 'notificationBannerBudget', 'global',
+        'Main', 'ScreenSharing', 'BANNER_DECAY', 'getOffscreenRedirect', 'setOffscreenRedirect',
         js.replace(/^import .*;\n/gm, '').replace('export class', 'return class'))(
         {Text, EventType, EVENT_PROPAGATE, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}, AnimationMode: {LINEAR: 1}},
         {signal_handler_find: () => 7, signal_handler_block: () => { hoverBlocked = true; },
@@ -146,7 +181,8 @@ function fixture() {
         {Entry, ThemeContext: {get_for_stage: () => ({scale_factor: 2})},
             Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1}},
         {State, Urgency: {CRITICAL: critical}}, Injections, actor => !actor || actor.disposed,
-        BANNER_DECAY, Timer, notificationBannerBudget, global, {panel: {statusArea: {}}}, ScreenSharing);
+        Timer, notificationBannerBudget, global, {panel: {statusArea: {}}}, ScreenSharing,
+        BANNER_DECAY, getOffscreenRedirect, setOffscreenRedirect);
     const tray = new Tray();
     const bin = Object.assign(new Actor(), {pivot: [0.5, 0.5], redirect: 0, translation_x: 0, translation_y: 0,
         hover: false, mapped: true, track_hover: true, allocation: {x1: 300}});
@@ -277,6 +313,58 @@ function fixture() {
     check('disable while hiding finishes stock bookkeeping and restores hidden geometry',
         tray._notificationState === State.HIDDEN && bin.translation_y === 0 && bin.opacity === 0);
 
+    const idleBanner = ({adopt = false, urgency = normal} = {}) => {
+        const notice = Object.assign(new Actor(), {urgency});
+        Object.assign(tray, {_notification: notice, _banner: Object.assign(new Actor(), {notification: notice}),
+            _notificationState: adopt ? State.SHOWN : State.HIDDEN, _notificationRemoved: false,
+            _userActiveWhileNotificationShown: false});
+        const feature = new Banner(tray);
+        const active = tray._onIdleMonitorBecameActive.bind(tray);
+        feature.enable();
+        if (!adopt) {
+            tray._updateShowingNotification();
+            bin.motion.onStopped();
+        }
+        return {feature, timer: feature._timer, active};
+    };
+    for (const adopt of [false, true]) {
+        const {feature, timer, active} = idleBanner({adopt});
+        const label = adopt ? 'adopted' : 'new';
+        check(`idle ${label} banner starts with a source and a 5000 ms budget`,
+            tray._userActiveWhileNotificationShown && timer._source > 0 && timer._budget === 5000);
+        const post = timer._post;
+        time.advance(post + 1500);
+        if (adopt)
+            active(); // Stock bound the watch before enable.
+        else
+            tray._onIdleMonitorBecameActive();
+        check(`activity preserves the ${label} banner post time and budget`,
+            timer._post === post && timer._budget === 5000);
+        feature.disable();
+    }
+    {
+        const {feature} = idleBanner();
+        tray._updateNotificationTimeout(0);
+        tray._updateState();
+        check('busy clears the idle banner timer and stock expires it', tray._notificationState === State.HIDING);
+        feature.disable();
+    }
+    {
+        const {feature} = idleBanner();
+        const post = time.clock.now();
+        time.advance(post + 4999);
+        check('idle banner is still shown at 4999 ms', tray._notificationState === State.SHOWN);
+        time.advance(post + 5000);
+        check('idle banner starts hiding at 5000 ms without input', tray._notificationState === State.HIDING);
+        feature.disable();
+    }
+    {
+        const {feature, timer} = idleBanner({urgency: critical});
+        time.advance(time.clock.now() + 10000);
+        check('CRITICAL remains shown without a timer', !timer.running && tray._notificationState === State.SHOWN);
+        feature.disable();
+    }
+
     bin.disposed = true;
     retainedTimeout();
     bin.disposed = false;
@@ -371,3 +459,6 @@ for (const [waiting, deadline] of [[normal, 1000], [high, 500], [critical, 150]]
     check('disable during pause leaves no source and ignores later hover or focus changes',
         f.pending === 0 && f.expired === null && !f.timer.running);
 }
+
+if (failures)
+    throw new Error(`${failures} banner checks failed`);

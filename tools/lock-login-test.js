@@ -5,6 +5,7 @@ import Cairo from 'cairo';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import {readGreeterTheme, NEUTRAL_GREETER_PALETTE, greeterTint, greeterImageFits, snapshotGreeterImage,
     MAX_IMAGE_BYTES} from '../lib/greeterTheme.js';
 import {LiveGreeterExport} from '../lib/greeterExport.js';
@@ -24,7 +25,24 @@ const assert = (value, message) => {
         throw new Error(message);
 };
 
+function loginDialogStub(getter, user, selected = false) {
+    if (!getter)
+        return {_user: selected ? user : null};
+    const dialog = Object.create({
+        get _user() {
+            return this._userName ? this._userManager.get_user(this._userName) : null;
+        },
+    });
+    dialog._userManager = {get_user: name => name === user.get_user_name() ? user : null};
+    if (selected)
+        dialog._userName = user.get_user_name();
+    return dialog;
+}
+
 const loginSource = read('features/loginScreen.js');
+const setLoginDialogUser = new Function(
+    `${loginSource.slice(loginSource.indexOf('function setLoginDialogUser('),
+        loginSource.indexOf('function setStyle('))}return setLoginDialogUser;`)();
 const gridFocusOutStyle = new Function(
     `${loginSource.slice(loginSource.indexOf('function gridFocusOutStyle('),
         loginSource.indexOf('function* promptStyleWidgets('))}return gridFocusOutStyle;`)();
@@ -107,7 +125,7 @@ const LoginScreen = new Function('scale', 'allocate', 'allocateCurtain', 'alloca
     'loginRect', 'destroyFromStockParent', 'removeWallpaperBlur', 'undressBouncerPrompt',
     'TO_BOUNCER_TIME', 'syncCurtainBackdrop', 'loginBackTarget', 'setTimelineBezier', 'SCENE_FADE_TIME', 'syncCurtainVeil',
     'PANEL_LIGHT', 'SCENE_COVER_GRACE', 'SCENE_NAVIGATION_GRACE', 'logError', 'rememberGreeterUid', 'releaseGreeterImage',
-    'allocateGreeterWallpaper', 'bouncerInk', 'syncBouncerFieldInk', 'syncBouncerMessageInk', 'addLoginA11yPanel',
+    'allocateGreeterWallpaper', 'bouncerInk', 'syncBouncerFieldInk', 'syncBouncerMessageInk', 'addLoginA11yPanel', 'setLoginDialogUser',
     `${loginSource.slice(loginSource.indexOf('function setStyle('), loginSource.indexOf('// All login children'))}
     ${loginSource.slice(loginSource.indexOf('class LoginScreen {'),
         loginSource.indexOf('export class LoginScreenFeature'))}\nreturn LoginScreen;`)(
@@ -126,7 +144,7 @@ const LoginScreen = new Function('scale', 'allocate', 'allocateCurtain', 'alloca
     menu => {
         loginA11yPanels.push(menu);
         return () => loginA11yPanels.splice(loginA11yPanels.indexOf(menu), 1);
-    });
+    }, setLoginDialogUser);
 const warming = new LoginScreen({}, {});
 {
     const selection = {visible: false};
@@ -204,13 +222,13 @@ runIdle();
 warming._cancelPagePaint();
 assert(!idles.size && !paints.size && starts === 1, 'disable after the idle must disconnect the pending paint');
 print('Login transitions: deferred setup, paint-before-timer and cancellation at both warm-up stages PASS');
-const user = {name: 'Alex'};
+const user = {name: 'Alex', get_user_name: () => 'alex'};
 const textEntry = {clutter_text: {editable: true, has_key_focus: () => false}};
 const passwordEntry = {clutter_text: {editable: true, has_key_focus: () => false}};
-{
-    const dialog = {_user: user, _disableUserList: false,
+for (const getter of [false, true]) {
+    const dialog = Object.assign(loginDialogStub(getter, user, true), {_disableUserList: false,
         _authMenuButton: {_menu: {close() {}}}, _userList: {numItems: () => 2},
-        _bannerLabel: {}, _hideBannerView() {}};
+        _bannerLabel: {}, _hideBannerView() {}});
     const login = new LoginScreen(dialog, {});
     login._enabled = true;
     login.page = 'bouncer';
@@ -219,12 +237,13 @@ const passwordEntry = {clutter_text: {editable: true, has_key_focus: () => false
     login._openGrid = () => { login.page = 'users'; };
     login._progress = {remove_transition() {}, value: 1};
     let resets = 0;
-    dialog._authPrompt = {_textEntry: textEntry, _passwordEntry: passwordEntry, hide() {}, reset() {
+    dialog._authPrompt = {_textEntry: textEntry, _passwordEntry: passwordEntry, _userWell: {child: null}, hide() {}, _clearPreemptiveState() {}, reset() {
         resets++;
         assert(login._returning && dialog._user === null &&
             !textEntry.clutter_text.editable && !passwordEntry.clutter_text.editable,
         'the verifier reset must suppress callbacks and turn editing off for nonfocused entries');
     }};
+    assert(dialog._user === user, 'the dialog has a selected account before reset');
     login.showUsers();
     assert(login.page === 'users' && resets === 1 && !login._returning &&
         textEntry.clutter_text.editable && passwordEntry.clutter_text.editable,
@@ -242,6 +261,37 @@ const passwordEntry = {clutter_text: {editable: true, has_key_focus: () => false
         'a reset failure must release the callback guard and restore editing');
 }
 print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS');
+
+{
+    const typedName = {text: 'sam', opacity: 255};
+    const prompt = {_textEntry: textEntry, _passwordEntry: passwordEntry, hide() {}, _userWell: {child: {_user: null, _label: typedName}},
+        verificationStatus: 'VERIFYING', _preemptiveInput: true, _preemptiveAnswer: 'alex-password',
+        reset() {
+            if (this.verificationStatus !== 'VERIFYING')
+                this._preemptiveAnswer = null;
+            this.verificationStatus = 'NOT_VERIFYING';
+        },
+        _clearPreemptiveState() {
+            this._preemptiveInput = false;
+            this._preemptiveAnswer = null;
+        },
+        askPassword(submit) {
+            const answer = this._preemptiveAnswer;
+            this._clearPreemptiveState();
+            if (answer)
+                submit(answer);
+        }};
+    const dialog = {_user: user, _authPrompt: prompt};
+    const login = new LoginScreen(dialog, {});
+    login._resetPrompt();
+    assert(typedName.text === '' && typedName.opacity === 0, 'Back must drop the name typed for Other user');
+    const preemptiveInput = prompt._preemptiveInput;
+    setLoginDialogUser(dialog, {get_user_name: () => 'sam'});
+    let submitted = false;
+    prompt.askPassword(() => { submitted = true; });
+    assert(!preemptiveInput && !submitted, 'Back must clear preemptive input and the queued answer before the next account asks');
+    print('Login account change: Back clears the queued password before the next question PASS');
+}
 
 {
     const eases = [], backdrops = [];
@@ -959,9 +1009,9 @@ class Widget {
     }
 }
 const a11ySource = read('lib/a11y.js').replace(/^import .*;\n/gm, '').replaceAll('export function ', 'function ');
-const {stable, holdStable, destroyFromStockParent} = new Function('Atk', 'St',
+const {stable, holdStable, destroyFromStockParent} = new Function('Atk', 'St', 'GObject',
     `${a11ySource}\nreturn {stable, holdStable, destroyFromStockParent};`)(
-    {StateType: {HORIZONTAL: 1}}, {Widget});
+    {StateType: {HORIZONTAL: 1}}, {Widget}, GObject);
 const parent = new Widget();
 const release = holdStable(parent);
 destroyFromStockParent({get_parent: () => parent, destroy() {
@@ -1019,12 +1069,15 @@ print('Avatar fallback: no recursive style writes, generic Bin/icon, lock/login 
 {
     const start = loginSource.indexOf("this._patch(dialog, '_onUserListActivated'");
     const end = loginSource.indexOf("this._patch(dialog, '_showPrompt'", start);
-    const patchPick = new Function('login', 'dialog', 'Batch', 'ENTER_PASSWORD', loginSource.slice(start, end));
+    const patchPick = new Function('login', 'dialog', 'Batch', 'ENTER_PASSWORD', 'setLoginDialogUser',
+        `'use strict';\n${loginSource.slice(start, end)}`);
     class Hold {}
     const user = {get_user_name: () => 'alex'};
     const item = {user};
-    for (const [page, mapped, takesFocus, warmedUser] of [['users', false, true], ['users', false, false, user],
-        ['users', true, true], ['bouncer', false, false, user]]) {
+    for (const [getter, page, mapped, takesFocus, warmedUser] of [
+        [false, 'users', false, true], [true, 'users', false, true], [false, 'users', false, false, user],
+        [false, 'users', true, true], [false, 'bouncer', false, false, user],
+    ]) {
         const calls = [];
         const prompt = {_chromeosTitle: {}, mapped, focusStyle: false,
             _userWell: {child: {_user: warmedUser}},
@@ -1040,10 +1093,10 @@ print('Avatar fallback: no recursive style writes, generic Bin/icon, lock/login 
                 calls.push('begin');
             },
         };
-        const dialog = {_authPrompt: prompt, _updateSessions() { calls.push('sessions'); },
+        const dialog = Object.assign(loginDialogStub(getter, user), {_authPrompt: prompt, _updateSessions() { calls.push('sessions'); },
             _updateCancelButton() { calls.push('cancel'); },
             _conflictingSessionNotification: {destroy() { calls.push('dismiss'); }},
-            _onUserListActivated() { calls.push('stock'); }};
+            _onUserListActivated() { calls.push('stock'); }});
         const login = {_enabled: true, page, _pageItems: () => [item],
             _patch(target, name, factory) { target[name] = factory(target[name]); },
             _showPickField() { calls.push('field'); },
@@ -1054,7 +1107,7 @@ print('Avatar fallback: no recursive style writes, generic Bin/icon, lock/login 
                 calls.push('show');
             },
         };
-        patchPick.call(login, login, dialog, {Hold}, 'Enter password');
+        patchPick.call(login, login, dialog, {Hold}, 'Enter password', setLoginDialogUser);
         dialog._onUserListActivated(item);
         const expected = ['sessions', 'cancel', 'dismiss'];
         if (page !== 'users' || warmedUser !== user)
@@ -2182,7 +2235,8 @@ const next = actor({icon_name: 'go-next-symbolic'});
 const password = actor({get_secondary_icon: () => eye, password_visible: false});
 const plain = actor({});
 let builds = 0, calls = 0;
-const submitPrompt = actor({_passwordEntry: password, _textEntry: plain, _entry: password,
+let focusedEntry = null;
+const submitPrompt = actor({_passwordEntry: password, _textEntry: plain, _entry: password, _queryingService: null,
     _nextButton: next, _defaultButtonWell: actor({x_expand: true, x_align: 1}),
     _spinner: {}, _defaultButtonWellActor: next, _userWell: {child: {_user: user}}, get_text_direction: () => 0,
     updateSensitivity({sensitive}) {
@@ -2193,8 +2247,14 @@ const submitPrompt = actor({_passwordEntry: password, _textEntry: plain, _entry:
             return;
         this._nextButton.reactive = sensitive;
         this._entry.reactive = sensitive;
+        focusedEntry = sensitive ? this._entry : null;
     },
-    updateEntry(secret) { this._entry = secret ? password : plain; },
+    updateEntry(secret) {
+        const entry = secret ? password : plain;
+        if (this._entry !== entry)
+            focusedEntry = null;
+        this._entry = entry;
+    },
     setQuestion(question) { this._entry.hint_text = question; },
     _chromeosHints: new Map(),
     setActorInDefaultButtonWell(button) { this._defaultButtonWellActor = button; return 'stock-well'; },
@@ -2244,6 +2304,28 @@ submitPrompt.setUser(user);
 assert(!builds, 'setting the same user must retain its already-painted avatar/name');
 submitPrompt.setUser({name: 'Sam'});
 assert(builds === 1, 'a different user must still use stock user-widget construction');
+submitPrompt.setUser(null);
+submitPrompt.setUser(null);
+assert(builds === 2, 'a reset with no user must retain the widget on Shell 51');
+
+for (const [label, service, reactive, entry, focus] of [
+    ['51.2 question', 'gdm-password', true, password, password],
+    ['51.1 question', 'gdm-password', false, password, null],
+    ['reset', null, true, password, null],
+    ['same entry', 'gdm-password', true, plain, plain],
+]) {
+    submitPrompt._entry = plain;
+    submitPrompt._queryingService = service;
+    plain.reactive = reactive;
+    password.reactive = false;
+    focusedEntry = reactive ? plain : null;
+    const before = calls;
+    submitPrompt.updateEntry(entry === password);
+    assert(submitPrompt._entry === entry && entry.reactive === Boolean(focus) && focusedEntry === focus &&
+        calls === before + Number(focus === password), `${label} must preserve sensitivity and focus across updateEntry`);
+}
+print('Stock entry swap: sensitivity and focus for both question orders, reset and unchanged entry PASS');
+
 const retainedSubmit = submitPrompt.setActorInDefaultButtonWell.bind(submitPrompt);
 signIn.emit('destroy');
 signInDisposed = true;
@@ -2253,8 +2335,9 @@ assert(retainedSubmit(next) === 'stock-well' && submitPrompt._defaultButtonWellA
 submitPrompt._chromeosSyncSubmit();
 const lateSensitivity = submitPrompt.updateSensitivity.bind(submitPrompt);
 delete submitPrompt._chromeosSubmit;
+const beforeLateSensitivity = calls;
 lateSensitivity({sensitive: false});
-assert(calls === 6 && !next.reactive, 'a retained wrapper must fall back after the feature is removed');
+assert(calls === beforeLateSensitivity + 1 && !next.reactive, 'a retained wrapper must fall back after the feature is removed');
 print('Stock submit: empty policy, verifier sensitivity, spinner, username, user identity and late fallback PASS');
 
 class ActorBox {
@@ -2676,11 +2759,42 @@ const patchPromptActivation = (login, prompt) => {
 }
 print('Login field swap: stock visibility and same-frame opacity handoff PASS');
 
+{
+    const label = {text: 'sam', opacity: 255};
+    const entry = {reactive: true, text: '123456'};
+    const prompt = {visible: true, _entry: entry, _userWell: {child: {_user: null, _label: label}}, setUser() {}, _activateNext() {}};
+    // 'sam' answered LoginDialog's username question, so its 'next' handler is gone.
+    const dialog = {_authPrompt: prompt, _nextSignalId: 0};
+    const login = new LoginScreen(dialog, {});
+    Object.assign(login, {_enabled: true, page: 'bouncer', _otherUser: true, _otherUsername: 'sam', queueSync() {},
+        _captureUsernameQuestion() {}, _mountUsernameFade() {}});
+    login._patch = (target, method, factory) => { target[method] = factory(target[method]); };
+    const start = loginSource.indexOf("this._patch(prompt, 'setUser'");
+    new Function('login', 'prompt', loginSource.slice(start, loginSource.indexOf("        this._patch(prompt, '_onVerificationComplete'", start)))
+        .call(login, login, prompt);
+    patchPromptActivation(login, prompt);
+    prompt.setUser({name: 'sam'});
+    prompt._activateNext();
+    assert(label.text === 'sam' && login._otherUsername === 'sam',
+        'a retry for the same person, and a text answer in it, keep the typed name');
+    prompt.setUser(null);
+    assert(label.text === '' && label.opacity === 0 && login._otherUsername === '',
+        'a sign-in that starts without a user must not show the name typed before it');
+    prompt._activateNext();
+    assert(login._otherUser && label.text === '' && login._otherUsername === '',
+        'a text answer to a smartcard or remote sign-in must never show as the account name');
+    dialog._nextSignalId = 1;
+    entry.text = 'alex';
+    prompt._activateNext();
+    assert(login._otherUsername === 'alex', "LoginDialog's own username question must still keep the typed name");
+    print('Login typed name: only the username question sets it, a prompt without a user forgets it PASS');
+}
+
 for (const afterIdle of [false, true]) {
     let resets = 0, returns = 0;
     const prompt = {...visual(), _textEntry: textEntry, _passwordEntry: passwordEntry, _entry: passwordEntry,
         _chromeosTitle: {}, _userWell: visual(), _inputWell: visual(),
-        setQuestion() {}, reset() { resets++; }};
+        setQuestion() {}, _clearPreemptiveState() {}, reset() { resets++; }};
     const dialog = {_authPrompt: prompt, _userSelectionBox: visual(),
         _authMenuButton: {_menu: {close() {}}}, _bannerLabel: {}, _hideBannerView() {}, grab_key_focus() {}};
     const login = new LoginScreen(dialog, {});
@@ -2732,7 +2846,7 @@ print('Other user cancellation: late password preserves the return paint/idle an
             }
             return ++submitted;
         }};
-    const login = {_enabled: true, _otherUser: true,
+    const login = {_enabled: true, _otherUser: true, dialog: {_nextSignalId: 1},
         signInButton: {get_theme_node: () => ({get_foreground_color: () => disabledInk})},
         _patch(target, name, factory) { target[name] = factory(target[name]); },
         _captureUsernameQuestion() {
@@ -2779,10 +2893,16 @@ print('Other user cancellation: late password preserves the return paint/idle an
     login._captureUsernameQuestion = () => { throw new Error('No painted text to capture'); };
     assert(prompt._activateNext() === 7 && !prompt._entry.reactive && login._otherUsername === 'sam',
         'a failed capture must leave stock submission and the typed name intact');
+    // Stock asks for a username only through LoginDialog's 'next' handler; a verifier's own text question never is one.
+    login.dialog._nextSignalId = 0;
+    login._otherUsername = '';
+    prompt._entry = {reactive: true, text: '123456'};
+    assert(prompt._activateNext() === 8 && !prompt._entry.reactive && login._otherUsername === '',
+        'a text answer to PAM must reach stock without becoming the typed name');
 }
 print('Login activation: stock password submit, Other-user transition guards and disable fallback PASS');
 
-{
+for (const questionFirst of [false, true]) {
     const sheetInk = {red: 25, green: 29, blue: 20, alpha: 255};
     const title = new FadeText({text: 'Enter username', color: sheetInk});
     const button = new FadeText({text: 'Next'});
@@ -2791,7 +2911,9 @@ print('Login activation: stock password submit, Other-user transition guards and
     const passwordEntry = {clutter_text: new FadeText()};
     const area = {...visual(), visible: true};
     const prompt = {_chromeosTitle: {clutter_text: title}, _textEntry: textEntry, _passwordEntry: passwordEntry,
-        _entry: textEntry, _entryArea: area, _userWell: {child: {_label: name}}, setQuestion() { area.show(); }};
+        _entry: textEntry, _entryArea: area, _userWell: {child: {_label: name}},
+        updateEntry(secret) { this._entry = secret ? this._passwordEntry : this._textEntry; },
+        setQuestion() { area.show(); }};
     const dialog = new FadeActor({_authPrompt: prompt, _notListedButton: {}, _userSelectionBox: new FadeActor()});
     const login = new LoginScreen(dialog, {});
     Object.assign(login, {_enabled: true, page: 'bouncer', _otherUser: true, _otherUsername: 'typed-user', signInButton: {child: button}});
@@ -2811,13 +2933,16 @@ print('Login activation: stock password submit, Other-user transition guards and
         [title, textEntry.clutter_text, button, name].every(actor => actor.opacity === 0),
     'the submitted username must stay mounted with the real text hidden while waiting for the question');
 
-    prompt._entry = passwordEntry;
     fade.forcedEntryVisible = true;
+    if (!questionFirst)
+        prompt.updateEntry(true);
     prompt.setQuestion('Password');
+    if (questionFirst)
+        prompt.updateEntry(true);
     const incoming = [title, passwordEntry.clutter_text, button, name];
     runIdle();
     assert(name.text === 'typed-user' && incoming.every(actor => actor.opacity === 0),
-        'stock sync must let the fade own the typed name’s opacity');
+        `stock sync must keep the incoming text hidden for the ${questionFirst ? '51.2' : '51.1'} question order`);
     [...paints.values()][0]();
     assert(incoming.every(actor => actor.transition.duration === 100 && actor.transition.opacity === 255),
         'all incoming text must fade together for 100 ms');
@@ -2837,7 +2962,7 @@ print('Login activation: stock password submit, Other-user transition guards and
     login._finishUsersFade(false);
     assert(!clone.source && clone.destroys === 1, 'clone teardown must release the source and destroy once');
 }
-print('Login fades: direct button text, safe font capture, typed-name motion and idempotent teardown PASS');
+print('Login fades: both question orders, direct button text, safe font capture, typed-name motion and idempotent teardown PASS');
 
 for (const alternate of alternatePrompts) {
     const title = new FadeText({text: 'Enter username'});
@@ -2848,7 +2973,7 @@ for (const alternate of alternatePrompts) {
     const prompt = {_chromeosTitle: {clutter_text: title}, _textEntry: entry, _passwordEntry: {},
         _entry: entry, _entryArea: area, _userWell: {child: {_label: name}},
         _activateNext() { entry.reactive = false; area.hide(); }};
-    const dialog = new FadeActor({_authPrompt: prompt, _authMenuButton: {_menu: {isOpen: false, actor: {mapped: true}}}});
+    const dialog = new FadeActor({_authPrompt: prompt, _nextSignalId: 1, _authMenuButton: {_menu: {isOpen: false, actor: {mapped: true}}}});
     const login = new LoginScreen(dialog, {});
     Object.assign(login, {_enabled: true, page: 'bouncer', _otherUser: true, _card: {get_effect: () => null},
         theme: {palette: {}}, signInButton: {child: button, get_theme_node: () => ({get_foreground_color() {}})},

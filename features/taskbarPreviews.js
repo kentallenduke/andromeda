@@ -9,7 +9,8 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {RevealBounds, RoundedClip} from '../lib/roundedClip.js';
-import {addSoftShadow} from '../lib/softShadow.js';
+import {ShadowPreparation} from '../lib/shadowPreparation.js';
+import {addSoftShadow, POPUP_SHADOW} from '../lib/softShadow.js';
 import {animationsEnabled, panLabel} from '../lib/titlePan.js';
 import {largeTextEnabled} from '../lib/textLayout.js';
 import {easeActor, EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
@@ -25,6 +26,7 @@ const CONTENT_FADE_DURATION = 150;
 const CLOSE_FADE_DURATION = 100;
 const PINNED_FADE_DURATION = 100;
 const PREVIEW_HEIGHT = 120;
+const SHADOW_RADIUS = 20;
 const SPACING = 8;
 const PADDING = 12;
 const STYLE_SIDES = [St.Side.TOP, St.Side.RIGHT, St.Side.BOTTOM, St.Side.LEFT];
@@ -92,7 +94,8 @@ class TaskbarPreviews extends St.BoxLayout {
                 this._queueSync();
         }, this);
         global.workspace_manager.connectObject('active-workspace-changed', () => this._queueSync(), this);
-        addSoftShadow(this, {radius: 20});
+        this._shadowPreparation = new ShadowPreparation(POPUP_SHADOW[0].blur, SHADOW_RADIUS);
+        addSoftShadow(this, {radius: SHADOW_RADIUS});
         Main.layoutManager.addTopChrome(this);
     }
 
@@ -688,6 +691,7 @@ class TaskbarPreviews extends St.BoxLayout {
         global.workspace_manager.disconnectObject(this);
         this._themeContext.disconnectObject(this);
         this._onVisibilityChanged = null;
+        this._shadowPreparation.destroy();
         super.destroy();
     }
 });

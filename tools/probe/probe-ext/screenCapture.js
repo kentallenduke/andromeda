@@ -2,6 +2,7 @@
 // Rev 18: run at PROBE_SCALE=1 and 1.6666667 with MONITOR=2560x1600.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import Shell from 'gi://Shell';
@@ -39,7 +40,7 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
     const settings = ext.stateObj._settings;
     const interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const lockdown = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});
-    const saved = ['screen-capture-redesign', 'dynamic-color-enabled'].map(key => [key, settings.get_value(key)]);
+    const saved = ['screen-capture-redesign', 'dynamic-color-enabled', 'capture-gradia-offered', 'magic-pointer-setup-done'].map(key => [key, settings.get_value(key)]);
     const savedScheme = interfaceSettings.get_value('color-scheme');
     const savedText = interfaceSettings.get_value('text-scaling-factor');
     const savedLockdown = lockdown.get_value('disable-save-to-disk');
@@ -281,6 +282,8 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
                 check('screen-capture: toolbar has no painted scrollbar',
                     feature._toolbarViewport.hscrollbar_policy === St.PolicyType.EXTERNAL &&
                     !feature._toolbarViewport.hscrollbar_visible);
+                check('screen-capture: Glint sits before Close', feature._glintGroup.visible === ext.stateObj._features.has('magic-pointer') &&
+                    feature._toolbar.get_children().at(-2) === feature._glintGroup && feature._toolbar.get_children().at(-1) === ui._closeButton);
                 const corners = (actor, expected) => [St.Corner.TOPLEFT, St.Corner.TOPRIGHT,
                     St.Corner.BOTTOMRIGHT, St.Corner.BOTTOMLEFT].every((corner, i) =>
                     Math.abs(actor.get_theme_node().get_border_radius(corner) / s - expected[i]) < 0.1);
@@ -436,6 +439,39 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
         await paintFrame();
         await shot('capture-share-chooser', global.stage, 0);
         feature._shelf._closeShare();
+        const {offerGradia} = await import(`${ext.dir.get_uri()}/features/screenCaptureShelf.js`);
+        // Logical sizes: the Pango layout itself is measured in physical pixels.
+        const textRoom = bar => {
+            const text = bar.get_first_child().clutter_text, layout = text.get_layout();
+            const needed = text.get_preferred_height(text.width)[1], room = (bar.height - needed) / 2;
+            return {fits: !layout.is_ellipsized() && text.height >= needed && room >= 0, lines: layout.get_line_count(),
+                needed, room, height: bar.height, width: bar.width};
+        };
+        const storeHandler = Gio.AppInfo.get_default_for_uri_scheme;
+        try {
+            settings.set_boolean('capture-gradia-offered', false);
+            Gio.AppInfo.get_default_for_uri_scheme = () => null;
+            check('screen-capture: no Gradia offer without a software store',
+                !offerGradia(feature, feature._shelf._area) && !settings.get_boolean('capture-gradia-offered'));
+            Gio.AppInfo.get_default_for_uri_scheme = () => ({});
+            const {_area: area} = feature._shelf;
+            const target = Main.layoutManager.findMonitorForPoint(area.x + area.width / 2, area.y + area.height / 2);
+            Object.defineProperty(target, 'inFullscreen', {configurable: true, value: true});
+            const overFullscreen = offerGradia(feature, area);
+            delete target.inFullscreen;
+            check('screen-capture: no Gradia offer over fullscreen',
+                !overFullscreen && !settings.get_boolean('capture-gradia-offered'));
+            check('screen-capture: Gradia offer shows', offerGradia(feature, feature._shelf._area));
+            const offer = feature._snackbar;
+            await until('Gradia offer fades in', () => offer.opacity === 255);
+            await shot('capture-gradia-offer', global.stage, 0);
+            const offerText = textRoom(offer);
+            check('screen-capture: Gradia offer text and button fit', offerText.fits && offer._button.label === 'Open store', offerText);
+            offer.destroy();
+            check('screen-capture: Gradia is offered once', !offerGradia(feature, feature._shelf._area) && !feature._snackbar);
+        } finally {
+            Gio.AppInfo.get_default_for_uri_scheme = storeHandler;
+        }
         const thumbnail = feature._shelf._thumbnail;
         const [tx, ty] = thumbnail.get_transformed_position();
         const [tw, th] = thumbnail.get_transformed_size();
@@ -447,6 +483,104 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
         }, preview);
         await until('shelf swipe dismissal', () => !feature._shelf);
         await shot('capture-shelf-dismissed', global.stage, 0);
+
+        // Click the real Edit button. Fake desktop entries in the isolated home record the files they are given.
+        // Gradia's fake is D-Bus activatable with nothing on the bus, so it only opens through its command line.
+        const home = GLib.get_user_data_dir(), applications = GLib.build_filenamev([home, 'applications']);
+        if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile' || GLib.getenv('XDG_DATA_HOME') !== home)
+            throw new Error('screen-capture: Edit fakes need the isolated home');
+        GLib.mkdir_with_parents(applications, 0o700);
+        const script = GLib.build_filenamev([home, 'edit-probe.sh']);
+        GLib.file_set_contents(script, '#!/bin/sh\nprintf "%s" "$2" > "$1.tmp" && mv "$1.tmp" "$1"\n');
+        const fakeApp = (id, keys) => {
+            const path = GLib.build_filenamev([applications, `${id}.desktop`]);
+            const opened = GLib.build_filenamev([home, `${id}.opened`]);
+            GLib.file_set_contents(path, `[Desktop Entry]\nType=Application\nName=${id}\nMimeType=image/png;\n` +
+                `Exec=/bin/sh ${script} ${opened} %U\n${keys}\n`);
+            return {path, opened, app: () => GioUnix.DesktopAppInfo.new(`${id}.desktop`)};
+        };
+        const readOpened = fake => GLib.file_test(fake.opened, GLib.FileTest.EXISTS)
+            ? new TextDecoder().decode(GLib.file_get_contents(fake.opened)[1]) : null;
+        const clickEdit = async label => {
+            await open();
+            ui._shotButton.checked = true;
+            ui._selectionButton.checked = true;
+            await ui._onCaptureButtonClicked();
+            await until(`${label} shelf visible`, () => feature._shelf?.opacity === 255 && !feature._shelf._entering);
+            // GLib hands local files to %U as paths.
+            const path = feature._shelf.file.get_path();
+            const edit = feature._shelf._actions.get_children().find(actor => actor.accessible_name === 'Edit screenshot');
+            const [ex, ey] = edit.get_transformed_position(), [ew, eh] = edit.get_transformed_size();
+            const x = Math.round(ex + ew / 2), y = Math.round(ey + eh / 2);
+            await drag(x, y, x, y);
+            return path;
+        };
+        // A reused PROBE_HOME keeps its own Gradia entry and default apps.
+        const kept = [GLib.build_filenamev([applications, 'be.alexandervanhee.gradia.desktop']),
+            GLib.build_filenamev([GLib.get_user_config_dir(), 'mimeapps.list'])]
+            .map(path => [path, GLib.file_test(path, GLib.FileTest.EXISTS) ? GLib.file_get_contents(path)[1] : null]);
+        const viewer = fakeApp('org.example.ProbeViewer', 'Categories=Graphics;Viewer;');
+        const newAppInfo = GioUnix.DesktopAppInfo.new;
+        let gradia = null;
+        try {
+            await until('fake viewer installed', () => viewer.app());
+            viewer.app().set_as_default_for_type('image/png');
+            Gio.AppInfo.get_default_for_uri_scheme = () => ({});
+            // Hide any editor installed on this machine while only the viewer should be found.
+            GioUnix.DesktopAppInfo.new = id => id === 'org.example.ProbeViewer.desktop'
+                ? newAppInfo.call(GioUnix.DesktopAppInfo, id) : null;
+            settings.set_boolean('capture-gradia-offered', false);
+            const viewed = await clickEdit('viewer Edit');
+            await until('viewer opens the screenshot', () => readOpened(viewer) !== null);
+            check('screen-capture: Edit click opens the viewer with the saved screenshot', readOpened(viewer) === viewed,
+                {opened: readOpened(viewer), viewed});
+            check('screen-capture: Edit click with only a viewer offers Gradia once',
+                feature._snackbar?._button.label === 'Open store' && settings.get_boolean('capture-gradia-offered'));
+            await until('viewer Edit dismisses the shelf', () => !feature._shelf);
+            await shot('capture-edit-viewer-offer', global.stage, 0);
+            GLib.unlink(viewer.opened);
+            const again = await clickEdit('second viewer Edit');
+            check('screen-capture: the next capture removes the offer and Edit does not repeat it', !feature._snackbar);
+            await until('viewer opens again', () => readOpened(viewer) !== null);
+            check('screen-capture: a later Edit still opens the viewer', readOpened(viewer) === again);
+            await until('second Edit dismisses the shelf', () => !feature._shelf);
+
+            GLib.unlink(viewer.opened);
+            settings.set_boolean('capture-gradia-offered', false);
+            GioUnix.DesktopAppInfo.new = newAppInfo;
+            gradia = fakeApp('be.alexandervanhee.gradia', 'Categories=Graphics;\nDBusActivatable=true');
+            await until('fake Gradia installed', () => gradia.app());
+            const edited = await clickEdit('Gradia Edit');
+            await until('Gradia opens the screenshot', () => readOpened(gradia) !== null);
+            check('screen-capture: Edit click opens Gradia with the saved screenshot', readOpened(gradia) === edited &&
+                readOpened(viewer) === null, {opened: readOpened(gradia), edited});
+            check('screen-capture: no offer with Gradia installed',
+                !feature._snackbar && !settings.get_boolean('capture-gradia-offered'));
+            await until('Gradia Edit dismisses the shelf', () => !feature._shelf);
+
+            interfaceSettings.set_double('text-scaling-factor', 1.5);
+            settings.set_boolean('capture-gradia-offered', false);
+            await wait(300);
+            offerGradia(feature, preview._area);
+            const large = feature._snackbar;
+            await until('Large Text offer fades in', () => large.opacity === 255);
+            await shot('capture-gradia-offer-large-text', global.stage, 0);
+            const largeText = textRoom(large);
+            check('screen-capture: Gradia offer fits at 1.5 text scale', largeText.fits && largeText.lines === 2 &&
+                largeText.room >= 8 && large.height % 1 === 0, largeText);
+            large.destroy();
+            interfaceSettings.set_value('text-scaling-factor', savedText);
+            await wait(300);
+        } finally {
+            Gio.AppInfo.get_default_for_uri_scheme = storeHandler;
+            GioUnix.DesktopAppInfo.new = newAppInfo;
+            feature._snackbar?.destroy();
+            for (const path of [script, viewer.path, viewer.opened, gradia?.path, gradia?.opened])
+                path && GLib.unlink(path);
+            for (const [path, contents] of kept)
+                contents ? GLib.file_set_contents(path, contents) : GLib.unlink(path);
+        }
+        files.splice(1);
 
         // Lockdown takes the original clipboard-only path and emits no file signal.
         lockdown.set_boolean('disable-save-to-disk', true);
@@ -522,6 +656,31 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
             ui._screencastProxy = proxy;
             ui._screencastPath = oldPath;
             ui._setScreencastInProgress(false);
+        }
+        // The Glint pill closes the capture UI without saving, then opens Glint over a clean stage.
+        settings.set_boolean('magic-pointer-setup-done', true);
+        const glint = ext.stateObj._features.get('magic-pointer');
+        const filesBefore = files.length;
+        await open();
+        feature._glintButton.emit('clicked', Clutter.BUTTON_PRIMARY);
+        check('screen-capture: Glint waits for the capture UI to close', !glint.active);
+        await until('Glint opens from the toolbar', () => glint._overlay._root?.mapped);
+        check('screen-capture: the Glint pill opens Glint after the capture UI is gone', glint.active && !ui.visible &&
+            files.length === filesBefore && !feature._shelf);
+        await wait(400);
+        await shot('capture-glint-opened', global.stage, 0);
+        glint.toggle();
+        await until('Glint closed', () => !glint.active && Main.modalCount === 0);
+        for (const text of [false, true]) {
+            await open();
+            feature._setTextMode(text);
+            feature._glintButton.grab_key_focus();
+            await key(Clutter.KEY_Return);
+            await until('Enter opens Glint', () => glint._overlay._root?.mapped);
+            check(`screen-capture: Enter on the focused Glint pill opens Glint (Text mode ${feature._textAvailable() && text})`,
+                glint.active && !ui.visible && !feature._shelf);
+            glint.toggle();
+            await until('Glint closed again', () => !glint.active && Main.modalCount === 0);
         }
         for (const state of ['closed', 'open', 'menu', 'recording', 'shelf', 'share']) {
             if (['open', 'menu', 'shelf', 'share'].includes(state))

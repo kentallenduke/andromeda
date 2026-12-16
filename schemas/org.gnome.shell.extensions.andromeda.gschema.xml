@@ -7,7 +7,7 @@
   </enum>
   <schema id="org.gnome.shell.extensions.andromeda" path="/org/gnome/shell/extensions/andromeda/">
     <key name="update-channel" enum="org.gnome.shell.extensions.andromeda.UpdateChannel">
-      <default>'stable'</default>
+      <default>'branch'</default>
       <summary>Andromeda update channel</summary>
       <description>The obsolete dev value is read as stable. The branch value selects Dev.</description>
     </key>
@@ -15,16 +15,6 @@
       <default>''</default>
       <summary>Branch to check on the Dev update channel</summary>
       <description>An empty value checks master.</description>
-    </key>
-    <key name="promote-interval-days" type="i">
-      <range min="7" max="14"/>
-      <default>7</default>
-      <summary>Days between scheduled nightly drafts</summary>
-    </key>
-    <key name="promote-soak-days" type="i">
-      <range min="1" max="30"/>
-      <default>3</default>
-      <summary>Days a Dev build must be installed before promotion</summary>
     </key>
     <key name="update-auto-check" type="b">
       <default>true</default>
@@ -53,6 +43,10 @@
     <key name="extension-guard-allowed" type="as">
       <default>[]</default>
       <summary>Shell extensions authorized in developer mode</summary>
+    </key>
+    <key name="extension-guard-disabled" type="as">
+      <default>[]</default>
+      <summary>Shell extensions turned off by the extension guard</summary>
     </key>
     <key name="gc-pacing-enabled" type="b">
       <default>true</default>
@@ -239,6 +233,11 @@
       <default>true</default>
       <summary>Notify about drive health warnings</summary>
     </key>
+    <key name="battery-charge-once" type="b">
+      <default>false</default>
+      <summary>The charge limit is lifted until the battery is full or unplugged</summary>
+      <description>State, not a setting: Andromeda turns the limit back on and clears it.</description>
+    </key>
     <key name="peripheral-battery-enabled" type="b">
       <default>true</default>
       <summary>Warn when a wireless device is low on battery</summary>
@@ -378,17 +377,21 @@
       <default>false</default>
       <summary>Whether a usable local model was found</summary>
     </key>
-    <key name="rewrite-shortcut" type="as">
-      <default>['&lt;Super&gt;&lt;Shift&gt;w']</default>
-      <summary>Rewrite selected text</summary>
-    </key>
     <key name="burn-in-shift-enabled" type="b">
       <default>true</default>
       <summary>Pixel shift on OLED displays</summary>
     </key>
     <key name="desk-label-enabled" type="b">
       <default>true</default>
-      <summary>Show the current desk's name instead of GNOME's desk dots</summary>
+      <summary>Unused since the desk switcher moved to the taskbar; kept so a running older version can still read it</summary>
+    </key>
+    <key name="minimize-effect" type="s">
+      <choices>
+        <choice value="shrink"/>
+        <choice value="magic-lamp"/>
+      </choices>
+      <default>'shrink'</default>
+      <summary>Minimize effect</summary>
     </key>
     <key name="desk-switcher-placement" type="s">
       <choices>
@@ -397,7 +400,7 @@
         <choice value="gnome"/>
       </choices>
       <default>'taskbar'</default>
-      <summary>Where the desk switcher shows</summary>
+      <summary>Unused since the desk switcher moved to the taskbar; kept so a running older version can still read it</summary>
     </key>
     <key name="taskbar-desk-pill-always-show" type="b">
       <default>false</default>
@@ -574,6 +577,10 @@
       <default>true</default>
       <summary>Blur the lock and login screens and the overview</summary>
     </key>
+    <key name="frosted-glass-enabled" type="b">
+      <default>false</default>
+      <summary>Frosted glass on menus, panels and the taskbar</summary>
+    </key>
     <key name="window-tiling-quarters" type="b">
       <default>true</default>
       <summary>Drag a window into a screen corner to fill a quarter of the screen</summary>
@@ -663,6 +670,10 @@
       <default>true</default>
       <summary>Prompts, permission requests and apps not responding</summary>
     </key>
+    <key name="volume-sound-enabled" type="b">
+      <default>true</default>
+      <summary>Plays when you press a volume key or move a volume slider</summary>
+    </key>
     <key name="charging-sound-theme-original" type="s">
       <default>''</default>
       <summary>Original sound theme to restore when the wrapper is removed</summary>
@@ -686,6 +697,10 @@
     <key name="tote-recent" type="as">
       <default>[]</default>
       <summary>Recent files, newest first, encoded as type:unix seconds added:URI (screenshot, recording or download)</summary>
+    </key>
+    <key name="tote-dismissed" type="as">
+      <default>[]</default>
+      <summary>Dismissed files, oldest first, encoded as unix seconds modified:microseconds:size:URI</summary>
     </key>
     <key name="tote-last-seen" type="x">
       <default>0</default>
@@ -767,7 +782,21 @@
     </key>
     <key name="last-run-version" type="s">
       <default>''</default>
-      <summary>Last Andromeda version that ran in this account</summary>
+      <summary>Last Andromeda build that ran in this account</summary>
+      <description>The version name followed by a space and the full commit when available.</description>
+    </key>
+    <key name="firmware-updates-enabled" type="b">
+      <default>true</default>
+      <summary>Notify about critical firmware updates for connected devices</summary>
+    </key>
+    <key name="firmware-last-check" type="x">
+      <default>0</default>
+      <summary>Unix time of the last completed firmware update check</summary>
+    </key>
+    <key name="firmware-update-notified" type="as">
+      <default>[]</default>
+      <summary>Firmware updates already announced</summary>
+      <description>Up to fifty component and version pairs, oldest first.</description>
     </key>
     <key name="prefs-initial-page" type="s">
       <default>''</default>
@@ -1012,6 +1041,26 @@
     <key name="screen-capture-redesign" type="b">
       <default>true</default>
       <summary>Googlebook screen capture</summary>
+    </key>
+    <key name="capture-gradia-offered" type="b">
+      <default>false</default>
+      <summary>Edit on a screenshot has already suggested installing Gradia</summary>
+    </key>
+    <key name="stored-mark-uninstall" type="s">
+      <default>''</default>
+      <summary>Like stored-mark-1 to 3, for Uninstall, which runs outside Shell</summary>
+    </key>
+    <key name="stored-mark-1" type="s">
+      <default>''</default>
+      <summary>Written after other settings, to see when dconf has stored them</summary>
+    </key>
+    <key name="stored-mark-2" type="s">
+      <default>''</default>
+      <summary>Written after other settings, to see when dconf has stored them</summary>
+    </key>
+    <key name="stored-mark-3" type="s">
+      <default>''</default>
+      <summary>Written after other settings, to see when dconf has stored them</summary>
     </key>
   </schema>
 </schemalist>

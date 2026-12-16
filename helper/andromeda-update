@@ -28,6 +28,7 @@ BUILD_INFO = Path('/usr/share/gnome-shell/extensions/andromeda@kent/build-info.j
 SCHEMA = 'org.gnome.shell.extensions.andromeda'
 UNIT = 'andromeda-update'
 RUNNING = ('downloading', 'building', 'installing')
+OFFERED = ('available', 'ready-to-install', 'failed')
 LOCAL_TIMEOUT = 10
 LS_REMOTE_TIMEOUT = 20
 FETCH_TIMEOUT = 300
@@ -42,7 +43,7 @@ RELEASE_STRING = re.compile(r'''"(?:[^"\\\r\n]|\\[\\'"nt]|\\u[0-9a-fA-F]{4})*"|'
     (?:[^'\\\r\n]|\\[\\'"nt]|\\u[0-9a-fA-F]{4})*' ''', re.VERBOSE)
 RELEASE_ESCAPE = re.compile(r'''\\([\\'"nt]|u[0-9a-fA-F]{4})''')
 INITIAL_STATE = {
-    'schema': 1, 'phase': 'idle', 'percent': 0, 'channel': 'stable', 'installed': None,
+    'schema': 1, 'phase': 'idle', 'percent': 0, 'channel': 'stable', 'branch': None, 'installed': None,
     'target': None, 'targetDate': None, 'changes': [], 'moreChanges': 0, 'ancestor': True,
     'step': None, 'error': None, 'logTail': [], 'checked': None, 'publisher': None,
     'buildDuration': None, 'steps': {}, 'failedAt': None, 'checkError': None,
@@ -55,6 +56,10 @@ def timestamp():
 
 def normalize_channel(channel):
     return 'stable' if channel == 'dev' else channel
+
+
+def matches_source(state, channel, branch):
+    return state['channel'] == channel and (channel != 'branch' or state['branch'] == branch)
 
 
 def build_shas(path, *keys):
@@ -224,10 +229,8 @@ class Worker:
         if not isinstance(state, dict) or state.get('schema', 1) != 1:
             state = {}
         state = {**INITIAL_STATE, **state}
-        if state['channel'] == 'dev' and state['phase'] in ('available', 'ready-to-install', 'failed'):
-            return {**INITIAL_STATE, 'installed': state['installed'], 'checked': state['checked'],
-                    'buildDuration': state['buildDuration']}
-        state['channel'] = normalize_channel(state['channel'])
+        if state['phase'] not in OFFERED:
+            state['channel'] = normalize_channel(state['channel'])
         return state
 
     def write_state(self, state, **changes):
@@ -259,6 +262,23 @@ class Worker:
 
     def settings_command(self, verb, key):
         return ['gsettings', '--schemadir', self.build_info.parent / 'schemas', verb, SCHEMA, key]
+
+    def update_source(self, channel=None, branch=None):
+        if channel is None:
+            channel = self.get_setting('update-channel', 'stable')
+        channel = normalize_channel(channel)
+        if channel not in CHANNELS:
+            raise CheckError('check-failed', f'Unknown update channel: {channel}')
+        if channel == 'branch':
+            if branch is None:
+                branch = self.get_setting('update-branch', '')
+            return channel, branch or 'master'
+        return channel, None
+
+    def drop_offer(self, state, channel, branch):
+        self.write_state(state, **{**INITIAL_STATE, 'channel': channel, 'branch': branch,
+                                   'installed': state['installed'], 'buildDuration': state['buildDuration']})
+        self.prune_target_releases(None)
 
     def terminate_check(self, signum, _frame):
         self.check_terminated = True
@@ -382,12 +402,7 @@ class Worker:
             print(f'Could not store update release notes: {error}', file=sys.stderr)
 
     def find_target(self, channel, branch, installed, installed_tree):
-        if channel not in CHANNELS:
-            raise CheckError('check-failed', f'Unknown update channel: {channel}')
         if channel == 'branch':
-            if branch is None:
-                branch = self.get_setting('update-branch', '')
-            branch = branch or 'master'
             verified = self.git('check-ref-format', '--branch', branch, check=False)
             if verified.returncode or verified.stdout.rstrip('\n') != branch:
                 raise CheckError('check-failed', f'Invalid update branch: {branch!r}')
@@ -433,9 +448,14 @@ class Worker:
         installed, installed_tree = build_shas(self.build_info, 'commit', 'tree')
         changes = dict(installed=installed, checkError=None)
         try:
-            if channel is None:
-                channel = self.get_setting('update-channel', 'stable')
-            channel = normalize_channel(channel)
+            channel, branch = self.update_source(channel, branch)
+            if state['phase'] in OFFERED and not matches_source(state, channel, branch):
+                # Drop the previous source's target before checking the network.
+                with self.locked():
+                    if self.read_state() != state:
+                        raise RuntimeError('Update state changed during the check')
+                    self.drop_offer(state, channel, branch)
+            changes.update(channel=channel, branch=branch)
             target = self.find_target(channel, branch, installed, installed_tree)
         except (CheckError, OSError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
             code = error.code if isinstance(error, CheckError) else (
@@ -445,12 +465,12 @@ class Worker:
             raise
 
         if target is None:
-            changes = {**INITIAL_STATE, **changes, 'channel': channel, 'buildDuration': state['buildDuration']}
+            changes = {**INITIAL_STATE, **changes, 'buildDuration': state['buildDuration']}
         elif state['phase'] in ('ready-to-install', 'failed') and state['target'] == target['target']:
             error = state['error'] if state['phase'] == 'failed' else None
-            changes.update(target, channel=channel, error=error)
+            changes.update(target, error=error)
         else:
-            changes.update(target, phase='available', percent=0, channel=channel, step=None,
+            changes.update(target, phase='available', percent=0, step=None,
                            publisher=None, steps={}, failedAt=None, logTail=[], error=None)
         releases = self.read_target_releases(target['target']) if target is not None else None
         self.write_check(state, checked, releases=releases, **changes)
@@ -477,6 +497,10 @@ class Worker:
         return result.returncode == 0
 
     def require_target(self, state, target):
+        if state['phase'] in OFFERED:
+            channel, branch = self.update_source()
+            if not matches_source(state, channel, branch):
+                self.drop_offer(state, channel, branch)
         if not SHA.fullmatch(target) or state['target'] != target:
             raise RuntimeError('The update changed. Review the current update and try again.')
 
@@ -658,6 +682,8 @@ def main():
     check = commands.add_parser('check')
     check.add_argument('--channel', type=normalize_channel, choices=CHANNELS)
     check.add_argument('--branch')
+    # Older About processes still pass this flag. Every check now clears mismatched offers.
+    check.add_argument('--switch-channel', action='store_true', help=argparse.SUPPRESS)
     commands.add_parser('start').add_argument('target')
     run = commands.add_parser('run')
     run.add_argument('target')

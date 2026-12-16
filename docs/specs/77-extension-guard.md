@@ -31,10 +31,12 @@ The value is the text after "Andromeda already has" in the messages below.
 | `window-list@gnome-shell-extensions.gcampax.github.com` | Window List | a taskbar |
 | `apps-menu@gnome-shell-extensions.gcampax.github.com` | Apps Menu | a launcher |
 | `arcmenu@arcmenu.com` | ArcMenu | a launcher |
+| `logomenu@aryan_k` | Logo Menu | a launcher |
 | `appindicatorsupport@rgcjonas.gmail.com` | AppIndicator and KStatusNotifierItem Support | a system tray |
 | `ubuntu-appindicators@ubuntu.com` | Ubuntu AppIndicators | a system tray |
 | `caffeine@patapon.info` | Caffeine | Keep display on in Quick Settings |
 | `gsconnect@andyholmes.github.io` | GSConnect | Phone Link |
+| `gsconnect@andrew.zaech.com` | GSConnect | Phone Link |
 | `clipboard-indicator@tudmotu.com` | Clipboard Indicator | clipboard history |
 | `clipboard-history@alexsaveau.dev` | Clipboard History | clipboard history |
 | `pano@elhan.io` | Pano | clipboard history |
@@ -56,8 +58,10 @@ The value is the text after "Andromeda already has" in the messages below.
 | `wiggle@mechtifs` | Wiggle | Magic Pointer |
 | `text-scaler@gnome-shell-extensions.mariospr.org` | Text Scaler | Large Text |
 | `user-theme@gnome-shell-extensions.gcampax.github.com` | User Themes | its own shell theme |
+| `blur-my-shell@aunetx` | Blur my Shell | its own look for the top bar, overview and lock screen |
 | `bluetooth-quick-connect@bjarosze.gmail.com` | Bluetooth Quick Connect | Bluetooth in Quick Settings |
 | `impatience@gfxmonk.net` | Impatience | an animation speed setting |
+| `compiz-alike-magic-lamp-effect@hermes83.github.com` | Compiz alike magic lamp effect | its own minimize animation |
 | `vertical-workspaces@G-dH.github.com` | V-Shell | its own overview |
 | `lockscreen-extension@pratap.fastmail.fm` | Lockscreen Extension | its own lock screen |
 | `CustomizeClockOnLockScreen@pratap.fastmail.fm` | Customize Clock on Lock Screen | its own lock screen |
@@ -110,7 +114,6 @@ extension enabled while the guard key is off.
 | uuid | Name |
 |---|---|
 | `just-perfection-desktop@just-perfection` | Just Perfection |
-| `blur-my-shell@aunetx` | Blur my Shell |
 | `Vitals@CoreCoding.com` | Vitals |
 | `drive-menu@gnome-shell-extensions.gcampax.github.com` | Removable Drive Menu |
 | `rounded-window-corners@fxgn` | Rounded Window Corners Reborn |
@@ -118,9 +121,19 @@ extension enabled while the guard key is off.
 | `rounded-window-corners@yilozt` | Rounded Window Corners |
 | `rounded-windows@marcosgt.github.io` | Rounded Window Corners Gnome 50 |
 
-### Compatible: `COMPATIBLE_EXTENSIONS` (documentation only, no behavior)
+### Compatible: `COMPATIBLE_EXTENSIONS`
 
-`in-picture@filiprund.cz`, `wallshader@wallshader.github.io`, `live-lockscreen@nick-redwill`.
+| uuid | Name |
+|---|---|
+| `in-picture@filiprund.cz` | In Picture |
+| `wallshader@wallshader.github.io` | WallShader |
+| `live-lockscreen@nick-redwill` | Live Lockscreen |
+
+### Notice: `NOTICE_EXTENSIONS`, uuid → `{name, title, body}`
+
+| uuid | Name | Title | Body |
+|---|---|---|---|
+| `hotedge@jonathan.jdoda.ca` | Hot Edge | Hot Edge may get in the way | It opens the overview when the pointer presses on the bottom edge of the screen, where Andromeda's taskbar is. Turn it off if the overview opens by accident. |
 
 Any uuid in none of the lists: nothing happens.
 
@@ -467,3 +480,150 @@ keys.
   bus policy installed; if the nested shell can't use it, check that path on the real session
   after the user reinstalls the package. Open Settings on
   a D notification lands on the right row. `grep CRITICAL` in the nested journal.
+
+## Rev 3. Remember what the guard turned off (2026-12-14)
+
+The hidden string-array key `extension-guard-disabled` defaults to `[]` and survives Reset all
+settings. When the guard disables an installed, enabled extension, it records the UUID and
+adds `|listed` if it was in `enabled-extensions`. A bare UUID covers session defaults such as
+Ubuntu Dock. If a locked `disabled-extensions` still lets the guard remove the explicit enable,
+`|listed-only` records that change. Only recognized UUIDs and formats are read.
+
+Turning the extension on, or removing it, drops the entry. The entry stays while
+`disabled-extensions` still holds the extension off, after a refused enable or a Shell reload,
+and when Shell doesn't list an extension that is still on disk. An empty saved array records that
+there is nothing left to restore. Turning Andromeda off leaves the other extensions off.
+Uninstall restores them as described in spec 28.
+
+## Rev 4. Restore Tiling Assistant shortcuts and edge tiling (2026-12-14)
+
+When the guard turns off Ubuntu Tiling Assistant or upstream Tiling Assistant, it recovers
+Super+Left, Super+Right, Super+Up, Super+Down, and edge tiling from the assistant's
+`overridden-settings` journal. The startup sweep also repairs earlier installs with a stale
+journal once the installed assistant is off and has no pending enable.
+
+Only the five tiling settings are eligible. If a setting still holds the assistant's explicit
+`false` or empty shortcut list, the guard restores the saved user value or resets the setting if
+it was originally unset. Later changes are kept. The guard clears the journal after checking it.
+The assistant schema may be bundled with the extension or installed system-wide. Missing or
+incompatible journals are skipped quietly. If Uninstall enables the assistant again, the
+assistant applies its overrides as usual.
+
+The assistant doesn't journal a shortcut it blanks while a journal from an earlier session is still there, and Shell leaves one
+at every logout. So when the guard has just turned the assistant off, an explicitly empty `maximize`, `unmaximize`,
+`toggle-tiled-left` or `toggle-tiled-right` without a journal entry is reset too, if the assistant has its own shortcut for that
+action. Later logins never do this, so a shortcut the user empties under Andromeda stays empty.
+
+## Rev 5. Bazzite's default extensions (2026-12-14)
+
+User decisions 2026-12-14, after testing Bazzite 45 GNOME in a VM (spec 125). Bazzite turns on GSConnect, Logo Menu,
+Blur my Shell, Hot Edge and Compiz alike magic lamp effect by default (installed system-wide, listed in
+`enabled-extensions`). Verified in the VM: no errors from any of them; GSConnect's service keeps UDP/TCP 1716 after its
+extension is turned off, so Phone Link stays off until the next login; Magic Lamp already folds windows into their
+Andromeda taskbar icon and back, but only because its `_shouldAnimateActor` patch matches Andromeda's method name
+`_minimizeWindow`.
+
+### N. List changes (`lib/extensionGuard.js` and the tables above)
+
+- `BLOCKED_EXTENSIONS` gains, without `keys` (always blocked):
+  - `'logomenu@aryan_k': {name: 'Logo Menu', has: 'a launcher'}`
+  - `'blur-my-shell@aunetx': {name: 'Blur my Shell', has: 'its own look for the top bar, overview and lock screen'}`
+- `UNTESTED_EXTENSIONS` loses `blur-my-shell@aunetx`.
+- ~~`COMPATIBLE_EXTENSIONS` gains `compiz-alike-magic-lamp-effect@hermes83.github.com` (behavior in P).~~ Blocked
+  since Rev 5d.
+- New exported `NOTICE_EXTENSIONS`, uuid → `{name, title, body}`, with one entry:
+  `'hotedge@jonathan.jdoda.ca': {name: 'Hot Edge', title: 'Hot Edge may get in the way', body: "It opens the overview
+  when the pointer presses on the bottom edge of the screen, where Andromeda's taskbar is. Turn it off if the overview
+  opens by accident."}`
+- Update the tables above (Blocked, Untested, Compatible) and add a Notice table, so the spec and code match.
+
+### O. Notice notification (Hot Edge)
+
+Same rules as E for when it shows: always when the user turns the extension on now, and once per uuid at startup using
+`extension-warnings-shown`. The extension is never turned off by the guard. Notification: title and body from the
+entry, urgency normal, one action **Turn Off**. Turn Off calls the stored original `disableExtension(uuid)` and records
+the uuid in `extension-guard-disabled` the same way Rev 3 does for blocks, so Uninstall (spec 28) turns it back on.
+Developer mode doesn't change notices. A notice uuid is never `isBlocked()`.
+
+### P. ~~Magic Lamp hand-off (`features/taskbar.js` `_minimizeWindow`)~~ (removed in Rev 5d)
+
+~~Andromeda keeps never calling into the other extension; it only reads its state. In `_minimizeWindow`, after the
+hidden-player check and before Andromeda's own animation: if
+`Main.extensionManager.lookup('compiz-alike-magic-lamp-effect@hermes83.github.com')?.state` is
+`ExtensionState.ACTIVE`, run the existing pending-sync and `_refreshIconGeometry(window)` lines, then `return` without
+touching the actor and without calling `completed_minimize`: Magic Lamp's own `minimize` handler animates toward
+`get_icon_geometry()` and completes the minimize. Restoring a window is stock Shell's, which Magic Lamp already
+handles.~~
+
+### Q. GSConnect's service quits when the guard turns GSConnect off
+
+Whenever the guard turns off a uuid in `GSCONNECT_UUIDS` (`lib/phoneConflict.js`) through A.2, A.3 or F, and the
+session bus name `org.gnome.Shell.Extensions.GSConnect` has an owner, call `org.gtk.Actions.Activate` with
+`('quit', [], {})` on that name at object path `/org/gnome/Shell/Extensions/GSConnect`, flag `NO_AUTO_START`, async.
+Reuse the call shape of `_quitOld` in `lib/phoneService.js`. Log one `console.warn` on failure; no retry. Nothing else:
+`lib/phoneService.js` already turns Phone Link's phone feature back on when the conflict clears (bus name gone and
+uuid no longer in `enabled-extensions`).
+
+### R. Setup (spec 29)
+
+`setup/setupDialog.js` `_phoneSubtitle()`: when the conflict comes only from a GSConnect uuid in `enabled-extensions`
+(the bus-name owner may exist too), `extension-guard-enabled` is true and `extension-guard-developer-mode` is false,
+the guard will turn GSConnect off once Phone Link is on. Then:
+- the Check row for Phone Link keeps its normal state (`ok` when Phone Link is otherwise available) with subtitle
+  `Setup turns off GSConnect. Phone Link replaces it`;
+- the Phone Link choice page shows the same sentence as its note;
+- the pairing page (`connectPhone`) is not skipped for this case; it shows devices once Phone Link is running.
+KDE Connect, or a GSConnect service running without its extension enabled, keep today's text
+(`<name> is running. Turn it off to use Phone Link`) and behavior.
+
+### Checks (Rev 5)
+
+- Unit: guard lists (Logo Menu and Blur my Shell blocked with the strings above, Blur my Shell not untested, ~~Magic
+  Lamp compatible~~), notice notification (shown per E's rules, Turn Off disables and records), GSConnect quit called
+  once per guard disable and never when the bus name has no owner, ~~Magic Lamp hand-off returns before Andromeda's
+  animation and leaves `completed_minimize` uncalled,~~ setup subtitle cases (GSConnect extension vs service only vs KDE
+  Connect, guard off, developer mode on).
+- VM (Claude): Bazzite 45, fresh setup with Phone Link on: Check row text, pairing page shown, `ss -tlnp` shows
+  `andromeda-connectd` on 1716 without a restart, Logo Menu and Blur my Shell off with notification D, Hot Edge notice
+  with Turn Off, ~~Magic Lamp minimize/restore recorded~~.
+
+**Rev 5 review (2026-12-14, Claude's verdicts).** Fixed: the GSConnect quit checks again, after its async owner lookup,
+that the guard is still enabled, the uuid is still blocked and GSConnect isn't running; setup waits up to 15 s instead of
+5 s for Phone Link when it replaces GSConnect, since GSConnect's service has to quit first; in the Check row, a firewall
+that blocks phones warns ahead of the replacement note (the Phone Link choice page still shows the note). ~~Accepted
+limit: if Magic Lamp connected its `minimize` handler before Andromeda, a window minimized before Andromeda's queued
+icon-geometry pass (a just-opened window, or one just moved to another monitor) animates toward Magic Lamp's fallback
+point. Andromeda doesn't reach into Magic Lamp's handler order.~~ Gone with Rev 5d: no third-party handler reads the
+target any more.
+
+**Rev 5b (user, 2026-12-14): "Andromeda turned off".** When the guard itself turns an extension off (A.2 settings
+path, A.3 startup sweep), notification D's title is `"Andromeda turned off <Name>"`. The body and action are unchanged.
+A refused enable (A.1, the user's own switch) keeps `"<Name> can't be turned on"`. On a fresh Bazzite install the
+first login shows `Andromeda turned off Logo Menu`, `... Blur my Shell` and `... GSConnect`.
+
+**Rev 5c (2026-12-14, Bazzite VM).** Stock `disableExtension` turns off and back on every extension enabled after the
+target. On Bazzite, GSConnect comes before Andromeda in `enabled-extensions`, so turning GSConnect off restarts
+Andromeda and its guard. The Rev 5 review recheck compared the guard's generation, so the quit was dropped and
+GSConnect's service kept port 1716 until the next login. The recheck now uses only settings and state: GSConnect is
+still blocked (`isBlocked`) and not running. Test: the `rebase` case in `tools/extension-guard-test.js`.
+Review (Codex): if the guard or Andromeda turns off during the `NameHasOwner` round trip, the quit is still sent.
+Accepted: the quit is only sent while GSConnect's extension is off, so it can only stop a GSConnect service that
+nothing uses. A "guard still on" check would bring back the restart bug above.
+
+**Rev 5d (user, 2026-12-15): Magic Lamp is turned off.** Andromeda has its own minimize animation, so Compiz alike
+magic lamp effect moves from Compatible to Blocked on every distribution, without `keys` (always blocked):
+`'compiz-alike-magic-lamp-effect@hermes83.github.com': {name: 'Compiz alike magic lamp effect', has: 'its own minimize
+animation'}`. It is turned off and recorded in `extension-guard-disabled` like Logo Menu and Blur my Shell, so Uninstall
+(spec 28) turns it back on; on a fresh Bazzite install the first login also shows `Andromeda turned off Compiz alike
+magic lamp effect`. Section P is removed: `features/taskbar.js` has no Magic Lamp branch and no `minimize` emission
+hook, `lib/magicLamp.js` and the `MAGIC_LAMP_UUID` export are gone, and Andromeda's own animation always runs (stock's
+with animations off or Reduce motion).
+- What Andromeda's animation needs stays: it reads the icon geometry once, so `_refreshIconGeometry()` first runs
+  everything that is queued and can still move the icon (spec 38 "Minimize target").
+- Tests: `tools/extension-guard-test.js` (blocked entry, startup disable, notification D, uninstall record, not in
+  Compatible), `tools/taskbar-minimize-test.js` (geometry refreshed before the one read, no hand-off left),
+  `tools/taskbar-overflow-test.js` (the flush cases).
+
+## Rev 6. Blur my Shell frosted glass hint (2026-12-15)
+
+`BLOCKED_EXTENSIONS['blur-my-shell@aunetx']` gains a `hint` pointing to `frosted-glass-enabled`. When Frosted glass is off, Blur my Shell's blocked notice appends the hint with an Open Settings action to `appearance/frosted-glass` and records `frosted-glass-hint` in `extension-warnings-shown`. Users whose Blur my Shell was already off get a one-time notice pointing to the same row, skipped when a blocked notice with the hint is pending or already shown. See `docs/specs/136-frosted-glass.md`.

@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -13,6 +14,43 @@ function sliderParts(row) {
 function fillWidth(fill) {
     const {x1, x2} = fill.allocation;
     return x2 - x1;
+}
+
+const KEY_BRIGHTNESSDOWN = 224, KEY_BRIGHTNESSUP = 225;
+
+async function brightnessKeys(check, poll, feature, display) {
+    const connector = global.backend.get_monitor_manager().get_monitors()[0].get_connector();
+    feature._backend.setDisplaysForTest([{...display, connector}]);
+    const [shown] = feature._backend.displays;
+    const keyboard = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const press = code => {
+        for (const state of [Clutter.KeyState.PRESSED, Clutter.KeyState.RELEASED])
+            keyboard.notify_key(GLib.get_monotonic_time(), code, state);
+    };
+    const manager = Main.osdWindowManager;
+    const show = manager.show;
+    const osds = [];
+    manager.show = (icon, label, levels) => {
+        osds.push(levels);
+        show.call(manager, icon, label, levels);
+    };
+    const near = (a, b) => Math.abs(a - b) < 0.001;
+    try {
+        check('DDC: stock has no backlight to step here', !Main.brightnessManager.globalScale);
+        press(KEY_BRIGHTNESSUP);
+        check('DDC: the brightness up key raises the monitor and slider by 5%', await poll(() =>
+            near(shown.value, 45) && near(feature._item.slider.value, 0.45)), shown.value);
+        check('DDC: the key shows the new level on the monitor', osds.length === 1 &&
+            near(Object.values(osds[0])[0]?.level, 0.45), osds);
+        press(KEY_BRIGHTNESSDOWN);
+        press(KEY_BRIGHTNESSDOWN);
+        check('DDC: the brightness down key lowers it', await poll(() => near(shown.value, 35)), shown.value);
+    } finally {
+        manager.show = show;
+        manager.hideAll();
+        keyboard.run_dispose();
+    }
 }
 
 export async function ddcBrightness(ext, check, {featureReady, paintFrame, poll, probeScale, shellLogOffset, shellErrorsSince}) {
@@ -51,6 +89,7 @@ export async function ddcBrightness(ext, check, {featureReady, paintFrame, poll,
                 item.get_parent() === grid && !item.visible && !feature._backend.displays.length &&
                 !styled._nightLight && toggle.get_parent() === grid));
 
+            await brightnessKeys(check, poll, feature, displays[0]);
             toggle.show();
             // One monitor: the slider shows, but there is nothing to expand.
             feature._backend.setDisplaysForTest(displays.slice(0, 1));
@@ -119,6 +158,19 @@ export async function ddcBrightness(ext, check, {featureReady, paintFrame, poll,
             settings.set_boolean(key, false);
             check('DDC: disable removes the slider and restores Night Light', await poll(() =>
                 itemDestroyed && menuDestroyed && indicatorDestroyed && !styled._nightLight && toggle.get_parent() === grid));
+            const manager = Main.brightnessManager;
+            let stockSteps = 0;
+            manager._screenBrightnessUp = () => stockSteps++;
+            const keyboard = global.stage.context.get_backend().get_default_seat()
+                .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+            try {
+                for (const state of [Clutter.KeyState.PRESSED, Clutter.KeyState.RELEASED])
+                    keyboard.notify_key(GLib.get_monotonic_time(), KEY_BRIGHTNESSUP, state);
+                check('DDC: disable gives the brightness keys back to stock', await poll(() => stockSteps === 1));
+            } finally {
+                keyboard.run_dispose();
+                delete manager._screenBrightnessUp;
+            }
         } finally {
             menu.close({animate: false});
             stock.visible = stockVisible;

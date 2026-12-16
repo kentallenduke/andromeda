@@ -1,13 +1,18 @@
 """Exercise the host and guest VM kit against isolated fake commands."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
+from textwrap import dedent
+import time
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -15,10 +20,15 @@ TOOL_DIR = Path(__file__).resolve().parent / 'vm'
 INSTALLER = '#!/usr/bin/env bash\nfake-install "$@"\n'
 ISO_NAME = 'ubuntu-26.10-desktop-amd64.iso'
 ISO_DATA = b'fake ISO media\n'
+PASSWORD_HASH = '$6$testSalt$testHash'
+PUBKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample Tester\'s key'
 FAKE_COMMAND = r'''
+import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -51,6 +61,14 @@ elif command == "curl":
         print("SHA256 (Alternate.iso) = " + env["FAKE_HASH"])
     else:
         sys.exit("Unexpected HTTPS URL")
+elif command == "openssl":
+    password = sys.stdin.buffer.read()
+    if args != ["passwd", "-6", "-stdin"] or hashlib.sha256(password).hexdigest() != env["FAKE_PASSWORD_SHA"]:
+        sys.exit("Expected only the first line on stdin")
+    secret = password.decode().rstrip("\n")
+    if any(secret in item for item in (*sys.argv, *env.values())):
+        sys.exit("Password leaked into arguments or the environment")
+    print(env["FAKE_PASSWORD_HASH"])
 elif command == "git":
     if "archive" in args:
         if not (Path(args[args.index("-C") + 1]) / "install.sh").is_file() or args[-1] != "HEAD":
@@ -59,6 +77,23 @@ elif command == "git":
 elif command == "mkfs.fat":
     with zipfile.ZipFile(args[-1], "w"):
         pass
+elif command == "xorriso":
+    files = fixture / "iso-files"
+    if "-find" in args:
+        for path in sorted(files.rglob("*.ks")):
+            print(shlex.quote("/" + str(path.relative_to(files))))
+    elif "-extract" in args:
+        source, target = args[-2:]
+        source = files / source.lstrip("/")
+        if not source.is_file():
+            sys.exit(1)
+        shutil.copyfile(source, target)
+    else:
+        sys.exit("Unexpected ISO operation")
+elif command == "dump.erofs":
+    if "--path=/usr/share/anaconda/interactive-defaults.ks" not in args:
+        sys.exit("Unexpected runtime path")
+    print(Path(args[-1]).read_text(), end="")
 elif command == "mcopy":
     image = Path(args[1])
     files = [arg for arg in args[2:] if arg != "-s"]
@@ -83,22 +118,54 @@ elif command == "mdir":
         names = fat.namelist()
     found = any(name.endswith(".md") if args[-1] == "::/*.md" else name.startswith("logs/") for name in names)
     sys.exit(0 if found else 1)
+elif command in ("mtype", "mdel"):
+    image = Path(args[1])
+    name = args[-1].removeprefix("::/")
+    with zipfile.ZipFile(image) as fat:
+        if name not in fat.namelist():
+            sys.exit(1)
+        if command == "mtype":
+            sys.stdout.buffer.write(fat.read(name))
+            sys.exit(0)
+        remaining = {entry: fat.read(entry) for entry in fat.namelist() if entry != name}
+    with zipfile.ZipFile(image, "w") as fat:
+        for entry, data in remaining.items():
+            fat.writestr(entry, data)
+elif command == "mount":
+    if args[:-1] != ["-t", "vfat", "LABEL=ANDROMEDA"] or not Path(args[-1]).is_dir():
+        sys.exit("Expected to mount the ANDROMEDA disk")
+    if env.get("FAKE_MOUNT_FAIL") == "1":
+        sys.exit("Could not mount ANDROMEDA")
+elif command == "umount":
+    marker = Path(args[0]) / "install-done"
+    with zipfile.ZipFile(env["FAKE_KIT_IMAGE"], "a") as fat:
+        fat.write(marker, marker.name)
+    marker.unlink()
 elif command == "virt-install":
     vm = args[args.index("--name") + 1]
     xml = fixture / (vm + ".xml")
     domain = ET.Element("domain")
+    ET.SubElement(domain, "name").text = vm
     nvram = fixture / (vm + " UEFI.fd")
     nvram.write_text("clean NVRAM")
-    ET.SubElement(ET.SubElement(domain, "os"), "nvram").text = str(nvram)
+    domain_os = ET.SubElement(domain, "os")
+    ET.SubElement(domain_os, "nvram").text = str(nvram)
+    ET.SubElement(domain_os, "boot", dev="cdrom")
+    ET.SubElement(domain_os, "boot", dev="hd")
     devices = ET.SubElement(domain, "devices")
     disks = [args[index + 1] for index, arg in enumerate(args) if arg == "--disk"]
-    for options, target in zip(disks, ("vda", "sdb")):
+    for index, options in enumerate(disks):
+        target = ("vda", "sdb", "sdc")[index]
         path = Path(options.split(",")[0].removeprefix("path="))
         if target == "vda":
             path.write_text("clean disk")
         device = ET.SubElement(devices, "disk", device="disk")
         ET.SubElement(device, "source", file=str(path))
         ET.SubElement(device, "target", dev=target)
+    cdrom = ET.SubElement(devices, "disk", device="cdrom")
+    ET.SubElement(cdrom, "target", dev="sda")
+    if "--cdrom" in args:
+        ET.SubElement(cdrom, "source", file=args[args.index("--cdrom") + 1])
     ET.ElementTree(domain).write(xml)
 elif command == "virsh":
     if args[:2] != ["--connect", "qemu:///session"]:
@@ -106,18 +173,35 @@ elif command == "virsh":
     action = args[2]
     if action == "list":
         print("\n".join(xml.stem for xml in fixture.glob("*.xml")))
+    elif action == "define":
+        if env.get("FAKE_DEFINE_FAIL") == "1":
+            sys.exit("Could not define domain")
+        updated = ET.parse(args[3])
+        updated.write(fixture / (updated.findtext("name") + ".xml"))
     else:
         vm = args[4] if action == "dumpxml" else args[3]
         xml = fixture / (vm + ".xml")
         if not xml.exists():
             sys.exit("No domain")
         if action == "domstate":
-            print(env.get("FAKE_VM_STATE", "shut off"))
+            state = env.get("FAKE_VM_STATE", "shut off")
+            if state in ("running then off", "off then running"):
+                first_poll = fixture / "first-poll"
+                running = first_poll.exists() == (state == "off then running")
+                state = "running" if running else "shut off"
+                first_poll.touch()
+            elif state == "running until signaled":
+                first_poll = fixture / "first-poll"
+                state = "shut off" if (fixture / "power-off").exists() else "running"
+                first_poll.touch()
+            print(state)
         elif action == "dumpxml":
             print(xml.read_text())
         elif action == "undefine":
             Path(ET.parse(xml).findtext("./os/nvram")).unlink()
             xml.unlink()
+elif command == "virt-viewer":
+    pass
 elif command == "sudo":
     if args[:2] == ["rpm-ostree", "install"]:
         installed.touch()
@@ -131,6 +215,29 @@ elif command == "rpm-ostree":
     sys.exit("Use the fake sudo for deployment transactions")
 elif command == "fake-install":
     if args == ["--uninstall"]:
+        if env.get("FAKE_CONFIRM_UNINSTALL") == "1":
+            try:
+                with open("/dev/tty") as terminal_input, open("/dev/tty", "w") as terminal_output:
+                    terminal_output.write("Uninstall Andromeda? [y/N] ")
+                    terminal_output.flush()
+                    if terminal_input.readline().strip() != "y":
+                        sys.exit("Uninstall canceled.")
+                    if env.get("FAKE_OTHER_ACCOUNTS") == "1":
+                        terminal_output.write("Keep it installed for them (k), remove it for everyone (r), "
+                                              "or cancel (c)? [K/r/c] ")
+                        terminal_output.flush()
+                        if terminal_input.readline().strip() == "c":
+                            sys.exit("Uninstall canceled.")
+                        sys.exit("Expected cancellation at the other-accounts prompt.")
+                    if env.get("FAKE_KEPT") == "1":
+                        terminal_output.write("Andromeda is still installed for other.\n")
+                        sys.exit()
+                    terminal_output.write("Restart now? Unsaved work in open apps will be lost. [y/N] ")
+                    terminal_output.flush()
+                    if terminal_input.readline().strip() != "n":
+                        sys.exit("Expected to defer restarting.")
+            except OSError:
+                sys.exit("The uninstall needs a terminal.")
         if distro != "fedora":
             installed.unlink()
     else:
@@ -154,7 +261,10 @@ elif command == "gnome-extensions":
     elif args != ["enable", "andromeda@kent"] or not installed.exists():
         sys.exit("Unexpected extension command")
 elif command == "gdbus":
-    if "org.gnome.Shell.Eval" in args:
+    if "org.gnome.Shell.Eval" in args and "featureReady()" in args[-1]:
+        status = env.get("FAKE_FEATURES", "ready")
+        print("(false, \'\')" if status == "blocked" else f"(true, \'\"{status}\"\')")
+    elif "org.gnome.Shell.Eval" in args:
         print("""(true, '["ubuntu","user"]')""" if distro == "ubuntu" else """(true, '["user",null]')""")
     elif "org.freedesktop.DBus.StartServiceByName" in args:
         print("(uint32 1,)")
@@ -176,6 +286,13 @@ elif command == "xdg-user-dir":
 elif command == "gsettings":
     print("'andromeda'" if "theme-name" in args else "true")
 elif command == "journalctl":
+    for field in ("_COMM", "SYSLOG_IDENTIFIER"):
+        assert field in args[-1]
+        print(json.dumps({field: "sudo", "MESSAGE": 'COMMAND=journalctl | grep "JS ERROR" | grep andromeda'}))
+    if "FAKE_JOURNAL" in env:
+        for message in json.loads(env["FAKE_JOURNAL"]):
+            print(json.dumps({"_COMM": "gnome-shell", "MESSAGE": message}))
+        sys.exit(0)
     print(json.dumps({"MESSAGE": "JS ERROR: failure\n@Andromeda in " + env["HOME"] +
                       "/extension.js for " + env["USER"] + " on " + env["FAKE_HOST"]}))
     print(json.dumps({"MESSAGE": "Unrelated journal entry with private content."}))
@@ -185,6 +302,10 @@ elif command == "coredumpctl":
 elif command == "mktemp":
     if env.get("FAKE_READ_ONLY") == "1" and ".andromeda-write." in args[-1]:
         sys.exit(1)
+    if env.get("FAKE_STALE_MARKER") == "1" and Path(args[-1]).name.startswith(".kit."):
+        with zipfile.ZipFile(Path(args[-1]).parent / "kit.img", "w") as fat:
+            fat.writestr("install-done", "ubuntu\n")
+            fat.writestr("previous.md", "earlier results")
     os.execv("/usr/bin/mktemp", ["mktemp", *args])
 else:
     sys.exit("Unexpected fake command: " + command)
@@ -202,7 +323,8 @@ class VMKitTest(unittest.TestCase):
         dispatcher.write_text('#!/usr/bin/env python3\n' + FAKE_COMMAND)
         dispatcher.chmod(0o755)
         for command in (
-            'cat curl virsh virt-install mkfs.fat mcopy mdir git sudo rpm rpm-ostree fake-install '
+            'cat curl openssl virsh virt-install virt-viewer mkfs.fat mcopy mdir mtype mdel mount umount xorriso dump.erofs '
+            'git sudo rpm rpm-ostree fake-install '
             'gnome-shell gnome-extensions gdbus systemctl dconf stat find xdg-user-dir gsettings '
             'journalctl coredumpctl mktemp'
         ).split():
@@ -229,10 +351,11 @@ class VMKitTest(unittest.TestCase):
             'FAKE_HOST': socket.gethostname(),
         }
 
-    def run_script(self, script, *args, status=0, answers='', **overrides):
+    def run_script(self, script, *args, status=0, answers='', timeout=30, **overrides):
         result = subprocess.run(
             ['bash', script, *args], cwd=self.root, env=self.env | overrides, input=answers,
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False,
+            start_new_session=True,
         )
         self.assertEqual(result.returncode, status, result.stdout)
         return result.stdout
@@ -252,6 +375,43 @@ class VMKitTest(unittest.TestCase):
         installer.write_text(INSTALLER)
         with tarfile.open(self.archive, 'w:gz', pax_headers={'comment': '1' * 40}) as archive:
             archive.add(installer, arcname='install.sh')
+
+    def unattended(self, vm, *args, status=0, mode=0o600, password=b'only-on-stdin!\nsecond line\n'):
+        credentials = self.root / 'guest password.txt'
+        credentials.write_bytes(password)
+        credentials.chmod(mode)
+        iso = self.root / 'Alternate.iso'
+        iso.write_bytes(ISO_DATA)
+        return self.host(
+            'new', vm, '--unattended', '--user', 'tester', '--password-file', credentials,
+            '--iso', iso, '--checksum', 'https://example.org/CHECKSUM', *args, status=status,
+            FAKE_PASSWORD_SHA=hashlib.sha256(password.split(b'\n', 1)[0] + b'\n').hexdigest(),
+            FAKE_PASSWORD_HASH=PASSWORD_HASH,
+        )
+
+    def ubuntu_late_commands(self, vm):
+        with zipfile.ZipFile(self.storage / vm / 'seed.img') as image:
+            data = image.read('user-data').decode()
+        self.assertIn('  shutdown: poweroff\n', data)
+        prefix, setup, complete = data.split('  late-commands:\n', 1)[1].split('    - |-\n')
+        self.assertFalse(prefix)
+        return dedent(setup), dedent(complete)
+
+    def exercise_install_marker(self, vm, script):
+        image = self.storage / vm / 'kit.img'
+        for mount_fails in ('1', '0'):
+            with self.subTest(vm=vm, mount_fails=mount_fails):
+                result = subprocess.run(
+                    ['sh', '-ec', script], cwd=self.root, capture_output=True, text=True, timeout=5,
+                    env=self.env | {'FAKE_MOUNT_FAIL': mount_fails, 'FAKE_KIT_IMAGE': str(image),
+                                    'TMPDIR': str(self.root)},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with zipfile.ZipFile(image) as fat:
+                    if mount_fails == '1':
+                        self.assertNotIn('install-done', fat.namelist())
+                    else:
+                        self.assertEqual(fat.read('install-done'), f'{vm}\n'.encode())
 
     def test_argument_errors_do_not_call_vm_or_installer_commands(self):
         for args in ((), ('new', 'unknown'), ('new', 'ubuntu', '--iso'), ('kit', 'ubuntu', '--rpm'),
@@ -282,7 +442,246 @@ class VMKitTest(unittest.TestCase):
         (self.cache / ISO_NAME).write_bytes(ISO_DATA)
         self.host('new', 'ubuntu')
         self.assertIn('virtio,accel3d=yes', self.calls())
+        self.assertNotIn('portForward', self.calls())
         self.assertNotIn('--continue-at', self.calls())
+
+    def test_manual_ssh_forward_works_with_or_without_gl(self):
+        iso = self.root / 'Alternate.iso'
+        iso.write_bytes(ISO_DATA)
+        for vm, port in (('ubuntu', 2201), ('ubuntu-lts', 2202), ('cachyos', 2203), ('silverblue', 2204)):
+            with self.subTest(vm=vm):
+                gl_args = ('--no-gl',) if vm == 'cachyos' else ()
+                self.host('new', vm, '--ssh-forward', '--iso', iso, '--checksum', 'https://example.org/CHECKSUM',
+                          *gl_args)
+                install = self.calls().splitlines()[-1]
+                self.assertIn('user,model=virtio,backend.type=passt', install)
+                self.assertIn('portForward0.proto=tcp,portForward0.address=127.0.0.1', install)
+                self.assertIn(f'portForward0.range0.start={port},portForward0.range0.to=22', install)
+                self.assertIn('--cdrom ', install)
+                self.assertEqual('accel3d=yes' in install, not gl_args)
+                self.assertNotIn('seed.img', install)
+                self.assertFalse((self.storage / vm / 'seed.img').exists())
+
+    def test_new_clears_an_old_install_marker(self):
+        self.host('new', 'ubuntu', FAKE_STALE_MARKER='1')
+        with zipfile.ZipFile(self.storage / 'ubuntu' / 'kit.img') as image:
+            self.assertEqual(set(image.namelist()), {'previous.md', 'test.sh'})
+
+    def test_unattended_ubuntu_seeds_and_password_privacy(self):
+        key_file = self.root / 'VM key.pub'
+        key_file.write_text(PUBKEY + '\n')
+        (self.root / 'install.sh').write_text(INSTALLER)
+        for vm, port, key_args in (('ubuntu', 2201, ('--ssh-key', key_file)), ('ubuntu-lts', 2202, ())):
+            with self.subTest(vm=vm):
+                password = b'only-on-stdin!\nsecond line\n' if key_args else b'only-on-stdin!'
+                output = self.unattended(vm, '--source', *key_args, password=password)
+                self.assertIn(f'Started the unattended install for {vm}', output)
+                install = [call for call in self.calls().splitlines() if call.startswith('virt-install ')][-1]
+                self.assertIn('kernel=casper/vmlinuz,initrd=casper/initrd --extra-args autoinstall', install)
+                self.assertIn('portForward0.address=127.0.0.1', install)
+                self.assertIn(f'portForward0.range0.start={port},portForward0.range0.to=22', install)
+                self.assertIn('user,model=virtio,backend.type=passt', install)
+                self.assertIn('seed.img,format=raw,bus=usb,readonly=on', install)
+                self.assertIn('--noautoconsole', install)
+                self.assertNotIn('accel3d=yes', install)
+                vm_dir = self.storage / vm
+                seed = vm_dir / 'seed.img'
+                self.assertEqual(seed.stat().st_mode & 0o777, 0o600)
+                self.assertIn('-F 16 -n CIDATA', self.calls())
+                with zipfile.ZipFile(seed) as image:
+                    self.assertEqual(set(image.namelist()), {'user-data', 'meta-data'})
+                    data = image.read('user-data').decode()
+                    self.assertIn(f'instance-id: {vm}\nlocal-hostname: {vm}', image.read('meta-data').decode())
+                for directive in ('#cloud-config', 'version: 1', 'locale: en_US.UTF-8', 'layout: us',
+                                  'name: direct', f'hostname: {vm}', "username: 'tester'",
+                                  f"password: '{PASSWORD_HASH}'", 'install-server: true', 'allow-pw: true',
+                                  'updates: security', 'shutdown: poweroff', 'late-commands:',
+                                  'curtin in-target -- runuser -u tester', 'echo yes > "$HOME/.config/gnome-initial-setup-done"'):
+                    self.assertIn(directive, data)
+                if key_args:
+                    self.assertIn("authorized-keys:\n      - '" + PUBKEY.replace("'", "''") + "'", data)
+                else:
+                    self.assertNotIn('authorized-keys', data)
+                self.assertNotIn('autologin', data)
+                self.assertNotIn('NOPASSWD', data)
+                self.assertEqual({path.name for path in vm_dir.iterdir()}, {'disk.qcow2', 'kit.img', 'seed.img'})
+                with zipfile.ZipFile(vm_dir / 'kit.img') as image:
+                    self.assertEqual(set(image.namelist()), {'test.sh', 'source.tar.gz'})
+                    kit_contents = b''.join(image.read(name) for name in image.namelist())
+                self.assertNotIn(PASSWORD_HASH.encode(), kit_contents)
+                for secret in (b'only-on-stdin!', b'second line'):
+                    self.assertNotIn(secret, (output + self.calls() + data).encode())
+                    self.assertNotIn(secret, kit_contents)
+                self.assertNotIn(PASSWORD_HASH, output + install)
+
+    def test_ubuntu_initial_setup_uses_target_release_before_marking_install_done(self):
+        self.unattended('ubuntu-lts')
+        setup, complete = self.ubuntu_late_commands('ubuntu-lts')
+        *prefix, script = shlex.split(setup)
+        self.assertEqual(prefix, ['curtin', 'in-target', '--', 'runuser', '-u', 'tester', '--', 'sh', '-ec'])
+        self.assertIn('. /etc/os-release\n', script)
+        release = self.root / 'target release'
+        release.write_text('ID=ubuntu\nVERSION_ID="26.04.9"\n')
+        subprocess.run(
+            ['sh', '-ec', script.replace('/etc/os-release', shlex.quote(str(release)))],
+            cwd=self.root, env=self.env, check=True, timeout=5,
+        )
+        config = self.home / '.config'
+        self.assertEqual((config / 'gnome-initial-setup-done').read_text(), 'yes\n')
+        self.assertEqual((config / 'gnome-initial-setup/upgrade-26.04.9-done').read_text(), 'yes\n')
+        self.exercise_install_marker('ubuntu-lts', complete)
+
+    def test_unattended_refuses_cachyos_and_invalid_password_files(self):
+        self.assertEqual(self.host('new', 'cachyos', '--unattended', status=1),
+                         'CachyOS has no unattended installer here.\n')
+        for mode in (0o640, 0o604):
+            with self.subTest(mode=mode):
+                self.assertIn('must not be readable by group or others',
+                              self.unattended('ubuntu', mode=mode, status=1))
+        self.assertIn('nonempty first line', self.unattended('ubuntu', password=b'\nignored', status=1))
+        self.assertIn('must fit in 256 bytes', self.unattended('ubuntu', password=b'x' * 257, status=1))
+        self.assertFalse(self.calls())
+
+    def test_silverblue_seed_copies_payload_and_boots_graphically(self):
+        key_file = self.root / 'key.pub'
+        key_file.write_text(PUBKEY)
+        kickstart = self.root / 'iso-files' / 'config files' / 'installer.ks'
+        kickstart.parent.mkdir(parents=True)
+        payload = 'ostreecontainer --transport=oci --url=/fixture-only --stateroot=custom'
+        kickstart.write_text('# fixture\nlang es_ES.UTF-8\n' + payload + '\n')
+        self.unattended('silverblue', '--ssh-key', key_file)
+        install = [call for call in self.calls().splitlines() if call.startswith('virt-install ')][-1]
+        self.assertIn('--cdrom ', install)
+        self.assertNotIn('--extra-args', install)
+        self.assertIn('portForward0.address=127.0.0.1', install)
+        self.assertIn('portForward0.range0.start=2204,portForward0.range0.to=22', install)
+        self.assertIn('-F 16 -n OEMDRV', self.calls())
+        seed = self.storage / 'silverblue' / 'seed.img'
+        self.assertEqual(seed.stat().st_mode & 0o777, 0o600)
+        with zipfile.ZipFile(seed) as image:
+            self.assertEqual(image.namelist(), ['ks.cfg'])
+            data = image.read('ks.cfg').decode()
+        self.assertEqual(data.splitlines()[0], payload)
+        self.assertNotIn('es_ES.UTF-8', data)
+        for directive in ('text --non-interactive\nxconfig --startxonboot', 'lang en_US.UTF-8', 'keyboard us',
+                          'timezone America/New_York', 'ignoredisk --only-use=vda',
+                          'clearpart --all --initlabel --disklabel=gpt', 'autopart --type=btrfs', 'rootpw --lock',
+                          f'user --name=tester --groups=wheel --iscrypted --password={PASSWORD_HASH}',
+                          'services --enabled=sshd', 'firstboot --disable', 'poweroff',
+                          f'sshkey --username=tester "{PUBKEY}"', '%post --erroronfail',
+                          'runuser -u tester', 'echo yes > "$HOME/.config/gnome-initial-setup-done"', '%end'):
+            self.assertIn(directive, data)
+        xml = self.root / 'silverblue.xml'
+        self.assertIsNotNone(ET.parse(xml).find('./devices/disk[@device="cdrom"]/source'))
+        post, complete = data.split('%post --nochroot\n')
+        self.assertTrue(post.rstrip().endswith('%end'))
+        self.assertTrue(complete.endswith('%end\n'))
+        self.exercise_install_marker('silverblue', complete.removesuffix('%end\n'))
+        self.host('wait-install', 'silverblue')
+        self.assertIsNone(ET.parse(xml).find('./devices/disk[@device="cdrom"]'))
+
+    def test_silverblue_requires_payload_and_reads_installer_runtime(self):
+        self.assertIn('Could not find an ostreesetup or ostreecontainer line', self.unattended('silverblue', status=1))
+        self.assertFalse((self.storage / 'silverblue').exists())
+        self.assertNotIn('virt-install ', self.calls())
+        stage2 = self.root / 'iso-files' / 'images' / 'install.img'
+        stage2.parent.mkdir(parents=True)
+        payload = 'ostreesetup --osname=fake --url=file:///custom/repo --ref=fake/branch'
+        stage2.write_text(payload + '\n')
+        self.unattended('silverblue')
+        with zipfile.ZipFile(self.storage / 'silverblue' / 'seed.img') as image:
+            kickstart = image.read('ks.cfg').decode()
+        self.assertIn(payload, kickstart.splitlines())
+        self.assertNotIn('sshkey ', kickstart)
+
+    def test_wait_install_rejects_missing_or_wrong_marker(self):
+        self.unattended('ubuntu')
+        vm = self.storage / 'ubuntu'
+        xml = self.root / 'ubuntu.xml'
+        before = xml.read_bytes()
+        expected = 'The install of ubuntu did not finish.\n'
+        self.assertEqual(self.host('wait-install', 'ubuntu', status=1), expected)
+        with zipfile.ZipFile(vm / 'kit.img', 'a') as image:
+            image.writestr('install-done', 'ubuntu-lts\n')
+        before_kit = (vm / 'kit.img').read_bytes()
+        self.assertEqual(self.host('wait-install', 'ubuntu', status=1), expected)
+        self.assertEqual(xml.read_bytes(), before)
+        self.assertEqual((vm / 'kit.img').read_bytes(), before_kit)
+        self.assertTrue((vm / 'seed.img').exists())
+        self.assertEqual((self.root / 'Alternate.iso').read_bytes(), ISO_DATA)
+        self.assertNotIn(' define ', self.calls())
+
+    def test_wait_install_polls_without_lock_and_rechecks_seed(self):
+        self.unattended('ubuntu')
+        _, complete = self.ubuntu_late_commands('ubuntu')
+        self.exercise_install_marker('ubuntu', complete)
+        self.host('new', 'ubuntu-lts', '--iso', self.root / 'Alternate.iso',
+                  '--checksum', 'https://example.org/CHECKSUM')
+        power_off = self.root / 'power-off'
+        with subprocess.Popen(
+            ['bash', TOOL_DIR / 'andromeda-vm', 'wait-install', 'ubuntu', '--timeout', '1'],
+            cwd=self.root, env=self.env | {'FAKE_VM_STATE': 'running until signaled'}, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        ) as waiter:
+            try:
+                deadline = time.monotonic() + 5
+                while not (self.root / 'first-poll').exists():
+                    self.assertIsNone(waiter.poll())
+                    self.assertLess(time.monotonic(), deadline, 'wait-install did not poll the VM')
+                    time.sleep(0.02)
+                self.host('start', 'ubuntu-lts', '--no-viewer', timeout=5)
+                self.host('stop', 'ubuntu-lts', timeout=5)
+                self.host('results', 'ubuntu-lts', timeout=5)
+                self.host('wait-install', 'ubuntu', timeout=5)
+            finally:
+                power_off.touch()
+                output, _ = waiter.communicate(timeout=10)
+        self.assertEqual(waiter.returncode, 1, output)
+        self.assertEqual(output, 'No unattended install is pending for ubuntu.\n')
+        self.assertEqual(self.calls().count(' define '), 1)
+
+    def test_wait_install_rechecks_power_state(self):
+        self.unattended('ubuntu')
+        output = self.host('wait-install', 'ubuntu', FAKE_VM_STATE='off then running', status=1)
+        self.assertEqual(output, 'Shut down ubuntu first. Its current state is running.\n')
+        self.assertNotIn('mtype ', self.calls())
+        self.assertNotIn(' define ', self.calls())
+
+    def test_wait_install_and_start_without_viewer(self):
+        self.unattended('ubuntu')
+        seed = self.storage / 'ubuntu' / 'seed.img'
+        kit = self.storage / 'ubuntu' / 'kit.img'
+        xml = self.root / 'ubuntu.xml'
+        before = xml.read_bytes()
+        self.assertIn('Timed out waiting for ubuntu', self.host(
+            'wait-install', 'ubuntu', '--timeout', '0', FAKE_VM_STATE='running', status=1))
+        self.assertEqual(xml.read_bytes(), before)
+        self.assertTrue(seed.is_file())
+        self.assertNotIn(' define ', self.calls())
+        _, complete = self.ubuntu_late_commands('ubuntu')
+        self.exercise_install_marker('ubuntu', complete)
+        self.assertIn('Could not define domain', self.host('wait-install', 'ubuntu', FAKE_DEFINE_FAIL='1', status=1))
+        self.assertEqual(xml.read_bytes(), before)
+        self.assertTrue(seed.is_file())
+        with zipfile.ZipFile(kit) as image:
+            self.assertEqual(image.read('install-done'), b'ubuntu\n')
+        self.assertIn('system disk is ready to boot', self.host(
+            'wait-install', 'ubuntu', '--timeout', '1', FAKE_VM_STATE='running then off'))
+        self.assertFalse(seed.exists())
+        with zipfile.ZipFile(kit) as image:
+            self.assertNotIn('install-done', image.namelist())
+        domain = ET.parse(xml)
+        self.assertFalse(domain.findall('./os/boot'))
+        disks = domain.findall('./devices/disk')
+        self.assertEqual([Path(disk.find('source').get('file')).name for disk in disks], ['disk.qcow2', 'kit.img'])
+        self.assertEqual(disks[0].find('boot').get('order'), '1')
+        self.assertIsNone(disks[1].find('boot'))
+        self.assertTrue((self.root / 'Alternate.iso').exists())
+        self.host('start', 'ubuntu', '--no-viewer')
+        self.assertIn('virsh --connect qemu:///session start ubuntu', self.calls())
+        self.assertNotIn('virt-viewer', self.calls())
+        self.host('start', 'ubuntu', FAKE_VM_STATE='running')
+        self.assertIn('virt-viewer --attach --connect qemu:///session ubuntu', self.calls())
 
     def test_resumable_download_and_checksum_file_override(self):
         self.cache.mkdir(parents=True)
@@ -340,6 +739,35 @@ class VMKitTest(unittest.TestCase):
         self.host('remove', 'ubuntu', '--isos', answers='yes\n')
         self.assertFalse(self.cache.exists())
 
+    def test_guest_partial_start_and_journal(self):
+        self.guest()
+        report = self.kit / 'andromeda-ubuntu-26.10.md'
+        named = "Andromeda feature desktop didn't start:\nError: unavailable\n@andromeda@kent/features/desktop.js"
+        unnamed = "JS ERROR: missing method\n@andromeda@kent/lib/roundedClip.js:19"
+        for features, records, extension, journal, evidence in [
+            ('failed=taskbar,phone', [], 'FAIL', 'PASS', "didn't start: taskbar, phone"),
+            ('blocked', ["Andromeda feature desktop didn't start: Error: unavailable"], 'FAIL', 'FAIL', "didn't start: desktop"),
+            ('blocked', ["Andromeda feature taskbar didn't start", named, named],
+             'FAIL', 'FAIL', "didn't start: desktop, taskbar"),
+            ('blocked', [named, unnamed], 'SKIP', 'FAIL', 'could not confirm which features started'),
+            ('blocked', [unnamed, named], 'SKIP', 'FAIL', 'could not confirm which features started'),
+            ('ready', ['Error: Could not find virtual function\n@andromeda@kent/lib/roundedClip.js:19'],
+             'PASS', 'FAIL', 'Error: Could not find virtual function'),
+            ('blocked', ['Error: andromeda@kent/lib/roundedClip.js'], 'SKIP', 'FAIL', 'could not confirm which features started'),
+            ('blocked', [], 'PASS', 'PASS', 'Active with no reported feature failures'),
+            ('ready', ['Error: unrelated'], 'PASS', 'PASS', 'Active with no reported feature failures'),
+            ('runtime-off', [], 'FAIL', 'PASS', 'Andromeda runtime'),
+        ]:
+            with self.subTest(features=features, records=records):
+                (self.state / 'stage').write_text('installed\n')
+                self.guest(XDG_SESSION_ID='desktop-checks', FAKE_FEATURES=features, FAKE_JOURNAL=json.dumps(records))
+                result = report.read_text()
+                log = (self.kit / 'logs/journal.log').read_text()
+                self.assertIn(f'| {extension} | Andromeda extension |', result)
+                self.assertIn(f'| {journal} | GNOME Shell journal |', result)
+                self.assertIn(evidence, result + log)
+                self.assertNotIn('COMMAND=', log)
+
     def test_guest_stage_order_checks_and_privacy(self):
         report = self.kit / 'andromeda-ubuntu-26.10.md'
         self.assertIn('public-source', self.guest('--dry-run'))
@@ -378,6 +806,83 @@ class VMKitTest(unittest.TestCase):
         self.assertIn('| PASS | Stock enabled extensions |', report.read_text())
         self.assertIn('| PASS | Stock GNOME dconf settings |', report.read_text())
         self.assertIn('test is complete', self.guest())
+
+    def test_guest_scripted_answers_and_explicit_uninstall(self):
+        answers_file = self.root / 'desktop answers.tsv'
+        answers_file.write_bytes(
+            b'Taskbar\ty\tOpened from the bottom bar.\r\n'
+            b'App drawer\tn\tDrawer did not open.\n'
+            b'Sounds\ts\tAudio was unavailable.\n'
+            b'Lock screen\ts\t\n'
+            b'Wallpaper picker\ty'
+        )
+        self.guest('--answers', answers_file)
+        output = self.guest('--answers', answers_file, XDG_SESSION_ID='desktop-checks', answers='y\n' * 12)
+        self.assertNotIn('[y/n/s]', output)
+        report = self.kit / 'andromeda-ubuntu-26.10.md'
+        for row in (
+            '| PASS | Taskbar | Opened from the bottom bar. |',
+            '| PASS | Wallpaper picker | Checked by the tester. |',
+            '| FAIL | App drawer | Drawer did not open. |',
+            '| SKIP | Sounds | Audio was unavailable. |',
+            '| SKIP | Lock screen | Skipped by the tester. |',
+            '| SKIP | Quick Settings | No answer was entered. |',
+        ):
+            self.assertIn(row, report.read_text())
+        self.guest('--answers', answers_file, '--yes', status=2)
+        self.guest('uninstall', '--yes', status=2)
+        installed = self.root / 'guest-installed'
+        output = self.guest('uninstall', '--answers', answers_file, status=1, FAKE_CONFIRM_UNINSTALL='1')
+        self.assertIn('The uninstall needs a terminal.', output)
+        self.assertTrue(installed.exists())
+        output = self.guest('uninstall', '--answers', answers_file, '--yes', FAKE_CONFIRM_UNINSTALL='1')
+        self.assertIn('Uninstall Andromeda? [y/N]', output)
+        self.assertIn('Restart now?', output)
+        self.assertFalse(installed.exists())
+        self.assertIn('| PASS | Uninstall |', report.read_text())
+
+    def test_guest_scripted_uninstall_cancels_at_other_accounts_prompt(self):
+        answers_file = self.root / 'answers.tsv'
+        answers_file.write_text('Taskbar\ty\tReady.\n')
+        self.guest('--answers', answers_file)
+        self.guest('--answers', answers_file, XDG_SESSION_ID='desktop-checks')
+        output = self.guest(
+            'uninstall', '--answers', answers_file, '--yes', status=1, timeout=5,
+            FAKE_CONFIRM_UNINSTALL='1', FAKE_OTHER_ACCOUNTS='1',
+        )
+        self.assertIn('[K/r/c]', output)
+        self.assertIn('Uninstall canceled.\n', output)
+        self.assertIn('Uninstall canceled because other accounts still use Andromeda and no interactive input', output)
+        self.assertTrue((self.root / 'guest-installed').exists())
+        self.assertEqual((self.state / 'stage').read_text(), 'tested\n')
+        self.assertFalse((self.state / 'session-cleaned').exists())
+        self.assertIn('| FAIL | Uninstall |', (self.kit / 'andromeda-ubuntu-26.10.md').read_text())
+
+    def test_silverblue_keeps_the_package_for_other_accounts(self):
+        self.state.mkdir(parents=True)
+        (self.state / 'stage').write_text('tested')
+        (self.state / 'route').write_text('local-rpm')
+        script = self.guest_script.read_text()
+        harness = self.root / 'harness.sh'
+        harness.write_text(script.replace('\nmain "$@"', '') + f"""
+state='{self.state}' kit='{self.kit}' route=local-rpm confirm_uninstall=true
+uninstall_script() {{ run_uninstaller "$state/install.sh"; }}
+uninstall_guest
+""")
+        (self.state / 'install.sh').write_text(INSTALLER)
+        output = self.run_script(harness, FAKE_CONFIRM_UNINSTALL='1', FAKE_KEPT='1')
+        self.assertIn('its package stays installed', output)
+        self.assertNotIn('rpm-ostree uninstall', self.calls())
+        self.assertFalse((self.state / 'session-cleaned').exists())
+
+    def test_guest_rejects_unknown_and_invalid_answers(self):
+        answers_file = self.root / 'answers.tsv'
+        answers_file.write_text('Taskbar\ty\tReady.\nUnknown check\ty\tUnexpected.\n')
+        self.assertIn('Unknown check name in answers file on line 2: Unknown check',
+                      self.guest('--answers', answers_file, status=1))
+        answers_file.write_text('Taskbar\tyes\tReady.\n')
+        self.assertIn('Use y, n, or s', self.guest('--answers', answers_file, status=1))
+        self.assertFalse(self.state.exists())
 
     def test_archived_install_and_unwritable_media(self):
         self.make_archive()

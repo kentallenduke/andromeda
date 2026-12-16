@@ -338,7 +338,8 @@ print('Stash partials: monitor events, throttling, expiry, dedupe and placeholde
 {
     const featureFile = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().resolve_relative_path('features/tote.js');
     const source = new TextDecoder().decode(featureFile.load_contents(null)[1]);
-    const methods = ['_sourceDirectories', '_sourceChildrenChanged', '_watchSources', '_watchSource', '_sourceChanged', '_acceptable']
+    const methods = ['_sourceDirectories', '_sourceChildrenChanged', '_watchSources', '_watchSource', '_sourceChanged',
+        '_acceptable', '_renamePin']
         .map(name => source.match(new RegExp(`^    ${name}\\([^\\n]*\\n[\\s\\S]*?^    \\}`, 'mu'))[0]);
     const home = Gio.File.new_for_path('/tmp/Stash Home');
     const downloads = home.get_child('Custom Downloads');
@@ -352,7 +353,7 @@ print('Stash partials: monitor events, throttling, expiry, dedupe and placeholde
     const recent = [];
     const feature = {
         ...new Function('GLib', 'Gio', 'partialDownloadSuffix', `return {${methods.join(',\n')}};`)(glib, Gio, partialDownloadSuffix),
-        _monitors: new Map(), _pinRequests: new Map(), _metadataRequests: new Map(), _records: new Map(),
+        _monitors: new Map(), _pinRequests: new Map(), _pinOrder: new Map(), _metadataRequests: new Map(), _records: new Map(),
         _pinned: [], _recent: [],
         _query(file, done) {
             done(directories.has(file.get_uri()) ? {get_file_type: () => Gio.FileType.DIRECTORY} : null);

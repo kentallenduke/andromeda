@@ -8,12 +8,16 @@ import {ICON_SHAPES, iconShapeOutline, iconShapeRadii} from '../lib/iconShapeGeo
 import {physicalPixelNudge} from '../lib/pixelGrid.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {buttonSide, moveButtons} from '../lib/buttonLayout.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
 import './motion-test-utils.js';
 import {NORMAL, subtractBar, taskbarEdge, barRestingRect} from '../lib/taskbarGeometry.js';
 import {NOTE_COLORS} from '../lib/noteColors.js';
 import {BALL_COLORS, BALL_SIZES, ballColor, ballSize} from '../lib/widgets/ballConfig.js';
 import {pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant} from '../lib/desktopWallpapers.js';
+import {SlideshowCache} from '../lib/slideshowCache.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
+import {getOffscreenRedirect, setOffscreenRedirect} from '../lib/offscreenRedirect.js';
 import {templateIconName} from '../lib/templateIcon.js';
 import Cairo from 'cairo';
 import Gio from 'gi://Gio';
@@ -27,12 +31,13 @@ import {LocalFilesSource} from '../lib/widgets/localFiles.js';
 import {AlarmState, localDate} from '../lib/widgets/alarmState.js';
 import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
 
-import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, arrange, defaultLayout, DesktopStore, enumerate, freeCell, fromDisplay, toDisplay, gridSize, legacyGridSize, groupDragCells, io, keepBothName, nearestFreeCells, overlaps, placeDrives, spans, surfaceToStage}
+import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, arrange, defaultLayout, DesktopStore, enumerate, freeCell, fromDisplay, toDisplay, gridSize, legacyGridSize, groupDragCells, io, isRegularFile, keepBothName, nearestFreeCells, overlaps, placeDrives, spans, surfaceToStage}
     from '../lib/desktopStore.js';
 import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
 import {desktopComputerIcon} from '../lib/desktopComputerIcon.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {shelfOutsideMonitor} from '../lib/screenCapture.js';
+import {muteBoxPointer} from '../lib/boxPointerInput.js';
 import {isUserSession} from '../lib/sessionMode.js';
 const {motionTime, EMPHASIZED_DECELERATE} = globalThis;
 
@@ -43,6 +48,7 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.get_child('features').get_child('desktop.js').load_contents(null)[1]);
 const appMenuActions = new TextDecoder().decode(root.resolve_relative_path('lib/appMenuActions.js').load_contents(null)[1]);
 const windowEffectsSource = new TextDecoder().decode(root.resolve_relative_path('lib/windowEffects.js').load_contents(null)[1]);
+const pendingLaunchesSource = new TextDecoder().decode(root.resolve_relative_path('lib/pendingLaunches.js').load_contents(null)[1]);
 {
     const methods = ['_syncAppName', '_folderKey', 'contentKey'].map(name =>
         source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
@@ -211,6 +217,7 @@ class Actor extends Signals {
     get_transformed_position() { this.alive(); return this.transformedPosition ?? [20, 52]; }
     get_transformed_size() { this.alive(); return [this.width ?? 48, this.height ?? 48]; }
     set_offscreen_redirect(value) { this.alive(); this.redirect = value; }
+    get_offscreen_redirect() { return this.redirect; }
     hide() { this.alive(); this.visible = false; }
     show() { this.alive(); this.visible = true; }
     set_position(x, y) { this.alive(); this.position = [x, y]; }
@@ -601,6 +608,11 @@ class ShortcutChooserStub {
     close() { this.closed = true; }
 }
 let deleteTreeCalls = 0, rejectTargetIo = false;
+const hostShell = {App, ActionMode: {POPUP: 1, DND: 2}, util_set_hidden_from_pick: (actor, hidden) => { actor.hiddenFromPick = hidden; },
+    WindowTracker: {get_default: () => ({get_window_app: window => window.app})}};
+const PendingLaunches = new Function('GLib', 'Shell',
+    pendingLaunchesSource.replace(/^import .*;\n/gm, '').replace('export class', 'return class'))(hostGLib, hostShell);
+const launchValues = source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0];
 const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function('isUserSession', 'Gio', 'GioUnix', 'GLib', 'GObject', 'arrange', 'enumerate', 'freeCell', 'gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'io',
     'keepBothName', 'overlaps', 'placeDrives', 'spans', 'desktopChanged', 'allWidgets', 'widgetDefinition', 'thirdPartyWidgets', 'providerWidgets', 'LoginManager', 'clipboardFiles', 'ATTRIBUTES',
     'Clutter', 'St', 'Main', 'global', 'unit', 'accessible', 'NOTE_COLORS', 'BALL_COLORS', 'BALL_SIZES', 'ballColor', 'ballSize',
@@ -611,10 +623,10 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function(
     'RenameDialog', 'CompressDialog', 'UntrustedLauncherDialog', 'applicationsForType', 'archiveFormats', 'archiveCommand', 'openLocationInNewWindow',
     'desktopCall', 'deleteTree', 'validName', 'nearestFreeCells', 'DesktopDropTarget', 'DesktopSnackbar', 'ShellMountOperation', 'widgetResize', 'groupDragCells', 'subtractBar', 'taskbarEdge', 'showClockFaces', 'disposeSoundTheme', 'ShortcutChooser', 'syncDesktop', 'toDisplay', 'fromDisplay', 'appIcon', 'quickShareAvailable', 'shareWithQuickShare', 'DesktopDragSurface', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount',
     'ABOUT_COMPUTER_DESKTOP_ID', 'aboutComputerDesktopEntry',
-    'acquireWindowEffects', 'WindowIconMotion', 'monitorForIconRect', 'isIconMotionWindow', 'physicalPixelNudge',
+    'PendingLaunches', 'acquireWindowEffects', 'WindowIconMotion', 'monitorForIconRect', 'isIconMotionWindow', 'physicalPixelNudge',
     'appLauncherName', 'planAppFiles', 'desktopComputerIcon', 'setReactiveQuiet', 'QuietFocusWidget',
     shellStyleBindings + folderValues + '\n' + widgetGeometrySource + '\n' +
-    source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0] + '\n' +
+    launchValues + '\n' +
     source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'class') +
     '\nreturn {DesktopFeature, PROPERTIES_LAUNCH, setShellVariant};')(
     isUserSession, hostGio, hostGioUnix, hostGLib, GObject, arrange, hostEnumerate, freeCell, gridSize, legacyGridSize, DESKTOP_PITCH, hostIo, keepBothName, overlaps, placeDrives, spans, () => {}, () => widgets, kind => widgets.find(widget => widget.kind === kind),
@@ -635,8 +647,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function(
     {SCALE: 1024, WrapMode: {WORD_CHAR: 1}, EllipsizeMode: {END: 1}}, placeAttributes,
     function (...args) { return new Item(...args); }, plates.IconPlate, plates.IconPlateBackground, folderLayout, folderPreview,
     FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE,
-    {App, ActionMode: {POPUP: 1, DND: 2}, util_set_hidden_from_pick: (actor, hidden) => { actor.hiddenFromPick = hidden; },
-        WindowTracker: {get_default: () => ({get_window_app: window => window.app})}}, () => {}, () => {},
+    hostShell, () => {}, () => {},
     canShowAppDetails, hasDesktopEntry, showAppDetails,
     function (...args) { return new dialogTypes.RenameDialog(...args); },
     function (...args) { return new dialogTypes.CompressDialog(...args); },
@@ -647,15 +658,16 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function(
     (feature, config, accept) => faceRequests.push({feature, config, accept}), () => soundThemeDisposals++,
     ShortcutChooserStub, (...args) => { filesSyncs.push(args); return true; }, toDisplay, fromDisplay, appIcon,
     quickShareAvailable, shareWithQuickShare, DragSurfaceStub, MAX_WIDGET_COPIES, canAddWidget, widgetCount,
-    ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry,
+    ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry, PendingLaunches,
     () => ({hasMap: false, release() {}}),
     class { finishFullscreen() {} finishAll() {} }, monitorForIconRect, window => window.eligible !== false, physicalPixelNudge,
     appLauncherName, planAppFiles, desktopComputerIcon, (actor, reactive) => { actor.reactive = reactive; }, st.Widget);
-const Item = new Function('GObject', 'St', 'Clutter', 'DND', 'global', 'accessible', 'unit', 'guardAppDrag', 'watchAppIdentity',
+const Item = new Function('GObject', 'St', 'Clutter', 'DND', 'global', 'accessible', 'unit', 'guardAppDrag', 'watchAppIdentity', 'addIconGrow',
     `${new TextDecoder().decode(root.resolve_relative_path('lib/widgetDrag.js').load_contents(null)[1])
         .replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')}
     ${source.slice(source.indexOf('function widgetFrameLayout('), source.indexOf('export class DesktopFeature'))}; return DesktopItem;`)(
-    {registerClass: klass => klass}, st, clutter, dnd, shell, actor => actor, () => themeScale, guardAppDrag, () => {});
+    {registerClass: klass => klass}, st, clutter, dnd, shell, actor => actor, () => themeScale, guardAppDrag, () => {},
+    () => ({setHeld: () => 1}));
 const validName = new Function(`${source.match(/export function validName\([\s\S]*?\n\}/)[0].replace('export ', '')}; return validName;`)();
 let checks = 0;
 function assert(value, message) {
@@ -1107,6 +1119,7 @@ workArea = null;
         _buildGrid() { builds++; }, _reloadProviders() {}, _terms: [],
         _clearResults() { this._resultsPending = false; }};
     const button = new DrawerButton(drawer, new App('one.desktop'), {});
+    button._iconGrow = {setHeld: () => 1};
     const icon = button._iconPlate = new Actor();
     button.add_child(icon);
     const draggable = button._draggable;
@@ -1256,7 +1269,7 @@ function fixture(widget = false) {
         return record;
     };
     Object.assign(feature, {
-        _windowEffects: {hasMap: true, release() {}}, _pendingLaunches: new Map(), _launchContexts: new Set(),
+        _windowEffects: {hasMap: true, release() {}},
         _iconReturnWindows: new Map(),
         _windowIconMotion: {start(_wm, _actor, effect, rect) { working.push({effect, rect}); return true; }, finishAll() {}},
         _appSystem: new Signals({lookup_app: id => id === item.app ? app : null, lookup_startup_wmclass: () => app}),
@@ -1484,7 +1497,7 @@ function fixture(widget = false) {
             !feature._iconReturnWindows.size && !stillOpen.meta_window.signals.length,
         'disable drops pending launches and their timers and disconnects open popup windows');
     } finally {
-        feature._clearLaunches();
+        feature._pendingLaunches.clear();
         hostGioUnix.DesktopAppInfo.new = openDesktopEntry;
         hostGioUnix.DesktopAppInfo.new_from_keyfile = openKeyfile;
         shell.create_app_launch_context = createContext;
@@ -1836,7 +1849,7 @@ for (const [type, width, col, anchor, savedCol] of [
         _places: new Map([[places[2].uri, {get_icon: () => marker}]])});
     const contents = places.map(item => feature.content(item));
     const firstIcons = contents.map(content => content._desktopIcon);
-    feature._actors = new Map(places.map((item, index) => [item, {_content: contents[index]}]));
+    feature._actors = new Map(places.map((item, index) => [item, {_content: contents[index], _iconGrow: {sync() {}}}]));
     let calls = 0, reply;
     hostnameBus = {
         call(service, path, iface, method, params, _type, _flags, _timeout, cancellable, callback) {
@@ -3357,6 +3370,9 @@ for (const kind of ['folder', 'shortcut', 'mixed-folder', 'drive', 'directory'])
         bar.completeAnimation();
         assert(bar.destroyed && dismissals === 1, 'exit completion destroys the widget without committing twice');
     }
+    const labeled = new DesktopSnackbar('Item removed', () => {}, null, {actionLabel: 'Open store'});
+    assert(labeled._button.label === 'Open store' && !labeled._closeButton, 'a snackbar can name its own action');
+    labeled.destroy();
     let expired = 0;
     const timed = new DesktopSnackbar('Item removed', () => {}, () => expired++);
     timed.open({x: 0, y: 0, width: 1000, height: 700}, 1);
@@ -3588,6 +3604,9 @@ for (const kind of ['folder', 'shortcut', 'mixed-folder', 'drive', 'directory'])
         'second click cancels the drag gesture and cannot start a band');
     actor.emit('key-press-event', event(clutter.EventType.KEY_PRESS, 0, 0, 0, clutter.KEY_Return));
     assert(feature.opened === 2, 'Enter still opens the focused item');
+    doubleClick.cancelled = false;
+    actor.emit('destroy');
+    assert(doubleClick.cancelled, 'an icon removed after one click cancels the pending double click');
 }
 {
     const {feature, actor, item, draggable} = fixture();
@@ -3866,6 +3885,13 @@ for (const [count, columns, rows, pages] of [[1, 1, 1, 1], [2, 2, 1, 1], [3, 2, 
     [4, 2, 2, 1], [5, 3, 2, 1], [6, 3, 2, 1], [7, 3, 3, 1], [9, 3, 3, 1], [10, 3, 3, 2]]) {
     for (themeScale of [1, 2]) {
         const {feature, actor, item} = folderFixture(count);
+        const icon = actor._content._desktopIcon;
+        const rect = feature._restingIconRect(icon);
+        icon.set_scale(1.1, 1.1);
+        icon.get_transformed_size = () => [icon.width * icon.scale_x, icon.height * icon.scale_y];
+        icon.transformedPosition = [144 - icon.width * 0.05, 64 - icon.height * 0.05];
+        assert(JSON.stringify(feature._restingIconRect(icon)) === JSON.stringify(rect),
+            'a hovered icon keeps the same resting stage rect');
         const view = feature._folderPopup(item, actor);
         flushIdles();
         const layout = folderLayout(count);
@@ -5766,6 +5792,66 @@ try {
         feature.disable();
     }
     const menuSource = new TextDecoder().decode(root.get_child('features').get_child('desktopMenu.js').load_contents(null)[1]);
+    const wallpaperDirectory = targets.get_child('wallpapers');
+    wallpaperDirectory.make_directory(null);
+    const light = wallpaperDirectory.get_child('light.jpg');
+    const dark = wallpaperDirectory.get_child('dark.jpg');
+    const missing = wallpaperDirectory.get_child('missing.jpg');
+    for (const file of [light, dark])
+        GLib.file_set_contents(file.get_path(), 'wallpaper');
+    const linked = wallpaperDirectory.get_child('linked.jpg');
+    const dangling = wallpaperDirectory.get_child('dangling.jpg');
+    linked.make_symbolic_link('light.jpg', null);
+    dangling.make_symbolic_link('missing.jpg', null);
+    GLib.file_set_contents(wallpaperDirectory.get_child('wallpapers.xml').get_path(), `<wallpapers>
+        <wallpaper><filename>${missing.get_path()}</filename></wallpaper>
+        <wallpaper><filename>${light.get_path()}</filename><filename-dark>${missing.get_path()}</filename-dark></wallpaper>
+        <wallpaper><filename>${light.get_path()}</filename><filename-dark>${dark.get_path()}</filename-dark></wallpaper>
+        <wallpaper><filename>${dark.get_uri()}</filename></wallpaper>
+        <wallpaper><filename> </filename></wallpaper>
+        <wallpaper><filename>${wallpaperDirectory.get_path()}</filename></wallpaper>
+        <wallpaper><filename>${light.get_path()}</filename><filename-dark>${wallpaperDirectory.get_path()}</filename-dark></wallpaper>
+        <wallpaper><filename>${linked.get_path()}</filename><filename-dark>${dangling.get_path()}</filename-dark></wallpaper>
+        <wallpaper><filename>${linked.get_path()}</filename></wallpaper>
+        </wallpapers>`);
+    const wallpaperQueries = [];
+    const wallpaperFile = value => {
+        // Any synchronous query would block Shell on a stalled mount, so the loader gets none.
+        const file = Gio.File.new_for_uri(value);
+        return {query_info_async(...args) {
+            wallpaperQueries.push(args);
+            file.query_info_async(...args);
+        }, query_info_finish: result => file.query_info_finish(result)};
+    };
+    const loadWallpapers = new Function('Gio', 'enumerate', 'io', 'isRegularFile',
+        menuSource.slice(menuSource.indexOf('function uri('), menuSource.indexOf('function templateLabel(')) +
+        `return {${menuSource.slice(menuSource.indexOf('    async _loadWallpapers()'),
+            menuSource.indexOf('    _thumbnailSlidePath('))}}._loadWallpapers;`)(
+        {File: {new_for_path: path => path === '/usr/share/gnome-background-properties'
+            ? wallpaperDirectory : Gio.File.new_for_path(path), new_for_uri: wallpaperFile},
+        IOErrorEnum: Gio.IOErrorEnum}, enumerate, io, isRegularFile);
+    let wallpaperUpdates = 0;
+    const wallpaperLoader = {_enabled: true, _cancellable: new Gio.Cancellable(), _queueAll() { wallpaperUpdates++; }};
+    await loadWallpapers.call(wallpaperLoader);
+    assert(JSON.stringify(wallpaperLoader._wallpapers) === JSON.stringify([
+        {light: light.get_uri(), dark: dark.get_uri()}, {light: dark.get_uri(), dark: dark.get_uri()},
+        {light: linked.get_uri(), dark: linked.get_uri()},
+    ]) && wallpaperUpdates === 1,
+    'stock wallpaper loader drops missing, directory and dangling variants one entry at a time and keeps valid pairs in order');
+    assert(wallpaperQueries.length === 12 && wallpaperQueries.every(args => args[0] === 'standard::type' &&
+        args[1] === Gio.FileQueryInfoFlags.NONE && args[3] instanceof Gio.Cancellable &&
+        args[3] !== wallpaperLoader._cancellable) && new Set(wallpaperQueries.map(args => args[3])).size === 12,
+    'stock wallpaper loader asks for each variant type asynchronously, each query with its own token');
+    const cancelledLoader = {_enabled: true, _cancellable: new Gio.Cancellable(), _wallpapers: 'kept', _queueAll() { wallpaperUpdates++; }};
+    const cancelledWallpapers = loadWallpapers.call(cancelledLoader);
+    cancelledLoader._cancellable.cancel();
+    await cancelledWallpapers;
+    assert(cancelledLoader._wallpapers === 'kept' && wallpaperUpdates === 1,
+        'a wallpaper load cancelled by disable() publishes nothing');
+    assert(await isRegularFile(light, null) && await isRegularFile(linked, null) &&
+        !await isRegularFile(wallpaperDirectory, null) && !await isRegularFile(dangling, null) &&
+        !await isRegularFile(missing, null), 'isRegularFile follows symlinks and rejects directories and missing files');
+
     const loadTemplateHelpers = new Function('Gio', 'GLib', 'enumerate', 'io', 'templateIconName',
         menuSource.slice(menuSource.indexOf('function templateLabel('), menuSource.indexOf('export class DesktopMenuFeature')) +
         '\nreturn {templateLabel, readTemplates};');
@@ -5908,13 +5994,15 @@ try {
             thumbnails.push({args, texture});
             return texture;
         }})}};
+    const shaderSource = new TextDecoder().decode(root.resolve_relative_path('lib/shaderEffect.js').load_contents(null)[1])
+        .replace(/^import .*;$/gmu, '').replace(/^export /gmu, '');
     const clipSource = new TextDecoder().decode(root.resolve_relative_path('lib/roundedClip.js').load_contents(null)[1]);
     class Effect {
         get_actor() { return this.actor; }
         set_uniform_float(name, _count, values) { (this.uniforms ??= {})[name] = values; }
     }
     const clips = new Function('Clutter', 'GObject', 'Cogl',
-        clipSource.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') + '\nreturn {RevealBounds, RevealClip};')(
+        shaderSource + clipSource.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') + '\nreturn {RevealBounds, RevealClip};')(
         {Effect, ShaderEffect: Effect}, {registerClass: klass => klass}, {});
     menuClutter.ShaderEffect = Effect;
     const previewValues = new Function(`${menuSource.match(/const MENU_WIDTH = [\s\S]*?const CAROUSEL = [^;]+;/u)[0]}
@@ -5923,7 +6011,7 @@ try {
     const {CAROUSEL} = previewValues;
     const spring = new Function(menuSource.match(/function popupSpring\([\s\S]*?\n\}/u)[0] + '\nreturn popupSpring;')();
     const SectionClip = new Function('GObject', 'Clutter', 'St', 'Atk',
-        menuSource.slice(menuSource.indexOf('const MenuSectionClip ='), menuSource.indexOf('// Clutter 51')) +
+        shaderSource + menuSource.slice(menuSource.indexOf('const MenuSectionClip ='), menuSource.indexOf('// Clutter 51')) +
         '\nreturn MenuSectionClip;')({registerClass: klass => klass}, menuClutter, menuSt, atk);
     const Reveal = new Function('GObject', 'St', 'Clutter', 'Atk',
         menuSource.slice(menuSource.indexOf('const SectionReveal ='), menuSource.indexOf('const DesktopTrayScroll =')) +
@@ -5997,6 +6085,8 @@ try {
     };
     let menuScale = 1;
     let slidePath, fadePath, slideshowLoads = 0;
+    let slideLoadResult = () => true, slideCount = 1;
+    let pendingSlideLoads = null;
     const slideRequests = [];
     const slideshow = {BGSlideShow: class {
         constructor(properties) {
@@ -6006,13 +6096,17 @@ try {
 
         load_async(_cancellable, callback) {
             slideshowLoads++;
+            if (pendingSlideLoads) {
+                pendingSlideLoads.push(() => callback(this, {}));
+                return;
+            }
             GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
                 callback(this, {});
                 return GLib.SOURCE_REMOVE;
             });
         }
-        load_finish() { return true; }
-        get_num_slides() { return 1; }
+        load_finish() { return slideLoadResult(); }
+        get_num_slides() { return slideCount; }
         get_current_slide(width, height) {
             slideRequests.push([width, height]);
             return fadePath ? [0.5, 60, false, original.get_path(), fadePath]
@@ -6060,6 +6154,7 @@ try {
         secondary: '#ccc2dc', onSurface: '#e6e0e9'};
     const ink = {text: '#e3e3e3', textVariant: '#c4c4c4'};
     const dynamicRules = new Function('rule', 'hex', 'layer', 'rgba', 'popupInk',
+        dynamicSource.match(/^function glassInkRule\([\s\S]*?^}/m)[0] +
         dynamicSource.slice(dynamicSource.indexOf('function desktopIconRules('), dynamicSource.indexOf('function widgetRules(')) +
         '\nreturn desktopIconRules;')(rule, value => value, () => '#55515b', () => '#080808', () => ink);
     for (const dark of [false, true]) {
@@ -6278,16 +6373,19 @@ try {
         await flushThumbnails();
         menuStage.emit('after-paint');
     };
-    const menuMotion = new Function('Clutter', 'GLib', 'St', 'global', 'setTimelineBezier', 'motionTime',
+    const menuMotion = new Function('Clutter', 'GLib', 'St', 'global', 'setTimelineBezier', 'motionTime', 'muteBoxPointer',
+        'getOffscreenRedirect', 'setOffscreenRedirect',
         menuMotionSource.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') +
         '\nreturn {MenuMotion, holdFirstPaint, cancelFirstPaint};')(menuClutter, menuGLib, menuSt,
-        {...shell, stage: menuStage}, (transition, ...curve) => { transition.curve = curve; }, motionTime);
+        {...shell, stage: menuStage}, (transition, ...curve) => { transition.curve = curve; }, motionTime, muteBoxPointer,
+        getOffscreenRedirect, setOffscreenRedirect);
     const Menu = new Function('isUserSession', 'io', 'Gio', 'GLib', 'GnomeBG', 'St', 'Clutter', 'Atk', 'WallpaperThumbnail',
         'PopupMenu', 'Main', 'desktopHost', 'CLASSES', 'unit', 'console', 'MENU_WIDTH', 'CAROUSEL',
         'TRAY_ROW_HEIGHT', 'TRAY_WIDTH_INSET', 'TRAY_HEIGHT_INSET', 'HOME_CARD_BOTTOM_PADDING', 'SECTION_VISIBLE_ROWS', 'Pango',
         'WallpaperCarousel', 'popupSpring', 'setDesktopMenuRowShape', 'MenuMotion', 'holdFirstPaint', 'cancelFirstPaint',
         'ExpandRow', 'readTemplates', 'desktopMenuItem', 'clipboardFiles', 'global', 'ensureActorVisibleInScrollView', 'SectionWarmPaint', 'iconsReady', 'SectionReveal', 'DesktopTrayScroll',
         'pushRecentWallpaper', 'readRecentWallpapers', 'wallpaperEntries', 'wallpaperVariant', 'prepareShadowAtlas', 'deferIconScales',
+        'SlideshowCache', 'registerGlassProvider', 'unregisterGlassProvider',
         menuSource.slice(menuSource.indexOf('export class DesktopMenuFeature')).replace('export class', 'return class'))(
         isUserSession, thumbnailIo, Gio, menuGLib, slideshow, menuSt, menuClutter, atk, Thumbnail,
         popup, main, () => menuHost, classes, () => menuScale,
@@ -6297,7 +6395,8 @@ try {
         carousel.WallpaperCarousel, spring, shapeRow, menuMotion.MenuMotion, menuMotion.holdFirstPaint, menuMotion.cancelFirstPaint,
         Expand, (...args) => templateRead(...args), menuItem, async () => [], {...shell, stage: menuStage},
         (scroll, actor) => focusScrolls.push({scroll, actor}), TrackedWarmPaint, menuIconsReady, Reveal, DesktopTrayScroll,
-        pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant, prepareShadow, () => () => {});
+        pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant, prepareShadow, () => () => {}, SlideshowCache,
+        registerGlassProvider, unregisterGlassProvider);
     const iconMenu = new Menu({path: root.get_path()}, {});
     for (const name of ['note-add', 'widgets', 'palette', 'paste', 'settings']) {
         const basename = `andromeda-${name}-symbolic`;
@@ -7420,6 +7519,10 @@ try {
     assert((await menu._thumbnailFile(slideshowUri, [])).equal(thumbnail) && slideRequests.at(-1).join() === '144,108' &&
         queries.at(-1).file === original.get_uri(),
     'async slideshow resolution requests a 4:3 tile and queries its image thumbnail');
+    slideCount = 0;
+    assert(await menu._thumbnailFile(directory.get_child('empty.xml').get_uri(), []) === null,
+        'GnomeBG skips an empty slideshow');
+    slideCount = 1;
     menu._cancellable.cancel();
     menu._thumbnailFiles.clear();
     let cancelledLoad = false;
@@ -7644,6 +7747,26 @@ try {
             'file:///current-dark.jxl,file:///two-dark.jxl,file:///one-dark.jxl,file:///w3-dark.jxl',
     'an MRU change rebuilds the cached row with current, recent and distinct stock wallpapers');
     await settle();
+    // The stock list is published late (its files are checked first): an open menu keeps its carousel.
+    const openRow = rowState.carousel, stockList = rowMenu._wallpapers;
+    rowState.menu.isOpen = true;
+    rowMenu._wallpapers = stockList.slice(0, 3);
+    rowMenu._wallpaperRow(rowState);
+    assert(rowState.carousel === openRow && !openRow.destroyed && !deferred.length,
+        'a stock wallpaper list that arrives while the menu is open keeps the carousel and its focused item');
+    rowState.menu.isOpen = false;
+    rowMenu._wallpaperRow(rowState);
+    assert(rowState.carousel !== openRow && openRow.destroyed && deferred.map(entry => entry.value).join() ===
+        'file:///current-dark.jxl,file:///two-dark.jxl,file:///one-dark.jxl', 'the close applies the new stock list');
+    await settle();
+    const closedRow = rowState.carousel;
+    rowState.menu.isOpen = true;
+    rowMenu._wallpapers = stockList;
+    rowMenu._wallpaperRow(rowState, true);
+    assert(rowState.carousel !== closedRow && closedRow.destroyed && deferred.length === 4,
+        'the next opening starts from the newest stock list');
+    await settle();
+    rowState.menu.isOpen = false;
     stSettings.color_scheme = menuSt.SystemColorScheme.DEFAULT;
 
     const slideMenu = new Menu({}, {});
@@ -7690,6 +7813,140 @@ try {
     assert(slideMenu._thumbnailSlidePath(new slideshow.BGSlideShow({file: nextImage})) === fadePath,
         'during a fade the tile uses the incoming image');
     fadePath = null;
+
+    const connectWallpaperChanged = new Function(menuSource.match(/        this\._background\.connectObject\('changed'[\s\S]*?this\);/)[0]);
+    const cacheMenu = new Menu({}, {set_strv() {}});
+    const secondSlideshowUri = directory.get_child('second-slideshow.xml').get_uri();
+    const slideValues = {'picture-uri': '', 'picture-uri-dark': slideshowUri};
+    Object.assign(cacheMenu, {_enabled: true, _cancellable: new Gio.Cancellable(), _thumbnailFiles: new Map(), _recentWallpapers: [],
+        _thumbnailSlides: new Map(), _background: new Signals({get_string: key => slideValues[key]}),
+        _queueAll() {}});
+    cacheMenu._currentWallpaper = cacheMenu._wallpaper();
+    connectWallpaperChanged.call(cacheMenu);
+    let wallpaperChanges = 0;
+    const changeCacheWallpaper = (dark = slideshowUri) => {
+        slideValues['picture-uri'] = `file:///wallpaper-${++wallpaperChanges}.jpg`;
+        cacheMenu._background.emit('changed', 'picture-uri');
+        if (slideValues['picture-uri-dark'] !== dark) {
+            slideValues['picture-uri-dark'] = dark;
+            cacheMenu._background.emit('changed', 'picture-uri-dark');
+        }
+        return flushThumbnails();
+    };
+    const loadSlide = (uri = slideshowUri) => cacheMenu._thumbnailFile(uri, []);
+    const slideInfo = new Gio.FileInfo();
+    const setEtag = etag => slideInfo.set_attribute_string('etag::value', etag);
+    setEtag('original');
+    slideInfo.set_size(1024);
+    slideInfo.set_attribute_uint64('unix::inode', 41);
+    slideInfo.set_attribute_uint64('time::changed', 99);
+    slideInfo.set_attribute_uint32('time::changed-usec', 122);
+    metadata.set(slideshowUri, slideInfo);
+    metadata.set(secondSlideshowUri, slideInfo);
+    const initialParses = slideshowLoads;
+    const initialSlideQueries = queries.length;
+    const slideAttributes = 'etag::value,standard::size,unix::inode,time::changed,time::changed-usec';
+    for (let i = 0; i < 4; i++) {
+        await Promise.all([loadSlide(), loadSlide()]);
+        await changeCacheWallpaper();
+    }
+    assert(slideshowLoads === initialParses + 1 &&
+        queries.slice(initialSlideQueries).filter(query => query.attributes === slideAttributes).length === 4,
+    'each wallpaper change rechecks the file identity once and an unchanged slideshow is parsed only once');
+
+    setEtag('edited');
+    await loadSlide();
+    assert(slideshowLoads === initialParses + 2, 'a new etag forces a reparse');
+    await changeCacheWallpaper();
+    setEtag('before parse');
+    slideLoadResult = () => { setEtag('after parse'); return true; };
+    await loadSlide();
+    slideLoadResult = () => true;
+    await changeCacheWallpaper();
+    await loadSlide();
+    assert(slideshowLoads === initialParses + 4, 'an edit during parsing forces another parse on the next change');
+
+    for (const [attribute, change] of [
+        ['size', () => slideInfo.set_size(2048)],
+        ['inode', () => slideInfo.set_attribute_uint64('unix::inode', 42)],
+        ['change time', () => slideInfo.set_attribute_uint64('time::changed', 100)],
+        ['change time usec', () => slideInfo.set_attribute_uint32('time::changed-usec', 123)],
+    ]) {
+        const before = slideshowLoads;
+        change();
+        await changeCacheWallpaper();
+        assert(await loadSlide() && slideshowLoads === before + 1, `a changed ${attribute} forces a reparse with the same etag`);
+    }
+
+    await changeCacheWallpaper();
+    setEtag('in flight');
+    pendingSlideLoads = [];
+    const firstSlides = [], secondSlides = [];
+    const firstLoad = cacheMenu._thumbnailFile(slideshowUri, firstSlides);
+    await flushThumbnails();
+    assert(pendingSlideLoads.length === 1, 'the first parse is still running');
+    await changeCacheWallpaper();
+    const secondLoad = cacheMenu._thumbnailFile(slideshowUri, secondSlides);
+    await flushThumbnails();
+    assert(pendingSlideLoads.length === 1, 'the next wallpaper change shares the running parse for the same file identity');
+    pendingSlideLoads.pop()();
+    pendingSlideLoads = null;
+    assert(await firstLoad && await secondLoad && firstSlides[0].slideshow === secondSlides[0].slideshow,
+        'both loads use the same parsed slideshow');
+
+    for (const failure of ['failed', 'empty', 'cancelled']) {
+        const before = slideshowLoads;
+        setEtag(failure);
+        await changeCacheWallpaper();
+        slideLoadResult = () => {
+            if (failure === 'cancelled')
+                cacheMenu._cancellable.cancel();
+            return failure !== 'failed';
+        };
+        slideCount = failure === 'empty' ? 0 : 1;
+        assert(await loadSlide() === null, `a ${failure} parse supplies no thumbnail`);
+        if (failure === 'cancelled')
+            cacheMenu._cancellable = new Gio.Cancellable();
+        slideLoadResult = () => true;
+        slideCount = 1;
+        await changeCacheWallpaper();
+        assert(await loadSlide() && slideshowLoads === before + 2, `a ${failure} parse is retried with the same etag`);
+    }
+
+    const beforeFailedQueries = slideshowLoads;
+    metadata.set(slideshowUri, new Error('unsupported etag metadata'));
+    for (let i = 0; i < 2; i++) {
+        await changeCacheWallpaper();
+        assert(await loadSlide(), 'an etag query failure still permits parsing');
+    }
+    assert(slideshowLoads === beforeFailedQueries + 2, 'a parse without an etag cannot be reused');
+    metadata.set(slideshowUri, new Gio.FileInfo());
+    for (let i = 0; i < 2; i++) {
+        await changeCacheWallpaper();
+        assert(await loadSlide(), 'a successful query without an etag still permits parsing');
+    }
+    assert(slideshowLoads === beforeFailedQueries + 4, 'a successful query without an etag cannot enable reuse');
+    metadata.set(slideshowUri, slideInfo);
+    await changeCacheWallpaper();
+    await loadSlide();
+    await loadSlide(secondSlideshowUri);
+    const beforePairedChange = slideshowLoads;
+    await changeCacheWallpaper('file:///different-dark-wallpaper.jpg');
+    await loadSlide(secondSlideshowUri);
+    assert(slideshowLoads === beforePairedChange, 'paired settings signals keep a slideshow requested before the change');
+    await changeCacheWallpaper();
+    await changeCacheWallpaper();
+    const beforePrune = slideshowLoads;
+    await loadSlide();
+    await loadSlide(secondSlideshowUri);
+    assert(slideshowLoads === beforePrune + 1, 'two changes without a request evict the unused slideshow and keep the current one');
+
+    await changeCacheWallpaper();
+    setEtag('pending at disable');
+    slideLoadResult = () => { cacheMenu.disable(); return true; };
+    assert(await loadSlide() === null && !cacheMenu._thumbnailSlides.size && !cacheMenu._slideshowCache._entries.size,
+        'disable clears both slideshow caches and a finishing parse cannot repopulate them');
+    slideLoadResult = () => true;
 
     let savedWallpapers = [], historyWrites = 0, historyRefreshes = 0;
     const historySettings = new Signals({get_strv: () => savedWallpapers, set_strv(key, values) {
@@ -8038,8 +8295,9 @@ try {
             started();
         }, load_contents_finish: () => [true, bytes, null]};
         const ScanHost = new Function('isUserSession', 'desktopLauncher', 'enumerate', 'ATTRIBUTES', 'MAX_WIDGET_COPIES',
+            'PendingLaunches', launchValues + '\n' +
             source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'return class'))(
-            isUserSession, desktopLauncher, async () => [launcherInfo], attributes, MAX_WIDGET_COPIES);
+            isUserSession, desktopLauncher, async () => [launcherInfo], attributes, MAX_WIDGET_COPIES, PendingLaunches);
         const guarded = new ScanHost({}, {}), scanCancellable = new Gio.Cancellable();
         const originalItems = [{type: 'file', name: 'keep.txt', col: 2, row: 1}];
         const files = new Map(), launchers = new Map(), places = new Map();
@@ -9079,7 +9337,10 @@ try {
             set_response_appearance(id, appearance) { this.appearances.set(id, appearance); }
             present(parent) { this.parent = parent; }
         }
+        const layout = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences', backend: Gio.memory_settings_backend_new()});
         const prefsGio = new Proxy(Gio, {get(target, key) {
+            if (key === 'Settings')
+                return class { constructor() { return layout; } };
             if (key !== 'AppInfo') return target[key];
             return {launch_default_for_uri_async(uri, context, cancel, callback) {
                 bindings.push({uri, context}); callback(null, {});
@@ -9088,6 +9349,7 @@ try {
         const prefsSource = new TextDecoder().decode(root.get_child('prefsPages.js').load_contents(null)[1]);
         const providers = [];
         const Pages = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'Gtk', 'Config', 'runChecks', 'parsePretend', 'ICON_SHAPES', 'iconShapeOutline',
+            'buttonSide', 'moveButtons',
             prefsSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn PreferencesPages;')(
             {PreferencesPage: PrefNode, PreferencesGroup: PrefNode, ActionRow: PrefSwitch, SwitchRow: PrefSwitch, ComboRow: PrefChoice,
                 AlertDialog: PrefAlert, ResponseAppearance: {DESTRUCTIVE: 'destructive'}},
@@ -9100,13 +9362,27 @@ try {
                 IconTheme: {get_for_display: () => ({add_search_path: path => iconPaths.push(path)})},
                 StyleContext: {add_provider_for_display: (_display, provider) => providers.push(provider)}},
             {PACKAGE_VERSION: '51'}, () => ({blocked: {gnome: false, packages: false, displayManager: false}}), () => ({}),
-            ICON_SHAPES, iconShapeOutline);
+            ICON_SHAPES, iconShapeOutline, buttonSide, moveButtons);
         const pages = new Pages({path: root.get_path()});
         const page = pages._createHomePage(settings);
         assert(page.title === 'Home screen' && page.name === 'home-screen' && page.icon_name === 'user-desktop-symbolic',
             'preferences exposes the named Home screen page and desktop icon');
-        assert(page.children.map(group => group.title).join() === 'Desktop,Icons,Taskbar',
+        assert(page.children.map(group => group.title).join() === 'Desktop,Icons,Windows,Taskbar',
             'Home screen groups appear in the requested order');
+        const [windowButtons, minimizeEffect] = page.children[2].children;
+        layout.set_string('button-layout', 'appmenu:close');
+        assert(page.children[2].children.length === 2 && windowButtons.title === 'Window buttons' &&
+            windowButtons.selected === 0 && windowButtons.sensitive,
+        'Windows starts with a row that follows the GNOME button layout');
+        assert(minimizeEffect instanceof PrefChoice && minimizeEffect.title === 'Minimize effect' && minimizeEffect.selected === 0,
+            'Minimize effect starts with Shrink');
+        minimizeEffect.selected = 1;
+        assert(settings.get_string('minimize-effect') === 'magic-lamp', 'Minimize effect writes Magic Lamp');
+        settings.reset('minimize-effect');
+        assert(minimizeEffect.selected === 0, 'Minimize effect follows its setting');
+        windowButtons.selected = 1;
+        assert(layout.get_string('button-layout') === 'close,appmenu:' && !schema.has_key('button-layout'),
+            'Window buttons moves only the installed buttons and writes to the GNOME schema');
         const rows = page.children.flatMap(group => group.children);
         const rowKeys = new Map([
             ['Desktop icons', 'desktop-icons-enabled'], ['Widgets', 'desktop-widgets-enabled'],
@@ -10296,6 +10572,43 @@ for (const kind of ['system-monitor', 'disk-space']) {
     const count = commands.length;
     surface._syncPointer();
     assert(commands.length === count, 'unchanged hover does not resend arm commands');
+    const {_desktopIcon: icon, _desktopLabel: label} = actor._content;
+    const [iconX, iconY] = icon.transformedPosition;
+    icon.get_transformed_size = () => [icon.width * icon.scale_x, icon.height * icon.scale_y];
+    const setIconScale = scale => {
+        icon.set_scale(scale, scale);
+        icon.transformedPosition = [iconX + (1 - scale) * icon.width / 2, iconY + (1 - scale) * icon.height / 2];
+        icon.emit('notify::scale-x');
+        icon.emit('notify::scale-y');
+    };
+    const savedPointer = pointer;
+    label.visible = false;
+    pointer = [iconX + icon.width / 2, iconY + icon.height / 2, 0];
+    setIconScale(1.03);
+    const armedHelper = arm();
+    const rest = JSON.stringify({x: iconX, y: iconY, width: icon.width, height: icon.height});
+    assert(JSON.stringify(surface._rectWanted) === rest && commands.at(-1).iconSize === icon.width,
+        'arming a growing file without a label uses the resting icon rect and drag picture size');
+    surface._cancelPointer();
+    surface._geometryDirty = false;
+    const {armSeq} = armedHelper;
+    const armedCommands = commands.length;
+    for (const scale of [1.06, 1.1, 1]) {
+        setIconScale(scale);
+        assert(!surface._geometryDirty && !surface._pointerLater, 'icon scale does not invalidate drag geometry');
+        assert(JSON.stringify(surface._desktopRect(actor)) === rest, 'icon scale keeps the same desktop drag rect');
+        surface._syncPointer();
+        assert(armedHelper.armed && armedHelper.armSeq === armSeq && commands.length === armedCommands,
+            'icon scale does not re-arm even when the pointer is resynced');
+    }
+    icon.emit('notify::translation-x');
+    assert(surface._geometryDirty && surface._pointerLater, 'icon translation still invalidates drag geometry');
+    surface._cancelPointer();
+    surface._geometryDirty = false;
+    label.emit('notify::scale-x');
+    assert(surface._geometryDirty && surface._pointerLater, 'label scale still invalidates drag geometry');
+    label.visible = true;
+    pointer = savedPointer;
     const second = {type: 'file', name: 'second.txt', col: 2, row: 0};
     const third = {type: 'file', name: 'folder', col: 0, row: 2};
     const addFile = value => {
@@ -10500,14 +10813,48 @@ for (const kind of ['system-monitor', 'disk-space']) {
         targetSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn DesktopDropTarget;')(
         isUserSession, Gio, GLib, {}, main, shell, surfaceToStage);
     const target = new Target(feature);
-    target._syncInput = () => {};
+    const frame = {x: 0, y: 0, width: 64, height: 64};
+    let moves = 0;
+    const dropActor = new Actor({
+        set_clip(...clip) { this.clip = clip; this.has_clip = true; },
+        remove_clip() { this.has_clip = false; },
+    });
+    const helper = target._helper = {window: {
+        get_frame_rect: () => frame, get_buffer_rect: () => frame, get_compositor_private: () => dropActor,
+        move_frame(_user, x, y) { moves++; Object.assign(frame, {x, y}); },
+    }};
+    target._enabled = true;
+    target._queuePlace = () => target._place();
+    target._event(helper, {event: 'ready', width: 64, height: 64});
+    target._place();
+    assert(moves === 1 && frame.x === 100 && frame.y === 32 && dropActor.scale_x === 1100 / 64 &&
+        dropActor.scale_y === 600 / 64, 'place moves only the corner and scales the actor without a resize loop');
+    assert(dropActor.opacity === 0 && dropActor.has_clip && dropActor.clip.every(value => value === 0),
+        'the inactive drop window cannot intercept icon clicks');
+    for (const [x, y] of [[0, 0], [64, 0], [0, 64], [64, 64], [32, 32]]) {
+        const [sx, sy] = target._stagePoint(helper, {x, y});
+        assert(sx === 100 + x * 1100 / 64 && sy === 32 + y * 600 / 64, 'surface corners and center map to the desktop');
+    }
     target._setActive(true); feature._exportDrag = exported; target.exportStarted(exported);
+    assert(!dropActor.has_clip && dropActor.opacity === 0, 'only a client drag opens the transparent target');
+    feature._area = {x: 1920, y: 0, width: 3840, height: 2100};
+    Object.assign(frame, {width: 128, height: 128});
+    target._place();
+    assert(moves === 2 && frame.x === 1920 && frame.y === 0 && dropActor.scale_x === 30 &&
+        dropActor.scale_y === 2100 / 128 && target._stagePoint(helper, {x: 32, y: 32})[0] === 3840,
+        'a move to a scale-2 monitor uses stage dimensions for the actor and logical coordinates for the client');
+    feature._area.height = 2140;
+    Object.assign(frame, {width: 160, height: 96});
+    target._event(helper, {event: 'size', width: 80, height: 48});
+    assert(moves === 2 && dropActor.scale_x === 24 && dropActor.scale_y === 2140 / 96,
+        'a changed area and client size rescale in place');
     feature._exportDrag = null; target._setActive(false);
+    assert(dropActor.has_clip && dropActor.relayouts === 3, 'ending the drag clips the target and repicks the pointer');
     let received;
     feature.dropFiles = (...args) => { received = args; };
     feature.run = callback => callback();
-    target._stagePoint = () => [100, 200];
-    target._event({}, {event: 'drop', uris: exported.uris, action: 'move'});
+    target._event(helper, {event: 'drop', uris: exported.uris, action: 'move', x: 40, y: 24});
+    assert(received[1] === 3840 && received[2] === 1070, 'a late drop uses the latest reported size and area');
     assert(received[4] === exported && !target._exportDrag, 'the drop window retains export context across dnd-leave and source drag-end, then consumes it');
     target._setActive(true);
     assert(!target._exportDrag, 'the next unrelated client drag cannot reuse stale export layout');
@@ -10531,12 +10878,13 @@ for (const kind of ['system-monitor', 'disk-space']) {
         const clock = new Signals({request_phase() {}}), native = {get_frame_clock: () => clock,
             set_input_region(region) { this.inputRegion = region; }, get_mapped: () => true,
             get_scale_factor: () => 1, get_width: () => area.width, get_height: () => area.height};
+        const paint = () => { area.onSnapshot(area.width, area.height); clock.emit('after-paint', clock); };
         class Window extends Signals {
             constructor() { super(); window = this; }
             set_child(child) { area = child; }
             get_surface() { return native; }
             get_mapped() { return true; }
-            set_visible(visible) { this.visible = visible; if (visible) { this.emit('map'); area.onSnapshot(area.width, area.height); } }
+            set_visible(visible) { this.visible = visible; if (visible) { this.emit('realize'); this.emit('map'); area.onSnapshot(area.width, area.height); } }
             set_default_size(width, height) { area.width = width * widthRatio; area.height = height * widthRatio; }
         }
         class Area {
@@ -10566,7 +10914,7 @@ for (const kind of ['system-monitor', 'disk-space']) {
             EventControllerScrollFlags: {BOTH_AXES: 3}, PropagationPhase: {CAPTURE: 1},
             Settings: {get_default: () => settings}, DragIcon: {get_for_drag: () => icon},
             Image: class { constructor(props) { Object.assign(this, props); } }, Widget: class { unrealize() {} }};
-        const gdk = {DragAction: {MOVE: 2, COPY: 1}, ModifierType: {CONTROL_MASK: 4, SHIFT_MASK: 1}, ScrollUnit: {SURFACE: 0},
+        const gdk = {FrameClockPhase: {UPDATE: 8, AFTER_PAINT: 128}, DragAction: {MOVE: 2, COPY: 1}, ModifierType: {CONTROL_MASK: 4, SHIFT_MASK: 1}, ScrollUnit: {SURFACE: 0},
             EventType: {BUTTON_PRESS: 1, BUTTON_RELEASE: 2, MOTION_NOTIFY: 3, TOUCH_BEGIN: 5, TOUCH_UPDATE: 6, TOUCH_END: 7, TOUCH_CANCEL: 8},
             FileList: {new_from_array: values => ({files: values})},
             ContentProvider: {new_for_value: value => value, new_union: providers => ({providers})}};
@@ -10591,7 +10939,7 @@ for (const kind of ['system-monitor', 'disk-space']) {
         surfaceMode(capture, desktop);
         const send = command => readCallback(readStream, JSON.stringify(command));
         const sourceController = controllers.find(controller => controller instanceof Source);
-        return {reports, settings, native, window, area, icon, source: sourceController,
+        return {reports, paint, clock, settings, native, window, area, icon, source: sourceController,
             click: controllers.find(controller => controller instanceof Click),
             motion: controllers.find(controller => controller instanceof Motion),
             scroll: controllers.find(controller => controller instanceof Scroll),
@@ -10602,6 +10950,23 @@ for (const kind of ['system-monitor', 'disk-space']) {
     try {
         const helper = runHelper(false, true);
         arm(helper);
+        assert(!helper.reports.at(-1).inputEnabled, 'arming does not claim input before the region is committed');
+        const armReports = helper.reports.length;
+        helper.clock.emit('after-paint', helper.clock);
+        helper.clock.emit('update');
+        assert(helper.reports.length === armReports, 'a frame that drew nothing has not committed the region');
+        helper.paint();
+        assert(!helper.reports.at(-1).inputEnabled, 'a committed frame may still wait for the compositor');
+        helper.clock.emit('update');
+        assert(helper.reports.at(-1).inputEnabled && helper.reports.at(-1).reason === 'input' && helper.reports.at(-1).seq === 11,
+            'input is reported once the frame callback lets the clock run again');
+        arm(helper);
+        assert(helper.reports.at(-1).reason === 'arm' && helper.reports.at(-1).inputEnabled,
+            'an in-place re-arm keeps its open region and is ready at once');
+        const inputReports = helper.reports.length;
+        helper.paint();
+        helper.clock.emit('update');
+        assert(helper.reports.length === inputReports, 'later frames do not repeat the report');
         const provider = helper.source.emit('prepare');
         assert(provider === null, 'desktop GTK drag cannot begin without its own press');
         helper.click.button = 1; helper.click.modifiers = 4;

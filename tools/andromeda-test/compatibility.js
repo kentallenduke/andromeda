@@ -39,7 +39,7 @@ function readOsRelease() {
 }
 
 export function runChecks(pretend) {
-    const version = pretend.requirements ? '49' : Config.PACKAGE_VERSION.split('.')[0];
+    const version = pretend.requirements ? '50' : Config.PACKAGE_VERSION.split('.')[0];
     const atomic = pretend.distro === 'atomic' || GLib.file_test('/run/ostree-booted', GLib.FileTest.EXISTS);
     let distro = readOsRelease();
     if (pretend.distro === 'ubuntu')
@@ -61,7 +61,7 @@ export function runChecks(pretend) {
         GLib.file_test('/usr/share/plymouth/themes/spinner', GLib.FileTest.IS_DIR) &&
         ['/usr/lib64/plymouth/two-step.so', '/usr/lib/plymouth/two-step.so'].some(path =>
             GLib.file_test(path, GLib.FileTest.IS_REGULAR));
-    const blocked = {gnome: !['50', '51'].includes(version), packages: missing.length > 0, displayManager: false};
+    const blocked = {gnome: !/^\d+$/.test(version) || Number(version) < 51, packages: missing.length > 0, displayManager: false};
     const ubuntu = distro.ID === 'ubuntu' || (distro.ID_LIKE ?? '').split(/\s+/).includes('ubuntu');
     const magicAvailable = !ubuntu && webkit;
     const magicReason = ubuntu ? 'Not available on Ubuntu, which blocks the sandbox it needs'
@@ -75,10 +75,8 @@ export function runChecks(pretend) {
         : distro.ID !== 'fedora' ? 'Only available on Fedora'
             : plymouth ? 'Plymouth is installed' : 'Needs plymouth';
     const rows = [
-        {state: blocked.gnome ? 'error' : version === '51' ? 'ok' : 'warn', title: `GNOME ${version}`,
-            subtitle: version === '51' ? 'Supported'
-                : version === '50' ? 'Not tested. Andromeda is built for GNOME 51, so some things may not work.'
-                    : 'Needs GNOME 50 or 51'},
+        {state: blocked.gnome ? 'error' : 'ok', title: `GNOME ${version}`,
+            subtitle: blocked.gnome ? 'Needs GNOME 51 or later' : 'Supported'},
         {state: !atomic && distro.ID === 'fedora' && distro.VERSION_ID === '45' ? 'ok' : 'warn',
             title: [distro.NAME, distro.VERSION_ID].filter(Boolean).join(' ') || 'Unknown distribution',
             subtitle: atomic ? "Atomic systems aren't fully supported. Login screen, boot animation and package changes are off. Sounds still install per user."

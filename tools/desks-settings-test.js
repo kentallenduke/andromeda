@@ -1,7 +1,4 @@
-import GLib from 'gi://GLib';
-
-import {defaultDeskName, deskName, deskSwitcherPlacement, effectiveDeskSwitcherPlacement,
-    isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
+import {defaultDeskName, deskName, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
 
 function equal(actual, expected, label) {
     if (actual !== expected)
@@ -22,25 +19,4 @@ equal(limitDeskName(longName), '🪐'.repeat(27) + 'e', 'limit counts code point
 equal(limitDeskName('🪐'.repeat(29)), '🪐'.repeat(28), 'limit preserves supplementary characters');
 equal(limitDeskName('Work'), 'Work', 'short custom name');
 
-for (const legacy of [null, false, true]) {
-    for (const placement of [null, 'taskbar', 'top-bar', 'gnome']) {
-        for (const taskbar of [true, false]) {
-            const userValues = {
-                'desk-label-enabled': legacy === null ? null : new GLib.Variant('b', legacy),
-                'desk-switcher-placement': placement === null ? null : new GLib.Variant('s', placement),
-            };
-            const settings = {
-                get_user_value: key => userValues[key],
-                get_boolean: key => {
-                    equal(key, 'taskbar-enabled', 'fallback key');
-                    return taskbar;
-                },
-            };
-            const raw = placement ?? (legacy === false ? 'gnome' : 'taskbar');
-            equal(deskSwitcherPlacement(settings), raw, 'raw placement');
-            equal(effectiveDeskSwitcherPlacement(settings), raw === 'taskbar' && !taskbar ? 'top-bar' : raw,
-                'effective placement');
-        }
-    }
-}
 print('desks-settings: PASS');

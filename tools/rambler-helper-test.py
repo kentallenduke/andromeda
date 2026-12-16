@@ -307,6 +307,8 @@ if args[:2] == ['-m', 'venv']:
 
 if args[:4] == ['-I', '-B', '-m', 'pip']:
     assert_locked()
+    assert os.environ['TMPDIR'] == str(venv / 'tmp'), 'pip must not unpack in /tmp, which is RAM'
+    (venv / 'tmp/pip-unpack').mkdir()
     record('pip')
     if failure := os.environ.get('RAMBLER_TEST_PIP_FAILURE'):
         print(failure, file=sys.stderr)
@@ -408,6 +410,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         commands = self.commands()
         self.assertEqual([action for action, _, _ in commands], ['venv', 'pip', 'import', 'model', 'speech'])
         self.assertTrue(all(executable == str(rambler.venv_python()) for _, executable, _ in commands[1:]))
+        self.assertFalse((rambler.venv_python().parents[1] / 'tmp').exists(), "pip's downloads are removed")
         self.assertEqual(commands[1][2][4:], [
             'install', '--require-hashes', '--no-deps', '--only-binary=:all:', '--disable-pip-version-check',
             '-r', str(ROOT / 'data/rambler-requirements.txt')])

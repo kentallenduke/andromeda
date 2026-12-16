@@ -647,5 +647,413 @@ A GTK4-only update still runs Chromium's icon-theme alias round trip when the re
 **Known limit.** If Shell crashes after the journal lands and before the flip, and the user chooses `temporary`
 in that same window, repair restores `before`. dconf has no cross-schema atomic write, so this case is accepted.
 
-The round 2 tests cover a journal lost at sync, blocked live and stale restores, an uninstall retry, and fallback
-repair when returning to user mode with Theme colors off.
+The round 2 tests cover blocked live and stale restores, an uninstall retry, and fallback repair when returning to
+user mode with Theme colors off.
+
+### Rev 14b (2026-12-15): Shell doesn't wait for dconf
+This replaces what the review fixes above say about `Gio.Settings.sync()` in Shell.
+
+**Cause.** `Gio.Settings.sync()` blocks the main thread until dconf-service has answered, with no timeout. With that
+service stopped (`kill -STOP`), Shell 51 stayed in `g_settings_sync` after an app color change, and at a sign-out
+systemd killed it after 5 s. GNOME then turns extensions off for the next session.
+
+**Change.** Nothing that runs in Shell calls it, and `tools/lint.sh` rejects it outside `tips/`, `lib/uninstall.js` and
+`lib/updatePreferences.js`, which run in their own processes. The journal doesn't need it: dconf sends one process's
+writes in order, and merges the ones it hasn't sent into a single change. So what reaches the disk is always one of: the
+journal alone, the journal and the flip, the journal and the restored preference, or neither. The stale repair handles
+each. Checked against dconf 51.0 on a private bus: with the service stopped and the writer killed 0 to 30 ms after the
+flip or the restore, the disk never had a flip without its journal.
+
+`repairMotionJournal()` takes an optional callback that runs between the restore and its check. Uninstall passes
+`Gio.Settings.sync()`, because it erases the journal's key right after.
+
+**The restore waits for the flip, without blocking.** dconf merges the writes it hasn't sent yet. With a slow disk the
+restore after 150 ms could cancel a flip that was still waiting, and open GTK4 apps kept the old colors. `whenStored()`
+(`lib/dconfStored.js`) tells when dconf has stored everything up to now: it writes a new value to one of the internal
+keys `stored-mark-1` to `stored-mark-3` and waits for the `ca.desrt.dconf.Writer.Notify` signal that dconf-service sends for
+each stored key. A signal doesn't say whose write it was, so the changed key itself can't tell. A mark stays taken until
+its signal comes or dconf drops the write, so a late one never counts for a newer change. Locked marks are skipped. Uninstall runs in
+its own process and has its own key, `stored-mark-uninstall`. The 150 ms start at the flip's mark. Without it the restore
+runs after 5 s. The next reload waits for the restore's mark in the same way, because dconf would merge a restore that it
+hasn't sent with the next flip. Other settings backends (nested
+shells and probes use `keyfile`) keep the plain 150 ms.
+
+**Limits.** Shell no longer notices a write that dconf accepted and then failed to store, such as on a full disk. If the
+user changes Reduce Motion in another process during the flip, that choice can still lose against a flip dconf hasn't
+stored yet; if Shell also dies before the cleared journal is stored, the stale repair puts the old value back. Both
+windows end with dconf's next answer, and `sync()` had a shorter version of them.
+
+## Rev 15 (2026-12-12): Chromium's title bar stays readable after a High Contrast switch
+
+Report: with Brave in GTK 4 mode and dark style, switching High Contrast on or off can leave dark window buttons on the
+dark title bar until Brave restarts.
+
+**Cause.** Not Andromeda: without it, the same switch turns Brave's whole window light on a dark desktop (Brave Origin
+158.1.100.62, GTK 4.24.2). Its GTK drops to the light base theme, while `prefers-color-scheme` still answers dark. Andromeda
+paints the title bar from that media query, so the bar stayed dark under light-theme ink. An icon theme flip
+(`_queueChromiumReload()`) doesn't help: Chromium redraws its window buttons only on `gtk-theme-name` and
+`gtk-application-prefer-dark-theme`.
+
+**Change.** `gtk4Css()` names the ink beside the background, in both schemes, for Chromium's windows only: the header bar,
+its labels and the window buttons use `onSurface`; `button:backdrop` uses 50% of it, so unfocused buttons still dim.
+Hover and press fills are 8% and 16% of the same ink, so they don't keep the light theme's fill when App window shape is
+off.
+
+Brave can keep the light GTK base theme until it restarts. Chromium decides when to reload that theme and uses
+it for the toolbar, menus and address bar ink. The address bar uses Chromium's white popup when focused.
+[Rev 17](#rev-17-2026-12-14-chromiums-selected-text-stays-readable) adapts the selection fill to the sampled ink
+in both field states.
+
+### Tests (Rev 15)
+- `tools/dynamic-color-test.js`: ink, unfocused ink, hover and press fills in both schemes.
+- Nested shell at 1.6666667 with a throwaway Brave profile: High Contrast on and off several times in dark and light, focused
+  and unfocused; hover and press with App window shape off.
+
+## Rev 16 (2026-12-13): Chromium's whole palette follows the wallpaper
+User report (Brave in GTK 4 mode, light): the app menu has green cards, buttons and links on a cream background. The
+sidebar and the address bar's focus ring are the same green.
+
+**Cause (public sources, reproduced in a nested shell).** Chromium takes the menu background from GTK
+(`ui/gtk/gtk_color_mixers.cc`, `popover.background.menu contents`), which is ours. Everything else comes from a Material
+palette seeded with `NativeTheme::user_color()`: the settings portal's `accent-color` (`ui/linux/portal_settings_linux.cc`),
+and GTK's accent only when the portal has none. GNOME answers with one of nine named accents, so `#65682a` became
+green `#3a944a`.
+
+### 16a A settings portal backend answers the exact accent
+`lib/accentPortal.js`, owned by `DynamicColorFeature`. Active while the feature is enabled outside the greeter and
+`dynamic-color-apps` is on, lock screen included.
+
+- **D-Bus:** own `org.gnome.Andromeda.Portal` on the session bus and export `org.freedesktop.impl.portal.Settings`
+  (version 2: `ReadAll`, `Read`, `SettingChanged`) at `/org/freedesktop/portal/desktop`. It knows only
+  `org.freedesktop.appearance` `accent-color`, type `(ddd)`. `ReadAll` honors its namespace filter (empty list or empty
+  string = everything, `org.freedesktop.*` globs); `Read` of any other key returns `org.freedesktop.portal.Error.NotFound`,
+  and the portal then asks GNOME's backend. Answers come from memory, never from disk.
+- **Value:** the light apps scheme's `primary`, in both light and dark: it is only a seed, and one value means a color
+  scheme switch changes nothing. Below chroma 16 its hue is noise, so the value is GNOME's slate, as `nearestAccent()` picks.
+- **Before the first palette** there is no value: `ReadAll` answers an empty dict and `Read` NotFound.
+- **Change signal:** emit `SettingChanged` when the value changes. GNOME's backend also emits its named accent after each
+  `accent-color` write, later than ours, and the portal forwards both. So listen to `org.freedesktop.portal.Desktop`'s
+  `SettingChanged` for `accent-color` and emit ours again whenever the forwarded value differs from it (compared at 8 bits
+  per channel, so our own echo ends the exchange).
+- **Files**, written with the other app files and serialized with them:
+  - `$XDG_DATA_HOME/xdg-desktop-portal/portals/andromeda.portal`
+  - `$XDG_DATA_HOME/xdg-desktop-portal/portals.conf`. Fixed text: a marker comment, `[preferred]` and
+    `org.freedesktop.impl.portal.Settings=andromeda;`. Since xdg-desktop-portal 1.21 each directory gives one config and
+    they are merged per interface (`xdp_portal_config_find_all()`), so GNOME's Settings backend and every other portal still
+    come from the system's file. Nothing is copied from it. GNOME 51 systems ship 1.22.
+  - The data directory comes after `$XDG_CONFIG_HOME` and `/etc`, where users and administrators write theirs, and before the
+    system's data directories. So any config they write, now or later, is read before ours, and ours never hides it.
+  - A `portals.conf` there without our marker isn't ours: log one line, keep it, install nothing and leave the named accent.
+  - A failed write is logged and tried again on the next apply.
+- The portal reads these files when it starts, so the first enable takes effect at the next sign-in. Don't restart it: apps
+  hold open requests. When nobody owns the name, the portal logs one warning and GNOME's accent is used.
+- **Off** (the key, the feature, or the extension disabled): drop the name and the object, delete both files (the config only
+  with our marker). Only a `disable()` that itself happens while the Shell shuts down, with the key still on, keeps the files,
+  or the next sign-in would start without them. Turning the key off and signing out at once still removes them.
+- Before dropping the name, stop correcting forwarded signals and emit the color of the current gsettings accent. Restoring
+  the same named accent writes nothing, so GNOME sends no signal and a running Chromium would keep the exact color.
+- **Uninstall** (`lib/uninstall.js`) removes both files under the same rule; `USER_STEPS` counts the new steps.
+- The gsettings accent stays as it is: it still colors GTK 3, icons and apps that read gsettings.
+
+### 16b Chromium's menu background
+Chromium's cards sit between our menu tone and its own surfaces: in light they barely stand out, and in dark the "Tools and
+actions" cards disappear. For Chromium's windows only, the menu takes the page tone in light (`surfaceBright`) and the rail
+tone in dark (`surfaceContainerLow`):
+- `gtk4Css()`: `.background.chromium popover.background.menu contents` in both schemes, with `background-image: none`, since
+  Chromium samples the painted background.
+- `gtk3Css()`: the same tone on Chromium's `menu` node.
+
+**Known limits.** On a wallpaper change Brave can show the named accent for a moment, between GNOME's signal and ours.
+If a user's own config picks another Settings backend, reads follow it, but the portal still forwards our change signals.
+Turning app colors off and signing out during a slow write can leave both files; the next sign-in removes them.
+
+### Tests (Rev 16)
+- Unit, `tools/accent-portal-test.js`, files plus a private bus: the fixed texts and paths, nothing written under the config
+  directory; a `portals.conf` without our marker kept by install and removal; namespace filter; NotFound; no value yet; a
+  foreign forwarded value makes one more signal and our echo none; the named accent is the last signal before the name goes.
+- `tools/dynamic-color-test.js`: the menu rules in both schemes and GTK 3; the slate case; files gone when apps turn off, also when
+  `disable()` during shutdown cancels the queued apply, and kept by a disable during shutdown with the key on; a failed install is
+  tried again. `tools/uninstall-test.js`: both files, and a user's own config kept.
+- Manual (manager): nested Brave with the glow-up flags and without, GTK 4 and GTK 3, light and dark, a live wallpaper change,
+  and turning the key off.
+
+## Rev 17 (2026-12-14): Chromium's selected text stays readable
+User report (Brave Origin 1.101.63, Chromium 159, GTK 4 mode, dark): selected text in the address bar is hard to read.
+Screenshot: selection `#f5ba96` (our dark `--accent-bg-color`) under text `#f8e1d5` (`--view-fg-color`), about 1.1:1.
+
+**Cause (public sources, reproduced in a nested shell).** `ui/gtk/gtk_color_mixers.cc` takes the selection background from
+`textview.view:focus:focus-within text:focus:focus-within selection:focus:focus-within`, but in GTK 4 the selection
+foreground from the `text` node above it, so selected text keeps the ordinary text color. Our accent is light in dark
+mode and dark in light mode, so the two nearly match in both. The same colors reach web pages (`GtkUi` hands the text
+field selection colors to Blink), and the inactive window reads `text:backdrop selection:backdrop`.
+
+### 17a A tonal selection under the ordinary text color
+
+Chromium's selection uses the `chromiumSelection` role from `buildScheme()`, light primary tone 90 and dark
+primary tone 30. GTK 3 applies this tone as the fill and sets `onSurface` on the selection node, where Chromium
+samples the ink.
+
+Version 45 makes the GTK 4 selection inherit the sampled `text` node's ink and uses that color to compute the
+fill. Its lightness moves opposite to the ink's lightness and mixes in 15% of `chromiumSelection` for a wallpaper
+tint. The same rule matches focus and backdrop. If Brave falls back to light GTK after a High Contrast switch,
+dark ink gets a light fill even while the desktop's scheme is dark.
+
+With the test's olive wallpaper in dark mode, black focused ink gets `#d0d3cd` at 13.88:1 and dark-gray backdrop
+ink (`#333333`) gets `#b0b2ac` at 5.90:1. The previous fixed selection gave those inks 2.25:1 and 1.35:1.
+Themed dark ink (`#e4e7d7`) gets `#42453f` at 7.76:1. Rules are scoped to `.background.chromium`.
+
+**Background it sits on.** While the address bar is focused, Brave draws it in the popup's own color (`#202124` dark,
+white light), not in our `textview.view` tone, so the selection tone is chosen against that. A later change of the
+unfocused field tone (for example dark secondary tone 35) doesn't need a new selection tone.
+
+**Out of scope.** The address bar popup (suggestions) keeps Chromium's own neutral colors: its background is computed
+from the omnibox text color (`chrome/browser/ui/color/omnibox_color_mixer.cc`, near-black in dark, white in light),
+nothing GTK draws. Nested: the same with Brave's flags, without them and in Classic mode.
+
+### Tests (Rev 17)
+- `tools/dynamic-color-test.js` verifies the GTK 3 tone 90/30 rule and at least 4.5:1 with `onSurface`. For GTK 4
+  it checks the inherited ink and calculates at least 4.5:1 for themed ink and for focused and backdrop samples
+  from light and dark GTK.
+- Manual (manager): nested Brave, GTK 4 and GTK 3, light and dark: part of a typed address selected, and selected page text.
+
+## Rev 18 (2026-12-14): Brave's tab strip, toolbar and address bar take Googlebook Chrome's roles ("G2 + L2")
+User decision (laptop, 2026-12-14), mockups on the user's own screenshot: https://claude.ai/artifact/9mpbK4gWwZu6HyyJMbcMA2.
+**Problem:** with horizontal tabs, Brave's dark tab strip is a bright band: Rev 7 paints `.background.chromium headerbar` with
+primary tone 30 (#663d21 on the user's brown wallpaper) over a #32221a toolbar, and the dark address bar (surfaceContainerLow)
+has 1.13:1 against its frame.
+**Source rule:** Chromium `ui/color/sys_color_mixer.cc`, themed accent case: header = Secondary90 light / Secondary12 dark; base
+(toolbar and active tab) = Neutral98 light / Secondary25 dark. A real Googlebook Chrome capture matches in light.
+
+| Role | Dark | Light | Rule |
+|---|---|---|---|
+| Tab strip | secondaryPalette.tone(12) | secondaryPalette.tone(90) | `.background.chromium headerbar` (role `chromiumFrame`, was primary 30 / 90) |
+| Toolbar + selected tab | secondaryPalette.tone(25) | neutralPalette.tone(98) (today's window color, unchanged) | new: the Chromium window background, which Chromium reads with `GetBgColor("")` |
+| Address bar | secondaryPalette.tone(35) | neutralPalette.tone(94) | `.background.chromium textview.view` (was surfaceContainerLow / surfaceContainerHigh) |
+
+Example (seed 4293835419): dark strip #301b0d, toolbar #4f3626, address bar #684c3b (2.08:1 to the strip, 1.42:1 to the
+toolbar, text 6.2:1); light strip #ffdbc8, toolbar #fff8f5, address bar #faebe4. Selected tab vs strip in dark 1.47:1; inactive
+tab text on the strip 13:1.
+
+- Tones come from the scheme's own palettes, the way `chromiumFrame` reads `primaryPalette` in `lib/greeterScheme.js`. Add roles
+  `chromiumToolbar` and `chromiumField` next to it.
+- The new window background rule is scoped to `.background.chromium` only. Before writing it, list what else Brave paints from that
+  color (dialogs, side panel, menus); a surface that would turn wrong keeps its current color through its own rule.
+- The same roles apply in the GTK 3 path (`gtk3Css`, Rev 10) and in every place that writes the `textview.view` and `headerbar`
+  rules (light, dark and the single-scheme block).
+- Rev 15's title-bar ink stays. The toolbar ink follows the toolbar too: Chromium samples it from a plain `label` in the window, so
+  `window.background.chromium:not(.popup) > label` gets `onSurface` in both GTK 4 schemes (review: after a High Contrast switch Brave's
+  GTK 4 theme can fall back to light ink, 1.27:1 on the dark toolbar). **Vertical tabs:** Brave seems to paint the rail from its own portal-accent palette (a nested capture
+  2026-12-13 had #252612 where primary 30 was #47491b), so the strip rule shows only with horizontal tabs; toolbar and address bar
+  show in both. Rev 7's sentence "the vertical tab rail uses the same frame color" is outdated since Rev 16.
+- **Overlap:** a laptop session on Brave's omnibox may change the same `textview.view` rule; whichever merges second resolves.
+- **Owed (manager / user):** Brave with horizontal and vertical tabs, light and dark, focused and unfocused.
+
+### Build notes
+
+Chromium samples `window.background.chromium` for the toolbar and selected tabs, GTK light/dark detection, and its primary
+background. That background also feeds Views dialogs, bubbles and their footers, generic Views windows, and contrast calculations
+for text and links. Those Views surfaces share the sampled color and have no separate GTK selector. GTK file pickers use real
+dialog widgets. The Material side panel uses a palette color, and Chromium's fallback side panel recipe follows the toolbar.
+Menus have their own samples and keep the Rev 16 fills. The toolbar selector matches the `window` node and excludes `.popup`,
+so popovers, tooltips and the combo-box popup node keep their own styling. Chromium composites translucent child samples over the
+window, so they can still pick up its new tint. [GTK color mixer](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/ui/gtk/gtk_color_mixers.cc),
+[GTK sampling](https://chromium.googlesource.com/chromium/src/+/main/ui/gtk/gtk_util.cc),
+[selected tabs](https://chromium.googlesource.com/chromium/src/+/main/ui/gtk/gtk_ui.cc),
+[Views colors](https://chromium.googlesource.com/chromium/src/+/main/ui/color/ui_color_mixer.cc),
+[Material browser colors](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/ui/color/material_chrome_color_mixer.cc),
+[fallback browser colors](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/ui/color/chrome_color_mixer.cc),
+[GTK file pickers](https://chromium.googlesource.com/chromium/src/+/main/ui/gtk/select_file_dialog_linux_gtk.cc).
+
+## Rev 19 (2026-12-14): Ubuntu's folders follow the wallpaper; the lock clock gets its font
+User request (Ubuntu VM): folders stay Yaru orange, because Rev 8 tints Adwaita's SVGs and Ubuntu uses Yaru, which ships PNGs. The
+system font stays Ubuntu Sans: Andromeda doesn't set a system font anywhere.
+
+**Frozen (user, 2026-12-15).** The Yaru folders (19a and 19c) stay in and working, but aren't developed further:
+- **Still fixed:** folders that stop following the wallpaper, an Ubuntu update that breaks them, crashes, lost or unrestored
+  settings in normal use, security problems, and anything they break on other distributions.
+- **Not done:** new options, refactoring, and more review rounds for rare timing cases. A reviewer's finding of that kind is added
+  to the known limits in 19c instead of being fixed. This is an exception to fixing every finding in the same version.
+- **Trim instead of patching** when an Ubuntu update breaks 19c, or 19c gets in the way of a change to app colors: propose to the
+  user keeping 19a and removing 19c's handling of Ubuntu Settings' answers.
+
+### 19a Folders: the Yaru set for the accent
+Ubuntu ships one Yaru icon set per GNOME accent (package `yaru-theme-icon`, installed by default). Andromeda already sets
+the nearest accent, so the icon set follows it:
+
+| Accent | Icon set | Accent | Icon set | Accent | Icon set |
+|---|---|---|---|---|---|
+| blue | `Yaru-blue` | yellow | `Yaru-yellow` | pink | `Yaru-magenta` |
+| teal | `Yaru-prussiangreen` | orange | `Yaru` | purple | `Yaru-purple` |
+| green | `Yaru-olive` | red | `Yaru-red` | slate | `Yaru-sage` |
+
+- Done in `writeAppReach()` (`lib/appColors.js`) next to the accent, with the same journal file, retry and queue. No new setting.
+- The current theme is `icon-theme`, or the theme saved in the reload alias (`readReloadIconTheme()`) while `icon-theme` is
+  `andromeda-reload`.
+- **Only Yaru:** act only when the current theme is `Yaru`, `Yaru-dark`, or `Yaru-<color>` with or without `-dark`, for every color above
+  plus `wartybrown`. A `-dark` ending is kept (`Yaru-dark` + blue → `Yaru-blue-dark`). Any other theme is left alone, and a journal entry
+  from before is dropped. This makes it a no-op on Fedora and for people who picked another set.
+- **Only installed sets:** skip when `icons/<set>/index.theme` is in no `GLib.get_system_data_dirs()` directory.
+- **Ubuntu Settings does this too:** while it is open it writes the matching set on every accent or style change (seen in the VM), so a
+  Yaru set we didn't write isn't a sign of the user's choice.
+- **Journal:** `state.iconTheme = {original}`, saved before the accent is written. `original` is `get_user_value('icon-theme')` as a string or null,
+  or the alias's saved theme while the alias is set. It is recorded once and kept while a Yaru set is in use. Write `icon-theme` only
+  when the value differs.
+- **Restore** (feature, app colors or extension off, uninstall: the existing `syncAppReach(settings, null)` path): only when a Yaru set is in use;
+  `original` null resets the key, otherwise it is written back, the same as the accent. Any other theme the user picked since stays.
+- A failed `icon-theme` write is an error like the accent's, raised after the Flatpak overrides are done, with the journal kept. An old journal without `iconTheme` restores as before.
+- The reload flip is unaffected: it reads the theme when it starts and only restores while the alias is still set.
+
+### 19b The lock clock's font
+The lock clock faces use Adwaita Sans. Ubuntu doesn't install it, so they fell back to Noto Sans. `install.sh` adds
+`fonts-adwaita-sans` to the optional apt packages. Ubuntu doesn't package Adwaita Mono; the Mono face keeps its fallback there.
+
+### Tests (Rev 19)
+- Unit (`tools/performance-test.js`, beside the existing app reach tests): every accent's set; `-dark` kept; Adwaita, MoreWaita and a
+  missing set untouched; original null and original set restored; a wallpaper change keeps the first original; a theme the
+  user picks afterwards (not Yaru) is kept on restore; Ubuntu Settings changing the set first; the alias case; an old journal. `tools/uninstall-test.js`: uninstall resets it.
+  `tools/install-test.py`: the package.
+- VM (manager): Ubuntu 26.10: Files, the desktop and the dock after setup, after a wallpaper change, after turning app colors off, and
+  after uninstalling; the lock clock's font.
+
+**Rev 19 review, round 3 (2026-12-15, Claude's verdicts).** Fixed: the dark or light Yaru set comes from the icon set
+before Andromeda's accent write, so an Ubuntu Settings write in between can't switch dark folders to light; the
+restore puts the icon set back before the Flatpak cleanup, so a malformed `flatpak/overrides/global` can't keep the
+wallpaper's folders (the journal stays for the retry); after the restore Andromeda flushes settings
+(`Gio.Settings.sync()`) and checks the stored value before it deletes the journal. Rounds 4 and 5 replace the earlier wait
+with the section below, and the last round removes that flush again.
+
+### 19c Ubuntu Settings answers every accent write (rounds 4 and 5, 2026-12-15)
+**What Ubuntu does** (gnome-control-center patch `background-Update-legacy-theme-settings-matching-the-acce.patch`, libadwaita
+patch `style-manager-Support-Yaru-accent-colors.patch`, measured on 26.10):
+- While Settings' Appearance page is open and `gtk-theme` is a Yaru theme, an accent change makes Settings write, about 0.1 s
+  later, `gtk-theme` = `Yaru[-<accent>][-dark]` and the same name as `icon-theme`. `-dark` comes from `color-scheme`, not from
+  the theme in use.
+- The accent is the one libadwaita sees. From `accent-color`, each of GNOME's nine names and Ubuntu's `brown`
+  (`Yaru-wartybrown`) gets exactly its own theme, light and dark. Once a sign-in has started Andromeda's accent portal, it is
+  the portal's exact color instead, named by `adw_accent_color_nearest_from_rgba()` (OKLCH hue ranges; Ubuntu adds `brown`
+  for hue 55 to 115 under chroma 0.1). That can differ from the name Andromeda writes: custom hue 250 is `slate` to
+  Andromeda and `blue` to Settings, hue 60 `yellow` and `brown`. With both written, Settings can answer with each in turn.
+- It writes `icon-theme` only over a `Yaru`-prefixed set. Ubuntu's default for both keys is `Yaru`; a `gsettings` without
+  `XDG_CURRENT_DESKTOP=ubuntu:GNOME` (over SSH) shows GNOME's `Adwaita` instead. Andromeda puts back any set it finds replaced.
+- With another `gtk-theme` (Adwaita, or a `Yaru-<name>` that is no Ubuntu accent) Settings doesn't answer at all.
+- Settings' style buttons and the Ubuntu Shell's Dark Style toggle write both themes too, named after the accent in use.
+
+**Journal.** `state.gtkTheme = {original}` is recorded like `state.iconTheme`: once, before the accent write, while `gtk-theme`
+is `Yaru` or `Yaru-<color>` with or without `-dark`; dropped when the user picks another theme. Andromeda itself never writes
+`gtk-theme` while colors are on.
+
+**Restore** (replaces "written back" in 19a, for both themes): only over a Yaru theme, and to the original with the `-dark`
+ending the theme has before the restore. A style the user picked while colors were on (Settings or the Shell toggle rewrote the
+themes for it) therefore stays, and only the accent part goes back. If that dark or light variant isn't installed, the original
+is written as it was. Without this a sign-out after a switch to Dark Style would bring back the light GTK theme.
+A theme is stored by comparing the user's value (`get_user_value()`), not the effective one: an explicit original is written
+even when the unset key resolves to the same name. During an icon reload the stored value is the one that reload puts
+back (`IconThemeReload.userTheme`), so an unset key stays unset.
+
+**The portal color is part of the apply.** `_applyApps()` used to send it first and write the accent a second or more later,
+after the GTK files, so Settings' answer was journaled as the user's original. Now `_queueAppReach(accent, portal)` takes
+`AccentPortal.announcement(color)` and the write sends the color right before the accent, after the journal. A write that
+fails before that still sends it; a dropped apply doesn't. Stopping the portal can't wait for a write, and it announces the
+accent in use: `AccentPortal.stop()` calls `expectSettingsAnswer()` right before it sends a color (not when it never had one;
+Ubuntu's `brown` is sent as its libadwaita's `#b39169`), which keeps that accent, `color-scheme` and the stored themes in
+memory for the next write.
+
+**Every accent write** (apply and restore), when a theme is journaled and the accent or the portal color will change:
+1. Before the write, ask the session bus whether `org.gnome.Settings` has an owner. No answer from the bus counts as running.
+   Not running: nothing below happens, unless an earlier answer is due (see below); that is undone without the wait.
+2. Journal `state.answer = {accents, scheme, themes}`: every accent Settings can answer with, `color-scheme`, and for
+   `gtk-theme` and `icon-theme` the user's value (null = unset) each must have afterwards. `accents` holds the accent if this
+   write changes it, the portal color's nearest accent (`adwaitaAccent()`) on an apply with the portal running, and those of
+   an earlier answer that is still due. Apply: the accent's Yaru set for a journaled icon set, otherwise what is there now.
+   Restore: the restore target for a journaled Yaru theme, otherwise what is there now.
+3. Write the accent, the themes and the Flatpak override. Each step is on its own, on apply and on restore: an override that
+   can't be read or parsed, a failed override write and a failed theme write don't stop the other steps or the wait. The
+   failure is raised afterwards with the journal kept (`WRONG_ETAG` first, so it is retried; the retry has no second wait;
+   otherwise the earliest). A failed accent write still ends the run at once.
+4. Call `waiting` (third argument of `syncAppReach`), then wait until 1500 ms after the accent write. No settings change ends the wait early.
+   `_queueAppReach()` resolves at `waiting`, so `_removeApps()` and `_applyAppIcons()` go on, while later reach writes and
+   `whenIdle()` stay queued behind the wait.
+5. If `color-scheme` is unchanged, put the journaled value back on each theme that now holds Settings' answer and differs.
+   The answer is the stored theme of one of `accents`, with or without `-dark`; any other theme is the user's pick and stays,
+   and so does a theme that was reset (Settings always stores its answer). If `color-scheme` changed, the user picked a style
+   in Settings during the wait: what Settings wrote is their choice and stays.
+   Each theme is handled on its own. One that can't be written is journaled as `state.undo[key] = {from, to}` (the answer it
+   holds, the value to put back) and reported; every later write tries it again first, for as long as the theme still is
+   `from`, and drops it when the theme has changed since. Until then `to`, not the answer, is the theme every write
+   works from: what an apply journals as the original, the `-dark` ending it keeps, and what it puts back later.
+6. Remove `state.answer`. A sign-out during the wait leaves it in the journal; the next write runs step 5 first,
+   before it records or restores anything.
+
+**Themes are read right before they are written.** The bus question and the journal write are awaits, and the user can pick a
+theme during them. On apply and on restore, the accent, the themes, `color-scheme`, the journaled originals and
+`state.answer` are built, the journal is saved, and if `accent-color`, `gtk-theme`, `icon-theme` or `color-scheme` changed
+meanwhile all of that is built and saved again, and the bus is asked again. If Settings wasn't running, it is also asked once
+more after the journal write; if it has opened meanwhile, all of it is built again with `state.answer`. On restore the accent
+and theme writes then follow without another await, so a theme picked meanwhile isn't written over. On apply the pick is the
+original that gets journaled; the Yaru set is written after the Flatpak write and reads the current set again first. If
+`color-scheme` changed since the journal, that set has the wrong ending and isn't written: the change has queued an apply of
+its own.
+
+**A restore never sits out an apply's wait.** Before `_queueAppReach(null)` queues a restore it calls `endApplyWaits()`.
+Every apply is registered with `queueApplyWait()` when it is queued. One that hasn't started is dropped; one in progress
+skips its wait or ends it (the tracked GLib source is removed), runs step 5 on what Settings has answered so far, and ends.
+An ended apply isn't retried after `WRONG_ETAG`. Settings can still answer it later, so its `state.answer` stays in the
+journal. For 1500 ms after an ended wait, and after a stopped portal, that answer is due: the next write (restore or apply)
+adds its accents to its own and waits for it even when it doesn't change the accent itself, for example when the wallpaper's
+accent was already the original one. If the answer is there already, the write works from the recorded themes instead. With
+both records, a theme is taken from the stop (during an icon reload the set that reload puts back), unless it was already the
+answer to the ended apply. A retry after `WRONG_ETAG` doesn't wait for the stop's answer again. A `color-scheme` change since
+a record was made drops that record, before the two are merged: the themes Settings writes are for the user's style. Each
+accent of a record has its own 1500 ms. When they are over, that accent is settled once (`settleExpired()`, at the start of a
+write before any file is read, and again if it happens while the write prepares): an answer that is already there is undone,
+and the accent is dropped, so it isn't expected any more. A theme that changed between the start of a write and its journal
+read isn't taken for an answer that was already over at the start. A write that only waits for earlier answers settles each
+accent when its own time is over, and journals the ones that are left. An apply that is ended gets new 1500 ms for its own
+accents only. A stop is recorded only while the GTK theme is a Yaru theme, a second stop is merged into one no write has
+handled yet, and a restore handles it even when there is no journal. A write that fails (for example a journal that can't be
+read or written) still reports its error, and `settleStopped()` waits for and undoes the answer to a stop, or to the color
+that write sent, from memory, with the same times per accent. What it can't undo is kept for the next write, and a record
+made meanwhile starts from the theme that undo is for. A restore takes what it has restored (the accent, the themes, the
+Flatpak entries) out of the journal before its wait, so neither a retry nor the next sign-in repeats it over a newer pick.
+Right before it writes anything it also journals `state.from`, the accent and both themes as they are then. The next write
+compares them: an accent or theme that differs has been restored or picked since, so its entry is dropped. That covers a
+restore whose later saves fail (a full disk: the journal with `state.answer` stays until the wait is over) and a theme that
+only the undo of an answer could write. dconf stores a write a moment after it returns, and every sign-out with app colors
+on starts a restore, so the shell can exit in between. What a restore or an undo wrote therefore leaves the journal only
+when dconf has stored it: `settingsStored()` waits with `whenStored()` (`lib/dconfStored.js`) for at most a second, without
+blocking; the caller goes on meanwhile, and the time counts toward the 1500 ms. The signals for the accent and the themes
+can't be used: other programs write those keys too, and dconf leaves out a write that changes nothing.
+A restore that isn't stored in time is reported and stays journaled, with `state.from` as it was for the keys that may not be
+stored; the next write asks dconf again before it compares anything. An undo that worked is kept as `state.undo` (or in
+memory, without a journal) like one that failed until it is stored, and moves `state.from` along, so it isn't taken for a pick.
+An ended apply leaves the wait to the restore behind it. dconf can also
+reject one write and store the next: an accent or theme that then is what it was before the restore stays journaled, alone,
+and so does an undo whose theme is the answer again. Between two answers the first undo is stored and forgotten, so picking
+its theme during the rest of the wait isn't taken for a rejected undo. Waiting for dconf ends when the next answer's time is
+over, so that answer is undone on time. Known limit: a program that writes the answer's theme again in the few ms between
+the undo and the mark being stored looks like a rejected undo, and the next write undoes it once more.
+`removeReloadIconTheme()` waits the same way before it deletes the reload alias's file: while the alias can still be selected
+on disk, the next sign-in needs that file to find the user's icon set. After a sign-out before that, the next write finds the theme still equal to `state.from`, `undo.from` or the journaled
+answer, and writes it again. Nothing here calls
+`Gio.Settings.sync()`: with dconf-service not answering it blocks the shell, at a sign-out until systemd kills it after 5 s
+and GNOME turns all extensions off for the next session (seen once in the VM, and every time with dconf-service stopped),
+and Settings can answer before it returns. When the accent can't be
+written, it is taken out of the journaled answer: only a color the portal sent and earlier answers are still waited for, and
+the themes go back to what they were before the write. The restore then starts at once and has its own wait. `disable()` and
+turning app colors off also call `endApplyWaits()` right away: with a second apply queued behind the first one's wait, the
+color writes are held up and the restore itself isn't queued yet. So disabling the extension or turning colors off within
+1500 ms of an apply, followed by a sign-out, no longer leaves the restore queued. The durable path is the journal: it holds
+the original accent and themes, `state.answer` and `state.undo` until a restore has finished, and whichever write comes next
+(the next enable's apply or restore, or uninstall) completes it. No extension code runs while the extension is disabled, so a
+restore that Shell's exit cuts short stays pending until one of those.
+
+**Ubuntu's own behavior, not changed by Andromeda:**
+- If Shell dies in the few ms between removing the Flatpak entries and saving that, and the user adds the same entry before
+  the next sign-in, the next restore removes it again.
+- An answer that arrives later than 1500 ms isn't undone. Settings gives no signal that it has answered or will not.
+- When the user picks a style in Settings or with the Shell toggle while colors are on, Ubuntu rewrites both themes with the
+  accent in use, which is then the wallpaper's. For a journaled theme the restore puts the accent part back. An icon set that
+  wasn't Yaru before (unset `Adwaita`, `Yaru-custom`) is replaced by Ubuntu for good, with or without Andromeda; Andromeda
+  can't tell that Yaru set from one the user picked, so it treats it as the user's from then on.
+- A theme of one of `accents`, picked by hand during a wait, can't be told from Settings' answer. A wait for a new
+  accent also covers the earlier ones that were still due when it started.

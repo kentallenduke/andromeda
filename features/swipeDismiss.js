@@ -2,7 +2,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
-import St from 'gi://St';
+import St from '../lib/st.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {easeActor, STANDARD, STANDARD_ACCELERATE} from '../lib/motion.js';
 

@@ -1,5 +1,7 @@
 # 84 Secondary top bar
 
+> **2026-12-15 (spec 108 Rev 5):** secondary top bars no longer show a desk label.
+
 User request 2026-11-26: with the laptop docked, the laptop's display is the secondary display. Today it
 shows only the taskbar: no clock, no status, no Quick Settings, and no desk strip in the overview. The
 user chose the minimal top bar on every secondary display (mockup board 2,
@@ -173,3 +175,13 @@ Indicators moved out of the primary panel used to retain their scale watches. Re
 now releases the whole subtree and drops pending refreshes for icons that have left the stage.
 Mirrored icons on the secondary bar defer texture swaps until after Clutter updates stage views.
 The copies still follow the source icon, fallback, size, and inline style.
+
+## Rev — Rebuilt bars next to a fullscreen window (2026-12-13)
+
+Shell finds a bar's monitor from its transformed box, which is NaN until the first allocation, and then falls back to the
+first monitor. Rebuilding the bars with a fullscreen window open could hide the other monitor's taskbar, or bring the taskbar and
+top bar back on top of a window that was fullscreen on the second monitor.
+- `Taskbar` and `SecondaryBar` return their resting position and size from `get_transformed_position()` and
+  `get_transformed_size()` while they have no allocation. Setting `visible` once after `addChrome()` wasn't enough, because
+  Shell looks the monitor up again at every visibility update.
+- The `taskbar` probe checks both directions with two monitors (`MONITOR2`).

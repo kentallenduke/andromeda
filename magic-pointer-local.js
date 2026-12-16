@@ -9,17 +9,17 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {WEB_ASSISTANTS} from './lib/assistants.js';
-import {ask, checkLocalModels, pickModel} from './lib/localModel.js';
+import {ask, checkLocalModels, GLINT_PROMPT, pickModel} from './lib/localModel.js';
 import {LOCAL_APPLICATION_ID, LOCAL_IMAGE_LIMIT, localModelSettings,
     removeSelections, selectionDirectory, selectionFile} from './lib/localModelHandoff.js';
 import {parseMarkdown} from './lib/miniMarkdown.js';
 
-const SYSTEM_PROMPT = 'You answer questions about what the user selected on their screen. Be brief and direct.';
 const FAILURES = {
     'no-server': ["Your local model isn't running", 'Start Ollama, LM Studio or a llama.cpp server, then try again'],
     'no-model': ['No local model found', 'Download a model in your model server'],
     'no-vision': ['No model that can read images', 'Download a vision model in your model server'],
     interrupted: ['The answer stopped', 'Your model server closed the connection'],
+    repeating: ['The answer stopped', 'Your local model kept repeating itself'],
 };
 const TAGS = {bold: 'b', italic: 'i', code: 'tt'};
 const PROBING = GLib.getenv('PROBE_MODE') !== null;
@@ -220,7 +220,7 @@ async function run(turn) {
         if (window.pending !== pending)
             return;
         window.title.subtitle = model.id;
-        const messages = [{role: 'system', content: SYSTEM_PROMPT}];
+        const messages = [{role: 'system', content: GLINT_PROMPT}];
         for (const previous of window.turns) {
             if (previous === turn || previous.complete || previous === window.turns[0])
                 messages.push({role: 'user', content: previous.question});

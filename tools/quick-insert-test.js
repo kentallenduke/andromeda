@@ -3,6 +3,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {fold} from '../lib/quickInsertSources.js';
+import * as rewrite from '../lib/rewrite.js';
+import {isUserSession} from '../lib/sessionMode.js';
 import {firstSnippetLine, MAX_SNIPPETS, searchSnippets} from '../lib/snippets.js';
 import {markUsed} from '../lib/tipsUsage.js';
 
@@ -86,13 +88,17 @@ class Label extends Actor {
         this.clutter_text.set_markup = () => {};
     }
 }
-class Entry extends Label { get_text() { return this.text ?? ''; } }
+class Entry extends Label {
+    get_text() { return this.text ?? ''; }
+    set_text(text) { this.text = text; this.clutter_text.emit('text-changed'); }
+}
 class Scroll extends Actor { constructor(params) { super(params); this.vadjustment = new Signals(); Object.assign(this.vadjustment, {value: 0, page_size: 420, upper: 5000}); } }
 const stage = new Signals();
 stage.get_key_focus = () => focus;
 stage.get_event_actor = event => event.actor;
 const grabs = [];
-const Main = {layoutManager: {uiGroup: new Actor()}, modalCount: 0,
+const Main = {layoutManager: {uiGroup: new Actor(), monitors: [{inFullscreen: false}]},
+    sessionMode: {currentMode: 'user', isLocked: false}, modalCount: 0,
     pushModal(actor) {
         const old = grabs.at(-1);
         const grab = new Signals();
@@ -174,8 +180,37 @@ const [, bytes] = directory.resolve_relative_path('features/quickInsert.js').loa
 const source = new TextDecoder().decode(bytes).replace(/^import[\s\S]*?;\n/gm, '').replace('export class QuickInsertFeature', 'return class QuickInsertFeature');
 const display = {focus_window: null};
 let dictationEnabled = false, dictationShortcut = 'Super+D', beforeCaret = '';
+let modelReady = false;
+const finishReads = [];
+const selectedText = {
+    read() {
+        assert(!Main.modalCount, 'start the primary read before the search entry takes focus');
+        return new Promise(resolve => finishReads.push(resolve));
+    },
+    cancelRead() {}, cancelReplace() {},
+};
+class RewritePage {
+    constructor(_settings, tracker, callbacks) {
+        assert(tracker === selectedText, 'the page uses the feature selection tracker');
+        this.callbacks = callbacks;
+        this.actor = new Actor();
+        for (const child of callbacks.sheet.get_children())
+            child.hide();
+        callbacks.sheet.add_child(this.actor);
+    }
+    open(selection, options) { Object.assign(this, {selection, options}); }
+    keyPress(key) {
+        assert(key === Clutter.KEY_Escape, 'page gets its own keys');
+        this.callbacks.leave();
+        return Clutter.EVENT_STOP;
+    }
+    cancel() {}
+    destroy() { this.actor.destroy(); }
+}
 const captured = [], started = [];
 const dependencies = {Atk, Clutter, St, Main, GLib, Gio, bindCardScrollbar, fold, markUsed,
+    ...rewrite, isUserSession, RewritePage, loopbackModelReady: () => modelReady,
+    ensureActorVisibleInScrollView() {},
     firstSnippetLine, MAX_SNIPPETS, searchSnippets, global: {stage, display},
     showSheet() {}, hideSheet(_surfaces, _animate, done) { done(); },
     QuietFocusWidget: St.Widget,
@@ -199,7 +234,7 @@ const Feature = new Function(...Object.keys(dependencies), source)(...Object.val
 let usedTips = [];
 const feature = new Feature({}, {get_strv: () => usedTips, set_strv: (_key, value) => { usedTips = value; }});
 Object.assign(feature, {_enabled: true, _sourceCache: {providers: new Map(providers), recents: [], checkRecents() {}},
-    _scale: () => 1, _place: () => ({}), _data: async () => null,
+    _selectedText: selectedText, _scale: () => 1, _place: () => ({monitor: 0, width: 360}), _data: async () => null,
     _updateResults() {}, _startSearch() {}, _refreshLocalSource() {}, _stateLoaded: Promise.resolve()});
 feature.open();
 assert(usedTips.join() === 'drop-in', 'opening Drop-in records its tip');
@@ -246,6 +281,15 @@ feature.close(false);
 assert(!feature._root && !feature._moreMenu && !feature._grab && Main.modalCount === 0 && menu.disposed && button.disposed,
     'closing sheet with More open releases both modals before disposing actors');
 feature._toggleMore();
+
+// A work area change closes only an open sheet that lost its place, never one that is inserting a chosen item.
+const areaHandler = source.match(/'workareas-changed', (\(\) => \{[\s\S]*?\n        \}), 'in-fullscreen-changed'/)[1];
+let areaCloses = 0;
+for (const [isOpen, changed] of [[true, false], [false, true], [true, true]]) {
+    const sheet = {isOpen, _placement: {}, close(animate) { assert(!animate && isOpen && changed, 'close at once'); areaCloses++; }};
+    new Function('sheetAreaChanged', `return ${areaHandler};`).call(sheet, () => changed).call(sheet);
+}
+assert(areaCloses === 1, 'a work area change closes an open sheet whose own area changed');
 
 delete feature._updateResults;
 Object.assign(feature, {
@@ -348,6 +392,122 @@ assert(key(Clutter.KEY_F2) === Clutter.EVENT_STOP && key(Clutter.KEY_e, Clutter.
 feature._selected._editButton.emit('clicked');
 assert(editRequests.length === 4 && editRequests.slice(1).every(item => item.id === '0'),
     'keyboard and the pencil edit the same selected snippet');
+feature.close(false);
+
+dictationEnabled = false;
+assert(!finishReads.length, 'Drop-in does not read the selection when the local model is unavailable');
+modelReady = true;
+const fresh = {state: 'choices', fresh: true, text: 'Selected\ntext', ownerChanges: 1};
+const listRows = () => feature._list.get_children();
+const rewriteRow = () => listRows().find(row => row.accessible_name?.startsWith(rewrite.REWRITE_TITLE));
+const query = typed => {
+    feature._entry.text = typed;
+    feature._typedQuery = typed;
+    feature._query = fold(typed.trim());
+    feature._updateResults();
+};
+feature.open();
+const closedRead = finishReads.shift();
+feature.close(false);
+feature.open();
+closedRead(fresh);
+await Promise.resolve();
+assert(!rewriteRow(), 'a late read from a previous popup cannot affect the new list');
+finishReads.shift()(fresh);
+await Promise.resolve();
+const suggested = rewriteRow();
+assert(listRows()[1] === suggested && feature._selected === suggested &&
+    suggested.accessible_name === 'Rewrite selected text, “Selected text”' &&
+    suggested.child.get_children().at(-1).icon_name === 'go-next-symbolic' &&
+    suggested.child.get_children().at(-1).icon_size === 16,
+'a fresh selection takes the first Suggested spot and default selection');
+suggested.emit('clicked');
+assert(feature._rewritePage.selection === fresh && !feature._field.visible && Main.modalCount === 1,
+    'Rewrite takes over the existing sheet and modal');
+feature._rewriteSelection = {...fresh, text: 'Updated selection'};
+feature._updateResults();
+assert(listRows()[1] === suggested, 'late result updates leave the open Rewrite page alone');
+key(Clutter.KEY_Escape);
+assert(feature._field.visible && !feature._rewritePage && suggested.disposed &&
+    rewriteRow().accessible_name.endsWith('“Updated selection”'), 'Back refreshes the list with its up-to-date results');
+query('CORR gra');
+assert(listRows()[0].text === 'Selected text' && feature._selected.accessible_name === 'Fix spelling and grammar' &&
+    listRows().at(-2).text === 'Your own instruction' &&
+    listRows().at(-1).accessible_name === 'Rewrite: “CORR gra”, “Updated selection”',
+'matching choices are first and the instruction preserves raw query text in the last section');
+// Rows can trail the entry by the 80 ms search delay: a row acts only if the live text would still offer it.
+const fixRow = feature._selected;
+feature._entry.text = 'CORR grammar';
+fixRow.emit('clicked');
+assert(feature._rewritePage?.options.choice === 0 && feature._rewritePage.options.query === 'CORR grammar',
+    'a preset that still matches the live text opens and keeps that text for Back');
+key(Clutter.KEY_Escape);
+query('CORR gra');
+feature._entry.text = 'heart';
+feature._selected.emit('clicked');
+assert(!feature._rewritePage, 'a preset the live text no longer matches does nothing');
+const typedInstruction = listRows().at(-1);
+feature._entry.text = 'CORR gra ';
+typedInstruction.emit('clicked');
+assert(feature._rewritePage?.options.choice === 'CORR gra', 'an instruction ignores only spaces typed at its ends');
+key(Clutter.KEY_Escape);
+query('CORR gra');
+feature._entry.text = 'CORR grab';
+listRows().at(-1).emit('clicked');
+assert(!feature._rewritePage, 'an instruction never runs with text the user has since changed');
+query('');
+feature._entry.text = 'heart';
+rewriteRow().emit('clicked');
+assert(!feature._rewritePage, 'a stale Suggested row waits, like Dictate');
+query('xylophone');
+const instruction = feature._selected;
+assert(instruction.accessible_name.startsWith('Rewrite:'), 'the sole instruction is selected');
+feature._files = [{n: 'xylophone', parent: 'Documents', uri: 'file:///xylophone'}];
+feature._updateResults();
+assert(feature._selected !== instruction && feature._selected.accessible_name === 'xylophone, Documents',
+    'a late file takes selection from the default instruction');
+instruction.hover = true;
+instruction.emit('notify::hover');
+feature._updateResults();
+assert(feature._selected === instruction, 'hover selection of the instruction survives a results update');
+feature._setCategory('clipboard');
+assert(!rewriteRow() && !listRows().some(row => row.accessible_name?.startsWith('Rewrite:')),
+    'other categories omit Rewrite even with a usable selection');
+feature._setCategory('all');
+feature._rewriteSelection = {...fresh, fresh: false};
+query('rewrite');
+assert(listRows()[0].text === 'Selected text' && listRows()[1] === rewriteRow() &&
+    !listRows().some(row => row.text === 'Your own instruction'), 'stale selections only show a row for a rewrite prefix');
+feature._rewriteSelection = {...fresh, state: 'too-long', text: ''};
+query('');
+assert(listRows()[1] === rewriteRow() && !rewriteRow().reactive && !rewriteRow().can_focus &&
+    rewriteRow().accessible_name.endsWith(rewrite.SELECTION_TOO_LONG) &&
+    !rewriteRow().child.get_children().some(child => child.icon_name === 'go-next-symbolic') &&
+    feature._selected !== rewriteRow(), 'a long selection stays disabled and has no chevron');
+feature.close(false);
+feature.open();
+const capsLock = feature._selected;
+key(Clutter.KEY_Down);
+finishReads.shift()(fresh);
+await Promise.resolve();
+assert(feature._selected === capsLock && listRows()[1] === rewriteRow(),
+    'arrow navigation keeps the current row when the fresh selection appears');
+rewriteRow().emit('clicked');
+const {reopen} = feature._rewritePage.callbacks;
+feature.close(false);
+const recovery = {selection: {...fresh, window: null}, query: '', result: 'Result', choice: 0};
+Main.sessionMode.isLocked = true;
+reopen(recovery);
+Main.sessionMode.isLocked = false;
+Main.modalCount = 1;
+reopen(recovery);
+Main.modalCount = 0;
+feature._enabled = false;
+reopen(recovery);
+assert(!feature.isOpen && !finishReads.length, 'recovery skips the lock screen, another modal and a disabled feature');
+feature._enabled = true;
+reopen(recovery);
+assert(feature._rewritePage.options === recovery, 'failed delivery resumes on the result');
 feature.close(false);
 
 const grid = new Feature({}, {});

@@ -94,14 +94,21 @@ def register_upower(fixture, charge):
         'WarningLevel': ('u', 3 if charge == 7 else 1),  # Low, or none
         'Energy': ('d', 0.6 * charge), 'EnergyFull': ('d', 60.0 if charge else 0.0),
         'EnergyRate': ('d', 10.0 if charge else 0.0), 'TimeToEmpty': ('x', 216 * charge),
-        'TimeToFull': ('x', 0), 'ChargeThresholdEnabled': ('b', False),
+        'TimeToFull': ('x', 0), 'ChargeThresholdEnabled': ('b', bool(charge)),
+        'ChargeThresholdSupported': ('b', bool(charge)),
         'IconName': ('s', 'battery-caution-symbolic' if charge == 7
                      else 'battery-good-symbolic' if charge else 'battery-missing-symbolic'),
     }
     fixture.add(display, device, battery_props)
     if charge:
+        def enable_threshold(enabled):
+            for path in (battery, display):
+                fixture.update(path, device, 'ChargeThresholdEnabled', enabled)
+            return ()
+
         fixture.add(battery, device, {**battery_props, 'Model': ('s', 'Fixture battery'),
-                                      'NativePath': ('s', 'BAT0')})
+                                      'NativePath': ('s', 'BAT0')},
+                    {'EnableChargeThreshold': (('b',), (), enable_threshold)})
     fixture.add(line, device, {
         'Type': ('u', 1), 'Online': ('b', not charge), 'PowerSupply': ('b', True),
         'IsPresent': ('b', True), 'NativePath': ('s', 'AC'),
