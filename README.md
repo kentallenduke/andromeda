@@ -357,4 +357,4 @@ Andromeda is an independent project. It is not affiliated with or endorsed by Go
 Anthropic, or the GNOME Foundation. Android, ChromeOS, Gemini, ChatGPT, Claude and GNOME are
 trademarks of their respective owners.
 
-Shout-out to Justin W, Shane C, Brynn N, Kevin D and Kaden B for their UX/UI feedback. Thank you!
+Shout-out to Justin W, Shane C, Brynn N, Kevin D and Kaden B for helping contribute to the project. Thank you!
