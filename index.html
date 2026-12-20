@@ -1,1 +1,140 @@
-<!doctype html><meta charset="utf-8"><title>Andromeda</title><p>Update files for the Andromeda Stash browser extension. See <a href="https://github.com/kentallenduke/andromeda">kentallenduke/andromeda</a>.</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Andromeda: an Android-style desktop for GNOME</title>
+<meta name="description" content="Andromeda is a GNOME Shell 51 extension that gives GNOME an Android-style desktop, colored from your wallpaper.">
+<style>
+  :root {
+    --bg: #fbf8ff; --fg: #1b1b21; --muted: #5d5c71; --card: #f1ecfa; --accent: #6750a4; --line: #e3dcf0;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #131318; --fg: #e5e1e9; --muted: #b0acc1; --card: #1f1d26; --accent: #cfbcff; --line: #2f2c38; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, "Cantarell", "Inter", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 0 24px 64px; }
+  header { text-align: center; padding: 56px 0 24px; }
+  header img.banner { width: 100%; max-width: 880px; }
+  h1 { font-size: 2.6rem; margin: 8px 0 4px; letter-spacing: -0.02em; }
+  h2 { font-size: 1.7rem; margin: 56px 0 8px; letter-spacing: -0.01em; }
+  p.lead { font-size: 1.2rem; color: var(--muted); max-width: 720px; margin: 8px auto 24px; }
+  a { color: var(--accent); }
+  .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .button { display: inline-block; padding: 12px 24px; border-radius: 999px; background: var(--accent); color: var(--bg); text-decoration: none; font-weight: 600; }
+  .button.secondary { background: var(--card); color: var(--fg); }
+  .note { background: var(--card); border-radius: 20px; padding: 16px 24px; margin: 32px 0; }
+  .hero { width: 100%; border-radius: 20px; display: block; margin-top: 32px; }
+  .grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); margin-top: 20px; }
+  figure { margin: 0; background: var(--card); border-radius: 20px; overflow: hidden; }
+  figure img { width: 100%; display: block; }
+  figcaption { padding: 12px 18px 16px; }
+  figcaption b { display: block; }
+  figcaption span { color: var(--muted); font-size: 0.95rem; }
+  ul.features { columns: 2 320px; padding-left: 20px; }
+  ul.features li { break-inside: avoid; margin-bottom: 6px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+  td { border-bottom: 1px solid var(--line); padding: 10px 8px; vertical-align: top; }
+  kbd { font: 0.9em ui-monospace, monospace; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+  pre { background: var(--card); border-radius: 14px; padding: 16px; overflow-x: auto; font-size: 0.92rem; }
+  footer { color: var(--muted); font-size: 0.9rem; margin-top: 64px; border-top: 1px solid var(--line); padding-top: 20px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <img class="banner" src="shots/banner.svg" alt="Andromeda">
+  <p class="lead">A GNOME Shell extension that gives GNOME an Android-style desktop. It restyles the top bar, Quick Settings,
+  notifications, lock screen and overview, colors them from your wallpaper, and adds a taskbar, an app drawer and a few new tools.</p>
+  <div class="buttons">
+    <a class="button" href="https://github.com/kentallenduke/andromeda#install">Install</a>
+    <a class="button secondary" href="https://github.com/kentallenduke/andromeda">Source on GitHub</a>
+    <a class="button secondary" href="https://github.com/kentallenduke/andromeda/blob/stable/FAQ.md">FAQ</a>
+  </div>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="shots/desktop-dark.webp">
+    <img class="hero" src="shots/desktop-light.webp" alt="The Andromeda desktop: a widget on the left, folders on the right, the top bar above and the taskbar below, all tinted to match the wallpaper">
+  </picture>
+</header>
+
+<div class="note">
+  <b>Feature-complete.</b> Andromeda has all the features it's going to get. From version 58 on, updates bring bug fixes,
+  performance work and polish, not new features. It's a v1.0 beta, tested on Fedora 45 with GNOME 51.
+</div>
+
+<h2>Tools</h2>
+<div class="grid">
+  <figure><img src="shots/tool-glint.webp" alt="Animation: Glint starts with Super+G, a drag selects a widget, and a question is typed for Claude" loading="lazy">
+    <figcaption><b>Glint</b><span>Point at or drag across anything on screen, then ask Gemini, ChatGPT or Claude about it. <kbd>Super</kbd>+<kbd>G</kbd>, or wiggle the cursor.</span></figcaption></figure>
+  <figure><img src="shots/tool-dropin.webp" alt="Animation: Drop-in opens with Super+Q while typing and inserts emoji found by search" loading="lazy">
+    <figcaption><b>Drop-in</b><span>Insert emoji, symbols and files into what you're typing. <kbd>Super</kbd>+<kbd>Q</kbd>.</span></figcaption></figure>
+  <figure><img src="shots/tool-clipboard.webp" alt="Animation: clipboard history opens at the pointer and pastes earlier copies into a note" loading="lazy">
+    <figcaption><b>Clipboard history</b><span>Recent copies, right at the pointer. <kbd>Super</kbd>+<kbd>V</kbd>.</span></figcaption></figure>
+  <figure><img src="shots/tool-stash.webp" alt="Animation: a photo arrives in Downloads, Stash opens from the top bar and the photo is pinned" loading="lazy">
+    <figcaption><b>Stash</b><span>Recent screenshots, downloads and pinned files in the top bar. Drag them straight into any app.</span></figcaption></figure>
+</div>
+
+<h2>Desktop</h2>
+<ul class="features">
+  <li>Shell and app colors generated from your wallpaper</li>
+  <li>Taskbar and app drawer</li>
+  <li>Named desks, with a redesigned overview</li>
+  <li>Quarter tiling by dragging windows to the screen corners</li>
+  <li>Redesigned Quick Settings, calendar and weather, notifications, on-screen displays and shell dialogs</li>
+  <li>Desktop widgets: clocks, weather, Focus, files and more, or build your own from JSON</li>
+  <li>Lock screen with a large clock, and an optional matching login screen and boot animation</li>
+  <li>Touchpad and touchscreen gestures</li>
+</ul>
+<div class="grid">
+  <figure><img src="shots/quick-settings.webp" alt="Quick Settings with large tiles" loading="lazy"><figcaption><b>Quick Settings</b></figcaption></figure>
+  <figure><img src="shots/calendar.webp" alt="The calendar with the month, the weather and today's events" loading="lazy"><figcaption><b>Calendar</b></figcaption></figure>
+  <figure><img src="shots/app-drawer.webp" alt="The app drawer with a search field above a grid of apps" loading="lazy"><figcaption><b>App drawer</b></figcaption></figure>
+  <figure><img src="shots/overview.webp" alt="The desks overview with desk thumbnails along the top" loading="lazy"><figcaption><b>Desks</b></figcaption></figure>
+  <figure><img src="shots/lock-screen.webp" alt="The lock screen with a large two-line clock" loading="lazy"><figcaption><b>Lock screen</b></figcaption></figure>
+  <figure><img src="shots/desktop-dark.webp" alt="The desktop in the dark theme" loading="lazy"><figcaption><b>Dark theme</b></figcaption></figure>
+</div>
+<p>Change the wallpaper and the shell's colors follow:</p>
+<div class="grid">
+  <figure><img src="shots/colors-m31.webp" alt="Quick Settings in warm amber over a photo of the Andromeda galaxy" loading="lazy"></figure>
+  <figure><img src="shots/colors-palouse.webp" alt="Quick Settings in soft teal over a photo of rolling green hills" loading="lazy"></figure>
+  <figure><img src="shots/colors-earth.webp" alt="Quick Settings in deep blue over a photo of Earth from space" loading="lazy"></figure>
+</div>
+
+<h2>Phone Link and Swoop Share</h2>
+<p><b>Phone Link</b> shows your Android phone's battery and notifications and can make its files available in Files (with the KDE Connect app on the phone).
+<b>Swoop Share</b> sends and receives files with nearby devices: Quick Share on Android phones and Windows PCs, and LocalSend on iPhone.</p>
+<div class="grid">
+  <figure><img src="shots/phone-link.webp" alt="Phone Link open from the taskbar with the phone's battery and a notification" loading="lazy"><figcaption><b>Phone Link</b></figcaption></figure>
+  <figure><img src="shots/swoop-share.webp" alt="Swoop Share sending two photos to nearby devices" loading="lazy"><figcaption><b>Swoop Share</b></figcaption></figure>
+</div>
+
+<h2>Keyboard shortcuts</h2>
+<table>
+  <tr><td>Glint</td><td><kbd>Super</kbd> + <kbd>G</kbd></td></tr>
+  <tr><td>Drop-in</td><td><kbd>Super</kbd> + <kbd>Q</kbd></td></tr>
+  <tr><td>Clipboard history</td><td><kbd>Super</kbd> + <kbd>V</kbd></td></tr>
+  <tr><td>Calendar and notifications</td><td><kbd>Super</kbd> + <kbd>C</kbd> or <kbd>Super</kbd> + <kbd>M</kbd></td></tr>
+  <tr><td>Dictation (experimental, off by default)</td><td>Hold <kbd>Super</kbd> + <kbd>D</kbd></td></tr>
+  <tr><td>Previous or next desk</td><td><kbd>Super</kbd> + <kbd>Ctrl</kbd> + <kbd>[</kbd> or <kbd>]</kbd></td></tr>
+  <tr><td>Move the window to the previous or next desk</td><td><kbd>Super</kbd> + <kbd>Shift</kbd> + <kbd>[</kbd> or <kbd>]</kbd></td></tr>
+</table>
+
+<h2>Install</h2>
+<p>Fedora 45 is the tested system; Ubuntu 26.10 is supported. Andromeda needs GNOME Shell 51 or later and GDM.</p>
+<pre>curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash</pre>
+<p>Log out and back in when it finishes; setup walks you through the rest. Run the same command again to update.
+See the <a href="https://github.com/kentallenduke/andromeda#install">README</a> for atomic Fedora, building from a checkout, and uninstalling.</p>
+
+<footer>
+  Andromeda is free software under the GPL-3.0. It isn't affiliated with Google or GNOME.
+  Screenshots show the Prism &amp; Ember wallpaper. Photos: Palouse hills by
+  <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (CC BY 4.0),
+  the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0),
+  Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>.
+  The Stash browser extension's update files are served from <a href="stash/updates.xml">stash/</a>.
+</footer>
+</main>
+</body>
+</html>
