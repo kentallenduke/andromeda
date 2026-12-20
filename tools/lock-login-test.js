@@ -843,7 +843,6 @@ class ClockActorBox {
 const {sizeCurtain, allocateCurtain, CurtainClockLayout} = new Function('Clutter', 'GObject',
     `${curtainSource.match(/const LARGE_CLOCK_SIZE =[^;]+;/)[0]}\n` +
     `${curtainSource.match(/const CLOCK_PADDING =[^;]+;/)[0]}\n` +
-    `${faceSource.match(/function smallClockX\([\s\S]*?\n\}/)[0]}\n` +
     curtainSource.slice(curtainSource.indexOf('export function sizeCurtain('),
         curtainSource.indexOf('// The same clock lift')).replaceAll('export ', '') +
     '\nreturn {sizeCurtain, allocateCurtain, CurtainClockLayout};')(
@@ -894,7 +893,7 @@ for (const [physicalWidth, physicalHeight, physicalScale, fontSize] of [
 }
 print('Curtain clock: capped lock/login sizing, date space, notification shift and bottom anchors PASS');
 
-function fittedClock(width, height, scale, notificationStart, size, rtl, faceWidth, faceHeight) {
+function fittedClock(width, height, scale, notificationStart, rtl, faceWidth, faceHeight) {
     const actor = (width, height) => ({
         get_preferred_size: () => [0, 0, width, height],
         get_preferred_width: () => [0, width],
@@ -902,7 +901,7 @@ function fittedClock(width, height, scale, notificationStart, size, rtl, faceWid
         set_scale(x, y) { this.scale = [x, y]; },
         allocate(box) { this.box = {...box}; },
     });
-    const clock = {size, digits: actor(faceWidth, faceHeight), dateRow: actor(165 * scale, 20 * scale),
+    const clock = {digits: actor(faceWidth, faceHeight), dateRow: actor(165 * scale, 20 * scale),
         lockIcon: actor(20 * scale, 20 * scale)};
     const layout = new CurtainClockLayout(clock);
     clock.large = {
@@ -921,57 +920,48 @@ function fittedClock(width, height, scale, notificationStart, size, rtl, faceWid
 }
 
 // The portrait notification column starts at 448 stage px (half the output plus 24dp).
-for (const [face, largeWidth, largeHeight, smallWidth, smallHeight] of [
-    ['analog', 538, 538, 194, 194], ['line', 366, 148, 132, 54], ['weather', 366, 246, 132, 90],
+for (const [face, naturalWidth, naturalHeight] of [
+    ['analog', 538, 538], ['line', 366, 148], ['weather', 366, 246],
 ]) {
     for (const [width, height, scale, column] of [
         [800, 1920, 2, 448],
         [Math.round(2560 / 1.6666667), Math.round(1600 / 1.6666667), 1, 912],
     ]) {
-        for (const size of ['large', 'small']) {
-            const small = size === 'small';
-            const faceWidth = (small ? smallWidth : largeWidth) * scale / 2;
-            const faceHeight = (small ? smallHeight : largeHeight) * scale / 2;
-            for (const notificationStart of [column, null]) {
-                for (const rtl of [false, true]) {
-                    const {area, digits, dateRow} =
-                        fittedClock(width, height, scale, notificationStart, size, rtl, faceWidth, faceHeight);
-                    const inset = (small ? 48 : 28) * scale;
-                    const end = notificationStart === null ? width - inset : notificationStart - 28 * scale;
-                    const start = rtl ? width - end : inset;
-                    const limit = rtl ? width - inset : end;
-                    const fittedWidth = Math.min(faceWidth, end - inset);
-                    const factor = fittedWidth / faceWidth;
-                    const message = `${width}×${height} @${scale} ${face}/${size} ${rtl ? 'RTL' : 'LTR'} column=${notificationStart}`;
-                    assert(digits.scale.every(value => value === factor) &&
-                        digits.box.width === faceWidth && digits.box.height === faceHeight,
-                    `${message}: only shrink the natural face, uniformly`);
-                    const faceX = area.x + digits.box.x1;
-                    assert(faceX >= start && faceX + fittedWidth <= limit &&
-                        [area.x, area.y, area.width, area.height, digits.box.x1, dateRow.box.y1].every(Number.isInteger),
-                    `${message}: clamp the face inside the padded interval and use whole-pixel boxes`);
-                    assert(dateRow.box.y1 === Math.ceil(faceHeight * factor) + 20 * scale &&
-                        dateRow.box.height === 20 * scale,
-                    `${message}: keep the date at its natural height below the fitted face`);
-                    if (!small && factor === 1) {
-                        const center = width / 2 + (rtl ? 1 : -1) * Number(notificationStart !== null) * width / 4;
-                        assert(Math.abs(faceX + faceWidth / 2 - center) <= 1,
-                            `${message}: keep the existing large clock anchor when it fits`);
-                    } else if (small) {
-                        assert(rtl ? faceX + fittedWidth === width - inset : faceX === inset,
-                            `${message}: keep the small clock at its start inset`);
-                    }
+        const faceWidth = naturalWidth * scale / 2;
+        const faceHeight = naturalHeight * scale / 2;
+        for (const notificationStart of [column, null]) {
+            for (const rtl of [false, true]) {
+                const {area, digits, dateRow} =
+                    fittedClock(width, height, scale, notificationStart, rtl, faceWidth, faceHeight);
+                const inset = 28 * scale;
+                const end = notificationStart === null ? width - inset : notificationStart - 28 * scale;
+                const start = rtl ? width - end : inset;
+                const limit = rtl ? width - inset : end;
+                const fittedWidth = Math.min(faceWidth, end - inset);
+                const factor = fittedWidth / faceWidth;
+                const message = `${width}×${height} @${scale} ${face} ${rtl ? 'RTL' : 'LTR'} column=${notificationStart}`;
+                assert(digits.scale.every(value => value === factor) &&
+                    digits.box.width === faceWidth && digits.box.height === faceHeight,
+                `${message}: only shrink the natural face, uniformly`);
+                const faceX = area.x + digits.box.x1;
+                assert(faceX >= start && faceX + fittedWidth <= limit &&
+                    [area.x, area.y, area.width, area.height, digits.box.x1, dateRow.box.y1].every(Number.isInteger),
+                `${message}: clamp the face inside the padded interval and use whole-pixel boxes`);
+                assert(dateRow.box.y1 === Math.ceil(faceHeight * factor) + 20 * scale &&
+                    dateRow.box.height === 20 * scale,
+                `${message}: keep the date at its natural height below the fitted face`);
+                if (factor === 1) {
+                    const center = width / 2 + (rtl ? 1 : -1) * Number(notificationStart !== null) * width / 4;
+                    assert(Math.abs(faceX + faceWidth / 2 - center) <= 1,
+                        `${message}: keep the existing clock anchor when it fits`);
                 }
             }
         }
     }
 }
-const wideSmall = fittedClock(800, 1920, 2, 448, 'small', false, 400, 100);
-assert(wideSmall.area.x === 96 && wideSmall.area.width === 296 && wideSmall.digits.scale[0] === 296 / 400,
-    'An oversized small face must shrink from its 48dp inset to the padded notification column');
-const wideLarge = fittedClock(800, 1920, 2, null, 'large', false, 1000, 100);
-assert(wideLarge.area.x === 56 && wideLarge.area.width === 688 && wideLarge.digits.scale[0] === 688 / 1000,
-    'An oversized large face without notifications must fit between the two 28dp insets');
+const wide = fittedClock(800, 1920, 2, null, false, 1000, 100);
+assert(wide.area.x === 56 && wide.area.width === 688 && wide.digits.scale[0] === 688 / 1000,
+    'An oversized face without notifications must fit between the two 28dp insets');
 print('Curtain clock: portrait face fit and unchanged fractional landscape geometry PASS');
 
 const {syncCurtainClock, freezeCurtainClockForProbe} = new Function('GLib',
@@ -1969,7 +1959,7 @@ print('Blur feature gate: no popup feature, non-lock features independent of the
     Object.assign(lock, {_powerSaver: false, _blurEnabled: true, _rows: new Map(), _dirtySources: new Set(),
         dialog: {_notificationsBox: {_sources: sources}},
         _notificationList: {get_children: () => [...sources.values()].map(obj => obj.sourceBox)},
-        _syncMediaCards() {}, _syncRowSwipe() {}, _buildRow() {},
+        _syncMediaCards() {}, _syncRowSwipe() {}, _buildRow() {}, _syncGlass() {},
         _progress: 1, syncProgress(progress) {
             assert(progress === this._progress, 'blur changes must resync the current bouncer progress');
             progressSyncs++;

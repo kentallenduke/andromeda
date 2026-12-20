@@ -4,6 +4,7 @@ from array import array
 import math
 import re
 import sys
+import unicodedata
 
 
 SAMPLE_RATE = 16_000
@@ -256,10 +257,96 @@ def _render(tokens):
     return result
 
 
-def clean(raw: str) -> str:
+INITIAL_PROMPTS = {
+    'ja': '以下は、句読点を含む日本語の文章です。',
+    'zh-hans': '以下是普通话的句子，使用简体中文。',
+    'zh-hant': '以下是普通話的句子，使用繁體中文。',
+}
+_CJK_CHAR = (r'\u3005\u3007\u303b\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff'
+             r'\uf900-\ufaff\uff66-\uff9f\U00020000-\U000323af、。，？！：；')
+_CJK_PUNCT = {',': '，', '?': '？', '!': '！', ':': '：', ';': '；', '.': '。'}
+_CJK_PUNCT_RE = re.compile(rf'(?<=[{_CJK_CHAR}])([,?!:;]|\.(?!\d))')
+_CJK_SPACE_RE = re.compile(rf'(?<=[{_CJK_CHAR}])[ \u3000]+(?=[{_CJK_CHAR}])')
+
+
+def _strip_punctuation_and_spaces(text):
+    return ''.join(ch for ch in text if not ch.isspace() and not unicodedata.category(ch).startswith('P'))
+
+
+_NORMALIZED_PROMPTS = {code: _strip_punctuation_and_spaces(prompt) for code, prompt in INITIAL_PROMPTS.items()}
+
+
+def clean(raw: str, language: str = 'en') -> str:
+    if language != 'en':
+        text = re.sub(r'[ \t\r\n]+', ' ', raw).strip()
+        if language in INITIAL_PROMPTS:
+            if _strip_punctuation_and_spaces(text) == _NORMALIZED_PROMPTS[language]:
+                return ''
+            text = _CJK_PUNCT_RE.sub(
+                lambda match: '、' if language == 'ja' and match[1] == ',' else _CJK_PUNCT[match[1]], text)
+            text = _CJK_SPACE_RE.sub('', text)
+        return text
     tokens = _TOKEN.findall(raw)
     tokens = _scratch(tokens)
     tokens = _remove_fillers(tokens)
     tokens = _collapse_repeats(tokens)
     tokens = _correct(tokens)
     return _render(_format_breaks(tokens))
+
+
+_UNFINISHED = frozenset('a an the and or but to for of with at my your from about if um uh'.split())
+
+
+class SpeechEnd:
+    """Track the endpoint in milliseconds of recorded audio."""
+
+    def __init__(self):
+        self.levels = []
+        self.now = 0
+        self.loud = 0
+        self.last_loud = 0
+        self.last_word = 0
+        self.words = 0
+        self.covered = 0
+        self.unfinished = False
+
+    def level(self, dbfs, position):
+        self.now = position
+        self.levels.append((dbfs, position))
+        levels = sorted(level for level, _ in self.levels)
+        index, fraction = divmod(len(levels) - 1, 10)
+        floor = levels[index]
+        if fraction:
+            floor += (levels[index + 1] - floor) * fraction / 10
+        threshold = max(-50, min(-20, floor + 6))
+        self.loud = self.last_loud = 0
+        for level, at in self.levels:
+            if level > threshold:
+                self.loud += 1
+                self.last_loud = at
+
+    def decoded(self, text, position, raw=None):
+        words = sum(_is_word(token) for token in _TOKEN.findall(text))
+        if words != self.words:
+            self.words = words
+            self.last_word = position
+        self.covered = position
+        # Cleanup removes trailing fillers and commas, which still matter for pauses.
+        ending = (text if raw is None else raw).rstrip()
+        tokens = _TOKEN.findall(ending)
+        last = next((token.casefold() for token in reversed(tokens) if _is_word(token)), '')
+        self.unfinished = ending.endswith((',', '...', '…')) or last in _UNFINISHED
+
+    def covers_tail(self, position):
+        return self.covered >= min(position, self.last_loud + 250)
+
+    def done(self, levels_only=False):
+        quiet = self.now - self.last_loud
+        if levels_only and self.loud:
+            return quiet >= 1800
+        if not self.words:
+            return self.now >= 8000
+        return ((quiet >= (3000 if self.unfinished else 1800) and
+                 self.now - self.last_word >= 1400 and self.covered >= self.last_loud) or
+                (self.now - self.last_word >= (6000 if self.unfinished else 5000) and
+                 self.covered - self.last_word >= 1000))

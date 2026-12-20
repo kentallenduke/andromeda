@@ -12,7 +12,7 @@ const Clutter = {
     EVENT_PROPAGATE: false,
     AnimationMode: {CUBIC_BEZIER: 1},
     EventFlags: {FLAG_POINTER_EMULATED: 1},
-    EventType: {TOUCHPAD_HOLD: 0, BUTTON_PRESS: 1, TOUCH_BEGIN: 2, SCROLL: 3},
+    EventType: {TOUCHPAD_HOLD: 0, BUTTON_PRESS: 1, TOUCH_BEGIN: 2, SCROLL: 3, TOUCH_UPDATE: 4},
     ScrollDirection: {UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3, SMOOTH: 4},
     ScrollFinishFlags: {NONE: 0, VERTICAL: 1},
     ScrollSource: {UNKNOWN: 0, WHEEL: 1, FINGER: 2, CONTINUOUS: 3},
@@ -20,8 +20,11 @@ const Clutter = {
     ModifierType: {CONTROL_MASK: 1},
     InputDeviceType: {TOUCHPAD_DEVICE: 1},
     TouchpadGesturePhase: {BEGIN: 0, END: 1},
+    GestureState: {WAITING: 0, POSSIBLE: 1, RECOGNIZING: 2, COMPLETED: 3, CANCELLED: 4},
+    Gesture: class {},
+    LongPressGesture: class {},
 };
-const shellGlobal = {stage: {}};
+const shellGlobal = {stage: {get_event_actor: () => null}};
 const themeContext = {scale_factor: 1};
 const settings = {enable_animations: true};
 const St = {
@@ -134,6 +137,11 @@ class Adjustment extends Signals {
 const {ScrollDirection, ScrollSource, EventFlags, ModifierType, ScrollFlags, ScrollFinishFlags, InputDeviceType,
     EventType, TouchpadGesturePhase} = Clutter;
 const scrollView = new Signals();
+const pan = new Signals();
+scrollView.get_action = name => {
+    assert.equal(name, 'StScrollView pan');
+    return pan;
+};
 const adjustment = scrollView.vadjustment = new Adjustment();
 const horizontalAdjustment = scrollView.hadjustment = new Adjustment();
 const wheel = smoothWheelScroll(scrollView);
@@ -286,8 +294,11 @@ const touchpad = smoothWheelScroll(scrollView, {touchpad: true});
 const captureScroll = event => send({...event, signal: 'captured-event'});
 const finger = (time, dy, options = {}) => captureScroll({source: ScrollSource.FINGER, time, delta: [0, dy], ...options});
 const finish = time => finger(time, 0, {finishFlags: ScrollFinishFlags.VERTICAL});
-const capture = (type, phase) => scrollView.emit('captured-event', {
+const capture = (type, phase, time = 0, y = 0, slot = 0) => scrollView.emit('captured-event', {
     type: () => type,
+    get_time: () => time,
+    get_coords: () => [0, y],
+    get_event_sequence: () => ({get_slot: () => slot}),
     get_gesture_phase: () => phase,
 });
 const swipe = (velocity = 2000, pause = 10) => {
@@ -457,10 +468,167 @@ for (const [label, cancel] of [
     assertStopped(timeline);
 }
 
+// A finger on the touchscreen: St's pan moves the list, the helper only adds the fling.
+class Gesture extends Clutter.Gesture {
+    signals = new Map();
+}
+for (const name of ['connectObject', 'disconnectObject', 'emit'])
+    Gesture.prototype[name] = Signals.prototype[name];
+const click = new Gesture();
+const icon = {get_actions: () => [click, {}], get_parent: () => scrollView};
+const longPress = new Gesture();
+Object.setPrototypeOf(longPress, Object.create(Gesture.prototype));
+Object.defineProperty(Clutter.LongPressGesture, Symbol.hasInstance, {value: action => action === longPress});
+const panelSwipe = new Gesture();
+scrollView.get_actions = () => [pan];
+scrollView.get_parent = () => ({get_actions: () => [longPress, panelSwipe], get_parent: () => null});
+shellGlobal.stage.get_event_actor = () => icon;
+const {GestureState} = Clutter;
+const panAt = (signal, time, y, {count = 1, mouse = false, slot = 0} = {}) => {
+    pan.get_point_event = () => ({get_time: () => time, get_event_sequence: () => mouse ? null : {get_slot: () => slot}});
+    pan.get_centroid_abs = () => ({x: 0, y});
+    pan.get_n_points = () => count;
+    pan.emit(signal);
+};
+const panState = state => {
+    pan.state = state;
+    pan.emit('notify::state');
+};
+const flick = (velocity = 2000, pause = 10) => {
+    lastTimeline = null;
+    assert.equal(capture(EventType.TOUCH_BEGIN, undefined, 100), Clutter.EVENT_PROPAGATE);
+    panAt('recognize', 110, 0);
+    panAt('pan-update', 110, -velocity * 0.01);
+    panAt('pan-update', 120, -velocity * 0.02);
+    panAt('end', 120 + pause, -velocity * 0.02);
+    panState(GestureState.COMPLETED);
+    return lastTimeline;
+};
+for (const scale of [1, 2]) {
+    themeContext.scale_factor = scale;
+    touchpad.stop();
+    adjustment.value = 5000;
+    const up = flick(2000 * scale);
+    assert.equal(adjustment.value, 5000, 'the helper leaves 1:1 panning to St');
+    assert.equal(up.duration, Math.round(fling2000.duration));
+    up.frame(up.duration);
+    assert.equal(adjustment.value, Math.round(5000 + fling2000.distance * scale));
+    const down = flick(-2000 * scale);
+    down.frame(down.duration);
+    assert.equal(adjustment.value, 5000);
+}
+themeContext.scale_factor = 1;
+assert.equal(flick(2000, 60), null, 'a finger that stops before lifting does not fling');
+assert.equal(captureScroll(down), Clutter.EVENT_STOP);
+panAt('recognize', 100, 0);
+assert.equal(adjustment.transition, null, 'a touch pan stops the wheel ease');
+panAt('cancel', 110, 0);
+
+// Rest for longer than the velocity window, then flick: only the last move passes the pan threshold.
+lastTimeline = null;
+capture(EventType.TOUCH_BEGIN, undefined, 100);
+pan.state = GestureState.POSSIBLE;
+capture(EventType.TOUCH_UPDATE, undefined, 300, -5);
+capture(EventType.TOUCH_UPDATE, undefined, 310, -25);
+panAt('recognize', 310, -25);
+panAt('pan-update', 310, -25);
+panAt('end', 320, -25);
+assert.equal(lastTimeline.duration, Math.round(fling2000.duration), 'motion before the pan counts');
+touchpad.stop();
+
+// A thumb resting lower on the list moves a little before the other finger flicks up.
+adjustment.value = 5000;
+capture(EventType.TOUCH_BEGIN, undefined, 100, 900, 0);
+capture(EventType.TOUCH_BEGIN, undefined, 150, 100, 1);
+capture(EventType.TOUCH_UPDATE, undefined, 290, 905, 0);
+panAt('recognize', 300, 490, {count: 2, slot: 1});
+panAt('pan-update', 300, 490, {count: 2, slot: 1});
+panAt('pan-update', 310, 470, {count: 2, slot: 1});
+panAt('end', 320, 470, {slot: 1});
+assert.equal(lastTimeline.duration, Math.round(fling2000.duration), 'a resting thumb does not change the speed');
+lastTimeline.frame(100);
+assert(adjustment.value > 5000, 'or the direction');
+touchpad.stop();
+
+// Touchpad travel just before the flick stays out of the finger's speed.
+adjustment.value = 5000;
+capture(EventType.TOUCH_BEGIN, undefined, 100, 900);
+finger(290, 1);
+finger(295, 1);
+capture(EventType.TOUCH_UPDATE, undefined, 300, 880);
+panAt('recognize', 310, 860);
+panAt('pan-update', 310, 860);
+panAt('end', 320, 860);
+assert.equal(lastTimeline.duration, Math.round(fling2000.duration), 'each input keeps its own speed');
+touchpad.stop();
+
+lastTimeline = null;
+capture(EventType.BUTTON_PRESS);
+panAt('recognize', 110, -20, {mouse: true});
+panAt('pan-update', 110, -20, {mouse: true});
+panAt('pan-update', 120, -40, {mouse: true});
+panAt('end', 130, -40, {mouse: true});
+assert.equal(lastTimeline, null, 'a mouse drag does not fling');
+
+capture(EventType.TOUCH_BEGIN, undefined, 100);
+panAt('recognize', 110, -20);
+panAt('pan-update', 110, -20);
+panAt('pan-update', 120, 300, {count: 2});
+panAt('pan-update', 130, 280, {count: 2});
+panAt('end', 140, 280);
+assert.equal(lastTimeline.duration, Math.round(fling2000.duration), 'a second finger does not add speed');
+touchpad.stop();
+
+// Nor does one that taps the list between two motions of the first.
+capture(EventType.TOUCH_BEGIN, undefined, 100, 1000);
+panAt('recognize', 110, 980);
+pan.state = GestureState.RECOGNIZING;
+panAt('pan-update', 110, 980);
+capture(EventType.TOUCH_BEGIN, undefined, 112, 100, 1);
+panAt('pan-update', 120, 960);
+panAt('end', 130, 960);
+pan.state = GestureState.WAITING;
+assert.equal(lastTimeline.duration, Math.round(fling2000.duration), 'a tap by a second finger does not change the speed');
+touchpad.stop();
+
+// A touchpad fling that starts during a touch pan is replaced, not leaked.
+finger(100, 1);
+finger(120, 4);
+panAt('recognize', 121, 0);
+finger(122, 1);
+finger(140, 4);
+finish(145);
+const overlapped = lastTimeline;
+assert(overlapped.playing);
+panAt('pan-update', 150, 0);
+panAt('pan-update', 160, -20);
+panAt('end', 165, -20);
+assert.notEqual(lastTimeline, overlapped);
+assertStopped(overlapped);
+touchpad.stop();
+
+capture(EventType.TOUCH_BEGIN, undefined, 100);
+assert.equal(click.signals.size, 0, 'a touch on a resting list keeps its tap');
+const coasting = flick();
+capture(EventType.TOUCH_BEGIN, undefined, 200);
+assertStopped(coasting);
+assert.equal(click.signals.get('may-recognize').callback(), false, 'a touch that stops a fling opens nothing');
+assert.equal(longPress.signals.get('may-recognize').callback(), false, 'nor does holding it');
+assert.equal(panelSwipe.signals.size, 0, 'other gestures around the list are left alone');
+panState(GestureState.POSSIBLE);
+assert.equal(click.signals.size, 1);
+panState(GestureState.WAITING);
+assert.equal(click.signals.size, 0, 'the next tap works again');
+flick();
+capture(EventType.TOUCH_BEGIN, undefined, 200);
+assert.equal(click.signals.size, 1);
+
 const destroyed = swipe();
 touchpad.destroy();
+assert.equal(pan.signals.size, 0);
+assert.equal(click.signals.size, 0);
 assertStopped(destroyed);
 assert.equal(scrollView.signals.size, 0);
 assert.equal(adjustment.signals.size, 0);
 assert.equal(finger(150, 0.5), Clutter.EVENT_PROPAGATE);
-console.log('touchpad scroll: tracking, fling physics, lift timing, bounds, interruption and cleanup PASS');
+console.log('touchpad and touch scroll: tracking, fling physics, lift timing, bounds, interruption and cleanup PASS');

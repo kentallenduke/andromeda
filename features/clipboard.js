@@ -21,11 +21,14 @@ import {bindCardScrollbar} from '../lib/cardScrollbar.js';
 import {settleChildStyles} from '../lib/childStyles.js';
 import {clipboardInitialItem, clipboardNumberKey, clipboardNumbers,
     clipboardRowText, clipboardSelectionAfter} from '../lib/clipboardRows.js';
+import {giveBack, syncShortcut} from '../lib/clipboardShortcut.js';
 import {addCompactButton} from '../lib/compactCircle.js';
 import {HoverTooltip} from '../lib/hoverTooltip.js';
 import {isTerminal, pressKey} from '../lib/insertText.js';
 import {addMenuPanel, panelFileIcon} from '../lib/menuPanel.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
+import {normalizeSessionMode} from '../lib/sessionMode.js';
+import {MESSAGE_TRAY_KEY, shellShortcuts} from '../lib/shellShortcuts.js';
 import {setLabelLayoutAttributes, TextRow} from '../lib/textLayout.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
@@ -282,6 +285,13 @@ export class ClipboardFeature {
             }
         }, this);
         this._themeContext.connectObject('changed', syncScrollHeights, this);
+        const {shellKeys, uses} = shellShortcuts(this._settings, ['clipboard-shortcut']);
+        this._shortcuts = {shellKeys, uses};
+        const sync = () => syncShortcut(this._settings, shellKeys, uses);
+        this._settings.connectObject('changed::clipboard-shortcut', sync, this);
+        if (shellKeys)
+            shellKeys.connectObject(`changed::${MESSAGE_TRAY_KEY}`, sync, this);
+        sync();
         // A held shortcut would open and close the popup on every repeat.
         Main.wm.addKeybinding('clipboard-shortcut', this._settings,
             Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
@@ -754,6 +764,11 @@ export class ClipboardFeature {
         const keys = new Clutter.KeyController();
         keys.connect('key-press', () => this._menuKeyPress(menu, content, Clutter.get_current_event()));
         menu.actor.add_action_full('andromeda-clipboard-keys', Clutter.EventPhase.CAPTURE, keys);
+        const clearHiddenRows = () => {
+            if (!menu.isOpen && !menu.actor.visible)
+                this._queueMenuLayout(menu, content, true);
+        };
+        menu.actor.connectObject('notify::visible', clearHiddenRows, this);
         menu.connectObject('open-state-changed', (_menu, open) => {
             content.generation++;
             this._tooltip.hide();
@@ -763,6 +778,8 @@ export class ClipboardFeature {
                 content.contextRow = null;
                 this._syncSelection(menu, content, null);
                 content.reveal = null;
+                // A zero-duration BoxPointer close can hide before this signal.
+                clearHiddenRows();
                 return;
             }
             if (menu === this._panel.menu)
@@ -843,11 +860,13 @@ export class ClipboardFeature {
         }
     }
 
-    _queueMenuLayout(menu, content) {
-        if (!menu.isOpen || content.layoutId)
+    _queueMenuLayout(menu, content, clearIfClosed = false) {
+        if (content.layoutId || (!menu.isOpen && !clearIfClosed))
             return;
         content.layoutId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             if (!menu.isOpen) {
+                if (!menu.actor.visible)
+                    this._clearMenuRows(content);
                 content.layoutId = 0;
                 return GLib.SOURCE_REMOVE;
             }
@@ -883,6 +902,17 @@ export class ClipboardFeature {
         });
     }
 
+    _clearMenuRows(content) {
+        const focus = global.stage.get_key_focus();
+        if (focus && content.list.contains(focus))
+            global.stage.set_key_focus(null);
+        content.rows = [];
+        content.stops.clear();
+        content.numbers = [];
+        content.initial = content.selected = content.contextRow = content.reveal = null;
+        content.list.destroy_all_children();
+    }
+
     _syncSelection(menu, content, row) {
         row = row ?? null;
         const previous = content.selected;
@@ -908,6 +938,8 @@ export class ClipboardFeature {
     }
 
     _menuKeyPress(menu, content, event) {
+        if (!menu.isOpen)
+            return Clutter.EVENT_PROPAGATE;
         const key = event.get_key_symbol();
         const state = event.get_state();
         const number = clipboardNumberKey(key, event.get_key_code(), state);
@@ -1332,11 +1364,20 @@ export class ClipboardFeature {
         global.stage.disconnectObject(this);
         this._themeContext.disconnectObject(this);
         this._themeContext = null;
-        this._panel.menu.disconnectObject(this);
-        this._popup.disconnectObject(this);
+        for (const menu of this._scrollViews.keys()) {
+            menu.disconnectObject(this);
+            menu.actor.disconnectObject(this);
+        }
         this._chip.destroy();
         this._chip = null;
         Main.wm.removeKeybinding('clipboard-shortcut');
+        this._settings.disconnectObject(this);
+        const {shellKeys, uses} = this._shortcuts;
+        if (shellKeys)
+            shellKeys.disconnectObject(this);
+        if (normalizeSessionMode(Main.sessionMode) === 'user' && !this._extension._shuttingDown)
+            giveBack(this._settings, shellKeys, uses);
+        this._shortcuts = null;
         this._selection.disconnect(this._selectionId);
         this._selectionId = 0;
         this._selection = null;

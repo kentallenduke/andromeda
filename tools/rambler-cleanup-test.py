@@ -7,7 +7,91 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from rambler_cleanup import KINDS, clean
+from rambler_cleanup import INITIAL_PROMPTS, KINDS, SpeechEnd, clean
+
+
+class SpeechEndTests(unittest.TestCase):
+    def levels(self, end, values, start=100):
+        for position, dbfs in enumerate(values, start // 100):
+            end.level(dbfs, position * 100)
+
+    def test_loud_levels_follow_a_bounded_noise_floor(self):
+        for floor, threshold in [(-70, -50), (-44, -38), (-24, -20)]:
+            with self.subTest(floor=floor):
+                end = SpeechEnd()
+                self.levels(end, [floor] * 10 + [threshold, threshold + 1] * 3)
+                self.assertEqual((end.loud, end.last_loud), (3, 1600))
+        end = SpeechEnd()
+        self.levels(end, [-70] * 2 + [-35] * 28)
+        loud = end.loud
+        end.level(-31, 3100)
+        self.assertEqual(end.loud, loud, 'the 10th percentile follows the room, not its quietest sample')
+
+    def test_speech_from_the_first_level_counts_after_the_floor_drops(self):
+        end = SpeechEnd()
+        self.levels(end, [-24] * 6 + [-62] * 3)
+        self.assertGreaterEqual(end.loud, 3)
+        self.assertEqual(end.last_loud, 600)
+        end.decoded('Open files', 900)
+        self.levels(end, [-62] * 14, 1000)
+        self.assertFalse(end.done())
+        end.level(-62, 2400)
+        self.assertTrue(end.done())
+
+    def test_quiet_needs_word_age_and_coverage(self):
+        end = SpeechEnd()
+        self.levels(end, [-70] * 4 + [-29] * 6)
+        end.decoded('Switch to desk two', 900)
+        self.levels(end, [-70] * 17, 1100)
+        self.assertFalse(end.done())
+        end.decoded('Switch to desk 2', 1600)
+        self.assertEqual(end.last_word, 900)
+        self.assertFalse(end.done())
+        end.level(-70, 2800)
+        self.assertTrue(end.done())
+        end.decoded('Switch to desk 2 now', 2000)
+        self.assertFalse(end.done())
+        end.level(-70, 3400)
+        self.assertTrue(end.done())
+
+    def test_noisy_room_needs_a_later_decode(self):
+        end = SpeechEnd()
+        self.levels(end, [-70] * 7 + [-30] * 53)
+        self.assertEqual(end.last_loud, end.now, 'the noisy room has no quiet period')
+        end.decoded('Turn dark style on', 1000)
+        end.decoded('Turn dark style on.', 1999)
+        self.assertFalse(end.done())
+        end.decoded('Turn dark style on.', 2000)
+        self.assertTrue(end.done())
+
+    def test_unfinished_endings_have_longer_pauses(self):
+        unfinished = ['a', 'an', 'the', 'and', 'or', 'but', 'to', 'for', 'of', 'with',
+                      'at', 'my', 'your', 'from', 'about', 'if', 'um', 'uh', ',', '...']
+        for suffix in unfinished + ['on', 'in', 'off']:
+            with self.subTest(suffix=suffix):
+                end = SpeechEnd()
+                text = f'Change that {suffix}'
+                self.levels(end, [-70] * 4 + [-28] * 6 + [-70] * 18)
+                end.decoded(clean(text), 1000, text)
+                self.assertEqual(end.done(), suffix not in unfinished)
+                self.levels(end, [-70] * 12, 2900)
+                self.assertTrue(end.done())
+                self.levels(end, [-28] * 20, 4100)
+                end.decoded(clean(text), 2200, text)
+                self.assertEqual(end.done(), suffix not in unfinished)
+                self.levels(end, [-28] * 10, 6100)
+                self.assertTrue(end.done())
+
+    def test_silence_and_levels_only_after_failure(self):
+        end = SpeechEnd()
+        self.levels(end, [-65] * 79)
+        self.assertFalse(end.done())
+        end.level(-65, 8000)
+        self.assertTrue(end.done())
+        end = SpeechEnd()
+        self.levels(end, [-65] * 4 + [-26] * 4 + [-65] * 18)
+        self.assertFalse(end.done())
+        self.assertTrue(end.done(levels_only=True))
 
 
 class CleanupTests(unittest.TestCase):
@@ -113,6 +197,48 @@ class CleanupTests(unittest.TestCase):
         for row in scripted:
             with self.subTest(id=row['id']):
                 self.assertEqual(clean(row['spoken']), row['expected'].replace(r'\n', '\n'))
+
+    def test_non_english_skips_english_rules(self):
+        cases = (
+            ('de', '  die   die  ', 'die die'),
+            ('es', '  no,  espera  ', 'no, espera'),
+            ('fr', "  C'est,  like,  bon.  ", "C'est, like, bon."),
+            ('fr', '  Bonjour\u202f!  ', 'Bonjour\u202f!'),
+            ('it', '  Um,  scratch that.  New line  ', 'Um, scratch that. New line'),
+            ('nl', '\t Hallo \n  wereld \r\n', 'Hallo wereld'),
+            ('pt', '   ', ''),
+        )
+        for language, raw, expected in cases:
+            with self.subTest(language=language, raw=raw):
+                self.assertEqual(clean(raw, language), expected)
+        self.assertEqual(clean("Um, let's meet on Tuesday. No wait, Thursday.", 'en'),
+                         "Let's meet on Thursday.")
+
+    def test_cjk_cleanup_and_hint_suppression(self):
+        cases = (
+            ('zh-hans', '我 用 Linux 写 代码', '我用 Linux 写代码'),
+            ('zh-hans', '你好, 世界! 真的吗? 是: 的; 好了.', '你好，世界！真的吗？是：的；好了。'),
+            ('zh-hant', '價格 是 3.5 元, 共 10,000 元.', '價格是 3.5 元，共 10,000 元。'),
+            ('zh-hans', '支持 Wi-Fi 6, 7 标准.', '支持 Wi-Fi 6, 7 标准。'),
+            ('zh-hans', '版本.5 和 \U00020000 \U00020001', '版本.5 和\U00020000\U00020001'),
+            ('ja', '東京, 京都. 大阪! 質問? 備考: メモ; ラーメン を 食べる.',
+             '東京、京都。大阪！質問？備考：メモ；ラーメンを食べる。'),
+            ('ja', 'Wi-Fi 6, 7 と 3.5 と 10,000 円.', 'Wi-Fi 6, 7 と 3.5 と 10,000 円。'),
+            ('ja', '日々, 雨.', '日々、雨。'),
+            ('ja', '今日　は 雨です.', '今日は雨です。'),
+            ('ja', '〇 一 〻 ｱｲｳ, ｴｵ.', '〇一〻ｱｲｳ、ｴｵ。'),
+            ('zh-hans', '价格 是 3.５ 元, 版本.５.', '价格是 3.５ 元，版本.５.'),
+        )
+        for language, raw, expected in cases:
+            with self.subTest(language=language, raw=raw):
+                self.assertEqual(clean(raw, language), expected)
+        for language, prompt in INITIAL_PROMPTS.items():
+            with self.subTest(hint=language):
+                self.assertEqual(clean(prompt, language), '')
+                stripped = prompt.replace('、', ', ').replace('，', ', ').replace('。', '.')
+                self.assertEqual(clean(f'  {stripped}  ', language), '')
+                plain = prompt.replace('、', '').replace('，', '').replace('。', '')
+                self.assertEqual(clean(plain, language), '')
 
 
 if __name__ == '__main__':

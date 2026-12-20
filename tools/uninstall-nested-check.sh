@@ -96,7 +96,7 @@ for outcome in success failure cancel; do
     nested_display=wl-uninstall-$$-$outcome
     ANDROMEDA_UNINSTALL_FAKE_RESULT=$outcome NESTED_HEADLESS=1920x1200 NESTED_UNSAFE=1 \
         NESTED_DISPLAY=$nested_display NESTED_PREPARE="$uninstall_work/prepare" NESTED_CHECK="$uninstall_work/run" \
-        timeout --kill-after=5 240 "$here/nested.sh" --plain --set taskbar-enabled=true --set app-drawer-enabled=true \
+        timeout --kill-after=5 240 "$here/nested.sh" --plain \
         --set taskbar-always-show=true --set desktop-icons-enabled=true &
     nested_pid=$!
     if ! wait "$nested_pid"; then

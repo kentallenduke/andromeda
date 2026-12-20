@@ -12,6 +12,14 @@ CHROMIUM_ID = 'capgaddkbamplhgooopknikmbilgjdgd'
 CRX_NAME = 'andromeda-stash.crx'
 XPI_NAME = 'andromeda-stash.xpi'
 FILES = {'chromium': CRX_NAME, 'firefox': XPI_NAME}
+VERSION_RE = re.compile(r'[0-9]+(?:\.[0-9]+){0,3}', re.ASCII)
+
+
+def parse_version(version, family):
+    if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
+        raise ValueError(f'Invalid {family} extension version')
+    parts = tuple(int(part) for part in version.split('.'))
+    return parts + (0,) * (4 - len(parts))
 
 
 def manifest_path(source, family):
@@ -20,9 +28,26 @@ def manifest_path(source, family):
 
 def manifest_version(source, family):
     version = json.loads(manifest_path(source, family).read_bytes())['version']
-    if not isinstance(version, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,3}', version, re.ASCII):
-        raise ValueError(f'Invalid {family} extension version')
+    parse_version(version, family)
     return version
+
+
+def xpi_version(artifact):
+    data = artifact.read_bytes()
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            manifest = json.loads(package.read('manifest.json'))
+    except (zipfile.BadZipFile, KeyError, NotImplementedError, RuntimeError, ValueError) as error:
+        raise ValueError(f'{artifact.name}: invalid Firefox archive: {error}') from error
+    version = manifest.get('version') if isinstance(manifest, dict) else None
+    parse_version(version, 'firefox')
+    return version
+
+
+def _gecko_id(manifest):
+    bss = manifest.get('browser_specific_settings')
+    gecko = bss.get('gecko') if isinstance(bss, dict) else None
+    return gecko.get('id') if isinstance(gecko, dict) else None
 
 
 def package_sources(source, family):
@@ -30,8 +55,9 @@ def package_sources(source, family):
     icons = json.loads(manifest.read_bytes())['icons']
     if not all(isinstance(name, str) and re.fullmatch(r'icon-[0-9]+\.png', name) for name in icons.values()):
         raise ValueError(f'Invalid {family} extension icon path')
+    scripts = ('background.js', 'firefox-theme.js') if family == 'firefox' else ('background.js',)
     return {'manifest.json': manifest,
-            **{name: source / name for name in ('background.js', *icons.values())}}
+            **{name: source / name for name in (*scripts, *icons.values())}}
 
 
 def protobuf_fields(data):
@@ -94,11 +120,44 @@ def verify_package(source, family, artifact):
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as package:
             entries = package.namelist()
+            if len(entries) != len(set(entries)):
+                raise ValueError(f'{artifact.name}: duplicate entries in {family} archive')
             payload = [name for name in entries if family != 'firefox' or not name.startswith('META-INF/')]
-            if sorted(payload) != sorted(expected) or len(entries) != len(set(entries)):
+            if family == 'firefox':
+                if 'META-INF/cose.sig' not in entries or not package.read('META-INF/cose.sig'):
+                    raise ValueError(f'{artifact.name}: missing Mozilla COSE signature')
+                if 'manifest.json' not in payload:
+                    raise ValueError(f'{artifact.name}: file list differs from the firefox sources')
+                packaged_manifest = json.loads(package.read('manifest.json'))
+                original_manifest = json.loads(expected['manifest.json'].read_bytes())
+                if not isinstance(packaged_manifest, dict):
+                    raise ValueError(f'{artifact.name}: manifest.json must be a JSON object')
+                packaged_ver = parse_version(packaged_manifest.get('version'), 'firefox')
+                source_ver = parse_version(original_manifest['version'], 'firefox')
+                if packaged_ver > source_ver:
+                    raise ValueError(
+                        f'{artifact.name}: packaged version {packaged_manifest["version"]} '
+                        f'is newer than {original_manifest["version"]}')
+                if packaged_ver < source_ver:
+                    expected_id = _gecko_id(original_manifest)
+                    if not isinstance(expected_id, str) or not expected_id or _gecko_id(packaged_manifest) != expected_id:
+                        raise ValueError(f'{artifact.name}: Firefox extension ID differs from manifest.firefox.json')
+                    extra = [name for name in payload if name not in expected]
+                    if extra:
+                        raise ValueError(f'{artifact.name}: unexpected files in archive: {", ".join(sorted(extra))}')
+                    declared = [*packaged_manifest.get('background', {}).get('scripts', []),
+                                *packaged_manifest.get('icons', {}).values()]
+                    missing = [name for name in declared if name not in payload]
+                    if missing:
+                        raise ValueError(f'{artifact.name}: missing files in archive: {", ".join(sorted(missing))}')
+                    for name in payload:
+                        if name == 'manifest.json':
+                            continue
+                        if package.read(name) != expected[name].read_bytes():
+                            raise ValueError(f'{artifact.name}: {name} differs from {expected[name].name}')
+                    return data
+            if sorted(payload) != sorted(expected):
                 raise ValueError(f'{artifact.name}: file list differs from the {family} sources')
-            if family == 'firefox' and ('META-INF/cose.sig' not in entries or not package.read('META-INF/cose.sig')):
-                raise ValueError(f'{artifact.name}: missing Mozilla COSE signature')
             for name, path in expected.items():
                 packaged = package.read(name)
                 original = path.read_bytes()

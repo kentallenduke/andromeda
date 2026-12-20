@@ -20,6 +20,7 @@ import {MenuCardShadows} from '../lib/menuCardShadows.js';
 import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {TrayRowsLayout} from '../lib/menuTray.js';
 import {RevealBounds} from '../lib/roundedClip.js';
+import {withCoveredCorners} from '../lib/windowCorners.js';
 import {windowMenuDeskLayout, windowMenuDesks, windowMenuFitY, windowMenuItems,
     windowMenuShortcut, windowMenuTileSide} from '../lib/windowMenu.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
@@ -31,12 +32,6 @@ function container(actor) {
 
 function glyph(name) {
     return new St.Icon({gicon: appMenuIcon(name), icon_size: 20, y_align: Clutter.ActorAlign.CENTER});
-}
-
-function appWindows(app) {
-    const workspace = global.workspace_manager.get_active_workspace();
-    return app?.get_windows().filter(window => !isHiddenPlayerWindow(window) &&
-        !window.skip_taskbar && window.located_on_workspace(workspace)) ?? [];
 }
 
 function appIcon(window, app) {
@@ -300,9 +295,8 @@ export class WindowMenuFeature {
             aboveForbidden: [Meta.WindowType.DOCK, Meta.WindowType.DESKTOP, Meta.WindowType.SPLASHSCREEN].includes(type),
             hasWorkspaces, sticky: window.is_on_all_workspaces(), otherDesks: desks.length,
             monitorCount: global.display.get_n_monitors(), monitorDirections: directions.map(dir => dir.name),
-            canMinimize: window.can_minimize(), canClose: window.can_close(),
-        }, {canOpenNewWindow: app?.can_open_new_window(), windowsOnDesk: appWindows(app).length,
-            taskbarEnabled: !!this._extension._features.get('taskbar')});
+            canClose: window.can_close(),
+        }, {canOpenNewWindow: app?.can_open_new_window()});
         // Stock focuses the first item on every open. Keep that only for keyboard opens
         // (Alt+Space, the menu key); a pointer open shows no focus ring.
         const event = Clutter.get_current_event();
@@ -419,18 +413,15 @@ export class WindowMenuFeature {
             const [name, image, action] = {
                 screenshot: ['Screenshot', 'screenshot', async () => {
                     try {
-                        const content = window.get_compositor_private().paint_to_content(null);
+                        const content = withCoveredCorners(() => window.get_compositor_private().paint_to_content(null));
                         await Screenshot.captureScreenshot(content.get_texture(), null, 1, null);
                     } catch (error) {
                         logError(error, 'Error capturing screenshot');
                     }
                 }],
                 'new-window': ['New Window', 'new-window', () => app.open_new_window(-1)],
-                'manage-windows': ['Manage Windows', 'manage-windows', event =>
-                    this._later(() => this._manageWindows(app, window.get_monitor(), event))],
                 sticky: ['Show on all desks', 'all-desks', () =>
                     window.is_on_all_workspaces() ? window.unstick() : window.stick()],
-                minimize: ['Minimize', 'minimize', () => window.minimize()],
             }[id];
             const item = this._row(data, actions, name, image, action);
             if (id === 'sticky') {
@@ -660,38 +651,6 @@ export class WindowMenuFeature {
             this._keyboard.notify_keyval(now, key, Clutter.KeyState.PRESSED);
         for (const key of [...keys].reverse())
             this._keyboard.notify_keyval(now, key, Clutter.KeyState.RELEASED);
-    }
-
-    _manageWindows(app, monitor, event) {
-        const taskbar = this._extension._features.get('taskbar');
-        if (!taskbar?.interactive)
-            return;
-        const bars = [...taskbar._bars].sort((a, b) => (b.monitorIndex === monitor) - (a.monitorIndex === monitor));
-        const button = bars.map(bar => {
-            const candidate = bar.buttons.get(app.get_id());
-            return candidate?._grouped ? bar._appSlots(candidate)[0]?.child : candidate;
-        }).find(candidate => candidate && !candidate._overflowed);
-        const windows = appWindows(app);
-        if (windows.length < 2)
-            return;
-        taskbar.hideTooltip();
-        taskbar.closeMenus();
-        const keyboard = event?.type() === Clutter.EventType.KEY_PRESS || event?.type() === Clutter.EventType.KEY_RELEASE;
-        if (button) {
-            taskbar._previews.showFor(button, windows, () => appWindows(app), {pinned: true, keyboard});
-        } else {
-            // Overflow icons already support pinned previews. Map the app's actual button
-            // before handing it to the same preview path, keeping its parent menu open.
-            const bar = bars.find(candidate => candidate._hiddenApps.some(hidden => hidden.get_id() === app.get_id()));
-            bar?._openOverflow();
-            if (bar?._overflowMenu?.isOpen) {
-                this._afterPaint(() => {
-                    const target = bar._overflowButtons.get(app.get_id());
-                    if (target?.mapped && this._extension._features.get('taskbar') === taskbar)
-                        taskbar._previews.showFor(target, appWindows(app), () => appWindows(app), {pinned: true, keyboard});
-                });
-            }
-        }
     }
 
     disable() {

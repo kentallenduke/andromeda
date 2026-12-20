@@ -50,7 +50,7 @@
 # NESTED_HOME_BASE=<dir> puts the throwaway home there instead of /tmp (Flatpak apps see your home, never the host /tmp).
 # Probe example: tools/nested.sh --probe overview-perf --probe-out /tmp/nested-probe
 # Probe environment: PROBE_SCALE (default 1), plus runprobe.sh's probe controls.
-# Probe settings: app drawer and hot corners off, taskbar and desks on as in runprobe.sh.
+# Probe settings: hot corners off and desks on as in runprobe.sh.
 # The pointer starts at (0, 0).
 #
 # The window receives the shell's picture over PipeWire, so it uses the session's PipeWire socket; sounds go to
@@ -339,6 +339,7 @@ button-layout='appmenu:minimize,maximize,close'
 [org/gnome/shell/extensions/andromeda]
 # A test shell leaves the real fwupd alone; use NESTED_SYSTEM_BUS with tools/fake-fwupd.py.
 firmware-updates-enabled=false
+os-updates-enabled=false
 KF
 if ! SOUND_THEME=$(gsettings get org.gnome.desktop.sound theme-name 2>/dev/null); then
   SOUND_THEME=
@@ -388,9 +389,7 @@ fi
 sed -i '/^hot-corner-top-left=/d' "$KEYFILE"
 echo "hot-corner-top-left='none'" >> "$KEYFILE"
 if [ -n "$PROBE" ]; then
-  sed -i '/^app-drawer-enabled=/d; /^taskbar-enabled=/d; /^desks-enabled=/d' "$KEYFILE"
-  echo "app-drawer-enabled=false" >> "$KEYFILE"
-  echo "taskbar-enabled=true" >> "$KEYFILE"
+  sed -i '/^desks-enabled=/d' "$KEYFILE"
   echo "desks-enabled=true" >> "$KEYFILE"
 fi
 if [ -n "$SETUP" ]; then

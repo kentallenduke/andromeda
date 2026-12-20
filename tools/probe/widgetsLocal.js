@@ -66,7 +66,7 @@ export async function widgetsLocal(ext, check, {wait, paintFrame, poll, shot, pr
         _listeners: new Map(), connectObject(_signal, callback, owner) { active.add(callback); this._listeners.set(owner, callback); },
         disconnectObject(owner) { active.delete(this._listeners.get(owner)); this._listeners.delete(owner); }, update() {} };
     const opened = [];
-    const context = {saveConfig() {}, noteStore: fixture, eventSource: events, now: () => today, contactsSource: contacts,
+    const context = {saveConfig() {}, noteStore: fixture, eventSource: events, calendarAccounts: {connected: true, settled: true, ref: () => () => {}}, now: () => today, contactsSource: contacts,
         filesSource: (folder, options) => options?.photos ? photoSource : folder ? folders : recent,
         uriHandler: () => true, openUri: uri => opened.push(uri),
         openCalendar: date => opened.push(date), searchFiles: () => opened.push('search'), client: weather};
@@ -239,11 +239,15 @@ export async function widgetsLocal(ext, check, {wait, paintFrame, poll, shot, pr
             check('widgets: glance shares live weather and next event', glance._event === event && glance._temperature.text.includes('°'));
             await click(glance._eventButton);
             check('widgets: glance event opens its actual date', +opened.at(-1) === +event.date);
-            s = makeBoard(592, 400, light);
+            s = makeBoard(880, 400, light);
             const dashboard = put('up-next', 16, 16, 272, 368, s);
             const setup = put('up-next', 304, 16, 272, 368, s, {noteStore: null, filesSource: () => empty,
-                eventSource: {...events, hasCalendars: false, getEvents: () => []}});
-            await gallery('upnext', light, [[dashboard, 'Up next'], [setup, 'Up next setup']]);
+                eventSource: {...events, getEvents: () => []}, calendarAccounts: {connected: false, ref: () => () => {}}});
+            const quiet = put('up-next', 592, 16, 272, 368, s, {eventSource: {...events, getEvents: () => []}});
+            await gallery('upnext', light, [[dashboard, 'Up next'], [setup, 'Up next setup'], [quiet, 'Up next quiet week']]);
+            check('widgets: Up next names both empty weeks', setup._eventTitle.text === 'Nothing coming up' &&
+                setup._countdown.number === '11' && quiet._eventTitle.text === 'No events' && quiet._openWeek,
+            {setup: setup._eventTitle.text, quiet: quiet._eventTitle.text});
             check('widgets: Up next combines events, part A notes and local recents', dashboard._state.events.length === 1 &&
                 dashboard._store.notes.notes.length === 1 && dashboard._files.records.length === 4);
         }

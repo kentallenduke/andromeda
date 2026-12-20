@@ -18,6 +18,7 @@ import {deskName, DESK_NAME_MAX_LENGTH, limitDeskName} from '../lib/desksSetting
 import {DeskIcon} from '../lib/deskIcon.js';
 import {DeskNameContents, watchDeskName} from '../lib/deskNameContents.js';
 import {DESK_NAME_PENCIL_SIZE} from '../lib/deskNameGeometry.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime} from '../lib/motion.js';
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
 import {addSoftShadow} from '../lib/softShadow.js';
@@ -759,7 +760,7 @@ export class DeskSheet {
         // Leave room for the outside ring, while clipping overflowing desks.
         this.viewport.set_clip(-ringOutset, -ringOutset, viewportWidth + 2 * ringOutset, rowHeight + 2 * ringOutset);
         this.row.set_size(rowWidth, rowHeight);
-        const bottomBar = this.feature._settings.get_boolean('taskbar-enabled') && edge === 'bottom';
+        const bottomBar = edge === 'bottom';
         const bottom = Math.max(monitor.y + monitor.height - (workArea.y + workArea.height) + 12 * scale,
             bottomBar ? (taskbarTable(this.feature._settings, monitor).thickness + 12) * scale : 0);
         this.popup._list.set_style(`margin-bottom: ${bottom / scale}px;`);
@@ -1837,6 +1838,10 @@ export class DeskSwitcherFeature {
         this._enabled = true;
         this._popups = new Set();
         this._sheets = new Set();
+        this._glass = registerGlassProvider(update => {
+            for (const {popup} of this._sheets)
+                this._registerGlass(popup, update);
+        });
         this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         const syncWorkspaces = () => {
             this._workspacesOnlyOnPrimary = this._mutterSettings.get_boolean('workspaces-only-on-primary');
@@ -1866,6 +1871,8 @@ export class DeskSwitcherFeature {
                 if (!this._andromedaDeskSwitcher) {
                     this._andromedaDeskSwitcher = new DeskSheet(feature, this);
                     feature._sheets.add(this._andromedaDeskSwitcher);
+                    if (feature._glass.update)
+                        feature._registerGlass(this, feature._glass.update);
                 }
                 this._andromedaDeskSwitcher.update(active);
             });
@@ -1913,6 +1920,11 @@ export class DeskSwitcherFeature {
         Main.layoutManager.connectObject('monitors-changed', () => this._destroyPopups(), this);
     }
 
+    // The pop-up fades as a whole, so the glass sits on it and not on its card.
+    _registerGlass(popup, update) {
+        update(popup, () => ({flatten: true, sources: [{actor: popup._list}]}));
+    }
+
     _destroyPopups() {
         const popups = new Set(this._popups);
         if (Main.wm._workspaceSwitcherPopup)
@@ -1926,6 +1938,7 @@ export class DeskSwitcherFeature {
     disable() {
         this._enabled = false;
         this._destroyPopups();
+        unregisterGlassProvider(this._glass);
         this._mutterSettings.disconnectObject(this);
         this._mutterSettings = null;
         global.display.disconnectObject(this);

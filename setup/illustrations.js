@@ -41,11 +41,16 @@ function hsl(h, s, l) {
 
 // Tones of the accent color, the way Googlebook's setup art takes its colors from the theme: the tile,
 // the big shapes, details on them, the bright tone, and ink on the bright tone.
-function palette(state) {
+function tone(state) {
     const [r, g, b] = state.accent ?? hex(0x3584e4);
     const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
     const hue = d === 0 ? 0 : 60 * (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4);
     const k = d === 0 ? 0 : Math.min(1, d / (1 - Math.abs(2 * l - 1)) / 0.7);
+    return {hue, k};
+}
+
+function palette(state) {
+    const {hue, k} = tone(state);
     return state.dark
         ? {bg: hsl(hue, 0.19 * k, 0.09), deep: hsl(hue, 0.42 * k, 0.34), mid: hsl(hue, 0.48 * k, 0.6),
             hi: hsl(hue, k, 0.88), ink: hsl(hue, 0.48 * k, 0.22)}

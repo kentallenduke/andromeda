@@ -12,12 +12,56 @@ Dynamic Color sheet always carries the gray-text rules for glass; without the gl
 ## The switch
 - Key `frosted-glass-enabled`, type `b`, default `false`, summary "Frosted glass on menus, panels and the taskbar".
   `popup-blur-enabled` keeps its meaning (lock screen, login screen, overview) and isn't touched.
-- Row on **Appearance**, in a group of its own without a title, right after the Dark theme group, with `_switch()`: title "Frosted glass",
+- **Replaced by the tiles in "Finding it" (2026-12-17):** Row on **Appearance**, in a group of its own without a title, right after the Dark theme group, with `_switch()`: title "Frosted glass",
   subtitle "Menus, panels and the taskbar blur what's behind them".
 - `lib/settingsIndex.js`: id `frosted-glass`, page `appearance`, `kind: 'switch'`, same texts; keywords `blur`, `transparent`,
   `translucent`, `glass`, `blur my shell`.
 - Reset all settings resets it like any other row.
 - It takes effect at once, also while a menu, the drawer or a banner is open. Nothing needs a sign-out.
+
+## Finding it (2026-12-17, for v52)
+User: "do you think frosted glass should be enabled by default? If not, how do we make it more discoverable by users?" It stays **off by
+default**: Solid is the Googlebook look, glass costs some GPU work, and it is already solid in Power Saver and high contrast. From the
+mockups (https://claude.ai/artifact/EGBwvwBkfg7PYE1NyZvQoN) the user chose Setup A with Quick Settings as the picture: "do it for v52".
+The key, its default and everything that draws glass stay the same; someone who already turned it on keeps it.
+
+**Pictures.** `data/previews/{settings,setup}-{light,dark}-{solid,glass}.jpg`: the real Quick Settings panel over Prism, drawn with the
+Balanced clear values. Settings pictures are 1096x592, setup pictures 906x288 (302:96, the tile's shape). They are in the repo because
+they show shipped UI; the wallpapers themselves still don't ship.
+
+**Appearance page** (`lib/prefsSurfacePicker.js`). The first group on the page, "Menus and panels", described as "Frosted glass blurs what's
+behind menus, panels and the taskbar. / Everything stays solid while Power Saver is on." (two lines). Two equal tiles, 12 px apart:
+**Solid** and **Frosted glass**.
+- Tile: grouped `Gtk.ToggleButton`, padding 10/10/8, radius 18; picture 140 px high, cover, radius 10; label 8 px below.
+  Checked: 2 px inset accent line on a 12% accent fill.
+- Both tiles follow the key (read-only bindings, Solid inverted), so Reset all, setup and other windows move the selection.
+  Only a click writes the key; a two-way binding would save `false` again right after Reset all.
+- The pictures follow the app's light or dark style at once.
+- The tiles sit in an `Adw.PreferencesRow` with title "Frosted glass" and name `frosted-glass`, without the list card behind it. Search and
+  `appearance/frosted-glass` (the Blur my Shell notice's **Open Settings**) land on it. The search entry keeps its texts and its switch.
+
+**Setup** (spec 29, "Choose a look"). Under Light / Dark / Auto: the heading "Menus and panels" (14 px, 600), 8 px, then the same two tiles
+(gap 12, padding 10, radius 18, picture 96 px high, radius 10). The Light / Dark / Auto pictures go from 112 to 72 px high, so the page
+still fits in the 480 px body without scrolling. Solid is selected unless the key is already on.
+- A pick writes the key at once, like the Look does. Nothing is added to `setup-choices`: the key is the only state.
+- The pictures follow the Light or Dark choice. They are set inline with absolute paths: Dynamic Color loads a copy of `stylesheet.css` from
+  its own folder, where a relative `url()` finds nothing.
+- The Ready row "Look" says both, for example "Auto · Solid".
+
+**What's New** (spec 113). An item in `lib/whatsNew.js` may have `prefs: '<page>/<row id>'`, which adds an **Open Settings** button that opens
+Settings there. It shows only for the newest installed release, never in an update's notes: that setting may not exist yet.
+v52 uses it to introduce Frosted glass again, since the v46 entry is gone from the list. The item for the v52 release entry:
+
+    {
+        title: 'Choose Solid or Frosted glass',
+        subtitle: "Frosted glass blurs what's behind menus, panels and the taskbar. Pick it at the top of Settings > Appearance",
+        icon: 'andromeda-palette-symbolic',
+        prefs: 'appearance/frosted-glass',
+    },
+
+**Checks.** `tools/settings-index-test.js` (group order, both bindings, light and dark pictures, shipped files), `tools/setup-test.js` (selection,
+both picks, Ready text), `tools/tips-catalog-test.js` (a `prefs` target exists), probe step `setupFirstRun` (Solid by default, tiles share the
+width, the page doesn't scroll, both picks).
 
 ## Blur my Shell
 The extension guard keeps Blur my Shell off (spec 77). People who have it are told about this switch.
@@ -62,7 +106,14 @@ Draw order inside one masked draw: blurred backdrop, luminance curve, tint, edge
   - light: if `L < 140`, `n = 140 - 50 * (1 - exp(-(140 - L) / 50))`, `rgb += (255 - rgb) * (n - L) / (255 - L)`
 - Light or dark follows the luminance of the surface's own color, not the global theme.
 - The taskbar has no edge. Every other surface has one.
-- Tiles, cards, buttons and list rows inside a surface stay exactly as opaque as today.
+- Tiles, cards, buttons and list rows inside a surface stay exactly as opaque as today. The textless plates under a collapsed phone
+  section are translucent (spec 39 J), so they fade into the glass.
+- Selected rows (user, 2026-12-16: "do you think the selection looks a little weird?"; it read as a dark slab on the glass). In the desktop
+  menu, app menus, the taskbar's own menu and the window menu, while glass is drawn, a row's fill is a wash over the glass instead of
+  `surfaceVariant`, and the arrow buttons (New, Home settings, Shortcuts) stay on the hover wash (they have no pressed color, as before).
+  Hover, keyboard focus and arrow buttons: white 10% in dark, black 8% in light. Pressed: white 16%, black 12%. Row shapes, the focus ring,
+  the window menu's selected buttons and Empty Trash keep today's look, and with glass off nothing changes. A desktop icon's menu has no
+  glass, so its rows stay solid.
 - The soft shadow keeps its values and becomes a ring (`hasBlur()` in `lib/softShadow.js`), so it doesn't show through.
 - Gray text: while glass is drawn, `ink.textVariant` in `features/dynamicColor.js` is mixed 70% of the way from its usual color toward
   `ink.text`. Over the worst of six test wallpapers the usual gray reached only 3.3:1. With Dynamic Color off, `frosted-glass.css` carries the
@@ -71,7 +122,36 @@ Draw order inside one masked draw: blurred backdrop, luminance curve, tint, edge
 ## Surfaces
 Plain and grouped popup menus, the window menu, app menus, the two-card desktop menu; every top bar panel (Quick Settings and its detail
 pages, calendar, notifications, clipboard, Stash, Focus, overflow, tray, keyboard); the taskbar's desk menu; heads-up banners; the volume and
-brightness pop-ups; the app drawer; the taskbar. User session only.
+brightness pop-ups; the app drawer; the taskbar. Everything that shows on the lock screen too (Quick Settings, the volume pop-up) stays glass there (Rev 3).
+
+*Rev 2 (2026-12-16, user reports "Quick insert doesn't have blurUI when blur is turned on", "same with phone link", "also same with
+ctrl + alt + arrows", "and window preview's frame"):* also Drop-in (Quick Insert) with its More menu, the Phone Link panel, the desk
+switch pop-up (Ctrl+Alt+arrows) and the taskbar's window previews. The desk cards and the window thumbnails inside them stay opaque.
+
+*Rev 3 (2026-12-16, user: "The lock screen also doesn't get frosted blur. Fix this"):* the feature also runs in `unlock-dialog`, so locking no
+longer turns the glass off, and the lock screen's notification cards are glass. This reverses 07 Rev 31 while Frosted glass is on; with it off
+the cards keep their opaque fill. Media cards stay album art, the password card keeps its wallpaper blur (`popup-blur-enabled`), and the
+login screen stays as it is. The gray text mixes 70% from `onSurfaceVariant` toward `onSurface`. A fullscreen window behind the lock screen
+doesn't make it solid.
+
+*Rev 4 (2026-12-16, user: "frosted glass should also apply to glint"):* also Glint's hint pill, its prompt card, the suggestion chips and the
+setup card. The blur shows Glint's own layers below them: the frozen capture, its dimming, the selection ring and the card's shadow. The chips
+keep their border and have no glass edge. Gray text is mixed 70% from `onSurfaceVariant` toward `onSurface`; Glint's neutral theme mixes its own
+grays (#D6D6D6 dark, #323232 light). Thumbnails, the checked microphone and the setup card's controls stay opaque.
+
+*Rev 6 (2026-12-17, user: "when frosted glass is turned on, the corners don't change opaque like the taskbar when a window is split" and
+"when clicking on the edit quick settings button, the quick settings goes opaque for a second before turning into frosted glass"):*
+- The small corner pieces between a tiled window and the taskbar always look like the bar. They copied its own fill, which is transparent on
+  glass, so bare wallpaper showed. The taskbar's glass now draws them too (`notches`, from the same capture and in the same tint), reaching
+  one logical px under the bar so no seam shows. When the bar turns solid, or glass again, they fade with it.
+- Panels (`PANEL_CLASSES`) capture their monitor's height, as banners do. Quick Settings grows for 350 ms into its edit page, and
+  each height on the way needed its own capture, so those frames were solid.
+
+*Rev 7 (2026-12-17, the known limit of Rev 6):*
+- While desks slide, the corner pieces are copies that move with each desk, above its window. They take the bar's own fill, so on a glass
+  taskbar they showed bare wallpaper until the slide ended. The bar's glass now draws those pieces too, at the place where their desk is in
+  that frame (`slidingCorners()` in `features/windowTiling.js`, `slidingNotch()` in `lib/taskbarGeometry.js`), from the blur it already has.
+- A piece is cut where its bar ends, so it never shows on the next monitor, and left out where a higher window of its desk, or a window shown on all desks, covers it.
 
 They stay solid, with today's exact colors, when any of these is true:
 - Power Saver is on (`lib/powerSaver.js`), or Shell's high contrast setting is on (`St.Settings` `high-contrast`).
@@ -82,11 +162,11 @@ They stay solid, with today's exact colors, when any of these is true:
 - There is no valid backdrop yet, or the view doesn't blend in sRGB primaries with gamma 2.2 (Mutter does on normal
   and HDR monitors, not with the native wide-gamut color mode). A failure must look like today's solid surface, never see-through.
 
-Not covered: the Phone Link, Quick Share and update panels, which aren't menus, cards in the notification list, menus added by other extensions, the keyboard accent popup, tooltips, window previews, Glint and
-Quick Insert, and the media pill, whose whole card is album art. Those keep today's look.
+Not covered: the Quick Share and update panels, cards in the notification list, menus added by other extensions, the keyboard accent popup,
+tooltips, Drop-in's skin tone row, the Alt+Tab switcher, Glint's answer window (an app window), Dictation's pill, and the media pill, whose whole card is album art. Those keep today's look.
 
 ## How it is drawn
-New `lib/glass.js` (effect, capture, pool) and `features/frostedGlass.js` (registry, sheet, conditions; in `FEATURES` with modes `['user']`).
+New `lib/glass.js` (effect, capture, pool) and `features/frostedGlass.js` (registry, sheet, conditions; in `FEATURES` with modes `['user', 'unlock-dialog']`).
 The old `lib/roundedBlur.js` is the starting point: `git show 0fde6cab3^:lib/roundedBlur.js`.
 
 ### Host and sources
@@ -104,8 +184,20 @@ texture when only something below it changed, which is why a video behind the No
 | Banner | `Main.messageTray._bannerBin` | the banner |
 | Drawer | `_sheetMotion` | `_panel` |
 | Taskbar | `_background` | `_surface` |
+| Drop-in | `_surfaces` | `_sheet` |
+| Phone Link | `PhonePanel.actor` | itself |
+| Desk switch pop-up | the monitor-sized pop-up, which fades | its `_list` |
+| Window previews | `TaskbarPreviews` | itself |
+| Lock screen cards | the notification list's scroll view | every card |
+| Glint's hint | the hint's slot | `_hintSurface` |
+| Glint's prompt card | the card, anchored to `_prompt` | itself |
+| Glint's chips | `_chips`, anchored to `_prompt` | every chip |
+| Glint's setup card | the card | itself |
 
 - Quick Settings detail pages have no fill of their own: they sit on the panel's glass. Their gray text gets the stronger color too, and the 75% subtitles are fully opaque on glass.
+- Phone Link and the desk switch pop-up get the same flatten for their grouped fade, which their own redirect did before.
+- With glass on, a window preview that moves to a taskbar on another monitor opens there afresh instead of sliding across: a capture belongs
+  to one monitor, and it's taken again there. With glass off it slides across as before.
 - A BoxPointer always paints offscreen. While glass is on, its `offscreen_redirect` is 0 and the effects are [glass, flatten], where flatten is
   an empty `Clutter.OffscreenEffect` subclass like `SoftShadowFlatten`. The previous redirect value is saved and restored, not assumed.
 - On the OSD, where host and source are one actor, the soft shadow is re-added after the glass so it isn't captured.
@@ -117,6 +209,9 @@ texture when only something below it changed, which is why a video behind the No
   !important; }`, which the feature loads when glass turns on and unloads when it turns off. `hasBlur()` also tests this class.
 - The class is added when the surface is registered and stays while it is closed. Adding it restyles the whole menu, which cost two slow
   frames in the first opening. Until there is a backdrop the glass paints the same solid color itself.
+- When the taskbar turns solid, its own color fades in from transparent over 200 ms (`transition-duration`). The glass keeps painting under
+  it until that is done (the theme node's duration plus 500 ms, as a busy Shell can start the fade late), and only then drops its capture. Otherwise the bar is see-through
+  during the fade, which looks like a flash when a window is maximized (user, 2026-12-16).
 - The tint is the color the source would have without the class, read from a theme node built without it, recomputed on the source's
   `style-changed`. That follows theme and wallpaper changes while a menu is open. If that can't work, export the role colors from
   `features/dynamicColor.js` instead.
@@ -124,13 +219,26 @@ texture when only something below it changed, which is why a video behind the No
 ### Capture and redraw
 - Keep from the old effect: damaged rectangles only, blitted into a persistent capture; the fractional-scale inset; state per view, dropped on
   the view's `destroy`; the dual Kawase passes with shared snippets and the valid-extent clamp; the margin; the warm-up from idle.
+- Surfaces that grow or move while open capture more than their own rectangle (`captureBounds`), so no frame falls back to the solid color:
+  the lock screen half the monitor around its column, Drop-in and Phone Link the work area's height, the window previews the monitor's length along the bar.
+  *Rev 5 (user, 2026-12-16: "when expanding notification (ie phone link), the notification bubble loses its glass for a second"):* banners
+  capture the primary monitor's height. Before, every height on the way needed its own capture, so most frames of the expansion were solid.
+- Glint's hint follows the pointer, and its card and chips grow and move. `roamingBounds()` in `lib/glassMath.js` captures 160 logical px more on
+  every side and picks a new area only when the surface comes within 80 px of the edge, so the last blur still covers it while the new one fills.
+- The lock screen's list scrolls, and its clip sits below the host. `clip` gives the glass the same rectangle.
 - The capture covers the sources' settled stage rectangle plus the margin. It ignores the host's own animation transform (and, for the
-  taskbar, the bar's). Reveals, menu scale, the drawer slide and auto-hide never change its key.
+  taskbar, the bar's).
+- *Rev 2 (user: "the app drawer blur is not dynamic", "the background doesn't update"):* the draw samples that capture at the surface's
+  place in the current frame, so the backdrop stays still behind a sliding or scaling surface instead of travelling with it. Banners
+  keep the settled place: they slide in from outside their capture.
 - Refill with `Main.uiGroup.queue_redraw_with_clip(captureRect)`; on the stage itself Mutter drops it. Never call `global.stage.queue_redraw()` or queue a redraw on the host.
 - When a paint copied nothing, skip the blur passes and draw the last result.
 - Take view, framebuffer and scale from the tracker in `lib/softShadow.js`; test `paintsRedirected(host)` before asking the paint context for
   its framebuffer (GJS keeps a wrapped framebuffer alive until collection). Cache the paint nodes per view and mask key.
-- Capture sizes are rounded up to 64 px. When a host unmaps, its textures go to a pool that keeps one idle chain; disabling drops all.
+- Capture sizes are rounded up to 64 px. When a host unmaps, its textures go to the idle pool. Disabling drops all the chains.
+  **Rev — v56.** Near the edge of a 1366×768 display, a subpixel change in the drawer app menu's bounds can put its clipped capture in
+  the next texture bucket. The pool now keeps four recent size and filter combinations. A chain goes back when a resize finishes refilling
+  or the host unmaps, so the menu can reuse both sizes with the same capture rectangles and blur settings.
 - Screenshots and clone paints don't capture. They draw the last blurred result, or solid when there is none.
 - It never calls `disable_unredirect()` and never captures on a monitor in fullscreen. An effect on a hidden surface there costs nothing.
 
@@ -155,13 +263,37 @@ Probe steps `frostedGlass*`, in `tools/probe/coverage.json` with the feature fil
 2. Glass counters stay 0 over 2 s idle. With a window behind flashing at 10 Hz, the passes run and the content isn't rendered again.
 3. Off: no effect, class or sheet, the BoxPointer redirect is stock's, and the screenshot equals the baseline; also after on and off with a panel open.
 4. During a reveal the mask rectangle equals RevealClip's on every frame. Frame and texture budgets above.
-5. An app menu over the open drawer has no see-through pixel.
+5. An app menu over the open drawer has no see-through pixel. A hovered row in the desktop, app and window menus is see-through on glass
+   and solid with the switch off.
 6. Taskbar: maximize gives exactly today's color, unmaximize and a desk switch give glass, auto-hide never shows a see-through frame.
 7. Dark to light with the calendar open: tint and edge follow.
 8. A screenshot with Quick Settings open matches the screen.
+9. Over a maximized window that changes color at 10 Hz, Quick Settings, the drawer and the Rev 2 surfaces keep rerunning the blur and
+   change color on screen.
+10. With the drawer shifted a quarter of its height, a fixed screen pixel keeps its color.
+11. Locking and unlocking keep the renderer, and Quick Settings is glass while locked. The lock screen's cards join and leave the one glass
+   layer, and scrolled cards paint nothing outside their list.
+
+12. `glintGlass`: Glint's surfaces turn to glass and back while open, the hint stays glass on every frame while it moves, new chips and a
+   growing card keep the glass, and closing leaves nothing registered.
+13. `bannerGlass`: a banner keeps the glass on every frame while it expands and collapses, and reuses its textures.
+14. `panelGlass`: Quick Settings keeps the glass on every frame into and out of its edit page. `frostedGlass` compares the corner piece
+   with the taskbar, glass and solid.
+15. `glassSlide`: with a lone tiled window on either side, the sliding corner piece matches the glass taskbar below it at three points of the
+   slide, every frame of a real desk switch has it, and it leaves nothing behind. The log shows the glass paint time with and without it.
 
 ## Known limits
+- If the pointer jumps more than 80 logical px in one frame, Glint's hint can be solid for a frame.
+- While a flattened surface fades in or out, its glass fades under its content, so it shows faintly through cards that are opaque at rest.
 - If drawing the glass ever fails, the surface can be see-through for one frame before its solid color is back.
 - Something that changes beside a surface but not under it shows in the blur at the next repaint under the surface.
+- Turning Frosted glass off next to a lone tiled window, or restoring a window within 200 ms of minimizing it, can leave the taskbar's corner
+  piece out of step with the bar for the length of one fade.
+- While a touchpad swipe between desks is held still, something that moves right at a sliding corner piece, such as a video, can hide the
+  piece until the fingers move again.
+- When a desk switch turns the taskbar solid or back to glass, the sliding corner pieces change at once while the bar takes its 200 ms fade.
 - With one monitor above the other, the upper one's auto-hiding bottom taskbar can slide over the lower one without its fill until the slide ends.
+- In the frosted glass probe, the bottom taskbar's auto-hide can time out before the bar unmaps. The effect keeps its view while the bar is mapped.
 - A menu that another extension puts in place of a stock panel button's own menu (`setMenu()`) can still get glass.
+- If an administrator locks `frosted-glass-enabled` with dconf, clicking a tile selects it although the setting doesn't change (Settings and setup).
+- On a small screen (1366x768) with Large Text, setup's "Choose a look" page scrolls a little.

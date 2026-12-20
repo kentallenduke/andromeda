@@ -63,8 +63,7 @@ export class NudgesFeature {
         }, 'changed::tips-used', () => {
             if (this._settings.get_strv('tips-used').includes(this._cardId))
                 this._card?.hide();
-        }, 'changed::taskbar-position', () => this._card?.hide(),
-        'changed::taskbar-enabled', () => this._card?.hide(), this);
+        }, 'changed::taskbar-position', () => this._card?.hide(), this);
         for (const [id, key] of FEATURE_KEYS) {
             this._settings.connectObject(`changed::${key}`, () => {
                 if (this._cardId === id && !this._settings.get_boolean(key))

@@ -1501,3 +1501,131 @@ Typing in the drawer also finds windows you already have open, on any desk.
 - `lib/windowSearch.js` (pure) with a host test: folding, every-word rule, order, cap, exclusions, desk label choice.
 - Probe `drawerWindows`: windows on 3 desks, one minimized; searching a title shows the row and its desk pill; activating it switches desk and focuses the window; closing
   a window removes its row; an app-prefix query keeps the app as the Enter target; Large Text keeps the pill whole; right-to-left puts it on the left.
+
+## Rev — Switching desks closes the drawer with its motion (user, 2026-12-16)
+> opening the app drawer and then swiping to change virtual desks causes the app drawer to vanish. This should just close the app drawer
+
+- A desk switch while the drawer is open (touchpad swipe, also one that returns to the same desk, or a keyboard shortcut) closes the drawer with its
+  normal 250 ms close while the desks slide below it. Before, the switch's own modal grab revoked the drawer's and the sheet disappeared in one frame.
+- A flick that ends before the drawer reacts closes it too. With animations off, a switch closes the drawer at once.
+- Any other foreign grab still closes the drawer at once.
+- Probe `drawerDeskSwitch`: a swipe, a canceled swipe, a flick and Super+Page Down each paint partial close frames, then leave no grab behind;
+  Super+Page Down with animations off closes the drawer without them.
+- Known limits, each needing a second action within about 300 ms: a drawer reopened while a released swipe still settles stays open if a shortcut then
+  switches desks again; a system dialog that opens in that same moment closes it with the motion instead of at once; and a sheet let go partway through
+  a drag still disappears at once if the desk changes before it settles.
+
+## Rev — Swiping up to the overview closes the drawer with its motion (user, 2026-12-16)
+> when the app drawer is open, three finger swipe [up] should close the app drawer using the standard animation, instead of cutting out
+
+- When the overview starts showing while the drawer is open (touchpad swipe up, hot corner, Activities), the drawer closes with its normal 250 ms close above
+  the overview, which keeps following the fingers. Before, the sheet disappeared in one frame.
+- A sheet that is already closing finishes its motion. One held partway through its own drag, or still settling from it, disappears at once as before.
+- Unchanged: with animations off or reduced the drawer closes at once, and so does a drawer opened over the overview when the overview hides (Rev 26).
+- Probe `drawerDeskSwitch` covers a paced swipe up and a flick.
+- Known limit, as in every animated close: a click on the sheet in the 250 ms while it slides away still reaches the drawer, not the overview below it.
+
+## Rev — Touch flings the list; no handle (user, 2026-12-16)
+> The app drawer doesn't react to finger flinging. Fix this. Also, remove the app drawer handle at the top
+
+- **Cause:** on a touchscreen St's own `StScrollView pan` moves the list with the finger but drops the speed on lift. The 2026-12-06 Rev
+  flings only two-finger touchpad scrolls.
+- **Touch fling:** lifting a moving finger flings the grid, the search results and an open folder with the same Android spline, limits
+  (50 to 8000 logical px/s), 100 ms velocity window and 40 ms lift pause as the touchpad. Motion before St recognizes the pan counts
+  too, but only from the one finger that starts it. Touch and touchpad keep separate speeds. St still does the 1:1 panning.
+  A mouse drag never flings, and with animations off nothing does.
+- **Stopping it:** a touch on the coasting list stops it. That touch opens nothing (no app, no menu) and lifts no icon, but it can pan and fling again. The
+  next tap works as usual. A pan also stops a running wheel ease.
+- **Handle:** the 32 x 4 pill of Rev 21 is gone, with its light, dark and dynamic colors. The spacing doesn't change, and the strip above the
+  search pill still closes the drawer when dragged down by mouse or touch.
+- Probe `drawerWheelScroll` gets a virtual touchscreen part on app icons: coast after a flick, a three-event flick, no coast after a pause, a flick after resting, a tap and a hold
+  that stops the list without opening an app, a second flick, and a normal tap. Holds at s1, s1667, s2.
+
+## Rev — No shortcut opens GNOME's app grid (user, 2026-12-16)
+> block shift + a or any keyboard shortcut that opens the stock GNOME app drawer
+
+Read as Super+A, GNOME's "Show all apps" shortcut. Replaces "Super+A keeps its current behavior" (spec 12, part 6) while the drawer is on.
+- **Super+A**, or whatever the user set "Show all apps" to, does nothing: on the desktop, in the overview and with the drawer open.
+- **Super+Alt+Up** still goes from the desktop to the window picker. It stops there, also when pressed twice quickly.
+- **Ctrl+Alt+Tab** in the overview no longer lists Apps, which opened the grid.
+- Super still opens the drawer. With the drawer or the taskbar off, all three work as in GNOME again. No setting.
+- Probe `drawerBlocksAppGrid`: real key presses for both shortcuts, then the same presses with the drawer off reach the grid.
+- Not keyboard, so unchanged: the D-Bus call `ShowApplications`.
+- Known limits: another extension's own handler for these two shortcuts becomes GNOME's when the drawer turns off; and a Ctrl+Alt+Tab switcher
+  held open while the drawer is being turned on still lists Apps that one time.
+
+## Rev — The drawer is always on and GNOME's app grid is emptied (user, 2026-12-16)
+> Would it be possible to tear down the entire GNOME app drawer?
+> Andromeda drawer should be permanently on if andromeda is enabled. Also yes
+
+Replaces the 2026-11-04 Rev ("the drawer needs both switches") and extends "No shortcut opens GNOME's app grid" above. The grid's actor stays: stock
+`ControlsManager` and its layout allocate, ease and focus `controls._appDisplay` directly, and `appDisplay.js` is shared with the dash and app search.
+
+### Part 1: the drawer and the taskbar have no off state
+- **Nothing reads `app-drawer-enabled` or `taskbar-enabled` anymore**, so a `false` saved by an older version stops counting. The taskbar is included because the
+  drawer opens from it, stacks against it and gets `setLauncherHandler` from it. Neither has had a preferences row since 2026-11.
+- **Both keys stay in the schema**, default `true`, summary "No longer used: the app drawer is always on" (taskbar likewise). Reading a key that is missing from the
+  schema aborts the process, and after an update the old code keeps running in the Shell until the next sign-in. Nothing writes or resets them.
+- `extension.js`: `_featureKey` returns null for `app-drawer`, `taskbar` and `quick-switch`; `_wantsFeature` drops its drawer-needs-taskbar line.
+- Readers treat both as true and lose the off branch and the `changed::` handler: `desksOverview.js` (`_taskbarEnabled`, `_drawerEnabled`, `_useGnomeSearch`,
+  `_gnomeSearchActive`, the stock-dock layout), `desksWindows.js`, `deskLabel.js`, `deskSwitcher.js`, `desktop.js`, `nudges.js`, `osd.js`, `rambler.js`,
+  `screenCaptureShelf.js`, `taskbar.js`, `stockAppGrid.js`, `lib/tipsCatalog.js`. Behavior with both on does not change at all.
+- `taskbar.js`: `_stockLauncher` goes. Until the drawer has set its handler, a launcher click does nothing.
+- If the drawer fails to start, `stockAppGrid.js` gives the Apps button a handler that opens and closes GNOME's restored grid. The taskbar hides GNOME's dock, so
+  the button is the only visible way to it. A drawer that starts later replaces the handler.
+  Known limit: a click while that grid is still closing reopens the window picker instead; the next click opens the grid.
+- `stockAppGrid.js` keeps its undo, used by `disable()` and when the drawer fails to start, and its retry on unlock.
+- `_gesturePickerOnly` stays: a swipe that begins above the picker still uses stock's path.
+- Spec 12's stock-dock rules (2026-11-04) end with this. README "Simpler preferences" moves both keys to a "no longer read" line.
+- **Tests.** Steps about cleanup keep their checks through one probe helper that makes `_wantsFeature` answer false for a feature, runs `_syncFeatures(true)`, and puts it
+  back in `finally`. Checks of the stock dock, GNOME search in the overview and the drawer-off half of `drawerBlocksAppGrid` go with the behavior. Lines that only
+  set `true` go. `tools/nested.sh` and `tools/probe/runprobe.sh` stop writing the keys.
+- Checks: the extension starts with both keys saved `false` and still has the taskbar, the drawer and an empty stock grid; changing either key while running does nothing.
+
+### Part 2: `features/stockAppGrid.js`
+Feature `stock-app-grid`, no key, modes `user` and `unlock-dialog`, so locking doesn't rebuild the grid. Its registry entry comes **before** `desks`: that
+feature saves and restores `gestureBegin` and is off while locked, so it has to wrap this one, not the reverse.
+
+`enable()`, with `grid = Main.overview._overview.controls._appDisplay`:
+1. **Save guard first.** Own property `grid._savePages = () => {}`. Stock writes `app-picker-layout` from it, so an emptied grid could otherwise overwrite the
+   user's GNOME layout. Andromeda never writes `app-picker-layout` or `org.gnome.desktop.app-folders`.
+2. **Empty.** Own property `grid._loadApps`, which sets `_folderIcons = []` and `_appInfoList = []` and returns `[]`. Then one `grid._redisplay()`: stock's own path
+   removes and destroys every icon and folder. Later refreshes (app installed, favorites, parental controls, folder settings) all reach `_loadApps` and
+   find nothing to do.
+3. **Startup.** `lib/desktopStartup.js` keeps queueing the grid's deferred work; it does nothing when this feature got there first.
+4. **Every way in.**
+   - The shortcut and Ctrl+Alt+Tab block moves here from `appDrawer.js`, unchanged.
+   - `Main.overview.show(APP_GRID)`, which `showApps()`, `selectApp()` and the D-Bus calls `ShowApplications` and `FocusApp` use, opens the Andromeda drawer on the
+     current monitor instead. Own properties on `Main.overview` for `show` and `selectApp`; any other state resolves the prototype's `show` at call time, as
+     `lib/touchSwipe.js` does for `hide`, because desks patches the prototype. While locked it does nothing.
+   - `controls.gestureBegin` hands stock a tracker whose `confirmSwipe` drops the snap point 2, so swipes stop at the picker with desks off too.
+5. **If the drawer fails.** When `featureReady('app-drawer')` rejects because the drawer couldn't start, undo everything here, so the user still has an app list.
+   A rejection because the extension is being disabled needs nothing.
+
+`disable()`: remove the own properties, put back the handlers, the Ctrl+Alt+Tab entry and `gestureBegin`, then `Main.queueDeferredWork(grid._redisplayWorkId)`.
+Stock rebuilds the grid when it is next shown or within 20 s, from the untouched saved layout. No rebuild inside `disable()`, which also runs at sign-out.
+
+Known limits, each needing the drawer to start at that very moment: a GNOME folder being renamed while Andromeda is turned on can lose that rename; a D-Bus request
+for the app list is dropped while the drawer is still loading; with desks off, a swipe begun before can settle on the empty grid.
+
+### What it saves
+Measured 2026-12-16 in a headless shell at 1.667, two runs, malloc in use after three GCs, 16 visible apps:
+- Memory: about **1.3 MB** (166.0 MB full, 164.7 MB empty), roughly 80 KB an app. The user's desktop has 108 visible apps, so about 8 to 9 MB if it scales evenly
+  (not measured). Emptying a grid that was already built frees heap but doesn't shrink the process; emptying it before its first build avoids it.
+- Time: a full build took 10 to 13 ms and a refresh with nothing new 5 ms. Stock refreshes at once, not deferred, on every favorites change, so pinning an
+  app to the taskbar pays for it each time; more with more apps.
+- So the reason to do it is closing the second app list for good; the savings are a small extra.
+
+### Checks
+- Host test: registry order (`stock-app-grid` before `desks`), and no file outside the schema names either key.
+- Probe `stockAppGrid`, scales 1, 1.667 and 2:
+  - the grid has 0 items and 0 folders after startup, after a lock and unlock, and after a favorites change and an `installed-changed`;
+  - a saved two-page `app-picker-layout` and a folder are byte-identical after all of that and after disabling the extension;
+  - `showApps()`, `selectApp()` and both D-Bus handlers open the drawer and the overview state never passes 1;
+  - a long three-finger swipe up stops at the picker, with desks on and off, and again after a lock;
+  - disabling the extension brings back the same item and folder count, in the saved order, and Super+A opens the grid; enabling empties it again.
+- `drawerBlocksAppGrid` keeps its blocked half; the extension-off check above covers the rest.
+- No new CRITICAL or JS ERROR across three disable and enable rounds.
+
+### Order and size
+Part 2 first: it is small and stands alone. Part 1 is mostly deletion, but it touches about ten features and some 25 probe steps, so it gets its own branch and a full sweep.

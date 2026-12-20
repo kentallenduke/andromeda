@@ -1045,10 +1045,11 @@ function run(browser) {
         if (stopped || closing)
             return;
         const {provider, url, request} = entry;
+        const openOnly = request.openOnly || request.signIn;
         let record = records.get(provider);
         opening++;
         try {
-            if (record?.pending && !request.signIn) {
+            if (record?.pending && !openOnly) {
                 // A queued send to the same page must not cancel the previous PNG.
                 await record.pending.done;
                 if (stopped || closing)
@@ -1076,7 +1077,7 @@ function run(browser) {
                 startIcon(record, url);
                 updateTitlePoll();
             }
-            if (request.signIn) {
+            if (openOnly) {
                 request.delivered = true;
                 print(JSON.stringify({stage: 'opened', handoff: request.handoff, provider}));
                 request.resolveDone();
@@ -1136,12 +1137,13 @@ function run(browser) {
                 }
                 const message = JSON.parse(line);
                 const url = requestUrl(message);
-                if (PROVIDERS[message.provider] && (message.signIn === true ||
+                const openOnly = message.signIn === true || message.openOnly === true;
+                if (PROVIDERS[message.provider] && (openOnly ||
                     typeof message.text === 'string' && Array.isArray(message.images)) &&
                     url && !stopped && !closing) {
                     const request = {id: ++requestSerial, handoff: message.handoff, delivered: false,
-                        signIn: message.signIn === true,
-                        generation: 0, text: message.text, paths: message.signIn === true ? [] : message.images,
+                        openOnly,
+                        generation: 0, text: message.text, paths: openOnly ? [] : message.images,
                         escaped: new Set(), drops: new Map(),
                         size: Number.isInteger(message.placement?.width) && message.placement.width > 0 &&
                             Number.isInteger(message.placement?.height) && message.placement.height > 0

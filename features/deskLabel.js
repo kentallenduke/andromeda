@@ -99,7 +99,6 @@ export class DeskLabelFeature {
         Main.panel.menuManager.addMenu(menu);
         // Run after stock updates the panel for the session.
         Main.sessionMode.connectObject('updated', () => this._queueUpdate(), this);
-        this._settings.connectObject('changed::taskbar-enabled', () => this._queueUpdate(), this);
         Main.layoutManager.connectObject('monitors-changed', () => this._queueUpdate(), this);
         this._update();
     }
@@ -223,7 +222,7 @@ export class DeskLabelFeature {
     }
 
     openMenuFrom(anchorActor, monitorIndex) {
-        if (!this._enabled || !this._settings.get_boolean('taskbar-enabled'))
+        if (!this._enabled)
             return;
         if (this.menuOpen) {
             this._panel.menu.close();
@@ -278,16 +277,10 @@ export class DeskLabelFeature {
     }
 
     _update() {
-        if (this._settings.get_boolean('taskbar-enabled')) {
-            if (this._activities.visible) {
-                Main.panel.statusArea.activities.menu.close({animate: false});
-                this._activities.hide();
-                this._hidActivities = true;
-            }
-        } else {
-            this._taskbarAnchor.reset();
-            if (this._hidActivities)
-                this._restoreActivities();
+        if (this._activities.visible) {
+            Main.panel.statusArea.activities.menu.close({animate: false});
+            this._activities.hide();
+            this._hidActivities = true;
         }
         const taskbarAnchor = this._taskbarAnchor?.anchor;
         // Let a closing menu fade at its stored position until PopupAnchor releases the anchor.
@@ -478,7 +471,6 @@ export class DeskLabelFeature {
         this._tooltip = null;
         Main.sessionMode.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
-        this._settings.disconnectObject(this);
         this._menuKeys?.disconnectObject(this);
         this._menuKeys = null;
         this._panel?.menu.disconnectObject(this);

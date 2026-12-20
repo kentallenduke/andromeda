@@ -16,7 +16,6 @@ export async function liveLockscreenProbe(ext, check, {featureReady, poll, probe
     const appearance = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     const changes = [
-        [settings, 'taskbar-enabled', 'set_boolean', true],
         [settings, 'taskbar-always-show', 'set_boolean', true],
         [settings, 'lock-screen-enabled', 'set_boolean', true],
         [settings, 'popup-blur-enabled', 'set_boolean', true],
@@ -37,7 +36,7 @@ export async function liveLockscreenProbe(ext, check, {featureReady, poll, probe
     const unlocked = () => !shield.locked && !shield._dialog && Main.sessionMode.currentMode === 'user';
     const feature = name => extension._features.get(name);
     const minimized = [];
-    let restoreScale, wrapper, child, actor, mapId, modeId;
+    let restoreScale, wrapper, child, pid = 0, actor, mapId, modeId;
     const returnPlayer = () => {
         if (!actor || !global.get_window_actors().includes(actor) || actor.get_parent() !== global.stage)
             return;
@@ -125,6 +124,7 @@ export async function liveLockscreenProbe(ext, check, {featureReady, poll, probe
                 actor = windowActor;
         });
         child = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`, appId]);
+        pid = Number(child.get_identifier());
         await until('fixture window and completed map ease', () =>
             actor?.get_parent() === global.window_group && !Main.wm._mapping.has(actor) &&
             !actor.get_transition('opacity') && !actor.get_transition('scale_x') &&
@@ -190,6 +190,13 @@ export async function liveLockscreenProbe(ext, check, {featureReady, poll, probe
         }
         await restoreScale?.();
         await featureReady(ext);
+        // Last, so a timeout here still leaves the state restored above. clipboardSuperV may retry its
+        // first shortcut press after this step (spec 75 known limit).
+        globalThis._probeLiveLockscreenRan = true;
+        // The hidden player keeps keyboard focus until it is gone, and Super+V does nothing
+        // while it has it; the next step must not start with it still there.
+        if (pid)
+            await until('player fixture exit', () => !global.display.list_all_windows().some(window => window.get_pid() === pid));
     }
     const contents = readShellLogSince(start);
     const errors = shellErrorLines(contents, /CRITICAL|JS ERROR/);

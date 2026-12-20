@@ -22,6 +22,7 @@ import {motionTime} from '../lib/motion.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {setReactiveQuiet} from '../lib/quietReactive.js';
 import {QuietFocusWidget} from '../lib/quietFocus.js';
+import {setCloneHost} from '../lib/windowCorners.js';
 
 const BINDINGS = ['switch-applications', 'switch-applications-backward',
     'switch-windows', 'switch-windows-backward'];
@@ -85,6 +86,7 @@ class WindowThumbnail extends St.Widget {
         if (source) {
             this._clone = new Clutter.Clone({source});
             this.add_child(this._clone);
+            setCloneHost(source, this, 'plain');
         }
         this.add_effect_with_name(`${PREFIX}-clip`, new RoundedClip(16 * scale));
     }

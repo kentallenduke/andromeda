@@ -1,0 +1,67 @@
+{
+  "engine": {
+    "version": "b13418",
+    "x86_64": {
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-ubuntu-vulkan-x64.tar.gz",
+      "sha256": "07d460140ef88c75309d2052c8bf76c85bad5260976e8b1610e94fd4e31cc7f5"
+    },
+    "aarch64": {
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-ubuntu-vulkan-arm64.tar.gz",
+      "sha256": "e3bd32a5bc79d0a83a261792cb663adf41f9b91f7b144ad6a9789ec96753d89b"
+    }
+  },
+  "models": {
+    "qwen3-vl-4b": {
+      "title": "Qwen3-VL 4B",
+      "displaySize": "3.3 GB",
+      "note": "The smallest download, a good start for most computers",
+      "files": {
+        "model.gguf": {
+          "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+          "size": 2497281664,
+          "sha256": "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a"
+        },
+        "mmproj.gguf": {
+          "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266/mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+          "size": 836180256,
+          "sha256": "256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331"
+        }
+      }
+    },
+    "gemma-4-e4b": {
+      "title": "Gemma 4 E4B",
+      "displaySize": "6.1 GB",
+      "note": "Better at requests with several steps, but needs more free memory",
+      "files": {
+        "model.gguf": {
+          "url": "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/resolve/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf",
+          "size": 5154941280,
+          "sha256": "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee"
+        },
+        "mmproj.gguf": {
+          "url": "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/resolve/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B-it-mmproj.gguf",
+          "size": 991552256,
+          "sha256": "7498a37cb619e55f2fcf87eb931f56e99389ed6d432e4c5c66110694c0d65578"
+        }
+      }
+    },
+    "gemma-4-26b": {
+      "title": "Gemma 4 26B A4B",
+      "displaySize": "15.6 GB",
+      "note": "The best answers, but the longest download",
+      "minVram": 20401094656,
+      "files": {
+        "model.gguf": {
+          "url": "https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf/resolve/d1c082be9cf3c8a514acf63b8761f4b41935842e/gemma-4-26B_q4_0-it.gguf",
+          "size": 14439363584,
+          "sha256": "3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d"
+        },
+        "mmproj.gguf": {
+          "url": "https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf/resolve/d1c082be9cf3c8a514acf63b8761f4b41935842e/gemma-4-26B-it-mmproj.gguf",
+          "size": 1194828160,
+          "sha256": "a359953a076b877db30c31dbbb4c6d93b4a6e017ee5db5784247e4d4c0dd4f3b"
+        }
+      }
+    }
+  }
+}

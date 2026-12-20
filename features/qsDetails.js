@@ -1746,6 +1746,20 @@ export class QSDetails {
         }
         const scanOwner = {};
         menu.connectObject('open-state-changed', syncScan, scanOwner);
+        if (client) {
+            // Stock re-sorts the device rows with moveMenuItem() on open and,
+            // since its callback tests the menu argument, on close too. That
+            // emits no add/remove, so move the rounded ends after it; the close
+            // path waits for the signal to return but still beats the next frame.
+            // stock: ui/status/bluetooth.js _reorderDeviceItems
+            const box = item._deviceSection.box;
+            menu.connectObject('open-state-changed', () => {
+                if (menu.isOpen)
+                    this._groupRows(box);
+                else
+                    this._beforeRedraw(() => this._groupRows(box), box);
+            }, scanOwner);
+        }
         animationSettings.connectObject('notify::enable-animations', syncScan,
             'notify::reduced-motion', syncScan, track);
         this._scope(page, [scan], () => {

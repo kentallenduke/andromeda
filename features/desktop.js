@@ -53,7 +53,7 @@ import {BALL_COLORS, BALL_SIZES, ballColor, ballSize} from '../lib/widgets/ballC
 import {applicationsForType, archiveCommand, archiveFormats, desktopCall, deleteTree, openLocationInNewWindow} from '../lib/desktopActions.js';
 import {DesktopDropTarget} from '../lib/desktopDrop.js';
 import {DesktopDragSurface} from '../lib/desktopDragSurface.js';
-import {showClockFaces, showWidgetPicker} from './widgetPicker.js';
+import {showBadgeShapes, showClockFaces, showWidgetPicker} from './widgetPicker.js';
 import {motionTime, easeActor, STANDARD, STANDARD_ACCELERATE, EMPHASIZED_DECELERATE} from '../lib/motion.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 import {quickShareAvailable, shareWithQuickShare} from '../lib/quickShareEntry.js';
@@ -441,7 +441,7 @@ class DesktopItem extends St.Widget {
         this.accessible_name = feature.name(item);
         if (item.type === 'app')
             watchAppIdentity(this, this._content._desktopIcon?._app, ({name}) => this._syncAppName(name));
-        if (['bouncy-ball', 'fly', 'sleepy-cat', 'disk-space', 'now-playing', 'volume-mixer', 'sun', 'moon', 'quick-toggles', 'screenshots', 'clipboard', 'focus'].includes(item.kind)) {
+        if (['bouncy-ball', 'disk-space', 'now-playing', 'volume-mixer', 'sun', 'moon', 'quick-toggles', 'screenshots', 'clipboard', 'focus'].includes(item.kind)) {
             const syncName = () => { this.accessible_name = this._content.accessible_name ?? feature.name(item); };
             this._content.connectObject('notify::accessible-name', syncName, this);
             syncName();
@@ -586,9 +586,7 @@ class DesktopItem extends St.Widget {
             }
             if (item.type === 'widget' && focus && (this._content.entry?.contains(focus) || this._content.containsInput?.(focus)))
                 return Clutter.EVENT_PROPAGATE;
-            if (item.kind === 'sleepy-cat' && [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(key)) {
-                this._content.activateCat();
-            } else if (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter) {
+            if (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter) {
                 // A widget with an app opens it, like a click, without the resize frame.
                 if (!folder && !(item.type === 'widget' && ((!['disk-space', 'system-monitor'].includes(item.kind) && feature.widgetApp(item)) ||
                     this._content.hasCardAction?.())))
@@ -647,8 +645,6 @@ class DesktopItem extends St.Widget {
             feature.toggleSelect(item);
         } else if (state & Clutter.ModifierType.SHIFT_MASK) {
             feature.selectMany([...feature._selected, item]);
-        } else if (item.kind === 'sleepy-cat' && this._content.cardClick(this._pressTarget)) {
-            // The recognized click runs only after DnD has had a chance to cancel it.
         } else if (item.type === 'widget' && ((!['disk-space', 'system-monitor'].includes(item.kind) && feature.widgetApp(item)) ||
             this._content.hasCardAction?.()) && !this._ownControl(this._pressTarget)) {
             feature.open(item, this);
@@ -929,8 +925,7 @@ export class DesktopFeature {
             if (child.has_style_class_name?.('andromeda-taskbar'))
                 this._queueRender();
         }, this);
-        this._settings.connectObject('changed::taskbar-enabled', () => this._queueRender(),
-            'changed::taskbar-always-show', () => this._queueRender(),
+        this._settings.connectObject('changed::taskbar-always-show', () => this._queueRender(),
             'changed::taskbar-position', () => this._queueRender(), this);
         global.display.connectObject('workareas-changed', () => {
             this.endWidgetPreviewDrag(true, true);
@@ -2095,6 +2090,10 @@ export class DesktopFeature {
         if (this._contentScale !== g.scale || this._contentMonitor !== g.monitor) {
             for (const menu of this._menus)
                 menu.close({animate: false});
+            // Clutter can relayout during destroy, while an item is still parented
+            // but some of its children are already disposed.
+            for (const actor of this._actors.values())
+                actor.get_parent().remove_child(actor);
             for (const actor of this._actors.values())
                 actor.destroy();
             this._actors.clear();
@@ -3336,21 +3335,6 @@ export class DesktopFeature {
                             actor._content.resetBall();
                     });
                 }
-                if (item.kind === 'fly' && actor._content.isSquashed()) {
-                    add('Reset fly', 'reset', () => {
-                        if (this._enabled && this._store.items.includes(item)) actor._content.resetFly();
-                    });
-                }
-                if (item.kind === 'fly' && actor._content.isAway()) {
-                    add('Call fly home', 'reset', () => {
-                        if (this._enabled && this._store.items.includes(item)) actor._content.callFlyHome();
-                    });
-                }
-                if (item.kind === 'sleepy-cat' && actor._content.isAway()) {
-                    add('Call cat home', 'reset', () => {
-                        if (this._enabled && this._store.items.includes(item)) actor._content.callCatHome();
-                    });
-                }
                 if (item.kind === 'quick-toggles') {
                     add('Choose toggles…', new Gio.ThemedIcon({name: 'preferences-system-symbolic'}), () => {
                         if (this._enabled && this._store.items.includes(item)) actor._content.chooseToggles();
@@ -3398,7 +3382,7 @@ export class DesktopFeature {
                     gravity.connect('toggled', (_item, value) => save({lowGravity: value}));
                     menu.addMenuItem(gravity);
                     this._colours(menu, BALL_COLORS, ballColor(item.config).id, color => save({ballColor: color.id}));
-                } else if (item.kind !== 'fly') {
+                } else {
                     add('Resize', 'resize', () => this.select(item));
                 }
                 if (item.kind === 'disk-space') {
@@ -3439,16 +3423,17 @@ export class DesktopFeature {
                         });
                     }
                 }
-                if (item.kind === 'clock-analog') {
-                    add('Change face', 'clock', () =>
-                        showClockFaces(this, item.config, config => {
-                            if (!this._enabled || !this._store.items.includes(item))
-                                return;
-                            item.config = config;
-                            this.select(item);
-                            this._changed(item);
-                        }));
-                }
+                const replaceConfig = config => {
+                    if (!this._enabled || !this._store.items.includes(item))
+                        return;
+                    item.config = config;
+                    this.select(item);
+                    this._changed(item);
+                };
+                if (item.kind === 'clock-analog')
+                    add('Change face', 'clock', () => showClockFaces(this, item.config, replaceConfig));
+                if (item.kind === 'up-next')
+                    add('Change shape', 'widgets', () => showBadgeShapes(this, item.config, replaceConfig));
             }
         }
         roundRows(menu._getMenuItems());

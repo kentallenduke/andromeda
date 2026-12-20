@@ -24,6 +24,7 @@ import {watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '.
 import {supportsDarkText, wallpaperRegion} from './statusBar.js';
 import {makeSwipeDismissable} from './swipeDismiss.js';
 import {removeWallpaperBlur} from '../lib/wallpaperBlur.js';
+import {glassFor, registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {sessionExit} from '../lib/sessionExit.js';
 import {WeatherBadge} from '../lib/weather.js';
@@ -80,7 +81,7 @@ const clamp = value => Math.max(0, Math.min(1, value));
 
 function clockSettings(settings) {
     return parseClockSettings(settings.get_string('lock-clock-face'), settings.get_string('lock-clock-color'),
-        settings.get_int('lock-clock-tone'), settings.get_string('lock-clock-size'));
+        settings.get_int('lock-clock-tone'));
 }
 
 function isStockBackground(actor) {
@@ -345,6 +346,7 @@ class LockScreen {
         this._rows = new Map();
         this._dirtySources = new Set();
         this._corners = new NotificationCorners();
+        this._glass = registerGlassProvider(update => this._syncGlass(update));
         this._notificationList.connectObject('child-added', () => this.queueRows(),
             'child-removed', () => this.queueRows(), this);
         media.connectObject('changed', () => this.queueRows(), this);
@@ -357,8 +359,7 @@ class LockScreen {
             this.syncProgress(this._progress);
         }, 'changed::lock-clock-face', () => this._queueClockFace(),
         'changed::lock-clock-color', () => this._queueClockFace(),
-        'changed::lock-clock-tone', () => this._queueClockFace(),
-        'changed::lock-clock-size', () => this._queueClockFace(), this);
+        'changed::lock-clock-tone', () => this._queueClockFace(), this);
         this._watchRows();
         // St.Button has its own ClickGesture in Shell 51. Also exclude its
         // sequences from the dialog gesture before it can lift the curtain.
@@ -478,6 +479,7 @@ class LockScreen {
                         state.motion.destroy(true);
                         this._disconnectRow(state);
                         this._rows.delete(row);
+                        this._syncGlass(this._glass.update, row);
                         this.queueRows();
                     }, this);
                 source.connectObject('notify::count', () => this.queueRows(source),
@@ -499,6 +501,7 @@ class LockScreen {
         this._dirtySources.clear();
         const cards = this._notificationList.get_children().filter(row => this._rows.has(row) && row.visible);
         updateNotificationStack(this._corners, cards);
+        this._syncGlass();
     }
 
     _syncMediaCards() {
@@ -525,6 +528,29 @@ class LockScreen {
             card.actor[i === controls.length - 1 ? 'add_style_class_name' : 'remove_style_class_name']('chromeos-media-last');
         });
         this.dialog._notificationsBox._updateVisibility();
+    }
+
+    // One glass layer behind the whole list, so no card shows up in the backdrop of the next one.
+    // Media cards stay opaque: they are album art.
+    _syncGlass(update = this._glass.update, dyingRow = null) {
+        const box = this.dialog._notificationsBox;
+        const host = box._scrollView;
+        const sources = [...this._rows.keys()].map(actor => ({actor}));
+        const effect = glassFor(host);
+        if (effect) {
+            effect.setSources(sources, dyingRow);
+        } else if (sources.length) {
+            update?.(host, () => ({sources, anchor: box, lifetime: host,
+                clip: () => this._notificationList.allocation,
+                // Half the screen around the column: cards grow, scroll and swipe without a new capture.
+                captureBounds: () => {
+                    const monitor = Main.layoutManager.primaryMonitor;
+                    const {x1, x2} = box.allocation;
+                    const width = Math.max(x2 - x1, Math.round(monitor.width / 2));
+                    return {x: Math.round(box.get_parent().get_transformed_position()[0] + (x1 + x2 - width) / 2),
+                        y: monitor.y, width, height: monitor.height};
+                }}));
+        }
     }
 
     _syncRowSwipe(row, state) {
@@ -1240,6 +1266,7 @@ class LockScreen {
     // restore is false when the dialog itself is going away.
     destroy(restore = true) {
         this._alive = false;
+        unregisterGlassProvider(this._glass);
         this._glanceSource.disconnectObject(this);
         this.dialog.disconnectObject(this);
         if (this._clockFaceLater)

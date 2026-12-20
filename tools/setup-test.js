@@ -7,9 +7,10 @@ import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import System from 'system';
 
+import {carryAssistantIntoGlint, glintAssistant} from '../lib/assistants.js';
 import {findChromiumBrowser} from '../lib/chromiumBrowser.js';
 import {bootAnimationStatus, CHROMIUM_FLATPAK_ID, findFlatpakChromium, FIREWALL_FEATURES, FLATPAK_BROWSERS,
-    hardRequirementsMet, isAtomic, parsePretend, RAMBLER_PYTHON, runChecks} from '../lib/compatibility.js';
+    hardRequirementsMet, isAtomic, parsePretend, RAMBLER_PYTHONS, runChecks} from '../lib/compatibility.js';
 import {io, readTextWithEtag, writeText} from '../lib/appColors.js';
 import {fixedFile, info} from '../lib/ownedFiles.js';
 import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
@@ -109,7 +110,7 @@ function checkDictationCompatibility(checkGdm) {
     const temp = GLib.dir_make_tmp('andromeda-dictation-test-XXXXXX');
     const archPath = `${temp}/arch`;
     const pythonPath = `${temp}/python3`;
-    const versions = [RAMBLER_PYTHON, 'python3.14'];
+    const versions = ['python3.11', 'python3.12', 'python3.13', 'python3.14', 'python3.15'];
     const target = Gio.File.new_for_path(`${temp}/python-current`);
     const options = {shellVersion: '51', checkGdm, archPath, findPython: () => GLib.find_program_in_path(pythonPath)};
     try {
@@ -119,7 +120,7 @@ function checkDictationCompatibility(checkGdm) {
             assert(GLib.chmod(path, 0o700) === 0, 'test Python must be executable');
         }
         Gio.File.new_for_path(pythonPath).make_symbolic_link('python-current', null);
-        target.make_symbolic_link(RAMBLER_PYTHON, null);
+        target.make_symbolic_link('python3.15', null);
         GLib.file_set_contents(archPath, 'x86_64\n');
         const supported = runChecks(options);
         const hidden = runChecks({...options, pretend: parsePretend('no-dictation')});
@@ -131,8 +132,12 @@ function checkDictationCompatibility(checkGdm) {
         GLib.file_set_contents(archPath, 'x86_64\n');
         target.delete(null);
         assert(!runChecks(options).dictationAvailable, 'a broken Python symlink cannot enable Dictation');
-        target.make_symbolic_link(`${temp}/python3.14`, null);
-        assert(!runChecks(options).dictationAvailable, 'Dictation requires the Python version of the bundled wheels');
+        assert(RAMBLER_PYTHONS.join() === versions.slice(1).join(), 'Dictation lists every supported wheel version');
+        for (const [index, version] of versions.entries()) {
+            target.make_symbolic_link(`${temp}/${version}`, null);
+            assert(runChecks(options).dictationAvailable === (index > 0), `Dictation compatibility for ${version}`);
+            target.delete(null);
+        }
         return [supported.dictationAvailable, hidden.dictationAvailable];
     } finally {
         for (const name of ['arch', 'python3', 'python-current', ...versions])
@@ -215,7 +220,7 @@ function checkIllustrations() {
                     render(draw, 0, {dark}, path);
                     const [, first] = GLib.file_get_contents(path);
                     assert(end.length === first.length && end.every((byte, i) => byte === first[i]),
-                        'Dictation wraps to the empty field and caret');
+                        `${name} wraps to its first frame`);
                 }
             }
         }
@@ -464,7 +469,8 @@ export async function setupTests() {
     assert(!atomic.loginAvailable && !atomic.bootAvailable && !atomic.packagesAvailable,
         'atomic systems must block system modifications');
     const defaults = {'magic-pointer-enabled': true, 'quick-share-enabled': true, 'phone-enabled': true,
-        'phone-files-enabled': true, 'drawer-web-suggestions': false, 'rambler-enabled': false, 'drawer-web-suggestions-asked': false};
+        'phone-files-enabled': true, 'drawer-web-suggestions': false, 'rambler-enabled': false,
+        'drawer-web-suggestions-asked': false};
     const settings = {settings_schema: {has_key: key => key in defaults},
         get_default_value: key => ({deep_unpack: () => defaults[key]})};
     const dialogSource = source('setup/setupDialog.js');
@@ -521,9 +527,9 @@ export async function setupTests() {
     const choicesSource = dialogSource.slice(dialogSource.indexOf('const CHOICE_KEYS ='), dialogSource.indexOf('function column('))
         .replaceAll('export function', 'function');
     const {defaultChoices, parseChoices, normalizeChoices, resumeSetupPage, currentChoices,
-        choiceSettings, OPT_PAGES, LOOKS, VISIBILITIES} = new Function('hardRequirementsMet', `${choicesSource}
+        choiceSettings, OPT_PAGES, LOOKS, SURFACES, VISIBILITIES} = new Function('hardRequirementsMet', `${choicesSource}
         return {defaultChoices, parseChoices, normalizeChoices, resumeSetupPage, currentChoices,
-            choiceSettings, OPT_PAGES, LOOKS, VISIBILITIES};`)(hardRequirementsMet);
+            choiceSettings, OPT_PAGES, LOOKS, SURFACES, VISIBILITIES};`)(hardRequirementsMet);
     for (const {icon} of Object.values(OPT_PAGES)) {
         if (icon.startsWith('andromeda-')) {
             const path = `icons/${icon}.svg`;
@@ -535,9 +541,11 @@ export async function setupTests() {
     assert(JSON.stringify(choices) === JSON.stringify({glint: true, quickShare: true, quickShareVisibility: 'hidden',
         phone: true, webSuggestions: false, dictation: false, look: 'auto', wifiDirect: true, installChromium: true,
         phoneFiles: true, toteScripts: true}), 'first-run defaults apply to all choice pages');
+    assert(Object.keys(OPT_PAGES).join() === 'glint,quickShare,phone,webSuggestions,dictation',
+        'Dictation follows Web suggestions');
     assert(choiceSettings(choices)['rambler-enabled'] === false &&
         choiceSettings({...choices, dictation: true})['rambler-enabled'] === true,
-    'Dictation writes the existing Rambler setting');
+    'Dictation writes its setting');
     assert(JSON.stringify(normalizeChoices('broken JSON')) === JSON.stringify(choices), 'invalid JSON uses defaults');
     const legacy = normalizeChoices('{"custom":true,"themed-icons":false,"loginScreen":false,"bootAnimation":false,' +
         '"magic-pointer-enabled":false,"quick-share-enabled":false,"drawer-web-suggestions":true,' +
@@ -547,10 +555,12 @@ export async function setupTests() {
         !('custom' in legacy) && !('themed-icons' in legacy) && !('loginScreen' in legacy) && !('bootAnimation' in legacy),
     'old saves keep feature decisions, ignore obsolete options and derive the extra work');
     const legacySaved = parseChoices('{"quickShare":true,"quickShareVisibility":"everyone","phone":false,' +
-        '"look":"dark","wifiDirect":false,"installChromium":false}');
+        '"look":"dark","wifiDirect":false,"installChromium":false,"assistant":"claude"}');
     const saved = normalizeChoices(legacySaved);
     assert(saved.quickShareVisibility === 'everyone' && saved.look === 'dark' && !saved.phoneFiles &&
         !saved.wifiDirect && saved.installChromium, 'saved choices round trip and Chromium follows Glint');
+    assert(!Object.hasOwn(saved, 'assistant') && !Object.hasOwn(choiceSettings(legacySaved), 'assistant'),
+        'Saved Assistant choices are ignored on load and apply');
     assert(saved.dictation === false, 'a saved setup from before Dictation defaults to No thanks');
     const resumeChecks = {blocked: {}, dictationAvailable};
     assert(resumeSetupPage(legacySaved, resumeChecks) === 'dictation' &&
@@ -565,8 +575,8 @@ export async function setupTests() {
         normalizeChoices({quickShareVisibility: 'nobody'}).quickShareVisibility === 'hidden', 'invalid enums fall back');
     const current = currentChoices({get_boolean: key => ['drawer-web-suggestions', 'rambler-enabled'].includes(key),
         get_string: () => 'none'}, 'prefer-dark', '{}', 'everyone');
-    assert(!current.glint && !current.quickShare && !current.phone && current.webSuggestions && current.dictation &&
-        current.look === 'dark' && current.quickShareVisibility === 'everyone', 'rerun reads current settings and visibility');
+    assert(!current.glint && !current.quickShare && !current.phone && current.webSuggestions &&
+        current.dictation && current.look === 'dark' && current.quickShareVisibility === 'everyone', 'rerun reads current settings and visibility');
     const fakeChoices = fakeSource.slice(fakeSource.indexOf('const LOOK ='), fakeSource.indexOf('function column('))
         .replaceAll('export function', 'function');
     const fakeMethods = fakeSource.slice(fakeSource.indexOf('    _rowVisible(key)'), fakeSource.indexOf('    _rows(rows')) +
@@ -602,11 +612,13 @@ export async function setupTests() {
     const methods = dialogSource.slice(dialogSource.indexOf('    _choiceAvailable(page)'), dialogSource.indexOf('    _showPage(')) +
         dialogSource.slice(dialogSource.indexOf('    _effectiveChoices()'), dialogSource.indexOf('    _readyPage()'));
     const PackageDialog = new Function('GLib', 'findInstalledChromium', 'hasNautilusPython', 'normalizeChoices', 'OPT_PAGES',
+        'glintAssistant',
         `return class {${methods}}`)({find_program_in_path: command => programs.has(command)}, () => browser,
-        () => nautilusPython, normalizeChoices, OPT_PAGES);
+        () => nautilusPython, normalizeChoices, OPT_PAGES, glintAssistant);
     const packageDialog = new PackageDialog();
     let assistant = 'gemini';
-    const assistantSettings = {get_boolean: () => true, get_string: () => assistant};
+    const assistantSettings = {get_boolean: () => true,
+        get_string: key => key === 'magic-pointer-assistant' ? assistant : ''};
     Object.assign(packageDialog, {_choices: {...choices, dictation: true}, _settings: assistantSettings,
         _checks: {packagesAvailable: true, chromiumAvailable: true, flatpakChromiumAvailable: false, magicAvailable: true,
             firewall: inactiveFirewall,
@@ -630,6 +642,10 @@ export async function setupTests() {
     packageDialog._choices.glint = true;
     packageDialog._choices.phone = true;
     packageDialog._checks.magicAvailable = false;
+    expectPending('tesseract,sshfs,chromium');
+    assistant = 'local';
+    expectPending('tesseract,sshfs');
+    assistant = 'gemini';
     expectPending('tesseract,sshfs,chromium');
     packageDialog._checks.chromiumAvailable = false;
     packageDialog._checks.phone.available = false;
@@ -835,10 +851,14 @@ export async function setupTests() {
 
     class CheckActor {
         children = [];
+        layout_manager = {};
         constructor(params) { Object.assign(this, params); }
         add_accessible_state(state) { if (state === 1) this.checked = true; }
         remove_accessible_state(state) { if (state === 1) this.checked = false; }
         add_style_class_name() {}
+        set_style(style) { this.style = style; }
+        get_stage() { return null; }
+        remove_style_class_name() {}
         add_child(child) { this.children.push(child); }
         get_children() { return this.children; }
         get_last_child() { return this.children.at(-1); }
@@ -854,11 +874,11 @@ export async function setupTests() {
     const setupClutter = {ActorAlign: {START: 0, CENTER: 1, END: 2}, EventType: {KEY_PRESS: 1},
         KEY_Escape: 0xff1b, EVENT_STOP: true, EVENT_PROPAGATE: false};
     let routeChecks;
-    const Pages = new Function('OPT_PAGES', 'LOOKS', 'VISIBILITIES', 'hardRequirementsMet', 'column', 'label', 'St',
-        'defaultChoices', 'normalizeChoices',
+    const Pages = new Function('OPT_PAGES', 'LOOKS', 'SURFACES', 'VISIBILITIES',
+        'hardRequirementsMet', 'column', 'label', 'St', 'defaultChoices', 'normalizeChoices',
         'Atk', 'Clutter', 'SetupRowLayout', 'Gio', 'ModalDialog', 'runChecks', 'Config', 'Main', 'SetupIllustration',
         'GLib', 'findInstalledChromium', 'hasNautilusPython', 'FIREWALL_FEATURES',
-        'hasEnabledGSConnect', 'KDE_CONNECT_BUS_NAME', 'phoneConflict', `
+        'hasEnabledGSConnect', 'KDE_CONNECT_BUS_NAME', 'phoneConflict', 'glintAssistant', `
         ${pick('export const RELEASE_TAG', 'const CHOICE_KEYS =').replace('export ', '')}
         return class {
         ${pick('    _onKey(event)', '    close(timestamp)')}
@@ -869,20 +889,23 @@ export async function setupTests() {
         ${pick('    _replacesGSConnect()', '    _refreshChecks()')}
         ${pick('    _checkAgain()', '    _powerNote()')}
         ${pick('    _powerNote()', '    _radioGroup(')}
+        ${pick('    _radioGroup(', '    _optPage(page)')}
         ${pick('    _optPage(page)', '    _lookPage()')}
         ${pick('    _effectiveChoices()', '    _readyPage()')}
         ${pick('    _readyPage()', '    _syncReady(')}
+        ${pick('    _lookPage()', '    _previewLook(value)')}
         ${pick('    _previewLook(value)', '    _effectiveChoices(')}
         ${pick('    _donePage()', '    _failedPage()')}
-    }`)(OPT_PAGES, LOOKS, VISIBILITIES, hardRequirementsMet, params => new CheckActor(params),
+    }`)(OPT_PAGES, LOOKS, SURFACES, VISIBILITIES, hardRequirementsMet, params => new CheckActor(params),
         (text, styleClass) => ({text, styleClass}), {Bin: CheckActor, Button: CheckActor, BoxLayout: CheckActor, Icon: CheckActor,
             Label: CheckActor, Widget: CheckActor}, defaultChoices, normalizeChoices,
-        {StateType: {HORIZONTAL: 0, CHECKED: 1}, Role: {CHECK_BOX: 0}},
+        {StateType: {HORIZONTAL: 0, CHECKED: 1}, Role: {CHECK_BOX: 0, RADIO_BUTTON: 2}},
         setupClutter,
         class {}, {File: Gio.File, FileIcon: Gio.FileIcon,
             NetworkMonitor: {get_default: () => ({get_connectivity: () => 1})}, NetworkConnectivity: {FULL: 4}},
         {State: {CLOSING: 3}}, () => routeChecks, {PACKAGE_VERSION: '51'}, {sessionMode: {currentMode: 'user'}}, class {},
-        fakeGLib, fixtureBrowser, () => nautilusPython, FIREWALL_FEATURES, hasEnabledGSConnect, KDE_CONNECT_BUS_NAME, phoneConflict);
+        fakeGLib, fixtureBrowser, () => nautilusPython, FIREWALL_FEATURES, hasEnabledGSConnect, KDE_CONNECT_BUS_NAME, phoneConflict,
+        glintAssistant);
     const featurePages = Object.assign(new Pages(), {_body: new CheckActor(), dialogLayout: {}, _gate: {path: root.get_path()},
         _choices: defaultChoices(), _settings: assistantSettings, _animationsEnabled: () => false, _chromiumInstallable: () => false,
         _actions() {}, _radioGroup() {}});
@@ -943,7 +966,7 @@ export async function setupTests() {
         _actions(back, primary, secondary, enabled) { this.actions = {back, primary, secondary, enabled}; }});
     openPages();
     assert(pages._dotPages.join() === 'welcome,glint,quickShare,phone,webSuggestions,dictation,look' &&
-        pages._flow().at(-1) === 'ready', 'Dictation has a dot after Web suggestions and before Look');
+        pages._flow().at(-1) === 'ready', 'Dictation follows Web suggestions and precedes Look');
     pages._page = resumeSetupPage(legacySaved, pages._checks);
     pages._goNext();
     assert(pages._page === 'look', 'a setup resumed on Dictation advances to Look');
@@ -996,7 +1019,7 @@ export async function setupTests() {
     pages._readyPage();
     const ready = labelsIn(pages._body);
     for (const text of ['Andromeda desktop', 'Lock screen', 'Sounds and cursors', 'On · Everyone', 'Phone Link',
-        'Web suggestions', 'Off', 'Auto', 'Not available on this computer: Login screen (Not available on atomic systems), Boot animation (Needs plymouth).',
+        'Web suggestions', 'Off', 'Auto · Frosted glass', 'Not available on this computer: Login screen (Not available on atomic systems), Boot animation (Needs plymouth).',
         "You'll enter your password once to set up Andromeda and grant Swoop Share Wi-Fi Direct access. Setup does not restart your computer.",
         'Connect to the internet to install tesseract, chromium.', 'Running on battery, 45%. Plug in your computer. Setup takes about a minute.'])
         assert(ready.includes(text), `Ready includes ${text}`);
@@ -1133,6 +1156,29 @@ export async function setupTests() {
     }
     assert(writes.flat().join() === 'dark-theme-schedule,none,color-scheme,prefer-light,dark-theme-schedule,none,color-scheme,prefer-dark,' +
         'dark-theme-schedule,sunset,color-scheme,prefer-dark' && pages._choices.look === 'auto', 'Look previews all three choices immediately');
+    let frosted = true;
+    const lookPage = Object.assign(new Pages(), {_body: new CheckActor(), _choices: defaultChoices(), _actions() {},
+        _surfacePreviews: new Map(), _card: {has_style_class_name: () => true}, _gate: {path: root.get_path()},
+        _settings: {get_boolean: key => key === 'frosted-glass-enabled' && frosted,
+            set_boolean(key, value) {
+                assert(key === 'frosted-glass-enabled', 'the surface tiles write only their own key');
+                frosted = value;
+            }}});
+    lookPage._lookPage();
+    const [surfaceTitle, surfaceTiles] = lookPage._body.children.at(-1).children;
+    const [solidTile, glassTile] = surfaceTiles.children;
+    assert(surfaceTitle.text === 'Menus and panels' && solidTile.accessible_name === 'Solid' &&
+        glassTile.accessible_name === 'Frosted glass' && surfaceTiles.layout_manager.homogeneous &&
+        glassTile.checked && !solidTile.checked, 'Look shows the current surface from the setting');
+    for (const [tile, id] of [[solidTile, 'solid'], [glassTile, 'glass']]) {
+        const [, uri] = tile.child.children[0].style.match(/^background-image: url\("(file:.*)"\);$/);
+        assert(uri.endsWith(`/data/previews/setup-dark-${id}.jpg`) && Gio.File.new_for_uri(uri).query_exists(null),
+            'surface pictures follow the dark card by absolute path');
+    }
+    solidTile.activate();
+    assert(!frosted && solidTile.checked && !glassTile.checked, 'picking Solid turns Frosted glass off at once');
+    glassTile.activate();
+    assert(frosted && glassTile.checked, 'picking Frosted glass turns it on at once');
     const Accessibility = new Function('St', 'Clutter', 'Atk', 'PopupMenu', 'column', 'label', 'easeActor', `return class {
         ${pick('    _openAccessibility(button)', '    _runChecks()')}
     }`)({Widget: CheckActor}, {ActorAlign: {END: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}},
@@ -1742,7 +1788,7 @@ export async function setupTests() {
             const gate = makeGate(gateClass({Main}));
             gate.settings.disconnectObject = () => {};
             const dialog = gate._dialog = Object.assign(new PairDialog(), {_gate: gate, _settings: settings,
-                contentLayout: new Actor(), dialogLayout: {}, _dotPages: [],
+                contentLayout: new Actor(), dialogLayout: {}, _dotPages: [], _surfacePreviews: new Map(),
                 _checks: {bootAvailable: true},
                 _shellStyle: disconnect, _desktopSettings: disconnect, _theme: disconnect,
                 _result: {items: [], installed: new Set()}});
@@ -2489,7 +2535,7 @@ export async function setupTests() {
     const wifiStatus = {installed: true, dropIn: false, optionalSetupGrant: true, granted: false,
         dropInRestore: true, manualInstall: false, packageReason: null, reason: null};
     const all = Object.assign(new Pages(), makeDialog(), {
-        _body: new CheckActor(), _gate: combined, _dotPages: ['welcome'], _choices: {...choices},
+        _body: new CheckActor(), _gate: combined, _dotPages: ['welcome'], _settings: assistantSettings, _choices: {...choices},
         _checks: {magicAvailable: true, phone: {available: true}, loginAvailable: true, firewall: inactiveFirewall,
             bootAvailable: true, packagesAvailable: true},
         _adminStatus: {wifiDirect: wifiStatus}, _wifiDirectStep: Pages.prototype._wifiDirectStep,
@@ -2653,12 +2699,15 @@ export async function setupTests() {
             <schema id="org.gnome.Andromeda.SetupTest" path="/org/gnome/andromeda-setup-test/">
                 <key name="setup-stage" type="s"><default>'new'</default></key>
                 <key name="setup-choices" type="s"><default>''</default></key>
+                <key name="assistant" type="s"><default>''</default></key>
                 <key name="themed-icons" type="b"><default>false</default></key>
                 <key name="cursor-theme-original" type="s"><default>''</default></key>
                 <key name="desktop-icons-enabled" type="b"><default>false</default></key>
                 <key name="files-computer-enabled" type="b"><default>true</default></key>
                 <key name="status-icons-hide-volume" type="b"><default>false</default></key>
-                ${Object.keys(defaults).map(key => `<key name="${key}" type="b"><default>${defaults[key]}</default></key>`).join('')}
+                ${Object.entries(defaults).map(([key, value]) => typeof value === 'string'
+                    ? `<key name="${key}" type="s"><default>'${value}'</default></key>`
+                    : `<key name="${key}" type="b"><default>${value}</default></key>`).join('')}
             </schema></schemalist>`);
         Gio.Subprocess.new(['glib-compile-schemas', '--strict', directory], Gio.SubprocessFlags.NONE).wait_check(null);
         const schema = Gio.SettingsSchemaSource.new_from_directory(directory, null, false)
@@ -2755,10 +2804,12 @@ export async function setupTests() {
             'rerun records the Web suggestions opt-out and suppresses the drawer prompt');
         assert(JSON.parse(stored.get_string('setup-choices')).quickShareVisibilityPending === 'hidden',
             'saving a rerun replaces the pending visibility with the new choice');
+        stored.set_string('assistant', 'claude');
         await writer._writeChoices({...choices, quickShare: false}, true, items);
-        assert(!Object.hasOwn(JSON.parse(stored.get_string('setup-choices')), 'quickShareVisibilityPending'),
-            'turning off Quick Share on rerun clears the pending visibility');
-
+        assert(!Object.hasOwn(JSON.parse(stored.get_string('setup-choices')), 'quickShareVisibilityPending') &&
+            stored.get_string('assistant') === 'claude',
+            'turning off Quick Share on rerun clears pending visibility and preserves the migration value');
+        stored.reset('assistant');
         writer._enabled = true;
         writer._turnOn = async () => {};
         writer._delay = () => Promise.resolve();
@@ -3142,8 +3193,9 @@ export async function setupTests() {
             DesktopStartup: RuntimeFeature, SessionCleanup: RuntimeFeature, UnifiedMenus: RuntimeFeature,
             PowerSaverWatch: RuntimeFeature, PowerSaverAnimations: RuntimeFeature, WindowMenuAnchor: RuntimeFeature,
             PanelEdges: RuntimeFeature, TopBarTooltips: RuntimeFeature,
+            glintAssistant, carryAssistantIntoGlint,
             wallpaperBlur: feature, sessionExit: feature, batteryModel: feature,
-            clearWallpaperCache() {}, syncFilesComputer: () => true,
+            clearWallpaperCache() {}, syncFilesComputer: () => true, removeGoogleDrive: async () => {}, removeMira: async () => {},
             trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, trackStockSlideshow: () => () => {},
             setAppColorIconSessionCheck() {}, queueStockAppColorIcons: async () => false,
         };
@@ -3405,6 +3457,8 @@ export async function setupTests() {
         const unlock = fixture.setMode('user');
         fixture.releaseRuntime?.();
         await Promise.all([startup, unlock]);
+        assert(sources.has(extension._retiredCleanupIdle), 'user runtime queues the retired data cleanup');
+        dispatch(extension._retiredCleanupIdle);
         assert(extension._runtimeEnabled && !extension._setupGate && !gate._panel && !gate._dialog && !sources.size,
             'unlock starts the runtime with no setup pill or dialog');
         assert(fixture.soundCalls.filter(call => call === 'wrapper.enable').length === 1,
@@ -3485,10 +3539,12 @@ export async function setupTests() {
             assert(values['setup-choices'] === saved && extension._setupVisibilityCancellable === writes[1].cancellable,
                 'the earlier retry cannot clear the latest pending choice or its cancellable');
         }
+        values['setup-choices'] = JSON.stringify({...JSON.parse(saved), look: 'dark'});
         writes[1].acknowledge(true);
         await fixture.setMode('user');
-        assert(!Object.hasOwn(JSON.parse(values['setup-choices']), 'quickShareVisibilityPending') && writes.length === 2,
-            'the successful retry clears pending visibility without another write on session update');
+        const acknowledged = JSON.parse(values['setup-choices']);
+        assert(!Object.hasOwn(acknowledged, 'quickShareVisibilityPending') && acknowledged.look === 'dark' && writes.length === 2,
+            'the successful retry clears pending visibility and preserves other setup edits');
         extension.disable();
     }
     print('Setup gate: Done immediately retries the latest Quick Share visibility on first install and rerun PASS');
@@ -3567,6 +3623,8 @@ export async function setupTests() {
             'locking after turn-on closes the dialog, cancels Applying and keeps the runtime');
             const beforeUnlock = opened;
             await fixture.setMode('user');
+            if (extension._retiredCleanupIdle)
+                dispatch(extension._retiredCleanupIdle);
             assert(!extension._setupGate && opened === beforeUnlock && !sources.size &&
                 extension._runtimeEnabled && extension._desktopStartup === runtime && extension._panelEdges === panelEdges,
             'unlocking after turn-on leaves setup closed and the runtime running');

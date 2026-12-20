@@ -65,6 +65,9 @@ Mutter or GJS code. Linked from AGENTS.md.
 - `actor.x` returns 0 while the actor needs allocation, for example right after a `queue_relayout` from an ease's last tick. Read `actor.allocation.x1`: it gives the stored box and forces nothing.
 - A never-allocated actor's `allocation` is ±Infinity (Clutter's uninitialized box); math on it gives NaN and a
   `value "-nan"` CRITICAL on `translation-*`. Check `Number.isFinite`.
+- Since Mutter 51.2, `get_transformed_extents()` on a never-allocated actor logs a Clutter-WARNING ("code should not be
+  reached") and returns an empty rect; 51.1 returned NaN silently. A `Number.isFinite` check on the extents no longer
+  catches it: test `actor.allocation.is_initialized()` first (unrealizing, e.g. a re-added panel button, clears the box too).
 - Mutter 51 queues a top-chrome (uiGroup child) relayout with no dedupe but dequeues it only once when the actor
   leaves the stage, so an actor listed twice is allocated after destroy (St-CRITICAL `get_theme_node ... not in the
   stage` + "Spurious clutter_actor_allocate"). Never call `get_preferred_*` on a uiGroup child outside layout (measure
@@ -181,3 +184,11 @@ Mutter or GJS code. Linked from AGENTS.md.
 - `Clutter.DeformEffect` always tests depth, and `Shell.Screenshot`'s buffer never has its depth cleared, so the actor is missing in screenshots
   (Mutter 51). Forcing `gl_FragDepth` leaves holes. Bend with a `Clutter.ShaderEffect` that looks pixels up backward instead (`lib/lampEffect.js`).
 - `Mtk.Region.get_extents()` on the region from `paint-view` segfaults the Shell from GJS. Use `contains_rectangle()`.
+- `Clutter.PanGesture.get_velocity()`, `get_velocity_abs()` and similar return a `Graphene.Vec2`: read `get_x()` / `get_y()`. `.x` is undefined in GJS (the
+  centroid calls return a `Graphene.Point`, which does have `.x`), and a NaN duration never finishes.
+- `Meta.prefs_get_keybinding_action()` throws in GJS for an extension's own shortcut ("137 is not a valid value for enumeration KeyBindingAction").
+  Keep the number `Main.wm.addKeybinding()` returns and compare it with `global.display.get_keybinding_action()`.
+- Methods from `Gio.DBusProxy.makeProxyWrapper()` refuse `null` as the cancellable. Leave the argument out.
+- A homogeneous `St.BoxLayout` gives its equal share only to children with `x_expand`; the others are centered at their
+  minimum width (a button with wrapping text became a 24 px sliver, and every probe still passed). `St.Button` also
+  centers its child at its natural width until the child itself has `x_expand`.

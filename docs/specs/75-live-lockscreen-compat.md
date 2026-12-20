@@ -125,3 +125,11 @@ from what the Shell scene shows, so any extension that does the same thing also 
 - User check on the real session after logout: enable Live Lock Screen, lock, wait for the video,
   open the password page (video visible, dimmed), unlock on an empty desk (home rings), check
   the taskbar has no mpv item and Settings > restore doesn't offer mpv at next sign-in.
+
+### Known limits
+
+- Right after unlock with Live Lock Screen, the hidden mpv window can hold keyboard focus until it
+  unmanages (a moment), and the first shortcut press (seen with Super+V) can do nothing for about a
+  second after that; no binding fires. Pressing again works. Andromeda runs no player of its own.
+  Found 2026-12-20 with the `liveLockscreen` probe fixture before `clipboardSuperV`; the probe now
+  waits for the fixture to exit, and `clipboardSuperV` presses up to three times.

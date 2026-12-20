@@ -3,7 +3,7 @@ import GLib from 'gi://GLib';
 
 import {RUNNING_BUILD_PATH, RUNNING_BUILD_XML} from '../lib/updateSession.js';
 import {selectedUpdateSource, updateReleasesFile} from '../lib/updateState.js';
-import {updateChipView} from '../lib/updateView.js';
+import {andromedaUpdatePhase, updateChipView} from '../lib/updateView.js';
 import {removeTempTree} from './temp-dir-test-utils.js';
 import {plain} from './widget-test-utils.js';
 
@@ -68,23 +68,31 @@ const waitForTips = (process, method, finish, cancellable) => new Promise((resol
 const launchTips = new Function('Gio', `${plain('lib/tipsLauncher.js')}\nreturn launchTips;`)(gio);
 let buildCommit = 'a'.repeat(40);
 const errors = [];
-const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', 'Gio', 'io', 'Main', 'global',
+const Clutter = {Orientation: {}, ActorAlign: {}};
+const global = {display: signals};
+const St = {ThemeContext: {get_for_stage: () => signals}};
+const {UpdatePill, updatePills, UPDATE_ROLE} = new Function('GLib', 'Clutter', 'Main', 'global', 'St', 'canAnimateChip', `
+    ${plain('features/updatePill.js')}
+    return {UpdatePill, updatePills, UPDATE_ROLE};
+`)(clock, Clutter, main, global, St, () => false);
+const UpdaterFeature = new Function('GLib', 'runUpdateWorker', 'Gio', 'io', 'Main',
     'logError', 'launchTips', 'updateReleasesFile', 'readBuildCommit', 'RUNNING_BUILD_XML', 'RUNNING_BUILD_PATH',
-    'updateWorkerAvailable', 'updateReceiveGate', 'UpdateState', 'St', 'updateChipView', 'selectedUpdateSource', 'canAnimateChip', `
+    'updateWorkerAvailable', 'updateReceiveGate', 'UpdateState', 'updateChipView', 'selectedUpdateSource',
+    'UpdatePill', 'updatePills', 'UPDATE_ROLE', 'andromedaUpdatePhase', `
     ${plain('features/updater.js')}
     return UpdaterFeature;
-`)(clock, {Orientation: {}, ActorAlign: {}}, (command, {cancellable}) => {
+`)(clock, (command, {cancellable}) => {
     assert(['check', 'reconcile'].includes(command), 'The timers run a check or reconcile');
     const workers = command === 'check' ? checks : reconciles;
     return new Promise(resolve => workers.push({cancellable, resolve}));
-}, gio, waitForTips, main, {display: signals}, error => errors.push(error), launchTips, updateReleasesFile,
+}, gio, waitForTips, main, error => errors.push(error), launchTips, updateReleasesFile,
 () => buildCommit, RUNNING_BUILD_XML, RUNNING_BUILD_PATH, () => true, async () => ({enabled: true}),
 class {
     snapshot = {phase: 'idle', channel: 'stable'};
     read() { return this.snapshot; }
     destroy() { this.destroyed = true; }
 },
-{ThemeContext: {get_for_stage: () => signals}}, updateChipView, selectedUpdateSource, () => false);
+updateChipView, selectedUpdateSource, UpdatePill, updatePills, UPDATE_ROLE, andromedaUpdatePhase);
 const session = {firstCheckAt: 160};
 let lastCheck = 0;
 let prefsPage;
@@ -300,7 +308,7 @@ const setSource = (key, value) => {
 state.snapshot = {phase: 'available', channel: 'branch', branch: 'master',
     target: 'b'.repeat(40), changes: ['Dev release'], moreChanges: 0, ancestor: true};
 setSource('update-channel', 'branch');
-assert(feature._chip.label === 'Update', 'The chip shows the offer for the selected Dev branch');
+assert(feature._chip.label === 'Update Andromeda', 'The chip shows the offer for the selected Dev branch');
 feature._cardOpen = true;
 setSource('update-branch', 'release/new');
 assert(!feature._chip && !feature._cardOpen && feature._snapshot.phase === 'available',

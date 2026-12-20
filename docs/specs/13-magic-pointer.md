@@ -1046,7 +1046,7 @@ Firefox can't be an engine: Magic Pointer's hand-off needs a trusted file drop a
 Export `canInstallChromiumWithDnf()`: `ID=fedora` and not atomic, using the file's existing atomic test. In `runChecks`, the WebKit reason `WebKitGTK is installed` becomes `Works best with a Chromium browser`, and the failure reason `Needs Chrome, Chromium, Brave or webkitgtk6.0` becomes `Needs a Chromium browser or webkitgtk6.0`. Update the Magic Pointer row in `docs/specs/29-first-run-setup.md` to match.
 
 ## *Rev 2026-11-08* Claude's hint has no wallpaper color (user report 2026-11-08)
-With Claude selected, the wallpaper-derived fill of the "Point and select to ask Claude" pill clashes with Claude's fixed orange glow. While the assistant is Claude, the pill, the prompt card and its chips use opaque neutral grays instead (`#f1f1f1` with `#1f1f1f` text on light, `#2b2b2b` with `#e6e6e6` on dark), with no blur behind the pill or card. The class `andromeda-magic-neutral` on the overlay root selects them, plus `andromeda-magic-neutral-light` on the light theme. Other assistants are unchanged.
+With Claude selected, the wallpaper-derived fill of the "Point and select to ask Claude" pill clashes with Claude's fixed orange glow. While the assistant is Claude, the pill, the prompt card and its chips use opaque neutral grays instead (`#f1f1f1` with `#1f1f1f` text on light, `#2b2b2b` with `#e6e6e6` on dark), with no blur behind the pill or card. The class `andromeda-magic-neutral` on the overlay root selects them, plus `andromeda-magic-neutral-light` on the light theme. Other assistants are unchanged. *(Since Rev BC every assistant gets the grays.)*
 
 ## *Rev AJ* Original energy effect for the public repo (user request 2026-11-09)
 This revision introduces Andromeda's original energy effect and replaces the earlier effects. `lib/energyEffect.js` keeps its Cogl plumbing and gets new GLSL. `lib/energyState.js` is new.
@@ -1854,3 +1854,83 @@ with the rim.
 The `mp-energy` step checks fullscreen before capture, during capture, during selection and during the exit fade. It checks
 the earlier ChatGPT hairline's pixels on white after a newer selection's glow overlaps it. In shots mode it saves
 `energy-<provider>-selected.png`, `energy-chatgpt-selected-light.png`, and `energy-chatgpt-selected-overlap-light.png`.
+
+## *Rev AZ* Thin ring on a confirmed selection (user decision 2026-12-16)
+User, with a screenshot of Rev AY's ring + halo: "the selection is way too aggressive and strong. Make it thin". This replaces Rev
+AY's `selected` row: no far halo, no comets, and a thinner line with only a trace of light beside it. The provider palette, the
+850 ms draw-on, the ChatGPT hairline, the exit fade and the undimmed cutout stay. `hover` (Bloom, also the drag rectangle) is
+unchanged.
+
+| Kind | Ring (style.x, alpha) | Aurora width, alpha | Near glow (outer) | Far halo | Comets (speed) | Entry |
+|---|---|---|---|---|---|---|
+| `selected` | 1.5, 0.95 | 10, 0.25 | 4 | none | 0 | 850 ms |
+
+## *Rev BA* Ask with your voice: a mic button and Super+D in Glint (user request 2026-12-16)
+User: "mic button and super+D in glint". Speak the question instead of typing it. The speech engine, languages and privacy are Dictation's (spec 103); Glint gets
+no engine, setting or assistant of its own. Not included, by choice: voice without Glint open, spoken commands, spoken answers and a wake word (`docs/postmortems/voice.md`).
+
+### What the user sees
+- With Dictation on, the prompt has a microphone button between the question field and Send. With Dictation off there is no button and Super+D does nothing in Glint.
+- **Hold Super+D** and speak, then let go; or **click the microphone**, speak, and click it again, press Enter or Space, or click the pill. Escape or a click anywhere
+  else cancels the dictation only; Glint and the question stay as they were.
+- The words go in at the caret, replacing selected text, with Dictation's usual joining rules. They are **not sent**: the user reads them and presses Enter.
+- Before anything is selected, Super+D shows "Select something first" in the pill.
+- All other messages (no microphone, muted, still downloading, "Didn't catch that", failed) are Dictation's own, in the same pill.
+
+### Dictation side (`features/rambler.js`, `lib/ramblerSession.js`)
+- `setDictationField(field)` registers the one in-Shell field that takes dictation, and `clearDictationField(field)` removes it (nothing happens if it isn't the current one).
+  Both are safe with Dictation off. `field` is `{monitor, ownsGrab(), ready(), beforeCaret(), insert(text), finishActor(), suppressKey(keycode), recording(active)}`.
+- With a field, the shortcut works only while `ownsGrab()`: not while a stock menu is open over Glint. `suppressKey` makes Glint ignore the Enter, Space or Escape that ended a dictation until it is let go, so a held key neither sends the question nor closes Glint.
+- While a field is registered, `Main.wm.allowKeybinding(SHORTCUT, NORMAL | POPUP)`; when it is cleared, back to `NORMAL`. Outside Glint the shortcut must still
+  do nothing in menus. Clearing happens on Glint's teardown, so a menu opened later can't see the wider mode.
+- Dictation turned on while Glint is open picks up nothing until Glint opens again; Dictation turned off while Glint is open clears the field and calls `recording(false)`.
+- `_press` with a field: if `ready()` is false, show "Select something first" and stop. Otherwise the context is
+  `{field, terminal: false, hadImFocus: true}` (`beforeCaret()` is read when the result arrives, because the text can change during "Writing…") plus the usual mask, keycode and label. `startFieldDictation()` does the same for the button with
+  `toggle: true`, as `startDictation` does. Both call `markUsed`.
+- Delivery for a field context goes straight to `field.insert(text)`: no input method, no focus-window check, no clipboard fallback and no wait for modifiers. It still goes through
+  `prepareDictation` and logs the same timing line with `release→text`.
+- `recording(true)` when the hold or toggle starts, `recording(false)` when it ends in any way.
+- In toggle mode a press on `finishActor()` finishes like a press on the pill, with the same 300 ms minimum. Other presses cancel, as today.
+- `clearDictationField` while that field's dictation is listening, writing or inserting drops it: cancel to the helper, the pill's grab released, the pill hidden at once, no message,
+  and a late result ignored. It runs **before** Glint pops its own grab, so the grabs come off in order.
+- The pill keeps its place (the bottom-center slot, on Glint's monitor) and is raised above Glint.
+
+### Glint side (`features/magicPointerOverlay.js`)
+- The button is `this._button('audio-input-microphone-symbolic', 'Dictate', …)`, 36 x 36 like Send, `y_align` END, added to `field` before Send, only if `dictationAvailable()`. While recording it has the
+  `:checked` look (fill primaryContainer, icon onPrimaryContainer; Claude's neutral theme uses its own selected colors) and the accessible name "Stop dictating".
+- `ready()`: the prompt is visible and not hiding, there is a selection, no area is being dragged or added, there is no setup, nothing is being sent and Glint isn't closing.
+- A result that arrives while `ready()` is false waits, with the pill hidden, and goes in when the prompt is back. Removing the last selection, closing, collapsing and sending drop it.
+- `insert(text)`: delete the selected text, insert at the caret, leave the caret after the new text, and give the entry key focus, unless a menu over Glint has it. Newlines follow the prompt's own sanitizing.
+- The field is registered once Glint is open without setup (and after setup finishes), and cleared first thing on close, collapse, send and disable.
+- Glint's sparkle and cursor override must be right again after the pill's grab ends.
+
+### Checks
+- `tools/rambler-session-test.js`: field delivery (hold and toggle), no clipboard or input method use, dropped while holding and while writing, a late result ignored, `recording` pairs, not ready.
+- Probe `glintDictation` (fake helper): open Glint, Super+D before selecting shows the message; select, hold Super+D, the text is in the entry and nothing was sent; button click, then Enter; Escape cancels and Glint is
+  still open; closing Glint while "Writing…" leaves no pill and `Main.modalCount` 0; a menu opened after Glint ignores Super+D. Also at scale 1.6666667, 2 and Large Text: the button isn't clipped and the field keeps at least 120 px.
+
+### Known limits
+- Dictation's own: 30 seconds per question, and the languages Dictation supports.
+- If the prompt sits over the bottom-center of the screen, the pill covers part of it while it shows.
+
+## *Rev BB* The thin ring is easier to see (user request 2026-12-16)
+User, after Rev AZ: "i can barely see the thin glint selection". The ring was 1.5 px, the shared shader dimmed parts of it to 62%, and ChatGPT's white ring
+had almost no contrast on a white window. It stays thin: no far halo and no comets come back. This replaces Rev AZ's `selected` row.
+
+| Kind | Ring (style.x, alpha) | Aurora width, alpha | Near glow (outer) | Far halo | Comets (speed) | Entry |
+|---|---|---|---|---|---|---|
+| `selected` | 2.5, 1.0 | 12, 0.30 | 5 | none | 0 | 850 ms |
+
+- The ring has the same brightness all the way around: new uniform `energy_steady`, 1 for `selected` and 0 for every other kind, which render as before.
+- The 1 px black outer hairline shows for every assistant, not only ChatGPT, at alpha 0.55 (was 0.18). It is hardly visible on dark windows.
+- Glint's hint, prompt, chips and setup card are frosted glass while that switch is on (spec 136 Rev 4).
+
+## *Rev BC* The gray pill, card and chips for every assistant (user decision 2026-12-16)
+User, with Gemini selected on a brown wallpaper: the "Point and select to ask Gemini" pill took a muddy pinkish beige from the wallpaper, blended into the
+background and clashed with the blue rim. Approved from a before and after mockup of the pill. This replaces "Other assistants are unchanged" in Rev 2026-11-08.
+
+- The overlay root always has `andromeda-magic-neutral`, and `andromeda-magic-neutral-light` with the light style, whichever assistant is selected.
+  The values are those of Rev 2026-11-08: pill and card `#f1f1f1` with `#1f1f1f` text in light, `#2b2b2b` with `#e6e6e6` in dark.
+- With Frosted glass on, the same grays tint the glass (spec 136 Rev 4). The "no blur" part of Rev 2026-11-08 only holds with that switch off.
+- Action chips (spec 139) keep their assistant's tint, mixed into the gray. The setup card keeps its own colors.
+- Probe `glintGlass` checks the three fills for all four assistants.

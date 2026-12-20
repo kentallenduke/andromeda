@@ -760,7 +760,9 @@ export class SetupGate {
         settings.delay();
         try {
             for (const [key, value] of Object.entries(choiceSettings(choices))) {
-                if (!settings.is_writable(key) || !settings.set_boolean(key, value))
+                const written = typeof value === 'string'
+                    ? settings.set_string(key, value) : settings.set_boolean(key, value);
+                if (!settings.is_writable(key) || !written)
                     throw new Error(`Could not write ${key}`);
             }
             // Keep the choice until the service acknowledges it.

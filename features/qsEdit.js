@@ -264,6 +264,7 @@ export class QSEdit {
         this._owner = owner;
         this._settings = settings;
         this._onLayoutSettled = onLayoutSettled;
+        this._pageWanted = false;
     }
 
     enable() {
@@ -464,7 +465,7 @@ export class QSEdit {
     }
 
     get _needsPrebuild() {
-        return this._enabled && !this._dead && !this.editing && !this._gridState &&
+        return this._pageWanted && this._enabled && !this._dead && !this.editing && !this._gridState &&
             (this._pageNeedsUpdate() || this._pageStylePath !== null);
     }
 
@@ -1453,6 +1454,7 @@ export class QSEdit {
         }
         this._history.length = 0;
         this.editing = true;
+        this._pageWanted = true;
         this._painted = null;
         this._editPaint = global.stage.connect('after-paint', (_stage, view) => this._editorPainted(view));
         this._gridTag = {};
@@ -2765,6 +2767,7 @@ export class QSEdit {
         }
         const destroyed = this._dead || !!this._owner._gridDestroying;
         this._enabled = false;
+        this._pageWanted = false;
         this._dead = destroyed;
         this._cancelWork();
         this._disposePage();

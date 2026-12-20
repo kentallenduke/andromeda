@@ -208,6 +208,9 @@ PACKAGES = {
     'nautilus-python': {'dnf': ['nautilus-python'], 'pacman': ['nautilus-python'], 'apt-get': ['python3-nautilus']},
     'sshfs': {'dnf': ['fuse-sshfs'], 'pacman': ['sshfs'], 'apt-get': ['sshfs']},
     'chromium': {'dnf': ['chromium'], 'pacman': ['chromium'], 'apt-get': ['chromium']},
+    'vulkan': {'dnf': ['vulkan-loader', 'mesa-vulkan-drivers', 'libgomp'],
+               'apt-get': ['libvulkan1', 'mesa-vulkan-drivers', 'libgomp1'],
+               'pacman': ['vulkan-icd-loader', 'vulkan-radeon', 'vulkan-intel', 'gcc-libs']},
 }
 CHROMIUM_COMMANDS = ['google-chrome-stable', 'google-chrome', 'chromium-browser', 'chromium',
                      'brave-origin-stable', 'brave-browser', 'brave', 'microsoft-edge-stable', 'vivaldi-stable']
@@ -4081,6 +4084,12 @@ def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False, config
 
 
 def package_present(package_id):
+    if package_id == 'vulkan':
+        return (all(any(path.is_file() for library in ('lib*', 'lib/*-linux-*')
+                        for path in Path('/usr').glob(f'{library}/{name}'))
+                    for name in ('libvulkan.so.1', 'libgomp.so.1')) and
+                any(path.is_file() and not path.name.startswith('lvp_icd')
+                    for path in Path('/usr/share/vulkan/icd.d').glob('*.json')))
     if package_id == 'nautilus-python':
         return any(path.is_file() for library in ('lib*', 'lib/*-linux-*')
                    for path in Path('/usr').glob(f'{library}/nautilus/extensions-4/libnautilus-python.so'))
@@ -4444,6 +4453,9 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         if len(args.settings) != 1 or args.settings[0] not in ('install', 'remove', 'status'):
             parser.error('browser requires install, remove or status')
         browser_action = args.settings.pop()
+    vulkan_status = args.action == 'status' and args.json and args.settings == ['vulkan']
+    if vulkan_status:
+        args.settings.pop()
     if args.settings and args.action in ('status', 'purge', 'uninstall-session', 'plymouth-enable', 'plymouth-disable',
                                          'refresh-boot-animation', 'packages-install', 'migrate-wifi-direct',
                                          'wifi-direct-install'):
@@ -4470,7 +4482,9 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
     if args.action == 'status' or browser_action == 'status':
         if (args.no_dconf or args.no_greeter) and not test_mode:
             parser.error('Test mode requires --dest DIR --no-dconf --no-greeter together')
-        if browser_action:
+        if vulkan_status:
+            print(json.dumps({'vulkan': package_present('vulkan')}))
+        elif browser_action:
             browser_status(browser_paths(destination, test_mode), test_mode, args.json)
         else:
             status(destination, args.json, themes, test_mode, plymouth_config)

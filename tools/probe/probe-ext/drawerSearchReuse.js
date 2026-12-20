@@ -8,12 +8,12 @@ function tree(actor) {
         actor.get_children().map(tree)];
 }
 
-export async function drawerSearchReuse(ext, check, {featureReady, poll, spawnTaskbarWindow}) {
+export async function drawerSearchReuse(ext, check, {featureReady, poll, spawnTaskbarWindow, withoutFeature}) {
     if (!['keyfile', 'memory'].includes(GLib.getenv('GSETTINGS_BACKEND')))
         throw new Error('drawerSearchReuse requires isolated settings');
     const {IconPlate} = await import(`file://${ext.path}/lib/iconPlate.js`);
     const settings = ext.stateObj._settings;
-    const saved = ['taskbar-enabled', 'app-drawer-enabled', 'drawer-recent-apps', 'drawer-show-recent', 'drawer-web-suggestions',
+    const saved = ['drawer-recent-apps', 'drawer-show-recent', 'drawer-web-suggestions',
         'drawer-web-suggestions-asked', 'drawer-dictionary', 'drawer-search-engine'].map(key => [key, settings.get_user_value(key)]);
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const textScale = 'text-scaling-factor';
@@ -33,8 +33,6 @@ export async function drawerSearchReuse(ext, check, {featureReady, poll, spawnTa
     try {
         Main.overview.hide();
         Main.panel.statusArea.quickSettings.menu.close({animate: false});
-        settings.set_boolean('taskbar-enabled', true);
-        settings.set_boolean('app-drawer-enabled', true);
         settings.set_boolean('drawer-web-suggestions', false);
         settings.set_boolean('drawer-web-suggestions-asked', true);
         settings.set_boolean('drawer-dictionary', false);
@@ -191,10 +189,11 @@ export async function drawerSearchReuse(ext, check, {featureReady, poll, spawnTa
         check('drawerSearchReuse: all three fixtures are parked before disable', rebuilt.every(row => live.has(row)));
         for (const actor of live)
             actor.connect('destroy', () => live.delete(actor));
-        settings.set_boolean('app-drawer-enabled', false);
-        await until('disable', () => !ext.stateObj._features.has('app-drawer'));
-        check('drawerSearchReuse: disable destroys every parked actor', !live.size && !drawer._parkedRows.size &&
-            !drawer._parkedSections.size && !drawer._resultRows.size && !drawer._resultSections.size);
+        await withoutFeature(ext, ['app-drawer'], async () => {
+            await until('disable', () => !ext.stateObj._features.has('app-drawer'));
+            check('drawerSearchReuse: disable destroys every parked actor', !live.size && !drawer._parkedRows.size &&
+                !drawer._parkedSections.size && !drawer._resultRows.size && !drawer._resultSections.size);
+        });
     } finally {
         IconPlate.prototype._init = init;
         if (drawer) {

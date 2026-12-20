@@ -92,12 +92,12 @@ const moduleBody = path => read(path).replace(/^import .*;\n/gm, '').replace(/^e
     }
     let discovered;
     const Setup = new Function('Gio', 'St', 'Atk', 'Clutter', 'Main', 'GObject', 'moduleUrl',
-        'ASSISTANTS', 'WEB_ASSISTANTS', 'assistantIcon', 'isUserSession', 'checkLocalModels',
+        'ASSISTANTS', 'WEB_ASSISTANTS', 'assistantIcon', 'isUserSession', 'checkLocalModels', 'stableTree', 'magicPointerEngine',
         moduleBody('features/magicPointerSetup.js').replaceAll('import.meta.url', 'moduleUrl') +
         '\nreturn MagicPointerSetup;')(Gio, {Widget, BoxLayout: Widget, Icon: Widget, Label: Widget, Button: Widget},
         {StateType: {}, Role: {}}, {Orientation: {}, ActorAlign: {}, BinLayout: Widget},
         {sessionMode: {}}, {registerClass: cls => cls}, import.meta.url, ASSISTANTS, WEB_ASSISTANTS,
-        assistantIcon, () => true, () => new Promise(resolve => { discovered = resolve; }));
+        assistantIcon, () => true, () => new Promise(resolve => { discovered = resolve; }), () => {}, () => ({engine: 'chromium'}));
     for (const provider of [ASSISTANTS.at(-1), WEB_ASSISTANTS[0]]) {
         const setup = new Setup({});
         setup._provider = provider;
@@ -111,6 +111,33 @@ const moduleBody = path => read(path).replace(/^import .*;\n/gm, '').replace(/^e
             'discovery adds exactly one Local model row after the user selects a web assistant');
     }
     print('Glint setup Local model discovery and selection race PASS');
+
+    for (const [provider, saved, nextStep] of [[ASSISTANTS[0], 'gemini', 2], [ASSISTANTS[1], 'gemini', 2],
+        [ASSISTANTS.at(-1), 'gemini', 3]]) {
+        const writes = [];
+        const values = {'magic-pointer-assistant': saved, 'magic-pointer-web-engine': 'auto'};
+        const setup = new Setup({
+            get_string: key => {
+                assert(Object.hasOwn(values, key), `Setup reads an active key: ${key}`);
+                return values[key];
+            },
+            set_string: (key, value) => writes.push([key, value]),
+        });
+        let next, step;
+        Object.assign(setup, {
+            _provider: provider, actor: {grab_key_focus() {}}, _content: {destroy_all_children() {}, add_child() {}},
+            _scroll: {vadjustment: {}}, _stopWatching() {}, _label: text => ({text}), _gap() {}, _providers() {},
+            _localPrivacy: () => '',
+            _actions: actions => { next = actions.find(([label]) => label === 'Next')[1]; },
+        });
+        setup._screen(1);
+        setup._screen = value => { step = value; };
+        next();
+        assert(step === nextStep && (saved === provider.id ? !writes.length :
+            writes.length === 1 && writes[0].join() === `magic-pointer-assistant,${provider.id}`),
+        `Choosing ${provider.id} advances and writes the Glint key only if changed`);
+    }
+    print('Glint setup saves its own assistant choice PASS');
 }
 
 let now = 1000;
@@ -267,6 +294,8 @@ for (const hello of [{ready: 0}, {ready: false, reason: 17}, {ready: false, devi
 print('Glint Vision processor subtitle precedence PASS');
 
 const overlaySource = read('features/magicPointerOverlay.js');
+const windowsSource = moduleBody('features/assistantWindows.js');
+const closeHelperStreams = new Function('GLib', `${windowsSource}\nreturn closeHelperStreams;`)(GLib);
 const statusSource = read('lib/magicPointerVision.js');
 const scratch = GLib.dir_make_tmp('mp-setup-XXXXXX');
 const forbidden = new Set(['make_directory', 'make_directory_with_parents', 'set_attribute_uint32',
@@ -353,10 +382,12 @@ const shellGlobal = {stage, get_pointer: () => [0, 0], get_window_actors: () => 
 const main = {layoutManager: {monitors: [monitor]}, pushModal: () => ({is_revoked: () => false})};
 const st = {ThemeContext: {get_for_stage: () => ({scale_factor: 1, connectObject() {}})}};
 const Overlay = new Function('Gio', 'GLib', 'Shell', 'global', 'Main', 'St', 'easeActor', 'STANDARD_DECELERATE',
-    'MagicPointerSetup', 'visionCommand', 'saveVisionStatus', 'prepareVisionDirectory',
+    'MagicPointerSetup', 'GlintActions', 'visionCommand', 'saveVisionStatus', 'prepareVisionDirectory', 'registerGlassProvider',
+    'unregisterGlassProvider', 'closeHelperStreams',
     overlaySource.slice(overlaySource.indexOf('function contains(')).replace('export class ', 'return class '))(
-    Gio, GLib, shell, shellGlobal, main, st, () => {}, [], Setup, () => ['fixture-python'],
-    () => { throw new Error('unexpected status write'); }, cancel => prepareDirectory(cancel));
+    Gio, GLib, shell, shellGlobal, main, st, () => {}, [], Setup, class GlintActions { visionStopped() {} destroy() {} }, () => ['fixture-python'],
+    () => { throw new Error('unexpected status write'); }, cancel => prepareDirectory(cancel), () => ({update: null}), () => {},
+    closeHelperStreams);
 const overlay = new Overlay({}, settings);
 overlay._root = {mapped: true, opacity: 0, grab_key_focus() {}};
 overlay._monitor = monitor;
@@ -415,7 +446,7 @@ for (const fail of [false, true]) {
 
 // The status writer belongs to the feature lifetime, even though helpers survive close.
 const statusCancel = overlay._visionStatusCancellable = new Gio.Cancellable();
-overlay.close = overlay._stopWebHelper = overlay._stopVision = () => {};
+overlay.close = overlay._stopVision = () => {};
 overlay.destroy();
 assert(statusCancel.is_cancelled() && !overlay._visionStatusCancellable,
     'feature teardown cancels status I/O independently of the retained helper');

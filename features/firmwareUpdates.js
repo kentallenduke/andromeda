@@ -280,7 +280,8 @@ export class FirmwareUpdatesFeature {
 
     _updateNotification(updates) {
         const software = Main.messageTray.getSources().filter(source => source._appId === 'org.gnome.Software')
-            .flatMap(source => source.notifications.map(({id, title}) => ({appId: source._appId, id, title})));
+            .flatMap(source => source.notifications.filter(notification => !notification._andromedaOsUpdateSilenced)
+                .map(({id, title}) => ({appId: source._appId, id, title})));
         const notified = this._settings.get_strv(NOTIFIED);
         const {pending, withdraw} = firmwareNotificationDecision(updates, notified,
             gnomeSoftwareHasCriticalFirmwareNotice(software, GLib.dgettext));

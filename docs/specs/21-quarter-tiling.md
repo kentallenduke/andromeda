@@ -212,3 +212,7 @@ instead of restoring the floating frame. From a half, floating is still the same
     installed; disable() restores the default `maximize` handler (Super+Up after re-enable with
     the feature off maximizes via stock).
   - No JS ERROR or CRITICAL in the log.
+
+### Known limit (2026-12-16, v47 sweep)
+Minimizing runs a queued taskbar rebuild at once (spec 38). If a window is minimized and the taskbar is moved within the same frame, a quarter on
+another desk can keep its old frame until the next work area change. Only a script can do both in one frame; with the windows already hidden, every quarter follows.

@@ -1,4 +1,5 @@
 // Headless, offline checks: gjs -m tools/web-suggestions-test.js
+import {probeSource} from './probe-source.mjs';
 import {glassFor, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {settingsIconFixture, cleanSettingsIconFixture} from './settings-icon-test-utils.js';
 import Gio from 'gi://Gio';
@@ -9,6 +10,7 @@ import Soup from 'gi://Soup?version=3.0';
 import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
 import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
+import {runningBuildLabel} from '../lib/buildLabel.js';
 import {DrawerRowPool} from '../lib/drawerRowPool.js';
 import {compareNames} from '../lib/drawerLayout.js';
 import {Dictionary, parseDictionaryQuery} from '../lib/dictionary.js';
@@ -376,7 +378,7 @@ const [DrawerDictionary, DrawerDictionaryCard] = new Function('Clutter', 'Gio', 
     actor => actor, Dictionary, parseDictionaryQuery);
 const [AppDrawerFeature, addResultStops] = new Function('isUserSession', 'Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
     'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'settingsSearchItems', 'parseRequirements',
-    'requirementsMet', 'hasNautilusPythonAsync',
+    'requirementsMet', 'hasNautilusPythonAsync', 'runningBuildLabel',
     'appIcon', 'settingsIcon', 'PopupMenu', 'stableTree',
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
     'wantsLightClass', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
@@ -403,7 +405,7 @@ const [AppDrawerFeature, addResultStops] = new Function('isUserSession', 'Gio', 
         create_app_launch_context() {}, get_current_time: () => 0},
     150, SEARCH_ENGINES, 'org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', GioUnix, settingsSearchItems,
     parseRequirements, requirementsMet,
-    () => new Promise(resolve => { resolveNautilusPython = resolve; }), appIcon, settingsIcon,
+    () => new Promise(resolve => { resolveNautilusPython = resolve; }), runningBuildLabel, appIcon, settingsIcon,
     {Switch: class extends Actor { constructor(state) { super({reactive: true}); this.state = state; } },
         PopupMenu: Menu, PopupMenuItem: MenuItem, Ornament: {NONE: 0, CHECK: 1}},
     actor => actor.add_accessible_state(1), () => loadedProviders,
@@ -428,7 +430,7 @@ const [AppDrawerFeature, addResultStops] = new Function('isUserSession', 'Gio', 
 const settings = new Settings([['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
     ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset'],
     ['tips-used', []]]);
-const drawer = new AppDrawerFeature({path: root.get_path()}, settings);
+const drawer = new AppDrawerFeature({path: root.get_path(), metadata: {}}, settings);
 assert(tileSubscriptions === 0, 'construction does not subscribe to system tiles');
 for (const [engine, url] of [
     ['duckduckgo', 'https://duckduckgo.com/?q='],
@@ -845,7 +847,7 @@ print('Drawer search: synchronous edits, deferred Enter, web fallback and focus 
 print('Drawer dictionary: deferred Enter, provider ranking, Copy keys, arrow order, card height and header spacing PASS');
 
 {
-    const probe = read('tools/probe/probe-ext/extension.js');
+    const probe = probeSource();
     const step = probe.match(/^async function drawerDictionary\([\s\S]*?^}/m)[0];
     const settings = {get_user_value: () => null, set_boolean() {}, reset() {}};
     const ext = {stateObj: {_settings: settings, _features: new Map()}};
@@ -1031,8 +1033,8 @@ drawer._renderResults();
 const cornerShortcuts = drawer._resultRows.get('andromeda-settings:corner-shortcuts');
 assert(cornerShortcuts?.accessible_name === 'Hot corners, Andromeda · Hot corners' &&
     drawer._resultButtons[0] === cornerShortcuts &&
-    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 2,
-    'corners ranks Hot corners first among the two Settings results');
+    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 3,
+    'corners ranks Hot corners first among the three Settings results');
 
 // Andromeda and GNOME rows share ranking, row ownership and keyboard navigation.
 query = 'round';
@@ -1044,10 +1046,11 @@ const cornersKey = 'andromeda-settings:rounded-screen-corners';
 const corners = drawer._resultRows.get(cornersKey);
 const iconCircles = drawer._resultRows.get('andromeda-settings:app-icon-circles');
 assert(iconCircles?.accessible_name === 'App icon backgrounds, Andromeda · Home screen' &&
-    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 2,
-    'round finds the screen corners and app icon background settings');
+    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 3,
+    'round finds the window corners, screen corners and app icon background settings');
 assert(corners?.accessible_name === 'Rounded screen corners, Andromeda · Appearance' &&
-    drawer._resultButtons[0] === corners && drawer._resultButtons[1] === iconCircles &&
+    drawer._resultButtons[0] === drawer._resultRows.get('andromeda-settings:round-window-corners') &&
+    drawer._resultButtons[1] === corners && drawer._resultButtons[2] === iconCircles &&
     drawer._results.get_children().filter(actor => actor._drawerSectionTitle)
         .map(actor => actor._drawerSectionTitle).join(',') === 'Settings,Web Search,Search in Apps',
     'Andromeda Settings section appears before Web Search without a GNOME provider');
@@ -1105,7 +1108,7 @@ assert(order.join() === 'close,appearance/rounded-screen-corners', 'Enter closes
 drawer._entry.grab_key_focus();
 drawer._entry.set_text('round');
 const localSearchTimeout = drawer._searchTimeoutId;
-assert(press(4) && order.length === 4 && order.slice(-2).join() === 'close,appearance/rounded-screen-corners' &&
+assert(press(4) && order.length === 4 && order.slice(-2).join() === 'close,appearance/round-window-corners' &&
     localSearchTimeout && drawer._searchTimeoutId === localSearchTimeout,
     'Enter opens the displayed local Settings result immediately while the provider search is still debounced');
 drawer._cancelSearch();

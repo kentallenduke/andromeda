@@ -1,7 +1,9 @@
+import {hasBattery} from '../lib/systemBattery.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {compareNames} from '../lib/drawerLayout.js';
+import {runningBuildLabel} from '../lib/buildLabel.js';
 import {requirementsMet, SETTINGS_INDEX, settingsSearchItems} from '../lib/settingsIndex.js';
 import {indexItem, matchIndex} from '../lib/textMatch.js';
 
@@ -25,9 +27,11 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.resolve_relative_path('features/appDrawer.js').load_contents(null)[1]);
 const start = source.indexOf('    _buildSettingsIndex(');
 const body = source.slice(start, source.indexOf('\n    }', start) + '\n    }'.length);
-const drawer = new Function('settingsSearchItems', `return {${body}};`)(settingsSearchItems);
+const drawer = new Function('settingsSearchItems', 'runningBuildLabel', `return {${body}};`)(settingsSearchItems, runningBuildLabel);
+drawer._extension = {metadata: {}};
 const ids = searchIndex => searchIndex.map(({item}) => item.id).join();
-const available = SETTINGS_INDEX.filter(entry => !entry.requiresProgram || GLib.find_program_in_path(entry.requiresProgram));
+const available = SETTINGS_INDEX.filter(entry => (!entry.requiresProgram || GLib.find_program_in_path(entry.requiresProgram)) &&
+    (!entry.requiresBattery || hasBattery()) && !entry.requiresClaudeTools);
 const withoutPython = available.filter(entry => !entry.requiresNautilusPython);
 assert(withoutPython.length < available.length && ids(settingsSearchItems(false)) === withoutPython.map(entry => entry.id).join(),
     'the settings index excludes Nautilus Python entries when unavailable');
@@ -42,7 +46,6 @@ for (const hasNautilusPython of [false, true]) {
     assert(ids(drawer._settingsIndex) === ids(settingsSearchItems(hasNautilusPython)),
         'the drawer indexes the same entries in the same order');
 }
-
 const values = {enabled: true, blocked: false, style: 'custom'};
 const settings = {
     get_boolean(key) {

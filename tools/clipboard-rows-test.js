@@ -157,4 +157,119 @@ equal(clipboardSelectionAfter(['a', 'b', 'c'], ['a'], 'c'), 'a', 'last row above
 equal(clipboardSelectionAfter(['a'], [], 'a'), null, 'no rows after removal');
 equal(clipboardSelectionAfter(['a', 'b'], ['a'], null), null, 'no previous selection');
 
-print('Clipboard link, row text, numbered paste and selection checks passed');
+// Exercise the menu lifecycle without loading Shell widgets into the host tests.
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const source = new TextDecoder().decode(root.resolve_relative_path('features/clipboard.js').load_contents(null)[1]);
+const methods = ['_setupMenu', '_queueMenuLayout', '_clearMenuRows', '_menuKeyPress']
+    .map(name => source.match(new RegExp(`^    ${name}\\(.*?^    }`, 'ms'))[0]);
+
+class Signals {
+    connectObject(name, callback) { this[name] = callback; }
+    emit(name, ...args) { this[name](this, ...args); }
+}
+
+class List {
+    constructor() {
+        this.children = [];
+        this.box = this;
+    }
+
+    remove_style_class_name() {}
+    add_style_class_name() {}
+    add_accessible_state() {}
+    get_n_children() { return this.children.length; }
+    contains(actor) { return this.children.includes(actor); }
+    destroy_all_children() {
+        equal(this.contains(focus), false, 'focus released before destruction');
+        destroyed += this.children.length;
+        this.children = [];
+    }
+}
+
+let focus = null;
+let destroyed = 0;
+let later;
+const scope = {
+    global: {stage: {get_key_focus: () => focus, set_key_focus: actor => { focus = actor; }},
+        compositor: {get_laters: () => ({add: (_type, callback) => {
+            equal(!!later, false, 'only one layout callback queued');
+            later = callback;
+            return 1;
+        }})}},
+    St: {PolicyType: {}, ScrollView: class { vadjustment = {value: 0}; }},
+    Clutter: {EventPhase: {}, EventType: {}, get_current_event: () => null, EVENT_PROPAGATE: false,
+        KeyController: class { connect() {} }},
+    Atk: {StateType: {}}, Meta: {LaterType: {}}, Main: {layoutManager: {monitors: []}}, GLib,
+    PopupMenu: {PopupMenuSection: List},
+    addMenuPanel: () => ({buttons: [{}, {}]}), bindCardScrollbar: () => {},
+};
+const feature = new Function(...Object.keys(scope), `return {${methods.join(',')}};`)(...Object.values(scope));
+const menu = Object.assign(new Signals(), {isOpen: false, actor: new Signals(), addMenuItem() {}});
+Object.assign(menu.actor, {visible: false, add_action_full() {}});
+Object.assign(feature, {_scrollViews: new Map(), _popup: menu, _panel: {menu: {}},
+    _tooltip: {add() {}, hide() {}}, _syncSelection: (_menu, content, row) => { content.selected = row; },
+    _monitorIndex: () => -1,
+    _render: (_menu, content) => {
+        const row = {};
+        content.list.children = [row];
+        content.rows = content.numbers = [row];
+        content.stops.set(row, row);
+        content.initial = focus = row;
+    }});
+feature._setupMenu(menu);
+const content = feature._scrollViews.get(menu);
+const open = () => {
+    menu.isOpen = true;
+    menu.emit('open-state-changed', true);
+    menu.actor.visible = true;
+    menu.actor.emit('notify::visible');
+};
+const close = () => {
+    menu.isOpen = false;
+    menu.emit('open-state-changed', false);
+};
+const hide = () => {
+    menu.actor.visible = false;
+    menu.actor.emit('notify::visible');
+};
+const flush = () => {
+    const callback = later;
+    later = null;
+    equal(callback(), GLib.SOURCE_REMOVE, 'cleanup completes in one callback');
+};
+const empty = name => {
+    equal([content.list.get_n_children(), content.rows.length, content.stops.size, content.numbers.length],
+        [0, 0, 0, 0], name);
+    equal([content.initial, content.selected, content.contextRow, content.reveal, focus],
+        [null, null, null, null, null], name);
+};
+
+open();
+close();
+equal(content.rows.length, 1, 'animated close retains visible rows');
+equal(!!later, false, 'animated close waits for the actor to hide');
+equal(feature._menuKeyPress(menu, content, null), false, 'closing rows ignore keyboard actions');
+hide();
+equal(content.rows.length, 1, 'visibility callback leaves destruction until before redraw');
+flush();
+empty('animated close');
+
+open();
+hide();
+equal(content.rows.length, 1, 'instant close can hide while still open');
+equal(!!later, false, 'a hidden open menu does not queue cleanup');
+close();
+flush();
+empty('instant close');
+
+open();
+close();
+hide();
+open();
+const reopened = content.initial;
+content.opening = false;
+flush();
+equal(content.initial === reopened && focus === reopened, true, 'queued cleanup leaves a reopened menu alone');
+equal(destroyed, 2, 'both completed closes destroy their rows');
+
+print('Clipboard link, row text, numbered paste, selection and menu lifecycle checks passed');

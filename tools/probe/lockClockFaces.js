@@ -1,7 +1,6 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
-import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
@@ -22,7 +21,7 @@ export async function lockClockFacesProbe(ext, check, {featureReady, poll, probe
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     // Both settings objects use runprobe.sh's private keyfile backend.
-    const keys = [[settings, 'lock-screen-enabled'], [settings, 'lock-clock-face'], [settings, 'lock-clock-size'],
+    const keys = [[settings, 'lock-screen-enabled'], [settings, 'lock-clock-face'],
         [settings, 'lock-clock-color'], [settings, 'lock-clock-tone'], [iface, 'clock-format']];
     const saved = keys.map(([owner, key]) => [owner, key, owner.get_user_value(key)]);
     const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -40,7 +39,6 @@ export async function lockClockFacesProbe(ext, check, {featureReady, poll, probe
         }
         settings.set_boolean('lock-screen-enabled', true);
         settings.set_string('lock-clock-face', 'default');
-        settings.set_string('lock-clock-size', 'small');
         settings.set_string('lock-clock-color', 'auto');
         settings.set_int('lock-clock-tone', 75);
         iface.set_string('clock-format', '12h');
@@ -82,46 +80,34 @@ export async function lockClockFacesProbe(ext, check, {featureReady, poll, probe
         await paintFrame();
 
         const shotMode = GLib.getenv('PROBE_MODE') === 'shots';
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         for (const face of LOCK_CLOCK_FACES) {
-            for (const size of ['large', 'small']) {
-                const previous = clock.digits;
-                settings.set_string('lock-clock-face', face);
-                settings.set_string('lock-clock-size', size);
-                await beforeRedraw();
-                await paintFrame();
-                const name = `lock-clock-${face}-${size}`;
-                check(`${name}: face rebuilt after settings change`, clock.digits !== previous && clock.size === size);
-                const work = layout.getWorkAreaForMonitor(layout.primaryIndex);
-                const block = allocatedBounds(clock.large);
-                const digits = allocatedBounds(clock.digits);
-                const {area} = clock;
-                check(`${name}: clock area inside work area`, block.width > 0 && block.height > 0 &&
-                    block.x >= work.x && block.y >= work.y && block.right <= work.x + work.width &&
-                    block.bottom <= work.y + work.height, {area, block, work}, true);
-                if (size === 'large') {
-                    const column = allocatedBounds(notifications);
-                    check(`${name}: face clears notification column`, column.width > 0 && column.height > 0 &&
-                        !intersects(digits, column), {digits, column});
-                } else {
-                    const panel = allocatedBounds(layout.panelBox);
-                    check(`${name}: face clears top bar at its start inset`,
-                        !intersects(digits, panel) && area.x === 48 * scale &&
-                        area.y === Math.floor((layout.panelBox.visible ? layout.panelBox.height : 0) + 28 * scale),
-                    {area, digits, panel});
-                }
-                if (face === 'script' || face === 'bubble') {
-                    const text = clock.digits.get_first_child().clutter_text;
-                    const family = face === 'script' ? 'Caveat' : 'Fredoka';
-                    const fontName = text.font_name;
-                    const fontMap = text.get_pango_context().get_font_map();
-                    const registered = fontMap.list_families().some(fontFamily => fontFamily.get_name() === family);
-                    check(`${name}: label uses a registered bundled family`,
-                        (fontName === family || fontName?.startsWith(`${family} `)) && registered, {fontName, registered});
-                }
-                if (shotMode)
-                    await shot(name, global.stage, 0);
+            const previous = clock.digits;
+            settings.set_string('lock-clock-face', face);
+            await beforeRedraw();
+            await paintFrame();
+            const name = `lock-clock-${face}`;
+            check(`${name}: face rebuilt after settings change`, clock.digits !== previous);
+            const work = layout.getWorkAreaForMonitor(layout.primaryIndex);
+            const block = allocatedBounds(clock.large);
+            const digits = allocatedBounds(clock.digits);
+            const {area} = clock;
+            check(`${name}: clock area inside work area`, block.width > 0 && block.height > 0 &&
+                block.x >= work.x && block.y >= work.y && block.right <= work.x + work.width &&
+                block.bottom <= work.y + work.height, {area, block, work}, true);
+            const column = allocatedBounds(notifications);
+            check(`${name}: face clears notification column`, column.width > 0 && column.height > 0 &&
+                !intersects(digits, column), {digits, column});
+            if (face === 'script' || face === 'bubble') {
+                const text = clock.digits.get_first_child().clutter_text;
+                const family = face === 'script' ? 'Caveat' : 'Fredoka';
+                const fontName = text.font_name;
+                const fontMap = text.get_pango_context().get_font_map();
+                const registered = fontMap.list_families().some(fontFamily => fontFamily.get_name() === family);
+                check(`${name}: label uses a registered bundled family`,
+                    (fontName === family || fontName?.startsWith(`${family} `)) && registered, {fontName, registered});
             }
+            if (shotMode)
+                await shot(name, global.stage, 0);
         }
     } finally {
         try {

@@ -111,7 +111,7 @@ sys.dont_write_bytecode = True
 source, temporary = map(Path, sys.argv[1:])
 sys.path.insert(0, str(source / 'helper'))
 from treehash import tree_entries, tree_files
-from browser_packages import CHROMIUM_ID, CRX_NAME, XPI_NAME, manifest_version
+from browser_packages import CHROMIUM_ID, CRX_NAME, XPI_NAME, manifest_version, xpi_version
 
 stage = temporary / 'stage'
 paths = json.loads((temporary / 'build/paths.json').read_text())
@@ -137,7 +137,9 @@ for name in ('AGENTS.md', 'meson.build', 'meson.options', 'cursors', 'build', 't
 hidden = list(extension.rglob('.*'))
 assert not hidden, hidden
 for name in ('README.md', 'LICENSE', 'NOTICE.md', 'gdm-install.sh', 'andromeda-rambler.py', 'rambler_cleanup.py',
-             'data/rambler-requirements.txt', 'lib/rewrite.js', 'lib/selectedText.js', 'lib/quickInsertRewrite.js',
+             'data/rambler-requirements.txt', 'magic-pointer-local.js', 'local-answer/answer.js', 'local-answer/view.js',
+             'local-answer/style.js', 'local-answer/inputPrivacy.js',
+             'lib/rewrite.js', 'lib/selectedText.js', 'lib/quickInsertRewrite.js',
              'lib/quickInsertSheet.js',
              'lib/clipboardPaste.js'):
     assert (extension / name).is_file(), name
@@ -401,8 +403,9 @@ assert (packaged_sound / 'index.theme').is_file() and outside_sound.is_file()
 assert staged(wallpaper_destination).is_file()
 print('PASS: live Meson finalization removes only a marked, link-free local sound theme and warns on removal failure')
 
-for relative in ('stash-browser-host.js', 'lib/browserHost.js', 'browser/stash-sandbox-host.py',
-                 'browser/stashbus.py', 'browser/manifest.chromium.json', 'browser/manifest.firefox.json'):
+for relative in ('stash-browser-host.js', 'lib/browserHost.js', 'lib/browserTheme.js',
+                 'browser/stash-sandbox-host.py', 'browser/stashbus.py', 'browser/firefox-theme.js',
+                 'browser/manifest.chromium.json', 'browser/manifest.firefox.json'):
     assert (extension / relative).read_bytes() == (source / relative).read_bytes(), relative
 firefox_id = 'andromeda-stash@kentallenduke.github.io'
 host_name = 'io.github.kentallenduke.andromeda_stash'
@@ -464,10 +467,13 @@ if xpi.exists():
         'installation_mode': 'normal_installed',
         'install_url': f'file:///{xpi.relative_to(stage)}',
     }}}}
+    staged_xpi_version = xpi_version(xpi)
 else:
     assert not policy.exists()
+    staged_xpi_version = None
 assert f'%config(noreplace) {policy_path}' in spec
-print('PASS: staged Stash hosts, browser manifests, Chrome and Firefox policies, and available signed add-ons')
+print('PASS: staged Stash hosts, browser manifests, Chrome and Firefox policies, and available signed add-ons'
+      + (f' (Firefox XPI {staged_xpi_version})' if staged_xpi_version else ''))
 
 generated_policy = temporary / 'firefox-policy.json'
 generated_policy.write_text((source / 'packaging/stash-firefox-policy.json.in').read_text()
@@ -1105,6 +1111,7 @@ command('ninja', '-C', build, 'uninstall')
 assert all(not file.exists() and not file.is_symlink() for file in wallpaper_and_override), wallpaper_and_override
 assert rendered.is_file(), 'Ninja leaves the generated calendar'
 assert staged(datadir / picker.parent / 'unrelated.xml').is_file()
-print('PASS: Ninja uninstall removes the staged wallpaper files and override')
+print('PASS: Ninja uninstall removes the staged wallpaper files and override'
+      + (f' (Firefox XPI {staged_xpi_version})' if staged_xpi_version else ''))
 PY
 echo 'All package tests passed (no system writes).'

@@ -30,6 +30,7 @@
 # PROBE_STEPS=pixelShift PROBE_SCALE=1|2 checks OLED pixel shift with a synthetic detection result.
 # PROBE_BAR_SIZE=auto|normal|compact seeds bar-size (default normal; spec 123).
 # PROBE_STEPS=name,name runs only those steps of the full run (step names as the log prints them).
+# PROBE_STEPS=windowCorners runs the short gates. Use PROBE_CORNERS_LONG=1 for the five-minute memory gate.
 # PROBE_TASKBAR_IDLE_TRACE=1 records paint clips and actor changes around the taskbar idle sample.
 # PROBE_STEPS=liveLockscreen MONITOR=3840x2160 PROBE_SCALE=1 or 2 checks live lock backgrounds and hidden windows.
 # New focused steps: mediaScroll,widgetLimit,desktopClearFade,qsNightLightLayout.
@@ -96,7 +97,7 @@
 # PROBE_MODE=lock-fingerprint checks fingerprint messages, colors, retry and teardown on the lock bouncer.
 # PROBE_MODE=unlock-animation checks verified home rings, window fade, stock fallbacks and saves PNGs.
 # PROBE_MODE=shots also saves lock-fingerprint-*.png for dark/light idle, errors and success.
-# PROBE_STEPS=lockClockFaces PROBE_MODE=shots saves lock-clock-<face>-<size>.png.
+# PROBE_STEPS=lockClockFaces PROBE_MODE=shots saves lock-clock-<face>.png.
 # Repeat at MONITOR=2560x1600 with PROBE_SCALE=1|1.6666667|2, PROBE_TEXT_SCALE=1|1.5 and SCHEME=default|prefer-dark.
 # PROBE_BLUR_REDUCTION=8 tries eighth-size lock blur for screenshot comparison (default 4).
 # PROBE_MODE=gc-idle idles PERF_IDLE_SECS (60), logs a gc-idle: memory line before dumping the JS heap to <outdir>/heap.dump.
@@ -180,6 +181,10 @@ if [[ "${PROBE_STEPS:-}" =~ ^[[:space:]]*firmwareUpdates[[:space:]]*$ ]] &&
    [[ "${PROBE_MODE:-}" =~ ^(shots)?$ ]]; then
   PROBE_MODE=firmware-updates
 fi
+if [[ "${PROBE_STEPS:-}" =~ ^[[:space:]]*osUpdates[[:space:]]*$ ]] &&
+   [[ "${PROBE_MODE:-}" =~ ^(shots)?$ ]]; then
+  PROBE_MODE=os-updates
+fi
 first_driver=
 if [ "${PROBE_MODE:-}" = interaction-perf ]; then
   MONITOR=${MONITOR:-2560x1600@120}
@@ -200,7 +205,7 @@ if [[ ",${PROBE_STEPS:-}," == *,overviewSnap,* || ",${PROBE_STEPS:-}," == *,snap
 fi
 PROBE_DATA_ENV=()
 H= RT= PID= keep_home= interrupted= native_pid=
-firmware_pid= firmware_bus_pid=
+firmware_pid= firmware_bus_pid= dnf_pid= dnf_bus_pid=
 PROFILE_STATUS=0
 start_native() {
   local shell_pid reason=
@@ -300,7 +305,7 @@ stop_shell() {
 cleanup() {
   trap '' INT TERM
   stop_shell
-  for child in "$firmware_pid" "$firmware_bus_pid"; do
+  for child in "$firmware_pid" "$firmware_bus_pid" "$dnf_pid" "$dnf_bus_pid"; do
     if [ -n "$child" ]; then
       kill "$child" 2>/dev/null || true
       wait "$child" 2>/dev/null || true
@@ -388,24 +393,44 @@ fi
 # Settings windows opened by a probe must not reach the real fwupd.
 FIRMWARE_ENV=(FWUPD_DBUS_SOCKET=unix:path=/nonexistent/andromeda-no-fwupd)
 PROBE_PATH=/usr/bin:/bin
-if [ "${PROBE_MODE:-}" = firmware-updates ]; then
-  cat > "$RT/firmware-bus.conf" <<BUS
+start_fixture_bus() {
+  local name=$1 pid_var=$2 services=$3
+  cat > "$RT/$name-bus.conf" <<BUS
 <busconfig>
   <type>session</type>
-  <listen>unix:path=$RT/firmware-bus</listen>
+  <listen>unix:path=$RT/$name-bus</listen>
+  $services
   <policy context="default">
     <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
   </policy>
 </busconfig>
 BUS
-  dbus-daemon --config-file="$RT/firmware-bus.conf" --nofork --print-address=1 > "$RT/firmware-address" &
-  firmware_bus_pid=$!
+  dbus-daemon --config-file="$RT/$name-bus.conf" --nofork --print-address=1 > "$RT/$name-address" &
+  printf -v "$pid_var" '%s' "$!"
   for _ in $(seq 1 50); do
-    [ -s "$RT/firmware-address" ] && break
+    [ -s "$RT/$name-address" ] && break
     sleep 0.1
   done
-  read -r firmware_address < "$RT/firmware-address"
-  [[ "$firmware_address" == "unix:path=$RT/firmware-bus,guid="* ]]
+  read -r fixture_address < "$RT/$name-address"
+  [[ "$fixture_address" == "unix:path=$RT/$name-bus,guid="* ]]
+}
+DNF_ENV=()
+if [ "${PROBE_MODE:-}" = os-updates ]; then
+  mkdir "$RT/dnf-services" "$RT/dnf-state"
+  cat > "$RT/dnf-services/org.rpm.dnf.v0.service" <<'SERVICE'
+[D-BUS Service]
+Name=org.rpm.dnf.v0
+Exec=/usr/bin/false
+SERVICE
+  start_fixture_bus dnf dnf_bus_pid "<servicedir>$RT/dnf-services</servicedir>"
+  python3 "$EXT/tools/fake-dnf5.py" --bus-address "$fixture_address" --state-directory "$RT/dnf-state/offline" > "$OUT/fake-dnf5.log" 2>&1 &
+  dnf_pid=$!
+  gdbus wait --address "$fixture_address" --timeout 5 org.rpm.dnf.v0
+  DNF_ENV+=("PROBE_DNF_BUS=$fixture_address" "PROBE_DNF_STATE=$RT/dnf-state/offline")
+fi
+if [ "${PROBE_MODE:-}" = firmware-updates ]; then
+  start_fixture_bus firmware firmware_bus_pid ''
+  firmware_address=$fixture_address
   DBUS_SYSTEM_BUS_ADDRESS="$firmware_address" TMPDIR="$H/tmp" python3 "$EXT/tools/fake-fwupd.py" > "$OUT/fake-fwupd.log" 2>&1 &
   firmware_pid=$!
   gdbus wait --address "$firmware_address" --timeout 5 org.freedesktop.fwupd
@@ -423,7 +448,7 @@ STUB
   PROBE_PATH="$RT/firmware-bin:$PROBE_PATH"
 fi
 if [ -n "$seed_home" ]; then
-if [ "${PROBE_MODE:-}" = firmware-updates ]; then
+if [[ "${PROBE_MODE:-}" =~ ^(firmware|os)-updates$ ]]; then
   cat > "$H/.local/share/applications/org.gnome.Software.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
@@ -551,12 +576,12 @@ if [ "${PROBE_MODE:-}" = app-menu ]; then
 Type=Application
 Exec=/usr/bin/true
 Icon=utilities-terminal
-Actions=fixture;
+Actions=new-window;
 
-[Desktop Action fixture]
-Name=Fixture Shortcut
-Exec=/usr/bin/true
+[Desktop Action new-window]
+Name=New Window
 DESKTOP
+      printf 'Exec=/usr/bin/touch %s/new-window-launched\n' "$H"
     } > "$entry"
   done
 fi
@@ -622,10 +647,6 @@ keyfile="$H/.config/glib-2.0/settings/keyfile"
 if [ -n "${PROBE_KEYS:-}" ] || [ -n "$persistent_home" ]; then
   keyfile="$RT/keyfile"
 fi
-drawer_enabled=false
-if [ -n "$first_driver" ] && [ "${PROBE_NO_ANDROMEDA:-}" != 1 ]; then
-  drawer_enabled=true
-fi
 cat > "$keyfile" <<KF
 [org/gnome/shell]
 # Start the driver first so disabling Andromeda cannot rebase the driver.
@@ -641,10 +662,9 @@ text-scaling-factor=$PROBE_TEXT_SCALE
 lock-enabled=true
 [org/gnome/shell/extensions/andromeda]
 firmware-updates-enabled=false
+os-updates-enabled=false
 # The default sunset schedule would turn SCHEME=default dark at night; the darkTheme step sets its own.
 dark-theme-schedule='none'
-taskbar-enabled=true
-app-drawer-enabled=$drawer_enabled
 desks-enabled=true
 magic-pointer-vision-device='off'
 # The default 1366x768 output is compact under Automatic (spec 123); steps that check the normal bars keep
@@ -793,6 +813,7 @@ if overlay:
     for group in fragment.get_groups()[0]:
         for key in fragment.get_keys(group)[0]:
             settings.set_value(group, key, fragment.get_value(group, key))
+settings.set_boolean('org/gnome/shell/extensions/andromeda', 'os-updates-enabled', False)
 settings.save_to_file(destination)
 PY_KEYS
 fi
@@ -848,11 +869,12 @@ fi
 RAMBLER_FAKE_DEFAULT="So let's meet on Thursday."
 # GTK clients use the Shell's own text input, as in a real GNOME session. Here an installed ibus-gtk4 wins otherwise.
 env -i GTK_IM_MODULE=${PROBE_GTK_IM:-wayland} HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/.local/share" XDG_CACHE_HOME="$H/.cache" \
-  "${PROBE_DATA_ENV[@]}" "${FIRMWARE_ENV[@]}" \
+  "${PROBE_DATA_ENV[@]}" "${FIRMWARE_ENV[@]}" "${DNF_ENV[@]}" \
   XDG_RUNTIME_DIR="$RT" GSETTINGS_BACKEND=keyfile PATH="$PROBE_PATH" PROBE_OUT="$OUT" PROBE_MODE="$PROBE_MODE" \
   PROBE_SOFTWARE_RENDERER="${PROBE_SOFTWARE_RENDERER:-}" PROBE_COGL_DEBUG="${PROBE_COGL_DEBUG:-}" \
   USER="$USER" LANG="${PROBE_LANG:-en_US.UTF-8}" ${CLUTTER_TEXT_DIRECTION:+CLUTTER_TEXT_DIRECTION="$CLUTTER_TEXT_DIRECTION"} PROBE_SESSION="${SESSION_MODE:-user}" PROBE_GREETER_THEME="${PROBE_GREETER_THEME:-}" PROBE_LATE_ENABLE="${PROBE_LATE_ENABLE:-}" PROBE_APPS="${PROBE_APPS:-}" PROBE_SCALE="${PROBE_SCALE:-1}" PROBE_CONTINUE="${PROBE_CONTINUE:-}" PROBE_STEPS="${PROBE_STEPS:-}" PROBE_SKIP="${PROBE_SKIP:-}" \
   PROBE_SCALE2="${PROBE_SCALE2:-1}" PROBE_TEXT_SCALE="$PROBE_TEXT_SCALE" PROBE_TASKBAR_IDLE_TRACE="${PROBE_TASKBAR_IDLE_TRACE:-}" \
+  PROBE_CORNERS_LONG="${PROBE_CORNERS_LONG:-}" \
   ANDROMEDA_RAMBLER_FAKE="${ANDROMEDA_RAMBLER_FAKE-$RAMBLER_FAKE_DEFAULT}" \
   ANDROMEDA_UNINSTALL_FAKE=1 \
   ANDROMEDA_UPDATE_TESTING=1 ANDROMEDA_UPDATE_FORCE_RECEIVE=1 ANDROMEDA_UPDATE_WORKER=/usr/bin/true \

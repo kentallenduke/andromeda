@@ -1,0 +1,220 @@
+import {AgentSessions, SESSION_LIMIT, agentChip, claudeSettled, parseAgentReport, processStart, sessionPlace,
+    sessionStatus, sessionTime, sessionTitle} from '../lib/agentSessions.js';
+
+function equal(actual, expected, message) {
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+}
+
+const fixture = {v: 1, agent: 'claude', event: 'SessionStart', session: 'first', cwd: '/home/me/andromeda',
+    title: null, background: false, pid: 123, start: 456789, ancestors: [100, 50], at: 500000};
+const parse = values => parseAgentReport(JSON.stringify({...fixture, ...values}));
+equal(parse({}), {
+    agent: 'claude', event: 'SessionStart', session: 'first', cwd: '/home/me/andromeda',
+    title: null, background: false, question: false, pid: 123, start: 456789, ancestors: [100, 50], at: 500000,
+}, 'wire format');
+equal([parse({question: true}).question, parse({question: 'true'}), parse({question: null})], [true, null, null], 'question flag');
+for (const bad of [
+    '', '{', 'null', '[]', '9', ' '.repeat(8193), JSON.stringify({v: 1}),
+    ...[
+        {v: '1'}, {agent: 'gemini'}, {agent: '__proto__'}, {agent: {toString: null}},
+        {event: 'Other'}, {event: ['SessionStart']}, {session: 4}, {session: ' \r\n '}, {cwd: 'relative'},
+        {title: {}}, {background: 1}, {pid: -1}, {pid: 1.5}, {start: '456789'}, {start: -1},
+        {start: 2 ** 53}, {at: -1}, {at: '5'}, {at: undefined}, {ancestors: null}, {ancestors: ['100']}, {ancestors: [0]},
+        {cwd: '/' + 'é'.repeat(4100)},
+    ].map(values => JSON.stringify({...fixture, ...values})),
+])
+    equal(parseAgentReport(bad), null, 'reject hostile or malformed report');
+const clean = parse({title: ' ﷽\n<file>\0\u202e\u2028\ud800 ', cwd: '/' + '😀'.repeat(202), messages: ['private']});
+equal(clean.title, '﷽ <file>', 'controls and lone surrogate are removed and markup stays literal');
+equal(Array.from(clean.cwd).length, 200, 'clip at a Unicode character boundary');
+equal(Object.hasOwn(clean, 'messages'), false, 'extra fields are discarded');
+
+const stat = (state, start) => `123 (a tricky ) command) ${state} ${Array(18).fill(1).join(' ')} ${start} 22 23\n`;
+equal(processStart(stat('S', 456789)), 456789, 'read field 22 after comm');
+equal(processStart(stat('Z', 456789)), null, 'dead process');
+equal(processStart(stat('S', 'bad')), null, 'malformed field');
+equal(processStart('missing fields'), null, 'malformed stat');
+
+const sessions = new AgentSessions();
+let time = 0;
+const send = (event, values) => sessions.apply(parse({event, ...values}), ++time);
+const {session} = send('SessionStart');
+equal(session.state, 'idle', 'start gives idle');
+equal(agentChip(sessions.ordered(), time), null, 'idle is not counted');
+equal(sessionTitle(session), 'andromeda', 'folder title fallback');
+session.tabTitle = '✳️ [~/andromeda]';
+equal(sessionTitle(session), '[~/andromeda]', 'leading decorations are removed');
+send('UserPromptSubmit', {title: 'Tests'});
+equal([session.state, sessionTitle(session)], ['working', 'Tests'], 'prompt and reported title');
+equal(send('PostToolUse'), null, 'ordinary tool use keeps the current state');
+equal(send('PermissionRequest').needsSound, true, 'first request plays sound');
+session.seen = true;
+equal(send('PermissionRequest').needsSound, true, 'another request in the same waiting state plays sound');
+const {changedAt, sequence} = session;
+equal([changedAt, session.seen], [time, false], 'another request renews the label and is unseen');
+session.seen = true;
+equal(sessions.apply(parse({event: 'Notification'}), changedAt + 5000), null, 'same-session notification within five seconds is ignored');
+equal([session.changedAt, session.sequence, session.seen], [changedAt, sequence, true], 'paired notification leaves the request alone');
+time = changedAt + 5000;
+equal(send('Notification').needsSound, true, 'notification outside the window is a new request');
+equal(agentChip(sessions.ordered(), time).label, 'Claude needs you', 'waiting label');
+equal(agentChip(sessions.ordered(), time + 6000).label, '', 'waiting icon stays past six seconds');
+send('PermissionRequest');
+send('PostToolUse');
+equal(session.state, 'working', 'tool use resumes a waiting session');
+equal(send('Notification'), null, 'paired notification cannot send a resumed session back to waiting');
+equal(send('Notification', {session: 'elsewhere'}).needsSound, true, 'notifications from another session are independent');
+send('SessionEnd', {session: 'elsewhere'});
+send('Stop', {background: true});
+equal([sessionStatus(session), sessionPlace(session, 'Desktop 2')], ['Working in the background', 'Claude Code, Desktop 2'], 'background status and place');
+equal(send('Stop', {background: true, question: true}).needsSound, true, 'a question asks for attention, background work or not');
+equal([session.state, sessionStatus(session)], ['waiting', 'Asked you a question'], 'question state and status');
+equal(agentChip([session], time).label, 'Claude needs you', 'a question shows in the chip');
+{
+    const asking = new AgentSessions();
+    const ask = at => asking.apply(parse({event: 'Stop', question: true, at}), at);
+    const {session: asked} = ask(1);
+    asked.seen = asked.dismissed = true;
+    equal([ask(1).needsSound, asked.seen], [false, true], 'the same question twice is no news');
+    equal([ask(2).needsSound, asked.seen, asked.dismissed], [true, false, false], 'the next question is news');
+}
+send('UserPromptSubmit');
+equal(session.state, 'working', 'the answer resumes the session');
+equal(send('StopFailure').needsSound, true, 'failure asks for attention');
+equal([sessionStatus(session), sessionPlace(session)], ['Stopped with an error', 'Claude Code'], 'error status and place');
+send('Interrupt');
+equal(session.state, 'idle', 'interrupt returns to idle');
+send('Stop');
+equal(session.state, 'finished', 'stop finishes');
+equal(sessionTime(session, session.changedAt + 59999), 'Just now', 'under a minute');
+equal(sessionTime(session, session.changedAt + 180000), '3 min ago', 'finished minutes');
+equal(sessionTime(session, session.changedAt + 7200000), '2 hr ago', 'finished hours');
+equal(agentChip(sessions.ordered(), time).label, 'Claude finished', 'finish label');
+sessions.seeFinished();
+equal(agentChip(sessions.ordered(), time), null, 'seen finished session leaves the chip');
+equal(sessions.has(session), true, 'seen finished row stays');
+send('SessionEnd', {start: fixture.start - 1});
+equal(sessions.has(session), true, 'stale SessionEnd cannot remove the current process');
+
+// Background hooks overtake each other: the prompt of a fast turn arrives after its Stop.
+equal(send('Stop', {session: 'fast', at: 600010}).session.state, 'finished', 'fast turn finishes');
+equal(send('UserPromptSubmit', {session: 'fast', at: 600000}), null, 'a late prompt is ignored');
+equal(send('UserPromptSubmit', {session: 'fast', at: 600020}).session.state, 'working', 'the next prompt counts');
+send('SessionEnd', {session: 'fast', at: 600030});
+
+const working = send('UserPromptSubmit', {agent: 'codex'}).session;
+send('SessionStart', {session: 'idle'});
+send('Stop', {session: 'older finish'});
+send('Stop', {session: 'newer finish'});
+send('PermissionRequest', {session: 'waiting'});
+equal(sessions.ordered().map(row => row.key),
+    ['claude:waiting', 'codex:first', 'claude:newer finish', 'claude:older finish', 'claude:first', 'claude:idle'], 'state order and recency');
+equal(sessionTime(working, working.changedAt + 720000), '12 min', 'working minutes');
+equal(agentChip(sessions.ordered(), time).accessibleName, 'Agents: 1 needs you, 1 working, 2 finished', 'chip priority and full state');
+send('PermissionRequest', {agent: 'codex', session: 'other'});
+equal(agentChip(sessions.ordered(), time).label, '2 agents need you', 'multiple waiting sessions');
+equal(agentChip(sessions.ordered(), time + 6000).label, '2', 'waiting count after the label');
+sessions.clearFinished();
+equal(sessions.ordered().map(row => row.state), ['waiting', 'waiting', 'working', 'idle'], 'clear finished only');
+send('SessionEnd', {agent: 'codex'});
+equal(sessions.has(working), false, 'matching SessionEnd removes the row');
+sessions.prune(row => row.state === 'idle');
+equal(sessions.items.map(row => row.state), ['idle'], 'prune disappeared processes');
+
+const replacement = send('UserPromptSubmit', {session: 'idle', start: fixture.start + 1}).session;
+const restarted = send('UserPromptSubmit', {session: 'idle', start: fixture.start + 2}).session;
+equal(sessions.has(replacement), false, 'process replacement invalidates actions from the old row');
+equal(sessions.has(restarted), true, 'new process keeps the reused identity');
+equal(agentChip(sessions.ordered(), time).agent, 'claude', 'chip takes the newest working agent');
+send('UserPromptSubmit', {agent: 'codex'});
+equal([agentChip(sessions.ordered(), time).agent, agentChip(sessions.ordered(), time).label],
+    ['codex', '2'], 'newest working icon and total count');
+
+const locked = new AgentSessions();
+const old = locked.apply(parse({event: 'Stop', session: 'old'}), 100).session;
+locked.setLocked(true, 100);
+const finished = locked.apply(parse({event: 'Stop', agent: 'codex'}), 100).session;
+locked.setLocked(true, 200);
+locked.apply(parse({event: 'PermissionRequest', session: 'waiting'}), 300);
+locked.setLocked(false, 20000);
+equal(agentChip(locked.ordered(), 20000).label, 'Claude needs you', 'a request from lock gets words on unlock');
+equal(locked.setLocked(false, 21000), false, 'another unlocked update does not renew the words');
+equal(agentChip(locked.ordered(), 26000).label, '', 'request words expire after six seconds');
+equal(agentChip(locked.ordered().slice(1), 23000).label, '2 agents finished', 'a finish from lock gets words on unlock');
+equal(agentChip(locked.ordered().slice(1), 26000).label, '', 'finish words expire after six seconds');
+equal([finished.changedAt, locked.ordered().slice(1).map(row => row.key)], [100, [finished.key, old.key]],
+    'unlock preserves event time and order');
+finished.seen = true;
+equal(agentChip(locked.ordered().slice(1), 20000).label, '', 'unchanged finished session keeps only its icon');
+
+// A finish is announced over the sessions still working, then they get the chip back.
+const busy = new AgentSessions();
+busy.apply(parse({event: 'Stop', session: 'unseen'}), 0);
+busy.apply(parse({event: 'UserPromptSubmit', agent: 'codex'}), 1000);
+const chipAt = at => {
+    const chip = agentChip(busy.ordered(), at);
+    return chip && [chip.state, chip.agent, chip.label, chip.deadline];
+};
+equal(chipAt(5999), ['finished', 'claude', 'Claude finished', 6000], 'a new finish is announced while another works');
+equal(chipAt(6000), ['working', 'codex', '', 0], 'work takes the chip back after the words');
+equal(agentChip(busy.ordered(), 6000).accessibleName, 'Agents: 1 working, 1 finished', 'the unseen finish stays in the full state');
+busy.apply(parse({event: 'Stop', agent: 'codex'}), 7000);
+equal(chipAt(13000), ['finished', 'codex', '', 0], 'the check stays once nothing works');
+const failed = busy.apply(parse({event: 'PermissionRequest', session: 'asks'}), 14000).session;
+equal(chipAt(30000), ['waiting', 'claude', '', 0], 'a waiting session comes first');
+
+// A dismissed card comes back with news only.
+failed.dismissed = true;
+equal([busy.ordered().includes(failed), busy.has(failed), chipAt(30000)[0]], [false, true, 'finished'],
+    'a dismissed card leaves the list and the chip, not the records');
+busy.apply(parse({event: 'PostToolUse', session: 'asks'}), 31000);
+equal([failed.state, busy.ordered().includes(failed)], ['working', true], 'a new state brings the card back');
+failed.dismissed = true;
+busy.apply(parse({event: 'UserPromptSubmit', session: 'asks'}), 32000);
+equal(busy.ordered().includes(failed), true, 'a new prompt brings the card back');
+busy.apply(parse({event: 'Stop', session: 'asks', background: true}), 33000);
+failed.dismissed = true;
+busy.apply(parse({event: 'Stop', session: 'asks', background: true}), 34000);
+equal(busy.ordered().includes(failed), false, 'the same background state again is no news');
+
+// Claude Code's own status ends a state whose last report was lost or is never sent.
+const own = {pid: 123, sessionId: 'asks', procStart: '456789', status: 'idle', statusUpdatedAt: 100000};
+const settled = (values, wall = 105000, time = 40000) => claudeSettled(JSON.stringify({...own, ...values}), failed, time, wall);
+const broken = [{status: undefined}, {status: 'resting'}, {status: 'constructor'}, {pid: 124}, {procStart: '456790'}, {procStart: 456789},
+    {sessionId: 'other'}, {statusUpdatedAt: undefined}, {statusUpdatedAt: null}, {statusUpdatedAt: '1'}];
+equal(settled({}), ['finished', ''], 'idle for five seconds');
+for (const [values, wall] of [[{}, 104999], [{status: 'shell'}], [{status: 'busy'}], ...broken.map(values => [values])])
+    equal(settled(values, wall), null, `keeps the background state: ${JSON.stringify(values)}`);
+for (const json of ['', '{', 'null', '[]', '"idle"'])
+    equal(claudeSettled(json, failed, 40000, 105000), null, 'unreadable status changes nothing');
+busy.settle(failed, ['finished', ''], 40000);
+equal([failed.state, failed.detail, failed.seen, busy.ordered()[0] === failed], ['finished', '', false, true], 'settled as a new finish');
+equal(settled({}), null, 'a finished session stays finished');
+// The request arrives 3 s before the wall time below.
+busy.apply(parse({event: 'PermissionRequest', session: 'asks'}), 41000);
+const answer = (values, at = 102000) => settled({statusUpdatedAt: at, ...values}, 105000, 44000);
+equal(['waiting', 'busy', 'shell', 'idle'].map(status => answer({status})),
+    [null, ['working', ''], ['working', 'background'], ['idle', '']], 'open, approved, over with a command running, canceled');
+equal([answer({status: 'busy'}, 101999), answer({status: 'shell'}, 101999), answer({}, 101000), answer({}, 100999)],
+    [null, null, ['idle', ''], null], 'a status from before the request is no answer, but a quick cancel can be');
+for (const values of broken)
+    equal(answer(values), null, `keeps the request: ${JSON.stringify(values)}`);
+busy.settle(failed, ['idle', ''], 44000);
+equal([failed.state, agentChip([failed], 44000)], ['idle', null], 'a canceled request leaves the chip');
+busy.apply(parse({event: 'Stop', session: 'asks', question: true}), 41000);
+equal(answer({}), null, 'a closing question waits for the next prompt');
+
+const full = new AgentSessions();
+for (let i = 0; i < SESSION_LIMIT; i++)
+    full.apply(parse({session: `session${i}`, event: i % 2 === 0 ? 'UserPromptSubmit' : 'Stop'}), i);
+full.apply(parse({session: 'overflow'}), SESSION_LIMIT);
+equal(full.items.length, SESSION_LIMIT, 'session limit');
+equal(full.items.some(row => row.key === 'claude:session0'), true, 'active session is retained');
+equal(full.items.some(row => row.key === 'claude:session1'), false, 'oldest finished or idle session is evicted');
+for (let i = 0; i < SESSION_LIMIT; i++)
+    full.apply(parse({session: `active${i}`, event: 'PermissionRequest'}), SESSION_LIMIT + i + 1);
+equal(full.items.every(row => row.state === 'working' || row.state === 'waiting'), true, 'active sessions replace idle records');
+equal(full.apply(parse({session: 'beyond limit'}), 1000), null, 'a full set of active sessions is retained');
+
+print('Agent sessions: wire format, process identity, transitions, chip, dismissed cards, background check, ordering, bounds, titles and times PASS');

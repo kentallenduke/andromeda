@@ -28,7 +28,7 @@ function scan(directory) {
             const name = info.get_name();
             const file = directory.get_child(name);
             const path = root.get_relative_path(file);
-            if (name.startsWith('.') || name === 'node_modules' || path === 'tools' || path === 'lib/sessionMode.js')
+            if (name.startsWith('.') || name === 'node_modules' || path === 'tools' || path === 'wt' || path === 'lib/sessionMode.js')
                 continue;
             if (info.get_file_type() === Gio.FileType.DIRECTORY) {
                 scan(file);

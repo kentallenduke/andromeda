@@ -902,6 +902,8 @@ export class WindowTilingFeature {
             if (child instanceof MonitorGroup) {
                 this._trackSwitchGroup(child);
                 this._syncDividerCopies(child);
+                // A touchpad swipe keeps the active desk, so nothing else clears the corner pieces at rest.
+                this._queueDividers();
             }
         }, this);
         // The divider can be enabled with a switch already in progress.
@@ -936,6 +938,9 @@ export class WindowTilingFeature {
         const monitor = monitorGroup._monitor;
         const hasMonitor = this._monitorExists(monitor.index);
         const groups = new Set(monitorGroup._container.get_children());
+        // Stock keeps the windows shown on all desks in a group of their own, above the sliding desks.
+        const sticky = monitorGroup.get_children().find(child => child._windowRecords)?._windowRecords
+            .map(({windowActor}) => windowActor.meta_window) ?? [];
         for (const group of monitorGroup._workspaceGroups) {
             if (!groups.has(group))
                 continue;
@@ -949,7 +954,7 @@ export class WindowTilingFeature {
             const clones = new Map(group._windowRecords.filter(({clone}) => children.has(clone))
                 .map(({windowActor, clone}) => [windowActor.meta_window, clone]));
             const stack = hasMonitor ? [...clones.keys()].filter(window => this._showing(window, workspace)) : [];
-            const fillets = this._syncFilletCopies(group, monitor, stack, clones);
+            const fillets = this._syncFilletCopies(group, monitor, stack, clones, sticky);
             // A desk-switch copy follows the clones, so both frames must already match their tiles.
             const selection = this._selectDividerPair(stack, monitor.index, workspace, null, false);
             if (!selection) {
@@ -976,10 +981,10 @@ export class WindowTilingFeature {
         }
     }
 
-    _syncFilletCopies(group, monitor, stack, clones) {
+    _syncFilletCopies(group, monitor, stack, clones, sticky) {
         const layers = this._filletCopies.get(group) ?? new Map();
         const stale = new Set(layers.keys());
-        for (const window of stack) {
+        for (const [index, window] of stack.entries()) {
             const state = this._windows.get(window);
             const tile = state?.tile;
             if (tile?.monitor !== monitor.index || window.get_monitor() !== monitor.index ||
@@ -1011,10 +1016,41 @@ export class WindowTilingFeature {
             relativeFrame.x -= monitor.x;
             relativeFrame.y -= monitor.y;
             layer.place(relativeFrame, this._scale(), corners, {immediate: true});
+            Object.assign(layer, {higher: stack.slice(index + 1), sticky, covers: null});
         }
         for (const window of stale)
             layers.get(window).destroy();
         return layers;
+    }
+
+    // The sliding corner pieces above a bottom taskbar, in stage coordinates. Its glass draws them over the desks,
+    // so a piece under another window is left out.
+    slidingCorners(surface) {
+        const pieces = [];
+        const frames = windows => windows.map(window => window.get_frame_rect());
+        for (const [group, layers] of this._filletCopies) {
+            const {x: monitorX, y: monitorY} = group._monitor;
+            const [groupX, groupY] = group.get_transformed_position();
+            // Only other extensions stack desks vertically, and then the pieces leave the bar.
+            if (groupY !== monitorY)
+                continue;
+            for (const layer of layers.values()) {
+                const {x, y, width, height} = layer._frame;
+                for (const [corner, {actor, bar}] of layer._corners) {
+                    if (bar !== surface)
+                        continue;
+                    layer.covers ??= {desk: frames(layer.higher), sticky: frames(layer.sticky)};
+                    const radius = actor.width;
+                    const left = corner.endsWith('right') ? x + width - radius : x;
+                    const rect = {x: groupX + left, y: monitorY + y + height - radius, width: radius, height: radius};
+                    // Windows on all desks stay in place while the piece passes under them.
+                    if (!layer.covers.desk.some(other => overlaps(other, {...rect, x: monitorX + left})) &&
+                        !layer.covers.sticky.some(other => overlaps(other, rect)))
+                        pieces.push({corner, radius, x: rect.x, y: rect.y});
+                }
+            }
+        }
+        return pieces;
     }
 
     _queueDividers() {

@@ -34,7 +34,8 @@ export class FrostedGlassFeature {
         }
         this._loadSheet();
         this._themeContext.connectObject('changed', () => this._loadSheet(), this);
-        this._renderer = new GlassRenderer(this._themeContext, layout =>
+        // The lock screen covers a fullscreen window, whose monitor still counts as fullscreen.
+        this._renderer = new GlassRenderer(this._themeContext, layout => Main.sessionMode.isLocked ||
             !Main.layoutManager.monitors.some(monitor =>
                 monitor.x === layout.x && monitor.y === layout.y && monitor.inFullscreen));
         setGlassRegistry(this);

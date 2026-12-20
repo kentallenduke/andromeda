@@ -3,6 +3,8 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {expectedTopBarHeights} from './topBarHeights.js';
+
 // Uses only the probe's isolated settings profile; never the user's dconf.
 export async function focusProbe(ext, check, {paintFrame, poll, shot, mode, wait}) {
     if (Main.sessionMode.currentMode !== 'user')
@@ -86,6 +88,11 @@ export async function focusProbe(ext, check, {paintFrame, poll, shot, mode, wait
         check('Focus: chip icon and ring follow the text scale', focus._icon.mapped && ring.mapped &&
             Math.abs(iconHeight - Math.round(16 * textScale * scale)) <= 1 &&
             ringMatchesBubble && ringInsideButton, {iconHeight, ringBox, paddingBox, ringInsideButton, scale, textScale});
+        const bar = expectedTopBarHeights(settings);
+        const pill = bar.compact
+            ? Math.max(28 * scale, bar.highlight, Math.round(focus._icon.width + 8 * scale)) : Math.round(bar.highlight * 4 / 3 / scale) * scale;
+        check('Focus: the chip is as wide as the other one-icon pills', Math.abs(paddingBox[2] - paddingBox[0] - pill) <= scale,
+            {paddingBox, pill});
         if (mode === 'shots') await shot('focus-chip', focus._panel, 8);
         focus._panel.menu.open();
         await paintFrame();

@@ -1529,7 +1529,8 @@ else:
     fixture = temporary / 'references'
     write(fixture / 'metadata.json', json.dumps({'uuid': 'test', 'shell-version': ['51'], 'settings-schema': 'test'}))
     write(fixture / 'schemas/gschemas.compiled', 'test')
-    for required in ('extension.js', 'stylesheet.css', 'prefs.js'):
+    installer_files = ('andromeda_pip.py', 'andromeda-model-server.py', 'data/model-server.json', 'lib/modelServer.js')
+    for required in ('extension.js', 'stylesheet.css', 'prefs.js', *installer_files):
         write(fixture / required, '')
     write(fixture / 'lib/present.js', '')
     write(fixture / 'tools/probe.js', "import './not-shipped.js';")
@@ -1547,7 +1548,8 @@ const assets = [`${this._extension.path}/lib/present.js`, `${extension.path}/lib
 theme.add_search_path(`${this.path}/lib`);
 ''')
     assert verify(fixture), 'a folder that ships files (an icon search path) is a valid reference'
-    for required in ('extension.js', 'metadata.json', 'stylesheet.css', 'prefs.js', 'schemas/gschemas.compiled'):
+    for required in ('extension.js', 'metadata.json', 'stylesheet.css', 'prefs.js', 'schemas/gschemas.compiled',
+                     *installer_files):
         file = fixture / required
         contents = file.read_text()
         file.unlink()
@@ -1581,7 +1583,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
     report = io.StringIO()
     assert not verify(fixture, report)
     assert all(key in report.getvalue() for key in ('uuid', 'shell-version', 'settings-schema', 'gschemas.compiled'))
-    print('PASS: static/dynamic imports, path templates, exclusions, containment and all five required runtime files')
+    print('PASS: static/dynamic imports, path templates, exclusions, containment and required runtime files')
 
     # Check the exact hash stream, including the ordering of a.js vs a/file.js.
     hash_fixture = temporary / 'hash'
@@ -2265,7 +2267,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
                 assert read.call_args.kwargs['env']['DCONF_PROFILE'] == 'gdm'
 
     rev_dest = temporary / 'rev33'
-    for name in ('extension.js', 'stylesheet.css', 'prefs.js', 'schemas/gschemas.compiled'):
+    for name in ('extension.js', 'stylesheet.css', 'prefs.js', 'schemas/gschemas.compiled', *installer_files):
         write(rev_dest / name, '')
     write(rev_dest / 'metadata.json', (source / 'metadata.json').read_text())
     rev_flags = ['--source', str(rev_dest), '--dest', str(rev_dest), '--no-dconf', '--no-greeter']
@@ -5525,9 +5527,12 @@ sys.exit('iptables: Bad rule (does a matching rule exist in that chain?).')
     print('PASS: setup reports independent Wi-Fi Direct, login, packages and Plymouth outcomes and exits zero')
 
     for manager, options, names in [
-        ('dnf', ['install', '-y'], ['tesseract', 'tesseract-langpack-eng', 'nautilus-python', 'fuse-sshfs', 'chromium']),
-        ('pacman', ['-S', '--noconfirm', '--needed'], ['tesseract', 'tesseract-data-eng', 'nautilus-python', 'sshfs', 'chromium']),
-        ('apt-get', ['install', '-y'], ['tesseract-ocr', 'tesseract-ocr-eng', 'python3-nautilus', 'sshfs', 'chromium']),
+        ('dnf', ['install', '-y'], ['tesseract', 'tesseract-langpack-eng', 'nautilus-python', 'fuse-sshfs', 'chromium',
+                                      'vulkan-loader', 'mesa-vulkan-drivers', 'libgomp']),
+        ('pacman', ['-S', '--noconfirm', '--needed'], ['tesseract', 'tesseract-data-eng', 'nautilus-python', 'sshfs', 'chromium',
+                                                  'vulkan-icd-loader', 'vulkan-radeon', 'vulkan-intel', 'gcc-libs']),
+        ('apt-get', ['install', '-y'], ['tesseract-ocr', 'tesseract-ocr-eng', 'python3-nautilus', 'sshfs', 'chromium',
+                                        'libvulkan1', 'mesa-vulkan-drivers', 'libgomp1']),
     ]:
         with patch.object(admin, 'package_present', return_value=False), \
                 patch.object(admin.shutil, 'which', side_effect=lambda name: name if name == manager else None), \
@@ -5573,7 +5578,15 @@ sys.exit('iptables: Bad rule (does a matching rule exist in that chain?).')
             assert not admin.package_present('nautilus-python')
     print('PASS: presence detection checks Nautilus library paths, uses PATH and rejects Chromium Snap shims')
 
-    present = {'sshfs', 'nautilus-python'}
+    icd = library_root / 'share/vulkan/icd.d'
+    write(icd / 'radeon_icd.x86_64.json', '{}')
+    write(library_root / 'lib64/libvulkan.so.1', 'fixture')
+    with patch.object(admin, 'Path', side_effect={'/usr': library_root, '/usr/share/vulkan/icd.d': icd}.__getitem__):
+        assert not admin.package_present('vulkan'), 'Vulkan alone cannot start the engine without libgomp'
+        write(library_root / 'lib/x86_64-linux-gnu/libgomp.so.1', 'fixture')
+        assert admin.package_present('vulkan')
+
+    present = {'sshfs', 'nautilus-python', 'vulkan'}
     called = []
 
     def install_packages(argv):

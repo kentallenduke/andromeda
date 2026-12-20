@@ -78,6 +78,7 @@ DIRECT_PATCH_HELPERS = {'features/extensionGuard.js', 'features/screenCapture.js
 # These selectors are receivers and methods audited in the checkout. A stock
 # annotation also opts any new direct instance patch into the same check.
 INSTANCE_PATCHES = {
+    'features/agents.js': r'daemon\.RemoveNotificationAsync',
     'features/calendar.js': r'calendar\.setDate',
     'features/desktop.js': r'menu\._boxPointer\._reposition',
     'features/desktopMenu.js': r'menu\._boxPointer\.(?:_reposition|_updateFlip)',
@@ -105,7 +106,7 @@ INSTANCE_PATCHES = {
 }
 # These sites require their explicit stock annotation even for a known Main receiver.
 ANNOTATED_INSTANCE_PATCHES = {
-    'features/desksOverview.js': {'card.set_scale', 'draggable._updateCursor'},
+    'features/desksOverview.js': {'card.set_scale', 'display.prepareToEnterOverview', 'draggable._updateCursor'},
     'features/fullscreenFront.js': {'display.get_monitor_in_fullscreen'},
     'features/keyboardMenu.js': {'item.setOrnament'},
     'features/notificationBanner.js': {'bin.ease'},

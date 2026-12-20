@@ -8,12 +8,11 @@ import Pango from 'gi://Pango';
 
 import {buttonSide} from '../lib/buttonLayout.js';
 import {compareNames} from '../lib/drawerLayout.js';
-import {parseRequirements, requirementsMet, SETTINGS_INDEX, settingsSearchItems} from '../lib/settingsIndex.js';
+import {requirementsMet, SEARCH_REQUIREMENT_KEYS, SETTINGS_INDEX, settingsDestination, settingsSearchItems} from '../lib/settingsIndex.js';
 import {matchIndex} from '../lib/textMatch.js';
 import {hasNautilusPythonAsync} from '../lib/toteScripts.js';
 
 const TITLE = 'Andromeda Settings';
-const SEARCH_REQUIREMENT_KEYS = new Set(SETTINGS_INDEX.flatMap(entry => parseRequirements(entry).map(([key]) => key)));
 
 function findRow(title, widget, expanders = [], byName = false) {
     if (byName && widget.visible === false)
@@ -66,6 +65,10 @@ class SettingsWindow extends Adw.ApplicationWindow {
         });
         this._overlay = new Adw.ToastOverlay({child: this._split});
         this.content = this._overlay;
+        this._split.connect('notify::show-content', () => {
+            if (!this._split.show_content && pages.removingAddonPage())
+                this._split.show_content = true;
+        });
         const breakpoint = new Adw.Breakpoint({condition: Adw.BreakpointCondition.parse('max-width: 640sp')});
         breakpoint.add_setter(this._split, 'collapsed', true);
         this.add_breakpoint(breakpoint);
@@ -84,7 +87,7 @@ class SettingsWindow extends Adw.ApplicationWindow {
             this._settingsSignals.push(settings.connect(`changed::${key}`, () => this._refreshSearch()));
         const cancellable = new Gio.Cancellable();
         this.connect('close-request', () => {
-            if (pages.refuseFirmwareClose())
+            if (pages.refuseFirmwareClose() || pages.removingAddonPage())
                 return true;
             this._closed = true;
             cancellable.cancel();
@@ -154,16 +157,19 @@ class SettingsWindow extends Adw.ApplicationWindow {
         });
         const search = Gio.SimpleAction.new_stateful('search', null, new GLib.Variant('b', false));
         search.connect('activate', () => {
-            if (!this._pages.refuseFirmwareClose()) {
-                this._pages.closeFirmwarePage();
-                this._searchBar.search_mode_enabled = !this._searchBar.search_mode_enabled;
-            }
+            this._searchBar.search_mode_enabled = !this._searchBar.search_mode_enabled;
         });
         this.add_action(search);
         this._searchBar.connect('notify::search-mode-enabled', () => {
             const searching = this._searchBar.search_mode_enabled;
+            if (searching && (this._pages.refuseFirmwareClose() || this._pages.removingAddonPage())) {
+                this._searchBar.search_mode_enabled = false;
+                return;
+            }
             search.set_state(new GLib.Variant('b', searching));
             if (searching) {
+                this._pages.closeFirmwarePage();
+                this._pages.popAgentAccessPage();
                 this._cancelFocus();
                 if (this._split.collapsed)
                     this._split.show_content = false;
@@ -202,17 +208,22 @@ class SettingsWindow extends Adw.ApplicationWindow {
     }
 
     _showPage(name) {
-        if (name === this._contentStack.visible_child_name)
+        const previous = this._contentStack.visible_child_name;
+        if (name === previous)
             return;
-        if (this._pages.refuseFirmwareClose())
+        if (this._pages.refuseFirmwareClose() || this._pages.removingAddonPage()) {
+            this._pageList.select_row(this._pageRows.get(previous));
             return;
+        }
         this._cancelFocus();
         this._pages.closeFirmwarePage();
+        this._pages.popAgentAccessPage();
         if (name === 'about' && !this._about) {
             this._about = this._pages.createAboutPage();
             this._contentStack.add_named(this._about, 'about');
         }
         this._contentStack.visible_child_name = name;
+        this._pages.releaseAddonGroups(previous);
         this._contentPage.title = this._contentStack.visible_child.title;
         if (name !== 'about' && this._about) {
             this._pages.closeAboutSubpage();
@@ -266,16 +277,17 @@ class SettingsWindow extends Adw.ApplicationWindow {
     }
 
     _navigateTo(initial, clearSearchRequest = false) {
-        const [name, rowId] = initial.split('/');
+        const [name, rowId] = settingsDestination(initial);
         if (!this._pageRows.has(name))
             return;
-        if (this._pages.refuseFirmwareClose())
+        if (this._pages.refuseFirmwareClose() || this._pages.removingAddonPage())
             return;
         if (clearSearchRequest)
             this._settings.reset('prefs-initial-search');
         this._cancelFocus();
         this._cancelSearch();
         this._searchBar.search_mode_enabled = false;
+        this._pages.popAgentAccessPage();
         this._selectPage(name);
         const page = this._contentStack.visible_child;
         const entry = SETTINGS_INDEX.find(candidate => candidate.id === rowId && candidate.page === name);
@@ -284,8 +296,26 @@ class SettingsWindow extends Adw.ApplicationWindow {
             return;
         }
         this._pages.closeFirmwarePage();
+        const build = this._pages.loadAddonGroups(name);
         if (!entry)
             return;
+        const header = this._pages.addonHeaderRow(name);
+        if (header) {
+            if (!build || rowId === header.name) {
+                this._focusTarget({row: header, expanders: []});
+            } else {
+                let active = true;
+                this._cancelRowWait = () => active = false;
+                build.then(() => {
+                    if (!active)
+                        return;
+                    this._cancelRowWait = null;
+                    this._focusTarget(findRow(entry.id, page, [], true) ?? findRow(entry.title, page) ??
+                        {row: header, expanders: []});
+                });
+            }
+            return;
+        }
         if (entry.aboutSection) {
             let active = true;
             this._cancelRowWait = () => active = false;
@@ -375,9 +405,10 @@ class SettingsWindow extends Adw.ApplicationWindow {
         if (!query)
             return;
         this._settings.reset('prefs-initial-search');
-        if (this._pages.refuseFirmwareClose())
+        if (this._pages.refuseFirmwareClose() || this._pages.removingAddonPage())
             return;
         this._pages.closeFirmwarePage();
+        this._pages.popAgentAccessPage();
         this._cancelFocus();
         this._cancelSearch();
         const searchWhenMapped = () => {
@@ -386,6 +417,8 @@ class SettingsWindow extends Adw.ApplicationWindow {
             this._searchMappedSignal = 0;
             this._searchIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
                 this._searchIdle = 0;
+                if (this._pages.refuseFirmwareClose() || this._pages.removingAddonPage())
+                    return GLib.SOURCE_REMOVE;
                 this._searchBar.search_mode_enabled = true;
                 this._searchEntry.text = query;
                 this._searchEntry.set_position(-1);

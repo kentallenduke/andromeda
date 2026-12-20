@@ -15,7 +15,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInputReady, paintFrame, poll, wait,
     probeScale, motionPreferenceSettled, shellLogOffset, shellErrorsMatching, allocatedBounds, shot, pixelAt,
-    checkDeskSheetSpacing, tapKey, shots}) {
+    checkDeskSheetSpacing, tapKey, disableFeatures, bouncerKeyboardDevice, shots}) {
     const step = 'taskbarDeskPill';
     const {isDisposed} = await import(`file://${ext.path}/lib/a11y.js`);
     const {isLightShell, wantsLightClass} = await import(`file://${ext.path}/lib/shellStyle.js`);
@@ -33,9 +33,9 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     const layout = Main.layoutManager;
     const system = Shell.AppSystem.get_default();
     const saved = [
-        ...['taskbar-enabled', 'taskbar-always-show', 'taskbar-centered', 'taskbar-position', 'taskbar-window-titles',
+        ...['taskbar-always-show', 'taskbar-centered', 'taskbar-position', 'taskbar-window-titles',
             'taskbar-desk-pill-always-show', 'taskbar-desk-pill-show-name', 'panel-menu-reveal-enabled',
-            'app-drawer-enabled', 'desks-enabled', 'desks-saved-count', 'desks-saved-dynamic',
+            'desks-enabled', 'desks-saved-count', 'desks-saved-dynamic',
             'desk-switcher-placement'].map(key => [settings, key]),
         [global.settings, 'favorite-apps'], [mutter, 'dynamic-workspaces'], [mutter, 'workspaces-only-on-primary'],
         [wm, 'num-workspaces'], [wm, 'workspace-names'], [iface, 'color-scheme'], [iface, 'enable-animations'],
@@ -56,7 +56,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     const label = () => extension._features.get('desk-label');
     const dynamicColor = () => extension._features.get('dynamic-color');
     const activities = Main.panel.statusArea.activities.container;
-    let feature = null;
+    let feature = null, restoreFeatures;
     let restoreScale = null;
     let pressed = null;
 
@@ -541,8 +541,6 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         settings.set_boolean('taskbar-centered', true);
         settings.set_boolean('taskbar-window-titles', false);
         settings.set_boolean('taskbar-always-show', true);
-        settings.set_boolean('app-drawer-enabled', true);
-        settings.set_boolean('taskbar-enabled', true);
         await featureReady(ext);
         feature = await featureReady(ext, 'taskbar');
         await featureReady(ext, 'panel-menu-reveal');
@@ -1289,7 +1287,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             const name = 'bottom autohide: bar revealed by the pointer, switch by keyboard';
             await revealAutoHideBar(bar, name);
             await until(`${name}: the pointer holds the bar open`, () => bar._pointerInside && !bar._hidden);
-            const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+            const keyboard = bouncerKeyboardDevice();
             const shortcut = symbol => {
                 const keys = [Clutter.KEY_Super_L, Clutter.KEY_Control_L, symbol];
                 for (const key of keys)
@@ -1327,10 +1325,12 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         const pills = retired._bars.map(item => item.deskPill);
         expect('the collapse timeline is active at disable', !!pill._timeline && pill.progress > 0 && pill.progress < 1,
             {timeline: !!pill._timeline, progress: pill.progress});
-        settings.set_boolean('taskbar-enabled', false);
+        let labelDestroyed = false;
+        label()._panel.container.connect('destroy', () => { labelDestroyed = true; });
+        restoreFeatures = disableFeatures(ext, ['taskbar', 'desk-label']);
         await featureReady(ext);
         await until('taskbar off: feature gone and Activities restored', () =>
-            !extension._features.get('taskbar') && activities.visible && !label()._panel.container.get_parent());
+            !extension._features.get('taskbar') && activities.visible && !label() && labelDestroyed);
         expect('no source left after disable', retired._deskPillIdle === 0 && pills.every(item => item._stopped &&
             !item._timeline && !item._appearTimeline && !item._presenceTimeline &&
             ['_dwellId', '_collapseId', '_touchId', '_snapId', '_menuId'].every(name => item[name] === 0) &&
@@ -1339,6 +1339,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             snap: item._snapId, menu: item._menuId}))});
         feature = null;
     } finally {
+        await restoreFeatures?.().catch(error => check('features come back after the step', false, [String(error)]));
         if (pressed)
             pointer.notify_button(now(), pressed, Clutter.ButtonState.RELEASED);
         label()?._panel?.menu.close({animate: false});

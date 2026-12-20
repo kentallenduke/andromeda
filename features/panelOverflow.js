@@ -18,7 +18,7 @@ import {STANDARD} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {arrivalDelay, dropTranslation, outerSlotNeighbors, panelSlotProgress, slotWidth, withClosingSlots,
     DROP_DELAY, DROP_DURATION, LEAVE_FADE_DURATION, SLOT_DURATION} from '../lib/panelArrival.js';
-import {panelOverflow} from '../lib/panelOverflow.js';
+import {panelOverflow, pillPlacement} from '../lib/panelOverflow.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {canAnimateChip} from './quickSharePanelBase.js';
 
@@ -36,7 +36,7 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
 
     _items(container) {
         return container.get_children().filter(child =>
-            child !== this._feature._dots.container && !child._andromedaPanelLeaveCopy &&
+            child !== this._feature._dots.container && !child._andromedaControlPill && !child._andromedaPanelLeaveCopy &&
             !(child instanceof PanelLeaveCopy)).reverse();
     }
 
@@ -67,7 +67,10 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
             : Math.max(left.x2, hasCenter ? center.x2 : left.x2) + 16 * scale;
         const origin = container.allocation.x1;
         const outer = rtl ? box.x1 : box.x2;
-        const available = Math.max(0, rtl ? boundary - origin - outer : origin + outer - boundary);
+        const pill = container.get_children().find(child => child.visible && child._andromedaControlPill);
+        const gap = 16 * scale;
+        const reserve = pill ? pill._andromedaControlPill.short() + gap : 0;
+        const available = Math.max(0, (rtl ? boundary - origin - outer : origin + outer - boundary) - reserve);
         const dots = feature._dots.container;
         const children = this._items(container);
         const items = children.filter(child => this._isVisible(child));
@@ -92,7 +95,7 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
         for (const leave of closing.values())
             reserved += slotWidth(leave.progress, leave.span, 0);
         const hidden = panelOverflow(widths, this.spacing, dotsWidth, available - reserved, neverHide);
-        return {rtl, outer, dots, dotsWidth, children, items, widths, hidden, closing};
+        return {rtl, outer, dots, dotsWidth, children, items, widths, hidden, closing, pill, boundary, gap, origin};
     }
 
     vfunc_allocate(container, box) {
@@ -101,9 +104,14 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
             super.vfunc_allocate(container, box);
             return;
         }
-        const {rtl, outer, dots, dotsWidth, children, items, widths, hidden, closing} = this.measure(container, box);
+        const {rtl, outer, dots, dotsWidth, children, items, widths, hidden, closing, pill, boundary, gap, origin} =
+            this.measure(container, box);
         const direction = rtl ? 1 : -1;
         let edge = outer;
+        let inner = outer, finalInner = outer;
+        const countSlot = (x, width) => {
+            inner = rtl ? Math.max(inner, x + width) : Math.min(inner, x);
+        };
         // Center in the content width, with spacing on the clock side.
         const position = (width, content, span) => {
             const inset = Math.round((content - width) / 2);
@@ -123,8 +131,11 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
                 leave.current = {content, span};
                 const x = position(width, content, span);
                 const attached = children.includes(child);
-                if (attached && child.visible)
+                if (attached && child.visible) {
                     child.allocate(new Clutter.ActorBox({x1: x, x2: x + width, y1: box.y1, y2: box.y2}));
+                    if (child.opacity > 0)
+                        countSlot(x, width);
+                }
                 if (copy) {
                     // The clone paints even a hidden source. Give it back its
                     // stored allocation when normal layout skipped it.
@@ -135,6 +146,7 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
                     const y1 = Math.round(box.y1 + copyBounds.y);
                     copyBoxes.set(copy, new Clutter.ActorBox({x1, x2: x1 + copyBounds.width,
                         y1, y2: y1 + copyBounds.height}));
+                    countSlot(x1, copyBounds.width);
                 }
                 continue;
             }
@@ -154,6 +166,8 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
             if (record?.arrival?.iconMotion)
                 edge += direction * span;
             child.allocate(new Clutter.ActorBox({x1, x2: x1 + width, y1: box.y1, y2: box.y2}));
+            countSlot(x1, width);
+            finalInner += direction * (width + this.spacing);
             if (record?.visible) {
                 const bounds = child.allocation;
                 record.lastSlot = {order, span, content, width: Math.round(bounds.get_width()),
@@ -161,12 +175,15 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
             }
         }
         const dotsX = hidden.size ? position(dotsWidth, dotsWidth, dotsWidth + this.spacing) : outer;
-        if (hidden.size)
+        if (hidden.size) {
             dots.allocate(new Clutter.ActorBox({x1: dotsX, x2: dotsX + dotsWidth, y1: box.y1, y2: box.y2}));
+            countSlot(dotsX, dotsWidth);
+            finalInner += direction * (dotsWidth + this.spacing);
+        }
         // Overflow previews keep their natural width and leave copies follow
         // their closing slots. Even a copy added before it has a slot needs a box.
         for (const child of container.get_children()) {
-            if (!child.visible || child === dots)
+            if (!child.visible || child === dots || child._andromedaControlPill)
                 continue;
             const copyBox = copyBoxes.get(child);
             if (copyBox) {
@@ -182,7 +199,28 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
         }
         if (!hidden.size && dots.visible)
             dots.allocate(new Clutter.ActorBox({x1: outer, x2: outer, y1: box.y1, y2: box.y2}));
-        feature._setHidden(items.filter((_child, index) => hidden.has(index)).reverse());
+        let form = null;
+        if (pill) {
+            const control = pill._andromedaControlPill;
+            const panelWidth = Main.panel.allocation.get_width();
+            const coordinate = x => rtl ? panelWidth - x : x;
+            const left = coordinate(boundary);
+            const rightNow = coordinate(origin + inner) - gap;
+            const right = coordinate(origin + (finalInner === outer ? outer : finalInner - direction * this.spacing)) - gap;
+            const limits = {left, right, rightNow, center: panelWidth / 2};
+            const long = control.long(), short = control.short();
+            const target = pillPlacement({...limits, long, short});
+            const current = pill._andromedaControlPillForm;
+            const width = current === 'long' ? long : short;
+            const room = Math.max(0, Math.floor(rightNow - left));
+            const drawn = target.form === current ? target : pillPlacement({...limits,
+                long: Math.min(width, room), short: Math.min(width, room)});
+            const x1 = rtl ? panelWidth - drawn.x - drawn.width - origin : drawn.x - origin;
+            pill.allocate(new Clutter.ActorBox({x1, x2: x1 + drawn.width, y1: box.y1, y2: box.y2}));
+            if (target.form !== current)
+                form = {pill, value: target.form};
+        }
+        feature._setHidden(items.filter((_child, index) => hidden.has(index)).reverse(), form);
     }
 });
 
@@ -193,6 +231,26 @@ class OverflowPreview extends St.Widget {
         this.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._clone = new Clutter.Clone({source});
         this.add_child(this._clone);
+        let width = 0;
+        let resizeId = 0;
+        source.connectObject('notify::allocation', () => {
+            const next = source.allocation.get_width();
+            if (next === width)
+                return;
+            width = next;
+            // A chip can change width while its clone is in the open overflow.
+            if (this.mapped && !resizeId) {
+                resizeId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    resizeId = 0;
+                    this.queue_relayout();
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+        }, this);
+        this.connect('destroy', () => {
+            if (resizeId)
+                GLib.source_remove(resizeId);
+        });
     }
 
     // As wide as the item in the bar (a media chip keeps its title), at most 280 dp.
@@ -229,6 +287,7 @@ export class PanelOverflowFeature {
         this._enabled = true;
         this._hidden = [];
         this._pendingHidden = [];
+        this._pendingPillForm = null;
         this._records = new Map();
         this._targets = [];
         this._menus = new Set();
@@ -288,15 +347,17 @@ export class PanelOverflowFeature {
             if (!this._canAnimateArrivals())
                 settle();
         };
-        const checkFocusMotion = () => {
-            const item = this._extension._features?.get('focus')?._panel?.container;
-            const record = this._arrivalItems.get(item);
-            if (record && !this._canAnimateItem(record)) {
-                record.settle = true;
-                this._queueArrivals();
+        const checkFullscreenMotion = () => {
+            for (const name of ['focus', 'agents']) {
+                const item = this._extension._features?.get(name)?._panel?.container;
+                const record = this._arrivalItems.get(item);
+                if (record && !this._canAnimateItem(record)) {
+                    record.settle = true;
+                    this._queueArrivals();
+                }
             }
         };
-        global.display.connectObject('in-fullscreen-changed', checkFocusMotion, this);
+        global.display.connectObject('in-fullscreen-changed', checkFullscreenMotion, this);
         // Defer settlement out of map/unmap and coalesce visibility changes
         // on either side of the session's updated signal into the same batch.
         this._rightBox.connectObject('notify::mapped', checkMotion, this);
@@ -383,6 +444,8 @@ export class PanelOverflowFeature {
     }
 
     _canAnimateItem(record, requireMapped = false) {
+        if (record.item._chromeosPanelRole === 'agents')
+            return isUserSession(Main.sessionMode) && !Main.layoutManager.primaryMonitor?.inFullscreen;
         if (!record.isFocus)
             return true;
         return isUserSession(Main.sessionMode) && !Main.layoutManager.primaryMonitor?.inFullscreen &&
@@ -699,10 +762,13 @@ export class PanelOverflowFeature {
         }
     }
 
-    _setHidden(items) {
-        if (items.length === this._pendingHidden.length && items.every((item, i) => item === this._pendingHidden[i]))
+    _setHidden(items, form = this._pendingPillForm) {
+        const previous = this._pendingPillForm;
+        if (form?.pill === previous?.pill && form?.value === previous?.value &&
+            items.length === this._pendingHidden.length && items.every((item, i) => item === this._pendingHidden[i]))
             return;
         this._pendingHidden = items;
+        this._pendingPillForm = form;
         this._queueSync();
     }
 
@@ -719,6 +785,10 @@ export class PanelOverflowFeature {
     _syncHidden() {
         // An item can be removed after the layout that hid it, also by a handler that runs in the loops below.
         const isPresent = item => this._rightBox.get_children().includes(item);
+        const form = this._pendingPillForm;
+        this._pendingPillForm = null;
+        if (form && isPresent(form.pill) && form.pill.visible)
+            form.pill._andromedaControlPill.setForm(form.value);
         let items = this._pendingHidden.filter(isPresent);
         const focus = global.stage.key_focus;
         const hiddenFocus = focus && items.some(item => item === focus || item.contains(focus));
@@ -940,6 +1010,7 @@ export class PanelOverflowFeature {
         }
         if (this._rightBox.layout_manager === this._layout)
             this._rightBox.layout_manager = this._originalLayout;
+        Main.panel.statusArea[`${this._extension.uuid}-agent-control`]?.container._andromedaControlPill.setForm('long');
         this._layout = this._originalLayout = null;
         for (const record of this._records.values())
             this._restore(record);
@@ -953,6 +1024,7 @@ export class PanelOverflowFeature {
         this._tooltip = null;
         this._row = null;
         this._hidden = this._pendingHidden = this._targets = [];
+        this._pendingPillForm = null;
         this._rightBox.queue_relayout();
         this._rightBox = null;
     }

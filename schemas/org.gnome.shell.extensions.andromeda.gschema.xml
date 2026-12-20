@@ -205,6 +205,10 @@
       <default>true</default>
       <summary>Mount a connected phone's files in Files</summary>
     </key>
+    <key name="phone-silent" type="b">
+      <default>false</default>
+      <summary>Silence phone notifications</summary>
+    </key>
     <key name="files-computer-enabled" type="b">
       <default>true</default>
       <summary>Show Computer in Files</summary>
@@ -355,6 +359,21 @@
       <default>['&lt;Super&gt;g']</default>
       <summary>Toggle Glint</summary>
     </key>
+    <key name="assistant" type="s">
+      <choices>
+        <choice value=""/>
+        <choice value="claude"/>
+        <choice value="gemini"/>
+        <choice value="chatgpt"/>
+        <choice value="local"/>
+      </choices>
+      <default>''</default>
+      <summary>Unused since spec 151 Rev 2; read once to carry a version 57 pick into magic-pointer-assistant</summary>
+    </key>
+    <key name="magic-pointer-follows-assistant" type="b">
+      <default>true</default>
+      <summary>Unused since spec 151 Rev 2; read once to carry a version 57 pick into magic-pointer-assistant</summary>
+    </key>
     <key name="magic-pointer-assistant" type="s">
       <choices>
         <choice value="gemini"/>
@@ -364,6 +383,10 @@
       </choices>
       <default>'gemini'</default>
       <summary>Glint assistant</summary>
+    </key>
+    <key name="glint-actions" type="b">
+      <default>true</default>
+      <summary>Suggest actions for Glint selections</summary>
     </key>
     <key name="local-model-server" type="s">
       <default>''</default>
@@ -389,8 +412,9 @@
       <choices>
         <choice value="shrink"/>
         <choice value="magic-lamp"/>
+        <choice value="gnome"/>
       </choices>
-      <default>'shrink'</default>
+      <default>'magic-lamp'</default>
       <summary>Minimize effect</summary>
     </key>
     <key name="desk-switcher-placement" type="s">
@@ -450,7 +474,7 @@
     </key>
     <key name="app-drawer-enabled" type="b">
       <default>true</default>
-      <summary>Use the optional app drawer on Super</summary>
+      <summary>No longer used: the app drawer is always on</summary>
     </key>
     <key name="overview-type-to-search" type="b">
       <default>true</default>
@@ -501,7 +525,7 @@
     </key>
     <key name="taskbar-enabled" type="b">
       <default>true</default>
-      <summary>Use the optional taskbar desktop layout</summary>
+      <summary>No longer used: the taskbar is always on</summary>
     </key>
     <key name="taskbar-position" type="s">
       <choices>
@@ -634,6 +658,15 @@
       <default>false</default>
       <summary>Enable Dictation</summary>
     </key>
+    <key name="rambler-language" type="s">
+      <default>'en'</default>
+      <choices>
+        <choice value="en"/><choice value="de"/><choice value="es"/><choice value="fr"/>
+        <choice value="it"/><choice value="nl"/><choice value="pt"/>
+        <choice value="ja"/><choice value="zh-hans"/><choice value="zh-hant"/>
+      </choices>
+      <summary>Dictation language</summary>
+    </key>
     <key name="rambler-shortcut" type="as">
       <default>['&lt;Super&gt;d']</default>
       <summary>Hold to dictate into the focused field</summary>
@@ -647,8 +680,24 @@
       <summary>Show clipboard history in the top bar</summary>
     </key>
     <key name="clipboard-shortcut" type="as">
-      <default>['&lt;Super&gt;c']</default>
+      <default>['&lt;Super&gt;v']</default>
       <summary>Open clipboard history at the pointer</summary>
+    </key>
+    <key name="clipboard-took-super-v" type="b">
+      <default>false</default>
+      <summary>Andromeda removed Super+V from the calendar shortcut</summary>
+    </key>
+    <key name="clipboard-added-super-c" type="b">
+      <default>false</default>
+      <summary>Andromeda added Super+C to the calendar shortcut</summary>
+    </key>
+    <key name="agent-control-enabled" type="b">
+      <default>true</default>
+      <summary>Show when a program controls the desktop</summary>
+    </key>
+    <key name="agent-control-stop-shortcut" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;Escape']</default>
+      <summary>Stop programs that control the desktop</summary>
     </key>
     <key name="battery-enabled" type="b">
       <default>true</default>
@@ -785,6 +834,18 @@
       <summary>Last Andromeda build that ran in this account</summary>
       <description>The version name followed by a space and the full commit when available.</description>
     </key>
+    <key name="os-updates-enabled" type="b">
+      <default>true</default>
+      <summary>Show system updates in the top bar</summary>
+    </key>
+    <key name="os-updates-later" type="x">
+      <default>0</default>
+      <summary>Unix time when system update reminders resume</summary>
+    </key>
+    <key name="os-updates-dismissed" type="s">
+      <default>''</default>
+      <summary>Most recently dismissed system update failure</summary>
+    </key>
     <key name="firmware-updates-enabled" type="b">
       <default>true</default>
       <summary>Notify about critical firmware updates for connected devices</summary>
@@ -797,6 +858,26 @@
       <default>[]</default>
       <summary>Firmware updates already announced</summary>
       <description>Up to fifty component and version pairs, oldest first.</description>
+    </key>
+    <key name="addon-agents" type="b">
+      <default>false</default>
+      <summary>Enable Agents</summary>
+    </key>
+    <key name="agents-chip" type="b">
+      <default>true</default>
+      <summary>Show agents in the top bar</summary>
+    </key>
+    <key name="agents-sound" type="b">
+      <default>true</default>
+      <summary>Play a sound when an agent needs you</summary>
+    </key>
+    <key name="agents-access" type="b">
+      <default>false</default>
+      <summary>Let agents use the desktop</summary>
+    </key>
+    <key name="agents-grants" type="a{sas}">
+      <default>{}</default>
+      <summary>Desktop permissions for each approved agent</summary>
     </key>
     <key name="prefs-initial-page" type="s">
       <default>''</default>
@@ -905,7 +986,7 @@
     </key>
     <key name="lock-screen-enabled" type="b">
       <default>true</default>
-      <summary>Android-style lock screen: a large clock without blur, a small clock with notifications on the right, and blur only when swiping up to the password prompt</summary>
+      <summary>Android-style lock screen: a large clock without blur, notifications on the right, and blur only when swiping up to the password prompt</summary>
     </key>
     <key name="lock-clock-face" type="s">
       <choices>
@@ -943,14 +1024,6 @@
       <range min="0" max="100"/>
       <default>75</default>
       <summary>Lock screen clock color slider position</summary>
-    </key>
-    <key name="lock-clock-size" type="s">
-      <choices>
-        <choice value="large"/>
-        <choice value="small"/>
-      </choices>
-      <default>'large'</default>
-      <summary>Lock screen clock size</summary>
     </key>
     <key name="dynamic-color-enabled" type="b">
       <default>true</default>
@@ -1017,6 +1090,10 @@
     <key name="app-window-shape" type="b">
       <default>true</default>
       <summary>Give GTK apps Googlebook window corners, title bar and window buttons (needs dynamic-color-apps)</summary>
+    </key>
+    <key name="round-window-corners" type="b">
+      <default>true</default>
+      <summary>Round the corners of apps that leave them square</summary>
     </key>
     <key name="dynamic-color-light-overview" type="b">
       <default>false</default>

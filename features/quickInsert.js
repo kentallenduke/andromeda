@@ -18,9 +18,12 @@ import {getClipboardEntries} from './clipboard.js';
 import {dictationAvailable, dictationContext, dictationShortcutLabel, startDictation} from './rambler.js';
 import {bindCardScrollbar} from '../lib/cardScrollbar.js';
 import {editWhileFocused} from '../lib/entryFocus.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {addDeviceHairline} from '../lib/hairline.js';
 import {insertText, pressKey} from '../lib/insertText.js';
 import {loopbackModelReady} from '../lib/localModel.js';
+import {checkInstalledModelReady} from '../lib/modelServer.js';
+import {setOffscreenRedirect} from '../lib/offscreenRedirect.js';
 import {RewritePage} from '../lib/quickInsertRewrite.js';
 import {hideSheet, positionSheet, sheetAreaChanged, sheetPlacement, showSheet} from '../lib/quickInsertSheet.js';
 import {activateProviderResult, calculate, dates, fold, INSERT_PROVIDERS,
@@ -129,6 +132,7 @@ export class QuickInsertFeature {
     enable() {
         this._enabled = true;
         this._rewritePage = null;
+        this._glass = registerGlassProvider(update => this._registerGlass(update));
         this._selectedText = new SelectedText();
         this._selectedText.enable();
         this._cancellable = new Gio.Cancellable();
@@ -278,7 +282,9 @@ export class QuickInsertFeature {
         this._destroyPopup();
         this._window = global.display.focus_window;
         this._rewriteSelection = null;
-        const reading = loopbackModelReady(this._settings) ? this._selectedText.read() : null;
+        const ready = loopbackModelReady(this._settings) || checkInstalledModelReady(this._settings, this._cancellable);
+        // Capture the selection before the search entry takes focus.
+        const reading = ready ? this._selectedText.read() : null;
         this._dictation = dictationAvailable() ? dictationContext(this._window) : null;
         this._providers = this._sourceCache.providers;
         this._providerResults = new Map();
@@ -305,6 +311,9 @@ export class QuickInsertFeature {
         this._sheet.get_accessible().set_description('↑↓ Move, Enter Insert, Tab Categories');
         this._surfaces.add_child(this._sheet);
         addSoftShadow(this._sheet, {radius: 28});
+        this._placement = placement;
+        if (this._glass.update)
+            this._registerGlass(this._glass.update);
         this._field = box({style_class: 'quick-insert-field'});
         this._field.add_child(new St.Icon({icon_name: 'edit-find-symbolic', icon_size: 20,
             style_class: 'quick-insert-search-icon', y_align: Clutter.ActorAlign.CENTER}));
@@ -372,7 +381,6 @@ export class QuickInsertFeature {
             return Clutter.EVENT_PROPAGATE;
         }, this);
         this.isOpen = true;
-        this._placement = placement;
         this._syncCategory();
         this._grab = Main.pushModal(this._root, {actionMode: Shell.ActionMode.POPUP});
         if (this._grab.is_revoked()) {
@@ -398,8 +406,8 @@ export class QuickInsertFeature {
         this._sourceCache.checkRecents();
         const root = this._root;
         if (reading) {
-            reading.then(selection => {
-                if (selection && this.isOpen && this._root === root) {
+            reading.then(async selection => {
+                if ((ready === true || await ready) && selection && this.isOpen && this._root === root) {
                     this._rewriteSelection = selection;
                     this._updateResults();
                 }
@@ -592,6 +600,16 @@ export class QuickInsertFeature {
         this._positionSheet(chrome + height);
     }
 
+    _registerGlass(update) {
+        if (!this._surfaces)
+            return;
+        // The height follows the results. Capturing the whole column keeps the glass while the sheet grows.
+        update(this._surfaces, () => ({sources: [{actor: this._sheet}], captureBounds: rect => {
+            const {y, height} = this._placement.area;
+            return {...rect, y, height};
+        }}));
+    }
+
     _positionSheet(total) {
         const scale = this._scale();
         positionSheet(this._surfaces, this._sheet, this._placement, this._placement.width, scale, total);
@@ -618,7 +636,7 @@ export class QuickInsertFeature {
         this._moreButton.add_accessible_state(Atk.StateType.EXPANDABLE);
         this._moreMenu = new PopupMenu.PopupMenu(this._moreButton, 1, St.Side.TOP);
         this._moreMenu.actor.add_style_class_name('quick-insert-more-menu');
-        this._moreMenu.actor.set_offscreen_redirect(Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
+        setOffscreenRedirect(this._moreMenu.actor, Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
         addSoftShadow(this._moreMenu.box, {radius: 28});
         this._moreMenu.setSourceAlignment(1);
         // A sibling of the sheet, inside its modal root.
@@ -1998,6 +2016,7 @@ export class QuickInsertFeature {
             GLib.source_remove(this._dataIdle);
         this._dataIdle = 0;
         this.close(false);
+        unregisterGlassProvider(this._glass);
         this._selectedText.disable();
         this._cancellable.cancel();
         this._snippetFile = null;

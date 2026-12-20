@@ -39,7 +39,7 @@ Quick Share is a trademark of its respective owners; Swoop Share is not affiliat
 | Chromium Focus mode lamp icon | `icons/andromeda-focus-symbolic.svg` (from `ash/resources/vector_icons/focus_mode_lamp.icon`) | BSD-3-Clause, Copyright 2023 The Chromium Authors, [license text](#chromium-license) |
 | Chromium desk preview packing | `lib/deskLayout.js` adapts [`ash/wm/overview/overview_grid.cc`](https://chromium.googlesource.com/chromium/src/+/8146efb2e33a99921ee3c7c744f081acb785626f/ash/wm/overview/overview_grid.cc) at `8146efb2`. | BSD-3-Clause, Copyright 2014 The Chromium Authors, [license text](#chromium-license) |
 | GSConnect | `features/phone/notifications.js` adapts [`src/shell/notification.js`](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/src/shell/notification.js). `schemas/org.gnome.shell.extensions.andromeda.phone.gschema.xml` adapts [`data/org.gnome.Shell.Extensions.GSConnect.gschema.xml`](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/data/org.gnome.Shell.Extensions.GSConnect.gschema.xml). | GPL-2.0-or-later, Copyright GSConnect Developers, [upstream license text](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/LICENSES/GPL-2.0-or-later.txt) |
-| Unicode data | `tools/data/emoji-test.txt` is Emoji 18.0 test data (2026-04-30). `data/emoji.json` uses that file and [CLDR 49 English annotations](https://github.com/unicode-org/cldr/tree/release-49/common), with output limited to Emoji 16.0. `data/symbols.json` uses [UCD 18.0.0](https://www.unicode.org/Public/18.0.0/ucd/) `UnicodeData.txt` and `emoji/emoji-data.txt`. | Unicode-3.0, Copyright Unicode, Inc. (Emoji © 2026 and CLDR © 2001–2026). See the [copyright and permission notice](#unicode-license-v3) and [CLDR 49 license](https://github.com/unicode-org/cldr/blob/release-49/LICENSE). |
+| Unicode data | `data/emoji.json` is generated from Emoji 18.0 test data (`emoji-test.txt`, 2026-04-30; not committed) and [CLDR 49 English annotations](https://github.com/unicode-org/cldr/tree/release-49/common), with output limited to Emoji 16.0. `data/symbols.json` uses [UCD 18.0.0](https://www.unicode.org/Public/18.0.0/ucd/) `UnicodeData.txt` and `emoji/emoji-data.txt`. | Unicode-3.0, Copyright Unicode, Inc. (Emoji © 2026 and CLDR © 2001–2026). See the [copyright and permission notice](#unicode-license-v3) and [CLDR 49 license](https://github.com/unicode-org/cldr/blob/release-49/LICENSE). |
 | [Open English WordNet 2025](https://github.com/globalwordnet/english-wordnet/releases/tag/2025-edition) | `data/dictionary/oewn-2025.bin` is an indexed subset of the release, with up to three senses per part of speech. Open English WordNet Community, derived from Princeton WordNet. | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Copyright © 2019–present The Open English WordNet Team. See the [Princeton WordNet notices](#princeton-wordnet-notices). |
 | Plymouth BGRT theme | `plymouth/andromeda.plymouth` adapts [`themes/bgrt/bgrt.plymouth.in`](https://gitlab.freedesktop.org/plymouth/plymouth/-/blob/main/themes/bgrt/bgrt.plymouth.in) as packaged in Fedora's `plymouth-theme-spinner-26.134.222-6.fc45`. | GPL-2.0-or-later, [Fedora package notice](https://packages.fedoraproject.org/pkgs/plymouth/plymouth-theme-spinner/), [license text](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) |
 | GTK 3 Adwaita | `lib/appWindowShape.js` uses header bar corner selector lists from [`gtk/theme/Adwaita/gtk-contained.css`](https://github.com/GNOME/gtk/blob/gtk-3-24/gtk/theme/Adwaita/gtk-contained.css) on `gtk-3-24`. | LGPL-2.1-or-later, GTK contributors, [license text](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) |
@@ -72,12 +72,22 @@ Gemini, ChatGPT and Claude logos are trademarks of Google, OpenAI and Anthropic,
 respectively. The Local model icon is Andromeda's own. The SVGs for the three
 trademarks in `icons/assistants/` come from [Lobe Icons](https://github.com/lobehub/lobe-icons).
 
+### Local answers (downloaded at runtime)
+
+| Engine or model | Upstream source | Declared license |
+|---|---|---|
+| llama.cpp b13418, Vulkan build | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13418) | MIT |
+| Qwen3-VL 4B, Q4_K_M and F16 projector | [Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF) | Apache-2.0 |
+| Gemma 4 E4B, QAT Q4_0 and projector | [google/gemma-4-E4B-it-qat-q4_0-gguf](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf) | Apache-2.0 |
+| Gemma 4 26B A4B, QAT Q4_0 and projector | [google/gemma-4-26B-A4B-it-qat-q4_0-gguf](https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf) | Apache-2.0 |
+
 ### Speech models (downloaded at runtime, not shipped)
 
 | Model | Upstream model cards | Declared license |
 |---|---|---|
 | OpenAI Whisper base.en and small.en | [openai/whisper-base.en](https://huggingface.co/openai/whisper-base.en), [openai/whisper-small.en](https://huggingface.co/openai/whisper-small.en) | Apache-2.0 |
 | OpenVINO Whisper int8 and int4 conversions | [OpenVINO/whisper-small.en-int8-ov](https://huggingface.co/OpenVINO/whisper-small.en-int8-ov), [OpenVINO/whisper-base.en-int8-ov](https://huggingface.co/OpenVINO/whisper-base.en-int8-ov), [OpenVINO/whisper-small.en-int4-ov](https://huggingface.co/OpenVINO/whisper-small.en-int4-ov) | Apache-2.0 |
+| OpenVINO Whisper large-v3-turbo int8 conversion | [OpenVINO/whisper-large-v3-turbo-int8-ov](https://huggingface.co/OpenVINO/whisper-large-v3-turbo-int8-ov) | MIT |
 | Systran faster-whisper conversions | [Systran/faster-whisper-base.en](https://huggingface.co/Systran/faster-whisper-base.en), [Systran/faster-whisper-small.en](https://huggingface.co/Systran/faster-whisper-small.en) | MIT |
 | Distil-Whisper distil-small.en | [distil-whisper/distil-small.en](https://huggingface.co/distil-whisper/distil-small.en) | MIT |
 
@@ -196,7 +206,6 @@ The vendored weight 400 source SVGs are in
 | `icons/andromeda-fullscreen-symbolic.svg` | `outlined/fullscreen-fill.svg` |
 | `icons/andromeda-laptop-symbolic.svg` | `rounded/laptop_chromebook.svg` |
 | `icons/andromeda-left-panel-open-symbolic.svg` | `outlined/left_panel_open-fill.svg` |
-| `icons/andromeda-manage-windows-symbolic.svg` | `outlined/view_carousel-fill.svg` |
 | `icons/andromeda-minimize-symbolic.svg` | `outlined/minimize-fill.svg` |
 | `icons/andromeda-mobile-off-symbolic.svg` | `outlined/mobile_off-fill.svg` |
 | `icons/andromeda-monitor-down-symbolic.svg` | `outlined/arrow_downward_alt-fill.svg` |
@@ -248,6 +257,8 @@ Copyright The Android Open Source Project. The following sources are Apache-2.0.
 | `features/passwordShapes.js` | [`packages/SystemUI/res/drawable/bouncer_shape_4.xml`](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/packages/SystemUI/res/drawable/bouncer_shape_4.xml) | `android-17.0.0_r1` |
 | `features/passwordShapes.js` | [`packages/SystemUI/res/drawable/bouncer_shape_5.xml`](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/packages/SystemUI/res/drawable/bouncer_shape_5.xml) | `android-17.0.0_r1` |
 | `features/passwordShapes.js` | [`packages/SystemUI/res/drawable/bouncer_shape_6.xml`](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/packages/SystemUI/res/drawable/bouncer_shape_6.xml) | `android-17.0.0_r1` |
+| `lib/widgets/badgeShapes.js`, `tools/generate-badge-shapes.js` | [`compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/MaterialShapes.kt`](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/MaterialShapes.kt) | `androidx-main` |
+| `lib/widgets/badgeShapes.js`, `tools/generate-badge-shapes.js` | [`graphics/graphics-shapes/src/commonMain/kotlin/androidx/graphics/shapes/RoundedPolygon.kt`](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/graphics/graphics-shapes/src/commonMain/kotlin/androidx/graphics/shapes/RoundedPolygon.kt) | `androidx-main` |
 | `features/battery.js` | [`packages/SystemUI/src/com/android/systemui/statusbar/pipeline/battery/shared/ui/BatteryFrame.kt`](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/battery/shared/ui/BatteryFrame.kt) | `android-17.0.0_r1` |
 | `features/battery.js` | [`packages/SystemUI/src/com/android/systemui/statusbar/pipeline/battery/shared/ui/BatteryGlyph.kt`](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/battery/shared/ui/BatteryGlyph.kt) | `android-17.0.0_r1` |
 | `icons/andromeda-resize-symbolic.svg` | [`libs/WindowManager/Shell/res/drawable/user_aspect_ratio_settings_button.xml`](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/libs/WindowManager/Shell/res/drawable/user_aspect_ratio_settings_button.xml) | `android-17.0.0_r1` |

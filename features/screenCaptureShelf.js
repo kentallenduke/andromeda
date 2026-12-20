@@ -156,7 +156,7 @@ class CaptureShelf extends St.BoxLayout {
         });
         this._pan.connect('end', () => {
             if (this._swipe?.source === 'shell-pan')
-                this._endSwipe(this._pan.get_velocity_abs().x / scale());
+                this._endSwipe(this._pan.get_velocity_abs().get_x() / scale());
         });
         this._pan.connect('cancel', () => {
             if (this._swipe?.source === 'shell-pan')
@@ -183,11 +183,6 @@ class CaptureShelf extends St.BoxLayout {
                 this._closeShare();
             return Clutter.EVENT_PROPAGATE;
         });
-        feature._settings.connectObject('changed::taskbar-enabled', () => {
-            this._queuePosition();
-            if (feature._settings.get_boolean('taskbar-enabled'))
-                feature._extension.featureReady('taskbar').then(() => this._queuePosition()).catch(() => {});
-        }, this);
         this._position();
         this._load();
         feature._themeActor(this);
@@ -417,8 +412,7 @@ class CaptureShelf extends St.BoxLayout {
         this._area = captureWorkArea(Main.layoutManager, this._monitorIndex) ?? this._area;
         const monitorIndex = Main.layoutManager.monitors[this._monitorIndex]
             ? this._monitorIndex : Main.layoutManager.primaryIndex;
-        const hasTaskbar = isUserSession(Main.sessionMode) &&
-            this._feature._settings.get_boolean('taskbar-enabled');
+        const hasTaskbar = isUserSession(Main.sessionMode);
         const bar = hasTaskbar ? this._feature._extension._features.get('taskbar')?.getBarActor(monitorIndex) ?? null : null;
         if (bar !== this._taskbar) {
             this._taskbar?.disconnectObject(this);
@@ -853,7 +847,6 @@ class CaptureShelf extends St.BoxLayout {
         this._sources.clear();
         this._taskbar?.disconnectObject(this);
         this._taskbar = null;
-        this._feature._settings.disconnectObject(this);
         global.stage.disconnectObject(this);
         this._chooser.disconnectObject(this);
         // Clear focus and unmap while still on stage. Destroying focused chooser

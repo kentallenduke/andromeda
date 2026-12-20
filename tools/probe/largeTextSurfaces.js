@@ -145,7 +145,7 @@ function stopClient(child) {
 }
 
 export async function largeTextSurfaces(ext, check, api) {
-    const {log, poll, wait, paintFrame, probeDesktop, probeScale, featureReady, deskCountFixture, media} = api;
+    const {log, poll, wait, paintFrame, probeDesktop, probeScale, featureReady, deskCountFixture, bouncerKeyboardDevice, media} = api;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const factor = iface.get_double('text-scaling-factor');
     if (factor === 1 || Main.sessionMode.currentMode !== 'user') {
@@ -288,12 +288,11 @@ export async function largeTextSurfaces(ext, check, api) {
     try {
         restoreScale = await probeScale(check);
         pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-        keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        keyboard = bouncerKeyboardDevice();
         const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
         check(`${prefix}: requested monitor scale`, !!restoreScale && Math.abs(restoreScale.scale - requested) < 0.01,
             {requested, applied: restoreScale?.scale});
         set('taskbar-always-show', true);
-        set('app-drawer-enabled', true);
         set('drawer-web-suggestions-asked', true);
         set('system-tray-enabled', true);
         await featureReady(ext, 'app-drawer');

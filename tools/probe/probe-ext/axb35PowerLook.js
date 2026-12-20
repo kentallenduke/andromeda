@@ -300,7 +300,7 @@ export async function axb35PowerLook(ext, check, {
         const last = pattern => [...css.matchAll(pattern)].at(-1)?.[1];
         const primary = last(/\.andromeda-qs-apps-badge\s*\{[^{}]*?background-color:\s*(#[\da-f]{6})/gi);
         const tile = last(/\.andromeda-qs-toolbar-button\.andromeda-qs-battery\s*\{[^{}]*?background-color:\s*(#[\da-f]{6})/gi);
-        const textVariant = last(/\.andromeda-phone-notification-battery\s*\{\s*color:\s*(#[\da-f]{6})/gi);
+        const textVariant = last(/(?<!\.andromeda-glass )\.andromeda-phone-notification-battery\s*\{\s*color:\s*(#[\da-f]{6})/gi);
         if (!primary || !tile || !textVariant)
             throw new Error('AXB35 Power: generated palette references are missing');
 

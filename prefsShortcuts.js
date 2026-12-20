@@ -626,8 +626,16 @@ export class ShortcutPreferences {
         dialog.add_response('reset', 'Reset');
         dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
         dialog.connect('response::reset', () => {
-            for (const {settings, key} of rows)
-                settings.reset(key);
+            let clipboard;
+            for (const row of rows) {
+                if (row.key === 'clipboard-shortcut')
+                    clipboard = row;
+                else
+                    row.settings.reset(row.key);
+            }
+            // Free any conflicting Super+V before the clipboard tries to take it.
+            if (clipboard)
+                clipboard.settings.reset(clipboard.key);
         });
         dialog.present(parent);
     }

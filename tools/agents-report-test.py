@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""Unit tests for addons/agents/report.py (display-free, fake gdbus and fake /proc)."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parent.parent
+REPORTER = ROOT / 'addons' / 'agents' / 'report.py'
+
+
+def load_reporter():
+    spec = importlib.util.spec_from_file_location('agents_report', REPORTER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def unquote_gvariant_string(text):
+    assert len(text) >= 2 and text[0] == "'" and text[-1] == "'", f'not single-quoted: {text!r}'
+    out = []
+    i = 1
+    end = len(text) - 1
+    while i < end:
+        ch = text[i]
+        if ch == '\\':
+            i += 1
+            assert i < end, f'dangling escape in {text!r}'
+            esc = text[i]
+            if esc in ('\\', "'", '"'):
+                out.append(esc)
+            elif esc == 'n':
+                out.append('\n')
+            elif esc == 'r':
+                out.append('\r')
+            elif esc == 't':
+                out.append('\t')
+            elif esc == 'u':
+                code = int(text[i + 1:i + 5], 16)
+                out.append(chr(code))
+                i += 4
+            else:
+                raise AssertionError(f'unexpected escape \\{esc} in {text!r}')
+        else:
+            assert ch != "'", f'unescaped single quote in {text!r}'
+            out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def write_stat(proc_dir, pid, comm, ppid, tty_nr, start, cmdline=None):
+    entry = proc_dir / str(pid)
+    entry.mkdir(parents=True, exist_ok=True)
+    # Fields after (comm): state ppid pgrp session tty_nr tpgid flags minflt cminflt majflt cmajflt
+    # utime stime cutime cstime priority nice num_threads itrealvalue starttime
+    after = ['S', str(ppid), '1', '1', str(tty_nr)] + ['0'] * 14 + [str(start), '0']
+    (entry / 'stat').write_text(f'{pid} ({comm}) {" ".join(after)}\n', encoding='utf-8')
+    if cmdline is not None:
+        (entry / 'cmdline').write_bytes(b'\0'.join(part.encode('utf-8') for part in cmdline) + b'\0')
+
+
+def make_proc_tree(proc_dir, agent_comm='claude', tty_nr=34816, agent_cmdline=None, with_agent=True):
+    # Clear existing entries if any
+    if proc_dir.exists():
+        for child in proc_dir.iterdir():
+            if child.is_dir():
+                for sub in child.iterdir():
+                    sub.unlink()
+                child.rmdir()
+            else:
+                child.unlink()
+    proc_dir.mkdir(parents=True, exist_ok=True)
+    write_stat(proc_dir, 'self', 'python3', 500, tty_nr, 900)
+    write_stat(proc_dir, 500, 'sh', 400, tty_nr, 800)
+    if with_agent:
+        write_stat(proc_dir, 400, agent_comm, 300, tty_nr, 456789, cmdline=agent_cmdline)
+    else:
+        write_stat(proc_dir, 400, 'bash', 300, tty_nr, 456789)
+    write_stat(proc_dir, 300, 'zsh (login)', 200, tty_nr, 234567)
+    write_stat(proc_dir, 200, 'ptyxis', 1, 0, 123456)
+
+
+def make_fake_gdbus(bin_dir, log_file, exit_code=0, stderr_text=''):
+    script = bin_dir / 'gdbus'
+    script.write_text(
+        f'#!{sys.executable}\n'
+        'import json, sys\n'
+        f'with open({str(log_file)!r}, "a", encoding="utf-8") as stream:\n'
+        '    stream.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")\n'
+        + (f'sys.stderr.write({stderr_text!r})\n' if stderr_text else '')
+        + f'sys.exit({exit_code})\n',
+        encoding='utf-8',
+    )
+    script.chmod(0o755)
+
+
+def read_calls(log_file):
+    if not log_file.exists():
+        return []
+    lines = [line for line in log_file.read_text(encoding='utf-8').splitlines() if line]
+    log_file.write_text('', encoding='utf-8')
+    return [json.loads(line) for line in lines]
+
+
+def run_reporter(payload, env, args=()):
+    data = payload.encode('utf-8') if isinstance(payload, str) else payload
+    result = subprocess.run(
+        [sys.executable, '-I', str(REPORTER), *args],
+        input=data,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode == 0, f'expected exit 0, got {result.returncode}'
+    assert result.stdout == b'', f'expected silent stdout, got {result.stdout!r}'
+    assert result.stderr == b'', f'expected silent stderr, got {result.stderr!r}'
+    return result
+
+
+def test_gvariant_quote():
+    mod = load_reporter()
+    samples = [
+        'plain ascii',
+        "single ' quote and double \" quote",
+        'back\\slash and \\\'combo',
+        'line1\nline2\r\ttab',
+        'ctrl\x01\x07\x1f\x7fend',
+        'non-ASCII café 日本語 😀 ﷽',
+        json.dumps({'title': "it's \"a\" \\test\ncafé 😀"}, ensure_ascii=False),
+    ]
+    glib = None
+    try:
+        from gi.repository import GLib  # type: ignore
+        glib = GLib
+    except Exception:
+        pass
+    for sample in samples:
+        quoted = mod.gvariant_quote(sample)
+        assert unquote_gvariant_string(quoted) == sample, f'roundtrip failed for {sample!r}: {quoted!r}'
+        if glib is not None:
+            parsed = glib.Variant.parse(glib.VariantType.new('s'), quoted)
+            assert parsed.get_string() == sample, f'GLib.Variant.parse mismatch for {sample!r}'
+
+
+def test_events_and_privacy():
+    events = [
+        'SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'Notification',
+        'PostToolUse', 'Stop', 'StopFailure', 'Interrupt', 'SessionEnd',
+    ]
+    secrets = [
+        'SECRET_PROMPT_TEXT', 'SECRET_ANSWER_TEXT', 'SECRET_SHELL_COMMAND',
+        'SECRET_TOOL_INPUT', '/home/secret/transcript.jsonl', 'SECRET_BODY',
+    ]
+    with TemporaryDirectory(prefix='andromeda-agents-report-') as tmp:
+        tmp_path = Path(tmp)
+        bin_dir = tmp_path / 'bin'
+        bin_dir.mkdir()
+        log_file = tmp_path / 'gdbus.log'
+        make_fake_gdbus(bin_dir, log_file)
+        proc_dir = tmp_path / 'proc'
+        runtime_dir = tmp_path / 'runtime'
+        runtime_dir.mkdir(mode=0o700)
+
+        base_env = {
+            'PATH': f'{bin_dir}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+            'XDG_RUNTIME_DIR': str(runtime_dir),
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/tmp/fake-bus',
+            'ANDROMEDA_AGENTS_PROC': str(proc_dir),
+        }
+
+        for agent in ('claude', 'codex'):
+            make_proc_tree(proc_dir, agent_comm=agent)
+            for event in events:
+                fixture = {
+                    'hook_event_name': event,
+                    'session_id': f'{agent}-sess-1',
+                    'cwd': f'/work/{agent}/café',
+                    'session_title': f"Fix 'quotes' \"&\" \\slash {agent}",
+                    'prompt': secrets[0],
+                    'last_assistant_message': secrets[1],
+                    'command': secrets[2],
+                    'tool_input': {'cmd': secrets[3]},
+                    'transcript_path': secrets[4],
+                    'message': secrets[5],
+                    'background_tasks': [{'id': 'bg1'}] if event == 'Stop' and agent == 'claude' else [],
+                }
+                if event == 'Notification':
+                    fixture['notification_type'] = 'permission_prompt'
+
+                # Invoke without agent arg (auto-detected from ancestors) and with explicit arg.
+                run_reporter(json.dumps(fixture), base_env)
+                calls = read_calls(log_file)
+                assert len(calls) == 1, f'expected 1 gdbus call for {agent}/{event}, got {len(calls)}'
+                argv = calls[0]
+                assert argv[:-1] == [
+                    'call', '--session', '--timeout', '2',
+                    '--dest', 'org.gnome.Shell',
+                    '--object-path', '/org/gnome/Shell/Extensions/Andromeda/Agents',
+                    '--method', 'org.gnome.Andromeda.Agents.Report',
+                ], f'unexpected gdbus argv: {argv[:-1]}'
+                raw_json = unquote_gvariant_string(argv[-1])
+                assert len(raw_json.encode('utf-8')) <= 8192
+                for secret in secrets:
+                    assert secret not in raw_json, f'private field leaked in {agent}/{event}: {secret}'
+                report = json.loads(raw_json)
+                assert set(report.keys()) == {
+                    'v', 'agent', 'event', 'session', 'cwd', 'title', 'background', 'question', 'pid', 'start', 'ancestors', 'at',
+                }
+                assert report['v'] == 1
+                assert report['agent'] == agent
+                assert report['event'] == event
+                assert report['session'] == f'{agent}-sess-1'
+                assert report['cwd'] == f'/work/{agent}/café'
+                assert report['title'] == f"Fix 'quotes' \"&\" \\slash {agent}"
+                assert report['background'] is (event == 'Stop' and agent == 'claude')
+                assert report['pid'] == 400
+                assert report['start'] == 456789
+                assert report['ancestors'] == [300, 200]
+                assert report['at'] == 900
+
+        # A last message that ends with a question waits for the user. Only the answer yes or no is sent.
+        for message, asks in [('Do you want me to run it?', True), ('Done.\n\n**Ship it?**\n', True), ('Which one ("a" or "b?")', True),
+                              ('\u5b9f\u884c\u3057\u307e\u3059\u304b\uff1f', True), ('Continue?\u00a0', True), ('Use `colou?r?`', False), ('Why? Because it broke.', False), ('', False), (None, False), (['?'], False)]:
+            run_reporter(json.dumps({'hook_event_name': 'Stop', 'session_id': 'asks', 'cwd': '/tmp',
+                                     'last_assistant_message': message, 'background_tasks': [{'id': 'bg1'}]}), base_env)
+            report = json.loads(unquote_gvariant_string(read_calls(log_file)[0][-1]))
+            assert report['question'] is asks and report['background'] is True, f'{message!r}: {report}'
+        run_reporter(json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'asks', 'cwd': '/tmp',
+                                 'last_assistant_message': 'Run it?'}), base_env)
+        assert json.loads(unquote_gvariant_string(read_calls(log_file)[0][-1]))['question'] is False
+
+        # Node-wrapped codex process (comm='node', cmdline=['node', '/home/u/.npm-global/bin/codex'])
+        make_proc_tree(proc_dir, agent_comm='node', agent_cmdline=['node', '/home/u/.npm-global/bin/codex'])
+        run_reporter(json.dumps({'hook_event_name': 'SessionStart', 'session_id': 's-node', 'cwd': '/tmp'}), base_env)
+        calls = read_calls(log_file)
+        assert len(calls) == 1 and json.loads(unquote_gvariant_string(calls[0][-1]))['agent'] == 'codex'
+
+        # Explicit agent arg overrides ambiguity
+        make_proc_tree(proc_dir, agent_comm='claude')
+        run_reporter(json.dumps({'hook_event_name': 'SessionStart', 'session_id': 's-arg', 'cwd': '/tmp'}),
+                     base_env, args=('claude',))
+        assert len(read_calls(log_file)) == 1
+        run_reporter(json.dumps({'hook_event_name': 'SessionStart', 'session_id': 's-arg', 'cwd': '/tmp'}),
+                     base_env, args=('codex',))
+        assert len(read_calls(log_file)) == 0, 'mismatched explicit agent arg exits without sending'
+
+
+def test_waiting_markers_and_post_tool_gate():
+    with TemporaryDirectory(prefix='andromeda-agents-marker-') as tmp:
+        tmp_path = Path(tmp)
+        bin_dir = tmp_path / 'bin'
+        bin_dir.mkdir()
+        log_file = tmp_path / 'gdbus.log'
+        make_fake_gdbus(bin_dir, log_file)
+        proc_dir = tmp_path / 'proc'
+        make_proc_tree(proc_dir, agent_comm='claude')
+        runtime_dir = tmp_path / 'runtime'
+        runtime_dir.mkdir(mode=0o700)
+
+        env = {
+            'PATH': f'{bin_dir}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+            'XDG_RUNTIME_DIR': str(runtime_dir),
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/tmp/fake-bus',
+            'ANDROMEDA_AGENTS_PROC': str(proc_dir),
+        }
+        waiting_dir = runtime_dir / 'andromeda' / 'agents'
+        marker = waiting_dir / 'safe_Session-1'
+
+        # PermissionRequest creates marker file (mode 0600 in 0700 dir).
+        run_reporter(json.dumps({'hook_event_name': 'PermissionRequest', 'session_id': 'safe_Session-1', 'cwd': '/tmp'}), env)
+        assert marker.is_file(), 'PermissionRequest must create waiting marker'
+        assert stat.S_IMODE(waiting_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+        assert len(read_calls(log_file)) == 1
+
+        # PostToolUse shell check runs report.py when marker exists and deletes marker.
+        post_cmd = (
+            'd="$XDG_RUNTIME_DIR/andromeda/agents"; '
+            'if [ -n "$XDG_RUNTIME_DIR" ] && [ -d "$d" ]; then '
+            f'for f in "$d"/*; do if [ -e "$f" ]; then {shlex.quote(sys.executable)} -I {shlex.quote(str(REPORTER))}; break; fi; done; fi; exit 0'
+        )
+        res = subprocess.run(
+            ['sh', '-c', post_cmd],
+            input=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': 'safe_Session-1', 'cwd': '/tmp'}).encode(),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=5, check=False,
+        )
+        assert res.returncode == 0 and res.stdout == b'' and res.stderr == b''
+        assert not marker.exists(), 'PostToolUse deletes the session waiting marker'
+        assert len(read_calls(log_file)) == 1
+
+        # With marker gone, PostToolUse shell check exits 0 immediately without calling report.py or gdbus.
+        res = subprocess.run(
+            ['sh', '-c', post_cmd],
+            input=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': 'safe_Session-1', 'cwd': '/tmp'}).encode(),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=5, check=False,
+        )
+        assert res.returncode == 0 and res.stdout == b'' and res.stderr == b''
+        assert len(read_calls(log_file)) == 0, 'empty waiting dir skips python3 completely'
+
+        # Matching Notification (elicitation_dialog) creates marker; non-matching Notification is ignored.
+        run_reporter(json.dumps({
+            'hook_event_name': 'Notification', 'notification_type': 'idle_prompt',
+            'session_id': 'safe_Session-1', 'cwd': '/tmp',
+        }), env)
+        assert not marker.exists() and len(read_calls(log_file)) == 0
+
+        run_reporter(json.dumps({
+            'hook_event_name': 'Notification', 'notification_type': 'elicitation_dialog',
+            'session_id': 'safe_Session-1', 'cwd': '/tmp', 'title': 'Permission needed',
+        }), env)
+        calls = read_calls(log_file)
+        assert marker.is_file() and len(calls) == 1
+        assert 'Permission needed' not in json.dumps(calls), "a notification's heading is not the session's title"
+
+        # Next event (UserPromptSubmit) deletes the marker.
+        run_reporter(json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'safe_Session-1', 'cwd': '/tmp'}), env)
+        assert not marker.exists() and len(read_calls(log_file)) == 1
+
+        # Unsafe session ids never create a marker file.
+        for unsafe in ('../escape', 'has/slash', 'with space', 'a' * 65):
+            run_reporter(json.dumps({'hook_event_name': 'PermissionRequest', 'session_id': unsafe, 'cwd': '/tmp'}), env)
+            assert list(waiting_dir.iterdir()) == [], f'unsafe session id created a file: {unsafe!r}'
+            assert len(read_calls(log_file)) == 1
+
+
+def test_filters_and_error_resilience():
+    with TemporaryDirectory(prefix='andromeda-agents-edge-') as tmp:
+        tmp_path = Path(tmp)
+        bin_dir = tmp_path / 'bin'
+        bin_dir.mkdir()
+        log_file = tmp_path / 'gdbus.log'
+        make_fake_gdbus(bin_dir, log_file)
+        proc_dir = tmp_path / 'proc'
+        runtime_dir = tmp_path / 'runtime'
+        runtime_dir.mkdir(mode=0o700)
+
+        env = {
+            'PATH': f'{bin_dir}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+            'XDG_RUNTIME_DIR': str(runtime_dir),
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/tmp/fake-bus',
+            'ANDROMEDA_AGENTS_PROC': str(proc_dir),
+        }
+        valid = json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 's1', 'cwd': '/tmp'})
+
+        # Without session bus: exit 0 silently, no gdbus call.
+        make_proc_tree(proc_dir, agent_comm='claude', tty_nr=34816)
+        no_bus_env = {k: v for k, v in env.items() if k != 'DBUS_SESSION_BUS_ADDRESS'}
+        run_reporter(valid, no_bus_env)
+        assert read_calls(log_file) == [], 'no session bus must not call gdbus'
+
+        # Without controlling terminal (tty_nr == 0): exit 0 silently, no gdbus call.
+        make_proc_tree(proc_dir, agent_comm='claude', tty_nr=0)
+        run_reporter(valid, env)
+        assert read_calls(log_file) == [], 'no controlling terminal must not call gdbus'
+
+        # Without agent ancestor: exit 0 silently.
+        make_proc_tree(proc_dir, with_agent=False)
+        run_reporter(valid, env)
+        assert read_calls(log_file) == [], 'no agent ancestor must not call gdbus'
+
+        # Subagent events dropped except PermissionRequest.
+        make_proc_tree(proc_dir, agent_comm='claude', tty_nr=34816)
+        for dropped in ('SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd'):
+            run_reporter(json.dumps({
+                'hook_event_name': dropped, 'session_id': 's1', 'cwd': '/tmp', 'agent_id': 'sub-1',
+            }), env)
+        assert read_calls(log_file) == [], 'subagent non-permission events must be dropped'
+
+        run_reporter(json.dumps({
+            'hook_event_name': 'PermissionRequest', 'session_id': 's1', 'cwd': '/tmp', 'agent_id': 'sub-1',
+        }), env)
+        assert len(read_calls(log_file)) == 1, 'subagent PermissionRequest must be sent'
+
+        # Broken JSON, empty stdin, invalid UTF-8, > 1 MB, bad fields: all exit 0 silently.
+        for bad in (
+            b'', b'{broken', b'[]', b'"string"', b'\xff\xfe',
+            b'{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":"relative"}',
+            b'{"hook_event_name":"UnknownEvent","session_id":"s1","cwd":"/tmp"}',
+            b'{"hook_event_name":"UserPromptSubmit","session_id":"  ","cwd":"/tmp"}',
+            b'{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":"/tmp","pad":"' + b'x' * (1024 * 1024) + b'"}',
+        ):
+            run_reporter(bad, env)
+        assert read_calls(log_file) == [], 'malformed inputs must not call gdbus'
+
+        # Failing gdbus (exit 1 + stderr) and missing gdbus both stay silent and exit 0.
+        make_fake_gdbus(bin_dir, log_file, exit_code=1, stderr_text='GDBus.Error: boom\n')
+        run_reporter(valid, env)
+        assert len(read_calls(log_file)) == 1
+        no_gdbus_env = {**env, 'PATH': str(tmp_path / 'empty-bin')}
+        (tmp_path / 'empty-bin').mkdir()
+        run_reporter(valid, no_gdbus_env)
+
+
+def main():
+    test_gvariant_quote()
+    test_events_and_privacy()
+    test_waiting_markers_and_post_tool_gate()
+    test_filters_and_error_resilience()
+    print('Agents reporter: gvariant quoting, all events for both agents, privacy, markers, filters and silence PASS')
+
+
+if __name__ == '__main__':
+    main()

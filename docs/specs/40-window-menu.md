@@ -48,7 +48,7 @@ dp → logical px. Width 218 px for every pill; same column padding/spacing as t
    - **Always on top** (pin glyph, accessible name "Always on top", selected when above).
      Hidden/disabled under the same conditions stock uses for "Always on Top".
    If every button is hidden, the pill is hidden.
-3. **Actions pill**, in order, each hidden when it doesn't apply:
+3. **Actions pill**, in order, each hidden when it doesn't apply (Rev 8 removed Manage Windows and Minimize):
    - **Screenshot**: the stock "Take Screenshot" action for this window.
    - **New Window**: `app.open_new_window(-1)` when `app.can_open_new_window()`.
    - **Manage Windows**: when the app has 2+ windows on the current desk and the taskbar is
@@ -231,3 +231,13 @@ just another dark icon next to the black tile glyphs).
 
 Expanded submenu rows sit in the inset tray defined in spec 16 Rev 17 (rounded translucent
 surface under the header, shorter child rows, shared icon column only when a row has an icon).
+
+## Rev 8 — Manage Windows and Minimize rows removed (user, 2026-12-17)
+
+- The actions pill is now Screenshot, New Window, Move to desk, Move to monitor, Show on all desks. Close keeps its own pill.
+- **Minimize** repeated the title bar button, the taskbar icon click and the minimize shortcut (Super+H by default).
+  Googlebook's handle menu has no such row.
+- **Manage Windows** repeated a click on the app's taskbar icon, and opened its previews at the taskbar, away from the click.
+  Googlebook has the row; we differ on purpose. Spec 36's Manage Windows on the taskbar is unchanged.
+- Neither row comes back conditionally (for example for windows with no minimize button).
+- Check: `tools/window-menu-test.js` for the row lists; the `window-menu` probe step still finds four pills with Close last.

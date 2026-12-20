@@ -4,7 +4,6 @@ import GObject from 'gi://GObject';
 import Graphene from 'gi://Graphene';
 
 import {setupTests} from './setup-test.js';
-import {calendarTests} from './calendar-test.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const assert = (condition, message) => {
@@ -207,7 +206,8 @@ const anchor = new WindowMenuAnchor();
 anchor.enable();
 const pointer = new BoxPointer();
 pointer._sourceActor = {mapped: true, has_allocation: () => false, get_allocation_box() { order.push('allocate'); },
-    get_transformed_extents() { return null; }};
+    allocation: {is_initialized: () => true},
+    get_transformed_extents: () => ({get_x: () => 0, get_y: () => 0, get_width: () => 35, get_height: () => 32})};
 pointer.open();
 assert(order.join(',') === 'allocate,extents,relayout',
     'source allocation must precede transformed extents, then queue the visible popup for relayout');
@@ -216,18 +216,25 @@ pointer._sourceActor.has_allocation = () => true;
 pointer.open();
 assert(order.join(',') === 'extents', 'an allocated source opens without forcing or requeuing layout');
 const pendingPointer = new BoxPointer();
-pendingPointer._sourceActor = {get_transformed_extents: () => ({get_x: () => NaN, get_y: () => NaN,
-    get_width: () => NaN, get_height: () => NaN})};
+order.length = 0;
+// Mutter 51.2 warns and returns an empty rect for a never-allocated actor, so its extents must not be read.
+pendingPointer._sourceActor = {allocation: {is_initialized: () => false},
+    get_transformed_extents: () => assert.fail('read the extents of a never-allocated source')};
 pendingPointer.allocation = {x1: NaN, y1: NaN};
 const box = {width: 300, height: 200, set_origin(x, y) { this.x = x; this.y = y; }};
 pendingPointer._reposition(box);
 pendingPointer._reposition(box);
 assert(box.x === 0 && box.y === 0 && box.width === 300 && box.height === 200 &&
-    Number.isFinite(pendingPointer._sourceExtents.get_x()) && popupLaters.size === 1,
+    Number.isFinite(pendingPointer._sourceExtents.get_x()) && popupLaters.size === 1 &&
+    !order.includes('extents'),
     'a first-open unallocated source must keep the popup and its children finite, with one deferred retry');
+// An allocated source under a never-allocated ancestor still reports NaN extents.
+pendingPointer._sourceActor = {allocation: {is_initialized: () => true},
+    get_transformed_extents: () => ({get_x: () => NaN, get_y: () => NaN, get_width: () => NaN, get_height: () => NaN})};
 pendingPointer.allocation = {x1: 120, y1: 64};
 pendingPointer._reposition(box);
-assert(box.x === 120 && box.y === 64, 'a temporarily unallocated source must retain the last popup origin');
+assert(box.x === 120 && box.y === 64 && !order.includes('extents'),
+    'a temporarily unallocated source must retain the last popup origin');
 pendingPointer.destroyed();
 assert(!popupLaters.size, 'destroying a pending popup must cancel its allocation retry');
 const openPopup = pointer.open;
@@ -238,5 +245,4 @@ openPopup.call(pointer);
 assert(order.join(',') === 'extents', 'retained BoxPointer override must fall back after disable');
 print('Lifecycle: handoff, shutdown, cancellation, error isolation and popup allocation order PASS');
 
-calendarTests(loadClass, assert);
 await setupTests();

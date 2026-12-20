@@ -110,15 +110,15 @@ export class FocusFeature {
         this._popupBox = stable(new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true}));
         this._popupItem.add_child(this._popupBox);
         this._panel.menu.addMenuItem(this._popupItem);
-        this._page = new FocusPanel(this, {title: true});
-        this._bubble = new FocusPanel(this, {compact: true});
-        this._popupBox.add_child(this._page);
-        this._popupBox.add_child(this._bubble);
+        this._page = null;
+        this._bubble = null;
         this._panel.menu.box.add_style_class_name('andromeda-focus-popup');
         addSoftShadow(this._panel.menu.box);
         // The reveal keeps isOpen true until its reverse animation finishes.
         this._shadeReveal = configureShadeReveal(this._panel.menu, {beforeReveal: opening => {
-            if (!opening)
+            if (opening)
+                this._ensurePopupPanels();
+            else
                 this._popupClosing = true;
         }});
         this._panel.menu.actor.connectObject('notify::visible', actor => {
@@ -130,8 +130,19 @@ export class FocusFeature {
             }
         }, this);
         this._panel.menu.connectObject('open-state-changed', (_menu, open) => {
-            if (!open)
+            if (open) {
+                if (this._popupClosing) {
+                    this._cancel('popup-view');
+                    this._popupClosing = false;
+                    this._syncPopupVisibility();
+                }
+                // Stock keyboard navigation runs after this signal, before the reveal hook.
+                this._ensurePopupPanels();
+                const panel = this.model.state === 'inactive' ? this._page : this._bubble;
+                panel.sync();
+            } else {
                 this._popupClosing ||= this._panel.menu.actor.visible;
+            }
             this.viewVisibilityChanged();
             if (!open && this.transition) {
                 this._cancelTransition();
@@ -256,16 +267,18 @@ export class FocusFeature {
             this.finish();
     }
 
-    start(fromQS = false, saved = false) {
+    start(fromQS = false, saved = false, minutes = null) {
         if (!this._enabled || this.model.state !== 'inactive')
             return;
         if (saved) {
             this.draftDuration = clampDuration(this._settings.get_int('focus-duration'));
             this.draftDnd = this._settings.get_boolean('focus-dnd');
         }
-        this.model.start(this.draftDuration, this._cycleOptions());
-        this._settings.set_int('focus-duration', this.draftDuration);
-        this._settings.set_boolean('focus-dnd', this.draftDnd);
+        this.model.start(minutes === null ? this.draftDuration : clampDuration(minutes), this._cycleOptions());
+        if (minutes === null) {
+            this._settings.set_int('focus-duration', this.draftDuration);
+            this._settings.set_boolean('focus-dnd', this.draftDnd);
+        }
         this._settings.set_boolean('focus-used', true);
         this._persist();
         this._dnd.acquire(this.draftDnd);
@@ -334,6 +347,28 @@ export class FocusFeature {
             this._schedule();
     }
 
+    syncMappedView(view) {
+        if (view.mapped && (!this._popupClosing || view !== this._page && view !== this._bubble))
+            view.sync();
+    }
+
+    _ensurePopupPanels() {
+        if (this._page)
+            return;
+        this._page = new FocusPanel(this, {title: true});
+        this._bubble = new FocusPanel(this, {compact: true});
+        this._syncPopupVisibility();
+        this._popupBox.add_child(this._page);
+        this._popupBox.add_child(this._bubble);
+    }
+
+    _syncPopupVisibility() {
+        if (this._page && !this._popupClosing) {
+            this._page.visible = this.model.state === 'inactive';
+            this._bubble.visible = this.model.state !== 'inactive';
+        }
+    }
+
     _changed() {
         if (!this._enabled)
             return;
@@ -344,15 +379,10 @@ export class FocusFeature {
         this._panel.accessible_name = model.state === 'ending' ? this.endingTitle : strings.chip;
         this._ring.visible = model.state !== 'inactive';
         this._ring.update(model.progress, model.pomodoro && model.phase !== 'focus');
-        if (!this._popupClosing) {
-            this._page.visible = model.state === 'inactive';
-            this._bubble.visible = model.state !== 'inactive';
-        }
+        this._syncPopupVisibility();
         this._tile?.sync(strings, model.state !== 'inactive');
-        for (const view of this._views) {
-            if (!this._popupClosing || view !== this._page && view !== this._bubble)
-                view.sync();
-        }
+        for (const view of this._views)
+            this.syncMappedView(view);
         this._schedule();
     }
 
@@ -478,6 +508,7 @@ export class FocusFeature {
             if (this.model.state !== 'ending' || !isUserSession(Main.sessionMode))
                 return;
             Main.panel.statusArea.quickSettings.menu.close({animate: false});
+            this._ensurePopupPanels();
             this._panel.menu.open();
             if (!this._announcedEnding) {
                 this._announcedEnding = true;
@@ -551,11 +582,25 @@ export class FocusFeature {
             this._stopPulse();
         } else if (!this._tile) {
             this._tile = new FocusToggle(this);
-            const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-            stable(item);
-            item.add_style_class_name('andromeda-focus-popup-item');
-            item.add_child(new FocusPanel(this, {fromQS: true}));
-            this._tile.menu.addMenuItem(item);
+            const menu = this._tile.menu;
+            const isEmpty = menu.isEmpty;
+            let page = null;
+            // Both QS open paths check isEmpty before measuring the opening height.
+            menu.isEmpty = () => {
+                if (!this._enabled || this._tile?.menu !== menu)
+                    return isEmpty.call(menu);
+                if (!page) {
+                    const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+                    stable(item);
+                    item.add_style_class_name('andromeda-focus-popup-item');
+                    page = new FocusPanel(this, {fromQS: true});
+                    item.add_child(page);
+                    menu.addMenuItem(item);
+                }
+                page.sync();
+                return isEmpty.call(menu);
+            };
+            menu.actor.connect('destroy', () => { menu.isEmpty = isEmpty; });
             Main.panel.statusArea.quickSettings.menu.addItem(this._tile);
         }
         this._tick();
@@ -584,6 +629,7 @@ export class FocusFeature {
         this._tile?.destroy();
         this._tile = null;
         this._panel.destroy();
+        this._page = this._bubble = null;
         this._views.clear();
         // A Shell restart keeps the deadline and ownership. Actually turning the
         // extension off releases DND immediately and retires the saved session.

@@ -21,8 +21,7 @@ assert(STARTER_TIPS.map(({id}) => id).join() === 'glint,swoop-share,phone-link,w
 enabled.delete('drawer-web-suggestions');
 assert(!ids('web suggestions').length && ids().includes('dictation'), 'Disabled features are excluded from search');
 enabled.add('drawer-web-suggestions');
-enabled.delete('app-drawer-enabled');
-assert(!ids().includes('web-suggestions'), 'Every feature key must be enabled');
+assert(ids().includes('web-suggestions'), 'Web suggestions alone enables the tip');
 assert(ids('  SWOOP SHARE ').join() === 'swoop-share', 'Search matches titles case-insensitively');
 assert(ids('everything you copied').join() === 'clipboard', 'Search matches summaries');
 assert(ids('without dragging').join() === 'keyboard-quarters', 'Search matches bodies');
@@ -78,7 +77,9 @@ print('PASS: Tips update release notes validation, sorting, filtering and caps')
 
 let neighbors = pagerNeighbors(visibleTips(settings), 'glint');
 assert(neighbors.previous.id === 'dictation' && neighbors.next.id === 'swoop-share', 'Pager wraps at the first tip');
+enabled.delete('drawer-web-suggestions');
 neighbors = pagerNeighbors(visibleTips(settings), 'phone-link');
+enabled.add('drawer-web-suggestions');
 assert(neighbors.next.id === 'keyboard-quarters', 'Pager skips hidden tips');
 neighbors = pagerNeighbors(visibleTips(settings), 'dictation');
 assert(neighbors.next.id === 'glint', 'Pager wraps at the last tip');

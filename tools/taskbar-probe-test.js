@@ -3,7 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
-const source = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/extension.js'), 'utf8');
+const {probeSource} = require('./probe-source.js');
+const source = probeSource();
+const probeFunction = name => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, 'm'))[0];
+const probeFunctions = (...names) => names.map(probeFunction).join('\n');
 const between = (text, start, end) => {
     const a = text.indexOf(start), b = text.indexOf(end, a);
     assert(a >= 0 && b > a, start);
@@ -11,7 +14,7 @@ const between = (text, start, end) => {
 };
 
 async function main() {
-    const helpers = between(source, 'async function taskbarInputReady(', 'function checkSideTaskbarLayout(');
+    const helpers = probeFunctions('taskbarInputReady', 'taskbarMove', 'taskbarHover');
     const Main = {sessionMode: {currentMode: 'user'}, modalCount: 0, overview: {visible: false},
         screenShield: {locked: false, _dialog: null, _longLightbox: {visible: false}, _shortLightbox: {visible: false}},
         layoutManager: {primaryIndex: 0, monitors: [{x: 0, y: 0, width: 1366, height: 768}]}};
@@ -57,7 +60,7 @@ async function main() {
     {
         const {taskbarPressTarget, readyTaskbarPressTarget, aimTaskbarPress, dispatchTaskbarButton} =
             new Function('Main', 'global', 'Clutter', 'GLib', 'poll', 'allocatedBounds', 'taskbarMove', 'wait',
-                `${between(source, 'function taskbarPressTarget(', 'async function taskbarPressSquish(')}
+                `${probeFunctions('taskbarPressTarget', 'readyTaskbarPressTarget', 'aimTaskbarPress', 'dispatchTaskbarButton')}
                 return {taskbarPressTarget, readyTaskbarPressTarget, aimTaskbarPress, dispatchTaskbarButton};`)(
                 Main, {stage}, {BUTTON_PRIMARY: 1, EVENT_PROPAGATE: false},
                 {get_monotonic_time: () => time}, poll, button => button.bounds, move,
@@ -120,8 +123,7 @@ async function main() {
 
     for (const litMs of [34, 302, null]) {
         let time = 1000;
-        const watchGlow = new Function('GLib', `${between(source, 'function watchTaskbarGlow(',
-            'async function taskbarDots(')} return watchTaskbarGlow;`)({get_monotonic_time: () => time * 1000});
+        const watchGlow = new Function('GLib', `${probeFunction('watchTaskbarGlow')} return watchTaskbarGlow;`)({get_monotonic_time: () => time * 1000});
         const signals = new Map();
         const glow = {visible: false, opacity: 0,
             connect(name, callback) { signals.set(name, callback); return name; },
@@ -166,7 +168,7 @@ async function main() {
             },
         };
         const sampleIdle = new Function('global', 'GLib', 'wait',
-            `${between(source, 'async function taskbarIdleStageSample(', 'async function taskbarMove(')}
+            `${probeFunction('taskbarIdleStageSample')}
             return taskbarIdleStageSample;`)({stage}, {get_monotonic_time: () => time}, async ms => {
             assert.equal(ms, 2000);
             if (clockChanges)
@@ -200,7 +202,7 @@ async function main() {
         stage.get_children = () => [group];
         group.get_children = () => [bar, menu];
         const tracePaints = new Function('global', 'Main', 'GObject', 'St', 'GLib', 'log',
-            `${between(source, 'async function traceTaskbarIdlePaints(', 'async function taskbarIdleStageSample(')}
+            `${probeFunction('traceTaskbarIdlePaints')}
             return traceTaskbarIdlePaints;`)({stage}, {layoutManager: {uiGroup: group}}, {Object},
             {Widget: class {}, ThemeContext: {get_for_stage: () => theme}},
             {get_monotonic_time: () => time, getenv: () => detailed ? '1' : null},
@@ -318,8 +320,7 @@ async function main() {
     // timestamp. Keep incomplete/cancelled samples failing, with a null duration.
     const timing = between(source, '            const {firstFrame, active, frameMs, maxGap} = minimizeMotionTiming(',
         '            check(`taskbar: ${name} frame bottom-center target');
-    const minimizeMotionTiming = new Function(`${between(source, 'function minimizeMotionTiming(',
-        'function desksPreviewInMotion(')} return minimizeMotionTiming;`)();
+    const minimizeMotionTiming = new Function(`${probeFunction('minimizeMotionTiming')} return minimizeMotionTiming;`)();
     const frames = Array.from({length: 15}, (_, i) => ({ms: 5 + 20 * i}));
     const sample = new Function('frames', 'terminalFrame', 'minimizeMotionTiming', 'started', 'stopped', 'finished', 'check',
         `const name = 'fixture', expectedDuration = 300; ${timing}`);
@@ -335,8 +336,7 @@ async function main() {
     sample(frames, null, minimizeMotionTiming, 90000000000, 90000300000, true, (_name, passed, detail) => {
         assert(!passed && detail.active === null, 'a stopped signal without a terminal tick is not a duration sample');
     });
-    const gridRestoreInTime = new Function(`${between(source, 'function gridRestoreInTime(',
-        'async function gridRestoreTiming(')} return gridRestoreInTime;`)();
+    const gridRestoreInTime = new Function(`${probeFunction('gridRestoreInTime')} return gridRestoreInTime;`)();
     const beforeClose = {panelOpen: true, panelMapped: true, pageOpen: true, pageActive: true,
         collapsed: true, gridMapped: true, gridOpacity: 0};
     assert(gridRestoreInTime({beforeClose, restoredMs: 810.53, frameMs: 1000 / 60, worstFrameGapMs: 211.171}));
@@ -346,11 +346,11 @@ async function main() {
 
     // The restoration check can see GNOME's dash background sizer warning.
     // Keep unnamed actors, other types, and runtime or shader warnings fatal.
-    const taskbar = between(source, 'async function taskbar(ext, check)', 'async function deskLabel(');
+    const taskbar = probeFunction('taskbar');
     const shellLog = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/shellLog.js'), 'utf8');
     const taskbarErrors = new Function('readShellLogSince', `
         ${shellLog.replace(/^export /gm, '')}
-        ${between(source, 'function shellErrorsMatching(', 'function actorChain(')}
+        ${probeFunction('shellErrorsMatching')}
         ${between(taskbar, '    const errors =', '    const errorOffset =')}
         return errors;`);
     const allocationWarning = actor => `Clutter-WARNING **: Can't update stage views actor ${actor} is on because it needs an allocation.`;
@@ -399,8 +399,7 @@ async function main() {
     await drag(dragSource, target, () => assert.deepEqual(position, [212, 724],
         'release follows the moved target instead of its pre-drag coordinate'));
 
-    const appDropSourceReady = new Function(`${between(source, 'function desktopAppDropSourceReady(',
-        'async function desktopAppDrop(')} return desktopAppDropSourceReady;`)();
+    const appDropSourceReady = new Function(`${probeFunction('desktopAppDropSourceReady')} return desktopAppDropSourceReady;`)();
     const muteInput = {enabled: true};
     const overflowMenu = {isOpen: true, _boxPointer: {_muteInput: muteInput}};
     const plate = {mapped: true, has_allocation: () => true,

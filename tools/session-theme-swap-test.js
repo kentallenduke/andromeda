@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import St from 'gi://St?version=51';
 import {identitySync, io, writeText} from '../lib/appColors.js';
+import {browserTheme, publishBrowserTheme} from '../lib/browserTheme.js';
 import {buttonSide} from '../lib/buttonLayout.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION} from '../lib/dynamicColorManifest.js';
 import {roundTopBarHeight, topBarHighlightHeight} from '../lib/topBarHeight.js';
@@ -119,6 +120,9 @@ function checkBarStyles(context) {
                 assert(roundTopBarHeight(pill.get_min_height(), scale) === highlight * scale &&
                     pill.get_margin(St.Side.TOP) === 4 * scale, 'share, update and setup highlights follow the compact bar');
             }
+            const chip = node(panel, 'andromeda-agents-chip-content');
+            assert(chip.get_padding(St.Side.LEFT) === 4 * scale && chip.get_padding(St.Side.RIGHT) === 4 * scale,
+                'the compact Agents chip is a 28 dp pill around its 20 dp emblem');
             const media = node(panel, 'chromeos-media-pill');
             const [, mediaWidth] = media.adjust_preferred_width(0, 0);
             const [, mediaHeight] = media.adjust_preferred_height(0, 0);
@@ -198,7 +202,7 @@ async function run() {
     const warnings = [];
     const logs = {warn: message => warnings.push(message), error: console.error};
     const deps = {Gio, GLib, Main: main, St: shell, global: {datadir: path}, identitySync, io, writeText,
-        buttonSide, parseShellManifest, SHELL_SNAPSHOT_VERSION, ...style,
+        browserTheme, publishBrowserTheme, buttonSide, parseShellManifest, SHELL_SNAPSHOT_VERSION, ...style,
         AccentPortal: class { stop() {} },
         console: logs,
         dynamicColorStats: stats, cancelImage() {}, unwatchStockSlideshow() {},

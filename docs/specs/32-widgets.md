@@ -85,7 +85,7 @@ The chooser is a small modal card (radius 28, `surfaceContainer`, title "Select 
 - Two panes: horizontal padding **14 dp**, pane spacing **16 dp**.
 - **Left pane** (37% of the inner width minus the 16 dp pane gap): a search field (`customColorSurfaceEffect1` → our tile color,
   radius 26, min height 52, padding 8 16, search icon, placeholder "Search", filters widgets by
-  title and app); 16 dp under it the app list: rows 80 dp, radius 24 for a standalone row
+  title, app and description); 16 dp under it the app list: rows 80 dp, radius 24 for a standalone row
   (top/bottom rows of a block radius 24 on the outer corners, 4 inside, 2 dp between rows, as
   `WidgetAppsListDimensions`), app icon 48 dp through `IconPlate` for installed apps, or a category container, title 16 px `onSurface`,
   subtitle "N widgets" 14 px; selected row `secondaryContainer`. First row **Featured** (widget glyph in
@@ -1887,3 +1887,65 @@ The drawer can then finish building its results when a dictionary lookup returns
 Panel, icon chip, and desktop menu icons defer texture swaps until after the stage-view pass.
 The desktop probe waits for a fixture mount's icon to appear or disappear and checks that the
 toggle leaves the saved layout intact.
+
+## Rev 43 (2026-12-16): Choose the shape of the Up next badge
+
+User: "for the Up next widget, allow the user to change the shape of the NOW", meaning the Material 3
+Expressive shapes. Right-click Up next > **Change shape** opens "Select a shape", built like the clock's
+"Select a clock face": one press saves the shape and closes it. The badge keeps that shape in every state.
+
+- Saved per widget as `config.shape`. Missing or unknown values use `cookie9`.
+- 18 shapes in rows of six: circle, square, slanted, arch, pentagon, gem, pill, ghostish, 4, 6, 7, 9 and
+  12-sided cookies, 4 and 8-leaf clovers, sunny, very sunny, soft burst. Samples are 76 dp with "Now".
+- The outlines are generated from Compose's `MaterialShapes.kt` by `tools/generate-badge-shapes.js` into
+  `lib/widgets/badgeShapes.js`. The default badge is now Material's own 9-sided cookie instead of the Rev 29
+  approximation, with the same nine lobes, one pointing up.
+- The other 17 Material shapes are left out. Triangle, arrow, heart, boom, soft boom, bun and pixel triangle
+  cut into the countdown text; the rest (fan, semicircle, oval, diamond, clamshell, burst, flower, puffy,
+  puffy diamond, pixel circle) are narrow, tight around the text or close to a shape already offered.
+- The chooser card is 760 x 492 dp, clamped to the work area. Six columns at full size; a narrow card drops to three
+  or two. Its rows scroll on short screens and with Large Text.
+- Known limit: an app that goes fullscreen while the chooser is open leaves the chooser above it until it is closed.
+
+Tests: every outline stays in the badge and clears the number, unit and "Now" boxes; the chooser marks the
+saved shape, keeps other config and calls back once.
+
+## Rev 44 (2026-12-16): Up next without events
+
+User: "For F, look at how the Googlebook does it. Approving B" (mockups: B "Today's date", F "All clear").
+
+| State | Badge | Title | Second line | Press |
+|---|---|---|---|---|
+| No calendar connected (B) | day number over short weekday ("16", "Wed") | Nothing coming up | Connect a calendar to see events | Settings > Online Accounts |
+| Connected, nothing in 7 days (F) | a picture cut to the chosen shape | No events | for the next 7 days | Calendar at today |
+| Accounts or events not read yet | calendar icon | Loading events… | none | Calendar at today |
+
+- F is the Googlebook's own state (Desktop Tips app, 12-03 image): the same two lines, and a picture cut to the cookie
+  in place of the countdown. Its picture is Google's artwork, so `lib/widgets/emptyBadge.js` draws our own: a parasol
+  on a beach, in the widget's colors, with the same tones in light and dark.
+- "Connected" means any enabled calendar besides GNOME's built-in Personal and Birthdays calendars, so online accounts,
+  web calendars and extra local ones all count. The calendar server's `HasCalendars` can't tell: Personal always exists.
+  `lib/widgets/calendarAccounts.js` watches Evolution Data Server's registry, shared with Contacts, so connecting
+  an account updates the widget at once.
+- The Shell never says that an empty calendar read finished, and reports no calendars until its service is up. A newly
+  found calendar (sign-in, or an account just added) therefore shows "Loading events…" for 5 s before "No events".
+- An event in the built-in calendar still shows normally without an account.
+- The task pill, Recent and the action buttons are the same in every state. At a Glance is unchanged.
+- Known limit: someone who uses only the built-in Personal calendar sees "Connect a calendar" in an empty week.
+- Known limits, each corrects itself within seconds: an event shows late when the Shell's calendar service starts more
+  than 5 s after the accounts are known ("No events" first), or for a Personal-only user at sign-in ("Nothing coming
+  up" first); a second calendar added in an empty week gets no loading text; hiding the widget during the 5 s restarts them.
+- Known limit of the probe: its no-scrolling check for the shape chooser assumes the six-column layout (work area 856 dp or wider).
+
+## Rev 45 (2026-12-19): Calendar schedule keeps its normal size
+
+User (screenshot of a tall schedule card): "It's way too big, also fix the scrollbar".
+
+- Replaces Rev 23 item 6 for Calendar schedule only: the schedule no longer zooms with the card. At every span the
+  header, heading, date dividers and chips keep their 2×2 sizes (56 dp header, 16 sp dividers, 14 sp chip text,
+  12 dp side insets); a taller card shows more rows and a wider one wider chips, as line 514 says. The month view
+  already worked this way. Today and the other widgets still scale per Rev 23.
+- Scrollbars in widget lists (`.andromeda-widget-list-scroll`: Calendar schedule, Today, Recent files) use the card
+  pill instead of the shared spread-shadow thumb: an 8 px bar with a 4 px track and a 6 px thumb with round ends
+  and no shadow, 4 px clear of the rows and 4 px from the top and bottom of the list. The thumb is at least
+  24 px long (not the shared 52 px), so a short Today list under Large Text can still be dragged.

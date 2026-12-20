@@ -82,25 +82,43 @@ def over_percentages(elapsed, stage_update):
     return {'dispatch': over_budget(elapsed)[1], 'stage-update': over_budget(stage_update)[1]}
 
 
-def worst_latency(event, frames, end):
-    if event['scenario'] == TEXT_PAINT_SCENARIO:
-        return (event['text_paint_us'] - event['t0_us']) / 1000
-    latencies = []
+def worst_input(event, frames, end):
+    """The input whose next paint took longest, as (latency in ms, input time in ns)."""
+    paints = []
     for time in event.get('input_us', [event['t0_us']]):
         start = time * 1000
         paint = frames.next_time(start, end)
         if paint is not None:
-            latencies.append((paint - start) / 1e6)
-    return max(latencies, default=None)
+            paints.append(((paint - start) / 1e6, start))
+    return max(paints, default=(None, event['t0_us'] * 1000))
+
+
+def worst_latency(event, frames, end):
+    if event['scenario'] == TEXT_PAINT_SCENARIO:
+        return (event['text_paint_us'] - event['t0_us']) / 1000
+    return worst_input(event, frames, end)[0]
+
+
+def first_frame_timing(event, frames, end):
+    """Update time of the first frame after the worst input, and the age of the frame before it."""
+    start = worst_input(event, frames, end)[1]
+    index = bisect_left(frames.times, start)
+    age = (start - frames.times[index - 1]) / 1e6 if index else None
+    update = None
+    if index < len(frames.times) and frames.times[index] <= end:
+        update = frames.records[index][1].get('stage_update_us')
+    return (update / 1000 if update is not None else None), age
 
 
 def measure_rep(event, subevents, frames, dispatches, compositor, samples, gc, symbols):
     start, end = bounds(event)
     latencies, over_pct_by_source = {}, {}
+    first_frame_update, previous_frame_age = {}, {}
     for sub in subevents:
         t0, t1 = bounds(sub)
         name = sub['sub']
         latencies[name] = worst_latency(sub, frames, t1)
+        first_frame_update[name], previous_frame_age[name] = first_frame_timing(sub, frames, t1)
         _, elapsed, stage_update = frame_costs(t0, t1, frames, dispatches)
         over_pct_by_source[name] = over_percentages(elapsed, stage_update)
 
@@ -122,6 +140,7 @@ def measure_rep(event, subevents, frames, dispatches, compositor, samples, gc, s
 
     return {
         'rep': event['rep'], 'latencies': latencies, 'over_pct_by_source': over_pct_by_source,
+        'first_frame_update': first_frame_update, 'previous_frame_age': previous_frame_age,
         'latency': max((ms for ms in latencies.values() if ms is not None), default=None),
         'frames': len(costs), 'over': over, 'over_pct': over_pct,
         'frame': max(costs, default=None), 'dispatch': max(elapsed, default=None),
@@ -195,6 +214,10 @@ def show_scenario(name, reps, skip, failed_rep):
     latencies = (f'{sub} {fmt(cold.get("latencies", {}).get(sub), "")}/'
                  f'{fmt(middle(rep["latencies"].get(sub) for rep in warm), "")}' for sub in names)
     print(f'  {latency_name.capitalize()} by sub-event (ms): ' + ', '.join(latencies))
+    for key, label in [('first_frame_update', 'First frame stage update'), ('previous_frame_age', 'Previous frame age')]:
+        timings = (f'{sub} {fmt(cold.get(key, {}).get(sub), "")}/'
+                   f'{fmt(middle(rep[key].get(sub) for rep in warm), "")}' for sub in names)
+        print(f'  {label} by sub-event (ms): ' + ', '.join(timings))
     counts = zip(aggregate('over'), aggregate('frames'), aggregate('over_pct'))
     print(f'  Frames >{BUDGET_MS} ms ' + ' / '.join(
         f'{over:g} of {total:g} ({frac:.1f}%)' if over is not None else 'n/a'

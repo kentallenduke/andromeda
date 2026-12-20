@@ -169,6 +169,7 @@ export async function phoneShellTests(root, assert, Signals) {
         grab_key_focus() { setKeyFocus(this.clutter_text); }
     }
     const NotificationDestroyedReason = {DISMISSED: 2, SOURCE_CLOSED: 3, REPLACED: 4};
+    const Urgency = {LOW: 0, NORMAL: 1, CRITICAL: 3};
     class BaseNotification extends ObjectSignals {
         constructor(id, source) { super(); this.id = id; this.source = source; this.actions = []; }
         addAction(label, callback) {
@@ -195,7 +196,11 @@ export async function phoneShellTests(root, assert, Signals) {
     }
     class Source extends ObjectSignals {
         constructor(appId) { super(); this._appId = appId; this.notifications = []; this.policy = {enableSound: true}; }
-        addNotification(notification) { this.notifications.push(notification); this.emit('notification-added', notification); }
+        addNotification(notification) {
+            this.notifications.push(notification);
+            this.emit('notification-added', notification);
+            this.emit('notification-request-banner', notification);
+        }
         open() { stockOpens++; }
     }
     let stockActions = 0, stockOpens = 0;
@@ -310,7 +315,7 @@ export async function phoneShellTests(root, assert, Signals) {
             'findPhoneNotificationLink', 'canOpenQuickShareLink', 'styleNotificationCardAction',
             'addOverflowButton', 'removeEmptyNotificationButtonRow', 'holdStable', 'console'],
         [fakeGio, glib, {Loader: {new_for_bytes: () => loader}}, GObject, st, main,
-            {Notification: BaseNotification, NotificationDestroyedReason}, {GtkNotificationDaemonAppSource: Source}, shellGlobal,
+            {Notification: BaseNotification, NotificationDestroyedReason, Urgency}, {GtkNotificationDaemonAppSource: Source}, shellGlobal,
             wrapNotificationAddAction, HIDDEN_PHONE_CODE_BODY, isHiddenPhoneNotification, phoneNotificationApp,
             findPhoneNotificationLink, canOpenQuickShareLink,
             styleNotificationCardAction, addOverflowButton, removeEmptyNotificationButtonRow, holdStable,
@@ -320,7 +325,13 @@ export async function phoneShellTests(root, assert, Signals) {
     let resized = 0;
     own.addNotification = function (...args) { resized++; return stockAdd.apply(this, args); };
     const trayWrapper = own.addNotification;
-    const feature = new featureClass();
+    const settings = new ObjectSignals();
+    let silent = false;
+    settings.get_boolean = key => {
+        assert(key === 'phone-silent', 'PhoneNotifications reads the Silent setting');
+        return silent;
+    };
+    const feature = new featureClass(settings);
     feature.buzzPhonePills = () => { buzzes++; return true; };
     const transfer = (id, status, source = own) => {
         const item = new Notification(`device|${id}`, source);
@@ -444,6 +455,41 @@ export async function phoneShellTests(root, assert, Signals) {
     afterDismissal.destroy(NotificationDestroyedReason.SOURCE_CLOSED);
     assert(feature._recentlyWithdrawn.has('device|buzz-update'), 'a withdrawal is pending before disable');
 
+    const postSilent = (source, id, urgency = Urgency.NORMAL) => {
+        const item = Object.assign(new Notification(id, source), {urgency, acknowledged: false});
+        item.addAction('Open', () => {});
+        let bannerUrgency;
+        const signal = source.connect('notification-request-banner', (_source, notification) => {
+            if (notification === item)
+                bannerUrgency = notification.urgency;
+        });
+        source.addNotification(item);
+        source.disconnect(signal);
+        assert(bannerUrgency === item.urgency, 'the urgency is set before the source requests a banner');
+        return item;
+    };
+    now += 1500 * 1000;
+    silent = true;
+    settings.emit('changed::phone-silent');
+    const quiet = postSilent(own, 'device|silent-message|12345678-1234-4123-8123-123456789abc');
+    const update = postSilent(own, 'device|silent-message|12345678-1234-4123-8123-123456789abd');
+    assert(quiet.urgency === Urgency.LOW && update.urgency === Urgency.LOW && !update.acknowledged && buzzes === 4 &&
+        update.actions.map(action => action.label).join(',') === 'Open,Reply',
+    'Silent applies to arrivals and updates before banner and buzz processing, preserving unread and actions');
+    assert(notificationSound(update, {notificationSounds: true, eventSounds: true, showBanners: true,
+        alreadySeen: false, now: 10000, lastSound: -Infinity}) === null, 'Silent urgency suppresses the sound');
+    assert(postSilent(own, 'device|call', Urgency.CRITICAL).urgency === Urgency.CRITICAL && buzzes === 5 &&
+        postSilent(own, 'device|pair-request').urgency === Urgency.NORMAL &&
+        postSilent(own, 'phone-status').urgency === Urgency.NORMAL &&
+        postSilent(other, 'device|other-app').urgency === Urgency.NORMAL && buzzes === 5,
+    'Silent leaves calls, pairing, local phone status and other apps alone');
+    now += 1500 * 1000;
+    silent = false;
+    settings.emit('changed::phone-silent');
+    assert(update.urgency === Urgency.LOW && !update.acknowledged && buzzes === 5 &&
+        postSilent(own, 'device|after-silent').urgency === Urgency.NORMAL && buzzes === 6,
+    'turning Silent off only restores urgency and buzz for the next arrival');
+
     const before = sent.length;
     const retained = Message.prototype._addAction;
     let otherHookCalls = 0;
@@ -463,7 +509,7 @@ export async function phoneShellTests(root, assert, Signals) {
     assert(!feature._notifications.size, 'retained callbacks after disable cannot watch notifications');
     assert(Message.prototype._addAction === original && own.addNotification === trayWrapper &&
         !replacement.actions.length && replacement.phoneApp === 'Previous' &&
-        !own.signals.size && !other.signals.size && !tray.signals.size,
+        !own.signals.size && !other.signals.size && !tray.signals.size && !settings.signals.size,
     'disable restores patches, reply actions and all signal owners');
     retained.call(new Message(new Notification('ordinary', other)), {label: 'Open'});
     replacement.destroy(2);

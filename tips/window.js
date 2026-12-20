@@ -301,7 +301,7 @@ function detailPage(tip, {art, icon, readShortcut, settings, session, showTip, o
     return {view: toolbar(box).view, update};
 }
 
-function whatsNewPage({art, icon, showTip, settings}) {
+function whatsNewPage({art, icon, showTip, settings, openPrefs}) {
     const box = pageBox(18);
     const hero = withClasses(new Gtk.Box({spacing: 20}), 'tips-hero');
     const text = column(4, {valign: Gtk.Align.CENTER});
@@ -347,6 +347,12 @@ function whatsNewPage({art, icon, showTip, settings}) {
                 link.valign = Gtk.Align.CENTER;
                 row.add_suffix(link);
                 links.push({id: item.tip, link});
+            }
+            // An update's notes can name a setting this version doesn't have yet.
+            if (item.prefs && !releases) {
+                const open = button('Open Settings', () => openPrefs(item.prefs));
+                open.valign = Gtk.Align.CENTER;
+                row.add_suffix(open);
             }
             newest.add(row);
         }

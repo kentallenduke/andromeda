@@ -355,6 +355,9 @@ Cleanup now removes the entire directory on success or failure, including the me
 The test includes a stand-in metadata file so local-only GIO runs exercise the same cleanup.
 The logout sound test uses the same cleanup for its temporary XDG data directory.
 
+## Rev (2026-12-17): What's New can open a setting
+An item may have `prefs: '<page>/<row id>'` for an **Open Settings** button. See "Finding it" in spec 136.
+
 ## Rev (2026-12-11): What's New keeps the last three updates (user request)
 User: "For What's new, only track the previous 3 updates."
 

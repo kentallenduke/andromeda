@@ -4,6 +4,11 @@ Status: spec (2026-12-06), for Beta 7. User decisions 2026-12-06: Adwaita faces 
 fonts; Color and Size options as on Android; the lock screen only (the login screen keeps the default
 clock). Lock-screen shortcuts were declined, and lock-screen widgets are not part of this spec.
 
+**Rev 1 (2026-12-16, user: "remove small clock at the top left feature"):** the Small size is gone, and with
+only Large left so is the Size section: no `lock-clock-size` key, no Large/Small rows on Lock & Login, no
+search entries. Every face uses its Large size and placement. Someone who had picked Small gets the Large clock
+after the update; the leftover dconf value is ignored. The size parts below are history.
+
 Reference: Googlebook ships Android's clock picker (`WallpaperPickerGoogleRelease`) and seven face
 plugins (`SystemUIClocks-BigNum/Calligraphy/Growth/Inflate/Metro/NumOverlap/Weather`), next to the default
 `DIGITAL_CLOCK_FLEX`. Those faces depend on Google fonts and artwork we can't ship (Google Sans Flex,
@@ -35,7 +40,7 @@ script, puffy). We take these values from the picker's resources:
 | `lock-clock-face` | s | `'default'` | `default thin heavy overlap line mono analog weather script bubble` |
 | `lock-clock-color` | s | `'auto'` | `auto gray red orange yellow green blue indigo violet teal` |
 | `lock-clock-tone` | i | `75` | range 0..100 (slider position, not a tone) |
-| `lock-clock-size` | s | `'large'` | `large small` |
+| `lock-clock-size` (removed in Rev 1) | s | `'large'` | `large small` |
 
 Use `<choices>` for the string keys and `<range min="0" max="100"/>` for the tone. An unknown value read at
 runtime falls back to the default. No new feature toggle; the keys belong to `lock-screen-enabled`.
@@ -107,7 +112,7 @@ Two inks per face: ink 1 (digits, hour hand) and ink 2 (Overlap minutes, analog 
   either). Apply them as inline `color:` styles (St.Label) or the paint colors (analog), so no theme rebuild
   runs.
 
-### Size
+### Size (Small removed in Rev 1; `large` is the only behavior)
 
 - `large`: today's behavior: the clock centered, or in the start half beside notifications and media
   (`allocateCurtain`'s `shift`).
@@ -131,14 +136,14 @@ Two inks per face: ink 1 (digits, hour hand) and ink 2 (Overlap minutes, analog 
 ### Tests and probe (Part A)
 
 - Unit: `tools/lock-clock-faces-test.js`: key parsing and fallbacks; the tone math for every color at
-  slider 0, 75 and 100 (gray at 0 → tone 0; yellow at 0 → 50); ink 2 rule; small size math; `line`
-  fallback for `weather`; RTL mirroring of `overlap` and `small`.
+  slider 0, 75 and 100 (gray at 0 → tone 0; yellow at 0 → 50); ink 2 rule; `line`
+  fallback for `weather`; RTL mirroring of `overlap`.
 - Probe step `lockClockFaces` in `tools/probe/coverage.json` (same globs as `lock`, plus
-  `lib/lockClockFaces.js`, `lib/clockFonts.js`, `lib/widgets/clock.js`): lock, then for each face × size
-  set the keys through the probe's private settings backend (never `gsettings`), wait one `Meta.later`,
-  and record `clock.area` and a shot named `lock-clock-<face>-<size>.png` in `PROBE_MODE=shots`. Pass if:
+  `lib/lockClockFaces.js`, `lib/clockFonts.js`, `lib/widgets/clock.js`): lock, then for each face
+  set the key through the probe's private settings backend (never `gsettings`), wait one `Meta.later`,
+  and record `clock.area` and a shot named `lock-clock-<face>.png` in `PROBE_MODE=shots`. Pass if:
   the area lies inside the monitor's work area; no part of the face overlaps the notification column
-  (large + notifications) or the top bar (small); no CRITICAL/WARNING in the journal slice; the
+  (large + notifications); no CRITICAL/WARNING in the journal slice; the
   `script`/`bubble` shots show the bundled family (the step checks the Pango font description the label
   resolved to: family `Caveat`/`Fredoka`).
 - Run at `PROBE_SCALE=1`, `1.6666667` and `2` with `MONITOR=2560x1600`, plus Large Text.
@@ -165,7 +170,7 @@ A "Clock" group after the "Lock screen" group, sensitive only while `lock-screen
   gets a 2 px ring in the accent color, 3 px outside. Tooltips and accessible names = the color names.
 - **Tone** slider (`Gtk.Scale` 0..100, no value text), under the chips, hidden while Automatic is
   selected; it writes `lock-clock-tone` on release, not on every motion step.
-- **Size**: two `Adw.ActionRow`s with a shared `Gtk.CheckButton` group: "Large", subtitle "Big clock in the
+- **Size** (removed in Rev 1): two `Adw.ActionRow`s with a shared `Gtk.CheckButton` group: "Large", subtitle "Big clock in the
   middle of the screen, beside notifications when there are any"; "Small", subtitle "Small clock at the top
   left".
 - The tile previews use the selected color (Automatic: the manifest tones as on the lock screen; with no

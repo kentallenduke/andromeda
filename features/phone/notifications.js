@@ -59,6 +59,7 @@ function decodeIcon(bytes, cancellable, done) {
 
 export class PhoneNotifications {
     constructor(settings) {
+        this._settings = settings;
         this._active = false;
         this._notifications = new Map();
         this._sources = new Set();
@@ -81,6 +82,9 @@ export class PhoneNotifications {
             return;
         this._active = true;
         this._bannerSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+        const syncSilent = () => this._silent = this._settings.get_boolean('phone-silent');
+        this._settings.connectObject('changed::phone-silent', syncSilent, this);
+        syncSilent();
         const feature = this;
         // Andromeda wraps addNotification on source instances. Observe the public
         // signal instead; adding an action updates cards already in its tray too.
@@ -126,6 +130,9 @@ export class PhoneNotifications {
                 notification.body = HIDDEN_PHONE_CODE_BODY;
             notification.phoneApp = phoneNotificationApp(notification._serialized?.lookup_value('category', null)?.unpack());
             [, notification.deviceId, notification.remoteId, notification.requestReplyId] = match;
+            const silent = this._silent && notification.remoteId !== 'call' && notification.remoteId !== 'pair-request';
+            if (added && silent)
+                notification.urgency = MessageTray.Urgency.LOW;
             key = `${notification.deviceId}|${notification.remoteId}`;
             const previous = this._remote.get(key);
             const now = GLib.get_monotonic_time();
@@ -133,7 +140,7 @@ export class PhoneNotifications {
             const withdrawnAt = this._recentlyWithdrawn.get(key);
             this._recentlyWithdrawn.delete(key);
             const recentlyWithdrawn = withdrawnAt !== undefined && now - withdrawnAt <= WITHDRAWAL_WINDOW_US;
-            buzz = added && notification.remoteId !== 'pair-request' && !previous && !recentlyWithdrawn;
+            buzz = added && !silent && notification.remoteId !== 'pair-request' && !previous && !recentlyWithdrawn;
             this._remote.set(key, notification);
             previous?.destroy(MessageTray.NotificationDestroyedReason.REPLACED);
         }
@@ -533,6 +540,7 @@ export class PhoneNotifications {
 
     disable() {
         this._active = false;
+        this._settings.disconnectObject(this);
         this.panelShowsPairing = null;
         this.buzzPhonePills = null;
         this.expandPhoneStack = null;

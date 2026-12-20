@@ -32,6 +32,7 @@ import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE, PartialDownloadTracker,
     partialDownloadSuffix, setToteDownloadSink, STASH_BUS_NAME, STASH_INTERFACE, STASH_INTERFACE_XML, STASH_PATH,
     unpackDownloadSnapshot} from '../lib/toteDownloads.js';
+import {currentBrowserTheme, setBrowserThemeSink} from '../lib/browserTheme.js';
 import {quickShareAvailable, shareWithQuickShare} from '../lib/quickShareEntry.js';
 import {io} from '../lib/desktopStore.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
@@ -445,7 +446,13 @@ export class ToteFeature {
             this._downloadBusClosedId = connection.connect('closed', () => this._closeDownloadBus());
             const iface = Gio.DBusNodeInfo.new_for_xml(STASH_INTERFACE_XML).lookup_interface(STASH_INTERFACE);
             this._downloadRegistrationId = connection.register_object(STASH_PATH, iface,
-                (_bus, _sender, _path, _iface, _method, params, invocation) => {
+                (_bus, _sender, _path, _iface, method, params, invocation) => {
+                    if (method === 'GetTheme') {
+                        invocation.return_value(new GLib.Variant('(s)', [currentBrowserTheme()]));
+                        return;
+                    }
+                    if (method !== 'SetDownloads')
+                        return;
                     try {
                         this._setDBusDownloads(params, invocation);
                     } catch (error) {
@@ -454,6 +461,16 @@ export class ToteFeature {
                         invocation.return_value(null);
                     }
                 }, null, null);
+            setBrowserThemeSink(theme => {
+                if (this._downloadBus === connection && !connection.is_closed()) {
+                    try {
+                        connection.emit_signal(null, STASH_PATH, STASH_INTERFACE, 'ThemeChanged',
+                            new GLib.Variant('(s)', [theme]));
+                    } catch (error) {
+                        logError(error, 'Broadcasting Stash browser theme');
+                    }
+                }
+            });
             this._downloadNameId = Gio.bus_own_name_on_connection(connection, STASH_BUS_NAME,
                 Gio.BusNameOwnerFlags.NONE, null, null);
         } catch (error) {
@@ -468,6 +485,7 @@ export class ToteFeature {
     }
 
     _closeDownloadBus() {
+        setBrowserThemeSink(null);
         this._downloadBusCancellable?.cancel();
         this._downloadBusCancellable = null;
         const connection = this._downloadBus;
@@ -2359,9 +2377,9 @@ export class ToteFeature {
         this._completedDownloadUris = new Set();
         const visibleRecents = this._recent.filter(item => item.type !== 'download' || !hidden.has(item.uri));
         const summary = this._downloads.summary();
-        this._panel.visible = this._pinned.length + visibleRecents.length + progress.length > 0;
-        if (!this._panel.visible)
-            this._panel.menu.close();
+        // An empty Stash keeps its button, with the plain icon. Its context menu has no item left to act on.
+        if (!(this._pinned.length + visibleRecents.length + progress.length))
+            this._closeContext();
         const newest = [...new Set([...this._recent.map(item => item.uri), ...this._pinned])]
             .filter(uri => !hidden.has(uri));
         if (summary.count)

@@ -12,6 +12,7 @@ EXCLUDES = [
     'data/backgrounds', 'data/gnome-background-properties',  # System wallpaper and picker data.
     'AGENTS.md', 'install.sh', 'meson.build', 'meson.options', 'cursors', 'build',
     'schemas/gschemas.compiled', '__pycache__',
+    'wt', 'vm-results',  # Developer worktrees and VM test output kept inside the checkout.
     'gdm-helper-path', 'paths.json', 'build-info.json',  # Meson-generated, not portable extension content.
 ]
 

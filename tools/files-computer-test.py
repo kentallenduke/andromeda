@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import types
 import unittest
 from unittest.mock import ANY, Mock, call, patch
@@ -5706,6 +5707,7 @@ class DriveTest(unittest.TestCase):
             ('google-drive', Group.NETWORK, dict(uri='google-drive://user@example.com/')),
             ('onedrive', Group.NETWORK, dict(uri='onedrive://user@example.com/')),
             ('kernel nfs', Group.NETWORK, dict(uri='file:///mnt/nfs', path='/mnt/nfs', fs_type='nfs4')),
+            ('fuse rclone', Group.NETWORK, dict(uri='file:///mnt/cloud', path='/mnt/cloud', fs_type='fuse.rclone')),
             ('pathless gio mount', Group.NETWORK, dict(uri='other://server/share')),
             ('mtp', Group.REMOVABLE, dict(uri='mtp://[usb:001,002]/')),
             ('gphoto2', Group.REMOVABLE, dict(uri='gphoto2://[usb:001,002]/')),
@@ -5847,7 +5849,7 @@ class DriveTest(unittest.TestCase):
         changed = Mock()
         handlers = model.connect_changed(changed)
         with patch.object(GioUnix, 'mount_entries_get', return_value=([root, home, bind], 0)):
-            snapshot = model._snapshot()
+            snapshot = model._snapshot(model._monitor_snapshot())
         changed.assert_not_called()
         self.assertEqual([target.info.path for target in snapshot], ['/', '/home'])
         self.assertIs(snapshot[0].mount, mount)
@@ -5864,7 +5866,9 @@ class DriveTest(unittest.TestCase):
         model = DriveModel(Mock())
         received = Mock()
         cancellable = Gio.Cancellable()
-        with patch.object(Gio.File, 'load_contents_async') as load, patch.object(model, '_snapshot', return_value=[]):
+        with (patch.object(Gio.File, 'load_contents_async') as load,
+              patch.object(model, '_monitor_snapshot', return_value=[]),
+              patch.object(model, '_snapshot', return_value=[])):
             model.read(cancellable, received)
             load.assert_called_once()
             token, callback = load.call_args.args
@@ -5874,6 +5878,7 @@ class DriveTest(unittest.TestCase):
             file.load_contents_finish.return_value = (True, b'Filename Type Size Used Priority\n'
                                                            b'/dev/zram0 partition 10 0 100\n', None)
             callback(file, object())
+            wait_for(lambda: received.called)
             targets, = received.call_args.args
             self.assertEqual(len(targets), 1)
             self.assertIsInstance(targets[0], DriveTarget)
@@ -5881,6 +5886,33 @@ class DriveTest(unittest.TestCase):
             cancellable.cancel()
             callback(file, object())
             received.assert_called_once()
+
+    def test_stalled_unix_mount_does_not_block_the_window(self):
+        model = DriveModel(Mock())
+        usb = DriveTarget(Drive('usb', 'USB', path='/media/usb'))
+        file = Mock()
+        file.load_contents_finish.return_value = (True, b'', None)
+        received = Mock()
+        stalled = threading.Event()
+        self.addCleanup(stalled.set)
+        started = []
+
+        def probe(targets):
+            # wait_for() sleeps in the main loop, so the thread has to wake it.
+            GLib.idle_add(started.append, True)
+            stalled.wait(10)
+            return targets
+
+        with (patch.object(Gio.File, 'load_contents_async') as load,
+              patch.object(model, '_monitor_snapshot', return_value=[usb]),
+              patch.object(model, '_snapshot', side_effect=probe)):
+            model.read(Gio.Cancellable(), received)
+            load.call_args.args[-1](file, object())
+            wait_for(lambda: started)
+            received.assert_not_called()
+            stalled.set()
+            wait_for(lambda: received.called)
+            received.assert_called_once_with([usb])
 
     def test_adapter_reads_udisks_asynchronously_and_leaves_filesystem_on_error(self):
         model = DriveModel(Mock())
@@ -5891,11 +5923,13 @@ class DriveTest(unittest.TestCase):
         received = Mock()
         cancellable = Gio.Cancellable()
         with (patch.object(Gio.File, 'load_contents_async') as load,
+              patch.object(model, '_monitor_snapshot', return_value=[]),
               patch.object(model, '_snapshot', return_value=[root]),
               patch.object(Gio, 'bus_get') as bus_get,
               patch.object(Gio, 'bus_get_finish', return_value=bus)):
             model.read(cancellable, received)
             load.call_args.args[-1](file, object())
+            wait_for(lambda: bus_get.called)
             bus_type, cancel, bus_ready = bus_get.call_args.args
             self.assertEqual(bus_type, Gio.BusType.SYSTEM)
             self.assertIs(cancel, cancellable)

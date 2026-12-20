@@ -1,11 +1,13 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {carryAssistantIntoGlint} from '../lib/assistants.js';
+
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.get_child('prefs.js').load_contents(null)[1]);
 const makePreferences = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'Gtk', 'ExtensionPreferences',
-    'fillLegacyPreferencesWindow', 'console', source.replace(/^import[^;]+;\n/gmu, '')
+    'carryAssistantIntoGlint', 'fillLegacyPreferencesWindow', 'console', source.replace(/^import[^;]+;\n/gmu, '')
         .replace('export default class', 'return class'));
 
 class Widget {
@@ -24,6 +26,17 @@ function setup(fillError) {
     let launches = 0;
     let nextTimer = 1;
     let nextWatch = 1;
+    const values = new Map([['assistant', 'claude'], ['magic-pointer-follows-assistant', true]]);
+    const settings = {
+        get_user_value: key => values.has(key) ? {value: values.get(key)} : null,
+        get_boolean: key => values.get(key),
+        get_string: key => values.get(key) ?? 'gemini',
+        set_string: (key, value) => values.set(key, value),
+        reset: key => values.delete(key),
+    };
+    class ExtensionPreferences {
+        getSettings() { return settings; }
+    }
     class Window {
         add(page) { this.page = page; }
         remove(page) {
@@ -63,6 +76,9 @@ function setup(fillError) {
         Subprocess: {new(args, flags) {
             assert(args.join(' ') === 'gjs -m /fixture/settings/main.js' && flags === Gio.SubprocessFlags.NONE,
                 'launches Settings with no subprocess flags');
+            assert(values.get('magic-pointer-assistant') === 'claude' &&
+                !values.has('assistant') && !values.has('magic-pointer-follows-assistant'),
+            'carries the legacy provider before opening Settings');
             launches++;
             return subprocess;
         }},
@@ -97,7 +113,7 @@ function setup(fillError) {
         if (fillError)
             throw fillError;
     };
-    const Preferences = makePreferences(adw, gdk, gio, glib, gtk, class {}, fillLegacy,
+    const Preferences = makePreferences(adw, gdk, gio, glib, gtk, ExtensionPreferences, carryAssistantIntoGlint, fillLegacy,
         {warn: message => warnings.push(message), error: message => errors.push(message)});
     const prefs = new Preferences();
     prefs.path = '/fixture';

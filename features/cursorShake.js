@@ -1,4 +1,6 @@
 import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
@@ -9,7 +11,9 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {CursorShake} from '../lib/cursorShake.js';
+import {io} from '../lib/desktopStore.js';
 import {WiggleDetector} from '../lib/wiggleDetector.js';
+import {largerImage, readXcursor, spriteMatches} from '../lib/xcursor.js';
 
 const {BUTTON1_MASK, BUTTON2_MASK, BUTTON3_MASK, BUTTON4_MASK, BUTTON5_MASK} = Clutter.ModifierType;
 const BUTTON_MASK = BUTTON1_MASK | BUTTON2_MASK | BUTTON3_MASK | BUTTON4_MASK | BUTTON5_MASK;
@@ -37,11 +41,147 @@ function now() {
     return GLib.get_monotonic_time() / 1000;
 }
 
+async function readRange(path, offset, length, priority, cancellable) {
+    const file = Gio.File.new_for_path(path);
+    const input = await io(file, 'read_async', 'read_finish', priority, cancellable);
+    try {
+        input.seek(offset, GLib.SeekType.SET, cancellable);
+        return await io(input, 'read_bytes_async', 'read_bytes_finish', length, priority, cancellable);
+    } finally {
+        await io(input, 'close_async', 'close_finish', priority, null);
+    }
+}
+
+function unavailableFile(error) {
+    return error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) ||
+        error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_DIRECTORY) ||
+        error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.PERMISSION_DENIED);
+}
+
+async function* cursorFiles(path, cancellable) {
+    const directory = Gio.File.new_for_path(path);
+    const priority = GLib.PRIORITY_LOW;
+    let children;
+    try {
+        children = await io(directory, 'enumerate_children_async', 'enumerate_children_finish',
+            'standard::name,standard::type,standard::is-symlink,standard::size', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            priority, cancellable);
+    } catch (error) {
+        if (unavailableFile(error))
+            return;
+        throw error;
+    }
+    try {
+        let batch;
+        while ((batch = await io(children, 'next_files_async', 'next_files_finish', 32, priority, cancellable)).length)
+            yield* batch;
+    } finally {
+        await io(children, 'close_async', 'close_finish', priority, null);
+    }
+}
+
+async function inheritedThemes(directories, cancellable) {
+    for (const directory of directories) {
+        try {
+            const bytes = await readRange(`${directory}/index.theme`, 0, 1024 * 1024, GLib.PRIORITY_LOW, cancellable);
+            const index = new GLib.KeyFile();
+            index.load_from_bytes(bytes, GLib.KeyFileFlags.NONE);
+            return index.get_string('Icon Theme', 'Inherits').split(/[,;\s]+/).filter(Boolean);
+        } catch (error) {
+            if (error instanceof GLib.KeyFileError)
+                return [];
+            if (!unavailableFile(error))
+                throw error;
+        }
+    }
+    return [];
+}
+
+async function indexCursorTheme(theme, cancellable) {
+    const bases = [GLib.build_filenamev([GLib.get_user_data_dir(), 'icons']), `${GLib.get_home_dir()}/.icons`,
+        ...GLib.get_system_data_dirs().map(dir => GLib.build_filenamev([dir, 'icons']))];
+    const files = new Map();
+    const seenFiles = new Set();
+    const seenThemes = new Set();
+    const visit = async name => {
+        if (seenThemes.has(name))
+            return;
+        seenThemes.add(name);
+        const directories = bases.map(base => `${base}/${name}`);
+        for (const directory of directories) {
+            for await (const info of cursorFiles(`${directory}/cursors`, cancellable)) {
+                const filename = info.get_name();
+                if (seenFiles.has(filename))
+                    continue;
+                // An alias still shadows the same name farther down the search path.
+                seenFiles.add(filename);
+                if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
+                    continue;
+                const path = `${directory}/cursors/${filename}`;
+                try {
+                    const read = async (offset, length) =>
+                        (await readRange(path, offset, length, GLib.PRIORITY_LOW, cancellable)).toArray();
+                    const images = await readXcursor(read, info.get_size());
+                    if (images.length)
+                        files.set(path, images);
+                } catch (error) {
+                    if (!unavailableFile(error))
+                        throw error;
+                }
+            }
+        }
+        for (const parent of await inheritedThemes(directories, cancellable))
+            await visit(parent);
+    };
+    await visit(theme);
+    return files;
+}
+
+async function readSpritePixels(texture) {
+    const stream = Gio.MemoryOutputStream.new_resizable();
+    let pixbuf;
+    try {
+        pixbuf = await Shell.Screenshot.composite_to_stream(texture, 0, 0, -1, -1, 1, null, 0, 0, 1, stream);
+    } finally {
+        stream.close(null);
+    }
+    // Discard the PNG bytes so screenCapture releases the tracked stream.
+    stream.steal_as_bytes();
+    return pixbuf;
+}
+
+async function findCursor(files, pixbuf, hotX, hotY, previous, cancellable) {
+    const width = pixbuf.get_width();
+    const height = pixbuf.get_height();
+    const rowstride = pixbuf.get_rowstride();
+    const spriteBytes = pixbuf.read_pixel_bytes();
+    // The tracker can recreate its texture between shakes of the same cursor.
+    if (previous && previous.matched.width === width && previous.matched.height === height &&
+        previous.hotX === hotX && previous.hotY === hotY && previous.rowstride === rowstride &&
+        previous.spriteBytes.equal(spriteBytes))
+        return previous;
+
+    const sprite = {pixels: spriteBytes.get_data(), rowstride, width, height};
+    const length = width * height * 4;
+    for (const [path, images] of files) {
+        const candidates = images.filter(image => image.width === width && image.height === height &&
+            Math.abs(image.hotX - hotX) <= 1 && Math.abs(image.hotY - hotY) <= 1);
+        for (const matched of candidates) {
+            const bytes = await readRange(path, matched.offset, length, GLib.PRIORITY_DEFAULT, cancellable);
+            if (spriteMatches(sprite, bytes.toArray()))
+                return {path, matched, hotX, hotY, rowstride, spriteBytes};
+        }
+    }
+    return null;
+}
+
 export class CursorShakeFeature {
     constructor(extension) {
         this._extension = extension;
         this._later = this._hold = this._eventFilter = this._magnifierId = 0;
         this._visibilityInhibited = this._unfocusInhibited = this._unredirectHeld = false;
+        this._spriteGeneration = 0;
+        this._interface = this._indexLoad = this._matchLoad = this._lastMatch = null;
     }
 
     enable() {
@@ -102,6 +242,10 @@ export class CursorShakeFeature {
             if (active)
                 this.stop();
         }) ?? 0;
+        this._matchErrorLogged = false;
+        this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        this._interface.connectObject('changed::cursor-theme', () => this._reloadCursorTheme(), this);
+        this._reloadCursorTheme();
     }
 
     _deviceChanged(device) {
@@ -189,6 +333,7 @@ export class CursorShakeFeature {
     }
 
     _updateSprite(sprite = this._readSprite()) {
+        this._cancelSpriteMatch();
         this._spriteDirty = false;
         if (!sprite)
             return false;
@@ -207,7 +352,82 @@ export class CursorShakeFeature {
         this._actor.set_size(stageWidth, stageHeight);
         this._actor.set_pivot_point(this._hotX / stageWidth, this._hotY / stageHeight);
         this._actor.content.setTexture(texture);
+        this._matchSprite(texture, hotX, hotY, cursorSize * 5 * this._viewScale);
         return true;
+    }
+
+    _reloadCursorTheme() {
+        this._indexLoad?.cancel();
+        this._cancelSpriteMatch();
+        this._lastMatch = null;
+        const cancellable = this._indexLoad = new Gio.Cancellable();
+        this._themeIndex = indexCursorTheme(this._interface.get_string('cursor-theme'), cancellable).catch(error => {
+            if (!cancellable.is_cancelled())
+                this._logMatchError(error);
+            return new Map();
+        });
+        if (this._state.active) {
+            this._spriteDirty = true;
+            this._queueUpdate();
+        }
+    }
+
+    _logMatchError(error) {
+        if (this._matchErrorLogged)
+            return;
+        this._matchErrorLogged = true;
+        console.warn(`Andromeda cursor shake: ${error.message}`);
+    }
+
+    _cancelSpriteMatch() {
+        this._spriteGeneration++;
+        this._matchLoad?.cancel();
+        this._matchLoad = null;
+    }
+
+    async _matchSprite(texture, hotX, hotY, wantedPx) {
+        const generation = this._spriteGeneration;
+        const cancellable = this._matchLoad = new Gio.Cancellable();
+        const index = this._themeIndex;
+        try {
+            const pixbuf = await readSpritePixels(texture);
+            if (cancellable.is_cancelled() || pixbuf.get_n_channels() !== 4)
+                return;
+            const files = await index;
+            if (cancellable.is_cancelled())
+                return;
+            const match = await findCursor(files, pixbuf, hotX, hotY, this._lastMatch, cancellable);
+            if (!match || generation !== this._spriteGeneration)
+                return;
+            const {path, matched, rowstride, spriteBytes} = match;
+            const image = largerImage(files.get(path), matched, wantedPx);
+            if (!image)
+                return;
+
+            let replacement;
+            if (this._lastMatch?.path === path && this._lastMatch.image === image) {
+                replacement = this._lastMatch.texture;
+            } else {
+                const {offset, width, height} = image;
+                const length = width * height * 4;
+                const pixels = await readRange(path, offset, length, GLib.PRIORITY_DEFAULT, cancellable);
+                if (generation !== this._spriteGeneration || pixels.get_size() !== length)
+                    return;
+                const content = St.ImageContent.new_with_preferred_size(width, height);
+                if (!content.set_bytes(global.stage.context.get_backend().get_cogl_context(), pixels,
+                    Cogl.PixelFormat.BGRA_8888_PRE, width, height, width * 4))
+                    throw new Error('Could not upload the larger cursor texture');
+                replacement = content.get_texture();
+            }
+            this._lastMatch = {path, matched, image, hotX, hotY, rowstride, spriteBytes, texture: replacement};
+            this._actor.content.setTexture(replacement);
+        } catch (error) {
+            if (generation === this._spriteGeneration)
+                this._logMatchError(error);
+        } finally {
+            if (generation === this._spriteGeneration)
+                this._matchLoad = null;
+        }
     }
 
     _placeSprite() {
@@ -261,6 +481,7 @@ export class CursorShakeFeature {
             this._visibilityInhibited = true;
             // Our own hide emits visibility-changed synchronously. Listen after the handoff.
             this._spriteSignal = this._tracker.connect('cursor-changed', () => {
+                this._cancelSpriteMatch();
                 this._spriteDirty = true;
                 this._queueUpdate();
             });
@@ -336,6 +557,7 @@ export class CursorShakeFeature {
     }
 
     stop() {
+        this._cancelSpriteMatch();
         this._detector?.reset();
         if (!this._state?.active)
             return;
@@ -374,6 +596,9 @@ export class CursorShakeFeature {
         this._later = 0;
         this._motionPending = false;
         this.stop();
+        this._interface?.disconnectObject(this);
+        this._indexLoad?.cancel();
+        this._interface = this._indexLoad = this._themeIndex = this._lastMatch = null;
         if (this._eventFilter)
             Clutter.Event.remove_filter(this._eventFilter);
         if (this._magnifierId)

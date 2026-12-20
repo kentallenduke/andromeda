@@ -11,7 +11,11 @@ Andromeda patches stock Shell code in about 84 places across 29 files and uses a
 - **51.1 → 51.2 (2026-12-14):** `LoginDialog._user` became a getter-only property backed by `_userName`.
   `features/loginScreen.js` still wrote `_user`, the write threw, and GDM showed its stock look. The hotfix shipped as version 43 (2b6634e81).
 - **Also in 51.2:** the overview rebuilds on every monitor change, so ours loses its prebuild after docking. The method we patch
-  (`_updateWorkspacesViews`) didn't change; what changed was the stock code that calls it. Still open.
+  (`_updateWorkspacesViews`) didn't change; what changed was the stock code that calls it (`WorkspacesDisplay._init` connects
+  `monitors-changed`). Fixed in version 55: our patch ignores a stock call that is neither an overview entry nor on screen
+  (`features/desksOverview.js`), and our own handler rebuilds in idle.
+  Known limit: a monitor unplugged in the moment between a swipe's start and the overview mapping is not rebuilt, so that
+  overview can show the removed monitor's view until it closes (as on 51.1). Fix later by exempting active overview gestures.
 - **GNOME 50 is unsupported.**
 
 The check compares Andromeda's source with the stock Shell JS of a given version and reports these cases before anyone signs in.

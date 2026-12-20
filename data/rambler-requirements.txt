@@ -1,5 +1,5 @@
 # Dictation speech engine (spec 103). Installed into a private venv when Dictation is turned on.
-# Pinned with hashes for Fedora 45 x86_64, Python 3.15 (resolved 2026-11-30). pip install --require-hashes --no-deps.
+# Pinned with hashes for x86_64 and Python 3.12 to 3.15 (resolved 2026-11-30, older Pythons added 2026-12-17). pip install --require-hashes --no-deps.
 # openvino-telemetry is left out on purpose: nothing in the runtime imports it, and Dictation must never send usage data.
 anyio==4.16.0 \
     --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
@@ -22,17 +22,29 @@ huggingface_hub==2.5.0 \
 idna==3.20 \
     --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
 numpy==2.5.5 \
-    --hash=sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc
+    --hash=sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc \
+    --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507 \
+    --hash=sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4 \
+    --hash=sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe
 openvino==2026.5.0 \
-    --hash=sha256:d7ec8e792ad1a6f7724bf8647f824f5cb2238442a336e62c09ef1cd38b056b3f
+    --hash=sha256:d7ec8e792ad1a6f7724bf8647f824f5cb2238442a336e62c09ef1cd38b056b3f \
+    --hash=sha256:8b179ce58daa77b753e9fd50ca3029c9bbdf0bda073362bdd572bbaab39f6b68 \
+    --hash=sha256:97be34dd945786fba643ed3497adc881dff2bbe9d4777d4d02e8eae3f2357684 \
+    --hash=sha256:c97e18886f1900b702e90f7e921a8dea1d4f6153b0069374e13b61b36c8f8838
 openvino-genai==2026.5.0.0 \
-    --hash=sha256:1c6a25674bb16ea70e186fb5eb9b33c978d993f44122dea3339dd1bc2141727d
+    --hash=sha256:1c6a25674bb16ea70e186fb5eb9b33c978d993f44122dea3339dd1bc2141727d \
+    --hash=sha256:1bd0809778c482c9a0d6dcd3480d55961b7339e463425769f28a58a736a23a59 \
+    --hash=sha256:57ccd5fa9331e72e63c877c77710257a14912961ebd615981d8cd98c0044b3f0 \
+    --hash=sha256:9e222def4513f62e4ee0fa4f91442b8147b358395265599a0dec04e759093d3a
 openvino-tokenizers==2026.5.0.0 \
     --hash=sha256:1ee33d81c67272b21bbb7146142cb1d5d7b69ab58ff30240927cc4d245503d46
 packaging==26.4 \
     --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
 PyYAML==6.0.4 \
-    --hash=sha256:c57e40928738c4a202852759f9e1ee2c7063429a9469ee1ac15651bbf7d69963
+    --hash=sha256:c57e40928738c4a202852759f9e1ee2c7063429a9469ee1ac15651bbf7d69963 \
+    --hash=sha256:93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0 \
+    --hash=sha256:50588147ab2c6a59b5f990a4905db80899a6c2bd197e046a6201f1e67587e794 \
+    --hash=sha256:c604dc2613c417130479cdd6e55c2faa691b6365aa82b3dafddfcecc2eaf1ac7
 tqdm==4.70.1 \
     --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73
 truststore==0.10.5 \

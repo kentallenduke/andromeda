@@ -43,8 +43,8 @@ for (const image of images.sort((a, b) => a.get_basename().localeCompare(b.get_b
         const start = GLib.get_monotonic_time();
         let first = 0;
         try {
-            const answer = await ask({server, model, images: [bytes],
-                messages: [{role: 'system', content: GLINT_PROMPT}, {role: 'user', content: 'What is shown in this image?'}],
+            const answer = await ask({server, model, messages: [{role: 'system', content: GLINT_PROMPT},
+                {role: 'user', content: 'What is shown in this image?', images: [bytes], localOnly: true}],
                 onDelta: text => {
                     if (!first && /[\p{L}\p{N}]/u.test(text))
                         first = GLib.get_monotonic_time();

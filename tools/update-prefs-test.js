@@ -4,7 +4,7 @@ import GLib from 'gi://GLib';
 
 import {io} from '../lib/appColors.js';
 import {parsePublishLine, parsePublishStatus} from '../lib/publishDev.js';
-import {checkedBranch, UpdatesPreferences} from '../lib/updatePreferences.js';
+import {checkedBranch, OsUpdatesPreferences, UpdatesPreferences} from '../lib/updatePreferences.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 for (const [branch, valid] of [['stable', true], ['topic/feature-95', true], ['release.v2', true],
@@ -51,6 +51,49 @@ assert(published.old === old && published.head === head && published.branch === 
 assert(parsePublishLine(`result\tpublished\tnew branch\t${head}\tmaster\t/tmp/test.git`).old === null,
     'a new branch does not offer Undo');
 assert(parsePublishLine('result\tundone').type === 'undone', 'successful undo');
+
+const reply = data => new GLib.Variant('(s)', [JSON.stringify(data)]);
+const fedora = {title: 'Fedora Linux is up to date', subtitle: 'Checked 5 minutes ago'};
+let releaseFedora;
+let enabled = true;
+const os = Object.assign(Object.create(OsUpdatesPreferences.prototype), {
+    serial: 0, bus: {}, row: {visible: false}, cancel: new Gio.Cancellable(),
+    settings: {get_boolean: () => enabled},
+    _call(method) {
+        assert(method === 'GetState', 'The Fedora row reads state exclusively from Shell');
+        return new Promise(resolve => { releaseFedora = resolve; });
+    },
+    _render(data) { Object.assign(this.row, data, {visible: Boolean(data)}); },
+});
+const pendingFedora = os._load();
+enabled = false;
+await os._load();
+releaseFedora(reply(fedora));
+await pendingFedora;
+assert(!os.row.visible, 'A late Shell reply cannot reveal the Fedora row after turning it off');
+enabled = true;
+const enabledFedora = os._load();
+releaseFedora(reply(fedora));
+await enabledFedora;
+assert(os.row.title === fedora.title && os.row.visible, 'Turning the switch on shows the Shell-owned state');
+
+for (const reason of ['checkout', 'atomic', 'installer', 'layered']) {
+    const children = [];
+    const prefs = Object.assign(Object.create(UpdatesPreferences.prototype), {
+        cancel: new Gio.Cancellable(), reason, rows: [],
+        settings: {get_string: () => ''},
+        group: {add: row => children.push(row)},
+        os: {supported: true, remove() {}, append() { children.push('os-status', 'os-updates-enabled'); }},
+        _build: data => ({widget: {title: data.title}}),
+    });
+    prefs._render();
+    assert(children[0].title && children.slice(1).join() === 'os-status,os-updates-enabled' && prefs.group.title === 'Updates',
+        `Fedora wiring follows Andromeda's ${reason} row independently of its receive gate`);
+    prefs.os.supported = false;
+    prefs.os.append = () => {};
+    prefs._render();
+    assert(prefs.group.title === '', `The original ${reason} row has no group title without Fedora support`);
+}
 
 const root = GLib.dir_make_tmp('andromeda-update-prefs-test-XXXXXX');
 const worker = `${root}/worker`;
@@ -234,3 +277,4 @@ print('PASS: uninstall suspends About channel and branch listeners while setting
 print('PASS: switching to Public beta without Dev access and applying a branch both replace stale offers');
 print('PASS: preferences show the distinct running and installed versions on open');
 print('PASS: preferences refresh the installed version name when metadata arrives after the commit');
+print('PASS: Fedora follows the Andromeda rows for every receive gate and tracks its own toggle and Shell reply');

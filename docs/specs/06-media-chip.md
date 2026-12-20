@@ -421,6 +421,26 @@ This replaces the 24 px icon-to-icon spacing and the one-day 34 x 24 pill (never
 - New probe step `topBarGaps`: every one-icon highlight 24 x 24, 12 px between neighboring
   highlights, the end highlight 24 px from the screen edge.
 
+## *Rev 2026-12-17* One-icon buttons are pills (user request)
+"Do you see how the shape of this pill is? Why can't the same be applied to notifications, Glint, and clipboard?", then "and also the
+system tray", about the 32 x 24 Agents chip (spec 140). Fable decision: every one-icon button on the right, so the spacing stays even.
+This departs from the Googlebook's 24 dp circle in Rev 2026-12-08; the 12 dp gaps and 24 dp edge insets stay.
+
+- Notifications, Glint, clipboard, system tray, Stash, Focus, the overflow dots and the login accessibility button. The Agents chip already was
+  one; its `min-width: 2.182em` now keeps the same shape with Large Text.
+- **Width** = `round(highlight height x 4 / 3)`: 32 x 24, 40 x 30 at Large Text 1.25, 48 x 36 at 1.5. `compactButtonMinWidth` sets it as the
+  button's minimum, and Glint sizes its active fill from the same function. Icons sit 44 px apart (were 36).
+- `.chromeos-compact-button`: hpadding **14** (was 10). Focus: content `min-width: 2.182em`. Login accessibility button: padding 8 (was 4);
+  with Large Text it grows by its icon only.
+- The compact bar keeps its 28 x 20 pills, with its own hpadding of **10**. The Agents chip was 32 wide there; its content now pads 4 px
+  instead of 6, so it's 28 too, and `min-width: 1.846em` widens it with Large Text (30 at 1.25, 36 at 1.5; its neighbors are 32 and 36).
+- Only the shape changes: these buttons still fill only on hover, while open or active. The copy and notification flash covers the whole
+  button, so it is 44 px wide (was 36).
+- The AXB35 Power button shows an icon and watts, so it keeps its own width.
+- `topBarGaps`, `topBarLargeText`, `focus` and `a11yMenuLogin` check the pill's width, not only that it is at least as wide as it is tall.
+- Known limit: below text scale 1 (not offered in GNOME Settings) the bar stays 24 high while Focus and Agents follow the font, so at 0.75
+  they are 24 wide between 32 px neighbors.
+
 ## *Rev 2026-12-08 b* The clock's hover pill is as big as its clicked pill (user report)
 
 The inset hover shadow starts inside the clock's 3 px transparent side borders.

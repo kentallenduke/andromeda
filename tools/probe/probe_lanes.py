@@ -1,6 +1,7 @@
 """Run targeted lanes using two shared probe slots, with 8 GiB free for slot 2.
 
-Sweep probes take both slots, starting with the original heavy-job lock.
+Sweep probes take both slots, starting with the original heavy-job lock. Between
+runs the sweep lets lanes that already wait go first.
 """
 
 import argparse
@@ -20,7 +21,8 @@ import time
 
 from probe_logs import results, timings
 from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, QUARTER_WORK_AREA_MODE,
-                        ROOT, git, plan, probe_metadata, run_steps, step_closure, step_supported, write_coverage)
+                        ROOT, git, plan, probe_metadata, run_steps, step_closure, step_supported, unscheduled,
+                        write_coverage)
 
 HERE = ROOT / 'tools/probe'
 LOCK = f'{os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"}/andromeda-heavy.lock'
@@ -66,7 +68,7 @@ def environment(lane, mode, steps):
     env = dict(PROBE_CONTINUE='1', PROBE_SCALE=scale, MONITOR=monitor, PROBE_TEXT_SCALE=text,
                PROBE_STEPS=','.join(steps), PROBE_MODE='' if mode == 'gdm' else mode,
                SESSION_MODE='gdm' if gdm else 'user')
-    if {'secondaryTopBar', 'secondaryDesks'}.intersection(steps) or mode == 'secondary-top-bar':
+    if {'secondaryTopBar', 'secondaryDesks', 'windowCornersLook'}.intersection(steps) or mode == 'secondary-top-bar':
         env.update(MONITOR=os.getenv('MONITOR') or '2560x1600', MONITOR2='1920x1080')
     if 'quarterWorkArea' in steps or mode == QUARTER_WORK_AREA_MODE:
         env['MONITOR2'] = '1920x1080'
@@ -130,7 +132,8 @@ def lane_message(lane, message):
 
 @contextmanager
 def probe_slot(lane):
-    with open(LOCK, 'a') as first, open(f'{LOCK}.2', 'a') as second:
+    with open(LOCK, 'a') as first, open(f'{LOCK}.2', 'a') as second, open(f'{LOCK}.wait', 'a') as waiters:
+        fcntl.flock(waiters, fcntl.LOCK_SH)
         waiting = allow_second = False
         next_memory_check = 0
         while True:
@@ -153,17 +156,25 @@ def probe_slot(lane):
                 lane_message(lane, 'waiting for a probe slot')
                 waiting = True
             time.sleep(0.25)
+        fcntl.flock(waiters, fcntl.LOCK_UN)
         lane_message(lane, f'started in slot {slot}')
         yield
 
 
 @contextmanager
 def sweep_slots():
-    with open(LOCK, 'a') as first:
-        fcntl.flock(first, fcntl.LOCK_EX)
-        with open(f'{LOCK}.2', 'a') as second:
+    with open(LOCK, 'a') as first, open(f'{LOCK}.2', 'a') as second, open(f'{LOCK}.wait', 'a') as waiters:
+        while True:
+            fcntl.flock(first, fcntl.LOCK_EX)
             fcntl.flock(second, fcntl.LOCK_EX)
-            yield
+            if try_lock(waiters):
+                fcntl.flock(waiters, fcntl.LOCK_UN)
+                break
+            # Waiting lanes hold this lock shared. They poll, so leave the slots free long enough for one to start.
+            fcntl.flock(second, fcntl.LOCK_UN)
+            fcntl.flock(first, fcntl.LOCK_UN)
+            time.sleep(1)
+        yield
 
 
 def finish_process(process):
@@ -341,18 +352,22 @@ def run_selected(lanes, root):
             interrupt.deferred = False
             interrupt.check()
 
+    # PROBE_KEEP=1 keeps passing lanes too, for screenshots from PROBE_MODE=shots steps.
+    keep = os.environ.get('PROBE_KEEP') == '1'
     passed = True
     for lane, _ in selected:
         failures, skips = outcomes[lane]
         report(lane, failures, skips)
         if failures or skips:
             passed = False
-        else:
+        elif not keep:
             shutil.rmtree(root / lane)
-    if passed:
+    if passed and not keep:
         root.rmdir()
-    else:
+    elif not passed:
         print(f'Failure logs: {root}')
+    else:
+        print(f'Kept output: {root}')
     return 0 if passed else 1
 
 
@@ -546,6 +561,13 @@ def run_sweep(out, update_times, no_hw):
         return 0 if all_complete and passed else 1
 
 
+def parse_steps(value):
+    steps = set(filter(None, value.split(',')))
+    if not steps:
+        raise argparse.ArgumentTypeError('--steps needs at least one step name')
+    return steps
+
+
 def main():
     action, *args = sys.argv[1:]
     parser = argparse.ArgumentParser(prog=f'{action}.sh')
@@ -561,6 +583,8 @@ def main():
         parser.add_argument('--run', action='store_true', help='execute the planned lanes')
         parser.add_argument('--scales', metavar='LIST', type=parse_scales,
                             help='override automatic lanes with s1,s1667,s2,lt or a subset')
+        parser.add_argument('--steps', metavar='LIST', type=parse_steps,
+                            help='run exactly these probe steps instead of the planned set, without the time budget')
     elif action == 'sweep':
         parser.add_argument('--update-times', action='store_true', help='update coverage.json from this sweep')
         parser.add_argument('--no-hw', action='store_true',
@@ -573,12 +597,18 @@ def main():
             return run_sweep(output_root(options.out), options.update_times, options.no_hw)
         if action == 'hw-sweep':
             return run_hardware_sweep(output_root(options.outdir))
-        selected = plan(options.base, options.scales)
+        selected = plan(options.base, options.scales, options.steps)
         if selected is None:
             print('no probe needed')
             return 0
-        names, broad, new, lanes = selected
+        names, broad, new, lanes, own = selected
         print_plan(names, broad, new, lanes)
+        if options.steps and unscheduled(options.steps, lanes):
+            raise ValueError(f'No lane in this plan runs: {", ".join(unscheduled(options.steps, lanes))}')
+        ran = {step for _, runs, _ in lanes for _, steps, _ in runs for step in steps}
+        missing = [step for step in own if step not in ran]
+        if missing:
+            print(f'Own steps not in this broad plan (run with --steps): {",".join(missing)}')
         status = 0
         if options.run:
             root = Path(mkdtemp(prefix='select-', dir=output_root(options.out)))

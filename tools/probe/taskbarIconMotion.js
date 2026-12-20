@@ -27,8 +27,8 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
     const st = St.Settings.get();
     const saved = new Map();
     const save = (object, key) => saved.set(key, [object, object.get_user_value(key)]);
-    for (const key of ['taskbar-enabled', 'taskbar-always-show', 'taskbar-position',
-        'app-drawer-enabled', 'drawer-web-suggestions-asked', 'phone-enabled', 'animation-scale'])
+    for (const key of ['taskbar-always-show', 'taskbar-position',
+        'drawer-web-suggestions-asked', 'phone-enabled', 'animation-scale'])
         save(settings, key);
     save(iface, 'color-scheme');
     save(iface, 'enable-animations');
@@ -86,10 +86,8 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
         if (scale !== 1)
             restoreScale = await probeScale(check, scale, false, Number.isInteger(scale) ? 2 : null);
         Main.overview.hide();
-        settings.set_boolean('taskbar-enabled', true);
         settings.set_boolean('taskbar-always-show', true);
         settings.set_boolean('drawer-web-suggestions-asked', true);
-        settings.set_boolean('app-drawer-enabled', true);
         settings.set_boolean('phone-enabled', true);
         const taskbar = await featureReady(ext, 'taskbar');
         drawer = await featureReady(ext, 'app-drawer');
@@ -120,6 +118,12 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
             source.addNotification(notification);
         };
         const buzzReady = () => GLib.get_monotonic_time() - original._notifications._lastBuzz >= 1500 * 1000;
+        const pointer = global.stage.context.get_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const settle = () => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        }));
         const primary = () => taskbar._bars.find(bar => bar.monitorIndex === Main.layoutManager.primaryIndex);
         for (const [edge, scheme] of [['bottom', 'prefer-dark'], ['left', 'prefer-light']]) {
             a11y.set_boolean('high-contrast', false);
@@ -273,6 +277,40 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
                     holding && bar._phoneMenu?.isOpen && alertClear());
             } finally {
                 bar._phoneMenu?.close({animate: false});
+            }
+
+            // Spec 36 Rev 12: both menus are cached here, the case that used to switch on hover.
+            const appButton = [...bar.buttons.values()].find(button => button.mapped);
+            const pointAt = async actor => {
+                const [x, y] = actor.get_transformed_position();
+                const [width, height] = actor.get_transformed_size();
+                for (const offset of [0, 1])
+                    pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x + width / 2) + offset, Math.round(y + height / 2));
+                await settle();
+            };
+            const rightClick = async () => {
+                for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED]) {
+                    pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_SECONDARY, state);
+                    await paintFrame();
+                }
+                await settle();
+            };
+            const onlyOpen = (open, closed) => open?.isOpen && !closed?.isOpen && bar.menuManager.activeMenu === open;
+            try {
+                appButton.popupMenu();
+                await pointAt(bar.phone);
+                check(`taskbar icon motion: ${edge} hovering Phone Link keeps the app menu`, onlyOpen(appButton._menu, bar._phoneMenu));
+                await rightClick();
+                check(`taskbar icon motion: ${edge} one right-click on Phone Link switches to its menu`,
+                    onlyOpen(bar._phoneMenu, appButton._menu));
+                await pointAt(appButton);
+                check(`taskbar icon motion: ${edge} hovering an app keeps the Phone Link menu`, onlyOpen(bar._phoneMenu, appButton._menu));
+                await rightClick();
+                check(`taskbar icon motion: ${edge} one right-click on the app switches back`, onlyOpen(appButton._menu, bar._phoneMenu));
+            } finally {
+                taskbar.closeMenus();
+                pointer.notify_absolute_motion(GLib.get_monotonic_time(), global.stage.width / 2, global.stage.height / 2);
+                await settle();
             }
 
             a11y.set_boolean('high-contrast', true);

@@ -1240,7 +1240,8 @@ feature.disable(); await flush();
     });
     const Copy = loadSubscriber('features/copyCode.js', 'CopyCodeFeature', {St: {ClipboardType: {CLIPBOARD: 0}}});
     const Phone = loadSubscriber('features/phone/notifications.js', 'PhoneNotifications');
-    const subscribers = [new SessionRestoreFeature(extension, settings), new LowSpace(), new Copy(), new Phone()];
+    const subscribers = [new SessionRestoreFeature(extension, settings), new LowSpace(), new Copy(),
+        new Phone({get_boolean: () => false, connectObject() {}, disconnectObject() {}})];
     for (const [enable, disable] of [
         [[0, 1, 2, 3], [3, 2, 1, 0]],
         [[0, 3, 2, 1], [0, 3, 1, 2]],

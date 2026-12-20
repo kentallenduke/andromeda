@@ -3,13 +3,14 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
+const {probeSource} = require('./probe-source.js');
 const {isUserSession} = require('../lib/sessionMode.js');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const method = (source, name) => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
 const drawerSource = read('features/appDrawer.js');
 const taskbarSource = read('features/taskbar.js');
 const rebuildSignals = method(taskbarSource, 'enable').match(/^        let alignmentOrigins = null;[\s\S]*?(?=^        connectShellStyle)/m)[0];
-const probe = read('tools/probe/probe-ext/extension.js').split('async function settingsDrawer(ext, check) {')[1];
+const probe = probeSource().split('async function settingsDrawer(ext, check) {')[1];
 const openSource = probe.match(/^    const openDrawer = async \(\) => \{[\s\S]*?^    };/m)[0];
 const main = {sessionMode: {currentMode: 'user'},
     wm: {_workspaceSwitcherPopup: null},

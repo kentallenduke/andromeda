@@ -807,6 +807,8 @@ Probe: in the existing unlock probe step, sample the group's offscreen redirect 
 ## *Rev 31* Lock screen notification rows are opaque (user request 2026-11-13)
 "Since we're no longer using blur UI anymore, remove blur from the notification on the lock screen." Reverses Rev 18 and returns to Rev 15's rows: no `addWallpaperBlur` on lock screen notification rows, whatever `popup-blur-enabled` or power saver say. Rows use the opaque card fill with its hover and active layers, the same as the tray. The blurred-row and `andromeda-blur-disabled` rules in `dynamicColor.js` and `stylesheet.css` go, and the static stylesheet's fallback row fill is the opaque `#1d2024`, not the 0.92 one. Teardown still removes any `chromeos-blur` we left on a stock row and restores the stock state, so `disable()` while locked leaves nothing behind. Blur stays on the curtain scrim, the bouncer card, the login screen and the overview cards; `popup-blur-enabled` keeps controlling those.
 
+*2026-12-16:* with Frosted glass on, the cards are glass (spec 136 Rev 3). With it off this revision still holds.
+
 ## *Rev 32* The screen stays on for 15 s after locking (user request 2026-11-19)
 
 User: "when locking the screen, GNOME turns off the display almost immediately. Lets change

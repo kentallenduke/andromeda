@@ -4,6 +4,7 @@ import Gio from 'gi://Gio';
 import {TIPS_ACTIONS} from '../features/tips.js';
 import {ANDROMEDA, SHORTCUT_GROUPS} from '../lib/shortcutCatalog.js';
 import {TIPS, GLINT_SHAKE_STEP, isTipVisible} from '../lib/tipsCatalog.js';
+import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {RELEASES} from '../lib/whatsNew.js';
 import {ILLUSTRATIONS} from '../setup/illustrations.js';
 
@@ -70,12 +71,9 @@ enabledKeys.add('desks-enabled');
 assert(isTipVisible(desks, settings), 'Desks is visible when enabled');
 assert(desks.steps[0].text === 'Add a desk from the overview, or from the desk switcher on the taskbar.',
     'Desks points to the overview and taskbar');
-enabledKeys.add('app-drawer-enabled');
-assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when only the drawer is enabled');
+assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when disabled');
 enabledKeys.add('drawer-web-suggestions');
-assert(isTipVisible(webSuggestions, settings), 'Web suggestions are visible when both keys are enabled');
-enabledKeys.delete('app-drawer-enabled');
-assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when the drawer is disabled');
+assert(isTipVisible(webSuggestions, settings), 'Web suggestions are visible when enabled');
 
 assert(RELEASES.length <= 4, 'Drop the oldest entry from the catalog when adding a fifth release');
 const versions = RELEASES.map(release => release.version);
@@ -88,6 +86,8 @@ for (const release of RELEASES) {
         assert(nonEmpty(item.title) && typeof item.subtitle === 'string', `Invalid item in ${release.version}`);
         if ('tip' in item)
             assert(ids.includes(item.tip), `Release links to an unknown tip: ${item.tip}`);
+        if ('prefs' in item)
+            assert(SETTINGS_INDEX.some(entry => `${entry.page}/${entry.id}` === item.prefs), `Release links to an unknown setting: ${item.prefs}`);
         checkIcon(item.icon);
     }
 }

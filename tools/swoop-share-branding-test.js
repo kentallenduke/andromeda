@@ -1,6 +1,6 @@
 import Gio from 'gi://Gio';
 
-const excludedDirectories = new Set(['connect', 'data/firewalld', 'docs', 'helper', 'tools', 'node_modules', 'build']);
+const excludedDirectories = new Set(['connect', 'data/firewalld', 'docs', 'helper', 'tools', 'node_modules', 'build', 'wt']);
 const sourceFile = /(?:\.(?:js|py|css|xml|json|desktop|service|sh|in|conf|spec|md)$|^meson\.(?:build|options)$)/u;
 const oldName = /\bquick\s+share\b/iu;
 const compatibility = 'Works with Quick Share on Android phones and Windows PCs, and with LocalSend on iPhone.';

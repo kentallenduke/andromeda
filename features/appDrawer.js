@@ -567,7 +567,8 @@ class DrawerAppButton extends St.Button {
             this._menu = this.folderId ? new PopupMenu.PopupMenu(this._iconPlate, 0.5, St.Side.TOP) :
                 new TaskbarAppMenu(this._iconPlate, St.Side.TOP,
                 {context: 'drawer', onEmptyTrash: () => drawer.confirmEmptyTrash(),
-                    getAppUninstall: () => drawer._extension._features.get('app-uninstall'), settings: drawer._settings,
+                    getAppUninstall: () => drawer._extension._features.get('app-uninstall'),
+                    getDesks: () => drawer._extension._features.get('desks'),
                     isEnabled: () => drawer._enabled,
                     launchNewWindow: (app, activate) => {
                         if (drawer._taskbar)
@@ -837,10 +838,9 @@ export class AppDrawerFeature {
             style: 'spacing: 0;'});
         this._panelContent.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._panel.add_child(this._panelContent);
+        // An unmarked strip above the search pill: dragging it down closes the drawer.
         this._handleBand = new St.Widget({reactive: true, can_focus: false,
             x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START});
-        this._handle = new St.Widget({style_class: 'andromeda-drawer-handle', can_focus: false});
-        this._handleBand.add_child(this._handle);
         this._panel.add_child(this._handleBand);
         this._handleBand.connectObject('button-press-event', (_actor, event) => this._handlePress(event),
             'captured-event', (_actor, event) => this._handleDrag ? this._handleEvent(event) : Clutter.EVENT_PROPAGATE, this);
@@ -1058,7 +1058,16 @@ export class AppDrawerFeature {
                 if (this._sortSnackbar && (fullscreen || this._sortUndo))
                     this._sortSnackbar.visible = !fullscreen;
             }, this);
-        Main.overview.connectObject('showing', () => this.close(false),
+        // With animations off a desk switch takes no grab. Animated ones close through it.
+        global.workspace_manager.connectObject('active-workspace-changed', () => {
+            if (this.isOpen && !Main.wm._workspaceAnimation._switchData)
+                this.close();
+        }, this);
+        // The sheet stacks above the overview, so it closes with its motion there too. A closing sheet just finishes.
+        Main.overview.connectObject('showing', () => {
+            if (this.isOpen || this._gesture)
+                this.close();
+        },
             'hiding', () => {
                 if (this._overOverview && this.isOpen)
                     this.close(false);
@@ -2462,10 +2471,12 @@ export class AppDrawerFeature {
     _onGrabRevoked(grab) {
         if (!grab.is_revoked() || this._grabRevokedId)
             return;
+        // A short swipe can release its grab before the idle runs, so note the desk switch now.
+        const switching = Main.wm._workspaceAnimation._switchData !== null;
         // Let the popup or drag finish acquiring its grab before closing the drawer.
         this._grabRevokedId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._grabRevokedId = 0;
-            if (!grab.is_revoked())
+            if (!switching && !grab.is_revoked())
                 return GLib.SOURCE_REMOVE;
             const dragGrab = this._dragSource?._draggable?._grab;
             if (dragGrab && !dragGrab.is_revoked())
@@ -2480,7 +2491,8 @@ export class AppDrawerFeature {
                 if (topBarActor(index)?.contains(source) || this._taskbar?.getBarActor(index)?.contains(source))
                     return GLib.SOURCE_REMOVE;
             }
-            this.close(false);
+            // A desk switch slides below the sheet, so the sheet can close with its usual motion.
+            this.close(switching);
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -3296,9 +3308,6 @@ export class AppDrawerFeature {
         this._panel.set_size(width, height);
         this._panel.set_position(panelX, panelY);
         this._handleBand.set_size(width, (this._side ? 40 : SEARCH_TOP) * scale);
-        this._handle.set_size(32 * scale, 4 * scale);
-        this._handle.set_position((width - 32 * scale) / 2, 16 * scale);
-        this._handle.visible = !this._side;
         const scrimHeight = Math.clamp((bar?.y ?? monitor.y + monitor.height) - monitor.y, 0, monitor.height);
         const clip = this._sideGeometry?.clip ?? {x: monitor.x, y: monitor.y, width: monitor.width, height: scrimHeight};
         this._scrim.set_position(clip.x, clip.y);
@@ -5362,6 +5371,7 @@ export class AppDrawerFeature {
         this._layoutId = this._refreshId = this._gridBuildId = 0;
         this._resultsPending = false;
         global.display.disconnectObject(this);
+        global.workspace_manager.disconnectObject(this);
         if (this._stockOverlayId) {
             GObject.signal_handler_unblock(global.display, this._stockOverlayId);
             this._stockOverlayId = 0;
@@ -5403,7 +5413,7 @@ export class AppDrawerFeature {
         flushPendingMenus(this);
         this._menuManager = null;
         this._gridMenuAnchor = null;
-        this._handle = this._handleBand = this._panelContent = null;
+        this._handleBand = this._panelContent = null;
         this._sheetClip = this._sheetMotion = this._body = this._searchBox = this._searchGap = null;
         this._bodyEndStop = null;
         this._clearIcon = this._fastScroller = null;

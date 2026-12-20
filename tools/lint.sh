@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
 paths=("$@")
 if [[ ${#paths[@]} -eq 0 ]]; then
-    paths=(extension.js prefs.js features lib settings setup tools magic-pointer-helper.js tote-drag.js desktop-drop.js uninstall-cli.js)
+    paths=(extension.js prefs.js features lib local-answer settings setup tools magic-pointer-helper.js tote-drag.js desktop-drop.js uninstall-cli.js)
     [[ -n $(find tips -type f -name '*.js' -print -quit) ]] && paths+=(tips)
 fi
 for optional in prefsPages.js prefsGalaxy.js prefsShortcuts.js magic-pointer-web.js magic-pointer-chromium.js magic-pointer-local.js; do
@@ -16,7 +16,7 @@ python3 -I tools/check-imports.py
 python3 -I tools/stock-check/check.py
 # Probe code, tests and the separate GTK drag process run outside the production
 # Shell path. The greeter validator is part of the hash-pinned admin bundle.
-decoders=$(grep -rnE --include='*.js' --exclude-dir=tools --exclude-dir=node_modules --exclude-dir=.git \
+decoders=$(grep -rnE --include='*.js' --exclude-dir=tools --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=wt \
     --exclude=tote-drag.js \
     '\b(new_from_stream[A-Za-z_]*|new_from_file(_[A-Za-z_]+)?|PixbufLoader|get_file_info[A-Za-z_]*)\b' . |
     grep -v '^\./lib/widgets/imageDecode\.js:') || [[ $? -eq 1 ]]
@@ -50,8 +50,16 @@ elif [[ ! -d connect/vendor ]]; then
 else
     (
         cd connect
-        cargo fmt --check
-        cargo clippy --offline --locked --all-targets -- -D warnings
+        if command -v rustfmt >/dev/null 2>&1; then
+            cargo fmt --check
+        else
+            echo 'Skipping Connect format check: rustfmt is absent (sudo dnf install rustfmt)'
+        fi
+        if command -v cargo-clippy >/dev/null 2>&1; then
+            cargo clippy --offline --locked --all-targets -- -D warnings
+        else
+            echo 'Skipping Connect clippy check: clippy is absent (sudo dnf install clippy)'
+        fi
         cargo test --offline --locked
         if command -v cargo-deny >/dev/null 2>&1; then
             cargo deny --offline check licenses bans

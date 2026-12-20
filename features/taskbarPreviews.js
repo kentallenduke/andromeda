@@ -8,6 +8,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {glassFor, registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {RevealBounds, RoundedClip} from '../lib/roundedClip.js';
 import {ShadowPreparation} from '../lib/shadowPreparation.js';
 import {addSoftShadow, POPUP_SHADOW} from '../lib/softShadow.js';
@@ -16,6 +17,7 @@ import {largeTextEnabled} from '../lib/textLayout.js';
 import {easeActor, EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {trackPointerInside} from '../lib/quietHover.js';
+import {setCloneHost} from '../lib/windowCorners.js';
 
 const HIDE_DELAY = 200;
 const OPEN_DURATION = 200;
@@ -97,6 +99,15 @@ class TaskbarPreviews extends St.BoxLayout {
         this._shadowPreparation = new ShadowPreparation(POPUP_SHADOW[0].blur, SHADOW_RADIUS);
         addSoftShadow(this, {radius: SHADOW_RADIUS});
         Main.layoutManager.addTopChrome(this);
+        // Moving to another button shifts the card along the bar. Capturing that whole strip keeps the glass.
+        this._glass = registerGlassProvider(update => update(this, () => ({sources: [{actor: this}],
+            captureBounds: rect => {
+                const bar = this._button?._bar;
+                if (!bar)
+                    return rect;
+                const {x, y, width, height} = Main.layoutManager.monitors[bar.monitorIndex];
+                return bar._side ? {...rect, y, height} : {...rect, x, width};
+            }})));
     }
 
     // The modal grab can focus the preview list before a card takes focus.
@@ -117,7 +128,12 @@ class TaskbarPreviews extends St.BoxLayout {
             button._bar._finishAlignmentSlide();
         const side = button._bar._side;
         const flow = side ? 'translation_y' : 'translation_x';
-        const wasVisible = this.visible;
+        // Glass can't follow a slide between two displays, so on another monitor it opens afresh.
+        const glass = glassFor(this);
+        const opensAfresh = glass && this._button && this._button._bar.monitorIndex !== button._bar.monitorIndex;
+        if (opensAfresh)
+            glass.invalidate();
+        const wasVisible = this.visible && !opensAfresh;
         const previous = wasVisible && this._button !== button ? {
             center: this._geometry.center + this[flow],
             width: this._geometry.width * this.scale_x,
@@ -511,24 +527,29 @@ class TaskbarPreviews extends St.BoxLayout {
             x_expand: true, y_expand: true})));
         let holder = null;
         let clone = null;
+        let releaseCornerHost = null;
         const syncClone = rect => {
             const source = window.get_compositor_private();
             if (!source || source.width <= 0 || source.height <= 0 || rect.width <= 0 || rect.height <= 0) {
                 holder?.destroy();
                 holder = clone = null;
+                releaseCornerHost = null;
                 return;
             }
             if (!holder) {
                 holder = container(new St.Widget({clip_to_allocation: true,
                     x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
                 clone = new Clutter.Clone({source});
+                releaseCornerHost = setCloneHost(source, holder, 'plain');
                 holder.add_child(clone);
                 // Bound the input before RoundedClip sizes its offscreen buffer.
                 holder.add_effect_with_name('andromeda-taskbar-window-bounds', new RevealBounds());
                 holder.add_effect_with_name('andromeda-taskbar-window-clip', new RoundedClip(12 * scale));
                 content.insert_child_below(holder, content.get_first_child());
             } else if (clone.source !== source) {
+                releaseCornerHost();
                 clone.source = source;
+                releaseCornerHost = setCloneHost(source, holder, 'plain');
             }
             const buffer = window.get_buffer_rect();
             const ratio = Math.min(width / rect.width, height / rect.height);
@@ -687,6 +708,7 @@ class TaskbarPreviews extends St.BoxLayout {
     destroy() {
         this._destroyed = true;
         this.dismiss();
+        unregisterGlassProvider(this._glass);
         this.disconnectObject(this);
         global.workspace_manager.disconnectObject(this);
         this._themeContext.disconnectObject(this);

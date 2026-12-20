@@ -3,6 +3,11 @@
 User, 2026-11-13: "Add a few more widgets: a disk space usage, system monitor (shows CPU, GPU, and
 RAM usage, along with temperatures), and for toys: fly on the screen."
 
+**Fly removed (v58, user, 2026-12-19):** "for toys, lets remove fly and sleepy cat." The Fly widget
+(`lib/widgets/fly.js`), its tests, its menu rows (Reset fly, Call fly home) and its system-widgets
+probe checks are gone. A saved `fly` widget is dropped from the layout on load. The Fly sections
+below are history; Disk space and System monitor are unchanged.
+
 **Rev 8 (2026-11-16, user):** one fly per widget; the Flies row and the `flies` config key
 are removed. Add the widget again for more flies (up to 5, spec 32 Rev 35).
 Saved count settings are ignored and dropped on the next config save. Saved `squashed` arrays
@@ -251,7 +256,7 @@ sampler object.
 
 ## System monitor widget (`lib/widgets/systemMonitor.js`, kind `system-monitor`)
 
-- Picker group **System**, title "System monitor", description "CPU, GPU, memory and temperatures".
+- Picker group **System**, title "System monitor", description "CPU, GPU, memory (RAM) and temperatures".
   Spans: default [2, 2], min [2, 2], max [4, 4].
 - **2×2:** a 2×2 grid of four small rings (6 dp stroke): **CPU** %, **GPU** %, **RAM** %, and
   **Temp** (the CPU package temperature on a 30–100 °C scale). Each ring has its value centered

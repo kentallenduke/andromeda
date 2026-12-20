@@ -14,6 +14,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
+import {roamingBounds} from '../lib/glassMath.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {destroyFromStockParent, stable, stableTree} from '../lib/a11y.js';
 import {EnergyEffect} from '../lib/energyEffect.js';
@@ -21,19 +23,20 @@ import {editWhileFocused} from '../lib/entryFocus.js';
 import {ENERGY_EXIT_MS, ENERGY_FIRST_DELAY_MS} from '../lib/energyState.js';
 import {cubicBezier} from '../lib/easing.js';
 import {scopedCommand} from '../lib/helperScope.js';
-import {WebWindowPlacement} from '../lib/webWindowPlacement.js';
-import {handoffFailureReason} from '../lib/handoffScript.js';
+import {chipSources} from '../lib/magicPointerChips.js';
 import {captureClone, PointerDrawing, pointerEase, PromptScrollView, PromptTextBuffer} from '../lib/magicPointerWidgets.js';
 import {promptHeightCap} from '../lib/magicPointerPrompt.js';
-import {ASSISTANTS, WEB_ASSISTANTS, paletteRGB} from '../lib/assistants.js';
-import {chipLabels} from '../lib/magicPointerChips.js';
+import {glintAssistant, paletteRGB} from '../lib/assistants.js';
 import {prepareVisionDirectory, saveVisionStatus, visionCommand} from '../lib/magicPointerVision.js';
 import {MagicPointerSetup} from './magicPointerSetup.js';
+import {GlintActions} from './glintActions.js';
+import {acquireAssistantWindows, closeHelperStreams} from './assistantWindows.js';
+import {clearDictationField, dictationAvailable, dropFieldDictation, resumeFieldDictation, setDictationField,
+    startFieldDictation} from './rambler.js';
 import {AnimationClock, easeActor, STANDARD_DECELERATE, motionTime, STANDARD_ACCELERATE} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
-import {LOCAL_APPLICATION_ID, LOCAL_IMAGE_LIMIT, removeSelections, selectionFile} from '../lib/localModelHandoff.js';
-import {isUserSession} from '../lib/sessionMode.js';
+import {LOCAL_IMAGE_LIMIT, removeSelections} from '../lib/localModelHandoff.js';
 import {topBarRect} from '../lib/topBars.js';
 
 const fadeIn = cubicBezier(...STANDARD_DECELERATE);
@@ -42,6 +45,7 @@ const burstEase = cubicBezier(0.2, 0, 0, 1);
 const PREFIX = 'andromeda-magic';
 const MAX_SELECTIONS = 10;
 const ENERGY_OUTSET = 80;
+const GLASS_SLACK = 160;
 const SPARKLE_ANGLE = -180;
 const SPARKLE_LAND_DELAY = 33;
 const SPARKLE_GLOW_FADE = 400;
@@ -57,7 +61,7 @@ function paddedRect(rect, pad) {
 }
 
 export class MagicPointerOverlay {
-    constructor(extension, settings, panel, onClose, buttonEnergy, onActivate, onIcon) {
+    constructor(extension, settings, panel, onClose, buttonEnergy, onActivate, onIcon, actionCallbacks) {
         this._extension = extension;
         this._settings = settings;
         this._panel = panel;
@@ -65,12 +69,15 @@ export class MagicPointerOverlay {
         this._buttonEnergy = buttonEnergy;
         this._onActivate = onActivate;
         this._onIcon = onIcon;
+        this._actionCallbacks = actionCallbacks;
         this._serial = this._queryId = 0;
-        this._webHandoff = 0;
-        this._webHelper = this._localHelper = null;
+        this._windows = null;
+        this._assistantWindowManager = null;
+        this._dictationKey = null;
         this._chipKey = 0;
         this._classifications = new Map();
         this._actorsBySelection = new Map();
+        this._glass = registerGlassProvider(update => this._registerGlass(update));
     }
 
     async open() {
@@ -114,6 +121,7 @@ export class MagicPointerOverlay {
             this._selections = this._draft?.selections ?? [];
             this._anchor = this._draft?.anchor ?? {x, y};
             this._selectionDim = this._draft?.dim ?? false;
+            this._glintActions = new GlintActions(this, this._actionCallbacks);
             this._build(content, scale, needsSetup);
             this._settings.connectObject('changed::magic-pointer-assistant', () => this._syncAssistant(), this);
             this._startEnergy();
@@ -123,6 +131,8 @@ export class MagicPointerOverlay {
                 return false;
             }
             this._root.grab_key_focus();
+            if (this._dictationField && !needsSetup)
+                setDictationField(this._dictationField);
             this._startPointerTracking();
             // The panel circle's clone keeps the size it opened with; a display or text scale change closes Glint.
             St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', () => this.close(), this);
@@ -204,10 +214,12 @@ export class MagicPointerOverlay {
             const pixbuf = await Shell.Screenshot.composite_to_stream(
                 texture, sx, sy, sw, sh, scale, null, 0, 0, 1, output);
             output.close(null);
+            // Taken even when Glint has closed: screenCapture holds the stream until its bytes are.
+            const bytes = output.steal_as_bytes();
             if (cancellable.is_cancelled() || this._serial !== serial)
                 return;
             this._capture = pixbuf;
-            this._visionBytes = output.steal_as_bytes();
+            this._visionBytes = bytes;
             this._resolveCapture = null;
             resolve(pixbuf);
             this._beginVision();
@@ -326,7 +338,7 @@ export class MagicPointerOverlay {
                 width: circle.width, height: circle.height}));
         }
         this._energy = new Set();
-        this._provider = ASSISTANTS.find(provider => provider.id === this._settings.get_string('magic-pointer-assistant')) ?? ASSISTANTS[0];
+        this._provider = glintAssistant(this._settings);
         this._desktopRect = this._desktopAoi();
         const area = this._desktopRect;
         const inset = 6 * this._scale;
@@ -392,7 +404,10 @@ export class MagicPointerOverlay {
                 this.close(true, false);
         }, root);
         this._syncAssistant();
+        if (this._glass.update)
+            this._registerGlass(this._glass.update);
         this._buildSparkle();
+        this._prepareDictation();
     }
 
     _buildSparkle() {
@@ -550,7 +565,7 @@ export class MagicPointerOverlay {
         const started = entering ? this._energyElapsed() : null;
         if (entering)
             this._sparkleGlowBreathStart = started + motionTime(SPARKLE_LAND_DELAY) + motionTime(SPARKLE_GLOW_FADE);
-        const visible = contains(this._monitor, x, y) && this._tracker.get_pointer_visible() &&
+        const visible = !this._dictating && contains(this._monitor, x, y) && this._tracker.get_pointer_visible() &&
             (this._drag || (!this._over(this._prompt, null, x, y) &&
                 (!setup || setup.has_allocation() && !this._over(setup, null, x, y))));
         if (visible) {
@@ -799,6 +814,67 @@ export class MagicPointerOverlay {
         }
     }
 
+    _prepareDictation() {
+        if (!dictationAvailable())
+            return;
+        this._dictationField = {
+            monitor: this._monitor.index,
+            ownsGrab: () => global.stage.get_grab_actor() === this._root,
+            ready: () => this._prompt?.mapped && !this._glintActions?.form && !this._promptHiding && !this._adding && !this._drag &&
+                this._selections.length > 0 &&
+                !this._setup && !this._sending && !this._closing && !this._tearingDown,
+            beforeCaret: () => {
+                const text = this._entry.clutter_text;
+                const chars = [...text.text];
+                const cursor = text.cursor_position < 0 ? chars.length : text.cursor_position;
+                const bound = text.selection_bound < 0 ? chars.length : text.selection_bound;
+                return chars.slice(0, Math.min(cursor, bound)).join('');
+            },
+            insert: transcript => this._insertDictation(transcript),
+            finishActor: () => this._micButton,
+            suppressKey: keycode => { this._dictationKey = keycode; },
+            recording: active => {
+                // The pill's modal must save the entry's focus even when started from the button.
+                if (active)
+                    this._focusEntry();
+                this._dictating = active;
+                if (this._micButton) {
+                    this._micButton.checked = active;
+                    this._micButton.accessible_name = active ? 'Stop dictating' : 'Dictate';
+                }
+                this._movePointer(...global.get_pointer());
+            },
+        };
+        this._settings.connectObject('changed::rambler-enabled', () => {
+            if (this._settings.get_boolean('rambler-enabled'))
+                return;
+            clearDictationField(this._dictationField);
+            this._dictationField = null;
+            this._micButton?.hide();
+        }, this);
+    }
+
+    _focusEntry() {
+        // Focusing the entry again while its text has the focus leaves the focus on the entry, with the text read-only.
+        if (!this._entry.clutter_text.has_key_focus())
+            this._entry.grab_key_focus();
+    }
+
+    _insertDictation(transcript) {
+        // A menu opened over Glint keeps the focus; closing it gives the focus back to the entry.
+        if (this._dictationField.ownsGrab())
+            this._focusEntry();
+        const text = this._entry.clutter_text;
+        text.delete_selection();
+        const buffer = text.get_buffer();
+        const before = buffer.get_length();
+        const position = text.cursor_position < 0 ? before : text.cursor_position;
+        text.insert_text(transcript, position);
+        // Use the buffer's character count after it sanitizes the insertion.
+        const end = position + buffer.get_length() - before;
+        text.set_selection(end, end);
+    }
+
     _buildPrompt() {
         if (this._prompt)
             return;
@@ -823,7 +899,7 @@ export class MagicPointerOverlay {
         top.add_child(controls);
         const field = stable(new St.BoxLayout({style_class: `${PREFIX}-field`}));
         this._entryScroll = stable(new PromptScrollView({style_class: `${PREFIX}-entry-scroll`,
-            x_expand: true, min_width: 0, overlay_scrollbars: true,
+            x_expand: true, overlay_scrollbars: true,
             hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.EXTERNAL}));
         const viewport = stable(new St.Viewport({layout_manager: new Clutter.BinLayout()}));
         this._entry = this._questionEntry();
@@ -831,6 +907,12 @@ export class MagicPointerOverlay {
         this._entryScroll.set_child(viewport);
         this._entryScroll.vadjustment.connectObject('changed', () => this._queuePromptCursor(), this);
         field.add_child(this._entryScroll);
+        if (this._dictationField) {
+            const mic = this._micButton = this._button('audio-input-microphone-symbolic', 'Dictate', startFieldDictation);
+            mic.add_style_class_name(`${PREFIX}-mic`);
+            mic.y_align = Clutter.ActorAlign.END;
+            field.add_child(mic);
+        }
         const send = this._button(null, 'Send', () => this._send());
         send.y_align = Clutter.ActorAlign.END;
         send.child.gicon = Gio.icon_new_for_string(`${this._extension.path}/icons/magic-pointer-send-symbolic.svg`);
@@ -840,29 +922,54 @@ export class MagicPointerOverlay {
         this._prompt.add_child(this._chips);
         stableTree(this._prompt);
         this._syncAssistant();
+        if (this._glass.update)
+            this._registerGlass(this._glass.update);
+    }
+
+    _registerGlass(update) {
+        const bounds = () => roamingBounds(GLASS_SLACK * this._scale);
+        if (this._hint)
+            update(this._hint, () => ({sources: [{actor: this._hintSurface}], captureBounds: bounds()}));
+        // The card is its own host, as on the OSD, so its shadow falls on the chips' backdrop and not on their text.
+        if (this._card)
+            update(this._card, () => ({sources: [{actor: this._card}], anchor: this._prompt, captureBounds: bounds()}));
+        const {_chips: chips, _prompt: prompt} = this;
+        if (chips) {
+            update(chips, () => ({sources: chipSources(chips), anchor: prompt, lifetime: chips,
+                captureBounds: bounds()}));
+        }
+        if (this._glintActions?.form) {
+            const {form} = this._glintActions;
+            update(form, () => ({sources: [{actor: form}], anchor: this._prompt, captureBounds: bounds()}));
+        }
+        if (this._setup) {
+            // The pages differ in height. Capturing the whole column keeps the glass between them.
+            update(this._setup, () => ({sources: [{actor: this._setup}],
+                captureBounds: rect => ({...rect, y: this._monitor.y, height: this._monitor.height})}));
+        }
     }
 
     _syncAssistant() {
         if (!this._root || this._tearingDown)
             return;
         const previous = this._provider;
-        this._provider = ASSISTANTS.find(provider => provider.id === this._settings.get_string('magic-pointer-assistant')) ?? ASSISTANTS[0];
+        this._provider = glintAssistant(this._settings);
         if (this._provider !== previous)
             this._sparkleGlow?.queue_repaint();
-        const neutral = this._provider.id === 'claude';
+        if (this._provider !== previous || !this._root.has_style_class_name(`${PREFIX}-assistant-${this._provider.id}`)) {
+            this._root.remove_style_class_name(`${PREFIX}-assistant-${previous.id}`);
+            this._root.add_style_class_name(`${PREFIX}-assistant-${this._provider.id}`);
+        }
         const light = Main.sessionMode.colorScheme !== 'force-dark' &&
             St.Settings.get().color_scheme !== St.SystemColorScheme.PREFER_DARK;
-        if (neutral)
-            this._root.add_style_class_name(`${PREFIX}-neutral`);
-        else
-            this._root.remove_style_class_name(`${PREFIX}-neutral`);
-        if (neutral && light)
+        // Wallpaper colors clash with the assistant's fixed ring colors, so every assistant gets the grays.
+        this._root.add_style_class_name(`${PREFIX}-neutral`);
+        if (light)
             this._root.add_style_class_name(`${PREFIX}-neutral-light`);
         else
             this._root.remove_style_class_name(`${PREFIX}-neutral-light`);
         if (this._hintSurface)
             this._hintSurface.style = null;
-        this._selectionHairlines.visible = this._provider.id === 'chatgpt';
         for (const effect of this._energy ?? []) {
             const actor = effect.get_actor();
             if (!actor) {
@@ -875,8 +982,7 @@ export class MagicPointerOverlay {
         this._hintText.text = `Point and select to ask ${this._provider.ask ?? this._provider.name}`;
         if (this._entry)
             this._entry.hint_text = `Ask ${this._provider.ask ?? this._provider.name}`;
-        if (this._chips && !this._chipWait)
-            this._labelChips(this._chipCategory);
+        this._glintActions?.syncAssistant();
     }
 
     _over(actor, event, x, y) {
@@ -888,7 +994,7 @@ export class MagicPointerOverlay {
             if (!positioned)
                 return false;
             const width = actor.width;
-            const height = actor === this._prompt ? this._card.get_preferred_height(width)[1] : actor.height;
+            const height = actor === this._prompt ? (this._glintActions?.form ?? this._card).get_preferred_height(width)[1] : actor.height;
             return contains({x: ax, y: ay, width, height}, x - this._monitor.x, y - this._monitor.y);
         }
         // Clutter 51 events carry no source; ask the stage which actor the event targets.
@@ -900,6 +1006,18 @@ export class MagicPointerOverlay {
         if (this._tearingDown || !this._root)
             return Clutter.EVENT_PROPAGATE;
         const type = event.type();
+        if (this._dictationKey !== null &&
+            (type === Clutter.EventType.KEY_PRESS || type === Clutter.EventType.KEY_RELEASE) &&
+            event.get_key_code() === this._dictationKey) {
+            if (type === Clutter.EventType.KEY_PRESS && event.get_flags() & Clutter.EventFlags.FLAG_REPEATED)
+                return Clutter.EVENT_STOP;
+            // A new press also clears the key if another grab received its release.
+            this._dictationKey = null;
+            if (type === Clutter.EventType.KEY_RELEASE)
+                return Clutter.EVENT_STOP;
+        }
+        if (type === Clutter.EventType.KEY_PRESS && this._glintActions?.handleKey(event))
+            return Clutter.EVENT_STOP;
         if (type === Clutter.EventType.KEY_PRESS && event.get_key_symbol() === Clutter.KEY_Escape) {
             if (this._setupFlow)
                 this._setupFlow.dismiss();
@@ -921,7 +1039,8 @@ export class MagicPointerOverlay {
                 this.close();
                 return Clutter.EVENT_STOP;
             }
-            if (!this._setup) {
+            if (!this._setup && !this._glintActions?.form) {
+                this._glintActions?.cancel();
                 const add = this._adding || !!(event.get_state() & Clutter.ModifierType.CONTROL_MASK);
                 if (add && this._selections.length)
                     this._startAdding();
@@ -967,7 +1086,7 @@ export class MagicPointerOverlay {
     }
 
     _hoverAt(x, y) {
-        if (!this._root || this._drag || this._setup)
+        if (!this._root || this._drag || this._setup || this._glintActions?.form)
             return;
         // A late query reply passes the last hovered point; the sparkle follows the live pointer.
         this._movePointer(...global.get_pointer());
@@ -1104,8 +1223,14 @@ export class MagicPointerOverlay {
             return;
         if (serial !== this._serial)
             return;
-        if (!this._root || this._setup || (add && this._selections.length >= MAX_SELECTIONS))
+        if (!this._root || this._setup)
             return;
+        if (add && this._selections.length >= MAX_SELECTIONS) {
+            // The drag hid the prompt.
+            this._hover.hide();
+            this._refreshPrompt();
+            return;
+        }
         // Click candidates are already filtered by _updateHover. Check drags before
         // clipping: fractional-scale subtraction can round a valid size below 16dp.
         const tooSmall = dragged && rect && Math.min(rect.width, rect.height) < 16 * this._scale;
@@ -1165,6 +1290,8 @@ export class MagicPointerOverlay {
         const remove = this._button('window-close-symbolic', 'Remove selection', () => {
             this._selections = this._selections.filter(selection => selection !== item);
             this._selectionDim = this._selections.length > 1 || this._selectionDim;
+            if (this._dictationField && !this._selections.length)
+                dropFieldDictation(this._dictationField);
             this._refreshPrompt();
         }, `${PREFIX}-remove`);
         remove.child.icon_size = 18;
@@ -1196,6 +1323,7 @@ export class MagicPointerOverlay {
     _startAdding() {
         if (this._selections.length >= MAX_SELECTIONS || this._adding)
             return;
+        this._glintActions?.cancel();
         this._sending?.cancel();
         this._sending = null;
         this._adding = true;
@@ -1250,6 +1378,8 @@ export class MagicPointerOverlay {
     }
 
     _collapse() {
+        if (this._dictationField)
+            clearDictationField(this._dictationField);
         this._draft = {selections: [...this._selections], text: this._entry.get_text(),
             anchor: this._anchor, dim: this._selectionDim};
         this.close(true, true, true);
@@ -1302,7 +1432,11 @@ export class MagicPointerOverlay {
     }
 
     _refreshPrompt(draftText = null) {
-        this._cancelChipWait();
+        const actions = this._glintActions;
+        if (!actions)
+            return;
+        if (actions.form)
+            actions.cancelForm();
         for (const item of this._classifications.keys()) {
             if (!this._selections.includes(item))
                 this._classifications.delete(item);
@@ -1325,46 +1459,7 @@ export class MagicPointerOverlay {
         add.connect('clicked', () => this._startAdding());
         this._thumbnails.add_child(add);
         this._syncSelectionRings();
-        stableTree(this._chips);
-        this._chips.destroy_all_children();
-        const labels = chipLabels(null, this._provider.id, this._selections.length);
-        if (this._selections.length) {
-            for (const label of labels) {
-                const chip = new St.Button({style_class: `${PREFIX}-chip`, accessible_name: label,
-                    reactive: false, can_focus: false, x_align: Clutter.ActorAlign.START});
-                const row = stable(new St.BoxLayout({style_class: `${PREFIX}-chip-content`}));
-                row.add_child(new St.Icon({
-                    gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/magic-pointer-chip-symbolic.svg`),
-                    icon_size: 20, y_align: Clutter.ActorAlign.CENTER}));
-                const text = new St.Label({text: label, y_align: Clutter.ActorAlign.CENTER});
-                text.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-                row.add_child(text);
-                chip.child = row;
-                chip.connect('clicked', () => this._send(text.text));
-                chip.set_pivot_point(0, 0.5);
-                chip.set_scale(0.25, 0.25);
-                chip.opacity = 0;
-                this._chips.add_child(chip);
-            }
-        }
-        if (this._selections.length) {
-            const item = this._selections.length === 1 ? this._selections[0] : null;
-            this._chipWait = {item};
-            if (item && item.category !== undefined) {
-                this._revealChips(item.category);
-            } else if (!item || item.serial !== this._serial ||
-                this._settings.get_string('magic-pointer-vision-device') === 'off' ||
-                this._visionUnavailable || !this._visionHelper) {
-                this._revealChips();
-            } else {
-                this._chipTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
-                    this._chipTimeout = 0;
-                    this._revealChips();
-                    return GLib.SOURCE_REMOVE;
-                });
-                this._classifySelection();
-            }
-        }
+        this._refreshChips();
         this._prompt.remove_all_transitions();
         this._promptHiding = false;
         this._prompt.opacity = 0;
@@ -1373,36 +1468,28 @@ export class MagicPointerOverlay {
         pointerEase(this._prompt, {opacity: 255, duration: 150});
         this._syncScrim();
         stableTree(this._prompt);
-        this._entry.grab_key_focus();
-    }
-
-    _cancelChipWait() {
-        if (this._chipTimeout)
-            GLib.source_remove(this._chipTimeout);
-        this._chipTimeout = 0;
-        this._chipWait = null;
-    }
-
-    _labelChips(category) {
-        const labels = chipLabels(category, this._provider.id, this._selections.length);
-        for (const [index, chip] of this._chips.get_children().entries()) {
-            chip.child.get_last_child().text = labels[index];
-            chip.accessible_name = labels[index];
+        this._focusEntry();
+        if (this._dictationField && !this._sending) {
+            setDictationField(this._dictationField);
+            resumeFieldDictation(this._dictationField);
         }
     }
 
-    _revealChips(category = null) {
-        const waiting = this._chipWait;
-        this._cancelChipWait();
-        if (!waiting || !this._root || this._tearingDown)
+    _refreshChips() {
+        const actions = this._glintActions;
+        if (!actions)
             return;
-        this._chipCategory = category;
-        this._labelChips(category);
-        for (const chip of this._chips.get_children()) {
-            chip.reactive = chip.can_focus = true;
-            pointerEase(chip, {scale_x: 1, scale_y: 1, duration: 150}, true);
-            pointerEase(chip, {opacity: 255, duration: 50}, true);
-        }
+        const item = this._selections.length === 1 ? this._selections[0] : null;
+        const visionPending = item?.serial === this._serial &&
+            this._settings.get_string('magic-pointer-vision-device') !== 'off' &&
+            !this._visionUnavailable && !!this._visionHelper;
+        actions.refresh(visionPending);
+        if (visionPending)
+            this._classifySelection();
+    }
+
+    get _chipTimeout() {
+        return this._glintActions?.timeout ?? 0;
     }
 
     _classifySelection() {
@@ -1467,13 +1554,16 @@ export class MagicPointerOverlay {
     }
 
     _positionPrompt() {
+        const actions = this._glintActions;
+        if (!actions || actions.form)
+            return;
         const scale = this._scale;
         const margin = 16 * scale;
         const width = Math.min(this._monitor.width - margin * 2,
             Math.max(241, Math.min(560, this._selections.length ? 320 + (this._selections.length - 1) * 92 : 241)) * scale);
         this._prompt.width = width;
         const [, preferredHeight] = this._prompt.get_preferred_height(width);
-        const height = Math.ceil(preferredHeight);
+        const height = Math.ceil(preferredHeight + actions.reservedHeight(width));
         const point = this._anchor ?? this._point ?? this._monitor;
         const selected = this._selections.length > 0;
         const dx = (selected ? 20 : 10) * scale, dy = (selected ? 26 : 16) * scale;
@@ -1482,7 +1572,7 @@ export class MagicPointerOverlay {
         const bottom = this._monitor.height - margin;
         this._promptAbove ??= below + height > bottom;
         const y = this._promptAbove ? below - 2 * dy - height : below;
-        this._prompt.set_position(Math.round(x), Math.round(Math.max(margin, Math.min(y, bottom - height))));
+        this._prompt.set_position(Math.round(x), Math.round(actions.positionY(y, margin, bottom - height)));
         this._movePointer(...global.get_pointer());
     }
 
@@ -1504,6 +1594,8 @@ export class MagicPointerOverlay {
             // Setup only paints the texture. Read its pixels when selection
             // becomes available, after the first frame without the setup card.
             this._queueCapture(content, captureScale);
+            if (this._dictationField)
+                setDictationField(this._dictationField);
             this._startPointerTracking();
             if (this._selections.length) {
                 this._refreshPrompt();
@@ -1517,6 +1609,8 @@ export class MagicPointerOverlay {
         this._syncScrim();
         this._setupFlow.prepare(this._root);
         this._setup = this._setupFlow.actor;
+        if (this._glass.update)
+            this._registerGlass(this._glass.update);
         if (this._sparkle) {
             // Wait for the card allocation before checking whether it covers
             // the pointer. Reading its height here would measure the cold layout.
@@ -1547,7 +1641,8 @@ export class MagicPointerOverlay {
             return;
         this._setupResume = 3;
         this._setupSource?.destroy();
-        const source = new MessageTray.Source({title: 'Glint', iconName: 'input-mouse-symbolic'});
+        const source = new MessageTray.Source({title: 'Glint',
+            icon: Gio.icon_new_for_string(`${this._extension.path}/icons/magic-pointer-cursor-symbolic.svg`)});
         this._setupSource = source;
         source.connectObject('destroy', () => {
             if (this._setupSource === source)
@@ -1565,18 +1660,16 @@ export class MagicPointerOverlay {
         const request = {provider: provider.id, url: provider.webUrl, signIn: true};
         this._launchWeb(request).catch(error => {
             if (!this._disposed)
-                this._signInFailed(request, error.message);
+                Main.notifyError('Glint', `Couldn't open ${provider.name}: ${error.message}`);
         });
     }
 
-    _signInFailed(request, message) {
-        const provider = ASSISTANTS.find(assistant => assistant.id === request.provider);
-        Main.notifyError('Glint', `Couldn't open ${provider.name}: ${message}`);
-    }
-
     async _send(question = null) {
-        if (this._sending || this._setup || !this._selections.length)
+        if (this._sending || this._setup || this._glintActions?.form || !this._selections.length)
             return;
+        if (this._dictationField)
+            clearDictationField(this._dictationField);
+        this._glintActions?.cancel();
         const text = question ?? (this._entry.get_text().trim() || 'What is selected?');
         const pending = this._sending = new Gio.Cancellable();
         try {
@@ -1657,676 +1750,33 @@ export class MagicPointerOverlay {
         }
     }
 
-    _webWindowRect(monitor = this._monitor, local = false) {
-        const area = global.workspace_manager.get_active_workspace().get_work_area_for_monitor(monitor.index);
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const margin = 16 * scale;
-        const [defaultWidth, defaultHeight] = local ? [420, 560] : [640, 845];
-        const ratio = Math.min(scale, area.height * 0.9 / defaultHeight, (area.width - 2 * margin) / defaultWidth);
-        const width = Math.round(defaultWidth * ratio), height = Math.round(defaultHeight * ratio);
-        return {x: Math.round(area.x + area.width - width - margin),
-            y: Math.round(area.y + area.height - height - margin), width, height};
+    get _assistantWindows() {
+        if (!this._assistantWindowManager)
+            this._assistantWindowManager = acquireAssistantWindows(this._extension, this._settings, this, this._onIcon);
+        return this._assistantWindowManager;
     }
 
-    _spawnWebHelper(engine, url, placement = null, scope = null) {
-        const launcher = new Gio.SubprocessLauncher({flags:
-            Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE});
-        const script = engine === 'webkit' ? 'web' : engine;
-        const command = ['gjs', '-m', `${this._extension.path}/magic-pointer-${script}.js`];
-        if (engine === 'chromium') {
-            const {width, height} = placement ?? this._webWindowRect();
-            command.push(url, `--window-size=${width},${height}`);
-        }
-        try {
-            return launcher.spawnv(scopedCommand(command,
-                {memoryHigh: '3G', memoryMax: '4G', swapMax: '1G', unit: scope}));
-        } finally {
-            launcher.close();
-        }
-    }
-
-    _startWebHelper(engine, url, placement) {
-        const slot = engine === 'local' ? '_localHelper' : '_webHelper';
-        const current = this[slot];
-        if (current?.engine === engine && !current.stopped && !current.exited)
-            return current;
-        if (current)
-            this._stopWebHelper(current);
-        const scope = `andromeda-glint-${GLib.uuid_string_random()}.scope`;
-        const process = this._spawnWebHelper(engine, url, placement, scope);
-        const helper = {process, scope, processPid: Number(process.get_identifier()), engine,
-            requests: new Map(), cancellable: new Gio.Cancellable(),
-            input: new Gio.DataInputStream({base_stream: process.get_stdout_pipe()}),
-            output: process.get_stdin_pipe()};
-        this[slot] = helper;
-        helper.ready = new Promise(resolve => {
-            helper.resolveReady = ready => {
-                if (helper.readyTimeout)
-                    GLib.source_remove(helper.readyTimeout);
-                helper.readyTimeout = 0;
-                helper.resolveReady = null;
-                resolve(ready);
-            };
-            helper.readyTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 10000, () => {
-                helper.readyTimeout = 0;
-                helper.resolveReady(false);
-                return GLib.SOURCE_REMOVE;
-            });
-        });
-        this._readWebHelper(helper);
-        process.wait_async(null, (source, result) => {
-            try {
-                source.wait_finish(result);
-            } catch (error) {
-                // disable() terminates the child.
-            }
-            helper.exited = true;
-            // Drain stdout through EOF, including a final failed report.
-            this._closeHelperStreams(helper);
-        });
-        return helper;
-    }
-
-    _readWebHelper(helper) {
-        const local = helper.engine === 'local';
-        helper.reading = true;
-        // Drain any selection paths the local window sent just before shutdown.
-        helper.input.read_line_async(GLib.PRIORITY_DEFAULT, local ? null : helper.cancellable, (stream, result) => {
-            helper.reading = false;
-            let eof = false;
-            try {
-                const [line] = stream.read_line_finish_utf8(result);
-                eof = line === null;
-                const stopping = helper.stopped || this._disposed;
-                if (!eof && stopping && local) {
-                    const message = JSON.parse(line);
-                    if (message.stage === 'ask-instead')
-                        this._askInstead(helper, message);
-                } else if (!eof && !stopping) {
-                    const message = JSON.parse(line);
-                    if (helper.resolveReady) {
-                        if (helper.engine === 'chromium' && message.engine === 'chromium' &&
-                            Number.isInteger(message.pid) && message.pid > 0) {
-                            helper.pid = message.pid;
-                            helper.flatpak = Boolean(message.flatpak);
-                            helper.available = true;
-                            this._chromiumStartFailures = 0;
-                            helper.resolveReady(true);
-                        } else if (helper.engine === 'local' && message.engine === 'local' ||
-                            helper.engine === 'webkit' && message.webkit === true) {
-                            helper.available = true;
-                            helper.resolveReady(true);
-                        } else if (message.engine === null || message.webkit === false) {
-                            if (helper.engine === 'chromium') {
-                                if (message.reason === 'not-found') {
-                                    this._chromiumUnavailable = true;
-                                } else if (message.reason === 'start-failed') {
-                                    this._chromiumStartFailures = (this._chromiumStartFailures ?? 0) + 1;
-                                    if (this._chromiumStartFailures >= 3 && !this._chromiumUnavailable) {
-                                        this._chromiumUnavailable = true;
-                                        console.warn('Glint: Chromium failed to start three times; using WebKit for this session');
-                                    }
-                                }
-                            }
-                            helper.resolveReady(false);
-                        }
-                    }
-                    if (helper.engine === 'local' && message.stage === 'ask-instead') {
-                        this._askInstead(helper, message);
-                    } else if (helper.engine === 'local' && message.stage === 'settings') {
-                        if (isUserSession(Main.sessionMode)) {
-                            this._settings.set_string('prefs-initial-page', 'glint');
-                            this._extension.openPreferences();
-                        }
-                    } else if (message.stage === 'icon') {
-                        if (helper.engine === 'chromium' && WEB_ASSISTANTS.some(provider => provider.id === message.provider))
-                            this._onIcon?.();
-                    } else {
-                        const pending = helper.requests.get(message.handoff);
-                        if (helper.engine === 'chromium') {
-                            for (const watch of this._webPlacements?.values() ?? []) {
-                                if (watch.helper !== helper)
-                                    continue;
-                                if (message.stage === 'startup')
-                                    watch.startup(message.title);
-                                else if (watch.provider === message.provider) {
-                                    if (message.stage === 'page' && pending?.request.provider === message.provider)
-                                        watch.page(message.title);
-                                    else if (message.stage === 'title')
-                                        watch.title(message.title);
-                                }
-                            }
-                        }
-                        if (message.stage === 'accepted' && pending) {
-                            pending.request._acknowledge?.('web-started');
-                        } else if (['sent', 'opened', 'cancelled'].includes(message.stage) && pending) {
-                            helper.requests.delete(message.handoff);
-                            pending.handled = true;
-                            pending.request._acknowledge?.(message.stage === 'cancelled' ? 'web-failed' : 'web-started');
-                            removeSelections(pending.request.images ?? []);
-                        } else if (message.stage === 'failed' && pending) {
-                            helper.requests.delete(message.handoff);
-                            pending.handled = true;
-                            const reason = handoffFailureReason(message.reason);
-                            console.warn(`Glint: ${pending.request.provider} hand-off failed: ${reason}`);
-                            if (helper.engine === 'chromium' && reason === 'browser-closed' &&
-                                !pending.retried) {
-                                // Collect only the helper's explicit failures, in report order.
-                                // Drain through EOF so all retries share the next helper.
-                                helper.retries ??= [];
-                                helper.retries.push(pending.request);
-                            } else if (pending.request.signIn) {
-                                this._signInFailed(pending.request, reason);
-                            } else if (helper.engine === 'local') {
-                                removeSelections(pending.request.images);
-                                Main.notifyError('Glint', "Couldn't open the local model window");
-                            } else {
-                                pending.request._acknowledge?.('web-failed');
-                                this._webAttachmentFailed(message.image);
-                                removeSelections(pending.request.images);
-                            }
-                        }
-                    }
-                }
-            } catch (error) {
-                if (!helper.stopped)
-                    console.warn(`Glint ${local ? 'local window' : 'website'}: ${error.message}`);
-                eof = true;
-            }
-            if (eof && (this._webHelper === helper || this._localHelper === helper)) {
-                const retries = helper.retries?.splice(0) ?? [];
-                // A running browser's silent exit is not an attachment failure.
-                // Cancellation of an in-flight write must not launch the URI fallback.
-                for (const pending of helper.requests.values()) {
-                    if (pending.request.signIn && helper.available) {
-                        this._signInFailed(pending.request, 'browser-closed');
-                        pending.handled = true;
-                    } else if (helper.engine === 'chromium' && helper.pid) {
-                        pending.handled = true;
-                    }
-                }
-                // Startup can end before readiness. The sender still owns the
-                // current selection while choosing another engine.
-                const keep = !helper.available && !this._disposed ? helper.requests.values().next().value?.request : null;
-                this._stopWebHelper(helper, keep);
-                for (const request of retries) {
-                    if (this._disposed) {
-                        removeSelections(request.images ?? []);
-                        request._acknowledge?.('web-failed');
-                    } else {
-                        this._launchWeb(request, true);
-                    }
-                }
-            }
-            if (!eof && (local || !helper.stopped))
-                this._readWebHelper(helper);
-            if (helper.stopped)
-                this._closeHelperStreams(helper);
-        });
-    }
-
-    _askInstead(helper, {provider: providerId, text, images, id}) {
-        let acknowledged = false;
-        const acknowledge = stage => {
-            if (acknowledged || helper.stopped)
-                return;
-            acknowledged = true;
-            // Serialize this reply with requests to the local window.
-            this._webLaunch = this._webLaunch.then(() => {
-                if (!helper.stopped)
-                    return this._writeWebHelper(helper, {stage, id});
-            }).catch(error => console.warn(`Glint local window: ${error.message}`));
-        };
-        const provider = WEB_ASSISTANTS.find(item => item.id === providerId);
-        if (helper.stopped || this._disposed || !Array.isArray(images) || !provider || typeof text !== 'string' ||
-            images.length > LOCAL_IMAGE_LIMIT || !isUserSession(Main.sessionMode)) {
-            if (Array.isArray(images))
-                removeSelections(images);
-            acknowledge('web-failed');
-            return;
-        }
-        try {
-            for (const path of images)
-                selectionFile(path);
-        } catch (error) {
-            removeSelections(images);
-            console.warn(`Glint selection: ${error.message}`);
-            acknowledge('web-failed');
-            return;
-        }
-        const request = this._textRequest(provider, text, images);
-        request._acknowledge = acknowledge;
-        this._launchWeb(request);
-    }
-
-    _webAttachmentFailed(image) {
-        if (image) {
-            try {
-                const [ok, bytes] = GLib.file_get_contents(image);
-                if (ok)
-                    St.Clipboard.get_default().set_content(St.ClipboardType.CLIPBOARD, 'image/png', bytes);
-            } catch (error) {
-                console.warn(`Glint clipboard: ${error.message}`);
-            }
-        }
-        Main.notify('Glint', "Couldn't attach your selection automatically. It's copied: press Ctrl+V.");
-    }
-
-    _launchWeb(request, retried = false) {
-        const monitor = this._monitor;
-        // A second activation can arrive while the first browser is still starting.
-        const launch = (this._webLaunch ?? Promise.resolve()).then(() => {
-            if (!retried && !request.placement && !this._disposed)
-                request.placement = {monitor: monitor.index, ...this._webWindowRect(monitor, request.provider === 'local')};
-            return this._sendWeb(request, retried);
-        });
-        this._webLaunch = launch.catch(() => {
-            removeSelections(request.images ?? []);
-            request._acknowledge?.('web-failed');
-        });
-        return launch;
-    }
-
-    _writeWebHelper(helper, message) {
-        return new Promise((resolve, reject) => {
-            const bytes = new TextEncoder().encode(`${JSON.stringify(message)}\n`);
-            helper.writing = true;
-            helper.output.write_all_async(bytes, GLib.PRIORITY_DEFAULT, helper.cancellable, (stream, result) => {
-                helper.writing = false;
-                try {
-                    stream.write_all_finish(result);
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                } finally {
-                    this._closeHelperStreams(helper);
-                }
-            });
-        });
-    }
-
-    async _sendWeb(request, retried = false) {
-        let attempt = null;
-        let helper = null;
-        const local = request.provider === 'local';
-        try {
-            if (local && !isUserSession(Main.sessionMode))
-                return;
-            if (this._disposed || request._cancelled?.())
-                return;
-            if (!retried)
-                request.handoff = ++this._webHandoff;
-            if (!local && !retried && !request.signIn)
-                request.clipboardText = await this._readClipboardText();
-            if (this._disposed || request._cancelled?.())
-                return;
-            const choice = this._settings.get_string('magic-pointer-web-engine');
-            // In auto, retry Chromium only after the fallback helper has exited.
-            const webkit = this._webHelper?.engine === 'webkit' &&
-                !this._webHelper.stopped && !this._webHelper.exited;
-            let engine = local ? 'local' : choice === 'webkit' || (choice === 'auto' && (this._chromiumUnavailable || webkit))
-                ? 'webkit' : 'chromium';
-            const provider = ASSISTANTS.find(assistant => assistant.id === request.provider);
-            let writing;
-            while (true) {
-                if (engine === 'webkit' && this._webUnavailable)
-                    throw new Error('WebKit is unavailable');
-                try {
-                    helper = this._startWebHelper(engine, request.url, request.placement);
-                    attempt = {request, retried};
-                    helper.requests.set(request.handoff, attempt);
-                    // Send before yielding for readiness: the initial --app window must
-                    // also be created after this hand-off's watch starts.
-                    this._watchWebWindow(provider, helper, request.url, request.placement, request._mapped);
-                    writing = this._writeWebHelper(helper, request);
-                    // A helper that never reads stdin can fill the pipe. Its readiness
-                    // timeout must still cancel that write and allow the fallback.
-                    writing.catch(() => {});
-                    const ready = await helper.ready;
-                    if (this._disposed || attempt.handled)
-                        return;
-                    if (ready && !helper.stopped)
-                        break;
-                } catch (error) {
-                    if (this._disposed || attempt?.handled)
-                        return;
-                    if (engine !== 'chromium' || choice !== 'auto')
-                        throw error;
-                }
-                if (helper)
-                    this._stopWebHelper(helper, request);
-                if (this._disposed)
-                    return;
-                if (engine === 'chromium' && choice === 'auto') {
-                    engine = 'webkit';
-                } else {
-                    if (engine === 'webkit')
-                        this._webUnavailable = true;
-                    throw new Error(`${engine} is unavailable`);
-                }
-            }
-            await writing;
-        } catch (error) {
-            if (attempt?.handled)
-                return;
-            if (helper)
-                this._stopWebHelper(helper);
-            if (this._disposed || request._cancelled?.())
-                return;
-            if (request.signIn) {
-                this._signInFailed(request, error.message);
-                return;
-            }
-            if (local) {
-                console.warn(`Glint local window: ${error.message}`);
-                Main.notifyError('Glint', "Couldn't open the local model window");
-                return;
-            }
-            St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, request.text);
-            Main.notify('Glint', 'Paste your selection with Ctrl+V');
-            const context = global.create_app_launch_context(global.get_current_time(), -1);
-            Gio.AppInfo.launch_default_for_uri_async(request.url, context, null, (_source, result) => {
-                try {
-                    Gio.AppInfo.launch_default_for_uri_finish(result);
-                    request._mapped?.();
-                } catch (launchError) {
-                    Main.notifyError('Glint', launchError.message);
-                }
-            });
-        } finally {
-            if (!attempt?.handled && !helper?.requests.has(request.handoff)) {
-                removeSelections(request.images ?? []);
-                request._acknowledge?.('web-failed');
-            }
-        }
-    }
-
-    _readClipboardText() {
-        return new Promise(resolve => {
-            this._clipboardReads ??= new Set();
-            let timeout = 0;
-            const finish = text => {
-                if (!this._clipboardReads.delete(finish))
-                    return;
-                if (timeout)
-                    GLib.source_remove(timeout);
-                resolve(typeof text === 'string' ? text : null);
-            };
-            this._clipboardReads.add(finish);
-            timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
-                timeout = 0;
-                finish(null);
-                return GLib.SOURCE_REMOVE;
-            });
-            try {
-                St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_clipboard, text) => finish(text));
-            } catch {
-                finish(null);
-            }
-        });
-    }
-
-    _watchWebWindow(provider, helper, url = provider.webUrl, placement = null, onMapped = null) {
-        // Overlapping sends still wait for the same provider window.
-        if (this._webPlacements?.get(provider.id)?.helper === helper) {
-            if (onMapped)
-                this._webPlacements.get(provider.id).mappedCallbacks.push(onMapped);
-            return;
-        }
-        this._stopWebPlacement(provider.id);
-        this._webPlacements ??= new Map();
-        const monitor = {index: placement?.monitor ?? this._monitor.index};
-        placement ??= this._webWindowRect(monitor, helper.engine === 'local');
-        const chromium = helper.engine === 'chromium';
-        this._chromiumWindows ??= new Map();
-        this._webReservations ??= new Set();
-        helper.placementWindows ??= new WeakMap();
-        const identify = window => !isHiddenPlayerWindow(window) && window.get_window_type() === Meta.WindowType.NORMAL &&
-            !window.get_transient_for() && !this._webReservations.has(window) &&
-            ![...this._chromiumWindows.values()].some(entry => entry.window === window) && (chromium
-            ? helper.pid && window.get_pid() === helper.pid
-            : helper.engine === 'local'
-                ? window.get_gtk_application_id() === LOCAL_APPLICATION_ID && window.get_title() === 'Glint'
-                : window.get_gtk_application_id() === 'org.gnome.Andromeda.MagicPointer.Web' &&
-                    window.get_title() === `${provider.name} — Glint`);
-        const existing = chromium ? this._chromiumWindows.get(provider.id)?.window
-            : global.display.list_all_windows().find(identify);
-        if (existing && !isHiddenPlayerWindow(existing)) {
-            existing.unminimize();
-            Main.activateWindow(existing);
-            onMapped?.();
-            return;
-        }
-        // Gtk.present() remaps a reused hidden window, which gets a new Meta.Window.
-        const candidates = new Map();
-        // Chromium uses the URL without its scheme until the document has a title.
-        const placeholderTitle = (url ?? '').replace(/^https?:\/\//, '');
-        const providerTitle = title => title && title !== placeholderTitle ? title : '';
-        const watch = {monitor, helper, provider: provider.id, candidates,
-            mappedCallbacks: onMapped ? [onMapped] : [],
-            laters: new Set(), pageReady: !chromium, creationSerial: 0,
-            providerTitle: '', startupTitles: new Set(), fallbackReady: false,
-            page: title => {
-                watch.providerTitle = providerTitle(title);
-                if (!watch.pageReady) {
-                    watch.pageReady = true;
-                    stopAfter(60);
-                    watch.fallback = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 3000, () => {
-                        watch.fallback = 0;
-                        watch.fallbackReady = true;
-                        checkCandidates();
-                        return GLib.SOURCE_REMOVE;
-                    });
-                }
-                checkCandidates();
-            },
-            title: title => {
-                watch.providerTitle = providerTitle(title);
-                checkCandidates();
-            },
-            startup: title => {
-                watch.startupTitles.add(title ?? '');
-                checkCandidates();
-            }};
-        this._webPlacements.set(provider.id, watch);
-        const matchesTitle = (title, pageTitle) => title === pageTitle ||
-            !!pageTitle && title.startsWith(`${pageTitle} - `);
-        const place = (window, fallback = false) => {
-            const candidate = candidates.get(window);
-            if (!watch.pageReady || !candidate?.mapped || !candidate.early.ready || candidate.placed || !identify(window))
-                return;
-            if (chromium) {
-                const title = window.get_title() ?? '';
-                if ([...watch.startupTitles].some(startup => matchesTitle(title, startup)) ||
-                    !fallback && (!title || !watch.providerTitle || !matchesTitle(title, watch.providerTitle)))
-                    return;
-            }
-            // Reserve synchronously: other watches see this map/title event too,
-            // before the later records the window in the provider map.
-            if (watch.selected && watch.selected !== window)
-                return;
-            watch.selected = window;
-            this._webReservations.add(window);
-            candidate.placed = true;
-            const later = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
-                watch.laters.delete(later);
-                // A remapped window can be unmanaged before this later runs; restacking it
-                // then fails mutter's stack_position assertion.
-                if (this._webPlacements.get(provider.id) !== watch || this._disposed ||
-                    watch.selected !== window || !this._webReservations.has(window) || !candidates.has(window) ||
-                    isHiddenPlayerWindow(window))
-                    return GLib.SOURCE_REMOVE;
-                if (chromium) {
-                    const signal = window.connect('unmanaged', () => {
-                        window.disconnect(signal);
-                        this._chromiumWindows.delete(provider.id);
-                        this._webReservations.delete(window);
-                    });
-                    this._chromiumWindows.set(provider.id, {window, signal, helper, placement: fallback ? 'fallback' : 'title'});
-                }
-                // Geometry was applied independently of page/title readiness.
-                Main.activateWindow(window);
-                for (const callback of watch.mappedCallbacks)
-                    callback();
-                this._stopWebPlacement(provider.id);
-                return GLib.SOURCE_REMOVE;
-            });
-            watch.laters.add(later);
-        };
-        const checkCandidates = () => {
-            // CDP attachment, window creation and map events can arrive in any order.
-            const newest = [...candidates].sort((a, b) => b[1].created - a[1].created);
-            for (const [window] of newest)
-                place(window);
-            if (chromium && !watch.selected && watch.fallbackReady)
-                for (const [window] of newest)
-                    place(window, true);
-        };
-        watch.check = checkCandidates;
-        watch.created = global.display.connect('window-created', (_display, window) => {
-            if (isHiddenPlayerWindow(window))
-                return;
-            const candidate = {created: ++watch.creationSerial, mapped: false, placed: false, signals: []};
-            candidates.set(window, candidate);
-            candidate.early = helper.placementWindows.get(window);
-            if (!candidate.early) {
-                candidate.early = new WebWindowPlacement(window, helper, monitor, placement, () => {
-                    for (const other of this._webPlacements.values())
-                        if (other.helper === helper)
-                            other.check();
-                });
-                candidate.ownsEarly = true;
-                helper.placementWindows.set(window, candidate.early);
-                candidate.early.start();
-            }
-            for (const name of chromium ? ['notify::title'] : ['notify::gtk-application-id', 'notify::title'])
-                candidate.signals.push(window.connect(name, checkCandidates));
-            candidate.signals.push(window.connect('unmanaged', () => {
-                if (candidate.ownsEarly)
-                    candidate.early.stop(true);
-                for (const id of candidate.signals)
-                    window.disconnect(id);
-                candidates.delete(window);
-                if (watch.selected === window) {
-                    this._webReservations.delete(window);
-                    watch.selected = null;
-                }
-            }));
-        });
-        watch.map = global.window_manager.connect('map', (_wm, actor) => {
-            const window = actor.meta_window;
-            const candidate = candidates.get(window);
-            if (candidate) {
-                candidate.mapped = true;
-                candidate.early.map(actor);
-                checkCandidates();
-            }
-        });
-        const stopAfter = seconds => {
-            if (watch.timeout)
-                GLib.source_remove(watch.timeout);
-            watch.timeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, seconds, () => {
-                watch.timeout = 0;
-                this._stopWebPlacement(provider.id);
-                return GLib.SOURCE_REMOVE;
-            });
-        };
-        // Allow helper readiness and the full sign-in wait, then a minute to map.
-        stopAfter(chromium ? 16 * 60 : 60);
-    }
-
-    _stopWebPlacement(provider = null) {
-        if (provider === null) {
-            for (const id of this._webPlacements?.keys() ?? [])
-                this._stopWebPlacement(id);
-            return;
-        }
-        const watch = this._webPlacements?.get(provider);
-        this._webPlacements?.delete(provider);
-        if (!watch)
-            return;
-        // A placed Chromium window keeps its reservation until unmanaged.
-        if (watch.selected && this._chromiumWindows?.get(provider)?.window !== watch.selected)
-            this._webReservations.delete(watch.selected);
-        global.display.disconnect(watch.created);
-        global.window_manager.disconnect(watch.map);
-        if (watch.timeout)
-            GLib.source_remove(watch.timeout);
-        if (watch.fallback)
-            GLib.source_remove(watch.fallback);
-        for (const later of watch.laters)
-            global.compositor.get_laters().remove(later);
-        for (const [window, candidate] of watch.candidates) {
-            if (candidate.ownsEarly) {
-                const successor = [...this._webPlacements.values()].find(other =>
-                    other.helper === watch.helper && other.candidates.get(window)?.early === candidate.early);
-                if (successor)
-                    successor.candidates.get(window).ownsEarly = true;
-                else
-                    candidate.early.stop();
-            }
-            for (const signal of candidate.signals)
-                window.disconnect(signal);
-        }
-    }
-
-    _stopWebHelper(helper = this._webHelper, keep = null) {
-        if (!helper || helper.stopped)
-            return;
-        if (helper === this._localHelper)
-            this._localHelper = null;
-        else if (helper === this._webHelper)
-            this._webHelper = null;
-        try {
-            helper.stopped = true;
-            for (const {request} of helper.requests.values()) {
-                if (request !== keep) {
-                    removeSelections(request.images ?? []);
-                    request._acknowledge?.('web-failed');
-                }
-            }
-            helper.requests.clear();
-            for (const request of helper.retries ?? []) {
-                removeSelections(request.images ?? []);
-                request._acknowledge?.('web-failed');
-            }
-            helper.retries = [];
-            helper.resolveReady?.(false);
-            helper.cancellable.cancel();
-            // Closing stdin lets the Flatpak helper remove any staged drops.
-            if (!helper.exited && !helper.flatpak)
-                helper.process.force_exit();
-            this._closeHelperStreams(helper);
-        } finally {
-            for (const [provider, watch] of this._webPlacements ?? []) {
-                if (watch.helper === helper)
-                    this._stopWebPlacement(provider);
-            }
-            for (const [provider, entry] of this._chromiumWindows ?? []) {
-                if (entry.helper !== helper)
-                    continue;
-                entry.window.disconnect(entry.signal);
-                this._chromiumWindows.delete(provider);
-                this._webReservations.delete(entry.window);
-            }
-        }
+    _launchWeb(request) {
+        const cancelled = request._cancelled;
+        request._cancelled = () => this._disposed || cancelled?.();
+        return this._assistantWindows.launch(request, this._monitor);
     }
 
     destroy() {
+        if (this._dictationField)
+            clearDictationField(this._dictationField);
         this._disposed = true;
+        unregisterGlassProvider(this._glass);
         this._visionStatusCancellable?.cancel();
         this._visionStatusCancellable = null;
         this._setupResume = null;
         this._setupSource?.destroy();
-        for (const finish of this._clipboardReads ?? [])
-            finish(null);
         try {
             this.close(false);
         } finally {
             try {
-                this._stopWebHelper();
-                if (this._localHelper)
-                    this._stopWebHelper(this._localHelper);
+                this._assistantWindowManager?.release(this);
+                this._assistantWindowManager = null;
             } finally {
                 this._stopVision();
             }
@@ -2456,8 +1906,7 @@ export class MagicPointerOverlay {
                             continue;
                         this._classifications.delete(item);
                         item.category = typeof reply.category === 'string' ? reply.category : null;
-                        if (this._chipWait?.item === item)
-                            this._revealChips(item.category);
+                        this._glintActions?.categoryReady(item, item.category);
                         break;
                     }
                 } else if (reply.op === 'segmented' && reply.id === this._visionQuery?.id) {
@@ -2478,7 +1927,7 @@ export class MagicPointerOverlay {
             } catch (error) {
                 this._visionFailed(helper, error.message);
             } finally {
-                this._closeHelperStreams(helper);
+                closeHelperStreams(helper);
             }
         });
     }
@@ -2499,7 +1948,7 @@ export class MagicPointerOverlay {
                         } catch (error) {
                             reject(error);
                         } finally {
-                            this._closeHelperStreams(helper);
+                            closeHelperStreams(helper);
                         }
                     });
             });
@@ -2610,7 +2059,7 @@ export class MagicPointerOverlay {
     }
 
     _stopVision() {
-        this._revealChips();
+        this._glintActions?.visionStopped();
         this._classifications.clear();
         if (this._visionIdleTimeout)
             GLib.source_remove(this._visionIdleTimeout);
@@ -2627,7 +2076,7 @@ export class MagicPointerOverlay {
         helper.cancellable.cancel();
         if (!helper.exited)
             helper.process.force_exit();
-        this._closeHelperStreams(helper);
+        closeHelperStreams(helper);
     }
 
     _startHelper() {
@@ -2659,24 +2108,6 @@ export class MagicPointerOverlay {
         }
     }
 
-    _closeHelperStreams(helper) {
-        if (!helper.stopped)
-            return;
-        for (const [name, busy] of [['input', 'reading'], ['output', 'writing']]) {
-            if (helper[busy] || !helper[name] || name === 'input' && helper.flatpak && !helper.exited)
-                continue;
-            const stream = helper[name];
-            helper[name] = null;
-            stream.close_async(GLib.PRIORITY_DEFAULT, null, (obj, result) => {
-                try {
-                    obj.close_finish(result);
-                } catch (error) {
-                    // The child may have closed its end already.
-                }
-            });
-        }
-    }
-
     _stopHelper() {
         const helper = this._helper;
         if (!helper)
@@ -2689,7 +2120,7 @@ export class MagicPointerOverlay {
         if (this._query?.timeoutId)
             GLib.source_remove(this._query.timeoutId);
         this._query = null;
-        this._closeHelperStreams(helper);
+        closeHelperStreams(helper);
     }
 
     _readHelper(helper) {
@@ -2713,7 +2144,7 @@ export class MagicPointerOverlay {
                 if (this._helper === helper)
                     this._stopHelper();
             } finally {
-                this._closeHelperStreams(helper);
+                closeHelperStreams(helper);
             }
         });
     }
@@ -2750,7 +2181,7 @@ export class MagicPointerOverlay {
                 if (this._helper === helper)
                     this._stopHelper();
             } finally {
-                this._closeHelperStreams(helper);
+                closeHelperStreams(helper);
             }
         });
     }
@@ -2799,7 +2230,12 @@ export class MagicPointerOverlay {
         };
         ++this._serial;
         this._tearingDown = true;
-        step(() => this._cancelChipWait());
+        if (this._dictationField) {
+            step(() => clearDictationField(this._dictationField));
+            this._dictationField = null;
+        }
+        step(() => this._glintActions?.destroy());
+        this._glintActions = null;
         this._classifications.clear();
         if (!keepDraft)
             this._draft = null;
@@ -2949,6 +2385,9 @@ export class MagicPointerOverlay {
         this._sparkleEntrancePending = false;
         this._scrim = this._hover = this._hint = this._prompt = this._card = this._entry = null;
         this._entryScroll = this._promptAbove = null;
+        this._micButton = null;
+        this._dictationKey = null;
+        this._dictating = false;
         this._hintSurface = this._hintContent = null;
         this._energy = this._edges = this._hoverLight = this._hoverEnergy = this._hintEnergy = null;
         this._desktopRect = null;

@@ -60,7 +60,7 @@ export async function compactModeProbe(ext, check, {featureReady, taskbarInputRe
     const {_settings: settings, _features: features} = ext.stateObj;
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const saved = [...['bar-size', 'taskbar-position', 'taskbar-centered', 'taskbar-window-titles', 'taskbar-always-show',
-        'taskbar-enabled', 'app-drawer-enabled', 'phone-enabled'].map(key => [settings, key]),
+        'phone-enabled'].map(key => [settings, key]),
     [desktop, 'text-scaling-factor'], [global.settings, 'favorite-apps']]
         .map(([store, key]) => [store, key, store.get_user_value(key)]);
     const layout = Main.layoutManager;
@@ -209,8 +209,6 @@ export async function compactModeProbe(ext, check, {featureReady, taskbarInputRe
         settings.set_boolean('taskbar-centered', false);
         settings.set_boolean('taskbar-window-titles', false);
         settings.set_boolean('taskbar-always-show', true);
-        settings.set_boolean('taskbar-enabled', true);
-        settings.set_boolean('app-drawer-enabled', true);
         settings.set_boolean('phone-enabled', true);
         settings.set_string('bar-size', 'auto');
         await featureReady(ext, 'taskbar');
@@ -271,12 +269,19 @@ export async function compactModeProbe(ext, check, {featureReady, taskbarInputRe
         await switchWithDrawer('normal', 'normal');
         await until('normal taskbar row settles after the warm-up round', rowSettled);
         await paintFrame();
+        // Each size switch drops the overview built in advance. Both counts need the finished replacement, which holds its own handlers.
+        const desks = await featureReady(ext, 'desks');
+        const overview = desks._overview;
+        const overviewBuilt = () => overview._prebuilt && !overview._prebuildWarmup.pending && !overview._retired.length &&
+            overview._prebuilt.signature === overview._prebuildSignature();
+        await until('overview built in advance before counting handlers', overviewBuilt, undefined, 15000);
         const before = handlerCounts();
         // End where the count started (Normal) so both counts see the same bar sizes.
         for (const [setting, size] of [['compact', 'compact'], ['auto', automatic], ['normal', 'normal']])
             await switchWithDrawer(setting, size);
         await until('normal taskbar row settles before recounting handlers', rowSettled);
         await paintFrame();
+        await until('overview built in advance before recounting handlers', overviewBuilt, undefined, 15000);
         const after = handlerCounts();
         // A leak grows a count. Lazily built menus and tooltips can leave a count lower after a rebuild.
         check('compactMode: size switches add no handlers to the settings and Shell objects',
@@ -494,9 +499,8 @@ export async function compactModeProbe(ext, check, {featureReady, taskbarInputRe
             const setting = settings.get_string('bar-size');
             const size = setting === 'auto' ? automaticSize(monitor().height) : setting;
             const edge = settings.get_string('taskbar-position');
-            if (settings.get_boolean('taskbar-enabled'))
-                await until('restored bar size and edge settle', () => barsMatch(size, edge, desktop.get_double('text-scaling-factor')),
-                    barMetrics);
+            await until('restored bar size and edge settle', () => barsMatch(size, edge, desktop.get_double('text-scaling-factor')),
+                barMetrics);
         }
     }
 }

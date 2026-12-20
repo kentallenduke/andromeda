@@ -1,17 +1,16 @@
 // Probe reporting must not count its own synchronous log writes as Shell stalls.
-import Gio from 'gi://Gio';
+import {probeSource} from './probe-source.mjs';
 
 const assert = (condition, message) => {
     if (!condition)
         throw new Error(message);
 };
-const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
-const source = new TextDecoder().decode(root.resolve_relative_path('tools/probe/probe-ext/extension.js').load_contents(null)[1]);
-const methods = source.slice(source.indexOf('function magicPointerProbeStamp('), source.indexOf('// Rev C: real GPU pixels'));
+const source = probeSource();
+const probeFunction = name => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, 'm'))[0];
+const methods = ['magicPointerProbeStamp', 'magicPointerElapsed', 'magicPointerResponsive', 'magicPointerOpen']
+    .map(probeFunction).join('\n');
 
 {
-    const start = source.indexOf('async function magicPointerPanelBackdrop(');
-    const end = source.indexOf('async function magicPointerPanel(', start);
     let lightInk = false, pendingColor, appliedColor, settled = 0;
     const background = {
         set_string(key, value) {
@@ -27,7 +26,7 @@ const methods = source.slice(source.indexOf('function magicPointerProbeStamp('),
         return predicate();
     };
     const setBackdrop = new Function('Main', 'poll', 'wait',
-        `${source.slice(start, end)} return magicPointerPanelBackdrop;`)({panel}, poll, async () => { settled++; });
+        `${probeFunction('magicPointerPanelBackdrop')} return magicPointerPanelBackdrop;`)({panel}, poll, async () => { settled++; });
     await setBackdrop(background, true);
     assert(appliedColor === '#ffffff' && lightInk && settled === 1, 'wait for the status bar to switch to dark ink');
     await setBackdrop(background, false);
@@ -64,9 +63,8 @@ for (const [shownMs, expected] of [[299, false], [300, true], [380, true], [null
         time = 430; // The probe observes the state after a late main-loop wakeup.
         return predicate();
     };
-    const start = source.indexOf('async function magicPointerWindowHighlight(');
-    const end = source.indexOf('async function magicPointerDesktop(');
-    const run = new Function('GLib', 'poll', `${source.slice(start, end)} return magicPointerWindowHighlight;`)(glib, poll);
+    const run = new Function('GLib', 'poll',
+        `${probeFunction('magicPointerWindowHighlight')} return magicPointerWindowHighlight;`)(glib, poll);
     await run(overlay, (...args) => checks.push(args));
     assert(checks[0][1] && checks[1][1] === expected && checks[1][2].delayMs === shownMs,
         'the hover check measures the show callback, including early highlights and late wakeups');

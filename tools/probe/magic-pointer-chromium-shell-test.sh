@@ -143,15 +143,16 @@ export default class FixtureDesktop extends Extension {
         const overlay = extension?._features?.get('magic-pointer')?._overlay;
         if (!overlay)
             throw new Error('Real magic-pointer overlay is unavailable');
-        if (!this._hooks.some(hook => hook.overlay === overlay)) {
+        const windows = overlay._assistantWindows;
+        if (!this._hooks.some(hook => hook.windows === windows)) {
             // _launchWeb normally follows capture/open. Supply only that prepared
             // hand-off's monitor/scale, without opening the selection UI or vision.
             overlay._monitor = {...Main.layoutManager.primaryMonitor};
             overlay._scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            const read = overlay._readWebHelper;
-            const spawn = overlay._spawnWebHelper;
+            const read = windows._readWebHelper;
+            const spawn = windows._spawnWebHelper;
             const driver = this;
-            overlay._readWebHelper = function (helper) {
+            windows._readWebHelper = function (helper) {
                 if (!driver._helpers.some(entry => entry.helper === helper)) {
                     const id = driver._helpers.length + 1;
                     const input = helper.input;
@@ -167,7 +168,7 @@ export default class FixtureDesktop extends Extension {
                 }
                 return read.call(this, helper);
             };
-            overlay._spawnWebHelper = function (engine, url, placement, scope) {
+            windows._spawnWebHelper = function (engine, url, placement, scope) {
                 // Keep the real _spawnWebHelper/scopedCommand path. Only change the
                 // child environment on its launcher, never this threaded Shell's env.
                 const launch = Gio.SubprocessLauncher.prototype.spawnv;
@@ -206,7 +207,7 @@ export default class FixtureDesktop extends Extension {
                     Gio.SubprocessLauncher.prototype.spawnv = launch;
                 }
             };
-            this._hooks.push({overlay, read, spawn});
+            this._hooks.push({windows, read, spawn});
         }
         return overlay;
     }
@@ -214,6 +215,7 @@ export default class FixtureDesktop extends Extension {
     _snapshot() {
         const ext = Main.extensionManager.lookup(uuid);
         const overlay = ext?.stateObj?._features?.get('magic-pointer')?._overlay;
+        const windows = overlay?._windows;
         const monitor = overlay?._monitor ?? Main.layoutManager.primaryMonitor;
         const area = monitor && global.workspace_manager.get_active_workspace().get_work_area_for_monitor(monitor.index);
         return {time: now(), state: ext?.state, extensionError: ext?.error,
@@ -223,11 +225,12 @@ export default class FixtureDesktop extends Extension {
                 area: rect(global.workspace_manager.get_active_workspace().get_work_area_for_monitor(item.index))})),
             focus: windowId(global.display.focus_window),
             windows: global.display.list_all_windows().map(facts),
-            providers: [...overlay?._chromiumWindows ?? []].map(([provider, entry]) =>
+            providers: [...windows?._chromiumWindows ?? []].map(([provider, entry]) =>
                 ({provider, window: windowId(entry.window), placement: entry.placement})),
             choice: overlay?._settings.get_string('magic-pointer-web-engine'),
-            engine: overlay?._webHelper?.engine, chromiumUnavailable: Boolean(overlay?._chromiumUnavailable),
-            chromiumStartFailures: overlay?._chromiumStartFailures ?? 0,
+            engine: (windows?._helpers.get('chromium') ?? windows?._helpers.get('webkit'))?.engine,
+            chromiumUnavailable: Boolean(windows?._chromiumUnavailable),
+            chromiumStartFailures: windows?._chromiumStartFailures ?? 0,
             lines: this._lines, spawns: this._spawns, moves: this._moves, created: this._created,
             maps: this._maps, frames: this._frames, visibleMoves: this._visibleMoves,
             helpers: this._helpers.map(({id, helper, processPid}) => ({id, processPid, engine: helper.engine,
@@ -256,10 +259,12 @@ export default class FixtureDesktop extends Extension {
                 })});
         } else if (command.action === 'configure') {
             const overlay = this._overlay();
-            overlay._stopWebHelper();
-            overlay._chromiumUnavailable = false;
-            overlay._chromiumStartFailures = 0;
-            overlay._webUnavailable = false;
+            const windows = overlay._assistantWindows;
+            for (const helper of windows._helpers.values())
+                windows._stopWebHelper(helper);
+            windows._chromiumUnavailable = false;
+            windows._chromiumStartFailures = 0;
+            windows._webUnavailable = false;
             this._fixture = command.fixture ?? {};
             // This is Andromeda's own Gio.Settings, backed by the scratch keyfile.
             overlay._settings.set_string('magic-pointer-web-engine', command.engine ?? 'auto');
@@ -335,10 +340,10 @@ export default class FixtureDesktop extends Extension {
         Main.layoutManager.disconnectObject(this);
         for (const [name, original] of this._moveMethods)
             Meta.Window.prototype[name] = original;
-        for (const {overlay, read, spawn, input, finish} of this._hooks) {
-            if (overlay) {
-                overlay._readWebHelper = read;
-                overlay._spawnWebHelper = spawn;
+        for (const {windows, read, spawn, input, finish} of this._hooks) {
+            if (windows) {
+                windows._readWebHelper = read;
+                windows._spawnWebHelper = spawn;
             } else {
                 input.read_line_finish_utf8 = finish;
             }

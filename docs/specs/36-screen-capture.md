@@ -1,6 +1,6 @@
 # 36 — Screen capture
 
-Status: Rev 19 (shelf slides off the screen on dismiss) 2026-11-29. Rev 18 (swipe off the monitor becomes a file drag) 2026-11-26: probed s1667 + s2 PASS, real multi-monitor drag unchecked. Rev 17 (trackpad swipe + wall) merged to master 2026-11-20 (539c4adf), probed at 1.667 (shelf PASS), real trackpad unchecked. Implemented on master through Rev 12; **Rev 13 (selectable text) + Rev 14 (toolbar fade), 2026-11-12**, merged to master (1,410 checks), unprobed and unseen in a real shell.
+Status: Rev 2026-12-16b (Markup before the shot) built on 36-markup for v47; probed at s1, s1667, s2 and Large Text, unseen in a real session. Rev 19 (shelf slides off the screen on dismiss) 2026-11-29. Rev 18 (swipe off the monitor becomes a file drag) 2026-11-26: probed s1667 + s2 PASS, real multi-monitor drag unchecked. Rev 17 (trackpad swipe + wall) merged to master 2026-11-20 (539c4adf), probed at 1.667 (shelf PASS), real trackpad unchecked. Implemented on master through Rev 12; **Rev 13 (selectable text) + Rev 14 (toolbar fade), 2026-11-12**, merged to master (1,410 checks), unprobed and unseen in a real shell.
 Rev 12 merged to master 2026-11-12, unprobed and unseen in a real shell.
 
 **Rev 19 — the shelf slides off the screen when it dismisses (2026-11-29, user request):** "the
@@ -1007,3 +1007,113 @@ old screenshot bar.
   Tab doesn't reach the button: like GNOME's, the capture UI has no Tab navigation, and Glint has its own shortcut. The gap
   isn't mirrored in right-to-left layouts, and the capsule's corners can look off at very large text. The probe assumes that
   Glint and animations are on, and its Text mode case repeats the Screenshot one without Tesseract.
+
+## *Rev 2026-12-16* Window screenshots keep the window's position
+The preview of a window screenshot computed its size and entry from nothing: spreading a `Mtk.Rectangle` gives an empty object, so each
+window save logged CRITICALs about NaN sizes (since 2026-11-12). The four values are now copied by name.
+
+## *Rev 2026-12-16b* Markup before the shot (user picked mockup A)
+Mark up a screenshot while the capture UI is open, then take it. The file, the clipboard, the shelf preview and Edit (Gradia) all get the
+marked picture. Mockup A: https://claude.ai/artifact/JqZXTSQk4MqKUJMt15hd3e. The save path was measured in a spike
+(`spike/36-markup-save-path`, never merged). No settings key: Markup is part of the capture UI.
+
+**Scope.** Pen, arrow, box, redact, four colors, undo. Not included: text, highlighter, blur, moving or resizing a mark, redo, crop.
+Screenshots only: there is no Markup for Record or Text.
+
+### Markup button
+- An `andromeda-capture-toggle` in `_layer`, with radius 18 px on all corners (class `markup`), icon `document-edit-symbolic` 20 px, label and
+  accessible name `Markup`, and a tooltip through `_tooltip()`.
+- It sits 8 px right of the shutter. Place both as one block: pass `{width: shutter.width + 8 * s + markup.width, height: the larger}` to
+  `shutterPlacement` / `windowShutterPlacement` / the screen-mode `clampPosition`. The shutter goes to the block's x, Markup to
+  `x + shutter.width + 8 * s`. Both move with the same ease or jump.
+- Visible exactly when the shutter is placed and Screenshot is the type: not in Text, Record, during an area drag or with no window selected.
+  It also shows when an app asked for the screenshot (`_currentMode === 2`), because that uses the same save path.
+
+### Markup mode (`_markup` true)
+- The toolbar shows, in order: Back, tools, colors, Undo, shutter. Settings, region, type, Glint and Close are hidden. No motion on the
+  swap, as in Text mode. The Markup button and size pill hide, and so does a tooltip that is open. Back, the tools, the colors and Undo have tooltips through
+  `_tooltip()`, hidden during a stroke; the selection border and grips stay as they were.
+- **Back** `andromeda-capture-icon-button`, own glyph 24 px, name `Back to capture modes`.
+- **Tools** group (`andromeda-capture-group markup-tools`, margin-left 8 px): icon-only `andromeda-capture-toggle`s `Pen`, `Arrow`, `Box`, `Redact`, 20 px
+  icons, joined by `_syncGroups()` like the others. Exactly one is checked.
+- **Colors** (margin-left 12 px): four 36x36 px buttons. Inside each, a ring 28x28 px outside (24 px content, 2 px border, radius 14 px, on-surface color when
+  checked, else transparent) with an 18x18 px dot (radius 9 px, 1 px inset border `rgba(128,128,128,0.6)`). `Red` #e53935, `Yellow` #fdd835,
+  `Blue` #1e88e5, `White` #ffffff. While Redact is the tool the colors are insensitive at 0.38 opacity (`dimWhenInsensitive`).
+- **Undo** `andromeda-capture-icon-button` (margin-left 8 px), `edit-undo-symbolic` 20 px, removes the newest mark of the current target; insensitive at 0.38
+  with none. If it had key focus when it became insensitive, focus moves to the checked tool.
+- **Shutter** the stock capture button, moved into the toolbar (margin-left 16 px) as Text mode does, label and name `Take screenshot`.
+- Defaults: Arrow and Red. The last tool and color stay for later captures until the extension is disabled.
+- Icons are new files in `icons/`, 24x24 viewBox, fill `#bebebe`, even-odd:
+  `andromeda-markup-arrow-symbolic` `M7 5h12v12h-2V8.4L6.4 19 5 17.6 15.6 7H7z`;
+  `andromeda-markup-box-symbolic` `M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v12h14V6z`;
+  `andromeda-markup-redact-symbolic` `M3 4h18v2H3zM3 9h18v6H3zM3 18h11v2H3z`;
+  `andromeda-markup-back-symbolic` `M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z`.
+
+### Targets and marks
+- A mark is `{tool, color, points, target}`. `points` are stage coordinates (logical px). `target` is `null` for the frozen screen, shared by
+  Area and Entire screen, or the stock window selector actor for a window.
+- **Region** that can be drawn on: the area selection; the selected monitor; or, for a window, the on-stage box of the selected window's
+  `child.get_first_child()` (transformed position and size), the picture the picker shows.
+- A press has to start inside the region. Later points are clamped to it. What is shown is also clipped to it.
+- Back keeps the marks: they stay visible, clipped to the current region, and are saved whichever shutter takes the shot. What is on
+  screen is what is saved. Marks of another target are hidden, not saved and not undone. They return when that target does.
+- Marks, strokes and the mode are dropped on `closed`, on a new `open`, on `monitors-changed` and on disable. Not at the start of the
+  closing fade, so the bar doesn't change while it fades. Input is ignored during that fade. If a window target is destroyed, its
+  marks are dropped and markup mode ends. Switching to Record or Text by any path ends the mode first; marks stay, hidden.
+- The layer is a stage-sized actor just below `_layer` (where the text layer goes), reactive only in markup mode, so nothing under it gets the
+  pointer. Cursor: crosshair inside the region, default elsewhere.
+
+### Drawing
+- Primary button, pen or one touch sequence; a second touch or button during a stroke is ignored. Grab the stage for the stroke
+  (`global.stage.grab`), and release it on end, cancel, mode exit and disable.
+- While a stroke is in progress the toolbar fades exactly as for a text drag (`textToolbarOpacity`, 48 px margin, 150 ms), so marks can pass under it.
+- Stroke width 4 px, round caps and joins, full opacity. Arrow: shaft plus two wings, each `min(20, 0.6 * length)` px long at 0.5 rad from the shaft.
+  Box: 4 px stroke centered on the dragged rectangle, square corners. Redact: filled black #000000, whatever the color.
+- Pen: a point is added when it is at least 2 px from the last one. The path is smoothed with quadratic curves through the midpoints (as
+  in the mockup) and flattened to segments of about 4 px. A press without motion is a dot.
+- On release drop an arrow shorter than 8 px, and a box or redact with either side under 4 px.
+- **Live actors** must stay cheap at 5K. Box and redact are plain `Clutter.Actor`s with `background_color` (a box is four strips). Pen and
+  arrow are polylines cut greedily from the start into chunks whose padded bounding box is at most 256 px a side, one small `St.DrawingArea`
+  per chunk. Split any longer straight segment. While a pen stroke grows, only chunks that changed are repainted. Never one stage-sized canvas.
+- Whole-px positions and sizes for every live actor.
+
+### Saving
+- `_saveScreenshot` puts `{marks, x, y, scale}` for the current target on its `saving` object before it calls stock, and only if there are marks.
+  Texture px = (stage px - origin) * scale. Frozen screen: origin 0, 0 and `ui._scale`. Window: origin = the region's x, y and scale = the texture width of
+  `windowContent` / the region's width.
+- The existing `composite_to_stream` patch draws them into the texture just before it calls stock. No new stock patch.
+- `lib/captureMarkup.js` holds the GPU drawing (`drawMarks`), from the spike: whole-px solid rectangles for box and redact, redact rounded outward to whole stage px first, as
+  in the live view, then to whole texture px, so the file never shows a pixel the live view covered,
+  one capsule shader for pen and arrow. Pure geometry (smoothing, arrow wings, chunks, clamping, dropping small marks) goes in a separate pure
+  module, `lib/markupGeometry.js`, used by both the live view and the save, so both show the same shape.
+- **If drawing fails, nothing is saved.** The error propagates, stock logs it and stores no file or clipboard picture, and the user sees
+  `Main.notifyError('Screenshot not saved', 'The markup could not be added to it.')`. A redacted picture must never be saved without its redaction.
+
+### Keys
+- `M` (no modifiers) enters markup mode when the Markup button is visible. It is handled in the event filter and the `key-press-event` path that
+  Text mode's `T` uses, and doesn't depend on Tesseract being installed.
+- In markup mode: `Escape` cancels the stroke, else goes Back (a second one closes the UI as today). `Ctrl+Z` undoes. `P`, `A`, `B`, `R` pick the tools.
+  `Return`, `Space` and `Ctrl+C` take the screenshot, except that `Return` and `Space` act on a focused toolbar button. Tab moves the focus. Every arrow key and every
+  other stock capture letter (`S C W V T M`) is swallowed, so the selection can't move under the marks. During a stroke all keys but Escape are swallowed.
+- Entering from the keyboard, or with the Markup button focused, focuses the checked tool. Back returns focus to the Markup button if a toolbar button had it.
+
+### Checks
+- Pure tests in `tools/capture-markup-test.js` for `lib/markupGeometry.js`, wired into the unit test runner.
+- Probe step `captureMarkup` (mode `capture-markup`, `coverage.json` entry covering both new lib files, `features/screenCapture.js` and the new icons): draws each tool
+  with a virtual pointer in an area, the full screen and a window, and checks in the saved PNG that mark pixels are there within 1 px (window 2 px), that the
+  clipboard equals the file, that redact covers every pixel of its rectangle in pure black, that undo, Back, Escape, the key list and the target
+  rules hold, that a throwing `drawMarks` leaves no file, and that disable restores stock. Closing the UI and locking the
+  screen with unsaved marks leaves no marks, grab or moved stock actor behind. Screenshots of the markup bar, light and dark. Scales 1, 1.6666667, 2 and Large Text.
+
+### Known limits
+- A visible pointer is drawn above the marks in the file, below them on screen.
+- Not measured: HDR and rotated monitors. At 5K a save stalls the Shell 80 to 90 ms with or without marks; marks add 3 to 4 ms (measured in the spike; the
+  finished version also copies the texture on the GPU first, and that copy wasn't timed at 5K).
+- A window shot can be off by up to 2 px in the file, because the picker shows windows smaller than they are.
+- If a graphics driver rejects the line shader, pen and arrow marks can be missing from the file. Redact and box don't use that shader.
+- Using a mouse while a stylus is still drawing ends the stylus stroke at its last point. The short mark is visible before the save.
+
+## *Rev 2026-12-16c* A flick dismisses the capture thumbnail
+- `Clutter.PanGesture.get_velocity_abs()` returns a `Graphene.Vec2`, which has no `.x` in GJS. The thumbnail's release speed was `undefined`, so a flick shorter
+  than 80 dp sprang back, and a longer swipe got a dismissal that never finished. It now reads `get_x()`, in px/ms like stock's swipe tracker.
+- `tools/screen-capture-test.js` mocks the vector the way GJS returns it.

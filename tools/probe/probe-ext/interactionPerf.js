@@ -710,7 +710,7 @@ function scenarioRunner({ext, only, reps, settleMs, wait, requireSoon, log, chec
     };
 }
 
-export async function interactionPerf(ext, check, {out, wait, poll, log, featureReady, probeScale, windowMotionDone}) {
+export async function interactionPerf(ext, check, {out, wait, poll, log, featureReady, probeScale, windowMotionDone, bouncerKeyboardDevice}) {
     check('interaction-perf: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     const desks = positiveInt('PERF_DESKS', 3);
     const per = positiveInt('PERF_WINDOWS', 4);
@@ -747,7 +747,7 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
     const pseudoCounts = GLib.getenv('PERF_PSEUDO_COUNT') === '1' ? {} : null;
     const manager = global.workspace_manager;
     const seat = global.stage.context.get_backend().get_default_seat();
-    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const keyboard = bouncerKeyboardDevice();
     const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const monitor = Main.layoutManager.primaryMonitor;
     const center = [Math.round(monitor.x + monitor.width / 2), Math.round(monitor.y + monitor.height / 2)];
@@ -782,7 +782,6 @@ export async function interactionPerf(ext, check, {out, wait, poll, log, feature
         if (ext) {
             const settings = ext.stateObj._settings;
             settings.set_boolean('taskbar-always-show', true);
-            settings.set_boolean('app-drawer-enabled', true);
             if (GLib.getenv('PERF_LIGHT_OVERVIEW') === '1')
                 settings.set_boolean('dynamic-color-light-overview', true);
             await featureReady(ext, 'app-drawer').catch(error => log(`interaction-perf: drawer setup ${error.message}`));

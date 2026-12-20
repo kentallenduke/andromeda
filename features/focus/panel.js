@@ -365,12 +365,33 @@ class FocusPanel extends St.BoxLayout {
         }
         // The panel can map before the label the scheduler checks.
         this._countdown.connectObject('notify::mapped', () => focus.viewVisibilityChanged(), this);
+        this._mapSync = 0;
+        this.connect('notify::mapped', () => {
+            this._cancelMapSync();
+            if (!this.mapped)
+                return;
+            // Mapping can happen during allocation. Apply the current state before paint.
+            this._mapSync = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                this._mapSync = 0;
+                focus.syncMappedView(this);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
         this.connect('destroy', () => {
+            this._cancelMapSync();
+            this._countdown.disconnectObject(this);
             focus.removeView(this);
             if (this._entry && this._entry.clutter_text.has_key_focus())
                 global.stage.set_key_focus(null);
         });
         focus.addView(this);
+    }
+
+    _cancelMapSync() {
+        if (this._mapSync) {
+            global.compositor.get_laters().remove(this._mapSync);
+            this._mapSync = 0;
+        }
     }
 
     countdownVisible() { return this._countdown.mapped; }

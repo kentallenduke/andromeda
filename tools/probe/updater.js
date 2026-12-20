@@ -90,7 +90,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
                 widths.push(current.container.allocation.get_width());
         });
         put('available');
-        const arrived = await poll(() => ready('Update'), 3000);
+        const arrived = await poll(() => ready('Update Andromeda'), 3000);
         global.stage.disconnect(arrivalId);
         arrivalId = 0;
         check('updater: available chip arrives', arrived);
@@ -107,7 +107,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
             slots.includes(chip().container));
 
         const phases = [
-            ['available', 0, 'Update', 'Update available', "What's New|Later|Update",
+            ['available', 0, 'Update Andromeda', 'Update available', "What's New|Later|Update",
                 '7 changes: Smooth wheel scrolling in the app drawer, and 6 more.', 'available'],
             ['downloading', 4, 'Updating 4%', 'Updating Andromeda', 'Details|Cancel', 'Downloading'],
             ['building', 62, 'Updating 62%', 'Updating Andromeda', 'Details|Cancel',
@@ -173,7 +173,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
         check('updater: a new failed attempt restores the failure chip',
             await poll(() => ready('Update failed'), 3000) && closed());
         put('available');
-        if (!await poll(() => ready('Update')))
+        if (!await poll(() => ready('Update Andromeda')))
             throw new Error('Update chip missing before outside click and Later checks');
         await clickActor(chip());
         if (!await poll(shown))
@@ -190,7 +190,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
             await poll(() => !chip() && closed()) && settings.get_string('update-later') === target);
 
         put('available', 0, {target: 'c'.repeat(40)});
-        if (!await poll(() => ready('Update'), 3000))
+        if (!await poll(() => ready('Update Andromeda'), 3000))
             throw new Error('New target did not restore the Update chip');
         child = Gio.Subprocess.new(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`,
             'org.gnome.AndromedaUpdaterProbe'], Gio.SubprocessFlags.NONE);
@@ -212,7 +212,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
             await poll(() => Main.layoutManager.primaryMonitor.inFullscreen && !chip() && closed(), 3000));
         window.unmake_fullscreen();
         check('updater: exiting fullscreen restores only the chip',
-            await poll(() => !Main.layoutManager.primaryMonitor.inFullscreen && ready('Update'), 3000) && closed());
+            await poll(() => !Main.layoutManager.primaryMonitor.inFullscreen && ready('Update Andromeda'), 3000) && closed());
     } finally {
         if (arrivalId)
             global.stage.disconnect(arrivalId);

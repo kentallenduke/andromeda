@@ -1,3 +1,4 @@
+import {probeSource} from './probe-source.mjs';
 import Gio from 'gi://Gio';
 
 import {isDisposed} from '../lib/a11y.js';
@@ -117,9 +118,8 @@ assertShiftOn();
 feature.disable();
 assert(keyboard._setActiveLevel === original, 'disable restores the method with a disposed keyboard');
 
-const probeFile = root.resolve_relative_path('tools/probe/probe-ext/extension.js');
-const probeSource = new TextDecoder().decode(probeFile.load_contents(null)[1]);
-const probeBody = probeSource.match(/^async function screenKeyboardTheme\([\s\S]*?^}/m)[0]
+const probe = probeSource();
+const probeBody = probe.match(/^async function screenKeyboardTheme\([\s\S]*?^}/m)[0]
     .replace(/^    const \{buildScheme\} = await import\(.*\);\n/m, '');
 const makeProbe = new Function('GLib', 'St', 'global', 'Main', 'Gio', 'getIBusManager', 'featureReady', 'motionPreferenceSettled',
     'mode', 'probeDesktop', 'paintFrame', 'poll', 'probeScale', `${probeBody}\nreturn screenKeyboardTheme;`);

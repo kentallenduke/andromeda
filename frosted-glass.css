@@ -3,6 +3,7 @@
 /* Gray text gets stronger on glass, as glassInkRule() does in features/dynamicColor.js. The static classes are only
    there while Dynamic Color is off. Gray #C4C4C4 or #474747 is mixed 70% toward the text color. */
 .andromeda-static-dark .andromeda-glass .chromeos-calendar-secondary,
+.andromeda-static-dark .andromeda-glass .andromeda-agents-secondary,
 .andromeda-static-dark .andromeda-glass .calendar-day-heading,
 .andromeda-static-dark .andromeda-glass .calendar-week-number,
 .andromeda-static-dark .andromeda-glass .calendar-day.calendar-weekend,
@@ -51,7 +52,29 @@
 .andromeda-static-dark .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-ipa,
 .andromeda-static-dark .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-number,
 .andromeda-static-dark .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-example,
-.andromeda-static-dark .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-footer { color: #DADADA; }
+.andromeda-static-dark .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-footer,
+.andromeda-static-dark .andromeda-glass .andromeda-phone-subline,
+.andromeda-static-dark .andromeda-glass .andromeda-phone-status,
+.andromeda-static-dark .andromeda-glass .andromeda-phone-searching,
+.andromeda-static-dark .andromeda-glass .andromeda-phone-waiting,
+.andromeda-static-dark .andromeda-glass .andromeda-phone-note,
+.andromeda-static-dark .andromeda-glass .andromeda-phone-section-row .andromeda-phone-spinner { color: #DADADA; }
+/* Without Dynamic Color, Drop-in is light in both variants. Selected tabs and rows keep their own text color. */
+.andromeda-static-dark .andromeda-glass .quick-insert-section,
+.andromeda-static-dark .andromeda-glass .quick-insert-subtitle,
+.andromeda-static-dark .andromeda-glass .quick-insert-entry StLabel,
+.andromeda-static-dark .andromeda-glass .quick-insert-search-icon,
+.andromeda-static-dark .andromeda-glass .quick-insert-category-tab,
+.andromeda-static-dark .andromeda-glass .quick-insert-tab,
+.andromeda-static-dark .andromeda-glass .quick-insert-footer,
+.andromeda-static-dark .andromeda-glass .quick-insert-badge,
+.andromeda-static-dark .andromeda-glass .quick-insert-rewrite-preview,
+.andromeda-static-dark .andromeda-glass .quick-insert-snippet-entry StLabel,
+.andromeda-static-dark .andromeda-glass .quick-insert-snippet-error { color: #2B2B2B; }
+.andromeda-static-dark .andromeda-glass .quick-insert-category-tab.selected,
+.andromeda-static-dark .andromeda-glass .quick-insert-category-tab:checked { color: #ffffff; }
+.andromeda-static-dark .andromeda-glass .quick-insert-tab.selected { color: #536524; }
+.andromeda-static-dark .andromeda-glass .quick-insert-row.selected .quick-insert-subtitle { color: rgba(255, 255, 255, 0.8); }
 .andromeda-static-dark .andromeda-glass .chromeos-tote-download-status.chromeos-tote-download-error { color: #F2B8B5; }
 .andromeda-static-dark .andromeda-glass .calendar-day.calendar-weekend:selected,
 .andromeda-static-dark .andromeda-glass .calendar-day.calendar-other-month:selected { color: #E8DEF8; }
@@ -59,6 +82,7 @@
 .andromeda-static-dark .andromeda-glass .calendar .calendar-day.calendar-today:selected { color: -st-accent-fg-color; }
 .andromeda-static-dark .andromeda-unified-menu.axb35-power-menu.andromeda-glass .axb35-power-mode.axb35-power-mode-active .axb35-power-muted { color: st-transparentize(-st-accent-fg-color, 0.15); }
 .andromeda-static-light .andromeda-glass .chromeos-calendar-secondary,
+.andromeda-static-light .andromeda-glass .andromeda-agents-secondary,
 .andromeda-static-light .andromeda-glass .calendar-day-heading,
 .andromeda-static-light .andromeda-glass .calendar-week-number,
 .andromeda-static-light .andromeda-glass .calendar-day.calendar-weekend,
@@ -107,10 +131,93 @@
 .andromeda-static-light .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-ipa,
 .andromeda-static-light .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-number,
 .andromeda-static-light .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-example,
-.andromeda-static-light .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-footer { color: #2B2B2B; }
+.andromeda-static-light .andromeda-app-drawer.andromeda-glass .andromeda-drawer-dictionary-footer,
+.andromeda-static-light .andromeda-glass .andromeda-phone-subline,
+.andromeda-static-light .andromeda-glass .andromeda-phone-status,
+.andromeda-static-light .andromeda-glass .andromeda-phone-searching,
+.andromeda-static-light .andromeda-glass .andromeda-phone-waiting,
+.andromeda-static-light .andromeda-glass .andromeda-phone-note,
+.andromeda-static-light .andromeda-glass .andromeda-phone-section-row .andromeda-phone-spinner { color: #2B2B2B; }
+.andromeda-static-light .andromeda-glass .quick-insert-section,
+.andromeda-static-light .andromeda-glass .quick-insert-subtitle,
+.andromeda-static-light .andromeda-glass .quick-insert-entry StLabel,
+.andromeda-static-light .andromeda-glass .quick-insert-search-icon,
+.andromeda-static-light .andromeda-glass .quick-insert-category-tab,
+.andromeda-static-light .andromeda-glass .quick-insert-tab,
+.andromeda-static-light .andromeda-glass .quick-insert-footer,
+.andromeda-static-light .andromeda-glass .quick-insert-badge,
+.andromeda-static-light .andromeda-glass .quick-insert-rewrite-preview,
+.andromeda-static-light .andromeda-glass .quick-insert-snippet-entry StLabel,
+.andromeda-static-light .andromeda-glass .quick-insert-snippet-error { color: #2B2B2B; }
+.andromeda-static-light .andromeda-glass .quick-insert-category-tab.selected,
+.andromeda-static-light .andromeda-glass .quick-insert-category-tab:checked { color: #ffffff; }
+.andromeda-static-light .andromeda-glass .quick-insert-tab.selected { color: #536524; }
+.andromeda-static-light .andromeda-glass .quick-insert-row.selected .quick-insert-subtitle { color: rgba(255, 255, 255, 0.8); }
 .andromeda-static-light .andromeda-glass .chromeos-tote-download-status.chromeos-tote-download-error { color: #B3261E; }
 .andromeda-static-light .andromeda-glass .calendar-day.calendar-weekend:selected,
 .andromeda-static-light .andromeda-glass .calendar-day.calendar-other-month:selected { color: #1D192B; }
 .andromeda-static-light .andromeda-glass .calendar .calendar-day.calendar-today,
 .andromeda-static-light .andromeda-glass .calendar .calendar-day.calendar-today:selected { color: -st-accent-fg-color; }
 .andromeda-static-light .andromeda-unified-menu.axb35-power-menu.andromeda-glass .axb35-power-mode.axb35-power-mode-active .axb35-power-muted { color: st-transparentize(-st-accent-fg-color, 0.15); }
+
+/* Rows and arrow buttons get a wash on glass, as in desktopIconRules(). The doubled classes outrank the solid row
+   colors in stylesheet.css. The window menu's selected buttons keep their accent. */
+.andromeda-static-dark .andromeda-desktop-rev2 .andromeda-glass-ink .andromeda-desktop-rev2-row:hover,
+.andromeda-static-dark .andromeda-desktop-rev2.andromeda-desktop-keyfocus .andromeda-glass-ink .andromeda-desktop-rev2-row:focus,
+.andromeda-static-dark .andromeda-taskbar-app-menu .andromeda-glass-ink .popup-menu-item.andromeda-desktop-menu-card:hover,
+.andromeda-static-dark .andromeda-taskbar-app-menu.andromeda-desktop-keyfocus .andromeda-glass-ink .popup-menu-item.andromeda-desktop-menu-card:focus,
+.andromeda-static-dark .andromeda-glass-ink .andromeda-desktop-expand,
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-row:hover,
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu.andromeda-window-keyfocus .andromeda-glass .andromeda-window-row:focus,
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-button:hover,
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu.andromeda-window-keyfocus .andromeda-glass .andromeda-window-button:focus { background-color: rgba(255, 255, 255, 0.10); }
+.andromeda-static-dark .andromeda-desktop-rev2 .andromeda-glass-ink .andromeda-desktop-rev2-row.andromeda-desktop-rev2-row:active,
+.andromeda-static-dark .andromeda-taskbar-app-menu .andromeda-glass-ink .popup-menu-item.andromeda-desktop-menu-card.andromeda-desktop-menu-card:active,
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-row.andromeda-window-row:active,
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-button.andromeda-window-button:active { background-color: rgba(255, 255, 255, 0.16); }
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-button.andromeda-window-button.selected:hover,
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu.andromeda-window-keyfocus .andromeda-glass .andromeda-window-button.andromeda-window-button.selected:focus { background-color: #c4aff4; }
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-button.andromeda-window-button.selected:active,
+.andromeda-static-dark .andromeda-window-menu.andromeda-window-menu.andromeda-window-keyfocus .andromeda-glass .andromeda-window-button.andromeda-window-button.selected:active:focus { background-color: #bea9ee; }
+.andromeda-static-light .andromeda-desktop-rev2 .andromeda-glass-ink .andromeda-desktop-rev2-row:hover,
+.andromeda-static-light .andromeda-desktop-rev2.andromeda-desktop-keyfocus .andromeda-glass-ink .andromeda-desktop-rev2-row:focus,
+.andromeda-static-light .andromeda-taskbar-app-menu .andromeda-glass-ink .popup-menu-item.andromeda-desktop-menu-card:hover,
+.andromeda-static-light .andromeda-taskbar-app-menu.andromeda-desktop-keyfocus .andromeda-glass-ink .popup-menu-item.andromeda-desktop-menu-card:focus,
+.andromeda-static-light .andromeda-glass-ink .andromeda-desktop-expand,
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-row:hover,
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu.andromeda-window-keyfocus .andromeda-glass .andromeda-window-row:focus,
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-button:hover,
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu.andromeda-window-keyfocus .andromeda-glass .andromeda-window-button:focus { background-color: rgba(0, 0, 0, 0.08); }
+.andromeda-static-light .andromeda-desktop-rev2 .andromeda-glass-ink .andromeda-desktop-rev2-row.andromeda-desktop-rev2-row:active,
+.andromeda-static-light .andromeda-taskbar-app-menu .andromeda-glass-ink .popup-menu-item.andromeda-desktop-menu-card.andromeda-desktop-menu-card:active,
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-row.andromeda-window-row:active,
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-button.andromeda-window-button:active { background-color: rgba(0, 0, 0, 0.12); }
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-button.andromeda-window-button.selected:hover,
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu.andromeda-window-keyfocus .andromeda-glass .andromeda-window-button.andromeda-window-button.selected:focus { background-color: #735eab; }
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu .andromeda-glass .andromeda-window-button.andromeda-window-button.selected:active,
+.andromeda-static-light .andromeda-window-menu.andromeda-window-menu.andromeda-window-keyfocus .andromeda-glass .andromeda-window-button.andromeda-window-button.selected:active:focus { background-color: #7965af; }
+
+/* Without Dynamic Color, Glint is light in both variants; only its setup card has a dark look. */
+.andromeda-static-dark .andromeda-glass .andromeda-magic-actions,
+.andromeda-static-dark .andromeda-glass .andromeda-magic-entry .hint-text,
+.andromeda-static-dark .andromeda-magic-setup.andromeda-glass .andromeda-magic-setup-body,
+.andromeda-static-dark .andromeda-magic-setup.andromeda-glass .andromeda-magic-setup-note,
+.andromeda-static-dark .andromeda-magic-setup.andromeda-glass .andromeda-magic-setup-adjust { color: #282920; }
+.andromeda-static-dark .andromeda-glass .andromeda-magic-add-tile { color: #36372f; }
+.andromeda-static-dark .andromeda-magic-setup.andromeda-magic-setup-dark.andromeda-glass .andromeda-magic-setup-body,
+.andromeda-static-dark .andromeda-magic-setup.andromeda-magic-setup-dark.andromeda-glass .andromeda-magic-setup-note,
+.andromeda-static-dark .andromeda-magic-setup.andromeda-magic-setup-dark.andromeda-glass .andromeda-magic-setup-adjust { color: #dbdbca; }
+.andromeda-static-dark .andromeda-magic-setup.andromeda-magic-setup.andromeda-glass .andromeda-magic-setup-settings .andromeda-magic-setup-body { color: inherit; }
+.andromeda-static-light .andromeda-glass .andromeda-magic-actions,
+.andromeda-static-light .andromeda-glass .andromeda-magic-entry .hint-text,
+.andromeda-static-light .andromeda-magic-setup.andromeda-glass .andromeda-magic-setup-body,
+.andromeda-static-light .andromeda-magic-setup.andromeda-glass .andromeda-magic-setup-note,
+.andromeda-static-light .andromeda-magic-setup.andromeda-glass .andromeda-magic-setup-adjust { color: #282920; }
+.andromeda-static-light .andromeda-glass .andromeda-magic-add-tile { color: #36372f; }
+.andromeda-static-light .andromeda-magic-setup.andromeda-magic-setup-dark.andromeda-glass .andromeda-magic-setup-body,
+.andromeda-static-light .andromeda-magic-setup.andromeda-magic-setup-dark.andromeda-glass .andromeda-magic-setup-note,
+.andromeda-static-light .andromeda-magic-setup.andromeda-magic-setup-dark.andromeda-glass .andromeda-magic-setup-adjust { color: #dbdbca; }
+.andromeda-static-light .andromeda-magic-setup.andromeda-magic-setup.andromeda-glass .andromeda-magic-setup-settings .andromeda-magic-setup-body { color: inherit; }
+
+/* Without Dynamic Color, the lock screen's cards are dark in both variants: #C4C6D0 mixed toward #E2E2E9. */
+.unlock-dialog .unlock-dialog-notifications-container .andromeda-lock-notification.andromeda-glass .andromeda-notification-meta { color: #D9DAE2; }

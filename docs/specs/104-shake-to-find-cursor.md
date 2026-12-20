@@ -29,6 +29,77 @@ Lightbox, a popup) or existing chrome raised during it (the volume OSD) would ot
 queue the per-frame later, which raises the copy if it isn't the last child. Never restack
 from the signal itself (it can fire inside another actor's map).
 
+## Rev 3 (2026-12-17, for v52): sharp at every size
+
+**User request:** the enlarged pointer is blurry; make it sharp. The copy stretched the sprite on screen (24 or 48 px) to
+as much as 200 physical px. Mutter doesn't say which shape that sprite is, but its pixels do: find it among the cursor
+theme's own images and draw the theme's larger image of the same cursor instead.
+
+**Measured first** (`PROBE_STEPS=cursorMatch`, scales 1, 1.667 and 2, cursor size 24):
+- Andromeda theme: 14 Shell shapes plus the text and hand cursors of a GTK 4 and a GTK 3 app all match with a channel
+  difference of **0**. The nearest wrong cursor differs by 148 or more of 255.
+- `Shell.Screenshot.composite_to_stream()` returns the sprite as a pixbuf in about 1.5 to 3 ms, 46 ms at worst, without
+  blocking; issuing it takes under 1 ms. Comparing every candidate takes at most about 3.5 ms. Reading and uploading the
+  192 px image takes under 1 ms. Reading the headers of all 24 files takes 4 ms warm, 32 ms cold.
+- Adwaita: Mutter draws it at sizes no file in its `cursors/` has (32, 53 and 64 px), so nothing matches.
+
+### Behavior
+- Trigger, growth to 5x, hold, shrink, placement, clipping and the 1x size stay exactly as in Rev 2.
+- The copy starts with today's stretched sprite. When the match arrives, only its texture changes, at whatever scale the
+  growth has reached. No fade, and the actor's size, pivot and translation don't change.
+- No match: today's stretched copy, silently. This is the case for Adwaita, cursors an app draws itself, and any sprite
+  without a pixel match.
+- Animated cursors (a file with more than one image at the matched nominal size: wait, progress) keep today's copy.
+
+### `lib/xcursor.js` (pure: no Shell, St or Clutter imports; unit tested with byte arrays)
+- `async readXcursor(read, size)`: `read(offset, length)` resolves to a `Uint8Array`, `size` is the file size. Returns
+  `[{nominal, width, height, hotX, hotY, offset}]`, `offset` being the first pixel byte. It reads only the file header, the entry
+  table and each image's 36-byte header, never pixels. Little endian. File header: magic `0x72756358` at 0, header size at 4,
+  entry count at 12. Entries are 12 bytes: type, nominal size, position. Image type `0xfffd0002`. In the chunk: width +16,
+  height +20, hotspot +24 and +28, pixels +36 (premultiplied BGRA, `width * 4` per row).
+- A nominal size that occurs more than once is animated and is left out.
+- It returns `[]` for a wrong magic, more than 4096 entries or truncated data, and skips an image whose side is 0 or over
+  512 or whose pixels run past the end of the file.
+- `spriteMatches(sprite, pixels)` compares a straight RGBA sprite `{pixels, rowstride, width, height}` with premultiplied BGRA
+  bytes. It premultiplies with `Math.round(channel * alpha / 255)` and returns false at the first channel that differs by
+  more than **2**.
+- `largerImage(images, matched, wantedPx)` returns the smallest image of the same file with `width >= wantedPx`, else its
+  largest; null when the result is no wider than the match.
+
+### `features/cursorShake.js`
+- **Index:** in `enable()` and on `changed::cursor-theme` of `org.gnome.desktop.interface`, read the theme's
+  cursor files with async Gio calls, one file at a time, at `GLib.PRIORITY_LOW`. Keep only the parsed headers and the path,
+  not the pixels. Files are read by range, never whole: the two themes are 29 MB. Skip symlinks to other names. A `Gio.Cancellable` ends it on a theme change and in `disable()`.
+- **Theme directories:** `cursors/` under `<base>/<theme>`, bases in order `$XDG_DATA_HOME/icons`, `~/.icons`, `icons` in each
+  system data dir. The first base that has a given file name wins. Then the themes in `Inherits` of `index.theme`,
+  depth first, each theme once.
+- **Match:** after each `_updateSprite()` while the effect runs, call `composite_to_stream(texture, 0, 0, -1, -1, 1, null, 0,
+  0, 1, stream)` (stock `ui/screenshot.js` already promisified it), then `steal_as_bytes()` on the stream, or `features/screenCapture.js` keeps it. Candidates have the sprite's width and height and a hotspot
+  within 1 px of `get_hot()`. Take the first that matches.
+- **Wanted size:** `cursor-size * 5 * view scale`, in physical px (120, 200 and 240 at scale 1, 1.667 and 2).
+- **Texture:** `St.ImageContent.set_bytes(..., Cogl.PixelFormat.BGRA_8888_PRE, width, height, width * 4)`, then its
+  `get_texture()` through the existing `CursorSpriteContent`. Keep the last match (path and nominal size) with its texture, so
+  shaking the same cursor again doesn't read it again. Drop it in `disable()` and on a theme change.
+- **Stale results:** a counter raised by each sprite change and by `stop()`. A result with an old counter is dropped, and never
+  touches the actor after `stop()` or `disable()`. An error in the match is logged once per enable and leaves today's copy.
+
+### Testing
+- `tools/xcursor-test.js`: a valid file, wrong magic, truncated table, oversized side, pixels past the end, a difference of 2
+  (match) and 3 (no match), translucent pixels, the size choice including "largest is smaller than wanted", animated files.
+- Probe `cursorMatch` stays as the check that the theme still matches pixel for pixel. Probe `cursorShake` gains: 500 ms into a
+  sustained shake over the client the copy's texture is the theme's larger image (128 px at scale 1, 192 at 1.667 and 2), and its actor size is still `cursor-size`;
+  with Adwaita it is the sprite itself; a shape change mid-effect ends on the new shape's image; `stop()` right after the
+  trigger leaves no texture behind. Scales 1, 1.6666667 and 2.
+- Live (after signing out and in): shake over the desktop, a GTK app, Chrome and Firefox (neither is measured yet).
+
+### Known limits
+- At 2x the copy wants 240 px and the theme stops at 192, so it is very slightly soft at full size.
+- The wait and progress spinners and Adwaita's cursors stay soft.
+- A cursor theme updated on disk in the few ms between matching and reading the larger image can show a wrong image for
+  that one shake. The index is rebuilt on a theme change or the next sign-in.
+- The pivot stays the small sprite's hotspot. The theme rounds hotspots per size (up to 2.5 px apart at 5x), but the artwork
+  itself moves by at most about 0.5 px in the swap (measured), so moving it to the larger image's hotspot would add a jump.
+
 ## Behavior
 
 - **Trigger:** the same wiggle gesture Glint uses (`lib/wiggleDetector.js`), at fixed level 2 (Medium:
@@ -164,8 +235,6 @@ user had.
 
 ## Not in scope
 - Another visibility inhibitor added during the ~1 s effect (e.g. the session-exit shield) isn't detected because Mutter 51 only exposes the combined visibility.
-- Crisp re-rendering at the larger size: Mutter doesn't tell the Shell which shape a client asked for,
-  so the copy scales the current sprite (slightly soft at 3x, like the stock Magnifier).
 - A client's square cursor sprite with a reported scale of 1 and a side larger than `cursor-size` is
   treated as a theme cursor and starts at `cursor-size`. Mutter 51 doesn't expose the rendered cursor rect.
 - A click over a Wayland client whose press and release both fall between pointer samples doesn't

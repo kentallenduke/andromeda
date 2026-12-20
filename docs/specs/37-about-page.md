@@ -931,3 +931,119 @@ muted volume sliders and the Sound page drags (spec 01); brightness keys for DDC
 nothing playing (spec 04 Rev 5); on-screen display motion, names for touchpad, rotation lock and eject, and a keyboard's Do Not
 Disturb key (spec 137).
 **Checks:** unit suite, lint, and targeted probes per branch and again on the merged code. The full sweep is still owed.
+
+## *Rev 56* nightly-12162026, version 47 (user request 2026-12-16: everything open goes in this version)
+**metadata.json:** `"version": 47` (and `Release: 47` in `packaging/andromeda.spec`), `"version-name": "nightly-12162026"`.
+**In:** dictation in Glint and the thin selection ring (spec 13 Rev AZ, BA); Dictation languages (spec 103); glass on Quick Insert, Phone Link,
+the desk switch pop-up, window previews and the lock screen, row washes, and the taskbar's fade to solid (spec 136); file search through the
+LocalSearch index (spec 18); the empty Stash button (spec 08); the app drawer on a desk switch (spec 10); no small lock screen clock (spec 115);
+the phone notification stack on glass (spec 39); unmuting without a gray flash (spec 137); window screenshot previews (spec 36).
+Markup before the screenshot: pen, arrow, box and redact (spec 36).
+**Not announced:** the Firefox tint (spec 107) stays off until Mozilla has signed add-on 1.0.4.
+
+## *Rev 57* nightly-12162026-2, version 48 (user request 2026-12-16: the coordinator collects everything open)
+Dev only. **metadata.json:** `"version": 48` (and `Release: 48` in `packaging/andromeda.spec`), `"version-name": "nightly-12162026-2"`.
+**In:** frosted glass on Glint's hint, prompt, chips and setup card (spec 136 Rev 4) and a thicker selection ring (spec 13 Rev BB); Google Drive
+in Files removed, with a cleanup for version 47 setups (spec 138 in the specs README); Install a widget tiles in the wallpaper colors (spec 51);
+Magic Lamp as the default minimize effect (spec 134 Rev 1); the Do Not Disturb pill for custom shortcuts (spec 137 Rev 2);
+badge shapes and two empty states for Up next (spec 32 Rev 43, 44).
+**Kept from spec 138:** Files probes Unix mounts in a thread, so a stalled network disk doesn't freeze its window, and rclone mounts show under Network.
+**Tools:** the full sweep lets waiting probes go first.
+
+## *Rev 58* nightly-12162026-3, version 49 (user request 2026-12-16: everything open goes in, and it waits for the AI features and Mira)
+Dev only, released without a full sweep (user, 2026-12-16: "skip full sweep"). **metadata.json:** `"version": 49` (and `Release: 49` in `packaging/andromeda.spec`), `"version-name": "nightly-12162026-3"`.
+**In:** Glint actions (spec 139); the Add-ons page and the Agents add-on (spec 140) with desktop access, off by default (spec 141); gray Glint for every
+assistant (spec 13 Rev BC); the app drawer: closes with its motion on a swipe up, flings by touch, no handle, GNOME's app grid emptied, drawer and taskbar
+always on (spec 10, the last Revs); GNOME's animation as a third minimize effect (spec 134 Rev 2); banners keep their glass while they expand
+(spec 136 Rev 5); a flick dismisses the screenshot thumbnail (spec 36).
+Mira Assistant, the voice and text add-on, off until added (spec 142).
+**New keys:** `addon-voice`, `voice-shortcut`, `voice-shortcut-taken`, `voice-ask`.
+**Settings:** `app-drawer-enabled` and `taskbar-enabled` stay in the schema, unused, so a Shell still running version 48 can't abort on a missing key.
+
+## *Rev 59* nightly-12172026, version 50 (user request 2026-12-16: every session goes in, nothing waits for version 51)
+Dev only, released without a full sweep (coordinator, at the user's request to decide it: the steps that never ran for version 49 were run by range instead,
+all but `overviewExitShift`). **metadata.json:** `"version": 50` (and `Release: 50` in `packaging/andromeda.spec`), `"version-name": "nightly-12172026"`.
+**In:** Mira (spec 142): growing field and top bar menu (phase 5), her own assistant with a model on the computer by default (6) and the memory guard (6b),
+speech as a separate download (7), spoken replies (8), several steps (9), finding files and moving them to the Trash (10), background jobs (11), second
+opinions (12), the light from the mockups (13). The Agents popup, dialog and settings from the mockups (spec 140 Revs 2 and 3, spec 141 Rev 2).
+**New keys:** `voice-speak`, `voice-assistant`, `voice-local-model`, `voice-plan`, `voice-planner`, `voice-search`, `voice-search-folders`,
+`voice-second-opinion`, `voice-second-opinion-chatgpt`, `voice-jobs`, `voice-jobs-daily`.
+**Before a public release:** planning with the 4B model gets 62 to 63 of 80 right (limit 64); second opinions and jobs stay hidden in public builds.
+
+## *Rev 60* nightly-12172026-2, version 51 (user request 2026-12-16: performance and memory)
+Dev only, released without a full sweep: the change set is small, and the steps of every changed feature ran by range at scales 1.667 and 2 and with Large
+Text. **metadata.json:** `"version": 51` (and `Release: 51` in `packaging/andromeda.spec`), `"version-name": "nightly-12172026-2"`.
+**In:** spec 23, "Version 51", rounds one and two: the overview keeps its previews when a swipe begins, only the live theme stays loaded, the Quick
+Settings Edit page is built on the first press, closed clipboard menus keep no rows. **New keys:** none.
+
+## *Rev 61* nightly-12172026-3, version 52 (user request 2026-12-17: every open session goes in, no full sweep)
+Dev only, released without a full sweep at the user's request: the steps of every changed feature ran by range in their own branches, and again on the merged
+version at scale 1.667. **metadata.json:** `"version": 52` (and `Release: 52` in `packaging/andromeda.spec`), `"version-name": "nightly-12172026-3"`.
+**In:** Agents (spec 140 Revs 4 to 7): the service's color, a speech bubble, dismissable cards, work before an old finish, questions, a background label that
+clears itself. Mira (spec 142): the name, the paper plane, tile colors on glass. Speech on many-core computers and the local model download (spec 143). Mira
+and Agents pages instead of Add-ons (spec 144). Frosted glass tiles in setup and Appearance, glass corner pieces, panels that keep their glass while they grow
+(spec 136). One-icon top bar buttons as pills (spec 06). A sharp enlarged pointer (spec 104 Rev 3). Glint closed before its capture finishes no longer keeps
+that picture in memory. **New keys:** none.
+
+## *Rev 62* nightly-12172026-4, version 53 (user request 2026-12-17: Agents fixes and shorter menus; everything else queued for version 53 moved to version 54)
+Dev only, released without a full sweep: only the Agents add-on and the app, taskbar and title bar menus changed. **metadata.json:** `"version": 53` (and `Release: 53` in
+`packaging/andromeda.spec`), `"version-name": "nightly-12172026-4"`.
+**In:** spec 140 Rev 8: the check waits for a click, the speech bubble for an answer, also for the tab on screen. The title bar menu without Minimize and Manage Windows (spec 40 Rev 8). Taskbar menus that
+stay open under the pointer and switch on one right-click (spec 36 Rev 12). Shorter app menus (spec 36 Rev 13) with a New desk button on
+New Window (Rev 14). **New keys:** none.
+
+## *Rev 63* nightly-12172026-5, version 54 (user 2026-12-17: every session's work goes in version 54)
+Dev only. **metadata.json:** `"version": 54` (and `Release: 54` in `packaging/andromeda.spec`), `"version-name": "nightly-12172026-5"`.
+**In:** spec 148 (Mira proactive), spec 142 phases 14 and 15 (Mira sends on a pause and shows words live; who plans several steps, one
+daily Claude limit) and the face fading to idle, spec 145 (round window corners), spec 146 (Update Andromeda and Update Fedora pills),
+spec 147 (a pill and light while a program controls the desktop), spec 143 Rev 2 (Gemma 4 downloads), spec 140 Revs 9 and 10 (Codex
+connects without /hooks; no x on a working card), spec 71 Rev 2 (no gradient below a black top bar), spec 136 Rev 7 (glass corner while
+desks slide), spec 23 (theme sheets checked once; overview swipe profile, no change). **New keys:** voice-offers, voice-offers-off,
+voice-brief, voice-brief-mail, voice-routines, voice-calendar-add, voice-connected, voice-ask-claude, agent-control-enabled,
+agent-control-stop-shortcut, os-updates-enabled, os-updates-later, os-updates-dismissed, round-window-corners.
+
+## *Rev 64* nightly-12182026, version 55 (user 2026-12-18: every session's work goes in version 55; bedtime routine)
+Dev only. **metadata.json:** `"version": 55` (and `Release: 55` in `packaging/andromeda.spec`), `"version-name": "nightly-12182026"`.
+**In:** spec 142 phase 16 (ChatGPT through Codex as a third second opinion), phase 17 (local answers in Mira's window, or a plain Glint
+window when Mira is off; Glint's own local window removed; "?" questions get an answer), the thinking smile and greeting face, and Mira's
+text field showing every wrapped line; spec 149 (Phone Link Silent switch); spec 145 Rev 2 (the corner arc follows Chrome's border at
+fractional scales); spec 23 Version 55 (taskbar row walked once per sync; a canceled Mira tap frees the speech worker). GNOME 51.2 fixes: menus
+opened before their panel button is laid out no longer allocate at NaN (spec 36), and the overview keeps its prebuild across monitor
+changes (spec 133). Tools: lint and the copy set skip developer worktrees. **New keys:** phone-silent, voice-second-opinion-chatgpt. The Firefox tint (spec 107) still
+waits for Mozilla to sign add-on 1.0.4, so What's New doesn't mention it.
+
+## *Rev 65* nightly-12182026-2, version 56 (user 2026-12-18: every active session's work goes in version 56, nothing deferred; no full sweep, a performance round instead)
+Dev only. **metadata.json:** `"version": 56` (and `Release: 56` in `packaging/andromeda.spec`), `"version-name": "nightly-12182026-2"`.
+**In:** spec 150 (one Mira conversation for the pill, menu and window; kept chats, 30 days by default, Temporary chat; the new window with a
+sidebar, per-chat emoji and Mira's face while she works; the small thinking outline; conversation mode; opt-in "Hey Mira" wake word; pictures,
+which make a chat local-only), carrying spec 148 Rev 2 (Claude helps by itself with web search) and spec 142 phase 18 (her mouth moves while
+she writes); spec 103 Rev 5 (Dictation through Mira: local tidy, Use my words, voice fixes with Undo); spec 29 Rev 22 (Mira page in the
+first-install setup; no Agents page); spec 140 Rev 11 (Agents cards slide away) and plugin 1.1.1 (silent hooks); spec 146 Rev 2 (the Fedora pill
+skips updates that are all held back); spec 136 Rev v56 (the blur chain pool keeps four sizes); spec 23 Version 56 (dictation reuses its model
+for a minute while a cold load fits; Focus builds and syncs only open panels). **New keys:** voice-history, voice-history-days, voice-wake-word,
+voice-dictation-tidy, voice-dictation-fix. **Public-release blocker:** a Super+M pill question during or after a picture answer starts a new
+local handoff and loses the picture (spec 150). "Hey Mira" needs `python3-onnxruntime`.
+
+## *Rev 66* nightly-12192026, version 57 (user 2026-12-19: cut Mira; every active session's work goes in version 57)
+Dev only. **metadata.json:** `"version": 57` (and `Release: 57` in `packaging/andromeda.spec`), `"version-name": "nightly-12192026"`.
+**In:** spec 151 (Mira removed: lib/retiredMira.js deletes her files, models, cache and state once at idle and on uninstall, resets her keys
+and gives Super+M back; spec 103 Rev 5 Dictation through Mira withdrawn, Dictation stays local; spec 29 Rev 22's Mira setup page replaced by an
+Assistant page with four cards in the tinted tile, nothing picked at first; Super+A opens Claude, Gemini, ChatGPT or the local model beside the
+work, and Glint follows the same choice; a Settings Assistant page). **New keys:** assistant, assistant-placement,
+magic-pointer-follows-assistant. Probe: setupFirstRun knows the Assistant page; `PROBE_KEEP=1` keeps a passing select run's output.
+**Known probe limit:** windowCornersLook's "across monitors mixed scales" can't pass under runprobe (both outputs run at scale 1 with
+MONITOR2); the full sweep doesn't run it.
+
+## *Rev 67* nightly-12192026-2, version 58 (user 2026-12-19: every session's work goes in; feature freeze from here on)
+Dev only. **metadata.json:** `"version": 58` (and `Release: 58` in `packaging/andromeda.spec`), `"version-name": "nightly-12192026-2"`.
+What's New keeps four entries (nightly-12172026-5 dropped); the Super+V item moved from nightly-12192026 into this one.
+**In:** spec 151 Rev 1 then Rev 2 (Super+A assistant launcher removed: Settings and setup Assistant pages, "Opens as" row and the
+assistant-placement key gone; carryAssistantIntoGlint moves a v57 pick into Glint once; Super+A back to spec 10); spec 08 (Super+V
+clipboard history, Super+C and Super+M calendar); spec 145 Rev 3 (corner reads retried until the client buffer settles, no black squares);
+spec 17 (Stash and screenshot drag-out does no image work on press); QS Bluetooth device rows regroup after stock re-sorts; spec 32 Rev 45
+(schedule keeps text size, slim widget scrollbars); spec 49 (System monitor found by "ram"); Fly and Sleepy cat toys removed (spec 68
+archived, saved copies dropped on load); sweep fixes: Phone Link sections no longer acknowledge a destroyed notification, and the
+desktop detaches its items before destroying them on a scale or monitor change (both were Gjs-CRITICALs). **Feature freeze** recorded in AGENTS.md.
+**Tooling:** probe extension split into common.js + steps/*.js; `select.sh --steps`; dead code and one-off tools removed; 38 + 21
+fake-actor extraction tests removed or cut to their real lib/ tests (kept at tag `unit-tests-v57`); emoji-test.txt no longer committed.
+About 80k fewer lines than version 57.

@@ -3,7 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
-const source = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/extension.js'), 'utf8');
+const {probeSource} = require('./probe-source.js');
+const source = probeSource();
+const probeFunction = name => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, 'm'))[0];
+const probeFunctions = (...names) => names.map(probeFunction).join('\n');
 const shellLogSource = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/shellLog.js'), 'utf8');
 const interactionSource = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/interactionPerf.js'), 'utf8');
 const between = (start, end, text = source) => {
@@ -36,7 +39,7 @@ async function main() {
             '/out/heap.dump', 'gc-idle: END', 'DONE']);
     }
 
-    const allocatedBounds = new Function(`${between('function allocatedBounds(', '\nfunction shellLogOffset')}
+    const allocatedBounds = new Function(`${probeFunction('allocatedBounds')}
         return allocatedBounds;`)();
     const pendingLayout = (x, y, width, height) => ({
         get_transformed_extents: () => ({get_x: () => x, get_y: () => y, get_width: () => width, get_height: () => height}),
@@ -50,7 +53,7 @@ async function main() {
         [icon.x + icon.width / 2, icon.y + icon.height / 2], 'icon and tile use allocated bounds for centering');
 
     const loadProbeScale = new Function('displayConfigCall', 'GLib', 'St', 'global', 'log', `
-        ${between('function selectProbeScale(', '\nfunction windowMenuPillGeometry(')}
+        ${probeFunctions('selectProbeScale', 'probeScale')}
         return probeScale;`);
     class Variant {
         constructor(type, value) {
@@ -177,7 +180,7 @@ async function main() {
         });
     }
 
-    const detectRenderer = new Function(`${between('function detectProbeRenderer(', '\nlet probeRenderer;')}
+    const detectRenderer = new Function(`${probeFunction('detectProbeRenderer')}
         return detectProbeRenderer;`)();
     const unusedCogl = () => assert.fail('prefer the actual GL renderer or explicit override');
     const contextLog = name => `[WINSYS] Checking features\n  GL_VENDOR: Mesa\n  GL_RENDERER: ${name}\n  GL_VERSION: 4.6`;
@@ -193,7 +196,7 @@ async function main() {
     assert(detectRenderer('', null, () => false).software && !detectRenderer('', null, () => true).software,
         'preserve the Cogl fallback when no GL renderer is logged');
 
-    const drawerSummary = new Function(`${between('function drawerTraceSummary(', '// PROBE_MODE=drawer-motion')}
+    const drawerSummary = new Function(`${probeFunction('drawerTraceSummary')}
         return drawerTraceSummary;`)();
     const drawerFrame = (progress, tickDeltaMs, gapUs) => ({
         gap_us: gapUs, layout_us: 1000, paint_us: 1000,
@@ -215,7 +218,7 @@ async function main() {
         'a late timeline tick fails even when the observed paint gap falls within budget');
 
     const frameReadiness = new Function('Main', 'GLib', 'global', 'wait',
-        `${between('function gcPacingCounters(', '// PROBE_MODE=overview-perf:')} return waitForFrameProbeReady;`);
+        `${probeFunctions('gcPacingCounters', 'checkFrameProbePacing', 'waitForFrameProbeReady')} return waitForFrameProbeReady;`);
     for (const [readyMs, loseDuringCooldown, expected] of [[30_035, false, false], [30_000, false, true], [29_750, true, false]]) {
         let elapsedMs = 0;
         const pacer = {get counters() {
@@ -335,7 +338,7 @@ async function main() {
             'the error needs a valid numbered stack through system.js ending in main.js');
     }
 
-    const topBarStageViewWarning = new Function(`${between('function topBarStageViewWarning(', '\nasync function topBarIconMotion(')}
+    const topBarStageViewWarning = new Function(`${probeFunction('topBarStageViewWarning')}
         return topBarStageViewWarning;`)();
     const panel = '/stage/uiGroup/panel';
     const wrapper = `${panel}/AndromedaTopBarIconWrapper`;
@@ -372,7 +375,7 @@ async function main() {
         log_default_handler() { defaults++; }};
     const ioErrors = {CANCELLED: 19};
     const makeWatch = new Function('Gio', 'GLib', 'log', 'errorDetails', 'mode',
-        `${between('function watchProxyCalls(', '// Saves the stage area')} return watchProxyCalls;`);
+        `${probeFunction('watchProxyCalls')} return watchProxyCalls;`);
     const watch = mode => makeWatch({DBusProxy: Proxy, IOErrorEnum: ioErrors}, GLib,
         message => messages.push(message), error => error.message, mode);
     const probe = {_enabled: true}, cleanup = watch('shots')(probe), proxy = new Proxy();
@@ -506,8 +509,7 @@ async function main() {
         assert.deepEqual(observe.state(), {started: 100000, stopped: 100000, completed: true});
     }
 
-    const minimizeTiming = new Function(`${between('function minimizeMotionTiming(',
-        'function desksPreviewInMotion(')} return minimizeMotionTiming;`)();
+    const minimizeTiming = new Function(`${probeFunction('minimizeMotionTiming')} return minimizeMotionTiming;`)();
     const durationPasses = (frames, terminal) => {
         const {active, frameMs, maxGap} = minimizeTiming(frames, terminal);
         return active !== null && Math.abs(active - 300) <= Math.max(3 * Math.max(17, frameMs), maxGap + frameMs);
@@ -527,7 +529,7 @@ async function main() {
     // Only the unsupported multi-monitor setup skips the dependent scale
     // assertion. An unavailable or incorrect single-output scale still fails.
     const desktopScale = between('    if (requestedScale !== 1) {',
-        "    const {setDesktopDirectory}", between('async function desktopIcons(', '// PROBE_MODE=desktop-group-drag'));
+        "    const {setDesktopDirectory}", probeFunction('desktopIcons'));
     for (const monitors of [1, 2]) {
         for (const restore of [null, {scale: 1}, {scale: 1.667}]) {
             const checks = [], skips = [];
@@ -545,7 +547,7 @@ async function main() {
 
     // A removal that returns before its animation completes must yield; a
     // removal that never makes progress must stop even in continue-on-error mode.
-    const desksSource = between('async function desksRev3(', '\nasync function probeScale(');
+    const desksSource = probeFunction('desksRev3');
     const combineSource = between('    const combineTo = async', '    const touchpadEvent =', desksSource);
     for (const stalled of [false, true]) {
         let pending = false, calls = 0;
@@ -578,7 +580,7 @@ async function main() {
     // Toggle diagnostics must never visit actor/page references, even on failure.
     const toggleMessages = [];
     const toggle = new Function('Main', 'wait', 'log', 'St',
-        `${between('async function toggle(', '// Keep recent native proxy')} return toggle;`)(
+        `${probeFunction('toggle')} return toggle;`)(
         {modalCount: 0, extensionManager: {lookup: () => null}}, async () => {},
         message => toggleMessages.push(message), {Settings: {get: () => ({slow_down_factor: 1})}});
     for (const failAt of [null, 'open', 'close']) {
@@ -599,7 +601,7 @@ async function main() {
 
     // A result starts below the viewport and moves again on a late reply.
     // Injected motion arrives asynchronously; a fresh pick alone is insufficient.
-    const settingsDrawer = between('async function settingsDrawer(', 'async function settingsDrawerSystemToggles(');
+    const settingsDrawer = probeFunction('settingsDrawer');
     const clickSource = between('    const click = async actor => {', '    try {\n        restoreScale =', settingsDrawer);
     for (const [failPressFrame, resolveLive] of [[false, false], [true, false], [false, true], [true, true]]) {
         let y = 900, scrolled = false, pressed = false, releases = 0, iterations = 0;
@@ -667,7 +669,7 @@ async function main() {
 
     // Cleanup uses Clutter's clear_constraints API and must finish even when a
     // frame fails or the run is canceled while the fake lock dialog is visible.
-    const fingerprint = between('async function lockFingerprint(', 'async function unlockAnimation(');
+    const fingerprint = probeFunction('lockFingerprint');
     // Extract the outer try/finally cleanup, including its nested guarantees.
     const cleanupStart = fingerprint.indexOf('    } finally {\n        try {');
     assert(cleanupStart >= 0);
@@ -698,10 +700,8 @@ async function main() {
 
     // Include the complete deceleration tail, excluding both preparation and
     // post-motion teardown. Slow/fast motion must still fail the same tolerance.
-    const overviewTiming = new Function(`${between('function overviewMotionTiming(',
-        'function desksPreviewInMotion(')} return overviewMotionTiming;`)();
-    const {overviewMotionOnTimeline, desksPaintedProgress} = new Function(`${between('function overviewMotionOnTimeline(',
-        'function desksPreviewInMotion(')} return {overviewMotionOnTimeline, desksPaintedProgress};`)();
+    const overviewTiming = new Function(`${probeFunction('overviewMotionTiming')} return overviewMotionTiming;`)();
+    const {overviewMotionOnTimeline, desksPaintedProgress} = new Function(`${probeFunctions('overviewMotionOnTimeline', 'desksPaintedProgress')} return {overviewMotionOnTimeline, desksPaintedProgress};`)();
     const stalledOpen = [{elapsed: 0, progress: 0, paintProgress: 0, tick: 66},
         {elapsed: 282, progress: 0.96, paintProgress: 0.96, tick: 348},
         {elapsed: 380, progress: 1, paintProgress: 1, tick: 702}];
@@ -748,8 +748,7 @@ async function main() {
         const {motionStart, landed} = overviewTiming(samples, 0, endpoint, true);
         assert(Math.abs(landed - motionStart - 540) > 52, 'retain the strict rendered endpoint check');
     }
-    const previewInMotion = new Function(`${between('function desksPreviewInMotion(',
-        'function gridRestoreInTime(')} return desksPreviewInMotion;`)();
+    const previewInMotion = new Function(`${probeFunction('desksPreviewInMotion')} return desksPreviewInMotion;`)();
     for (const width of [1366, 2560, 5120]) {
         const monitor = {width, height: width * 0.625};
         for (const p of [0, 8.673617379884035e-18, 1 - Number.EPSILON, 1])
@@ -769,8 +768,7 @@ async function main() {
     assert(!centersFollow([{...fixture, aspect: false}]), 'aspect failures remain visible');
 
     const traceCallbacks = new Function('GLib', 'Meta',
-        `${between('async function withCallbackTiming(',
-        'function gridRestoreInTime(')} return withCallbackTiming;`);
+        `${probeFunction('withCallbackTiming')} return withCallbackTiming;`);
     {
         let now = 0;
         const queued = [];
@@ -827,11 +825,9 @@ async function main() {
     // Replay a late first fade frame with a wrapped stall, an unwrapped stall, or no main-loop stall.
     const restoreTiming = new Function('GLib', 'global', 'GObject', 'Clutter',
         'softwareRenderer', 'adjustAnimationTime', 'motionTime',
-        `${between('function outputPeriodMs(', 'function shellLogOffset(')}
-        ${between('async function gridRestoreTiming(',
-        '// Keep recent native proxy operations')} return gridRestoreTiming;`);
-    const restoredInTime = new Function(`${between('function gridRestoreInTime(',
-        'async function gridRestoreTiming(')} return gridRestoreInTime;`)();
+        `${probeFunctions('outputPeriodMs', 'shellThreadTiming')}
+        ${probeFunctions('gridRestoreTiming', 'gridCallbackDetail')} return gridRestoreTiming;`);
+    const restoredInTime = new Function(`${probeFunction('gridRestoreInTime')} return gridRestoreInTime;`)();
     const ready = {panelOpen: true, panelMapped: true, pageOpen: true, pageActive: true,
         collapsed: true, gridMapped: true, gridOpacity: 0};
     assert(restoredInTime({beforeClose: ready, restoredMs: 607, frameMs: 17}));
@@ -1005,7 +1001,7 @@ async function main() {
 
     // A failed prerequisite stops the desk menu step even when check() only
     // records failures. Wait for card allocation and pointer delivery.
-    const deskLabel = between('async function deskLabel(', '\nasync function deskSwitcher(');
+    const deskLabel = probeFunction('deskLabel');
     const labelHelpers = between('    const until =', '    const click =', deskLabel);
     for (const scale of [1, 1.6666667, 2]) {
         const checks = [], motions = [];
@@ -1061,7 +1057,7 @@ async function main() {
         let time = 0, calls = 0;
         const reports = [], details = {fixture: 'not ready'};
         const until = new Function('GLib', 'wait',
-            `${between('async function desksWaitFor(', '\nasync function waitForState(')} return desksWaitFor;`)(
+            `${probeFunction('desksWaitFor')} return desksWaitFor;`)(
             {get_monotonic_time: () => time}, async ms => { time += ms * 1000; });
         assert.equal(await until((name, value) => reports.push(value), 'drag starts',
             () => ++calls === 3 && passed, () => details, 60, 20), passed);
@@ -1074,7 +1070,7 @@ async function main() {
         ['desksDrag', "        if (!await until('desk owns the grab after the threshold'", '    };\n    // Stock relays'],
         ['desksWindowDrag', '            if (!await until(`${label} real drag starts`', '            let previous = 1;'],
     ]) {
-        const stepSource = between(`async function ${name}(`, '\nasync function ', source);
+        const stepSource = probeFunction(name);
         const guard = between(start, end, stepSource);
         for (const passed of [false, true]) {
             const run = new Function('until', 'side', 'label',
@@ -1086,7 +1082,7 @@ async function main() {
     }
 
     {
-        const step = between('async function desksWindowDrag(', '\nasync function ');
+        const step = probeFunction('desksWindowDrag');
         const moveSource = between('    const move = async', '    const rect =', step);
         const dragging = {_dragActor: {}, _dragX: 0, _dragY: 0, _updateHoverId: 0};
         const move = new Function('pointer', 'now', 'dragging', 'poll', 'wait', 'paintFrame',
@@ -1106,7 +1102,7 @@ async function main() {
 
     // The same 70% desk fill can lighten or darken the wallpaper. Retain a
     // rendered-pixel check: an obscuring black lightbox or wrong fill must fail.
-    const washSource = between('async function thumbnailWash(', '\nasync function taskbarSquareTop(');
+    const washSource = probeFunction('thumbnailWash');
     for (const [scheme, rgb] of [['default', [232, 233, 214]], ['prefer-dark', [32, 38, 25]]]) {
         for (const fault of [null, 'black', 'white', 'capture']) {
             const checks = [], wallpaper = [200, 180, 160], alpha = 179 / 255;
@@ -1133,12 +1129,12 @@ async function main() {
 
     // Lazy entries remain absent during ordinary typing, and creating/editing
     // one unexpectedly is still a failure. Menu rules run only after creation.
-    const desks = between('async function desksRev3(', '\nasync function probeScale(');
+    const desks = probeFunction('desksRev3');
     const cards = [{}, {entry: {text: 'Original'}}], typingChecks = [];
     let typeAction = () => {};
     const noTyping = new Function('ui', 'type', 'check', 'controls',
         `${between('    const noTyping =', '    const attached =', desks)} return noTyping;`)(
-        {_cards: new Map(cards.map((data, i) => [i, data])), _useGnomeSearch: () => false},
+        {_cards: new Map(cards.map((data, i) => [i, data]))},
         async () => typeAction(), (label, passed) => typingChecks.push(passed),
         {_searchController: {searchActive: false}, _searchEntry: {text: ''}});
     await noTyping('lazy');
@@ -1228,94 +1224,36 @@ async function main() {
         assert.equal(feature._searchWeb, searchWeb);
     }
 
-    // Run the widget probe against the current FlyWidget/FlyInstance split.
-    // Legacy widget fields are absent; faults still fail the original checks.
+    // Run the system widgets probe against fake cards; faults still fail its checks.
     const widgets = fs.readFileSync(path.join(__dirname, 'probe/systemWidgets.js'), 'utf8');
-    const widgetProbe = new Function('Main', 'St', 'Clutter', 'Atk', 'Meta', 'GLib', 'global', 'widgetDefinition',
-        'check', 'paintFrame', 'poll', 'shot', 'wait', 'mode',
+    const widgetProbe = new Function('Main', 'St', 'Clutter', 'Atk', 'Meta', 'global', 'widgetDefinition',
+        'check', 'paintFrame', 'poll', 'shot', 'mode',
         `return (async () => {${between('    const s =', '\n}', widgets)}})();`);
-    for (const fault of [null, 'actor', 'layer', 'parked', 'start', 'recall', 'recall-position', 'recall-clock',
-        'recall-pointer', 'recall-timer', 'pointer', 'timer', 'geometry', 'clock', 'removal']) {
-        const checks = [], windowGroup = {}, chrome = {}, flyActor = {}, children = [windowGroup, chrome];
+    for (const fault of [null, 'sample', 'source']) {
+        const checks = [];
         const drawing = {has_allocation: () => true, width: 1, height: 1};
         const basic = () => ({_spans: {}, _source: {active: true}, set_position() {}, set_size() {}});
-        const disk = {...basic(), _rows: [{}], _drawing: drawing};
+        const disk = {...basic(), _rows: fault === 'sample' ? [] : [{}], _drawing: drawing};
         const system = {...basic(), _metrics: [{}, {}, {value: 1}], _rows: [drawing]};
         const network = {...basic(), _drawing: drawing, _icon: drawing};
         const networkPreview = {...basic(), _source: null, _drawing: drawing, _icon: drawing,
             accessible_name: 'Network, Home Wi-Fi, download 2.4 megabytes per second, upload 120 kilobytes per second'};
-        const home = {x: 800, y: 100};
-        let pointer = [home.x, home.y];
-        let motions = 0;
-        const instance = {_state: {...home, parked: fault !== 'parked'}, _timer: 1,
-            _begin(mode, options) {
-                assert.equal(mode, 'flying');
-                assert.equal(options.duration, 1);
-                Object.assign(this._state, options.target);
-                this._state.parked = false;
-                fly._runtime._timeline = fault !== 'start';
-            }};
-        const fly = {...basic(), _flies: [instance], _geometryLater: 0, _runtime: {_timeline: null},
-            _home: () => home,
-            callFlyHome() {
-                assert.deepEqual(pointer, [12, fault === 'pointer' ? 0 : 12],
-                    'the second virtual motion moves the pointer away from the sugar cube');
-                instance._recall = {};
-            }};
-        const seat = {create_virtual_device: () => ({
-            notify_absolute_motion(_time, x, y) {
-                motions++;
-                pointer = [x, motions === 1 || (motions === 2 && fault === 'pointer') ? 0 : y];
-            },
-        })};
-        const uiGroup = {insert_child_below() {}, get_children: () => children};
-        const board = {add_accessible_state() {}, add_child() {},
+        const board = {add_accessible_state() {}, add_child() {}, destroy() {},
             hide() {
-                disk._source.active = system._source.active = network._source.active = false;
-                instance._timer = fault === 'timer' ? 1 : 0;
-                fly._geometryLater = fault === 'geometry' ? 1 : 0;
-                fly._runtime._timeline = fault === 'clock' ? {} : null;
-            },
-            destroy() { if (fault !== 'removal') children.splice(children.indexOf(flyActor), 1); }};
-        let polls = 0;
-        await widgetProbe({layoutManager: {primaryIndex: 0, uiGroup,
-            getWorkAreaForMonitor: () => ({x: 0, y: 0})}},
-        {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}, Settings: {get: () => ({enable_animations: true})},
-            Widget: function () { return board; }},
-        {FixedLayout: function () {}, InputDeviceType: {}}, {StateType: {HORIZONTAL: 1}}, {WindowType: {}}, GLib,
-        {stage: {context: {get_backend: () => ({get_default_seat: () => seat})}}, get_pointer: () => pointer,
-            window_group: windowGroup, workspace_manager: {get_active_workspace: () => ({list_windows: () => []})}},
+                disk._source.active = system._source.active = false;
+                network._source.active = fault === 'source';
+            }};
+        await widgetProbe({layoutManager: {primaryIndex: 0, uiGroup: {insert_child_below() {}},
+            getWorkAreaForMonitor: () => ({x: 0, y: 0, width: 1000, height: 500})}},
+        {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}, Widget: function () { return board; }},
+        {FixedLayout: function () {}}, {StateType: {HORIZONTAL: 1}}, {WindowType: {}},
+        {workspace_manager: {get_active_workspace: () => ({list_windows: () => []})}},
         kind => ({create: ({preview}) => kind === 'network-monitor' ? preview ? networkPreview : network
-            : ({'disk-space': disk, 'system-monitor': system, fly})[kind]}),
-        (label, passed) => checks.push([label, passed]), async () => {}, async predicate => {
-            if (++polls === 1) {
-                assert.equal(predicate(), false, 'wait for the external actor to be created');
-                if (fault !== 'actor') instance._fly = flyActor;
-                children.splice(fault === 'layer' ? 2 : 1, 0, flyActor);
-            }
-            if (instance._recall) {
-                assert.equal(predicate(), false, 'the probe waits for the recall to finish');
-                instance._recall = null;
-                Object.assign(instance._state, home, {mode: 'resting', parked: fault === 'recall'});
-                if (fault === 'recall-position') instance._state.x += 10;
-                if (fault === 'recall-pointer') pointer = [home.x - 79, home.y];
-                if (fault === 'recall-timer') instance._timer = 0;
-                fly._runtime._timeline = fault === 'recall-clock' ? {} : null;
-            }
-            return predicate();
-        }, async () => {}, async () => assert.equal(motions, 1, 'allow the first motion to dispatch before retrying'), '');
-        const expectedFailure = {actor: 'live actors sample asynchronously', layer: 'fly is between windows and chrome',
-            parked: 'new fly has no frame ticker', start: 'flight starts the shared clock',
-            recall: 'recall lands and stops its clock', 'recall-position': 'recall lands and stops its clock',
-            'recall-clock': 'recall lands and stops its clock', 'recall-pointer': 'recall lands and stops its clock',
-            'recall-timer': 'recall lands and stops its clock', pointer: 'recall lands and stops its clock',
-            timer: 'hidden cards stop their sources',
-            geometry: 'hidden cards stop their sources', clock: 'hidden cards stop their sources',
-            removal: 'removal releases the external fly'}[fault];
+            : ({'disk-space': disk, 'system-monitor': system})[kind]}),
+        (label, passed) => checks.push([label, passed]), async () => {}, async predicate => predicate(), async () => {}, '');
+        const expectedFailure = {sample: 'live actors sample asynchronously', source: 'hidden cards stop their sources'}[fault];
         assert.deepEqual(checks.filter(([, passed]) => !passed).map(([label]) => label),
-            expectedFailure ? [`system widgets: ${expectedFailure}`,
-                ...(fault === 'actor' ? ['system widgets: fly is between windows and chrome'] : [])] : []);
-        assert.deepEqual(pointer, [home.x, home.y], 'widget probe restores the pointer');
+            expectedFailure ? [`system widgets: ${expectedFailure}`] : []);
     }
 
     // Fill actors deliberately carry no effect; every visible group must still
@@ -1421,7 +1359,7 @@ async function main() {
     const texture = new OverviewActor(new Icon(overviewRoot));
     const {nameDesksRevisionActors, desksRevisionErrors} = new Function('global', 'Main', 'Clutter', 'St', 'WindowPreview',
         `${shellLogSource.replace(/^export /gm, '')}
-        ${between('function nameDesksRevisionActors()', 'async function withDesksRevision')}
+        ${probeFunctions('nameDesksRevisionActors', 'desksRevisionErrors')}
         return {nameDesksRevisionActors, desksRevisionErrors};`)(
         {stage: {connect(signal, callback) {
             assert.equal(signal, 'before-update');
@@ -1489,7 +1427,7 @@ async function main() {
             `return (async () => {${call}})();`)(async (label, run) => run(),
             (ext, check, deps) => assert.equal(typeof deps.log, 'function'), {}, () => {}, () => {}, () => {});
     }
-    console.log('Probe helpers: monitor scaling, main-thread logging, lifetime-safe diagnostics, lock cleanup, lazy cards, fly instances, shadows, wrapping, callback timing, budgets and dependency wiring PASS');
+    console.log('Probe helpers: monitor scaling, main-thread logging, lifetime-safe diagnostics, lock cleanup, lazy cards, system widgets, shadows, wrapping, callback timing, budgets and dependency wiring PASS');
 
 }
 main().catch(error => { throw error; });

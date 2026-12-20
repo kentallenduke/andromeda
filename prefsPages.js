@@ -7,6 +7,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import * as Config from 'resource:///org/gnome/Shell/Extensions/js/misc/config.js';
 
+import {ADDONS, loadAddon} from './lib/addons.js';
 import {bootAnimationStatus, CHROMIUM_FLATPAK_ID, FIREWALL_FEATURES, firewallStatus, parsePretend,
     runChecks} from './lib/compatibility.js';
 import {adminArgv, AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAccess, checkPolkitAction,
@@ -17,6 +18,7 @@ import {buttonSide, moveButtons} from './lib/buttonLayout.js';
 import {ICON_SHAPES, iconShapeOutline} from './lib/iconShapeGeometry.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
 import {installedGreeterDirectory} from './lib/greeterTheme.js';
+import {carryAssistantIntoGlint, glintAssistant} from './lib/assistants.js';
 import {assistantIconFactory, localModelRows} from './lib/localModelPreferences.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
 import {packageRemovalCommand, requestRestart, restoredExtensionsNote, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
@@ -36,8 +38,11 @@ import {hasNautilusPython, installStash, stashInstalled, uninstallStash} from '.
 import {DEVELOPER_MODE_KEY, UpdatesPreferences} from './lib/updatePreferences.js';
 import {FirmwarePreferences} from './lib/firmwarePreferences.js';
 import {PublishPreferences} from './lib/publishPreferences.js';
-import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/ramblerHelper.js';
+import {DICTATION_LANGUAGE_CHOICES, RAMBLER_OBJECT_PATH,
+    dictationLanguageSubtitle} from './lib/ramblerHelper.js';
+import {createSpeechStatusRow} from './lib/speechStatusRow.js';
 import {createClockPicker} from './lib/prefsClockPicker.js';
+import {createSurfacePicker} from './lib/prefsSurfacePicker.js';
 import {resetAndromedaSettings} from './lib/settingsReset.js';
 import {collectSystemInfo, formatSystemInfo} from './lib/systemInfo.js';
 import {Hct} from './lib/material-color-utilities/hct/hct.js';
@@ -50,7 +55,6 @@ const CORNER_ACTIONS = [
     ['notifications', 'Notifications'], ['quick-settings', 'Quick settings'],
     ['lock', 'Lockscreen'], ['peek-desktop', 'Peek/unpeek desktop'],
 ];
-
 // A small accent pill for release labels. Libadwaita has no tag widget; the class is
 // ours, so one provider per prefs process is harmless to other extensions' windows.
 let tagProvider = null;
@@ -64,7 +68,13 @@ function ensureTagStyle() {
         padding: 2px 8px; border-radius: 9999px; font-size: 0.75rem; font-weight: bold;
         background: var(--accent-bg-color); color: var(--accent-fg-color); }
         label.andromeda-tag.error {
-        background: var(--error-bg-color); color: var(--error-fg-color); }`);
+        background: var(--error-bg-color); color: var(--error-fg-color); }
+        label.andromeda-tag.experimental {
+        background: color-mix(in srgb, currentColor 12%, transparent); color: inherit; }
+        image.andromeda-feature-icon {
+        min-width: 40px; min-height: 40px; border-radius: 50%;
+        background: var(--accent-bg-color); color: var(--accent-fg-color); }
+        button.andromeda-feature-button { min-height: 26px; padding: 5px 18px; border-radius: 9999px; }`);
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), tagProvider,
         Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
@@ -92,17 +102,22 @@ export class PreferencesPages {
     constructor({path, uuid, metadata, assistants}) {
         Object.assign(this, {path, uuid, metadata, assistants});
         this._aboutFirmware = null;
+        this._addonPages = new Map();
     }
 
     createPreferencesPages(settings) {
+        carryAssistantIntoGlint(settings);
         this._settings = settings;
         Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(`${this.path}/icons`);
         // Preferences never read blocked.*: skip the GDM system-bus call.
         this._checks = runChecks({shellVersion: Config.PACKAGE_VERSION, checkGdm: () => true,
             pretend: parsePretend(GLib.getenv('ANDROMEDA_PRETEND') ?? '')});
         return [this._createTopBarPage(settings), this._createAppearancePage(settings), this._createHomePage(settings),
-            this._createMagicPointerPage(settings), this._createPhonePage(settings), this._createSoundsPage(settings),
-            this._createKeyboardPage(settings), this._createLockPage(settings), this._createHotCornersPage(settings)];
+            this._createMagicPointerPage(settings),
+            ...ADDONS.map(addon => this._createAddonPage(settings, addon)),
+            this._createPhonePage(settings),
+            this._createSoundsPage(settings), this._createKeyboardPage(settings), this._createLockPage(settings),
+            this._createHotCornersPage(settings)];
     }
 
     // A feature's on/off switch; bindings are removed when their target is finalized.
@@ -128,7 +143,7 @@ export class PreferencesPages {
         return group;
     }
 
-    _choice(settings, key, title, subtitle, choices) {
+    _choice(settings, key, title, subtitle, choices, cancellable = null) {
         const row = new Adw.ComboRow({
             title,
             subtitle,
@@ -146,10 +161,14 @@ export class PreferencesPages {
         };
         sync();
         const id = settings.connect(`changed::${key}`, sync);
-        row.connect('destroy', () => settings.disconnect(id));
+        const cleanup = () => settings.disconnect(id);
+        if (cancellable)
+            cancellable.connect(cleanup);
+        else
+            row.connect('destroy', cleanup);
         row.connect('notify::selected', () => {
             const value = choices[row.selected]?.[0];
-            if (!syncing && !this._uninstalling && value && value !== settings.get_string(key))
+            if (!syncing && !this._uninstalling && !cancellable?.is_cancelled() && value && value !== settings.get_string(key))
                 settings.set_string(key, value);
         });
         return row;
@@ -275,7 +294,7 @@ export class PreferencesPages {
         stashRows.push(this._createBrowserDownloadsRow());
         const rows = [
             this._expander(settings, 'clipboard-enabled', 'Clipboard history',
-                'Super+C opens recent copies at the pointer', [this._switch(settings, 'clipboard-show-icon', 'Show in top bar'),
+                'Super+V opens recent copies at the pointer', [this._switch(settings, 'clipboard-show-icon', 'Show in top bar'),
                     this._shortcut(settings, 'clipboard-shortcut', 'Clipboard shortcut', 'clipboard-shortcut')]),
             this._expander(settings, 'quick-insert-enabled', 'Drop-in',
                 'Super+Q inserts emoji, symbols, clipboard items, files and more',
@@ -300,86 +319,36 @@ export class PreferencesPages {
         enabled.add_suffix(ready);
         enabled.add_suffix(toggle);
         enabled.activatable_widget = toggle;
-        const shortcut = this._shortcut(settings, 'rambler-shortcut', 'Dictation shortcut', 'dictation-shortcut');
-        const status = new Adw.ActionRow({visible: false});
-        const retry = new Gtk.Button({label: 'Retry', visible: false, valign: Gtk.Align.CENTER});
-        status.add_suffix(retry);
-        const group = this._group('Dictation', [enabled, shortcut, status],
-            'Experimental. Speech is turned into text on this device.');
-        let cancellable, proxy, proxySignal;
-        const update = ([state, progress] = ['installing', 0]) => {
-            const isReady = state === 'ready';
-            ready.visible = isReady;
-            status.visible = !isReady;
-            if (!isReady) {
-                status.title = {
-                    installing: 'Installing speech engine…',
-                    downloading: `Downloading speech model ${progress}%`,
-                    'engine-install-failed': "Couldn't install the speech engine.",
-                    'download-failed': "Couldn't download the speech model.",
-                    'no-network': 'No internet connection.',
-                }[state] ?? 'Installing speech engine…';
-            }
-            retry.visible = !!proxy && ['engine-install-failed', 'download-failed', 'no-network'].includes(state);
-        };
-        const stop = () => {
-            cancellable?.cancel();
-            if (proxySignal)
-                proxy.disconnect(proxySignal);
-            cancellable = proxy = null;
-            proxySignal = 0;
-        };
-        const sync = () => {
-            stop();
-            if (!settings.get_boolean('rambler-enabled')) {
-                ready.visible = false;
-                status.visible = false;
-                return;
-            }
-            update();
-            const request = new Gio.Cancellable();
-            cancellable = request;
-            new RamblerStatusProxy(Gio.DBus.session, RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, (object, error) => {
-                if (request.is_cancelled())
-                    return;
-                if (error) {
-                    update(['engine-install-failed', 0]);
-                    return;
-                }
-                proxy = object;
-                const refresh = () => update(proxy.get_cached_property('ModelStatus')?.deep_unpack());
-                proxySignal = proxy.connect('g-properties-changed', refresh);
-                refresh();
-            }, request);
-        };
-        const retrySignal = retry.connect('clicked', () => {
-            if (!proxy)
-                return;
-            update();
-            const request = cancellable;
-            proxy.RetryRemote((_result, error) => {
-                if (error && !request.is_cancelled())
-                    update(['engine-install-failed', 0]);
-            }, request);
+        const language = this._choice(settings, 'rambler-language', 'Language',
+            dictationLanguageSubtitle(settings.get_string('rambler-language')), DICTATION_LANGUAGE_CHOICES);
+        const languageSubtitleSignal = settings.connect('changed::rambler-language', () => {
+            language.subtitle = dictationLanguageSubtitle(settings.get_string('rambler-language'));
         });
-        const stateSignal = settings.connect('changed::rambler-enabled', sync);
+        settings.bind('rambler-enabled', language, 'sensitive', Gio.SettingsBindFlags.GET);
+        const shortcut = this._shortcut(settings, 'rambler-shortcut', 'Dictation shortcut', 'dictation-shortcut');
+        const status = createSpeechStatusRow(settings, {
+            key: 'rambler-enabled',
+            path: RAMBLER_OBJECT_PATH,
+            ready: isReady => {
+                ready.visible = isReady;
+            },
+        });
+        const group = this._group('Dictation', [enabled, language, shortcut, status.row],
+            'Experimental. Speech is turned into text on this device.');
         this._dictationCleanup = () => {
-            settings.disconnect(stateSignal);
-            retry.disconnect(retrySignal);
-            stop();
+            settings.disconnect(languageSubtitleSignal);
+            status.destroy();
         };
-        sync();
         return group;
     }
 
     _createAppearancePage(settings) {
         const page = new Adw.PreferencesPage({name: 'appearance', title: 'Appearance', icon_name: 'applications-graphics-symbolic'});
+        this._surfacePicker?.destroy();
+        this._surfacePicker = createSurfacePicker(settings, this.path);
+        page.add(this._surfacePicker.group);
         page.add(this._createColorGroup(settings));
         page.add(this._createDarkThemeGroup(settings));
-        page.add(this._group('', [
-            this._switch(settings, 'frosted-glass-enabled', 'Frosted glass',
-                "Menus, panels and the taskbar blur what's behind them"),
-        ]));
         page.add(this._group('Desktop layout', [
             this._switch(settings, 'window-tiling-layout-picker', 'Layout picker',
                 'Drop a dragged window on a layout at the top of the screen'),
@@ -388,6 +357,8 @@ export class PreferencesPages {
             this._choice(settings, 'window-tiling-divider-placeholder', 'Resize placeholder',
                 'Show app icons over side-by-side windows while you drag the divider between them',
                 [['auto', 'Automatic'], ['always', 'Always'], ['never', 'Never']]),
+            this._switch(settings, 'round-window-corners', 'Round window corners',
+                'Round the corners of apps that leave them square'),
             this._switch(settings, 'tips-nudges', 'Show tips while I work',
                 'Short hints when a shortcut could help'),
         ]));
@@ -596,7 +567,7 @@ export class PreferencesPages {
         page.add(this._group('Windows', [
             this._windowButtonsRow(),
             this._choice(settings, 'minimize-effect', 'Minimize effect', 'How windows move to the taskbar',
-                [['shrink', 'Shrink'], ['magic-lamp', 'Magic Lamp']]),
+                [['shrink', 'Shrink'], ['magic-lamp', 'Magic Lamp'], ['gnome', 'GNOME']]),
         ]));
         page.add(this._group('Taskbar', [
             this._switch(settings, 'taskbar-always-show', 'Always show Taskbar',
@@ -1012,6 +983,10 @@ export class PreferencesPages {
 
     destroy() {
         this.closeAboutSubpage();
+        this.popAgentAccessPage();
+        for (const state of this._addonPages.values())
+            state.destroy();
+        this._addonPages.clear();
         this._shortcuts?.destroy();
         this._shortcuts = null;
         this._dictationCleanup?.();
@@ -1019,6 +994,8 @@ export class PreferencesPages {
         this._darkThemeCleanup?.();
         this._clockPicker?.destroy();
         this._clockPicker = null;
+        this._surfacePicker?.destroy();
+        this._surfacePicker = null;
         this._gdmCleanup?.();
         this._gdmCleanup = null;
         this._phoneCleanup?.();
@@ -1030,13 +1007,243 @@ export class PreferencesPages {
     }
 
     _createMagicPointerPage(settings) {
-        const page = new Adw.PreferencesPage({name: 'glint', title: 'Glint', icon_name: 'input-mouse-symbolic'});
+        const page = new Adw.PreferencesPage({name: 'glint', title: 'Glint', icon_name: 'magic-pointer-cursor-symbolic'});
         page.add(this._group('Cursor', [
             this._switch(settings, 'cursor-shake-enabled', 'Shake to find cursor',
                 'Shake the pointer to make it bigger for a moment. Turns off Wiggle to start in Glint'),
         ]));
         page.add(this._createMagicPointerGroup(settings));
         return page;
+    }
+
+    _createAddonPage(settings, addon) {
+        ensureTagStyle();
+        const page = new Adw.PreferencesPage({name: addon.pageName, title: addon.title, icon_name: addon.icon});
+        const group = new Adw.PreferencesGroup();
+        const row = new Adw.ActionRow({use_markup: false, name: addon.id, focusable: true});
+        row.title = addon.title;
+        const icon = new Gtk.Image({icon_name: addon.icon, pixel_size: 20, valign: Gtk.Align.CENTER});
+        icon.add_css_class('andromeda-feature-icon');
+        row.add_prefix(icon);
+        if (addon.experimental)
+            row.add_suffix(tag('Experimental', 'experimental'));
+        const button = new Gtk.Button({valign: Gtk.Align.CENTER});
+        button.add_css_class('andromeda-feature-button');
+        row.add_suffix(button);
+        row.activatable_widget = button;
+        group.add(row);
+        page.add(group);
+
+        const footer = new Adw.PreferencesGroup();
+        const footnote = new Gtk.Label({xalign: 0, wrap: true,
+            label: 'Experimental features can still change or break.'});
+        footnote.add_css_class('dim-label');
+        footer.add(footnote);
+        page.add(footer);
+
+        const state = {addon, page, row, groups: [], build: null, operation: null, removing: false, error: ''};
+        this._addonPages.set(addon.pageName, state);
+        const enabled = () => settings.get_boolean(addon.key);
+        let detected = null;
+        let detection = null;
+        const reflect = state.reflect = () => {
+            const on = enabled();
+            button.label = on ? 'Turn off' : 'Turn on';
+            button.sensitive = !state.operation;
+            footer.visible = !on;
+            row.subtitle = state.error || (!on && detected) || addon.subtitle;
+        };
+        const stopDetection = () => {
+            detection?.cancel();
+            detection = null;
+        };
+        const checkFound = async () => {
+            stopDetection();
+            detected = null;
+            reflect();
+            const request = detection = new Gio.Cancellable();
+            try {
+                const module = await loadAddon(addon);
+                if (request.is_cancelled())
+                    return;
+                const subtitle = await module.found?.(this._addonContext(settings, page, request));
+                if (!request.is_cancelled()) {
+                    detected = subtitle;
+                    reflect();
+                }
+            } catch {
+                // The normal subtitle also works when detection is unavailable.
+            }
+        };
+        const mapId = page.connect('map', () => {
+            if (enabled()) {
+                this.loadAddonGroups(addon.pageName);
+            } else {
+                state.error = '';
+                void checkFound();
+            }
+        });
+        const unmapId = page.connect('unmap', stopDetection);
+        const keyId = settings.connect(`changed::${addon.key}`, () => {
+            stopDetection();
+            state.error = '';
+            if (!enabled()) {
+                if (addon.id === 'agents')
+                    this.popAgentAccessPage();
+                this.releaseAddonGroups(addon.pageName);
+            }
+            reflect();
+            if (page.get_mapped()) {
+                if (enabled())
+                    this.loadAddonGroups(addon.pageName);
+                else
+                    void checkFound();
+            }
+        });
+        const clickId = button.connect('clicked', async () => {
+            if (state.operation || this._uninstalling)
+                return;
+            const on = enabled();
+            const operation = state.operation = {cancellable: new Gio.Cancellable(), dialog: null};
+            const {cancellable} = operation;
+            const context = this._addonContext(settings, page, cancellable);
+            state.error = '';
+            reflect();
+            try {
+                const module = await loadAddon(addon);
+                if (!context.canSave() || enabled() !== on || (on && !page.get_mapped()))
+                    return;
+                if (on) {
+                    if (!await this._confirmAddonOff(addon, module, context, operation) ||
+                        !context.canSave() || !enabled())
+                        return;
+                    state.removing = true;
+                    for (const group of state.groups)
+                        group.sensitive = false;
+                    await module.remove(context);
+                } else {
+                    await module.add?.(context);
+                }
+                if (context.canSave() && enabled() === on)
+                    settings.set_boolean(addon.key, !on);
+            } catch (error) {
+                if (context.canSave() && enabled() === on) {
+                    state.error = error.message || (on ? `Couldn't turn off ${addon.title}` : `Couldn't turn on ${addon.title}`);
+                    if (error.chatDeleteFailed === true)
+                        page.get_root()?.add_toast(new Adw.Toast({title: state.error}));
+                }
+            } finally {
+                if (!cancellable.is_cancelled()) {
+                    state.operation = null;
+                    if (state.removing) {
+                        state.removing = false;
+                        for (const group of state.groups)
+                            group.sensitive = true;
+                    }
+                    reflect();
+                }
+            }
+        });
+        reflect();
+        state.destroy = () => {
+            page.disconnect(mapId);
+            page.disconnect(unmapId);
+            settings.disconnect(keyId);
+            button.disconnect(clickId);
+            stopDetection();
+            state.operation?.cancellable.cancel();
+            state.operation?.dialog?.force_close();
+            this.releaseAddonGroups(addon.pageName);
+        };
+        return page;
+    }
+
+    _confirmAddonOff(addon, module, context, operation) {
+        const body = module.removeBody?.(context) ?? `This turns off ${addon.title} and disconnects any plugins it added.`;
+        const dialog = operation.dialog = new Adw.AlertDialog({
+            heading: `Turn off ${addon.title}?`,
+            body,
+        });
+        dialog.add_response('cancel', 'Cancel');
+        dialog.add_response('turn-off', 'Turn off');
+        dialog.default_response = dialog.close_response = 'cancel';
+        dialog.set_response_appearance('turn-off', Adw.ResponseAppearance.DESTRUCTIVE);
+        return new Promise(resolve => {
+            dialog.connect('response', (_dialog, response) => {
+                operation.dialog = null;
+                resolve(response === 'turn-off');
+            });
+            dialog.present(context.page);
+        });
+    }
+
+    _addonContext(settings, page, cancellable) {
+        return {
+            settings,
+            path: this.path,
+            switchRow: (key, title, subtitle = '') => this._switch(settings, key, title, subtitle),
+            canSave: () => !this._uninstalling && !cancellable.is_cancelled(),
+            page,
+            cancellable,
+        };
+    }
+
+    removingAddonPage() {
+        for (const [name, state] of this._addonPages) {
+            if (state.removing)
+                return name;
+        }
+        return null;
+    }
+
+    popAgentAccessPage() {
+        const page = this._addonPages.get('agents')?.page;
+        const navigation = page?.get_ancestor(Adw.NavigationView.$gtype);
+        if (navigation?.get_visible_page()?.name === 'agents-grant')
+            navigation.pop();
+    }
+
+    addonHeaderRow(name) {
+        return this._addonPages.get(name)?.row;
+    }
+
+    releaseAddonGroups(name) {
+        const state = this._addonPages.get(name);
+        if (!state)
+            return;
+        state.build?.cancellable.cancel();
+        state.build = null;
+        for (const group of state.groups)
+            state.page.remove(group);
+        state.groups = [];
+    }
+
+    loadAddonGroups(name) {
+        const state = this._addonPages.get(name);
+        if (!state || !this._settings.get_boolean(state.addon.key))
+            return null;
+        if (state.build)
+            return state.build.promise;
+        state.error = '';
+        state.reflect();
+        const cancellable = new Gio.Cancellable();
+        const promise = loadAddon(state.addon).then(module => {
+            if (cancellable.is_cancelled())
+                return;
+            state.groups = module.createGroups(this._addonContext(this._settings, state.page, cancellable));
+            for (const group of state.groups) {
+                if (state.removing)
+                    group.sensitive = false;
+                state.page.add(group);
+            }
+        }).catch(error => {
+            if (!cancellable.is_cancelled()) {
+                this.releaseAddonGroups(name);
+                console.warn(`Andromeda: couldn't load ${state.addon.title} settings: ${error.message}`);
+            }
+        });
+        state.build = {cancellable, promise};
+        return promise;
     }
 
     _createHotCornersPage(settings) {
@@ -1088,7 +1295,7 @@ export class PreferencesPages {
     }
 
     _createMagicPointerGroup(settings) {
-        const available = () => this._checks.magicAvailable || settings.get_string('magic-pointer-assistant') === 'local';
+        const available = () => this._checks.magicAvailable || glintAssistant(settings).id === 'local';
         const title = 'Use Glint';
         const subtitle = 'Select something on screen with Super+G or a cursor wiggle';
         const enabled = this._checks.magicAvailable ? this._switch(settings, 'magic-pointer-enabled', title, subtitle)
@@ -1146,8 +1353,16 @@ export class PreferencesPages {
         setup.add_suffix(runSetup);
         setup.activatable_widget = runSetup;
         const [assistant, ...local] = this._assistantRows(settings);
+        const tesseract = GLib.find_program_in_path('tesseract');
+        const actions = this._switch(settings, 'glint-actions', 'Suggest actions', tesseract
+            ? 'Add to calendar, save to a note or copy a table. Text is read on this computer'
+            : 'Install Tesseract to use this');
         const vision = this._visionDeviceRow(settings);
-        for (const row of [shortcut, assistant, setup, vision]) {
+        for (const row of [shortcut, assistant, actions, setup, vision]) {
+            if (row === actions && !tesseract) {
+                row.sensitive = false;
+                continue;
+            }
             if (this._checks.magicAvailable) {
                 settings.bind('magic-pointer-enabled', row, 'sensitive', Gio.SettingsBindFlags.GET);
                 continue;
@@ -1160,15 +1375,42 @@ export class PreferencesPages {
             row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
             sync();
         }
-        return this._group('', [enabled, wiggle, sensitivity, shortcut, assistant, ...local, setup, vision]);
+        return this._group('', [enabled, wiggle, sensitivity, shortcut, assistant, actions, ...local, setup, vision]);
     }
 
     _assistantRows(settings) {
-        const assistant = this._choice(settings, 'magic-pointer-assistant', 'Assistant', '',
-            this.assistants.map(provider => [provider.id, provider.name]));
+        const choices = this.assistants.map(provider => [provider.id, provider.name]);
+        const assistant = new Adw.ComboRow({
+            title: 'Assistant',
+            subtitle: '',
+            model: Gtk.StringList.new(choices.map(([, label]) => label)),
+        });
         assistant.factory = assistantIconFactory(this.path, this.assistants);
+        let syncing = false;
+        const sync = () => {
+            const current = glintAssistant(settings).id;
+            const selected = choices.findIndex(([value]) => value === current);
+            syncing = true;
+            if (selected >= 0)
+                assistant.selected = selected;
+            syncing = false;
+        };
+        sync();
+        const id = settings.connect('changed::magic-pointer-assistant', sync);
+        assistant.connect('destroy', () => settings.disconnect(id));
+        assistant.connect('notify::selected', () => {
+            const value = choices[assistant.selected]?.[0];
+            if (syncing || this._uninstalling || !value)
+                return;
+            if (value !== settings.get_string('magic-pointer-assistant'))
+                settings.set_string('magic-pointer-assistant', value);
+        });
         this._localModelCleanup?.();
-        const {rows, cleanup} = localModelRows(settings, () => !this._uninstalling, assistant);
+        const {rows, cleanup} = localModelRows(settings, () => !this._uninstalling, {
+            path: this.path, assistantKey: 'magic-pointer-assistant', modelKey: 'local-model-name', rowPrefix: 'glint', mapRow: assistant,
+            sentTo: host => `Your selections are sent to ${host}`,
+            extraDescription: host => `Desk suggestions and Tidy desks send window titles to ${host}`,
+        });
         this._localModelCleanup = cleanup;
         return [assistant, ...rows];
     }
@@ -1277,28 +1519,21 @@ export class PreferencesPages {
             'Show a number pad on the unlock card, for passwords made only of digits');
         page.add(this._group('Lock screen', [
             this._expander(settings, 'lock-screen-enabled', 'Android lock screen',
-                'Large clock in wallpaper colors, a small clock beside notifications, and blur only when swiping up to unlock',
+                'Large clock in wallpaper colors, centered or beside notifications, and blur only when swiping up to unlock',
                 [pinKeypad]),
         ]));
         const style = new Adw.ActionRow({name: 'clock-style', title: 'Clock style', focusable: true});
         const color = new Adw.ActionRow({name: 'clock-color', title: 'Clock color',
             subtitle: 'Match the wallpaper theme or choose your own color', focusable: true});
-        const large = new Adw.ActionRow({name: 'clock-size-large', title: 'Large',
-            subtitle: 'Big clock in the middle of the screen, beside notifications when there are any'});
-        const small = new Adw.ActionRow({name: 'clock-size-small', title: 'Small',
-            subtitle: 'Small clock at the top left'});
         this._clockPicker?.destroy();
-        const picker = this._clockPicker = createClockPicker(settings, this.path, {large, small},
+        const picker = this._clockPicker = createClockPicker(settings, this.path,
             () => !this._uninstalling && settings.get_boolean('lock-screen-enabled'));
         const colorControls = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL});
         colorControls.append(picker.chips);
         colorControls.append(picker.tone);
-        const size = new Gtk.Label({label: 'Size', xalign: 0, margin_start: 12, margin_top: 8, margin_bottom: 4});
-        size.add_css_class('heading');
         // Keep the controls in row order and expose the titled rows to libadwaita search.
         const contentRow = child => new Gtk.ListBoxRow({child, activatable: false, selectable: false, focusable: false});
-        const clock = this._group('Clock', [style, contentRow(picker.faces), color, contentRow(colorControls),
-            contentRow(size), large, small]);
+        const clock = this._group('Clock', [style, contentRow(picker.faces), color, contentRow(colorControls)]);
         settings.bind('lock-screen-enabled', clock, 'sensitive', Gio.SettingsBindFlags.GET);
         page.add(clock);
         page.add(this._createGdmGroup());
@@ -1623,9 +1858,7 @@ export class PreferencesPages {
         reset.activatable_widget = resetButton;
         resetButton.connect('clicked', () => {
             const dialog = new Adw.AlertDialog({heading: 'Reset all settings?',
-                body: 'Every option in Andromeda Settings goes back to its default, including the choices you made ' +
-                    'in setup and your Andromeda shortcuts. Your home screen, app order, Stash pins, clipboard ' +
-                    'history and desk names stay.'});
+                body: 'Every option in Andromeda Settings goes back to its default, including the choices you made in setup and your Andromeda shortcuts. Your home screen, app order, Stash pins, clipboard history and desk names stay.'});
             dialog.add_response('cancel', 'Cancel');
             dialog.add_response('reset', 'Reset');
             dialog.default_response = dialog.close_response = 'cancel';
@@ -1633,10 +1866,18 @@ export class PreferencesPages {
             dialog.connect('response', (_dialog, response) => {
                 if (response !== 'reset')
                     return;
-                resetAndromedaSettings(settings);
-                const root = resetButton.get_root();
-                if (typeof root?.add_toast === 'function')
-                    root.add_toast(new Adw.Toast({title: 'Settings reset', timeout: 3}));
+                resetButton.sensitive = false;
+                let title = 'Settings reset';
+                try {
+                    resetAndromedaSettings(settings);
+                } catch {
+                    title = "Couldn't reset settings";
+                } finally {
+                    resetButton.sensitive = true;
+                    const root = resetButton.get_root();
+                    if (typeof root?.add_toast === 'function')
+                        root.add_toast(new Adw.Toast({title, timeout: 3}));
+                }
             });
             dialog.present(resetButton.get_root());
         });

@@ -1,10 +1,10 @@
 {
   "manifest_version": 2,
   "name": "Andromeda Stash",
-  "description": "Shows this browser's downloads in Andromeda's Stash while they are in progress.",
-  "version": "1.0.3",
-  "permissions": ["downloads", "nativeMessaging", "alarms"],
-  "background": {"scripts": ["background.js"], "persistent": true},
+  "description": "Shows this browser's downloads in Andromeda's Stash while they are in progress, and matches Firefox to your wallpaper colors.",
+  "version": "1.0.4",
+  "permissions": ["downloads", "nativeMessaging", "alarms", "theme"],
+  "background": {"scripts": ["background.js", "firefox-theme.js"], "persistent": true},
   "browser_specific_settings": {
     "gecko": {
       "id": "andromeda-stash@kentallenduke.github.io",

@@ -48,6 +48,39 @@ async function testApplicationLoop() {
     print('PASS: Settings application loop dispatches Promise continuations');
 }
 
+function testNavigationGuard() {
+    const source = new TextDecoder().decode(root.resolve_relative_path('settings/window.js').load_contents(null)[1]);
+    const SettingsWindow = new Function('GObject', 'Adw', 'SETTINGS_INDEX', `
+        ${source.replace(/^import[^;]+;\n/gmu, '').replace('export const ', 'const ')}
+        return SettingsWindow;
+    `)({registerClass: klass => klass}, {ApplicationWindow: class {}}, []);
+    let removing = 'agents';
+    const pages = new Map([['agents', {title: 'Agents'}], ['glint', {title: 'Glint'}]]);
+    const released = [];
+    const window = Object.assign(Object.create(SettingsWindow.prototype), {
+        _contentStack: {visible_child_name: 'agents', get visible_child() { return pages.get(this.visible_child_name); }},
+        _pageRows: pages,
+        _pageList: {select_row(row) { this.selected = row; }},
+        _contentPage: {title: 'Agents'},
+        _about: null,
+        _cancelFocus() {},
+        _pages: {
+            refuseFirmwareClose: () => false,
+            removingAddonPage: () => removing,
+            closeFirmwarePage() {},
+            popAgentAccessPage() {},
+            releaseAddonGroups(name) { released.push(name); },
+        },
+    });
+    window._showPage('glint');
+    assert(window._contentStack.visible_child_name === 'agents' && window._pageList.selected === pages.get('agents') &&
+        !released.length, 'a refused sidebar change restores the Agents selection and keeps its groups');
+    removing = null;
+    window._showPage('glint');
+    assert(window._contentStack.visible_child_name === 'glint' && window._contentPage.title === 'Glint' &&
+        released.join() === 'agents', 'sidebar navigation releases the previous feature groups');
+}
+
 async function testWindow(schemaDir) {
     const resource = GLib.get_system_data_dirs()
         .map(dir => `${dir}/gnome-shell/org.gnome.Shell.Extensions.src.gresource`)
@@ -88,13 +121,24 @@ async function testWindow(schemaDir) {
         destroy();
     };
 
+    const find = (widget, predicate) => {
+        if (predicate(widget))
+            return widget;
+        for (let child = widget.get_first_child(); child; child = child.get_next_sibling()) {
+            const match = find(child, predicate);
+            if (match)
+                return match;
+        }
+        return null;
+    };
     const window = new SettingsWindow(application, settings, pages);
     window.present();
     try {
         const sidebar = [];
         for (let row = window._pageList.get_first_child(); row; row = row.get_next_sibling())
             sidebar.push(row._pageName);
-        assert(pageNames.length && sidebar.join() === [...pageNames, 'about'].join(),
+        assert(pageNames.join() === 'top-bar,appearance,home-screen,glint,agents,phone,sounds,keyboard,lock-login,hot-corners' &&
+            sidebar.join() === [...pageNames, 'about'].join(),
             'the sidebar lists the preference pages in order, then About');
 
         const gtkSettings = Gtk.Settings.get_default();
@@ -157,7 +201,7 @@ async function testWindow(schemaDir) {
         // The focus itself lands on a frame tick, which headless Broadway never delivers; check the queued target.
         assert(window._focusRow?.title === 'Dark theme', 'Enter queues focus on the preference row for the first result');
 
-        const clockDestinations = ['clock-style', 'clock-color', 'clock-size-large', 'clock-size-small']
+        const clockDestinations = ['clock-style', 'clock-color']
             .map(id => `lock-login/${id}`);
         const clockResults = () => {
             const destinations = [];
@@ -169,7 +213,7 @@ async function testWindow(schemaDir) {
         };
         settings.set_boolean('lock-screen-enabled', true);
         settings.set_string('prefs-initial-search', 'clock');
-        assert(await waitFor(() => clockResults().length === 4), 'clock search finds the style, color and two sizes');
+        assert(await waitFor(() => clockResults().length === 2), 'clock search finds the style and color');
         settings.set_string('prefs-initial-page', 'lock-login/clock-style');
         const {faces, chips, tone} = pages._clockPicker;
         assert(await waitFor(() => faces.get_mapped() && faces.get_width() > 0) &&
@@ -188,6 +232,64 @@ async function testWindow(schemaDir) {
         assert(window._contentStack.visible_child_name === 'home-screen' &&
             settings.get_string('prefs-initial-page') === '' && window._sidebarStack.visible_child_name === 'pages',
         'the page request switches to Home Screen, closes search and resets the key');
+
+        for (const [name, icon] of [['glint', 'magic-pointer-cursor-symbolic'],
+            ['agents', 'andromeda-agents-symbolic']]) {
+            assert(window._pageRows.get(name).child.get_first_child().icon_name === icon, `${name} uses its sidebar glyph`);
+        }
+        const focused = row => window.get_focus() === row || window.get_focus()?.is_ancestor(row);
+
+        settings.set_value('agents-grants', new GLib.Variant('a{sas}', {claude: []}));
+        settings.set_boolean('agents-access', true);
+        settings.set_boolean('addon-agents', true);
+        settings.set_string('prefs-initial-page', 'agents/agents-sound');
+        const agents = window._contentStack.get_child_by_name('agents');
+        await pages.loadAddonGroups('agents');
+        const sound = find(agents, widget => widget.name === 'agents-sound');
+        assert(await waitFor(() => focused(sound)) && pages.addonHeaderRow('agents').activatable_widget.label === 'Turn off',
+            'a link to a switch focuses the loaded Agents row on the sidebar page');
+        const change = find(agents, widget => widget instanceof Gtk.Button && widget.label === 'Change');
+        change.emit('clicked');
+        assert(window._contentNavigation.get_visible_page().name === 'agents-grant', 'Change pushes the agent permissions page');
+        window.lookup_action('search').activate(null);
+        assert(window._contentNavigation.get_visible_page() === window._contentPage &&
+            window._searchBar.search_mode_enabled && find(agents, widget => widget.name === 'agents-sound') === sound,
+        'starting search pops Change and keeps the Agents groups');
+        window.lookup_action('search').activate(null);
+        change.emit('clicked');
+        settings.set_string('prefs-initial-page', 'agents/agents-access');
+        assert(window._contentNavigation.get_visible_page() === window._contentPage &&
+            find(agents, widget => widget.name === 'agents-sound') === sound,
+        'following an Agents link pops Change and keeps the existing groups');
+
+        const removing = pages.removingAddonPage.bind(pages);
+        pages.removingAddonPage = () => 'agents';
+        try {
+            window._pageList.select_row(window._pageRows.get('glint'));
+            settings.set_string('prefs-initial-page', 'appearance');
+            settings.set_string('prefs-initial-search', 'dark');
+            window.close();
+            assert(window._contentStack.visible_child === agents &&
+                window._pageList.get_selected_row() === window._pageRows.get('agents') &&
+                !window._searchBar.search_mode_enabled && destroyed === 0,
+            'the removal guard refuses sidebar changes, deep links, search, and window close');
+        } finally {
+            pages.removingAddonPage = removing;
+        }
+        window._pageList.select_row(window._pageRows.get('glint'));
+        assert(!find(agents, widget => widget.name === 'agents-sound'), 'leaving Agents drops its live groups');
+        settings.set_string('prefs-initial-page', 'add-ons/agents-sound');
+        await pages.loadAddonGroups('agents');
+        const rebuiltSound = find(agents, widget => widget.name === 'agents-sound');
+        assert(rebuiltSound && rebuiltSound !== sound, 'returning builds fresh Agents groups');
+        find(agents, widget => widget instanceof Gtk.Button && widget.label === 'Change').emit('clicked');
+        settings.set_boolean('addon-agents', false);
+        assert(window._contentNavigation.get_visible_page() === window._contentPage &&
+            !find(agents, widget => widget.name === 'agents-sound') &&
+            pages.addonHeaderRow('agents').activatable_widget.label === 'Turn on',
+        'turning Agents off externally pops Change and clears the groups');
+        settings.reset('agents-access');
+        settings.reset('agents-grants');
 
         settings.set_string('prefs-initial-page', 'about/firmware-updates');
         assert(window._contentStack.visible_child_name === 'about' &&
@@ -256,6 +358,7 @@ async function runBroadway() {
 if (ARGV[0] === '--window')
     await testWindow(ARGV[1]);
 else {
+    testNavigationGuard();
     await testApplicationLoop();
     await runBroadway();
 }

@@ -1,9 +1,8 @@
 // No display, Shell or D-Bus: node tools/taskbar-fullscreen-test.js
-/* global require, __dirname */
-const fs = require('fs');
-const path = require('path');
+/* global require */
 const assert = require('assert/strict');
-const source = fs.readFileSync(path.join(__dirname, 'probe/probe-ext/extension.js'), 'utf8');
+const {probeSource} = require('./probe-source.js');
+const source = probeSource();
 const start = source.lastIndexOf('        runningWindow.make_fullscreen();',
     source.indexOf("await until('autohide fullscreen hides bar and edge'"));
 const end = source.indexOf("        await until('Always show restores opaque maximized monitor'", start);

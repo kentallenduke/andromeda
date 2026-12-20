@@ -1,6 +1,7 @@
 // Display-free helpers, including real local DST arithmetic.
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import {BADGE_SHAPES, badgeShape, traceBadge} from '../lib/widgets/badgeShapes.js';
 import {countdown, isAllDay, nextTask, upNextEvent, upNextLayout} from '../lib/widgets/upNextData.js';
 import {flightInfo} from '../lib/flightEvent.js';
 import {NotesModel} from '../lib/notesModel.js';
@@ -129,7 +130,7 @@ const renderUpNext = new Function('upNextEvent', 'flightInfo', 'countdown', 'sin
     upNextEvent, flightInfo, countdown, singleLineText, isAllDay,
     value => GLib.DateTime.new_from_unix_local(value / 1000), () => '%H:%M', nextTask);
 const widget = {_alive: true, mapped: true, visible: true, _context: {}, _badge: {queue_repaint() {}}, _badgeIcon: {},
-    _recent: {}, _fileButtons: [], _visibleFileRows: 0, _eventTitle: {}, _eventTime: {}, _eventButton: {},
+    _recent: {}, _fileButtons: [], _visibleFileRows: 0, _accounts: {connected: true, settled: true}, _eventTitle: {}, _eventTime: {}, _eventButton: {},
     _taskText: {}, _taskButton: {}, queue_relayout() {}};
 const flight = {...shellEvent('2026-11-14T22:00:00', '2026-11-15T00:45:00'), summary: 'Flight to Denver (UA 1234)'};
 for (const [instant, number, unit, line] of [
@@ -139,7 +140,7 @@ for (const [instant, number, unit, line] of [
     ['2026-11-14T23:59:20', '46', 'min', 'Until landing'],
     ['2026-11-15T00:30:20', '15', 'min', 'Until landing'],
     ['2026-11-15T00:44:59', '1', 'min', 'Until landing'],
-    ['2026-11-15T00:45:00', null, null, ''],
+    ['2026-11-15T00:45:00', null, null, 'for the next 7 days'],
 ]) {
     const now = new Date(instant);
     widget._state = {events: [flight].filter(event => event.end > now), now, available: true};
@@ -174,4 +175,36 @@ assert(documentApp(() => null) === null,
     'missing document apps hide the button');
 assert(documentApp(id => id === 'org.gnome.TextEditor.desktop' ? {list_actions: () => []} : null) === null,
     'an editor without a new-window action is unavailable');
+// Every shape stays in its unit square, starts where it ends, and clears the text it carries.
+{
+    assert(badgeShape().id === 'cookie9' && badgeShape({shape: 'gone'}).id === 'cookie9' && badgeShape({shape: 'arch'}).id === 'arch',
+        'missing and unknown badge shapes fall back to the 9-sided cookie');
+    assert(new Set(BADGE_SHAPES.map(shape => shape.id)).size === 18 && new Set(BADGE_SHAPES.map(shape => shape.name)).size === 18,
+        'badge shape ids and names are unique');
+    const contains = (points, x, y) => points.reduce((inside, [ax, ay], i) => {
+        const [bx, by] = points.at(i - 1);
+        return ay > y !== by > y && x < (bx - ax) * (y - ay) / (by - ay) + ax ? !inside : inside;
+    }, false);
+    // Centered text boxes in badge fractions: 'Now', then a two-digit number over its unit.
+    const boxes = [[0, 0, 0.66, 0.22], [0, -0.07, 0.42, 0.22], [0, 0.2, 0.34, 0.14]];
+    for (const shape of BADGE_SHAPES) {
+        const points = [];
+        let point;
+        traceBadge({moveTo: (...to) => { point = to; }, closePath() {}, curveTo(x1, y1, x2, y2, x, y) {
+            for (let i = 1; i <= 12; i++) {
+                const t = i / 12, u = 1 - t;
+                points.push([0, 1].map(k => u ** 3 * point[k] + 3 * u * u * t * [x1, y1][k] + 3 * u * t * t * [x2, y2][k] + t ** 3 * [x, y][k]));
+            }
+            point = [x, y];
+        }}, shape, 0, 0, 1);
+        assert(points.flat().every(value => Math.abs(value) <= 0.5001), `${shape.id}: the outline stays in the badge`);
+        for (const [x, y, w, h] of boxes) {
+            for (let i = 0; i <= 10; i++) {
+                const dx = w * (i / 10 - 0.5), dy = h * (i / 10 - 0.5);
+                assert([[dx, -h / 2], [dx, h / 2], [-w / 2, dy], [w / 2, dy]].every(([px, py]) => contains(points, x + px, y + py)),
+                    `${shape.id}: the countdown text stays inside the shape`);
+            }
+        }
+    }
+}
 print(`up-next: ${checks} checks passed`);

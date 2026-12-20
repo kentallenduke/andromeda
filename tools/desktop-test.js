@@ -2,12 +2,13 @@
 // Run without a display or session bus: gjs -m tools/desktop-test.js
 import {settingsIconFixture, cleanSettingsIconFixture} from './settings-icon-test-utils.js';
 import {appIcon} from '../lib/appIconOverrides.js';
+import {carryAssistantIntoGlint} from '../lib/assistants.js';
 import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
 import {ICON_SHAPES, iconShapeOutline, iconShapeRadii} from '../lib/iconShapeGeometry.js';
 import {physicalPixelNudge} from '../lib/pixelGrid.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
-import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {SETTINGS_INDEX, settingsDestination} from '../lib/settingsIndex.js';
 import {buttonSide, moveButtons} from '../lib/buttonLayout.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
 import './motion-test-utils.js';
@@ -37,6 +38,7 @@ import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
 import {desktopComputerIcon} from '../lib/desktopComputerIcon.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {shelfOutsideMonitor} from '../lib/screenCapture.js';
+import {hasPngBounds, MAX_PNG_BYTES, thumbnailSize} from '../lib/toteDragImage.js';
 import {muteBoxPointer} from '../lib/boxPointerInput.js';
 import {isUserSession} from '../lib/sessionMode.js';
 const {motionTime, EMPHASIZED_DECELERATE} = globalThis;
@@ -599,7 +601,7 @@ const {NoteColourRow, ItemSwitch} = new Function('GObject', 'PopupMenu', 'St', '
     source.slice(source.indexOf('const NoteColourRow ='), source.indexOf('const RenameDialog =')) +
     itemSwitchSource.replace(/^import[^;]+;\n/gmu, '').replace(/^export /gmu, '') + '\nreturn {NoteColourRow, ItemSwitch};')(
     {registerClass: klass => klass}, popup, {...st, Bin: Actor}, clutter, Pango);
-const faceRequests = [];
+const faceRequests = [], shapeRequests = [];
 let soundThemeDisposals = 0;
 const shortcutChoosers = [], filesSyncs = [];
 class ShortcutChooserStub {
@@ -621,7 +623,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function(
     'folderLayout', 'folderPreview', 'FOLDER_DISSOLVE_DURATION', 'FOLDER_ICON_SIZE', 'FOLDER_ICON_STYLE',
     'Shell', 'addSoftShadow', 'watchAppIdentity', 'canShowAppDetails', 'hasDesktopEntry', 'showAppDetails',
     'RenameDialog', 'CompressDialog', 'UntrustedLauncherDialog', 'applicationsForType', 'archiveFormats', 'archiveCommand', 'openLocationInNewWindow',
-    'desktopCall', 'deleteTree', 'validName', 'nearestFreeCells', 'DesktopDropTarget', 'DesktopSnackbar', 'ShellMountOperation', 'widgetResize', 'groupDragCells', 'subtractBar', 'taskbarEdge', 'showClockFaces', 'disposeSoundTheme', 'ShortcutChooser', 'syncDesktop', 'toDisplay', 'fromDisplay', 'appIcon', 'quickShareAvailable', 'shareWithQuickShare', 'DesktopDragSurface', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount',
+    'desktopCall', 'deleteTree', 'validName', 'nearestFreeCells', 'DesktopDropTarget', 'DesktopSnackbar', 'ShellMountOperation', 'widgetResize', 'groupDragCells', 'subtractBar', 'taskbarEdge', 'showClockFaces', 'showBadgeShapes', 'disposeSoundTheme', 'ShortcutChooser', 'syncDesktop', 'toDisplay', 'fromDisplay', 'appIcon', 'quickShareAvailable', 'shareWithQuickShare', 'DesktopDragSurface', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount',
     'ABOUT_COMPUTER_DESKTOP_ID', 'aboutComputerDesktopEntry',
     'PendingLaunches', 'acquireWindowEffects', 'WindowIconMotion', 'monitorForIconRect', 'isIconMotionWindow', 'physicalPixelNudge',
     'appLauncherName', 'planAppFiles', 'desktopComputerIcon', 'setReactiveQuiet', 'QuietFocusWidget',
@@ -655,7 +657,8 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH, setShellVariant} = new Function(
     actions.applicationsForType, actions.archiveFormats, actions.archiveCommand, actions.openLocationInNewWindow,
     actions.desktopCall, (...args) => { deleteTreeCalls++; if (rejectTargetIo) throw new Error('place target deletion'); return actions.deleteTree(...args); },
     name => validName(name), nearestFreeCells, DropTargetStub, DesktopSnackbar, mountOperation, widgetResize, groupDragCells, subtractBar, taskbarEdge,
-    (feature, config, accept) => faceRequests.push({feature, config, accept}), () => soundThemeDisposals++,
+    (feature, config, accept) => faceRequests.push({feature, config, accept}),
+    (feature, config, accept) => shapeRequests.push({feature, config, accept}), () => soundThemeDisposals++,
     ShortcutChooserStub, (...args) => { filesSyncs.push(args); return true; }, toDisplay, fromDisplay, appIcon,
     quickShareAvailable, shareWithQuickShare, DragSurfaceStub, MAX_WIDGET_COPIES, canAddWidget, widgetCount,
     ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry, PendingLaunches,
@@ -3551,10 +3554,10 @@ for (const kind of ['folder', 'shortcut', 'mixed-folder', 'drive', 'directory'])
         feature.disable();
     }
 }
-// Spec 68: every host insertion path honors a definition's one-copy limit.
+// Every host insertion path honors a definition's one-copy limit.
 {
     const {feature} = fixture(true);
-    const definition = {kind: 'sleepy-cat', title: 'Sleepy cat', maxCopies: 1, spans: [2, 2],
+    const definition = {kind: 'one-copy', title: 'Solo widget', maxCopies: 1, spans: [2, 2],
         minSpans: [1, 1], maxSpans: [2, 2], create: () => new Actor()};
     widgets.push(definition);
     feature._store.items = []; feature._store.changed = () => {};
@@ -3562,20 +3565,20 @@ for (const kind of ['folder', 'shortcut', 'mixed-folder', 'drive', 'directory'])
     feature._ready = true;
     const notify = main.notify, notices = []; main.notify = text => notices.push(text);
     try {
-        assert(feature.addWidget(definition), 'spec 68: first cat adds');
+        assert(feature.addWidget(definition), 'one-copy limit: first copy adds');
         const original = feature._store.items[0];
-        assert(!feature.addWidget(definition) && feature.widgetCount('sleepy-cat') === 1 &&
-            notices.at(-1) === 'You can have only one Sleepy cat', 'spec 68: second cat refused with one-copy notice');
+        assert(!feature.addWidget(definition) && feature.widgetCount('one-copy') === 1 &&
+            notices.at(-1) === 'You can have only one Solo widget', 'one-copy limit: second copy refused with one-copy notice');
         await feature.remove(original);
-        assert(feature.addWidget(definition), 'spec 68: removal allows replacement cat');
+        assert(feature.addWidget(definition), 'one-copy limit: removal allows replacement copy');
         await feature._undoRemoval(feature._undo);
-        assert(feature.widgetCount('sleepy-cat') === 1 && !feature._store.items.includes(original), 'spec 68: Undo cannot restore a second cat');
-        const incoming = {...original, id: 'incoming-cat'};
+        assert(feature.widgetCount('one-copy') === 1 && !feature._store.items.includes(original), 'one-copy limit: Undo cannot restore a second copy');
+        const incoming = {...original, id: 'incoming-copy'};
         feature._appDrag = {item: incoming};
-        assert(!await Host.prototype.drop.call(feature, incoming, {col: 0, row: 4}) && feature.widgetCount('sleepy-cat') === 1,
-            'spec 68: generic drop cannot insert a second cat');
+        assert(!await Host.prototype.drop.call(feature, incoming, {col: 0, row: 4}) && feature.widgetCount('one-copy') === 1,
+            'one-copy limit: generic drop cannot insert a second copy');
         feature._appDrag = null;
-        assert(await Host.prototype.drop.call(feature, feature._store.items[0], {col: 0, row: 4}), 'spec 68: existing cat can still move');
+        assert(await Host.prototype.drop.call(feature, feature._store.items[0], {col: 0, row: 4}), 'one-copy limit: existing copy can still move');
     } finally { main.notify = notify; feature.disable(); widgets.pop(); }
 }
 
@@ -9349,7 +9352,7 @@ try {
         const prefsSource = new TextDecoder().decode(root.get_child('prefsPages.js').load_contents(null)[1]);
         const providers = [];
         const Pages = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'Gtk', 'Config', 'runChecks', 'parsePretend', 'ICON_SHAPES', 'iconShapeOutline',
-            'buttonSide', 'moveButtons',
+            'buttonSide', 'moveButtons', 'ADDONS', 'carryAssistantIntoGlint',
             prefsSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn PreferencesPages;')(
             {PreferencesPage: PrefNode, PreferencesGroup: PrefNode, ActionRow: PrefSwitch, SwitchRow: PrefSwitch, ComboRow: PrefChoice,
                 AlertDialog: PrefAlert, ResponseAppearance: {DESTRUCTIVE: 'destructive'}},
@@ -9362,7 +9365,7 @@ try {
                 IconTheme: {get_for_display: () => ({add_search_path: path => iconPaths.push(path)})},
                 StyleContext: {add_provider_for_display: (_display, provider) => providers.push(provider)}},
             {PACKAGE_VERSION: '51'}, () => ({blocked: {gnome: false, packages: false, displayManager: false}}), () => ({}),
-            ICON_SHAPES, iconShapeOutline, buttonSide, moveButtons);
+            ICON_SHAPES, iconShapeOutline, buttonSide, moveButtons, [{title: 'Agents'}], carryAssistantIntoGlint);
         const pages = new Pages({path: root.get_path()});
         const page = pages._createHomePage(settings);
         assert(page.title === 'Home screen' && page.name === 'home-screen' && page.icon_name === 'user-desktop-symbolic',
@@ -9374,12 +9377,12 @@ try {
         assert(page.children[2].children.length === 2 && windowButtons.title === 'Window buttons' &&
             windowButtons.selected === 0 && windowButtons.sensitive,
         'Windows starts with a row that follows the GNOME button layout');
-        assert(minimizeEffect instanceof PrefChoice && minimizeEffect.title === 'Minimize effect' && minimizeEffect.selected === 0,
-            'Minimize effect starts with Shrink');
-        minimizeEffect.selected = 1;
-        assert(settings.get_string('minimize-effect') === 'magic-lamp', 'Minimize effect writes Magic Lamp');
+        assert(minimizeEffect instanceof PrefChoice && minimizeEffect.title === 'Minimize effect' && minimizeEffect.selected === 1,
+            'Minimize effect starts with Magic Lamp');
+        minimizeEffect.selected = 0;
+        assert(settings.get_string('minimize-effect') === 'shrink', 'Minimize effect writes Shrink');
         settings.reset('minimize-effect');
-        assert(minimizeEffect.selected === 0, 'Minimize effect follows its setting');
+        assert(minimizeEffect.selected === 1, 'Minimize effect follows its setting');
         windowButtons.selected = 1;
         assert(layout.get_string('button-layout') === 'close,appmenu:' && !schema.has_key('button-layout'),
             'Window buttons moves only the installed buttons and writes to the GNOME schema');
@@ -9504,10 +9507,16 @@ try {
             'the read-only desktop location uses the XDG path and opens it asynchronously');
         for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Sounds', 'Keyboard', 'Lock', 'HotCorners'])
             pages[`_create${name}Page`] = () => new PrefNode({title: name});
-        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Phone,Sounds,Keyboard,Lock,HotCorners',
+        pages._createAddonPage = (_settings, addon) => new PrefNode({title: addon.title});
+        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Agents,Phone,Sounds,Keyboard,Lock,HotCorners',
             'the Home screen page is registered in the window');
         assert(iconPaths.join() === `${root.get_path()}/icons`, 'preferences registers its icon search path');
         class PrefSearchNode extends PrefNode {
+            connect(name, callback) {
+                super.connect(name, callback);
+                return this.signals.at(-1);
+            }
+            disconnect(signal) { this.signals = this.signals.filter(candidate => candidate !== signal); }
             add(child) { child.parent = this; super.add(child); }
             get_first_child() { return this.children[0] ?? null; }
             get_next_sibling() { return this.parent?.children[this.parent.children.indexOf(this) + 1] ?? null; }
@@ -9534,9 +9543,15 @@ try {
         toggleBox.add(searchToggle);
         header.add(searchEntry);
         const prefsWindowSource = new TextDecoder().decode(root.resolve_relative_path('lib/prefsWindow.js').load_contents(null)[1]);
-        const fillPreferencesWindow = new Function('PreferencesPages', 'ASSISTANTS', 'SETTINGS_INDEX', 'Gio', 'GLib', 'Adw', 'Gtk',
+        const fillPreferencesWindow = new Function('PreferencesPages', 'ASSISTANTS', 'SETTINGS_INDEX', 'settingsDestination', 'Gio', 'GLib', 'Adw', 'Gtk',
             prefsWindowSource.replace(/^import[^;]+;\n/gmu, '').replace('export function ', 'return function '))(
-            class { createPreferencesPages() { return [searchPage]; } destroy() {} }, [], SETTINGS_INDEX, Gio, GLib,
+            class {
+                createPreferencesPages() { return [searchPage]; }
+                popAgentAccessPage() {}
+                removingAddonPage() { return null; }
+                loadAddonGroups() { return null; }
+                destroy() {}
+            }, [], SETTINGS_INDEX, settingsDestination, Gio, GLib,
             {HeaderBar: class extends PrefSearchNode {}},
             {ToggleButton: PrefSearchToggle, SearchEntry: PrefSearchEntry});
         const prefs = {getSettings: () => settings};
@@ -9892,7 +9907,7 @@ try {
 }
 
 // Toys keep the desktop's click/drag selection and lazily own a layer below windows.
-for (const kind of ['bouncy-ball', 'eyes', 'fly']) {
+for (const kind of ['bouncy-ball', 'eyes']) {
     const {feature, actor, item, draggable} = fixture(true);
     let context, recalls = 0;
     widgets.push({kind, create(value) {
@@ -9900,7 +9915,7 @@ for (const kind of ['bouncy-ball', 'eyes', 'fly']) {
         const content = new Actor();
         if (kind !== 'eyes') {
             content.beginEditing = () => recalls++;
-            content.accessible_name = kind === 'fly' ? 'Fly' : 'Bouncy ball';
+            content.accessible_name = 'Bouncy ball';
         }
         return content;
     }});
@@ -9923,7 +9938,7 @@ for (const kind of ['bouncy-ball', 'eyes', 'fly']) {
     if (kind !== 'eyes') {
         // The fixture's DesktopItem was constructed before its toy content was installed.
         const home = new Item(feature, item);
-        const resetName = kind === 'fly' ? 'Reset fly' : 'Reset ball', name = kind === 'fly' ? 'Fly' : 'Bouncy ball';
+        const resetName = 'Reset ball', name = 'Bouncy ball';
         home._content.accessible_name = resetName;
         home._content.emit('notify::accessible-name');
         assert(home.accessible_name === resetName, `${kind}: home exposes reset to assistive technology`);
@@ -10178,6 +10193,20 @@ for (const kind of ['system-monitor', 'disk-space']) {
         typeof context.saveConfig === 'function', 'Drive choice applies through content setConfig and saves live through saveConfig');
     feature.itemMenu(actor);
     assert(rows[3].rows.map(row => row.ornament).join() === '0,2,0,0', 'Drive reopens with the chosen UUID checked');
+    Object.assign(item, {kind: 'up-next', config: {extra: 'keep'}});
+    feature.itemMenu(actor);
+    assert(rows.map(row => row.label).join() === 'Remove,Resize,Change shape', 'Up next offers Change shape after Remove and Resize');
+    await rows[2].callback();
+    const shapeRequest = shapeRequests.at(-1), savedWrites = writes;
+    assert(shapeRequest.config === item.config, 'Change shape opens on the saved config');
+    const changed = feature._changed, changes = [];
+    feature._changed = value => changes.push(value);
+    shapeRequest.accept({extra: 'keep', shape: 'arch'});
+    assert(item.config.shape === 'arch' && item.config.extra === 'keep' && changes.join() === [item].join() && writes === savedWrites,
+        'a chosen shape is saved on the widget and redraws only that widget');
+    feature._changed = changed;
+    Object.assign(item, {kind: 'disk-space', config: {extra: 'keep', disk: 'usb-uuid'}});
+    feature.itemMenu(actor);
     await rows[3].rows[2].callback(); feature.itemMenu(actor);
     assert(item.config.disk === '/media/SD' && writes === 2 && rows[3].rows[2].ornament === popup.Ornament.CHECK,
         'Drive supports the stable root-path fallback');
@@ -10193,104 +10222,6 @@ for (const kind of ['system-monitor', 'disk-space']) {
         menu._getMenuItems().forEach(row => { row.destroy?.(); row.actor?.destroy(); });
     actor.destroy(); feature.disable(); widgets.pop();
     keyFocus = pickedActor = null;
-}
-
-{
-    const {feature, actor, item} = fixture(true);
-    item.kind = 'fly'; item.w = item.h = 1;
-    item.config = {flies: 2, extra: 'retained'};
-    widgets.push({kind: 'fly', create: () => new Actor()});
-    feature._store.changed = () => {};
-    actor._content = Host.prototype.content.call(feature, item);
-    let away = true, squashed = false, recalls = 0, resets = 0, removed = null;
-    actor._content.isAway = () => away;
-    actor._content.isSquashed = () => squashed;
-    actor._content.callFlyHome = () => { recalls++; away = false; };
-    actor._content.resetFly = () => { resets++; squashed = away = false; };
-    feature.remove = value => { removed = value; };
-    const rows = [], menus = [];
-    feature._popup = source => {
-        rows.length = 0;
-        const entries = [];
-        const menu = new Signals({sourceActor: source, addMenuItem: row => { rows.push(row); entries.push(row); },
-            _getMenuItems: () => entries, open() {}, close() {}});
-        menus.push(menu);
-        return menu;
-    };
-    feature.itemMenu(actor);
-    assert(rows.length === 2 && rows[0].label === 'Call fly home' && rows[1].label === 'Remove',
-        'a saved count of two has no Flies row; away fly menu places recall before Remove without Resize');
-    assert(rows.every(row => !(row instanceof popup.PopupSwitchMenuItem)), 'fly menu has no sound switch');
-    await rows[0].callback();
-    assert(recalls === 1 && !away, 'fly menu calls the content recall action');
-    feature.itemMenu(actor);
-    assert(rows[0].label === 'Remove' && !rows.some(row => row.label === 'Call fly home'), 'parked fly omits recall');
-    squashed = true; away = false; feature.itemMenu(actor);
-    assert(rows.length === 2 && rows[0].label === 'Reset fly' && rows[1].label === 'Remove', 'squashed fly menu replaces recall with Reset fly');
-    await rows[0].callback();
-    assert(resets === 1 && !squashed && !away, 'fly menu invokes the widget reset action');
-
-    squashed = true; away = false; feature.itemMenu(actor);
-    const reset = rows[0];
-    feature._store.items = []; await reset.callback();
-    feature._store.items = [item]; feature._enabled = false; await reset.callback();
-    assert(resets === 1, 'removed fly and disabled desktop reject stale reset callbacks');
-    feature._enabled = true; squashed = away = false; feature.itemMenu(actor);
-    await rows[0].callback();
-    assert(removed === item, 'Remove targets the fly widget');
-    away = true; feature.itemMenu(actor);
-    const recall = rows[0];
-    feature._store.items = []; await recall.callback();
-    assert(recalls === 1, 'removed fly rejects a stale menu callback');
-    feature._store.items = [item]; feature._enabled = false; await recall.callback();
-    assert(recalls === 1, 'disabled desktop rejects a stale fly recall');
-    feature._enabled = true;
-    for (const menu of menus)
-        menu._getMenuItems().forEach(row => { row.destroy?.(); row.actor?.destroy(); });
-    actor.destroy(); feature.disable(); widgets.pop();
-}
-
-// Spec 68: clicks reach the cat only after drag arbitration; the home remains the keyboard target.
-{
-    const {feature, item} = fixture(true);
-    let clicks = 0, recalls = 0, away = false;
-    widgets.push({kind: 'sleepy-cat', title: 'Sleepy cat', spans: [2, 2], minSpans: [1, 1], maxSpans: [2, 2],
-        create: () => {
-            const content = new Actor();
-            content.accessible_name = 'Sleepy cat, napping';
-            content.catBody = new Actor(); content.add_child(content.catBody);
-            content.cardClick = target => { if (away) { recalls++; away = false; return true; } if (target !== content.catBody) return false; clicks++; return true; };
-            content.activateCat = () => { if (away) { recalls++; away = false; } else clicks++; };
-            content.isAway = () => away;
-            content.callCatHome = () => { recalls++; away = false; };
-            return content;
-        }});
-    item.kind = 'sleepy-cat';
-    feature.content = Host.prototype.content.bind(feature);
-    const home = new Item(feature, item), cat = home._content;
-    const click = home.actions.find(action => action.name === 'andromeda-widget-click');
-    pickedActor = cat.catBody;
-    assert(click.emit('should-handle-sequence', event(clutter.EventType.BUTTON_PRESS)), 'spec 68: cat body goes through desktop click gesture');
-    home._dragStarted = true; click.emit('recognize'); assert(clicks === 0, 'spec 68: drag cannot wake cat');
-    home._dragStarted = false; click.emit('recognize'); assert(clicks === 1, 'spec 68: recognized body click reaches cat once');
-    pickedActor = cat; click.emit('should-handle-sequence', event(clutter.EventType.BUTTON_PRESS)); click.emit('recognize');
-    assert(clicks === 1, 'spec 68: empty cushion click does not wake resting cat');
-    away = true; click.emit('recognize'); assert(recalls === 1 && !away, 'spec 68: any card click calls away cat home');
-    for (const key of [clutter.KEY_Return, clutter.KEY_KP_Enter, clutter.KEY_space]) {
-        home.emit('key-press-event', {get_key_symbol: () => key});
-    }
-    assert(clicks === 4, 'spec 68: Enter, keypad Enter and Space activate cat');
-    cat.accessible_name = 'Sleepy cat, purring'; cat.emit('notify::accessible-name');
-    assert(home.accessible_name === cat.accessible_name, 'spec 68: desktop card follows accessible state name');
-    const rows = [];
-    feature._popup = () => new Signals({addMenuItem: row => rows.push(row), _getMenuItems: () => rows, open() {}});
-    away = true; feature.itemMenu(home);
-    const recall = rows.find(row => row.label === 'Call cat home');
-    assert(recall && !rows.some(row => row.label?.startsWith('Reset')), 'spec 68: away menu offers Call cat home and no Reset');
-    await recall.callback(); assert(recalls === 2 && !away, 'spec 68: real menu invokes cat recall');
-    feature._store.items = []; await recall.callback(); assert(recalls === 2, 'spec 68: removed cat rejects stale menu action');
-    feature._store.items = [item]; feature._enabled = false; await recall.callback(); assert(recalls === 2, 'spec 68: disabled desktop rejects stale menu action');
-    feature._enabled = true; home.destroy(); feature.disable(); widgets.pop(); keyFocus = pickedActor = null;
 }
 
 // Desktop note edits, file startup and calendar changes share Up next's idle.
@@ -10323,7 +10254,8 @@ for (const kind of ['system-monitor', 'disk-space']) {
         this._curRequestBegin = begin; this._curRequestEnd = end;
     }});
     const card = Object.assign(Object.create(UpNext.prototype), {_alive: true, mapped: true, visible: true, _releases: [],
-        _store: store, _context: {eventSource: calendar, filesSource: () => files}});
+        _store: store, _accounts: {ref: () => () => {}},
+        _context: {eventSource: calendar, filesSource: () => files}});
     const renders = [];
     card._render = () => renders.push([store.notes.text(note.id), card._files.records[0]?.name]);
     const render = () => {
@@ -10866,6 +10798,17 @@ for (const kind of ['system-monitor', 'disk-space']) {
 {
     const helperText = new TextDecoder().decode(root.resolve_relative_path('tote-drag.js').load_contents(null)[1]);
     const body = helperText.slice(helperText.indexOf('function surfaceMode('), helperText.indexOf("app.connect('activate'"));
+    // Glycin's sandboxed loader needs a session bus. Stub it and keep the real io().
+    class FrameRequest { set_scale(width, height) { this.scale = [width, height]; } }
+    const Gly = {FrameRequest, Loader: {new: file => ({
+        load_async(_cancel, done) { done(this, {file}); },
+        load_finish: result => ({get_width: () => 800, get_height: () => 400,
+            get_specific_frame_async(request, _cancel, done) { done(this, request.scale); },
+            get_specific_frame_finish: scale => ({width: scale[0], height: scale[1]})}),
+    })}};
+    const thumbnail = new Function('glycin', 'io', 'thumbnailSize',
+        helperText.match(/async function loadThumbnailAsync\([\s\S]*?\n}/)[0] + '\nreturn loadThumbnailAsync;')(
+        () => Promise.resolve([Gly, {frame_get_texture: frame => frame}]), io, thumbnailSize);
     const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-drag-protocol-XXXXXX'));
     const files = ['one.txt', 'two.txt', 'folder'].map(name => directory.get_child(name));
     files[0].replace_contents('one', null, false, Gio.FileCreateFlags.NONE, null);
@@ -10873,7 +10816,7 @@ for (const kind of ['system-monitor', 'disk-space']) {
     files[2].make_directory(null);
     const uris = files.map(file => file.get_uri());
     const runHelper = (capture = false, desktop = false, widthRatio = 1) => {
-        const reports = [], controllers = [];
+        const reports = [], controllers = [], imageWork = [];
         let readCallback, readStream, window, area;
         const clock = new Signals({request_phase() {}}), native = {get_frame_clock: () => clock,
             set_input_region(region) { this.inputRegion = region; }, get_mapped: () => true,
@@ -10917,7 +10860,8 @@ for (const kind of ['system-monitor', 'disk-space']) {
         const gdk = {FrameClockPhase: {UPDATE: 8, AFTER_PAINT: 128}, DragAction: {MOVE: 2, COPY: 1}, ModifierType: {CONTROL_MASK: 4, SHIFT_MASK: 1}, ScrollUnit: {SURFACE: 0},
             EventType: {BUTTON_PRESS: 1, BUTTON_RELEASE: 2, MOTION_NOTIFY: 3, TOUCH_BEGIN: 5, TOUCH_UPDATE: 6, TOUCH_END: 7, TOUCH_CANCEL: 8},
             FileList: {new_from_array: values => ({files: values})},
-            ContentProvider: {new_for_value: value => value, new_union: providers => ({providers})}};
+            ContentProvider: {new_for_value: value => value, new_union: providers => ({providers}),
+                new_for_bytes: (mime, bytes) => ({mime, bytes})}};
         const helperGio = new Proxy(Gio, {get(target, key) {
             return key === 'DataInputStream' ? class {
                 constructor() { readStream = this; }
@@ -10928,18 +10872,25 @@ for (const kind of ['system-monitor', 'disk-space']) {
         const unix = {InputStream: class {}, OutputStream: class {
             write_all(bytes) { reports.push(JSON.parse(new TextDecoder().decode(bytes))); }
         }};
+        const track = load => (...args) => {
+            const work = load(...args);
+            imageWork.push(work);
+            return work;
+        };
         const surfaceMode = new Function('app', 'Gtk', 'Gdk', 'DragSurface', 'Gio', 'GioUnix', 'GLib', 'Cairo', 'System',
-            'fileInfo', 'loadThumbnail', 'previewContent', 'FixedFrame', 'DRAG_WIDTH', 'DRAG_HEIGHT', 'shelfGesture',
+            'io', 'hasPngBounds', 'MAX_PNG_BYTES', 'fileInfo', 'loadThumbnailAsync', 'previewContent',
+            'FixedFrame', 'DRAG_WIDTH', 'DRAG_HEIGHT', 'shelfGesture',
             'shelfOutsideMonitor',
             body + '\nreturn surfaceMode;')({hold() {}}, gtk, gdk, Area, helperGio, unix, GLib, Cairo, {},
+            track(io), hasPngBounds, MAX_PNG_BYTES,
             file => file.query_info('standard::display-name,standard::content-type,standard::size,standard::icon',
-                Gio.FileQueryInfoFlags.NONE, null), () => null, () => ({preview: true}),
+                Gio.FileQueryInfoFlags.NONE, null), track(thumbnail), (info, texture, size) => ({info, texture, size}),
             class { constructor(child, width, height) { Object.assign(this, {child, width, height}); } },
             96, 64, () => 'file', shelfOutsideMonitor);
         surfaceMode(capture, desktop);
         const send = command => readCallback(readStream, JSON.stringify(command));
         const sourceController = controllers.find(controller => controller instanceof Source);
-        return {reports, paint, clock, settings, native, window, area, icon, source: sourceController,
+        return {reports, paint, clock, settings, native, window, area, icon, imageWork, source: sourceController,
             click: controllers.find(controller => controller instanceof Click),
             motion: controllers.find(controller => controller instanceof Motion),
             scroll: controllers.find(controller => controller instanceof Scroll),
@@ -10994,7 +10945,7 @@ for (const kind of ['system-monitor', 'disk-space']) {
         assert(helper.source.emit('prepare') === null, 'an answer to an earlier press does not release the drag');
         helper.send({copy: false, press: asked.press});
         const content = helper.source.emit('prepare');
-        assert(helper.source.actions === 2 && content.providers[0].files.map(file => file.get_uri()).join() === uris.join(),
+        assert(helper.source.actions === 2 && content.files.map(file => file.get_uri()).join() === uris.join(),
             'a plain drag offers MOVE only (Files would copy) and a FileList containing every selected URI in order');
         helper.send({copy: true});
         assert(helper.source.emit('prepare') && helper.source.actions === 3, 'with Ctrl held the drag also offers COPY');
@@ -11025,15 +10976,84 @@ for (const kind of ['system-monitor', 'disk-space']) {
         scaled.click.button = 1; scaled.click.emit('pressed', 1, 10, 12); scaled.source.emit('drag-begin', {});
         assert(scaled.icon.child.width === 48, 'icon size converts stage pixels to GTK surface units at integer scaling');
         const stash = runHelper(); stash.send({uri: uris[0], width: 80, height: 40, seq: 1});
-        assert(stash.source.actions === 1 && stash.source.emit('prepare').providers[0].files.length === 1,
+        assert(stash.source.actions === 1 && stash.source.emit('prepare').files.length === 1,
             'Stash surface mode keeps its one-file COPY provider');
         stash.click.button = 1; stash.click.emit('pressed', 1, 2, 3); stash.click.emit('released', 1, 2, 3);
         assert(stash.reports.at(-1).event === 'click' && stash.reports.at(-1).button === 1, 'Stash keeps its original release click relay');
         const capture = runHelper(true); capture.send({uri: uris[0], width: 80, height: 40, threshold: 7, seq: 2});
         capture.legacy.emit('event', {get_event_type: () => 1, get_button: () => 1, get_position: () => [true, 0, 0]});
         capture.legacy.emit('event', {get_event_type: () => 3, get_position: () => [true, 0, 30]});
-        assert(capture.source.actions === 1 && capture.source.emit('prepare').providers[0].files.length === 1 &&
+        assert(capture.source.actions === 1 && capture.source.emit('prepare').files.length === 1 &&
             capture.settings.gtk_dnd_drag_threshold === 7, 'capture surface keeps its gesture arbitration, single-file COPY and threshold');
+        const png = directory.get_child('shot.png');
+        try {
+            new Cairo.ImageSurface(Cairo.Format.ARGB32, 800, 400).writeToPNG(png.get_path());
+            const [bytes] = png.load_bytes(null);
+            const truncated = GLib.Bytes.new_from_bytes(bytes, 0, bytes.get_size() - 1);
+            assert(hasPngBounds(bytes) && !hasPngBounds(truncated) &&
+                !hasPngBounds(GLib.Bytes.new_from_bytes(bytes, 1, bytes.get_size() - 1)) &&
+                !hasPngBounds(new GLib.Bytes([])), 'PNG offers require both the signature and the complete IEND chunk');
+            assert(thumbnailSize(16, 16).join() === '16,16' && thumbnailSize(400, 800).join() === '352,704',
+                'preview sizing preserves small files and covers the frame for portrait images');
+            const shot = {uri: png.get_uri(), width: 80, height: 40, threshold: 7, seq: 1};
+            for (const shelf of [false, true]) {
+                const drag = runHelper(shelf);
+                drag.send(shot);
+                drag.paint();
+                drag.clock.emit('update');
+                assert(drag.reports.at(-1).inputEnabled && drag.imageWork.length === 2,
+                    'Stash and the shelf can commit input while the PNG and preview are loading');
+                const prepare = () => {
+                    if (shelf) {
+                        drag.legacy.emit('event', {get_event_type: () => 1, get_button: () => 1, get_position: () => [true, 0, 0]});
+                        drag.legacy.emit('event', {get_event_type: () => 3, get_position: () => [true, 0, 30]});
+                    } else {
+                        drag.click.button = 1;
+                        drag.click.emit('pressed', 1, 2, 3);
+                    }
+                    return drag.source.emit('prepare');
+                };
+                assert(prepare().files[0].equal(png), 'an immediate drag offers the file alone');
+                drag.source.emit('drag-begin', {});
+                assert(drag.icon.child.child.texture === null && drag.icon.child.child.size === 48 &&
+                    drag.imageWork.length === 2, 'a quick drag uses the file icon without starting more image work');
+                drag.source.emit('drag-end');
+                await Promise.all(drag.imageWork);
+                const [list, image] = prepare().providers;
+                assert(list.files[0].equal(png) && image.mime === 'image/png' && image.bytes.equal(bytes),
+                    'a ready drag offers the file first and original PNG without encoding');
+                drag.source.emit('drag-begin', {});
+                const preview = drag.icon.child.child.texture;
+                assert(preview.width === 480 && preview.height === 240 && drag.imageWork.length === 2,
+                    'drag-begin reuses the asynchronously decoded cover thumbnail');
+            }
+            const desktop = runHelper(false, true);
+            desktop.send({...shot, uris: [shot.uri]});
+            assert(!desktop.imageWork.length, 'desktop images keep their existing icon path');
+            const replaced = runHelper();
+            replaced.send(shot);
+            replaced.send({...shot, uri: uris[0], seq: 2});
+            await Promise.allSettled(replaced.imageWork);
+            assert(replaced.source.emit('prepare').files[0].equal(files[0]), 'a new arm drops the old PNG offer');
+            replaced.source.emit('drag-begin', {});
+            assert(replaced.icon.child.child.texture === null, 'a new arm drops the old thumbnail');
+
+            const jpeg = root.resolve_relative_path('tools/fixtures/exif-orientation-6.jpg');
+            const photo = runHelper();
+            photo.send({...shot, uri: jpeg.get_uri()});
+            await Promise.all(photo.imageWork);
+            assert(photo.imageWork.length === 1 && photo.source.emit('prepare').files[0].equal(jpeg),
+                'JPEGs load only a thumbnail and offer the file without conversion');
+            png.replace_contents(truncated.get_data(), null, false, Gio.FileCreateFlags.NONE, null);
+            const broken = runHelper();
+            broken.send(shot);
+            await Promise.allSettled(broken.imageWork);
+            assert(broken.imageWork.length === 2 && broken.source.emit('prepare').files[0].equal(png),
+                'a truncated PNG keeps the file offer alone');
+        } finally {
+            if (png.query_exists(null))
+                png.delete(null);
+        }
     } finally {
         for (const file of files) file.delete(null);
         directory.delete(null);

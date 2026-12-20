@@ -41,7 +41,8 @@ pointer that the user must press and drag again.
      (press + release under the drag threshold), `"drag-begin"`, `"drag-end"`.
    - Drag content: `Gdk.FileList` for the URI (Files, browsers and documents accept it); drag
      icon: the same preview the current window mode shows (thumbnail or file icon, 96×64,
-     radius 12). Images also offer `image/png` like Tote's Copy.
+     radius 12). PNG images (up to 20 MiB) also offer their own bytes as `image/png`, read asynchronously after arming; other image types offer only the file (Rev 58: GJS cannot serve PNG data on request, and decoding during `prepare` or `drag-begin` delays Wayland's start_drag past a quick release). The drag icon uses the thumbnail only if it finished loading (glycin decodes it in its own process, never on the helper's main loop); otherwise the file icon.
+     Known limit: a PNG dragged before its bytes finish loading (a few ms after hover) offers only the file for that drag, so a target that accepts nothing but image data refuses it (also on a quick retry, since each arm reloads); a drag a moment later offers both. Glycin's PNG loader ignores the requested scale, so a large PNG's full-size texture stays in the helper while that item is armed (about 32 MiB for a 4K screenshot). Without the Gly/GlyGtk4 typelibs the drag icon is always the file icon.
 2. **Lifting.** The shell finds the window (`window-created`, matched by the subprocess PID)
    and parks it until an item is armed. It then moves the `MetaWindowActor` from
    `global.window_group` into a dedicated container just above the Tote menu actor in

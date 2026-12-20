@@ -22,6 +22,7 @@ async function loadRuntime() {
     const modules = await Promise.all([
         import('./lib/greeterCover.js'),
         import('./lib/greeterTheme.js'),
+        import('./lib/assistants.js'),
         import('./lib/desksSettings.js'),
         import('./lib/batteryModel.js'),
         import('./lib/buildLabel.js'),
@@ -36,6 +37,8 @@ async function loadRuntime() {
         import('./lib/unifiedMenus.js'),
         import('./lib/sessionCleanup.js'),
         import('./lib/toteScripts.js'),
+        import('./lib/retiredGoogleDrive.js'),
+        import('./lib/retiredMira.js'),
         import('./lib/hiddenWindows.js'),
         import('./lib/appColorIcons.js'),
         import('./lib/appColors.js'),
@@ -74,6 +77,7 @@ let runtime = null;
 let greeterCoverModule = null;
 let runtimeError = null;
 let notifiedThisRun = false;
+let retiredCleanupStarted = false;
 let startupCompatibility = null;
 try {
     const mode = Main.sessionMode.currentMode;
@@ -111,6 +115,8 @@ const FEATURES = [
     ['cursor-shake', ['cursorShake.js', 'CursorShakeFeature'], ['user', 'unlock-dialog']],
     ['hot-corners', ['hotCorners.js', 'HotCornersFeature'], ['user']],
     ['tote', ['tote.js', 'ToteFeature'], ['user']],
+    ['agents', ['agents.js', 'AgentsFeature'], ['user', 'unlock-dialog']],
+    ['agent-control', ['agentControl.js', 'AgentControlFeature'], ['user', 'unlock-dialog']],
     ['battery', ['battery.js', 'BatteryFeature'], ['user', 'unlock-dialog', 'gdm']],
     // Shell's fixed-file sounds follow event-sounds, without a switch.
     ['sound-theme', ['soundTheme.js', 'SoundThemeFeature'], ['user', 'unlock-dialog']],
@@ -135,6 +141,7 @@ const FEATURES = [
     ['ddc-brightness', ['ddcBrightness.js', 'DdcBrightnessFeature'], ['user']],
     ['quick-share', ['quickShare.js', 'QuickShareFeature'], ['user']],
     ['updater', ['updater.js', 'UpdaterFeature'], ['user']],
+    ['os-updates', ['osUpdates.js', 'OsUpdatesFeature'], ['user']],
     ['update-notice', ['updateNotice.js', 'UpdateNoticeFeature'], ['user', 'unlock-dialog']],
     ['phone', ['phone.js', 'PhoneFeature'], ['user', 'unlock-dialog']],
     ['calendar', ['calendar.js', 'CalendarFeature'], ['user']],
@@ -145,17 +152,19 @@ const FEATURES = [
     ['taskbar', ['taskbar.js', 'TaskbarFeature'], ['user', 'unlock-dialog']],
     ['fullscreen-bar-slide', ['fullscreenBars.js', 'FullscreenBarsFeature'], ['user']],
     ['quick-switch', ['quickSwitch.js', 'QuickSwitchFeature'], ['user']],
+    ['stock-app-grid', ['stockAppGrid.js', 'StockAppGridFeature'], ['user', 'unlock-dialog']],
     ['app-drawer', ['appDrawer.js', 'AppDrawerFeature'], ['user']],
     ['settings-app', ['settingsApp.js', 'SettingsAppFeature'], ['user']],
     ['app-uninstall', ['appUninstall.js', 'AppUninstallFeature'], ['user']],
     ['redundant-apps', ['redundantApps.js', 'RedundantAppsFeature'], ['user']],
     ['window-tiling', ['windowTiling.js', 'WindowTilingFeature'], ['user']],
+    ['window-corners', ['windowCorners.js', 'WindowCornersFeature'], ['user']],
     ['window-menu', ['windowMenu.js', 'WindowMenuFeature'], ['user']],
     ['desks', ['desks.js', 'DesksFeature'], ['user']],
     ['desk-switcher', ['deskSwitcher.js', 'DeskSwitcherFeature'], ['user']],
     ['session-restore', ['sessionRestore.js', 'SessionRestoreFeature'], ['user', 'unlock-dialog']],
     ['osd', ['osd.js', 'OsdFeature'], ['user', 'unlock-dialog', 'gdm']],
-    ['frosted-glass', ['frostedGlass.js', 'FrostedGlassFeature'], ['user']],
+    ['frosted-glass', ['frostedGlass.js', 'FrostedGlassFeature'], ['user', 'unlock-dialog']],
     ['osd-top-right', ['osdPosition.js', 'OsdPositionFeature'], ['user']],
     ['screen-keyboard', ['screenKeyboard.js', 'ScreenKeyboardFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['screen-capture', ['screenCapture.js', 'ScreenCaptureFeature'], ['user']],
@@ -400,14 +409,16 @@ export default class Andromeda extends Extension {
 
     async setSetupQuickShareVisibility(visibility, cancellable) {
         const settings = this._settings;
-        const saved = settings.get_string('setup-choices');
+        const saved = pendingSetupChoices(settings.get_string('setup-choices'));
         const feature = await this.featureReady('quick-share');
         if (cancellable.is_cancelled())
             return false;
         if (!await feature._service.setVisibility(visibility, cancellable) || cancellable.is_cancelled())
             return false;
-        const choices = pendingSetupChoices(saved);
-        if (choices && this._settings === settings && settings.get_string('setup-choices') === saved) {
+        if (this._settings !== settings || saved?.quickShareVisibilityPending !== visibility)
+            return true;
+        const choices = pendingSetupChoices(settings.get_string('setup-choices'));
+        if (choices?.quickShareVisibilityPending === visibility) {
             delete choices.quickShareVisibilityPending;
             if (!settings.set_string('setup-choices', JSON.stringify(choices)))
                 throw new Error('Could not clear pending Quick Share visibility');
@@ -550,6 +561,9 @@ export default class Andromeda extends Extension {
     }
 
     _enableFeatures() {
+        // Every startup path comes here before Glint's eligibility check reads magic-pointer-assistant (spec 151 Rev 2 R5).
+        if (isUserSession(Main.sessionMode))
+            runtime.carryAssistantIntoGlint(this._settings);
         Main.layoutManager.uiGroup.add_style_class_name('andromeda-runtime');
         this._runtimeStyle = true;
         if (Main.layoutManager._startingUp && isUserSession(Main.sessionMode)) {
@@ -631,8 +645,14 @@ export default class Andromeda extends Extension {
         }
         this._settingsSignals.push(this._settings.connect('changed::window-tiling-snap-assist', () => this._syncFeatures(true)));
         this._settingsSignals.push(this._settings.connect('changed::magic-pointer-assistant', () => {
-            if (!this._compatibility.magicAvailable)
-                this._syncFeatures(true);
+            if (this._compatibility.magicAvailable)
+                return;
+            // A provider carried over by Glint can change its eligibility during enable().
+            const generation = this._loadGeneration;
+            Promise.resolve().then(() => {
+                if (this._loadGeneration === generation)
+                    this._syncFeatures(true);
+            });
         }));
         if (Main.sessionMode.currentMode !== 'gdm') {
             this._settingsSignals.push(this._settings.connect('changed::popup-blur-enabled',
@@ -648,10 +668,15 @@ export default class Andromeda extends Extension {
             this._powerSaverAnimations.enable();
         }
         this._syncFeatures();
+        if (isUserSession(Main.sessionMode))
+            runtime.removeGoogleDrive(this._settings).catch(error => logError(error, 'Removing Google Drive'));
+        this._queueRetiredCleanup();
         Main.sessionMode.connectObject('updated', () => {
             const mode = Main.sessionMode.currentMode;
             const userSession = isUserSession(Main.sessionMode);
             const enteredUserSession = !wasUserSession && userSession;
+            if (enteredUserSession)
+                this._queueRetiredCleanup();
             if (previousMode !== mode) {
                 // Lock can defer registry work past the next mode change.
                 const pending = this._featureTimingBatch;
@@ -716,17 +741,19 @@ export default class Andromeda extends Extension {
 
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
-            'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater', 'update-notice',
+            'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater', 'os-updates', 'update-notice',
             'screen-keyboard', 'hot-corners', 'desk-label', 'settings-app', 'tips', 'nudges', 'keyboard-menu',
-            'accessibility-menu', 'banner-edge', 'notification-retention', 'battery-care'].includes(name) ? null
+            'accessibility-menu', 'banner-edge', 'notification-retention', 'battery-care', 'stock-app-grid',
+            'app-drawer', 'taskbar', 'quick-switch'].includes(name) ? null
+            : name === 'agents' ? 'addon-agents'
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
+            : name === 'window-corners' ? 'round-window-corners'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'
             : name === 'notification-copy-code' ? 'notification-copy-code'
             : name === 'low-space-action' ? 'files-computer-enabled'
             : name === 'fullscreen-front' ? 'fullscreen-front-window-enabled'
-            : name === 'qs-icon-motion' ? 'quick-settings-enabled'
-            : name === 'quick-switch' ? 'taskbar-enabled' : `${name}-enabled`;
+            : name === 'qs-icon-motion' ? 'quick-settings-enabled' : `${name}-enabled`;
     }
 
     _wantsFeature(name, modes, mode = normalizeSessionMode(Main.sessionMode)) {
@@ -735,12 +762,11 @@ export default class Andromeda extends Extension {
         const key = this._featureKey(name);
         const snapAssist = name === 'window-tiling' && this._settings.get_boolean('window-tiling-snap-assist');
         return (name !== 'magic-pointer' || this._compatibility.magicAvailable ||
-            this._settings.get_string('magic-pointer-assistant') === 'local') &&
+            runtime.glintAssistant(this._settings).id === 'local') &&
             (!key || this._settings.get_boolean(key) || snapAssist) && (modes.includes(mode) ||
-                // Keep the user-session Quick Share watchers across a lock; they suppress their UI.
+                // Keep Quick Share watchers across a lock. Its UI hides.
                 // Stock's unlock-dialog has no parentMode, so keep the instance the user session made.
                 name === 'quick-share' && mode === 'unlock-dialog' && this._features.has(name)) &&
-            (name !== 'app-drawer' || this._settings.get_boolean('taskbar-enabled')) &&
             (name !== 'desk-label' || this._settings.get_boolean('desks-enabled'));
     }
 
@@ -959,8 +985,33 @@ export default class Andromeda extends Extension {
         }
     }
 
+    _queueRetiredCleanup() {
+        if (retiredCleanupStarted || this._retiredCleanupIdle || !isUserSession(Main.sessionMode))
+            return;
+        this._retiredCleanupIdle = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            this._retiredCleanupIdle = 0;
+            if (isUserSession(Main.sessionMode)) {
+                retiredCleanupStarted = true;
+                const cancellable = this._retiredCleanupCancellable = new Gio.Cancellable();
+                runtime.removeMira(this._settings, {cancellable}).catch(error => {
+                    if (!cancellable.is_cancelled())
+                        logError(error, 'Removing retired assistant data');
+                }).finally(() => {
+                    if (this._retiredCleanupCancellable === cancellable)
+                        this._retiredCleanupCancellable = null;
+                });
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     disable() {
         this._loadGeneration = null;
+        if (this._retiredCleanupIdle)
+            GLib.source_remove(this._retiredCleanupIdle);
+        this._retiredCleanupIdle = 0;
+        this._retiredCleanupCancellable?.cancel();
+        this._retiredCleanupCancellable = null;
         Main.layoutManager.disconnectObject(this);
         Main.sessionMode.disconnectObject(this);
         if (this._soundThemeStartupId)

@@ -1095,3 +1095,303 @@ builds no rows; the calendar has no unstyled actor left at 30 s. Stock at 30 s: 
   earlier would spend CPU during login.
 - **F6 stops.** A fresh style costs 236 to 250 µs, and 184 µs with half the stylesheet: not enough for trimming selectors (400 µs).
 - **M3 not built.** Dropping the spare theme would save about 17 MB (laptop figure) and delay an unexpected light/dark switch.
+
+## Rev — Version 51, first round (2026-12-17)
+
+User: "make sure Andromeda is very performant and smooth on all working hardware", and less memory; unloading parts of stock GNOME is fine.
+Items chosen by Fable from a static review by Astra and measurements of v44, v50 and stock on the desktop. v50 is within 1 to 3 ms of
+v44 for warm use. The first search after login is slower (first letter 141 against 159 ms).
+
+### 1. GNOME's app grid: nothing to gain
+The plan was to keep the stock grid from being built at login and then emptied. Measured on 2026-12-17: the grid already holds all 109 apps
+when Andromeda's first line runs, because stock builds it on its own before extensions load. Emptying it takes 11 ms, once. The promoted work
+in `lib/desktopStartup.js` runs after that as an empty pass (0 ms), so removing it changes nothing. Not built.
+
+### 2. Closed clipboard menus keep no rows
+Both clipboard menus keep the rows of their last opening, and each row keeps its item, with pictures of up to 20 MB, after the history
+has moved on. Rows are built again on every opening anyway.
+- When a menu's actor has become hidden and the menu is closed: `content.list.destroy_all_children()`, `content.rows = []`,
+  `content.stops.clear()`, `content.numbers = []`, and `initial`, `selected`, `contextRow` and `reveal` are null. That is the state before
+  the first opening. Not earlier: the rows stay visible until the closing animation ends.
+- The key focus never stays on a destroyed row.
+- **Proof:** `tools/clipboard-rows-test.js`, and probe step `clipboardClosedRows`: open and close both menus, then no rows and no children in
+  the list; opening again shows the same rows in the same order, a keyboard opening focuses the first row; opening again while the closing
+  animation runs keeps the rows. A warm opening takes at most 2 ms longer.
+
+### 3. Timings that depend on the frame clock are marked
+`probe_report.py` measures from the input to the first paint after it. When an animation is already running, that is only where the input
+fell between two frames. `measure_rep` also records, per sub-event, the first frame's stage update time and the age of the previous frame at
+the input. `medfinal.py` marks a row `phase` when that age is under 20 ms in at least half of the repetitions on either side, and prints the
+medians of the first frame's update next to it.
+
+**Review (Codex), 2026-12-17.** Fixed: the phase mark now describes the input whose latency is shown, and `medfinal.py` summarizes the rounds that
+exist. Known limits:
+- `clipboardClosedRows` logs the warm opening time but does not compare it with another build. The 2 ms limit is checked by hand.
+
+## Rev — Version 51, second round (2026-12-17)
+
+Andromeda holds about 106 MB more malloc memory than stock at rest: two parsed themes 34 MB, widgets and their wrappers 32 MB (4,668 actors
+against 1,540), compiled JavaScript 18 MB. Closing the overview with a swipe and 12 windows takes 40 ms to the first frame against stock's 20.
+Fable chose these three. Line numbers are version 50's. "Today" is version 50.
+
+### 4. An open, settled overview keeps its views when a swipe begins
+Cause (read): stock `gestureBegin` (overviewControls.js:757) always calls `prepareToEnterOverview`; workspacesView.js:1033-1039 then rebuilds every view (1063-1092) and connects two more `Main.overview` handlers. Our patch (desksOverview.js:1535) only reuses `_prebuilt`, which is null once the overview has opened (1548), so it calls `original`.
+Change (features/desksOverview.js, lib/overviewPrebuild.js):
+- lib: pure `canKeepOverview(flags)` = all flags true; cases in tools/overview-prebuild-test.js.
+- `gestureBegin` patch (933): after `_releaseFirstFrame(...)` (941), before `_gesture = true`, set `feature._keepViews = feature._canKeepViews()`; clear it in the existing `finally`.
+- New `_patch(display, 'prepareToEnterOverview', …)` beside 1535: when `_keepViews`, only `_prebuildWarmup.cancel(); _cancelCollect();` and return; otherwise `original`. `monitors-changed` and `show()` never see the flag and rebuild as today.
+- `_canKeepViews()` needs all of: overview `_shownState === 'SHOWN'`, `_shown`, `_visible`, `!_animationInProgress`; `_adjustment.value === 1`, no `value` transition, `!gestureInProgress`; display visible, mapped, `!_leavingOverview`, `!_inWindowDrag`, `!_gestureActive`, its tracker not SCROLLING; `_scroll` without transition and equal to the active index; `!_searchController.searchActive`; overview `!_inWindowDrag`, `!_inItemDrag`, `!_inXdndDrag`; ours `!_half`, `!_snapAction`, `!_closing`, `!_pendingHideDone`, `!_deskDrag`, no `_windowDrags` entry with `.drag`, and `_pendingCards`, `_deskExits`, `_deskEntries`, `_removalGlides` empty; views: `length === monitors.length`, `display._primaryIndex === layout.primaryIndex`, each has a parent, each WorkspacesView `!_animating`, `!_gestureActive`, `_workspaces` matching `n_workspaces` in index order, every card in `_cards` with `_layoutFrozenId === 0` and `!layout_frozen`.
+- No JSON signature: live views already follow count, names, scale and work areas (they are what the user is looking at), and `active` in it would force a rebuild after every desk switch. Any false flag = today's rebuild.
+State a skipped rebuild could leave stale, and how it is handled:
+- Signal connections added per call (`windows-restacked`, `scroll-event`, 1037-1039): the whole method is skipped, so none are added; the pair from the opening call lives until `vfunc_hide`. Stock adds a duplicate pair per swipe today.
+- Leaving flags: `display.prepareToLeaveOverview` freezes each card and sets `_leavingOverview`, which only `vfunc_hide` clears (also after a canceled leave). Keep requires it false; otherwise rebuild.
+- Window, item, XDND and desk drags: every drag flag excludes keep. Frozen layout after a window close (`_layoutFrozenId`) too.
+- Swipe tracker: `_updateSwipeTracker` depends on mapped, `_inWindowDrag`, `_leavingOverview` only; the rebuild never touched it. Evaluate before `_lockWorkspaceScroll()`, which ends a running desk swipe and would start `_scrollToActive` on kept views.
+- Scroll adjustment: shared, not reset by stock. A cut ease would leave `_animating` true on a kept view (onComplete never runs), so a transition or `_animating` excludes keep.
+- Search: `_searchController.prepareToEnterOverview()` still runs first, as in stock; an active search excludes keep.
+- Secondary monitors: `SecondaryMonitorDisplay`s are in the same array, checked and kept the same way; `_ensureThumbnails()` in the 867 patch still runs.
+- Our chrome: `_hideChrome()`/`_settleChrome()` run as today; kept cards keep their `_cards` entry. Key focus is still dropped at swipe begin, as in stock.
+Could break: a state I did not list leaves a card frozen or unreactive after a canceled swipe. Covered by steps overviewPrebuild, overviewStateRace, desksDrag, desks, desksWindowDrag, desksPreviewHover, desksCardScale, overviewDeskExit, secondaryDesks, overviewSnap, snapAssist, overviewPerf.
+New check (overviewPrebuild step): open, wait settled, keep `views = display._workspacesViews` and the cards; `Main.overview._swipeTracker.emit('begin', primaryIndex)`; expect the same array, every card still parented, and `Main.overview._signalConnectionsByName['windows-restacked'].length` unchanged. Fails today for certain: workspacesView.js:1068 assigns a new array on that exact call and 1037 connects again; it compares object identity across one synchronous call, so no timing can hide it. Then: end at 1 (same views, chrome back to 1, display tracker enabled), end at 0 (`hidden` once, views empty, prebuild ready again), begin during a desk ease (views replaced).
+Limits (`overview-swipe-close`, PERF_WINDOWS=12, 3 desks, median of 3): first frame <= 20 ms (v50 40, stock 20), first use <= 40 (v50 65), later frames <= 8 ms.
+
+Known limits (Codex review, 2026-12-17), both as in version 50:
+- A canceled swipe drops the keyboard focus from a window preview: stock's search preparation clears it.
+- With workspaces on all monitors, a desk switch inside the open overview leaves stock's `_animating` set on all views but the last, so the next
+  swipe rebuilds the views.
+
+### 5. Build the Quick Settings Edit page on the first Edit press
+Read: `_enter()` already builds synchronously when the page is missing (`_refreshPage`, qsEdit.js:1640, "when entry beats the idle"), so the cold path exists and is tested.
+Change (features/qsEdit.js only): field `_pageWanted = false` (reset in disable); `_enter()` (1443) sets it true before line 1466; `get _needsPrebuild()` (466) starts with `this._pageWanted &&`. After the first use the idle warm-up keeps the page current as today. No drop timer: a page rebuilt after each Quick Settings use would churn.
+Could break: tools/qs-edit-test.js prebuild cases must set `_pageWanted`; the `quick-settings-edit` warm-up row no longer appears at login. Steps: qsEdit, qsStyleChain, shadeReveals.
+New check (qsEdit step): 25 s after startup-complete `edit._page` is unset and no `EditContent` is on the stage. Fails today: your census counted those 376 widgets at rest, so it looks at the real object. Then press Edit.
+Limits: stage actors <= 4,300 (v50 4,668), expected 4 to 5 MB; cold press to the editor's first paint <= 250 ms at 1.667 (3 runs), second press within 10% of v50. Over 250 ms: leave C out, don't slice it in this version.
+
+### 6. No spare theme at all, parse inside the switch
+Not D as written. A predictor's miss is the pre-12-10 path: two theme changes and the palette after about 1020 ms instead of 180 (23-performance.md:641-646), and the Dark theme tile, Settings and Power Saver are all misses. The 65 ms in the brief is only the parse.
+Change (features/dynamicColor.js):
+- `_prepareShell` tail (4554-4571): keep the early returns; replace the compile and `_readyThemes.set` with `_readVerifiedShellSetStamp(set, cancellable)` -> `_verifiedShellSets.set(variant, stamp)` when still current, then only the default-sheet validation (move 4273-4292 into `*_validateShellDefault(set)`, run through `_runShellSlices`; `_compileSessionTheme` uses it with `yield*`).
+- `_substituteReload` (3643): `set = _findShellSet(inputs)`; return false unless it exists and `_verifiedShellSets.get(variant) === shellSetStamp(set)` (no file reads here); keep the stock-default, foreign variant sheet and application checks; drain `_compileSessionTheme(live, set, inputs.ownSheet, stamp)` synchronously as `_publish` does at 4389; no theme, or `_sameSheets(_shellThemeSheets(theme, set.extension, ownSheet), compiled.get_custom_stylesheets())` false -> return false; else `_publish(set, set.shell, compiled)` as now.
+- `_publish` (4453): don't keep the retired theme. Remove `_readyThemes`, `_matchesReadyTheme` and `_themeStamps` if nothing else reads them.
+Answers:
+- Unexpected switch: no such case left. Every switch is one swap with one parse in that frame (about 65 ms on the laptop, expected as one block). A failed check passes stock's call through: today's fallback, unchanged.
+- Schedule: default is `sunset` (schema :88); its timer only writes `color-scheme` (darkTheme.js:231), so the same path. No coupling, no pre-compile timer.
+- Wallpaper change: publish unchanged; the idle prepare still writes the other variant's files but no longer parses them (one 65 ms idle parse and 16 MB of churn less per change). A switch before the files exist passes through, as today.
+- Glass sheet: frostedGlass loads it on the live theme (:45-54), so the sheet list is read at switch time and always matches; a glass or extension toggle no longer throws a spare away.
+- Cross-fade: we have none. Stock's `ScreenTransition` (250 ms hold, 500 ms fade) runs only from GNOME Settings (shellDBus.js:278) and stock's own toggle; there the parse is hidden. Tile, schedule and Power Saver get one longer frame, the one that restyles every widget anyway. Don't add a fade in this version: it is a new look the user hasn't seen.
+Could break: a wrong sheet list after the swap. Covered by tools/dynamic-color-test.js (change "retired theme reused" to "compiled"; keep every pass-through case and disable() mid-prepare), steps dynamicColorPerformance, frostedGlass, darkTheme, powerSaver, and mode scheme-switch (also PERF_LOCKED=1).
+New check: 25 s after startup and 25 s after a switch, `feature._readyThemes?.size ?? 0` is 0. Fails today at both points: 4570 and 4453 set it in every normal session (not High Contrast, not a slideshow).
+Limits: scheme-switch, 12 switches: exactly 1 theme change before the palette, 3 in total, palette live median <= 300 ms (v50 180; spec budget 1000); gc-idle anon <= 248 MB (v50 260), 3 runs. One Codex round and one fix batch; if review fails twice, leave D2 out.
+
+### Not built
+- B: no known cause. After A the swiped cards are the settled ones, not fresh copies, so measure again first; still 7 to 8 ms -> one Mutter-profiled pair next round.
+- E: about 2 MB once D2 holds one theme. Moving 534 rules to a second sheet changes tie order (St: load order wins), stock's reload copies custom sheets into the other variant, and substitution compares sheet lists.
+- F: Quick Settings detail pages are daily first uses (Wi-Fi, Bluetooth, sound); Focus popup and wallpaper row are 1 to 2 MB each with their own lifecycle. Decide after a census with C and D2 in.
+- A drop timer for C, a schedule predictor or a fade for D2: more states for no measured gain.
+
+### Results (desktop, quiet machine, version 50 against 51, medians of 3 runs)
+- **Overview swipe, 12 windows per desk:** first frame 49.2 -> 10.1 ms (stock 27.8), first use 74.4 -> 13.7 (stock 29.2), later frames 6.3 -> 6.5.
+  With the standard set of windows 23 -> 6 ms. Every other scenario of `abfinal` is within 1 ms, first uses within 2.
+- **Edit page:** cold press to paint 98 ms, warm 10 ms. Actors at rest 4,668 -> 4,292.
+- **One theme:** the palette is live after 226 ms instead of 150 (locked 200), one change before it and three in total.
+- **Memory:** malloc in use after login 182.7 -> 161.4 MB (themes -18.2). Anonymous memory after GC about 261 -> 253 MB (6 runs of 51), so the 248 MB
+  limit of section 6 is missed: the freed space stays in the process as holes that later allocations reuse. After an explicit trim it is
+  237 -> 210 MB. Fable decided to ship it: the limit had assumed that freed memory goes back at once.
+- **Tried, not kept:** no idle validation of the other default sheet, to leave fewer holes: 254.7 against 255.5 MB.
+- **First search after login** (141 -> 159 ms in an earlier run) was machine load: 75.9 against 76.1 ms on a quiet machine, and 80 against version 44's 85.
+
+**For a later round:** widgets and their wrappers hold about 29 MB more than stock and our compiled JavaScript 18 MB. The largest closed trees are the
+Quick Settings detail pages (959 actors) and grid (505), the app drawer (381) and the desktop menu (324). Validating stylesheets once, when they are
+generated, would remove a parse from the first switch.
+
+## Rev — Version 54: each theme sheet is validated once (2026-12-17)
+
+St only logs parse errors in a theme's default sheet, so each generated default sheet is first parsed on its own (`validateShellSheet`). That parse
+ran again at every login, for both variants, although the files had not changed.
+
+- After the parse succeeds, the set's manifest data gets `validated: true`. The manifest already holds the content id and, in `config`, the
+  GNOME Shell version and the generator's identity. A manifest whose config doesn't match is never used, so the flag needs no id or version of its own.
+- `_validateShellDefault` skips the parse when the manifest says `validated: true` and the file's stamp is the one that was just checked
+  against the content id. A file that differs from its id is rejected as before, and a file that changed after that check is parsed.
+- The other variant's snapshot is saved after its check instead of before, so the manifest can record it. A set that came from the disk cache takes
+  the new manifest's stamp when that is rewritten. Otherwise the next light/dark switch would go through stock's reload.
+- Manifests from version 53 and older have no flag: one more parse per variant after the update.
+
+**Checks:**
+- Probe step `dynamicColorPerformance` counts off-stage validations: 0 when dynamic color restarts with an unchanged wallpaper, at most 2 for a
+  wallpaper change, and 0 for a light/dark switch.
+- `tools/dynamic-color-test.js`: a recorded sheet is not parsed, a rewritten one is, a different one is rejected, and a missing or malformed record is parsed.
+- `tools/performance-test.js`: a warm startup parses the default sheet once, for the theme itself.
+- **Timing, on a quiet machine, read by hand** from `PROBE_MODE=scheme-switch PERF_REPS=6`: first switch at most 300 ms, median of the 12 at most
+  240 ms. The probe's own check only fails above a 300 ms median.
+
+No memory is saved: the version 51 trial without idle validation measured 254.7 against 255.5 MB.
+
+## Version 54: profile of the overview swipe's later frames, no change (2026-12-17)
+
+Later frames of a closing overview swipe took 6.5 ms against 2 to 3 ms in stock. Code was to be written only if one cause held at least
+1.5 ms per frame. None does, so nothing changed.
+
+Measured with 12 windows on 3 desks at 1.667, first repetition left out, on a machine that was also running other work. The profiler slows both
+sides, so only the differences count.
+
+| Mean per swipe frame, both profilers on | Andromeda | Stock |
+|---|---|---|
+| Relayout | 4.55 ms | 2.33 ms |
+| Painting | 2.73 ms | 1.79 ms |
+| Finishing the layout | 0.63 ms | 0.43 ms |
+
+Time per swipe frame in Andromeda's own methods and the stock layout classes, from a recorder around each call, without the profilers (highest of 4 repetitions):
+
+| Cause | ms |
+|---|---|
+| Window title headers (`PreviewHeader` allocation, 24 per frame) | 1.19 |
+| `WorkspaceLayout` allocation, stock's code, without its children | 1.14 |
+| Soft shadows, painting | 0.45 |
+| Everything else | 0.24 or less each |
+
+- **Window title headers** are fully transparent during a swipe but are laid out on every frame, because their width follows the window preview.
+  A draft that skips this while the headers are transparent lowered the allocation of the desk views from 2.7 to between 1.6 and 1.9 ms.
+  That is below the limit, and it would not bring later frames down to the 4.5 ms goal. It is the first candidate if this is taken up again.
+  A fix has to lay the headers out again before the first frame that shows them, also after a canceled swipe.
+- **After the release** the only large item is `_finishHide`, about 18 ms per close. It runs stock's work for the hidden overview, including destroying
+  the desk views, after the overview has closed. It is a single cost, not one in each frame.
+
+## Rev — Version 55: taskbar order, Mira taps, idle Agents, Alt+Tab release (2026-12-18)
+
+Picked by the user from the v51 candidate list (items 2, 3, 8, 9 and 10) plus the Alt+Tab release gap.
+Line numbers are from master 5562000d9. Every new check also runs on v54, where it has to fail.
+
+### 7. The taskbar checks its order once per sync
+
+Today `bar.sync()` (`features/taskbar.js:5534`) calls `this.row.get_children().filter(...)` once for each app to find that app's
+slot (`5612-5615`). With N apps on M bars that is `M * (N + 2)` row walks for each queued sync, and a sync is queued on every focus-app
+change. `_syncIconGeometry()` (`8603`) then walks the row again for every window (`iconGeometry`) and every bar (`syncIconPhase`, `5843`).
+
+- `bar.sync()` builds the list of active app slots (same filter as `5612-5614`) once before the app loop. Inside the loop it keeps that
+  list in step with its own changes: a slot added with `add_child`, and each `set_child_below_sibling` / `set_child_above_sibling` move.
+  Nothing else changes the row inside the loop.
+- `_syncIconGeometry()` reads each bar's visible slots (`5843`) once per call and passes them to `iconGeometry` and `syncIconPhase`. The
+  list lives only for that call.
+- **The row order after every sync is the same as before**, for every mix of added, removed, removing, window-title and fading slots.
+  Put the ordering step in a pure function in `lib/taskbarOrder.js`. A host test (`tools/taskbar-order-test.js`) checks it against a copy of the
+  current algorithm on at least 500 seeded random cases, and checks the row-walk counts below with a fake row.
+- **Limits:** one bar, 20 apps, a focus-app change: at most 3 row walks in `bar.sync()` (v54: 22). `_syncIconGeometry()` with 20 apps and
+  30 windows: at most 1 row walk for each bar, 2 when finishing a launch card may destroy slots (v54: 30 or more). Probe step `taskbarRowWalks` counts them by wrapping `bar.row.get_children`.
+- Known limit: while the shortcut numbers show (Super held), a sync walks the row once more for the badges, so 4 in all. Rare and about
+  0.05 ms; not worth a shared list.
+
+### 8. A tap on Mira's shortcut does not leave Whisper loaded
+
+Pressing the shortcut sends `start` right away (`features/voice.js:775`), so a hold records from its first moment. `start` begins loading
+Whisper in the speech worker (`andromeda-rambler.py:1257`). A tap (under `TAP_TIME`, 300 ms) then sends `cancel` and opens the text prompt.
+The load is not canceled, so a tap to type leaves Whisper in memory for `MODEL_IDLE_SECONDS` (300 s).
+
+- When a session is canceled while the load it started is still running, and no other session has started since, the rambler cancels
+  that load and drops the engine (`_drop_engine`, which ends the speech worker).
+- When the load had already finished before the cancel, nothing changes: the 300 s idle timer runs as today.
+- A hold works as today: the load still starts at the press, and a hold right after a tap loads again.
+- **Tests** (`tools/rambler-helper-test.py`, fake worker whose load takes 1 s): a cancel 100 ms after `start` ends the worker within 1 s and
+  leaves no idle timer; a `stop` after a 2 s hold gives a result as today; a cancel after the load finished keeps the worker and arms the
+  300 s timer. The first one fails on v54.
+- **Real check (manager):** with the English model installed, 10 taps in a row leave no `--worker speech` process 2 s after the last tap.
+- Known limit: a tap that ends just after the worker becomes ready, before `_dictate()` starts the load, arms the 300 s timer as in v54.
+  A narrow timing window, and the cost is v54's. A canceled tap also keeps the worker, and arms the 300 s timer, while a `status`
+  request waits on it; that happens only when Mira takes over from Dictation in another language, or when the status overlaps an NPU to CPU
+  retry. Same cost as v54.
+- **Result (desktop, English model, silent fake microphone, since the desktop has none):** 10 taps of 150 ms. v54 keeps a speech worker
+  with Whisper loaded (378 MB) 2 s and 8 s after the last tap; v55 has none.
+
+Not built: `VoiceFeature.enable()` starts the rambler and its speech worker at login when the model is installed (`features/voice.js:300`,
+`_engine_info`). The worker imports OpenVINO without loading Whisper and ends after 300 s. Measure its memory first; build only if it
+holds more than 100 MB.
+
+### 9. Agents does no work while idle: nothing to build
+
+With Agents on, no session and the list closed, the code map found no timer, process scan or file monitor running. The 60 s prune timer
+(`features/agents.js:691`) runs only while the chip or menu is shown, `/proc` is read only for existing sessions, and the
+`~/.claude/sessions` monitor starts with the first Claude report. What stays connected is signal handlers that only queue an idle
+sync, and the `RemoveNotification` check (`features/agents.js:179-203`), one string compare per call. Nothing changes.
+
+### 10. Alt+Tab release: profile first
+
+v51 baseline, warm medians: releasing Alt after the switcher has opened takes 16.8 ms in v50 against 3.2 ms in stock (v44: 13.6). A quick
+tap is already faster than stock (4.0 against 17.1), and a hold release is 7.3 against 3.2. Andromeda uses its own switcher
+(`features/quickSwitch.js`); release runs `_finish()` (`442-447`): `close()`, then `Main.activateWindow()`, then about a dozen
+focus, key-focus and restack handlers in other features.
+
+- Profile like section "Version 54: profile of the overview swipe": record the time in `_finish()`, `close()`, `Main.activateWindow()`
+  and each handler on the release, with 8 windows at 1.667, highest of 4 repetitions after the first.
+- Write code only if one cause holds at least 3 ms of the release frame. Otherwise record the table here and change nothing.
+
+### Results (2026-12-18, master 5562000d9, 8 windows at 1.667, 5 repetitions, desktop with other work running)
+
+| Release | Latency warm (2 plain runs) | First-frame update warm | Marked "phase" |
+|---|---|---|---|
+| Alt-tab (release during the open animation) | 17.8 / 19.8 ms | 3.5 / 4.2 ms | yes |
+| Alt-tab-hold (release after the animation) | 6.9 / 7.9 ms | 3.4 / 4.4 ms | no |
+
+The 17 ms is mostly waiting: the release lands while the switcher's open animation is still drawing, so its first frame waits for the
+next frame slot (previous frame younger than 20 ms in most repetitions). Andromeda's own work on the release frame is about 3.5 ms.
+With the recorder on, the timing shifted out of phase and the same release took 7.2 ms.
+
+Recorded time over the whole 350 ms release (21 frames), highest-cost repetition kind, warm:
+
+| Cause | ms in total |
+|---|---|
+| Rounded window corners painting (`WindowCornersEffect.paint`, 26 calls) | 5.6 to 6.3, about 0.3 per frame |
+| Taskbar icon geometry pass (`_syncIconGeometry`, one call), of which `_iconBounds` (44 calls) | 2.5 to 2.7, 1.9 to 2.1 |
+| Soft shadows painting (124 calls) | 2.5 to 2.6 |
+| Taskbar app sync (`_syncApps` -> `bar.sync`) | 1.5 to 1.7 |
+| Switcher teardown (`_destroyPopup`) | 1.3 to 1.6 |
+| Window corners `_sync` | 1.0 to 1.1 |
+
+Each total covers all 21 frames, so it is also the most any one cause can take on the release frame. Only corner painting totals more
+than 3 ms, and it is 26 calls of about 0.24 ms. `Main.activateWindow()` runs inside `_finish()` and the switcher's `close()`, and their
+total is 1.6 ms. No single cause holds 3 ms of the release frame, so nothing here changes. Section 7 already removes most of `_iconBounds`'s row walks,
+the largest single call on the release. Recorder: v54's swipe recorder with every feature's methods added.
+
+## Rev — Version 56: dictation lookups, idle Focus panels (2026-12-18)
+
+The user asked for a last optimization pass on v56 instead of a full sweep. Candidates come from a code map of master 38ad1efdc; two were dropped after reading the code: starting `desktop-drop.js` on the first drag (its drop
+surface has to exist before a drag enters the desktop) and narrowing the `/dev` monitor in `lib/hidppBattery.js` (rare events, cheap).
+
+### 11. A second dictation within a minute asks the model server again
+
+`RamblerSession` warms the tidy model 300 ms into a hold, at most once a minute (`WAKE_INTERVAL`). Within that minute `_prepared`
+is null after `_reset()`, so the next dictation runs `_dictationModel()` after the release: `findServer`, `listModels`,
+`modelLoaded`, and in `chatRoute()` a `GET /api/version`, because `textChatVersions` is a WeakMap keyed by the server object that
+`findServer()` makes fresh each time. That is 4 to 6 loopback requests between release and the first token.
+
+- Keep the last resolved model (`{model, time}`) in `RamblerSession`. A press within `WAKE_INTERVAL` of that time sets `_prepared`
+  to it instead of null. A request failure or deadline drops the entry the request used, so the next dictation looks again.
+  A cache hit rechecks available memory and asks Ollama whether the model is still loaded only if a cold load would not fit.
+  `_reset()` keeps the cache; `destroy()` and a change of `local-model-server`, `voice-local-model` or `local-model-name` drop it.
+- `chatRoute()`: key the Ollama version cache by the string `${server.url}\n${server.socket ?? ''}` in a Map, not by the server
+  object. Drop an entry when a request to that server fails with no-server or a connection error.
+- `tools/rambler-session-test.js`: two dictations 10 s apart with the fake mira make one `resolve` call, not two; a third after a
+  failed request resolves again. `tools/local-model-test.js` (or the test that covers `chatRoute`): two calls with two fresh server
+  objects for the same address fetch `/api/version` once.
+- Result: on the second dictation 10 s later, 8 → 1 requests from release to first token (including generation). Across both dictations, model resolves fell from 2 → 1.
+- Known limit: a server that stalls past the connect deadline and comes back at the same address with another Ollama version keeps the old route until the Shell restarts or a request fails.
+- Review round 2 (v56): the cached model is used only while a cold load of it would fit in available memory (`localModelFits(size, false)`). On a
+  machine where it wouldn't, every dictation runs the full discovery with its residency check, as before item 11, so a model the server
+  unloaded or a restarted server within the minute can't slip past the memory guard.
+
+### 12. Closed Focus panels don't build or sync
+
+`FocusFeature.enable()` builds two `FocusPanel`s for the chip's popup (`_page`, `_bubble`) and a third for the Quick Settings tile
+(`features/focus.js:113-116, 555-561`), each with a `FocusDial` drawing area. `sync()` (`:354`) runs every view's `sync()` on every
+tick (once a second while a session runs), mapped or not, so a 90-minute session sets texts and queues dial repaints in three
+closed panels 5,400 times.
+
+- Build `_page` and `_bubble` in the chip popup's first pre-show `open-state-changed` signal, and sync the visible panel there
+  on each open so GNOME can focus its first control. Build the tile's panel the first time its menu opens.
+  Code that reads `_page`/`_bubble` before then treats them as absent. The ending popup
+  (`_queueEndingPopup`) builds them before it opens.
+- `sync()` calls `view.sync()` only for mapped views; each `FocusPanel` syncs once on `notify::mapped` when it becomes mapped, so
+  an opening popup never shows a stale frame. `countdownVisible()` (`:384`) already asks the views and stays as is.
+- `tools/focus-test.js`: enable builds no `FocusPanel`; the first popup open builds two and the first tile-menu open one; a
+  running session's tick syncs no unmapped panel; a panel mapped mid-session shows the current remaining time.
+- Result: enable built 218 → 21 actors in the Focus fixture, including 3 → 0 FocusPanels. Each tick with all three panels closed made 3 → 0 panel `sync()` calls.
+

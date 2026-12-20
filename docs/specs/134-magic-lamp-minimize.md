@@ -1,19 +1,36 @@
 # 134 — Magic Lamp minimize
 
+**Rev 2 (user, 2026-12-16): GNOME's own animation is a third choice.** User: "for the minimize and maximize animation, allow changing it to
+stock GNOME as well".
+- `minimize-effect` gets the value `gnome`, shown last in the list as "GNOME". The default stays `magic-lamp`.
+- Minimize calls `Main.wm._minimizeWindow()` after the icon geometry refresh, so GNOME's effect flies to the right taskbar icon. Restore is stock, as with Shrink.
+  Length, curve and fade are GNOME's; Andromeda installs no transition of its own. The icon's dip keeps Shrink's timing.
+- Hidden player windows still complete at once. With no icon geometry the window goes to the monitor's corner, and a fullscreen
+  window fades in place, as in stock GNOME.
+- Maximize and unmaximize need no setting: Andromeda never replaced them, so they are GNOME's with every choice.
+- What's New for the next version: title "GNOME's minimize animation is back as a choice", subtitle "Choose GNOME in Settings > Home screen >
+  Minimize effect to minimize and restore windows the way GNOME does", icon `andromeda-minimize-symbolic`.
+
+**Rev 1 (user, 2026-12-16): Magic Lamp is the default.** Only the default of `minimize-effect` changes; Shrink stays as the other
+choice, and both effects are as before. Anyone who never picked an effect gets Magic Lamp with the update; a saved choice is kept.
+The `taskbar` probe step measures Shrink, so it sets `shrink` itself. What's New for the next version: title "Magic Lamp is the default",
+subtitle "Windows now pour into their taskbar icon when you minimize them. To go back, choose Shrink in Settings > Home screen > Minimize
+effect", icon `andromeda-minimize-symbolic`.
+
 User (2026-12-15): asked to imagine a Magic Lamp minimize, then chose "plain lamp", "400ms is good", "googlebook default, option in
 settings", and "Shrink and behind the bar".
 
 Mockup: https://claude.ai/artifact/KFgeos2bho7BxrLq7CPzKF (Style: Magic Lamp, Lands: Behind the bar). Its numbers are the ones below,
 with one change: the narrow end stops at the screen edge, not at the icon's center, so a hidden taskbar needs no special case.
 
-Today's effect (spec 10 Rev 8 and 9) is named **Shrink** and stays the default. It must not change in any way: with the default setting,
+Today's effect (spec 10 Rev 8 and 9) is named **Shrink** (the default until Rev 1). It must not change in any way: with Shrink selected,
 no new signal handler, effect or block on a stock handler exists. Don't write "Googlebook" in the UI.
 
 ## The setting
-- Key `minimize-effect`, type `s`, choices `shrink` (default) and `magic-lamp`. Summary "Minimize effect".
+- Key `minimize-effect`, type `s`, choices `shrink`, `magic-lamp` (default since Rev 1) and `gnome` (Rev 2). Summary "Minimize effect".
 - Row in **Home screen > Windows**, after Window buttons, with `_choice()`: title "Minimize effect", subtitle "How windows move to
-  the taskbar", choices "Shrink", "Magic Lamp".
-- `lib/settingsIndex.js`: id `minimize-effect`, `kind: 'choice'`, same texts; keywords `animation`, `genie`, `lamp`, `window`, `motion`.
+  the taskbar", choices "Shrink", "Magic Lamp", "GNOME".
+- `lib/settingsIndex.js`: id `minimize-effect`, `kind: 'choice'`, same texts; keywords `animation`, `genie`, `lamp`, `window`, `motion`, `gnome`, `restore`.
 - A change applies to the next minimize or restore. An animation that is running finishes with the effect it started with.
 
 ## Which effect runs
@@ -28,6 +45,7 @@ Checked in this order, when the signal arrives. The first match wins.
 | Animations off, or reduced motion | Stock | Stock |
 | `_shouldAnimateActor()` says no (overview open, desk swipe) | Completes at once | Completes at once |
 | `shrink` | As today | **Stock.** The restore effect scrapped on 2026-12-09 (spec 132) stays scrapped |
+| `gnome` (Rev 2) | Stock, to the refreshed icon | Stock |
 | `magic-lamp`, no icon geometry | The 200 ms fade from spec 10 Rev 8 | Stock |
 | `magic-lamp`, window too close to the edge (span < 1, below) | Shrink | Stock |
 | `magic-lamp` | Magic Lamp | Magic Lamp in reverse |
@@ -153,7 +171,7 @@ Both sides of the sheet are where `lampSheet` puts them, on the monitor and in a
   - the icon dips after landing, not before;
   - captures come from the monitor's framebuffer, and one Shell screenshot per case shows the same sheet;
   - no CRITICAL, `effect_completed`, `enable_unredirect` or `end_work` message in the log.
-- The existing minimize probe keeps passing with the default setting.
+- The existing minimize probe keeps passing with `shrink`, which it sets itself since Rev 1.
 
 ## Owed after the merge (user, after a logout)
 Look at the lamp on the laptop at 1.667 and on the desktop monitor: smoothness with a maximized browser playing video, and whether 400 ms still

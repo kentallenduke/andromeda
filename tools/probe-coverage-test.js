@@ -1,4 +1,5 @@
 // Validate the probe catalog without importing Shell or starting a display.
+import {probeSource} from './probe-source.mjs';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
@@ -6,7 +7,7 @@ import System from 'system';
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const stepNames = new Set([...read('tools/probe/probe-ext/extension.js')
+const stepNames = new Set([...probeSource()
     .matchAll(/\bstep\s*\(\s*['"]([^'"\n]+)['"]/g)].map(match => match[1]));
 
 function check(condition, message) {

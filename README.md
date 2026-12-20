@@ -23,6 +23,9 @@ preferences.
 > **Early release (v1.0 beta).** Andromeda has been tested only on Fedora 45 and GNOME 51, on my own
 > laptop and desktop. It patches GNOME Shell internals, so expect rough edges, and expect each
 > new GNOME release to need a new version.
+>
+> **Feature-complete.** From version 58 on, Andromeda gets bug fixes, performance work and polish,
+> but no new features.
 
 **Contents:** [How this was built](#how-this-was-built) · [Features](#features) ·
 [Requirements](#requirements) · [Install](#install) · [Uninstall](#uninstall) · [Privacy](#privacy) ·
@@ -77,7 +80,7 @@ the **System info** row in Andromeda Settings > About.
     <td align="center">Drop-in</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/tool-clipboard.webp" alt="Animation: clipboard history opens at the pointer with Super+C and pastes a hotel name, then a booking reference, into a note"></td>
+    <td><img src="docs/screenshots/tool-clipboard.webp" alt="Animation: clipboard history opens at the pointer with Super+V and pastes a hotel name, then a booking reference, into a note"></td>
     <td><img src="docs/screenshots/tool-stash.webp" alt="Animation: a photo arrives in Downloads, Stash opens from the top bar and the photo is pinned"></td>
   </tr>
   <tr>
@@ -181,8 +184,9 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 |---|---|
 | Glint | `Super` + `G` |
 | Drop-in | `Super` + `Q` |
-| Clipboard history | `Super` + `C` |
-| Dictation (Experimental, off by default) | Hold `Super` + `D`, or Dictate in Drop-in |
+| Clipboard history | `Super` + `V` |
+| Calendar and notifications | `Super` + `C` or `Super` + `M` |
+| Dictation (Experimental, off by default; English, German, Spanish, French, Italian, Dutch, Portuguese, Japanese and Chinese) | Hold `Super` + `D`, or Dictate in Drop-in |
 | Switch to the previous or next desk | `Super` + `Ctrl` + `[` or `]` |
 | Move the focused window to the previous or next desk | `Super` + `Shift` + `[` or `]` |
 
@@ -321,9 +325,11 @@ anything about you. It goes online or talks to other devices only for the things
   you compare a PIN before accepting a file, unless it comes from a paired phone you've marked as
   trusted. Its logs never record device names or addresses, PINs or file names.
 - **Dictation** is off by default. Turning it on downloads a speech engine from the Python Package
-  Index and a speech model from Hugging Face. After that, your speech is turned into text on your
-  computer and never leaves it. The microphone is on only while you dictate, and
-  transcripts are never written to logs.
+  Index (about 320 MB) and a speech model from Hugging Face: English (about 260 MB) or a larger
+  multilingual model (about 830 MB) for German, Spanish, French, Italian, Dutch, Portuguese,
+  Japanese and Chinese (Simplified and Traditional). After that, your speech is turned into text on
+  your computer and never leaves it. The microphone is on only while you dictate, and transcripts
+  are never written to logs.
 - **Clipboard history and Stash** are kept on your computer.
 
 ## Development

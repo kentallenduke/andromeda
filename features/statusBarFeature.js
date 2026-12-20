@@ -309,26 +309,32 @@ export class StatusBarFeature {
         const light = !opaque && (overview
             ? lightOverview || (desksOverviewBackdropActive && state.darkText)
             : state.darkText);
-        this._syncFill(state, opaque, monitor.inFullscreen);
+        const settings = this._motionSettings;
+        // The fill and the scrim always change the same way, so a snapping fill never leaves a fading shadow behind.
+        const immediate = monitor.inFullscreen || !state.surface.mapped || !settings.enable_animations ||
+            settings.reducedMotion === St.ReducedMotion.REDUCE;
+        this._syncFill(state, opaque, immediate);
         this._setClass(state.surface, 'chromeos-status-bar-light', light);
 
         const {scrim} = state;
-        const opacity = state.darkText ? 0 : 255;
+        // The black bar needs no shadow below it.
+        const opacity = state.darkText || opaque ? 0 : 255;
         const transition = scrim.get_transition('opacity');
-        // A fullscreen window covers the scrim. Stop any desktop fade that still holds unredirect.
-        if (monitor.inFullscreen && global.window_group.visible) {
+        // Over a fullscreen window this also stops any desktop fade that still holds unredirect.
+        if (immediate) {
             if (transition)
                 scrim.remove_transition('opacity');
             scrim.opacity = opacity;
             return;
         }
-        if (scrim.opacity === opacity && (!transition || transition.get_interval().peek_final_value() === opacity))
+        // Windows moving against the bar sync often; a fade already on its way keeps its clock.
+        if ((transition ? transition.get_interval().peek_final_value() : scrim.opacity) === opacity)
             return;
 
         easeActor(scrim, {
             opacity,
             duration: BACKGROUND_DURATION,
-        }, state.darkText ? STANDARD_ACCELERATE : STANDARD_DECELERATE);
+        }, opacity ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
     }
 
     _syncFill(state, opaque, immediate) {
@@ -336,8 +342,6 @@ export class StatusBarFeature {
         const unchanged = state.opaque === opaque;
         if (unchanged && !fillTimeline)
             return;
-        const settings = this._motionSettings;
-        immediate ||= !surface.mapped || !settings.enable_animations || settings.reducedMotion === St.ReducedMotion.REDUCE;
         if (unchanged && !immediate)
             return;
 

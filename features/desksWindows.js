@@ -22,6 +22,7 @@ import {buttonSide} from '../lib/buttonLayout.js';
 import {DeskIcon} from '../lib/deskIcon.js';
 import {fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
 import {setReactiveQuiet} from '../lib/quietReactive.js';
+import {watchCloneHosts} from '../lib/windowCorners.js';
 
 const PREFIX = 'andromeda-desks';
 const HEADER_HEIGHT = 26;
@@ -570,6 +571,7 @@ export class DesksWindows {
         const data = this._previews.get(preview);
         if (!data)
             return false;
+        data.releaseCornerHosts();
         this._feature._overview._untrackClip(data.clip);
         this._pendingHeaders.delete(preview);
         this._dirtyPreviews.delete(preview);
@@ -644,6 +646,7 @@ export class DesksWindows {
         preview.window_container.set_scale(1, 1);
         preview._overlayShown = false;
         const source = preview.window_container;
+        data.releaseCornerHosts = watchCloneHosts(source, [preview, source], 'transparent');
         data.clip = new RoundedClip(WINDOW_CORNER_RADIUS * unit(), true);
         this._feature._overview._trackClip(data.clip, layout._metaWorkspace ?? global.workspace_manager.get_active_workspace());
         source.add_effect_with_name(`${PREFIX}-window-clip`, data.clip);
@@ -770,7 +773,7 @@ export class DesksWindows {
         return this._enabled && Main.overview.visibleTarget && !Main.overview.animationInProgress &&
             !Main.overview._inWindowDrag && overview._chrome.value === 1 &&
             this._adjustment.value === ControlsState.WINDOW_PICKER && !this._adjustment.gestureInProgress &&
-            !overview._gesture && !overview._closing && !overview._gnomeSearchActive();
+            !overview._gesture && !overview._closing;
     }
 
     _cancelPreviewHoverWarmup() {
@@ -830,8 +833,7 @@ export class DesksWindows {
         // Cache null too: an absent icon must not cause another query each frame.
         data.bounds = preview.boundingBox;
         data.iconGeometry = null;
-        if (preview.metaWindow.showing_on_its_workspace() ||
-            !this._feature._overview._taskbarEnabled)
+        if (preview.metaWindow.showing_on_its_workspace())
             return;
         const [valid, rect] = preview.metaWindow.get_icon_geometry();
         if (valid && rect.width > 0 && rect.height > 0)
@@ -1026,6 +1028,7 @@ export class DesksWindows {
         }
         for (const [preview, data] of this._previews) {
             preview.disconnectObject(this);
+            data.releaseCornerHosts();
             data.header?.close.disconnectObject(this);
             data.titleBinding?.unbind();
             preview.label_actor = data.label;

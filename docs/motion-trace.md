@@ -187,5 +187,5 @@ home (including caches and recordings) lives beside the output; only the short r
 directory stays in `/tmp`.
 
 `python3 -B tools/motion/analyze-test.py` covers missing samples and the runner's analyzer
-failure/cleanup path without Shell or D-Bus. `node tools/app-drawer-test.js` also checks trace
-summaries, missing measurements and summary output before fail-fast errors.
+failure/cleanup path without Shell or D-Bus. Drawer trace summaries are checked on a real shell by
+the `drawerOpenTrace` probe step (`tools/probe/select.sh <base> --run --steps drawerOpenTrace`).

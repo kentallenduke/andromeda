@@ -2,6 +2,8 @@ import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -140,12 +142,64 @@ export async function osdMotion(ext, check, {featureReady, paintFrame, poll, pro
                 () => glyph._elapsed === glyph._duration && glyph._icon.opacity === 0, osd.actor);
             osd.hide(true);
         }
+        // A custom shortcut whose command switches Do Not Disturb from outside the Shell's own controls.
+        const action = global.display.grab_accelerator('<Shift><Super>F9', Meta.KeyBindingFlags.IGNORE_AUTOREPEAT);
+        if (action === Meta.KeyBindingAction.NONE)
+            throw new Error('OSD motion: Shift+Super+F9 is already taken');
+        const actionName = Meta.external_binding_name_for_action(action);
+        Main.wm.allowKeybinding(actionName, Shell.ActionMode.ALL);
+        try {
+            for (const [tag, banners, text] of [
+                ['dnd-shortcut-on', false, 'Do Not Disturb Enabled'], ['dnd-shortcut-off', true, 'Do Not Disturb Disabled'],
+            ]) {
+                // Left Shift, left Super, F9.
+                for (const key of [42, 125, 67])
+                    keyboard.notify_key(GLib.get_monotonic_time(), key, Clutter.KeyState.PRESSED);
+                for (const key of [67, 125, 42])
+                    keyboard.notify_key(GLib.get_monotonic_time(), key, Clutter.KeyState.RELEASED);
+                await wait(100);
+                check(`OSD motion ${tag}: the shortcut alone shows nothing`, !osd.actor.visible);
+                notifications.set_boolean('show-banners', banners);
+                check(`OSD motion ${tag}: its change shows the pill`, await poll(() =>
+                    osd.actor.visible && osd.label.text === text, 1000), osd.label?.text);
+                osd.hide(true);
+            }
+            await wait(1600);
+            notifications.set_boolean('show-banners', false);
+            await wait(200);
+            check('OSD motion: Do Not Disturb without a shortcut shows nothing', !osd.actor.visible);
+            notifications.set_boolean('show-banners', true);
+        } finally {
+            global.display.ungrab_accelerator(action);
+            delete Main.wm._allowedKeybindings[actionName];
+        }
         show('audio-volume-muted-symbolic', null, 0.6);
         let {glyph} = osd;
         check('OSD motion volume starts with waves and a live meter', glyph._motion._waves.x.v === 0 &&
             osd.slider.value === 0.6 && !osd.fill.has_style_pseudo_class('muted'));
         await record('mute', glyph, () => osd._leadId || glyph._timeline,
             () => glyph._motion._waves.x.v === 1 && osd.fill.has_style_pseudo_class('muted'));
+
+        osd.hide(true);
+        const colors = new Set();
+        let leadFrames = 0;
+        const painted = global.stage.connect('after-paint', () => {
+            if (!osd.actor.visible)
+                return;
+            if (osd._leadId)
+                leadFrames++;
+            colors.add([osd.fill, osd.thumb].map(actor => actor.get_theme_node().get_background_color().to_string()).join(' '));
+        });
+        try {
+            show('audio-volume-high-symbolic', null, 0.6);
+            ({glyph} = osd);
+            await record('unmute', glyph, () => osd._leadId || glyph._timeline,
+                () => glyph._motion._waves.x.v === 0 && !osd.fill.has_style_pseudo_class('muted'));
+        } finally {
+            global.stage.disconnect(painted);
+        }
+        check('OSD motion unmute paints one bar color from the first frame', leadFrames > 0 && colors.size === 1,
+            `${leadFrames} lead frames: ${[...colors].join(', ')}`);
 
         osd.hide(true);
         show('microphone-sensitivity-muted-symbolic', null, 0);

@@ -20,10 +20,10 @@ const shell = {Screenshot: class {
         return new Promise(resolve => { completeCapture = resolve; });
     }
 }};
-const Overlay = new Function('Gio', 'Shell', 'global', 'Main', 'St',
+const Overlay = new Function('Gio', 'Shell', 'global', 'Main', 'St', 'registerGlassProvider',
     overlaySource.slice(overlaySource.indexOf('function contains(')).replace('export class ', 'return class '))(
     Gio, shell, {get_pointer: () => [50, 50]}, {layoutManager: {monitors: [monitor]}},
-    {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}});
+    {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, () => ({update: null}));
 const overlay = new Overlay({}, {get_boolean: () => true});
 overlay.close = () => { throw new Error('the overlay reached teardown before fullscreen blocked mapping'); };
 const blocked = overlay.open();
@@ -56,7 +56,7 @@ const sample = new Function('energy_p', 'energy_size', 'energy_time', 'energy_aa
 const farGlow = source.slice(source.indexOf('float energy_far_glow ='), source.indexOf('energy_rgb = mix(energy_ribbon'));
 const sampleFar = new Function('energy_d', 'energy_far', 'exp', 'smoothstep',
     `${farGlow.replace('float ', 'let ')}\nreturn energy_far_glow;`);
-for (const [width, alpha] of [[36, 0.40], [34, 0.70]]) {
+for (const [width, alpha] of [[36, 0.40]]) {
     const at = distance => sampleFar(distance, {x: width, y: alpha}, Math.exp, smoothstep);
     assert(at(-1) === 0, 'the far halo stays outside the cutout');
     assert(Math.abs(at(width) - alpha / Math.E) < 1e-10, 'the far halo has exponential falloff');

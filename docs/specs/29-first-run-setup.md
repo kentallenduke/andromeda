@@ -1284,7 +1284,7 @@ Experimental" (spec 103 Rev 3). The What's New card is spec 113's.
   - Body `Talk instead of typing. Hold Super+D, or pick Dictate in Drop-in, and clean text is typed where you're
     typing.`
   - Note `Speech is turned into text on this computer and never sent anywhere. Turning it on downloads the speech
-    engine, about 320 MB.`
+    engine and its English model, about 600 MB.` (v56: the engine is about 320 MB and the model about 250 MB; Mira's 690 adds her voice.)
 - `CHOICE_KEYS.dictation = 'rambler-enabled'` and `defaultChoices().dictation = false`. Initial focus then goes to
   No thanks through the existing `!defaultChoices()[page]`, and Turn on / No thanks behave as on every choice page.
   - `normalizeChoices`, `choiceSettings`, `currentChoices` (Run setup again shows the current value) and the
@@ -1503,3 +1503,98 @@ With ufw on, the check page says that the firewall may block phones and the Read
 the person allows it does setup run a `firewall` admin step.
 
 **Spec 77 Rev 5 (2026-12-14).** When GSConnect is only on as an extension the guard will turn off, setup says `Setup turns off GSConnect. Phone Link replaces it` and keeps the pairing page. See spec 77 R.
+
+## Rev 21: Solid or Frosted glass on the Look page (2026-12-17)
+"Choose a look" also asks for Solid or Frosted glass, with Solid selected. The Look pictures are 72 px high instead of 112. Layout, values
+and behavior are in spec 136, "Finding it".
+
+## Rev 22: a Mira page; no Agents page (2026-12-18, v56)
+
+**Withdrawn by spec 151**
+User: "we need to have Mira as part of the setup flow when installing andromeda. Also decide whether the agent should be a
+part of it too. The illustration should be accurate to what Mira does and feel animated." Decided by Fable (the user
+was away; the v56 coordinator routed the questions there). v56 waits for this Rev.
+
+### Agents: no page
+Agents only works with Claude Code or Codex installed, and Turn on alone shows an empty chip until each agent is
+connected. Connecting edits the other tool's own config and allows Codex hooks, a consent that belongs on the Agents
+page with its per-agent buttons, errors and Desktop access. Its Settings row already says when an agent is on this
+computer. If the user wants one later: shown only when `findAgent()` finds an agent, default No thanks, Turn on writes
+`addon-agents` only, and the note points to Agents' page for Connect.
+
+### Mira page
+- Choice page `mira` after `webSuggestions`, before `dictation` (`OPT_PAGES` order), with a progress dot, the
+  `Experimental` pill and icon `andromeda-voice-symbolic` (bundled, loaded as a `Gio.FileIcon` like Dictation's).
+- Title `Mira`. Body `Say or type what you want done. Mira opens apps, switches desks, changes the volume and the look,
+  sets timers and answers questions. Tap Super+M to type, or hold it to talk.`
+- Note `Typing works right away. To talk to her, or to get answers from a model on this computer, download them in
+  Andromeda Settings, under Mira. Your voice never leaves this computer. Questions stay here too, unless you choose an
+  online assistant or Mira asks Claude Code for help.` (`voice-ask-claude` defaults to `auto`, spec 148.)
+- When `canRunLocalModel(local-model-server)` is false (spec 142 phase 6b), the note is `Typing works right away. To
+  talk to her, download speech recognition in Andromeda Settings, under Mira. This computer can't run a local model,
+  which needs 16 GB of memory, so choose Gemini, ChatGPT or Claude there for questions. Your voice never leaves this
+  computer.`
+- When `local-model-server` names a server on another computer, the note is `Typing works right away. To talk to her,
+  download speech recognition in Andromeda Settings, under Mira. Your voice never leaves this computer. Questions go to
+  your model server at ${host}, unless you choose an online assistant or Mira asks Claude Code for help.` (her Settings
+  page says the same, `Questions are sent to ${host}`).
+- The text promises nothing that is off by default on spec 150's branch (`voice-plan`, `voice-search`).
+- **Default No thanks** (`defaultChoices().mira = false`): she is Experimental, takes Super+M from GNOME's notification
+  list and can contact Claude, the reasons Dictation defaults to No thanks. Turn on stays the primary button; the
+  default only moves the initial focus.
+- **Shown** only while `addon-voice` is off (`_choiceAvailable('mira')`), on a first install and on Run setup again.
+  No memory or speech-engine gate: typing and commands work on every computer.
+- **Turn on** downloads nothing (spec 142 phase 7: "Add turns Mira on and downloads nothing"). While Applying,
+  `_writeChoices` takes Super+M as her page's Turn on does, after every step that can fail or be cancelled and right
+  before the delayed batch is applied with `addon-voice` true: `takeShortcut` with `shellShortcuts(settings)` (now in
+  `lib/voiceShortcut.js`, shared with the uninstaller), on the live settings, only when `addon-voice` is off and setup
+  isn't a dry run. With Andromeda's settings passed, `uses` also counts Andromeda's own shortcuts from
+  `SHORTCUT_GROUPS` other than `voice-shortcut` (Drop-in on Super+M leaves Mira's shortcut empty, as on her page).
+  A failed or cancelled write never reaches it, so nothing has to be given back.
+  It also skips the shortcut when `addon-voice` is no longer writable at that moment (a policy lock while setup ran).
+- **Setup never writes `addon-voice` false**: `choiceSettings` leaves the key out unless the choice is on. Turning her
+  off deletes her speech model (phase 7) and, with spec 150, her kept chats; that is Remove on her page, with its
+  dialog. A hidden page or No thanks on a rerun changes nothing.
+- `setup-choices` gains `mira`; a save from before this Rev normalizes it to `false`. A `ready` resume opens on `mira`
+  when she is off and the save has no boolean `mira`, before Dictation's resume rule.
+- Ready gets a `Mira` On/Off row through `OPT_PAGES`; Applying gets no step; Done doesn't change.
+
+### Illustration: `mira`
+Rev 13's tile, tones and motion rules, with one literal element: **Mira's real face** from `lib/miraFace.js`
+(`MiraFace` + `drawMira`, fill version) in her own per-mood colors (user 2026-12-16), so an orange accent never gives
+an orange Mira. She sits on `bg`, never on `mid` or `hi`.
+- `DURATIONS.mira = 8000`, still at 3.4 s (the Done nod, the words heard, the window open).
+- Each frame builds a new `MiraFace({calm: true})` and replays the beats at or before the frame's time:
+  300 `listening`, 1700 `thinking`, 2600 `done`, 3300 `resting`, 4300 `reading` (her face while you type),
+  5500 `thinking`, 6500 `resting`; then `at(ms, {level})`. The level is 0.85, ramped 500-700 ms up and 1400-1600 ms
+  down, 0 elsewhere (it must be 0 before Thinking, because a mood blends from the last level).
+- Face 124 px at (32, 50), bobbing ±2 px on a 4 s sine.
+- **Spoken command, 0-4 s:** a `deep` field (34, 208, 222 x 46, radius 23) rises 10 px and fades in 0.3-0.6 s with a
+  `hi` microphone at its left; three `mid` word bars (52, 34, 58 wide, 14 tall, start x 82) appear at 0.7, 1.0 and 1.3,
+  each sliding 8 px from the left over 300 ms. At 2.6 a `hi` window (174, 62, 88 x 84, radius 16; three `ink` dots, an
+  `ink` rule and two `ink` bars) fades in while it springs from 0.6 to 1 around (218, 104), with the ring-out at 3.0.
+  Field and window fade 3.5-3.9.
+- **Typed question, 4-8 s:** the field again with no microphone; words (38, 56, 44, from x 58) appear at 4.5, 4.8 and
+  5.1 with a `hi` caret after the last one (blinking 500 ms, not while words come in). At 6.5 a `deep` answer bubble
+  (172, 60, 92 x 90, radius 20, a small tail toward her) rises 8 px and fades in; three `mid` lines (62, 70, 44 wide)
+  appear at 6.5, 6.7 and 6.9. Everything fades 7.5-7.9, so 8 s equals 0 s.
+- No scale reaches 0. Repaint and lifetime as every scene (`SetupIllustration`).
+
+### Testing
+- `tools/setup-test.js`: the Rev 13 loops cover `mira` (every 1/30 s, light and dark, Cairo SUCCESS; 8 s equals 16 s
+  and 0 s byte for byte); with a red accent the still's face pixel at (66, 153) is blue; the frame at 1 s differs from
+  0 s; defaults, page order, icon and pill; `choiceSettings` writes `addon-voice` only when on; an old save gives
+  `mira: false` and resumes on `mira` while she is off; `_writeChoices` never takes the shortcut when the write fails,
+  takes it once, and a rerun No thanks leaves her on. `tools/voice-shortcut-test.js`: `shellShortcuts(settings)` counts
+  Drop-in on Super+M and never Mira's own key.
+- Probe: `setupFirstRun` walks the extra page at scales 1, 1.667 and 2 and with Large Text, at 1366x768 too: the note
+  wraps with no clipping, No thanks has focus, the Ready list fits or scrolls. Never Turn on Mira in a probe that
+  downloads (it downloads nothing here).
+
+### Known limits
+- Where the speech engine can't install (not x86_64, or another Python), the body still says "hold it to talk"; her
+  page explains it.
+- If another binding owns Super+M, `takeShortcut` empties `voice-shortcut` and the body names a shortcut she doesn't
+  have; her page shows the empty shortcut.
+- A policy that locks `addon-voice` while Applying runs leaves Mira off and setup finished; nothing reports it.
+  Not changed here; for the coordinator.

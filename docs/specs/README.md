@@ -21,7 +21,13 @@ Spec 42 (2026-11-12) replaces the stock workspace switcher dots with a sheet of 
 
 Specs 43–45 (Voice, Local AI, Local AI actions) were removed on 2026-11-13; see `docs/postmortems/voice.md`.
 
-Spec 103 (2026-11-30) adds Dictation (code name Rambler, after Gboard's feature on the Googlebook): hold Super+D, speak, let go, and rule-cleaned on-device Whisper text is typed into the focused field. Dictation ships as Experimental and off by default in 1.0 Beta 4. The gate for 1.0 is based on real use.
+Spec 142 (2026-12-16) is a new, smaller Voice as an add-on at the user's request: hold a key, simple commands on this computer, questions to its own assistant, a local model by default (phase 6). Phases 9 to 12 add planning several steps, finding pictures and files, background jobs and second opinions. No wake word.
+
+Spec 144 (2026-12-17) removes the Add-ons page at the user's request: Mira and Agents have their own pages in Andromeda Settings. "Add-on" in specs 140 to 142 means a feature that is off until turned on.
+
+Spec 147 (2026-12-17) adds a top-bar indicator, a Stop shortcut and a fullscreen warning when a program controls the desktop.
+
+Spec 103 (2026-11-30) adds Dictation (code name Rambler, after Gboard's feature on the Googlebook): hold Super+D, speak, let go, and rule-cleaned on-device Whisper text is typed into the focused field. Dictation ships as Experimental and off by default in 1.0 Beta 4. The gate for 1.0 is based on real use. Rev 5 (2026-12-18): with Mira on, Super+D uses Mira's pill, her local model tidies the text within a time budget behind an ordered meaning check, "Use my words" restores what was heard, and "scratch that", "make it shorter" and "make it more formal" fix the last dictation, with Undo.
 
 Spec 48 (2026-11-13) adds two toy widgets in a new Toys group: a red Bouncy ball that bounces over the whole desktop with real physics (gravity, restitution, spin, throws, ball-to-ball collisions) and stops animating at rest, and Eyes that follow the pointer through mutter's cursor tracker, never by polling. Check: `gjs -m tools/toys-test.js`.
 
@@ -40,6 +46,7 @@ Spec 64 (2026-11-15) restores apps on sign-in like ChromeOS (Ask every time by d
 Spec 62 (Bubbles toy widget) was removed on 2026-11-16 at the user's request.
 
 Spec 86 (App bubbles) was merged and then removed on 2026-11-27 at the user's request (too much cross-cutting cost for what it added over minimize and Quick Switch); the whole merge was reverted, Glint answers included. The Mutter relayout gotcha it found stays in AGENTS.md.
+Spec 138 (Google Drive in Files, through rclone) shipped in nightly-12162026 and was removed on 2026-12-16 at the user's request; the whole feature was reverted, Git history has it (90505349e). `lib/retiredGoogleDrive.js` takes a version 47 setup away at the next sign-in: service, mount, empty folder, its pins and bookmarks, keyring item, sign-in, cache and downloaded rclone; never the user's own rclone config or files. Known limits: a locked keyring keeps its item, a random password that opens nothing anymore; uninstalling while the sign-in cleanup is still stopping the service can report one failed step. Also only in contrived setups: another disk mounted inside Drive's own cache folder is emptied with it, a cleanup cut off by signing out can leave files in those folders, and uninstall removes everything under Andromeda's own folders. Remove that module when nobody can still update from version 47.
 
 Spec 106 (2026-11-30) puts a dictionary in drawer search: an answer card from a bundled, offline Open English WordNet 2025 (`data/dictionary/oewn-2025.bin`, one file, read lazily and async) for "what is X", "define X" and similar, and for a lone word that matches no app or setting. Key `drawer-dictionary`. Check: `gjs -m tools/dictionary-test.js`.
 
@@ -47,7 +54,7 @@ Spec 87 (2026-11-28) shows downloads in Stash while they run, with a progress ba
 
 Spec 127 (2026-12-12) redesigns Stash (direction A, Shelf): the shared menu panel of specs 118/119, captures as a mosaic that fills the width, two-line file rows with size and age, Copy, Pin and More on hover or focus, an item menu with its own surface, and a Clear button. It replaces the look in spec 08.
 
-Spec 68 (2026-11-16) adds the Sleepy cat toy widget: it naps on its card, curls up when the pointer comes near, wakes on a click, purrs silently and rarely wanders onto a window's top edge. One per desktop. Breathing stops when idle or covered. Rev 1 crossfades between poses and eases every motion so state changes no longer snap. Check: `gjs -m tools/cat-test.js`.
+Spec 68 (2026-11-16) added the Sleepy cat toy widget. **Removed in v58** (user, 2026-12-19) together with the Fly toy (spec 49): the widget, its tests and probe step are gone ([archived spec](archive/68-sleepy-cat.md)), and a saved cat or Fly is dropped from the desktop layout when it loads (`REMOVED_WIDGETS` in `lib/desktopStore.js`).
 
 Spec 65 (2026-11-15) adds an Andromeda Settings tile to the app drawer (a desktop entry that opens preferences) and Andromeda settings rows in drawer search, merged into the Settings section and opening preferences on that row. Rev 1 adds switches right in those results for rows with an on/off key, kept live from `changed::` and insensitive while a required key is off.
 
@@ -59,7 +66,7 @@ Spec 69 (2026-11-16) puts ChromeOS's desk button on the top bar: the current des
 
 Spec 71 (2026-11-18) strengthens the top bar scrim over busy wallpapers: when the bar region's adjacent-pixel luminance difference is at least 0.03 (star trails), the 70 dp SysUiScrim becomes a 96 dp black gradient at 55% with a smoothstep fade. Googlebook has no equivalent; it keeps the fixed SysUiScrim.
 
-Spec 115 (2026-12-06) adds lock screen clock styles: ten original faces (Adwaita Sans/Mono, analog, weather, and bundled OFL Caveat and Fredoka), Android's nine clock colors with a tone slider, and Large/Small size, picked on the Lock & Login preferences page. Lock screen only; the login screen keeps the default clock.
+Spec 115 (2026-12-06) adds lock screen clock styles: ten original faces (Adwaita Sans/Mono, analog, weather, and bundled OFL Caveat and Fredoka), Android's nine clock colors with a tone slider (the Small size was removed in Rev 1, 2026-12-16), picked on the Lock & Login preferences page. Lock screen only; the login screen keeps the default clock.
 
 [Spec 133](133-stock-api-check.md) (2026-12-14) is dev tooling: it checks Andromeda's stock Shell imports, patched methods and private-field writes against the stock JS of each supported GNOME version, lists what changed in the patched stock code between versions, and runs from a systemd user unit when gnome-shell updates. Nothing ships in the extension. Check: `python3 -I tools/stock-check/check.py`.
 
@@ -105,7 +112,7 @@ Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window s
 
 [Spec 102](102-icon-shapes.md) (2026-11-30) lets the plate behind app icons take one of five shapes, picked like the Pixel's Shape tab: Circle (default), Square, 4-sided cookie, 7-sided cookie and Arch, on the desktop, taskbar, app drawer and widget picker, with themed icons too. Cookies are drawn as cached physical-px masks; "full" icons sit on the shaped plate outside Circle. Key `app-icon-shape`, row "Icon shape"; the circles switch becomes "App icon backgrounds".
 
-[Spec 104](104-shake-to-find-cursor.md) (2026-11-30) adds KDE-style shake to find cursor: shaking the pointer hides the real cursor and draws a copy that grows to 2x, then up to 5x (Rev 2; was 3x) while the shake continues, and eases back 500 ms after it stops. Session and lock screen; skipped in fullscreen and while Zoom or Glint is open. Key `cursor-shake-enabled` (row on the Glint page) is on by default unless the user chose Allow on Glint setup's wiggle screen; while it is on, Glint's Wiggle to start is off.
+[Spec 104](104-shake-to-find-cursor.md) (2026-11-30) adds KDE-style shake to find cursor: shaking the pointer hides the real cursor and draws a copy that grows to 2x, then up to 5x (Rev 2; was 3x) while the shake continues, and eases back 500 ms after it stops. Rev 3 (v52) draws it from the cursor theme's larger image so it stays sharp. Session and lock screen; skipped in fullscreen and while Zoom or Glint is open. Key `cursor-shake-enabled` (row on the Glint page) is on by default unless the user chose Allow on Glint setup's wiggle screen; while it is on, Glint's Wiggle to start is off.
 
 Spec 29 (first-run setup) covers `tools/andromeda-test`, a fake setup flow that changes nothing, and since Rev 2 the real setup and its gate in Andromeda.
 
@@ -141,6 +148,8 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 [Spec 128](128-clipboard-quiet-rows.md) (2026-12-12) redesigns the clipboard popup: the shared menu panel, a type icon or picture on every row, × and pin only on hover or selection, and number keys that paste an item directly. Super+C now opens on the newest copy even with pins. It replaces the look in spec 08.
 
 ## Workflow (per spec)
+
+When a feature is removed for good, move its spec to `archive/`. Its number stays taken.
 
 When writing or updating a spec, document Andromeda's visible behavior and cite only public
 sources (AOSP, Chromium, GNOME, Material, public videos and help pages).
@@ -259,7 +268,7 @@ fill + tile track); stacked notifications darken (should all be tile, no stackin
 These features stay, with no row in preferences, and all but Light overview are on by default. Their keys and the code that reads them stay as they are, so nothing changes in `extension.js`' feature registry and they can still be switched for debugging. Don't re-add a row without asking.
 
 - Top Bar: `panel-overflow-enabled`, `pressed-pill-enabled`, `status-bar-enabled`, `panel-menu-reveal-enabled`, `desktop-menu-enabled`, `wifi-dialog-enabled`, `end-session-dialog-enabled`, `quick-settings-enabled`, `calendar-enabled`, `notifications-enabled`, `osd-enabled`, `osd-top-right-enabled`, `notification-swipe-enabled`, `battery-enabled`.
-- Appearance: `app-drawer-enabled`, `overview-type-to-search`, `desks-enabled`, `workspace-corners-enabled`, `workspace-wall-enabled`, `dynamic-color-light-overview`, `desk-switcher-enabled` (spec 42), `wallpaper-parallax` (cleanup 3, 2026-11-18).
+- Appearance: `overview-type-to-search`, `desks-enabled`, `workspace-corners-enabled`, `workspace-wall-enabled`, `dynamic-color-light-overview`, `desk-switcher-enabled` (spec 42), `wallpaper-parallax` (cleanup 3, 2026-11-18).
 - Top Bar (cleanup 3): `clock-left-enabled`.
 - Appearance (spec 73): `window-tiling-divider`.
 - Appearance (spec 12 Rev 50): `window-tiling-overview-snap`.
@@ -269,11 +278,14 @@ These features stay, with no row in preferences, and all but Light overview are 
 - Extension guard (spec 77): `extension-guard-enabled`.
 - Top Bar (spec 84): `secondary-top-bar-enabled`.
 - Top Bar (spec 99): `ddc-brightness-enabled`.
+- Top Bar (spec 147): `agent-control-enabled`.
 - Taskbar (spec 110): `taskbar-shortcut-numbers`.
 - Performance (spec 23 Rev 5): `gc-pacing-enabled`.
 - Preferences cleanup 116 (2026-12-06): `desktop-menu-enabled`, `app-window-shape`, and `files-computer-on-launch`, which stays default `false` (Files opens on its usual page).
 
-Schema: `desks-enabled` and `app-drawer-enabled` change to default `true`; every other key above already is, except `dynamic-color-light-overview`, which changes to default `false` (the user's choice: the overview stays dark). The drawer still needs the taskbar: `taskbar-enabled` keeps its row, and `_wantsFeature` keeps that dependency. A value already saved as false stays false, because no row can change it now.
+Schema: `desks-enabled` changes to default `true`. The other keys above already default to true, except `dynamic-color-light-overview`, which changes to default `false` (the user's choice: the overview stays dark). A value already saved as false stays false.
+
+**Spec 10 (2026-12-16):** The app drawer and taskbar are always on. Their two keys stay in the schema for older running versions and are no longer read.
 
 The updater (spec 95) runs in user sessions on eligible packaged installs and has no feature toggle.
 
@@ -351,10 +363,12 @@ Spec 123 (2026-12-09) adds compact mode for small screens: a 28 dp top bar and a
 
 [Spec 131](131-firmware-updates.md) (2026-12-13) adds ChromeOS's peripheral firmware updates on top of fwupd: a Firmware updates page under About for external devices, one install dialog with progress and reconnect prompts, and a notification for critical updates only. BIOS and other internal firmware stay in GNOME Software. Key `firmware-updates-enabled`, no row.
 
-[Spec 134](134-magic-lamp-minimize.md) (2026-12-15) adds Magic Lamp, a minimize effect that pours the window into its taskbar icon and back in 400 ms, as a choice next to today's effect, now named Shrink, which stays the default. Key `minimize-effect` (row "Minimize effect").
+[Spec 134](134-magic-lamp-minimize.md) (2026-12-15) adds Magic Lamp, a minimize effect that pours the window into its taskbar icon and back in 400 ms, as a choice next to today's effect, now named Shrink. GNOME's own animation is a third choice (Rev 2). Magic Lamp is the default since Rev 1 (2026-12-16). Key `minimize-effect` (row "Minimize effect").
 
 [Spec 135](135-battery-firmware.md) (2026-12-15) adds "Charge to 100% once" and the battery used during the last sleep to the Power Mode page in Quick Settings, and "Restart to firmware settings" to the power menu while Alt is held. State key `battery-charge-once`, no row. Check: `gjs -m tools/battery-care-test.js`.
 
-[Spec 136](136-frosted-glass.md) (2026-12-15) brings frosted glass back as a choice, off by default: menus, panels, banners, pop-ups, the app drawer and the taskbar blur what's behind them. Someone with Blur my Shell installed is told about it once. Key `frosted-glass-enabled` (row "Frosted glass"). Checks: `gjs -m tools/glass-test.js`, `PROBE_MODE=frosted-glass`.
+[Spec 145](145-window-corners.md) (2026-12-17, planned for v54, not started) rounds the square corners of Chromium, GTK 3, Qt and other windows by putting back what was behind them, so text stays sharp. Key `round-window-corners`.
+
+[Spec 136](136-frosted-glass.md) (2026-12-15) brings frosted glass back as a choice, off by default: menus, panels, banners, pop-ups, the app drawer and the taskbar blur what's behind them. Someone with Blur my Shell installed is told about it once. Key `frosted-glass-enabled` (tiles "Solid" and "Frosted glass" at the top of Appearance and in setup). Checks: `gjs -m tools/glass-test.js`, `PROBE_MODE=frosted-glass`.
 
 [Spec 137](137-osd-motion.md) (2026-12-15) makes every on-screen display's icon move, also on a single press, and lets the bottom pill rise and open. Checks: `gjs -m tools/osd-icon-motion-test.js`, `gjs -m tools/osd-motion-test.js`, probe step `osdMotion`.

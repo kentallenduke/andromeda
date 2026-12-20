@@ -242,6 +242,8 @@ The remove flow (Manage widgets) is unchanged and keeps its group row checked.
   Hover and focus add the 8% on-color state layer (onSecondaryContainer over secondaryContainer),
   as the app rows do: it lightens in dark mode and darkens in light mode. A tile or link that gets
   keyboard focus scrolls into view in the right pane.
+  Subtitles on the tiles and on the selected app row use onSecondaryContainer with Dynamic Color.
+  Known limit: at Medium contrast the state layer takes a hovered or focused tile's subtitle to about 4:1.
 - Note (`andromeda-widget-local-detail`, wrapping, 4 px side padding): "Only install widgets from
   people you trust. Widgets that run programs list them before you install."
 - A wrapping row of two link buttons (flat, radius 20, padding 10 14, hover/focus wash like

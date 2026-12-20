@@ -1,1 +1,0 @@
-`(g_(try_)?(malloc0?|realloc|malloc0?_n|realloc_n|memdup2?|slice_alloc0?|slice_copy|strdup|strndup|array_maybe_expand\S*|array_sized_new|byte_array_append|array_append_vals|byte_array_sized_new|ptr_array_maybe_expand\S*)|_Znwm|_Znam|calloc|malloc|realloc)$

@@ -21,6 +21,7 @@ const {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, colorWrites, 
 const {ACCENT_PORTAL_CONFIG, ACCENT_PORTAL_FILE, installAccentPortalFiles, removeAccentPortalFiles} =
     await import('../lib/accentPortal.js');
 const {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg} = await import('../lib/appWindowShape.js');
+const {browserTheme, currentBrowserTheme, publishBrowserTheme} = await import('../lib/browserTheme.js');
 const {parseShellManifest, SHELL_SNAPSHOT_VERSION} = await import('../lib/dynamicColorManifest.js');
 const {getAppMotionSettings, repairMotionJournal} = await import('../lib/motionJournal.js');
 const {hueDiff} = await import('../lib/widgets/imagePalette.js');
@@ -61,7 +62,7 @@ class TestAccentPortal {
 // Run the color/CSS builders and theme swaps without loading Shell.
 const deps = {Gio, GLib, isUserSession, colorWrites, identitySync, io, parseShellManifest, createScheme, GOOGLE_BLUE, MIN_CHROMA,
     GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, WINDOW_FILE, WINDOW_GLYPH_FILES,
-    buttonSide, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg,
+    browserTheme, publishBrowserTheme, buttonSide, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg,
     deleteFile, readTextWithEtag, stripAppBlocks, writeText, hueDiff,
     ROLES: schemeRoles,
     Main: {extensionManager: {lookup: () => ({stylesheet: ownSheet})}}, St: {Theme, Settings: {get: () => system}},
@@ -273,6 +274,11 @@ for (const hue of [0, 140, 269, 359]) {
         await writeText(override, '[preferred]\ndefault=gnome;\n');
         await feature._apply();
         override.delete(null);
+        publishBrowserTheme(browserTheme(createScheme(GOOGLE_BLUE, false, 'standard', 'standard').roles, false));
+        assert(currentBrowserTheme() !== '', 'Browser theme is set before high contrast');
+        feature._shellInputs = () => ({customHue: null, highContrast: true});
+        await feature._apply();
+        assert(currentBrowserTheme() === '', 'High contrast clears the browser theme even while wallpaper colors are pending');
         await feature._apply();
         assert(!feature._accentPortal.active && await readText(portal) === null, 'The next apply does not retry after an unowned config');
     } finally {
@@ -371,17 +377,18 @@ function rules(css) {
 }
 
 function matches(actor, selector) {
-    const tokens = selector.split(/\s+/);
-    if (tokens.some(token => !/^[\w-]*(?:[.#][\w-]+)*$/.test(token)))
+    const tokens = selector.replace(/\s*>\s*/g, ' >').split(/\s+/);
+    if (tokens.some(token => !/^>?[\w-]*(?:[.#][\w-]+)*$/.test(token)))
         return false;
     const compound = (a, token) => {
-        const type = token.match(/^[\w-]+/)?.[0];
+        const type = token.match(/^>?([\w-]+)/)?.[1];
         return a && (!type || a.type === type) && [...token.matchAll(/([.#])([\w-]+)/g)]
             .every(([, kind, name]) => kind === '#' ? a.id === name : a.classes.has(name));
     };
     const walk = (a, i) => {
         if (!compound(a, tokens[i])) return false;
         if (i === 0) return true;
+        if (tokens[i].startsWith('>')) return walk(a.parent, i - 1);
         for (let parent = a.parent; parent; parent = parent.parent) {
             if (walk(parent, i - 1)) return true;
         }
@@ -599,7 +606,6 @@ function assertIconHoverRules(sheet, label) {
         theme = previous;
         Object.assign(feature, {_installedTheme: difference === 'installed theme' ? previous : null,
             _installedSet: set, _shellReload: previous, _shellKey: 'previous'});
-        feature._readyThemes.set('dark', {theme: previous, set});
         feature._preparedSets.clear();
         installedLight = false;
         const before = themesBuilt;
@@ -611,12 +617,12 @@ function assertIconHoverRules(sheet, label) {
             theme.default_stylesheet.equal(defaultSheet) && theme.application_stylesheet.equal(application) &&
             installedLight === null && feature._installedTheme === (difference ? theme : null) &&
             feature._installedSet === null && feature._shellReload === null && feature._shellKey === null &&
-            !feature._installing && !feature._readyThemes.size && feature._preparedSets.get('dark') === set,
+            !feature._installing && feature._preparedSets.get('dark') === set,
         'The raw fallback updates all publication state, including when it reuses the live theme');
     }
 }
 
-async function assertReadyThemes(fixture) {
+async function assertSchemeSwitches(fixture) {
     const write = (name, css) => {
         const path = `${fixture}/${name}`;
         GLib.file_set_contents(path, css);
@@ -675,6 +681,20 @@ async function assertReadyThemes(fixture) {
     };
     const incoming = (file = stock[wanted], sheets = stage.get_theme().get_custom_stylesheets(), app = application) =>
         makeTheme(file, sheets, app);
+    const switchTheme = theme => {
+        const loadContents = Gio.File.prototype.load_contents;
+        const reads = [];
+        Gio.File.prototype.load_contents = function (...args) {
+            reads.push(this.get_basename());
+            return loadContents.call(this, ...args);
+        };
+        try {
+            stage.set_theme(theme);
+        } finally {
+            Gio.File.prototype.load_contents = loadContents;
+        }
+        assert(!reads.length, `The switch leaves file content reads to St's parser (explicit reads: ${reads.join(', ')})`);
+    };
     const close = async () => {
         extension._shuttingDown = true;
         feature.disable();
@@ -759,23 +779,22 @@ async function assertReadyThemes(fixture) {
         feature._publish(sets.light, sets.light.shell);
         pacing.pacer = pacer;
         await prepare(false);
-        assert(feature._readyThemes.has('dark') && requests.length === 3,
-            'Preparing the opposite theme requests collection without swapping');
-        requests[2].done(false);
+        assert(feature._verifiedShellSets.has('dark') && requests.length === 2,
+            'Preparing existing CSS verifies it without requesting collection');
         await prepare(false);
-        assert(requests.length === 3, 'Reusing a ready theme does not request a collection');
+        assert(requests.length === 2, 'Reusing verified CSS does not request a collection');
         Object.assign(feature, {_findShellSet: () => null, _ownIdentity: async () => null,
             _extractSeed: async () => ({seed: 1, wallpaper: sets.dark.data.wallpaper}),
             _buildShell: async () => ({}), _writeShellSet: async () => {
-                assert(requests.length === 4, 'Building the CSS requests collection before writing it');
+                assert(requests.length === 3, 'Building the CSS requests collection before writing it');
                 return sets.dark;
             }});
         system.high_contrast = true;
         await prepare(false);
-        assert(requests.length === 4, 'Preparation also requests collection when it generates CSS and returns early');
+        assert(requests.length === 3, 'Preparation also requests collection when it generates CSS and returns early');
         await close();
         feature._queueCollect();
-        assert(requests.length === 4 && requests[3].cancelled && feature._collectCancel === null,
+        assert(requests.length === 3 && requests[2].cancelled && feature._collectCancel === null,
             'Disabling cancels the pending request and stops further requests');
         extension._features.delete('gc-pacing');
         open();
@@ -783,41 +802,44 @@ async function assertReadyThemes(fixture) {
         const warm = async () => {
             assert(feature._publish(sets.light, sets.light.shell), 'The initial generated theme is verified and installed');
             stage.calls.length = priorities.length = 0;
+            const loads = stylesheetLoads;
+            const builds = themesBuilt;
             await prepare(false);
-            const ready = feature._readyThemes.get('dark');
-            assert(ready && feature._readyThemes.size === 1 && stage.calls.length === 0 &&
-                priorities.length === 1 && priorities[0] === GLib.PRIORITY_LOW,
-            'The opposite variant is compiled off-stage in low-priority slices');
+            assert(feature._verifiedShellSets.has('dark') && feature._validatedDefaults.has('dark') &&
+                stage.calls.length === 0 && stylesheetLoads === loads + 1 && themesBuilt === builds + 1 &&
+                !feature._readyThemes?.size && priorities.length === 1 && priorities[0] === GLib.PRIORITY_LOW,
+            'The opposite variant is verified and only the default sheet is validated off-stage');
             wanted = 'dark';
-            return ready;
         };
-        const ready = await warm();
+        await warm();
         const retired = stage.get_theme();
         const next = incoming();
         const loads = stylesheetLoads;
-        stage.set_theme(next);
-        assert(stage.calls.length === 1 && stage.get_theme() === ready.theme && stylesheetLoads === loads &&
-            feature._stockSheet.equal(stock.dark), 'A stock switch installs the ready snapshot in one swap without loading CSS');
+        const builds = themesBuilt;
+        switchTheme(next);
+        assert(stage.calls.length === 1 && stage.get_theme() !== next && stylesheetLoads === loads + 2 &&
+            themesBuilt === builds + 1 && stage.get_theme().default_stylesheet.equal(sets.dark.shell) &&
+            feature._stockSheet.equal(stock.dark), 'A stock switch compiles the verified snapshot and publishes it once');
         const inputs = {...feature._shellInputs(), generation: feature._applyGeneration,
-            seed: ready.set.data.seed, wallpaper: null, ownIdentity: ready.set.data.ownIdentity};
+            seed: sets.dark.data.seed, wallpaper: null, ownIdentity: sets.dark.data.ownIdentity};
         assert(await feature._applyShell(null, null, null, inputs, 'custom hue during extraction') &&
-            stage.calls.length === 1 && stylesheetLoads === loads,
+            stage.calls.length === 1 && stylesheetLoads === loads + 2,
         'A validated custom palette stays installed while wallpaper identity extraction catches up');
-        assert(feature._readyThemes.size === 1 && feature._readyThemes.get('light').theme === retired,
-            'The retired generated theme is the sole ready entry');
-        await prepare(true);
+        assert(feature._preparedSets.get('light') === sets.light && !feature._readyThemes?.size,
+            'The previous variant keeps a verified CSS pair');
         wanted = 'light';
         const back = incoming();
         const loadsBeforeBack = stylesheetLoads;
         stage.calls.length = 0;
-        stage.set_theme(back);
-        assert(stage.calls.length === 1 && stage.get_theme() === retired && stylesheetLoads === loadsBeforeBack &&
-            priorities.length === 1, 'Toggling back installs the retired theme without compiling again');
+        switchTheme(back);
+        assert(stage.calls.length === 1 && stage.get_theme() !== retired &&
+            stage.get_theme().default_stylesheet.equal(sets.light.shell) && stylesheetLoads === loadsBeforeBack + 2 &&
+            priorities.length === 1, 'Toggling back compiles the previous variant inside the switch');
         const heldWrapper = ThemeContext.prototype.set_theme;
         const afterDisable = incoming();
         await close();
-        assert(ThemeContext.prototype.set_theme === original && feature._readyThemes.size === 0,
-            'Disabling restores the prototype by identity and releases the ready theme');
+        assert(ThemeContext.prototype.set_theme === original && feature._verifiedShellSets.size === 0,
+            'Disabling restores the prototype by identity and clears verification stamps');
         heldWrapper.call(stage, afterDisable);
         assert(stage.get_theme() === afterDisable, 'A previously bound wrapper passes through after disable');
 
@@ -832,11 +854,16 @@ async function assertReadyThemes(fixture) {
                 GLib.file_set_contents(sets.dark.extension.get_path(), '.extension { color: red; }');
                 return next;
             }],
-            ['foreign sheet changed on disk', () => {
-                GLib.file_set_contents(other.get_path(), '.other { color: rebeccapurple; }');
-                return incoming();
+            ['unverified CSS', next => { feature._verifiedShellSets.delete('dark'); return next; }],
+            ['stock source changed on disk', next => {
+                GLib.file_set_contents(stock.dark.get_path(), 'stage { color: gray; }');
+                return next;
             }],
             ['sheet-list change', next => { next.load_stylesheet(extra); return next; }],
+            ['custom sheet load failure', next => {
+                unreadableSheet = other;
+                return next;
+            }],
             ['install in progress', next => { feature._installing = true; return next; }, false],
             ['different application sheet', () => incoming(stock.dark, stage.get_theme().sheets, null)],
             ['different stock default', () => incoming(stock.light)],
@@ -849,16 +876,21 @@ async function assertReadyThemes(fixture) {
             open('unlock-dialog');
             await warm();
             const next = change(incoming());
-            stage.set_theme(next);
+            try {
+                stage.set_theme(next);
+            } finally {
+                unreadableSheet = null;
+            }
             assert(stage.calls[0] === next && (!keepsReload || stage.get_theme() === next &&
-                feature._shellReload === next && feature._readyThemes.size === 0),
+                feature._shellReload === next),
             `${label} passes the stock theme through to the existing reload path`);
             if (system.high_contrast)
-                assert(feature._readyThemes.size === 0 && stage.get_theme().sheets.at(-1).equal(ownSheet),
-                    'High Contrast drops the ready variant and restores the raw stylesheet');
+                assert(stage.get_theme().sheets.at(-1).equal(ownSheet),
+                    'High Contrast restores the raw stylesheet');
             feature._installing = false;
             await close();
             GLib.file_set_contents(sets.dark.extension.get_path(), '.extension { color: green; }');
+            GLib.file_set_contents(stock.dark.get_path(), 'stage { color: white; }');
             GLib.file_set_contents(darkManifest.get_path(), JSON.stringify(sets.dark.data));
         }
 
@@ -867,36 +899,72 @@ async function assertReadyThemes(fixture) {
         const variantReload = incoming();
         stage.set_theme(variantReload);
         assert(stage.calls.length === 1 && stage.get_theme() === variantReload &&
-            feature._shellReload === variantReload && feature._readyThemes.size === 0,
+            feature._shellReload === variantReload,
         'A foreign variant stylesheet passes the stock theme through to the existing reload path');
         await close();
 
         open('unlock-dialog');
         await warm();
         const unlockReload = incoming();
-        stage.set_theme(unlockReload);
+        switchTheme(unlockReload);
         assert(stage.calls.length === 1 && stage.get_theme() !== unlockReload && feature._installedSet.data.variant === 'dark',
-            'A valid switch also substitutes its ready theme on the lock screen');
+            'A valid switch compiles and substitutes on the lock screen');
         wanted = 'light';
         const foreign = new ThemeContext(stage.get_theme());
         const foreignTheme = incoming();
         foreign.set_theme(foreignTheme);
-        assert(foreign.calls.length === 1 && foreign.get_theme() === foreignTheme && feature._readyThemes.size === 1,
+        assert(foreign.calls.length === 1 && foreign.get_theme() === foreignTheme && stage.calls.length === 1,
             'A reload on a different theme context passes through');
         stage.get_theme().load_stylesheet(extra);
         feature._onThemeChanged();
-        assert(feature._readyThemes.size === 0, 'A sheet-list change on the live theme drops the ready variant');
-        await prepare(true);
-        const preparedAgain = feature._readyThemes.has('light');
-        feature._invalidateShellSet(sets.light);
-        assert(preparedAgain && feature._readyThemes.size === 0, 'Invalidating a palette drops the ready variant');
+        GLib.file_set_contents(other.get_path(), '.other { color: rebeccapurple; }');
+        const returnReload = incoming();
+        switchTheme(returnReload);
+        assert(stage.calls.length === 2 && stage.get_theme() !== returnReload &&
+            feature._sameSheets(stage.get_theme().sheets, [other, extra, sets.light.extension]),
+        'The switch uses the live sheet order and reparses changed foreign CSS');
+        feature._invalidateShellSet(sets.dark);
+        assert(!feature._verifiedShellSets.has('dark') && !feature._preparedSets.has('dark'),
+            'Invalidating a palette drops its verification stamp and files');
         await close();
+
+        GLib.file_set_contents(darkManifest.get_path(), JSON.stringify({...sets.dark.data, validated: true}));
+        const prepareDark = async () => {
+            open();
+            feature._publish(sets.light, sets.light.shell);
+            const before = stylesheetLoads;
+            await prepare(false);
+            return stylesheetLoads - before;
+        };
+        assert(await prepareDark() === 0 && feature._verifiedShellSets.has('dark') && feature._validatedDefaults.has('dark'),
+            'A default sheet that the manifest records as validated is not parsed again');
+        // The same content in a rewritten file no longer has the stamp that was checked against the content id.
+        const recorded = feature._preparedSets.get('dark');
+        feature._validatedDefaults.clear();
+        const shellCss = new TextDecoder().decode(sets.dark.shell.load_contents(null)[1]);
+        GLib.file_set_contents(sets.dark.shell.get_path(), shellCss);
+        const beforeRewrite = stylesheetLoads;
+        assert([...feature._validateShellDefault(recorded)].length === 1 && stylesheetLoads === beforeRewrite + 1,
+            'A default sheet that changed after its content check is parsed although the manifest records it');
+        await close();
+        GLib.file_set_contents(sets.dark.shell.get_path(), `${shellCss} .changed { color: red; }`);
+        assert(await prepareDark() === 0 && !feature._verifiedShellSets.has('dark') && !feature._preparedSets.has('dark'),
+            'A validated manifest whose sheet differs from its content id is rejected');
+        await close();
+        GLib.file_set_contents(sets.dark.shell.get_path(), shellCss);
+        for (const validated of [undefined, false, 1, sets.dark.data.id]) {
+            GLib.file_set_contents(darkManifest.get_path(), JSON.stringify({...sets.dark.data, validated}));
+            assert(await prepareDark() === 1 && feature._preparedSets.get('dark').data.validated === true,
+                `A manifest without a recorded validation (${validated}) still parses the default sheet and records it`);
+            await close();
+        }
+        GLib.file_set_contents(darkManifest.get_path(), JSON.stringify(sets.dark.data));
 
         open();
         feature._publish(sets.light, sets.light.shell);
         const runSlices = feature._runShellSlices.bind(feature);
         let started;
-        const compiling = new Promise(resolve => { started = resolve; });
+        const validating = new Promise(resolve => { started = resolve; });
         feature._runShellSlices = (work, inputs) => {
             const result = runSlices(work, inputs);
             started();
@@ -904,12 +972,12 @@ async function assertReadyThemes(fixture) {
         };
         const cancellable = feature._prepareCancellable = new Gio.Cancellable();
         const pending = prepare(false, cancellable);
-        await Promise.race([compiling, pending]);
+        await Promise.race([validating, pending]);
         assert(feature._shellSlice && ThemeContext.prototype.set_theme !== original,
-            'The low-priority compile has a pending slice while the prototype is wrapped');
+            'The default validation has a pending slice while the prototype is wrapped');
         await close();
         await pending;
-        assert(cancellable.is_cancelled() && !feature._shellSlice && feature._readyThemes.size === 0 &&
+        assert(cancellable.is_cancelled() && !feature._shellSlice && feature._verifiedShellSets.size === 0 &&
             ThemeContext.prototype.set_theme === original, 'Disabling during preparation cancels the slice and restores the prototype');
 
         open('gdm');
@@ -926,8 +994,8 @@ async function assertReadyThemes(fixture) {
         }
         ThemeContext.prototype.set_theme = foreignWrapper;
         await close();
-        assert(ThemeContext.prototype.set_theme === foreignWrapper && feature._readyThemes.size === 0,
-            'Disabling leaves a later foreign wrapper installed and releases the ready theme');
+        assert(ThemeContext.prototype.set_theme === foreignWrapper && feature._verifiedShellSets.size === 0,
+            'Disabling leaves a later foreign wrapper installed and clears verification stamps');
         feature._substituteReload = () => { throw new Error('The disabled wrapper reached its old feature'); };
         const disabledReload = incoming();
         stage.set_theme(disabledReload);
@@ -937,9 +1005,9 @@ async function assertReadyThemes(fixture) {
         open();
         assert(ThemeContext.prototype.set_theme === foreignWrapper,
             'A new feature instance reuses the wrapper held by the foreign extension');
-        const rearmed = await warm();
+        await warm();
         stage.set_theme(incoming());
-        assert(stage.calls.length === 1 && stage.get_theme() === rearmed.theme,
+        assert(stage.calls.length === 1 && stage.get_theme().default_stylesheet.equal(sets.dark.shell),
             'The wrapper held by the foreign extension substitutes again after re-enable');
         await close();
     } finally {
@@ -951,9 +1019,9 @@ async function assertReadyThemes(fixture) {
 }
 
 {
-    const fixture = GLib.dir_make_tmp('andromeda-ready-theme-XXXXXX');
+    const fixture = GLib.dir_make_tmp('andromeda-scheme-switch-XXXXXX');
     try {
-        await assertReadyThemes(fixture);
+        await assertSchemeSwitches(fixture);
     } finally {
         Gio.Subprocess.new(['rm', '-rf', '--', fixture], Gio.SubprocessFlags.NONE).wait_check(null);
     }
@@ -1420,6 +1488,7 @@ for (const light of [false, true]) {
     const [previews, quickSwitch] = windowPopups(light, menu);
     const surfaces = [qs, notification, stash, clipboard, actor('popup-menu-content andromeda-unified-menu', owned),
         actor('popup-menu-content chromeos-calendar-menu', owned), actor('popup-menu-content andromeda-unified-menu', power),
+        actor('popup-menu-content andromeda-agents-menu', owned),
         previews, quickSwitch,
         ...[deskMenuClasses, switcherClasses, trayClasses, overflowClasses, 'chromeos-osd', 'osd-window']
             .map(classes => actor(classes, menu))];
@@ -2098,6 +2167,14 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 assert(chip['background-color'] === deps.hexFromArgb(roles.secondaryContainer) &&
                     chip.color === deps.hexFromArgb(roles.onSecondaryContainer) && chip['border-radius'] === '8px',
                 'Reset ball chip takes the secondaryContainer roles in every palette and stylesheet order');
+                const installPicker = actor(scheme.isDark ? 'andromeda-widget-picker' : 'andromeda-widget-picker andromeda-widget-light', runtime);
+                const installActor = actor('andromeda-widget-install-tile', installPicker);
+                const installTile = computed(installActor, sheet);
+                assert(computed(actor('andromeda-widget-app-subtitle', installActor), sheet).color === deps.hexFromArgb(roles.onSecondaryContainer),
+                    'Install a widget subtitles stay readable on the tile at every contrast');
+                assert(installTile['background-color'] === deps.hexFromArgb(roles.secondaryContainer) &&
+                    installTile.color === deps.hexFromArgb(roles.onSecondaryContainer),
+                'Install a widget tiles take the secondaryContainer roles in every palette and stylesheet order');
                 const haloStyle = computed(halo, sheet);
                 assert(haloStyle.border === (scheme.isDark ? '0' : '1px solid white') &&
                     haloStyle['background-color'] === 'transparent' && !haloStyle['box-shadow'],
@@ -2349,4 +2426,4 @@ for (const style of ['standard', 'vivid', 'neutral']) {
     assert(seedStats.quantizations === 5, 'all five samples reached the quantizer');
 }
 
-print(`Dynamic color: ${checks} checks PASS (2025 roles and GTK surfaces, tile state layers, top bar popups, layout picker, menu gaps, Phone Link roles, desks scrim, widget halo and system roles, both schemes, stylesheet order and ready theme swaps)`);
+print(`Dynamic color: ${checks} checks PASS (2025 roles and GTK surfaces, tile state layers, top bar popups, layout picker, menu gaps, Phone Link roles, desks scrim, widget halo and system roles, both schemes, stylesheet order and switch compilation)`);

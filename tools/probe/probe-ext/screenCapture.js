@@ -484,6 +484,31 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
         await until('shelf swipe dismissal', () => !feature._shelf);
         await shot('capture-shelf-dismissed', global.stage, 0);
 
+        // A window save takes its origin from the window's rectangle, not from the selected area.
+        const launched = global.get_window_actors().find(actor => actor.meta_window.title === 'Capture demo').meta_window;
+        launched.activate(global.get_current_time());
+        await open();
+        ui._windowButton.checked = true;
+        await wait(100);
+        const picks = ui._windowSelectors.flatMap(selector => selector.windows());
+        const picked = picks.find(win => win.checked) ?? picks[0];
+        picked.checked = true;
+        const {x: px, y: py, width: pw, height: ph} = picked.boundingBox;
+        const save = ui._onCaptureButtonClicked();
+        const origin = feature._saving?.origin ?? feature._pendingShelf?.origin;
+        await save;
+        await until('window capture completes', () => !ui.visible && files.length === 2);
+        check('screen-capture: a window save starts from the window', pw > 0 && ph > 0 &&
+            JSON.stringify(origin) === JSON.stringify({x: px, y: py, width: pw, height: ph}), {origin, px, py, pw, ph});
+        await until('window shelf visible', () => feature._shelf?.opacity === 255);
+        await until('window shelf settles', () => feature._shelf && !feature._shelf._entering);
+        const [shelfWidth, shelfHeight] = feature._shelf.get_transformed_size();
+        check('screen-capture: a window save shows its preview', feature._shelf.file.equal(files[1]) &&
+            shelfWidth > 0 && shelfHeight > 0, {shelfWidth, shelfHeight});
+        await shot('capture-shelf-window', global.stage, 0);
+        feature._shelf.dispose();
+        await until('window shelf gone', () => !feature._shelf);
+
         // Click the real Edit button. Fake desktop entries in the isolated home record the files they are given.
         // Gradia's fake is D-Bus activatable with nothing on the bus, so it only opens through its command line.
         const home = GLib.get_user_data_dir(), applications = GLib.build_filenamev([home, 'applications']);

@@ -7,7 +7,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export async function launchCardProbe(ext, check, {featureReady, paintFrame, poll, shot, shots, wait, taskbarInputReady,
-    spawnTaskbarWindow, taskbarMove, windowMotionDone, motionPreferenceSettled, shellLogOffset, shellErrorsSince}) {
+    spawnTaskbarWindow, taskbarMove, windowMotionDone, motionPreferenceSettled, shellLogOffset, shellErrorsSince, bouncerKeyboardDevice}) {
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
         throw new Error('launchCard requires isolated settings');
     await motionPreferenceSettled(ext);
@@ -15,7 +15,7 @@ export async function launchCardProbe(ext, check, {featureReady, paintFrame, pol
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
-    const keys = ['taskbar-enabled', 'taskbar-always-show', 'taskbar-position', 'taskbar-window-titles',
+    const keys = ['taskbar-always-show', 'taskbar-position', 'taskbar-window-titles',
         'animation-scale', 'window-tiling-quarters', 'window-tiling-snap-assist', 'window-tiling-divider'];
     const saved = [...keys.map(key => [settings, key]), [iface, 'enable-animations'],
         [a11y, 'reduced-motion'], [global.settings, 'favorite-apps']]
@@ -23,7 +23,7 @@ export async function launchCardProbe(ext, check, {featureReady, paintFrame, pol
     const monitor = Main.layoutManager.primaryMonitor;
     const seat = global.stage.context.get_backend().get_default_seat();
     const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const keyboard = bouncerKeyboardDevice();
     const initialPointer = global.get_pointer().slice(0, 2);
     const system = Shell.AppSystem.get_default();
     const tracker = Shell.WindowTracker.get_default();
@@ -76,7 +76,6 @@ export async function launchCardProbe(ext, check, {featureReady, paintFrame, pol
         iface.set_boolean('enable-animations', true);
         a11y.set_string('reduced-motion', 'no-preference');
         settings.set_double('animation-scale', 1);
-        settings.set_boolean('taskbar-enabled', true);
         settings.set_boolean('taskbar-always-show', true);
         settings.set_boolean('taskbar-window-titles', false);
         settings.set_string('taskbar-position', 'bottom');

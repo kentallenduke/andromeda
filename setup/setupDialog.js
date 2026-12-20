@@ -13,6 +13,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 
+import {glintAssistant} from '../lib/assistants.js';
 import {findInstalledChromium, FIREWALL_FEATURES, firewallStatus, hardRequirementsMet, readSetupPower,
     runChecks} from '../lib/compatibility.js';
 import {hasEnabledGSConnect, KDE_CONNECT_BUS_NAME, phoneConflict} from '../lib/phoneConflict.js';
@@ -57,10 +58,11 @@ const OPT_PAGES = {
     dictation: {
         title: 'Dictation', icon: 'andromeda-microphone-symbolic', releaseTag: 'Experimental',
         body: "Talk instead of typing. Hold Super+D, or pick Dictate in Drop-in, and clean text is typed where you're typing.",
-        note: 'Speech is turned into text on this computer and never sent anywhere. Turning it on downloads the speech engine, about 320 MB.',
+        note: 'Speech is turned into text on this computer and never sent anywhere. Turning it on downloads the speech engine and its English model, about 600 MB.',
     },
 };
 const LOOKS = {light: 'Light', dark: 'Dark', auto: 'Auto'};
+const SURFACES = {solid: 'Solid', glass: 'Frosted glass'};
 const VISIBILITIES = {hidden: 'Hidden', everyone: 'Everyone nearby'};
 
 export function defaultChoices() {
@@ -463,6 +465,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this.contentLayout.add_accessible_state(Atk.StateType.HORIZONTAL);
         this.buttonLayout.add_accessible_state(Atk.StateType.HORIZONTAL);
         const card = this._card = this.dialogLayout._dialog;
+        this._surfacePreviews = new Map();
         card.add_accessible_state(Atk.StateType.HORIZONTAL);
         card.set_offscreen_redirect(Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
         this._stack = new St.Widget({style_class: 'andromeda-setup-stack', clip_to_allocation: true,
@@ -487,7 +490,8 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this.connect('captured-event', (_actor, event) => this._onKey(event));
         this.connect('destroy', () => this._cleanup());
         this._resuming = !this._rerun && state.stage === 'ready';
-        const page = this._resuming ? resumeSetupPage(saved, this._checks) : 'welcome';
+        const page = this._resuming
+            ? resumeSetupPage(saved, this._checks) : 'welcome';
         this._checkShown = page === 'check';
         this._refreshChecks();
         this._showPage(page);
@@ -513,6 +517,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
             this._card.add_style_class_name('andromeda-setup-dark');
         else
             this._card.remove_style_class_name('andromeda-setup-dark');
+        this._syncSurfacePreviews();
         const area = Main.layoutManager.primaryMonitor
             ? Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex) : global.stage;
         const scale = this._theme.scale_factor;
@@ -594,7 +599,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
     _choiceAvailable(page) {
         if (page === 'glint')
             return this._checks.magicAvailable || this._checks.chromiumAvailable || this._checks.flatpakChromiumAvailable ||
-                this._settings.get_string('magic-pointer-assistant') === 'local';
+                glintAssistant(this._settings).id === 'local';
         if (page === 'quickShare' || page === 'phone')
             return this._checks.phone.available;
         if (page === 'dictation')
@@ -628,6 +633,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._page = page;
         this._illustration?.stop();
         this._illustration = this._illustrationColumn = null;
+        this._surfacePreviews.clear();
         this.contentLayout.destroy_all_children();
         const step = this._dotPages.indexOf(page);
         if (step !== -1)
@@ -1097,7 +1103,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
             this._radioGroup(rows, this._choices.quickShareVisibility, value => this._choices.quickShareVisibility = value);
             text.add_child(group);
         } else {
-            const installable = page === 'glint' && this._chromiumInstallable();
+            const installable = page === 'glint' && glintAssistant(this._settings).webUrl && this._chromiumInstallable();
             const detail = installable ? `${note} Setup installs Chromium if you need it.`
                 : page === 'phone' ? this._phoneSubtitle() ?? note : note;
             text.add_child(label(detail, 'andromeda-setup-note'));
@@ -1112,25 +1118,53 @@ class SetupDialog extends ModalDialog.ModalDialog {
 
     _lookPage() {
         this._body.add_child(label('Auto switches to dark at sunset and back at sunrise.', 'andromeda-setup-body'));
-        const tiles = new St.BoxLayout({style_class: 'andromeda-setup-tiles', x_expand: true});
-        tiles.add_accessible_state(Atk.StateType.HORIZONTAL);
-        const rows = Object.entries(LOOKS).map(([id, title]) => {
-            const tile = new St.Button({style_class: 'andromeda-setup-tile', can_focus: true, reactive: true,
-                accessible_name: title, x_expand: true});
-            const box = column({style_class: 'andromeda-setup-tile-box', x_expand: true});
+        this._tiles(LOOKS, this._choices.look, value => this._previewLook(value), id => {
             const preview = new St.Bin({style_class: `andromeda-setup-preview andromeda-setup-preview-${id}`, x_expand: true,
                 child: new St.Widget({style_class: 'andromeda-setup-preview-dock', x_align: Clutter.ActorAlign.CENTER,
                     y_align: Clutter.ActorAlign.END})});
             preview.add_accessible_state(Atk.StateType.HORIZONTAL);
-            box.add_child(preview);
+            return preview;
+        });
+        const surfaces = column({style_class: 'andromeda-setup-surfaces', x_expand: true});
+        surfaces.add_child(label('Menus and panels', 'andromeda-setup-subtitle'));
+        this._body.add_child(surfaces);
+        this._tiles(SURFACES, this._settings.get_boolean('frosted-glass-enabled') ? 'glass' : 'solid',
+            value => this._settings.set_boolean('frosted-glass-enabled', value === 'glass'),
+            id => {
+                const preview = new St.Widget({style_class: 'andromeda-setup-surface', x_expand: true});
+                this._surfacePreviews.set(id, preview);
+                return preview;
+            }, surfaces);
+        this._syncSurfacePreviews();
+        this._actions(['Back', () => this._goBack()], ['Next', () => this._goNext()]);
+    }
+
+    // Dynamic Color loads a copy of stylesheet.css from its own folder, so the pictures need absolute paths.
+    _syncSurfacePreviews() {
+        const theme = this._card.has_style_class_name('andromeda-setup-dark') ? 'dark' : 'light';
+        for (const [id, preview] of this._surfacePreviews) {
+            const file = Gio.File.new_for_path(`${this._gate.path}/data/previews/setup-${theme}-${id}.jpg`);
+            preview.set_style(`background-image: url("${file.get_uri()}");`);
+        }
+    }
+
+    _tiles(titles, current, changed, createPreview, parent = this._body) {
+        const tiles = new St.BoxLayout({style_class: 'andromeda-setup-tiles', x_expand: true});
+        tiles.add_accessible_state(Atk.StateType.HORIZONTAL);
+        // Equal widths, whatever the labels measure.
+        tiles.layout_manager.homogeneous = true;
+        const rows = Object.entries(titles).map(([id, title]) => {
+            const tile = new St.Button({style_class: 'andromeda-setup-tile', can_focus: true, reactive: true,
+                accessible_name: title, x_expand: true});
+            const box = column({style_class: 'andromeda-setup-tile-box', x_expand: true});
+            box.add_child(createPreview(id));
             box.add_child(label(title, 'andromeda-setup-tile-label'));
             tile.set_child(box);
             tiles.add_child(tile);
             return [id, tile];
         });
-        this._radioGroup(rows, this._choices.look, value => this._previewLook(value));
-        this._body.add_child(tiles);
-        this._actions(['Back', () => this._goBack()], ['Next', () => this._goNext()]);
+        this._radioGroup(rows, current, changed);
+        parent.add_child(tiles);
     }
 
     _previewLook(value) {
@@ -1144,7 +1178,8 @@ class SetupDialog extends ModalDialog.ModalDialog {
 
     _effectiveChoices() {
         const choices = normalizeChoices({...this._choices,
-            ...Object.fromEntries(Object.keys(OPT_PAGES).map(page => [page, this._choices[page] && this._choiceAvailable(page)])),
+            ...Object.fromEntries(Object.keys(OPT_PAGES).map(page => [page,
+                this._choices[page] && this._choiceAvailable(page)])),
             wifiDirect: this._wifiDirect(),
             toteScripts: this._settings.get_boolean('tote-enabled') && Boolean(GLib.find_program_in_path('nautilus'))});
         choices.installChromium = this._chromiumChosen();
@@ -1153,11 +1188,12 @@ class SetupDialog extends ModalDialog.ModalDialog {
 
     _chromiumInstallable() {
         return (this._checks.chromiumAvailable || this._checks.flatpakChromiumAvailable) &&
-            !findInstalledChromium(this._pretend) && this._settings.get_string('magic-pointer-assistant') !== 'local';
+            !findInstalledChromium(this._pretend);
     }
 
     _chromiumChosen() {
-        return this._choices.glint && this._choiceAvailable('glint') && this._chromiumInstallable();
+        return this._choices.glint && this._choiceAvailable('glint') &&
+            Boolean(glintAssistant(this._settings).webUrl) && this._chromiumInstallable();
     }
 
     _flatpakChromiumPending() {
@@ -1234,12 +1270,13 @@ class SetupDialog extends ModalDialog.ModalDialog {
         if (this._flatpakChromiumPending())
             pending.push('chromium');
         const shown = this._dotPages.slice(1);
+        const surface = SURFACES[this._settings.get_boolean('frosted-glass-enabled') ? 'glass' : 'solid'];
         const firewall = this._firewallChoices();
         const firewallNames = firewall.map(key => FIREWALL_FEATURES[key]).join(' and ');
         const count = shown.length + Number(firewall.length > 0);
         shown.forEach((page, index) => {
             const title = page === 'look' ? 'Look' : page === 'webSuggestions' ? 'Web suggestions' : OPT_PAGES[page].title;
-            const value = page === 'look' ? LOOKS[this._choices.look] : !this._choices[page] ? 'Off'
+            const value = page === 'look' ? `${LOOKS[this._choices.look]} · ${surface}` : !this._choices[page] ? 'Off'
                 : page === 'quickShare' ? `On · ${this._choices.quickShareVisibility === 'hidden' ? 'Hidden' : 'Everyone'}` : 'On';
             const row = this._row(choices, count, index, title, value, true);
             row.add_style_class_name('andromeda-setup-row-compact');

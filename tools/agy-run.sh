@@ -9,10 +9,10 @@ BRIEF=$(realpath -e -- "${2:?brief}") || exit 2
 LOG=$(realpath -m -- "${3:?log}") || exit 2
 ROLE=${4:?role}
 case "$ROLE" in
-    build) default_model='Gemini 4 Neon (High)'; duration=45m ;;
-    fix) default_model='Gemini 4 Neon (Medium)'; duration=25m ;;
-    review) default_model='Gemini 4 Neon (Medium)'; duration=20m ;;
-    quick) default_model='Gemini 4 Hydrogen (High)'; duration=10m ;;
+    build) default_model='Gemini Neon (High)'; duration=45m ;;
+    fix) default_model='Gemini Neon (Medium)'; duration=25m ;;
+    review) default_model='Gemini Neon (Medium)'; duration=20m ;;
+    quick) default_model='Gemini Hydrogen (High)'; duration=10m ;;
     claude-review) default_model='Claude Sonnet 5.5 (High)'; duration=20m ;;
     *) echo "AGY ERROR unknown role: $ROLE" >&2; exit 2 ;;
 esac

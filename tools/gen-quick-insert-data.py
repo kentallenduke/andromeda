@@ -86,7 +86,8 @@ def symbols_data(ucd):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--max-version', type=float, default=16.0)
-    parser.add_argument('--emoji-test', type=Path, default=ROOT / 'tools/data/emoji-test.txt')
+    parser.add_argument('--emoji-test', type=Path, required=True,
+                        help='Emoji 18.0 test data: https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt')
     parser.add_argument('--cldr', type=Path, default=Path('/usr/share/unicode/cldr/common'))
     parser.add_argument('--ucd', type=Path, default=Path('/usr/share/unicode/ucd'))
     parser.add_argument('--output', type=Path, default=ROOT / 'data')

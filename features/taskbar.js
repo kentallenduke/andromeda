@@ -25,7 +25,7 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 
 import {registerShader} from '../lib/shaderEffect.js';
 import {isUserSession} from '../lib/sessionMode.js';
-import {appIcon, appIsCustomized} from '../lib/appIconOverrides.js';
+import {appIcon} from '../lib/appIconOverrides.js';
 import {currentApp, watchAppIdentity} from '../lib/appIdentity.js';
 import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
@@ -47,7 +47,7 @@ import {saveFavorite} from '../lib/favoriteOrder.js';
 import {APP_MENU_EDGE_MARGIN, appIconMenuPosition, appMenuIcon,
     FILES_USER_DIRECTORIES, filesMenuPlaces, filesMenuTrash} from '../lib/appIconMenu.js';
 import {appMenuRunning, appWindows as menuAppWindows, canFavoriteApp, canOpenAppWindow, canShowAppDetails, closeApp,
-    customizeApp, EXTENSIONS_APP_ID, getWindowApp as menuWindowApp, hasDesktopEntry, newAppWindow,
+    EXTENSIONS_APP_ID, getWindowApp as menuWindowApp, hasDesktopEntry, newAppWindow,
     SETTINGS_APP_ID, showAppDetails} from '../lib/appMenuActions.js';
 import {addGroupedMenuShadow, GroupedMenu, menuItemHasIcon, setMenuItemIcon} from '../lib/groupedMenu.js';
 import {MenuTray} from '../lib/menuTray.js';
@@ -72,9 +72,10 @@ import {notificationSourceAppId, rememberTaskbarNotificationRemoval, taskbarDotG
     taskbarNotificationCounts, taskbarNotificationGlowAllowed, taskbarNumberGeometry, taskbarPhoneGlowAllowed,
     taskbarShortcutNumbers} from '../lib/taskbarDots.js';
 import {COMPACT, TASKBAR_START_INSET, barRestingRect, edgeHitZones, taskbarEdge, taskbarPlateOffset,
-    taskbarTable, tilesFillArea} from '../lib/taskbarGeometry.js';
+    taskbarTable, tilesFillArea, filletNotch, slidingNotch} from '../lib/taskbarGeometry.js';
 import {DESK_NUMBER_ROLL, deskNumberRoll, draw as drawPillIcon,
     MOTIONS as PILL_ICON_MOTIONS} from '../lib/taskbarIconMotion.js';
+import {isActiveAppSlot, moveAppSlot} from '../lib/taskbarOrder.js';
 import {overflowFrame, overflowPositions, overflowLayout} from '../lib/taskbarOverflow.js';
 import {taskbarDragSqueeze, taskbarWindowLayout} from '../lib/taskbarTitles.js';
 import {TouchOverviewSwipe} from '../lib/touchSwipe.js';
@@ -272,16 +273,20 @@ function getAppFromSource(source) {
 }
 
 let shortcutsExpanded = false;
+// The stylesheet's width of an app menu, in logical px.
+const APP_MENU_WIDTH = 216;
 
 export class TaskbarAppMenu extends AppMenu {
     constructor(sourceActor, side, {context = 'taskbar', onEmptyTrash = null, getAppUninstall = () => null,
-        isEnabled = () => true, settings = null, launchNewWindow = null, ...params} = {}) {
+        getDesks = () => null, isEnabled = () => true, launchNewWindow = null, ...params} = {}) {
         super(sourceActor, side, params);
         this._context = context;
         this._onEmptyTrash = onEmptyTrash;
         this._getAppUninstall = getAppUninstall;
+        this._getDesks = getDesks;
+        this._launchNewWindow = launchNewWindow;
         this._isEnabled = isEnabled;
-        this._settings = settings;
+        this._rowButtons = [];
         this._destroyed = false;
         this._filesQuery = 0;
         this._filesExists = {};
@@ -290,16 +295,14 @@ export class TaskbarAppMenu extends AppMenu {
         this._quitItem.destroy();
         this._quitItem = this.addAction('Close', () => closeApp(this._app, settingsWindowTitle));
         this._newWindowItem.destroy();
-        this._newWindowItem = this.addAction('New Window', () => {
-            if (!canOpenAppWindow(this._app, settingsWindowTitle))
+        this._newWindowItem = this.addAction('New Window', () => this._openNewWindow());
+        this._newDeskButton = this._addRowButton(this._newWindowItem, 'New desk', 'New Window on a new desk', () => {
+            if (!this._getDesks()?.canAddDesk)
                 return;
-            this._animateLaunch();
-            const activate = () => newAppWindow(this._app, settingsWindowTitle);
-            if (launchNewWindow)
-                launchNewWindow(this._app, activate);
-            else
-                activate();
+            this.close();
+            this._openNewWindow(true);
         });
+        this._newDeskButton.add_style_class_name('andromeda-new-desk');
         this._detailsItem.destroy();
         this._detailsItem = this.addAction('App info', () => {
             if (this._app && canShowAppDetails())
@@ -320,9 +323,6 @@ export class TaskbarAppMenu extends AppMenu {
             if (this._menuActive() && hasDesktopEntry(this._app))
                 desktopHost()?.addApp(this._app.get_id());
         });
-        this._renameItem = this.addAction('Rename…', () => this._customize('rename'));
-        this._changeIconItem = this.addAction('Change Icon…', () => this._customize('icon'));
-        this._resetItem = this.addAction('Reset Name and Icon', () => this._customize('reset'));
         this._groups = new GroupedMenu(this, {regroup: () => this._regroup(),
             enabled: () => this._menuActive(), getPivot: () => this._positionPivot});
         this._installPositioning();
@@ -335,9 +335,8 @@ export class TaskbarAppMenu extends AppMenu {
         this._uninstallItem.hide();
         for (const [item, name] of [[this._toggleFavoriteItem, 'pin'],
             [this._detailsItem, 'properties'], [this._newWindowItem, 'new-window'], [this._quitItem, 'close'],
-            [this._desktopItem, 'add-to-home'], [this._renameItem, 'rename'], [this._resetItem, 'reset']])
+            [this._desktopItem, 'add-to-home']])
             setMenuItemIcon(item, this._icon(name));
-        setMenuItemIcon(this._changeIconItem, new Gio.ThemedIcon({name: 'image-x-generic-symbolic'}));
         setMenuItemIcon(this._uninstallItem, new Gio.ThemedIcon({name: 'user-trash-symbolic'}));
         this._shortcutsItem = new PopupMenu.PopupSubMenuMenuItem('Shortcuts', false);
         this._shortcutsItem.accessible_name = 'Show app shortcuts menu';
@@ -356,7 +355,7 @@ export class TaskbarAppMenu extends AppMenu {
         this._shortcutsItem.hide();
         const groups = [
             [this._newWindowItem, this._shortcutsItem],
-            [this._toggleFavoriteItem, this._desktopItem, this._renameItem, this._changeIconItem, this._resetItem],
+            [this._toggleFavoriteItem, this._desktopItem],
             [this._detailsItem, this._uninstallItem],
             [this._quitItem],
         ];
@@ -385,15 +384,10 @@ export class TaskbarAppMenu extends AppMenu {
         this._appSystem.connectObject('installed-changed', () => {
             if (this.isOpen && this._menuActive()) {
                 this._updateNewWindowItem();
-                this._updateCustomizationItems();
                 this._updateUninstallItem();
             }
         }, this.actor);
-        this._settings?.connectObject('changed::files-computer-enabled', () => {
-            if (this.isOpen)
-                this._updateCustomizationItems();
-        }, this.actor);
-        this.actor.connectObject('captured-event', (_actor, event) => this._filesKey(event), this.actor);
+        this.actor.connectObject('captured-event', (_actor, event) => this._rowButtonKey(event), this.actor);
         this.connectObject('open-state-changed', (_menu, open) => {
             if (open) {
                 this._watchAppIdentity();
@@ -410,7 +404,6 @@ export class TaskbarAppMenu extends AppMenu {
         this._updateNewWindowItem();
         this._updateDetailsVisibility();
         this._updateDesktopItem();
-        this._updateCustomizationItems();
         this._updateUninstallItem();
         return super.open(...args);
     }
@@ -482,11 +475,98 @@ export class TaskbarAppMenu extends AppMenu {
         this._onGpuMenuItem.hide();
     }
 
+    _openNewWindow(onNewDesk = false) {
+        const running = canOpenAppWindow(this._app, settingsWindowTitle);
+        if (!running && !this._newWindowShortcut)
+            return;
+        let workspace = -1;
+        if (onNewDesk) {
+            const desk = this._getDesks()?.addDesk();
+            if (!desk)
+                return;
+            // Switch first, so the window also lands there when its app ignores the launch workspace.
+            desk.activate(global.get_current_time());
+            workspace = desk.index();
+        }
+        this._animateLaunch();
+        const activate = () => {
+            if (running) {
+                newAppWindow(this._app, settingsWindowTitle, workspace);
+            } else {
+                this._app.launch_action('new-window', global.get_current_time(), workspace);
+                Main.overview.hide();
+            }
+        };
+        if (this._launchNewWindow)
+            this._launchNewWindow(this._app, activate);
+        else
+            activate();
+    }
+
     _updateNewWindowItem() {
-        const visible = canOpenAppWindow(this._app, settingsWindowTitle);
+        // The app's own New Window action works before it runs too, and replaces its row in Shortcuts.
+        const visible = canOpenAppWindow(this._app, settingsWindowTitle) || !!this._newWindowShortcut;
         this._newWindowItem.visible = visible;
         if (this._newWindowShortcut)
-            this._newWindowShortcut.visible = !visible;
+            this._newWindowShortcut.visible = false;
+        this._newDeskButton.visible = visible && !!this._getDesks()?.canAddDesk;
+    }
+
+    // The New Window row must hold its label and button at any text size.
+    _syncWidth() {
+        let style = null;
+        if (this._newDeskButton.visible) {
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const width = Math.ceil(this._newWindowItem.get_preferred_width(-1)[1] / scale);
+            if (width > APP_MENU_WIDTH)
+                style = `width: ${width}px; min-width: ${width}px; max-width: ${width}px;`;
+        }
+        this.box.set_style(style);
+    }
+
+    // A small trailing button inside a menu row, with its own click and key handling.
+    _addRowButton(row, label, accessibleName, activate) {
+        row.label.x_expand = true;
+        row.label.x_align = Clutter.ActorAlign.FILL;
+        const button = new St.Button({label, style_class: 'andromeda-desktop-menu-card andromeda-files-empty-trash',
+            can_focus: true, reactive: true, track_hover: true, accessible_name: accessibleName,
+            button_mask: St.ButtonMask.PRIMARY, x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER});
+        row.add_child(button);
+        row._clickGesture.connectObject('should-handle-sequence', (_gesture, event) => {
+            const target = global.stage.get_event_actor(event);
+            return !target || !button.contains(target);
+        }, this.actor);
+        const press = () => {
+            if (!this._menuActive() || !button.visible)
+                return;
+            activate();
+            this.emit('activate', button);
+        };
+        button.connectObject('clicked', press, this.actor);
+        this._rowButtons.push({row, button, press});
+        return button;
+    }
+
+    _rowButtonKey(event) {
+        if (!this._menuActive() || !this.isOpen || event.type() !== Clutter.EventType.KEY_PRESS)
+            return Clutter.EVENT_PROPAGATE;
+        const symbol = event.get_key_symbol(), focus = global.stage.get_key_focus();
+        const entry = this._rowButtons.find(({row, button}) => button.visible && [row, button].includes(focus));
+        if (!entry)
+            return Clutter.EVENT_PROPAGATE;
+        const {row, button, press} = entry;
+        const target = focus === row && symbol === Clutter.KEY_Right ? button
+            : focus === button && symbol === Clutter.KEY_Left ? row : null;
+        if (target) {
+            this.actor.add_style_class_name('andromeda-desktop-keyfocus');
+            target.grab_key_focus();
+            return Clutter.EVENT_STOP;
+        }
+        if (focus === button && [Clutter.KEY_Return, Clutter.KEY_space].includes(symbol)) {
+            press();
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
     }
 
     _updateQuitItem() {
@@ -501,27 +581,6 @@ export class TaskbarAppMenu extends AppMenu {
         const host = desktopHost();
         this._desktopItem.visible = hasDesktopEntry(this._app) && !!host?._ready &&
             host._settings.get_boolean('desktop-icons-enabled') && !host.hasApp(this._app.get_id());
-    }
-
-    _updateCustomizationItems() {
-        if (this._context !== 'drawer') {
-            this._renameItem.visible = this._changeIconItem.visible = this._resetItem.visible = false;
-            return;
-        }
-        const app = currentApp(this._app);
-        const visible = this._menuActive() && isUserSession(Main.sessionMode) && hasDesktopEntry(app);
-        this._renameItem.visible = this._changeIconItem.visible =
-            visible && (this._settings?.get_boolean('files-computer-enabled') ?? false);
-        this._resetItem.visible = visible && appIsCustomized(app);
-    }
-
-    _customize(operation) {
-        const id = this._app?.get_id();
-        const item = operation === 'reset' ? this._resetItem : this._renameItem;
-        if (this._context !== 'drawer' || !id || !item.visible || !this._menuActive())
-            return;
-        this.close();
-        customizeApp(id, operation);
     }
 
     _updateUninstallItem() {
@@ -618,51 +677,11 @@ export class TaskbarAppMenu extends AppMenu {
         this._trashRow = new PopupMenu.PopupMenuItem('Trash');
         this._trashRow.add_style_class_name('andromeda-files-place');
         this._trashRow.add_style_class_name('andromeda-files-trash-row');
-        this._trashRow.label.x_expand = true;
-        this._trashRow.label.x_align = Clutter.ActorAlign.FILL;
         setMenuItemIcon(this._trashRow, new Gio.ThemedIcon({name: 'user-trash-symbolic'}));
         this._trashRow.connectObject('activate', () => this._launchFiles('trash:///'), this.actor);
         this._placesSection.addMenuItem(this._trashRow);
         this._placesSection.connectObject('activate', (_section, item) => this.emit('activate', item), this.actor);
-        this._emptyTrashButton = new St.Button({label: 'Empty', style_class: 'andromeda-desktop-menu-card andromeda-files-empty-trash',
-            can_focus: true, reactive: true, track_hover: true, accessible_name: 'Empty trash',
-            button_mask: St.ButtonMask.PRIMARY, x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER});
-        this._trashRow.add_child(this._emptyTrashButton);
-        this._trashRow._clickGesture.connectObject('should-handle-sequence', (_gesture, event) => {
-            const target = global.stage.get_event_actor(event);
-            return !target || !this._emptyTrashButton.contains(target);
-        }, this.actor);
-        this._emptyTrashButton.connectObject('clicked', () => this._activateEmptyTrash(), this.actor);
-    }
-
-    _activateEmptyTrash() {
-        if (!this._menuActive() || !this._isFilesApp() || !this._emptyTrashButton?.visible)
-            return;
-        this._confirmEmptyTrash();
-        this.emit('activate', this._emptyTrashButton);
-    }
-
-    _filesKey(event) {
-        if (!this._menuActive() || !this.isOpen || !this._isFilesApp() || event.type() !== Clutter.EventType.KEY_PRESS)
-            return Clutter.EVENT_PROPAGATE;
-        const symbol = event.get_key_symbol(), focus = global.stage.get_key_focus();
-        if (focus === this._trashRow && symbol === Clutter.KEY_Right && this._emptyTrashButton.visible) {
-            this.actor.add_style_class_name('andromeda-desktop-keyfocus');
-            this._emptyTrashButton.grab_key_focus();
-            return Clutter.EVENT_STOP;
-        }
-        if (focus === this._emptyTrashButton) {
-            if (symbol === Clutter.KEY_Left) {
-                this.actor.add_style_class_name('andromeda-desktop-keyfocus');
-                this._trashRow.grab_key_focus();
-                return Clutter.EVENT_STOP;
-            }
-            if ([Clutter.KEY_Return, Clutter.KEY_space].includes(symbol)) {
-                this._activateEmptyTrash();
-                return Clutter.EVENT_STOP;
-            }
-        }
-        return Clutter.EVENT_PROPAGATE;
+        this._emptyTrashButton = this._addRowButton(this._trashRow, 'Empty', 'Empty trash', () => this._confirmEmptyTrash());
     }
 
     _updateFilesMenu() {
@@ -773,13 +792,18 @@ export class TaskbarAppMenu extends AppMenu {
                     if (group === 1 && !(child instanceof PopupMenu.PopupSeparatorMenuItem) &&
                         (child._andromedaIcon || !menuItemHasIcon(child)))
                         setMenuItemIcon(child, icon);
-                    groups[group ?? this._appGroups.get(child) ?? 5].push(child);
+                    // Without Shortcuts beside it, New Window joins the taskbar and home screen rows.
+                    const ownGroup = child === this._newWindowItem && !this._shortcutsItem.visible
+                        ? 2 : this._appGroups.get(child);
+                    groups[group ?? ownGroup ?? 5].push(child);
                 }
             }
         };
         collect(this.box);
         this._shortcutsTray.sync();
         this._groups.setGroups(groups, {contentActors: [tray]});
+        // Measured with the row styles the groups just set.
+        this._syncWidth();
     }
 
     destroy() {
@@ -1514,7 +1538,8 @@ class TaskbarAppButton extends St.Button {
         if (!this._menu) {
             this._menu = new TaskbarAppMenu(this._inOverflow ? this._bar._overflow : this, this._bar._menuSide,
                 {onEmptyTrash: () => feature.confirmEmptyTrash(), isEnabled: () => feature._enabled,
-                    getAppUninstall: () => feature._extension._features.get('app-uninstall'), settings: feature._settings,
+                    getAppUninstall: () => feature._extension._features.get('app-uninstall'),
+                    getDesks: () => feature._extension._features.get('desks'),
                     launchNewWindow: (app, activate) => feature.launchNewWindowFromMenu(app, activate, this),
                     favoritesSection: true, showSingleWindows: true});
             this._menu.setApp(this.app);
@@ -3364,6 +3389,55 @@ class SideTaskbarLayout extends Clutter.BinLayout {
     }
 });
 
+const PhoneSilentBadgePosition = GObject.registerClass(
+class PhoneSilentBadgePosition extends Clutter.Constraint {
+    vfunc_update_allocation(actor, box) {
+        const face = actor.get_parent();
+        const pill = face.get_parent();
+        const stack = pill.get_parent();
+        const button = stack.get_parent();
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const size = Math.round(16 * scale);
+        const inset = 2 * scale;
+        const x = stack.allocation.x1 + pill.allocation.x1 + face.allocation.x1;
+        const y = stack.allocation.y1 + pill.allocation.y1 + face.allocation.y1;
+        box.init_rect(Math.round(button.allocation.get_width() - x - inset - size),
+            Math.round(inset - y), size, size);
+    }
+});
+
+const TaskbarPhoneButton = GObject.registerClass(
+class TaskbarPhoneButton extends St.Button {
+    _init(settings, face, params) {
+        super._init(params);
+        this._settings = settings;
+        this._phoneName = params.accessible_name;
+        // The badge has no minimum size, and its natural size is smaller than the pill.
+        const badge = this._silentBadge = new St.Bin({style_class: 'andromeda-taskbar-phone-silent',
+            min_width: 0, min_height: 0, reactive: false, accessible_role: Atk.Role.REDUNDANT_OBJECT,
+            child: new St.Icon({icon_name: 'notifications-disabled-symbolic',
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER})});
+        badge.add_accessible_state(Atk.StateType.HORIZONTAL);
+        Shell.util_set_hidden_from_pick(badge, true);
+        badge.add_constraint(new PhoneSilentBadgePosition());
+        face.add_child(badge);
+        settings.connectObject('changed::phone-silent', () => this._syncSilent(), this);
+        this.connect('destroy', () => settings.disconnectObject(this));
+        this._syncSilent();
+    }
+
+    set phoneName(name) {
+        this._phoneName = name;
+        this._syncSilent();
+    }
+
+    _syncSilent() {
+        const silent = this._settings.get_boolean('phone-silent');
+        this._silentBadge.visible = silent;
+        this.accessible_name = this._tooltipName = silent ? `${this._phoneName}, silent` : this._phoneName;
+    }
+});
+
 const Taskbar = GObject.registerClass(
 class Taskbar extends St.Widget {
     _init(feature, monitor, alignmentFrom) {
@@ -3502,7 +3576,7 @@ class Taskbar extends St.Widget {
         this.launcher._tooltipName = 'Launcher';
         this._launcherGlyph.add_accessible_state(this._orientation);
         this.launcher.connect('clicked', () => {
-            if (feature.interactive) {
+            if (feature.interactive && feature._launcherHandler) {
                 feature.hideTooltip();
                 feature._launcherHandler(this.launcher);
             }
@@ -3551,7 +3625,8 @@ class Taskbar extends St.Widget {
         this._phoneGlow = createNotificationGlow(sizes, {x_expand: true, y_expand: true});
         phonePillStack.add_child(this._phoneGlow);
         phonePillStack.add_child(phonePill);
-        this.phone = new St.Button({style_class: 'andromeda-taskbar-launcher andromeda-taskbar-phone',
+        this.phone = new TaskbarPhoneButton(feature._settings, phoneFace, {
+            style_class: 'andromeda-taskbar-launcher andromeda-taskbar-phone',
             style: `width: ${phoneWidth}px; height: ${sizes.appButton}px;`,
             can_focus: true, track_hover: true, accessible_name: 'Phone Link',
             accessible_role: Atk.Role.TOGGLE_BUTTON,
@@ -3630,6 +3705,10 @@ class Taskbar extends St.Widget {
         this._dividerA = divider();
         this._dividerB = divider();
         this.menuManager = new PopupMenu.PopupMenuManager(this);
+        // An open menu stays when the pointer crosses another item. Stock would switch to
+        // that item's menu, but only if it had been opened before.
+        // stock: ui/popupMenu.js PopupMenuManager
+        this.menuManager._checkHoveredMenu = () => {};
         this._overflow = new TaskbarOverflowButton(this);
         this._overflow.add_accessible_state(this._orientation);
         this._overflowStack = this._overflow._stack;
@@ -3769,7 +3848,7 @@ class Taskbar extends St.Widget {
             this._restingStrut = null;
         });
         this._glass = registerGlassProvider(update => update(this._background, () => ({
-            anchor: this, sources: [{actor: this._surface, edge: false}],
+            anchor: this, sources: [{actor: this._surface, edge: false, notches: () => this._glassFillets()}],
             solid: this._screenFilled(global.display.list_all_windows()),
             onAttach: effect => this._trackGlassWindows(effect),
             onDetach: () => this._untrackGlassWindows(),
@@ -3799,6 +3878,22 @@ class Taskbar extends St.Widget {
     // The desk pill can yield key focus to the bar. Skip St's subtree restyle.
     vfunc_key_focus_in() {}
 
+    // The fillets copy the surface's own fill, which glass hides, so the glass draws them too.
+    _glassFillets() {
+        const overlap = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const notches = [...this._tileFillets?.values() ?? []].filter(actor => actor.visible).map(actor =>
+            filletNotch({corner: actor._corner, x: actor.x, y: actor.y}, this._edgeName, this._tileFilletRadius, overlap));
+        // While desks slide, the pieces are copies that move with them.
+        const {x, y, width} = this._restingRect;
+        const sliding = this.feature._extension._features.get('window-tiling')?.slidingCorners(this._surface) ?? [];
+        for (const [index, piece] of sliding.entries()) {
+            const notch = slidingNotch({...piece, x: piece.x - x, y: piece.y - y}, width, overlap, `slide-${index}`);
+            if (notch)
+                notches.push(notch);
+        }
+        return notches;
+    }
+
     syncTileFillets(rects, radius) {
         const fillets = this._tileFillets ??= new Map();
         for (const [key, actor] of fillets) {
@@ -3813,11 +3908,17 @@ class Taskbar extends St.Widget {
             if (!actor) {
                 actor = new St.DrawingArea({name: `andromeda-taskbar-fillet-${corner}`,
                     reactive: false, width: radius, height: radius});
+                actor._corner = corner;
                 Shell.util_set_hidden_from_pick(actor, true);
                 const surface = this._surface;
+                const surfaceColor = () => surface.get_theme_node().get_background_color();
+                // On glass the surface's own color is transparent. The last solid one stays for the fade.
+                let color = surfaceColor();
+                let solid = color.alpha > 0;
+                actor.opacity = solid ? 255 : 0;
                 actor.connect('repaint', () => {
                     const cr = actor.get_context();
-                    const {red, green, blue, alpha} = surface.get_theme_node().get_background_color();
+                    const {red, green, blue, alpha} = color;
                     cr.setSourceRGBA(red / 255, green / 255, blue / 255, alpha / 255);
                     cr.paint();
                     cr.setOperator(Cairo.Operator.CLEAR);
@@ -3826,7 +3927,30 @@ class Taskbar extends St.Widget {
                     cr.fill();
                     cr.$dispose();
                 });
-                surface.connectObject('style-changed', () => actor.queue_repaint(), actor);
+                surface.connectObject('style-changed', () => {
+                    const next = surfaceColor();
+                    const wasSolid = solid;
+                    solid = next.alpha > 0;
+                    if (solid) {
+                        color = next;
+                        actor.queue_repaint();
+                    }
+                    if (solid === wasSolid)
+                        return;
+                    // St fades the bar's own color over the glass, so the corner follows the same curve.
+                    // actor.ease() would stop direct scanout on every monitor.
+                    const from = actor.opacity;
+                    const duration = St.Settings.get().enable_animations ? surface.get_theme_node().get_transition_duration() : 0;
+                    actor.remove_transition('glass-fade');
+                    actor.opacity = duration ? from : solid ? 255 : 0;
+                    if (!duration)
+                        return;
+                    const transition = new Clutter.PropertyTransition({property_name: 'opacity', duration,
+                        progress_mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD, remove_on_complete: true});
+                    transition.set_from(from);
+                    transition.set_to(solid ? 255 : 0);
+                    actor.add_transition('glass-fade', transition);
+                }, actor);
                 fillets.set(key, actor);
                 // The background also moves during the edge pull. Keep the
                 // fillets out of the tracked chrome's input and strut bounds.
@@ -4355,7 +4479,7 @@ class Taskbar extends St.Widget {
         const changed = this.phoneSlot.visible !== visible;
         if (visible) {
             const view = feature.view;
-            this.phone.accessible_name = this.phone._tooltipName = view.name;
+            this.phone.phoneName = view.name;
             const previousGlyph = this._phoneIcon;
             const glyphChanged = previousGlyph !== view.glyph;
             const pairingArrival = !glyphChanged && view.glyph === 'add-to-home-screen' &&
@@ -5487,6 +5611,7 @@ class Taskbar extends St.Widget {
                 this._animateButton(button, false, animate);
             }
         }
+        let activeSlots = this.row.get_children().filter(isActiveAppSlot);
         apps.forEach((app, index) => {
             const id = app.get_id();
             let button = this.buttons.get(id);
@@ -5513,7 +5638,9 @@ class Taskbar extends St.Widget {
                     button._slot = new St.Bin({style_class: 'andromeda-taskbar-app-slot',
                         style: this._appSlotStyle, child: button, min_width: 0, min_height: 0});
                     button._slot.add_accessible_state(this._orientation);
-                    this.row.insert_child_above(button._slot, replaced._titleFadeAnchor ?? replaced._slot);
+                    const oldSlot = replaced._titleFadeAnchor ?? replaced._slot;
+                    this.row.insert_child_above(button._slot, oldSlot);
+                    activeSlots[activeSlots.indexOf(oldSlot)] = button._slot;
                     this._destroyButton(replaced);
                 } else if (!button) {
                     button = new TaskbarAppButton(this, app);
@@ -5528,6 +5655,14 @@ class Taskbar extends St.Widget {
                         button.opacity = 0;
                     }
                     this.row.add_child(button._slot);
+                    activeSlots.push(button._slot);
+                } else {
+                    // A returning app's shrinking slot still has its old position.
+                    const slot = button._titleFadeAnchor ?? button._slot;
+                    let next = slot.get_next_sibling();
+                    while (next && !isActiveAppSlot(next))
+                        next = next.get_next_sibling();
+                    activeSlots.splice(next ? activeSlots.indexOf(next) : activeSlots.length, 0, slot);
                 }
                 button._removing = false;
                 this.buttons.set(id, button);
@@ -5536,12 +5671,10 @@ class Taskbar extends St.Widget {
             if (button.app !== app)
                 button.setApp(app);
             // Keep shrinking slots in place; only reorder the active buttons.
-            const target = this.row.get_children().filter(slot => {
-                const child = slot._titleFadeButton ?? slot.child;
-                return child?.app && !child._window && !child._removing;
-            })[index];
+            const target = activeSlots[index];
             const rowSlot = button._titleFadeAnchor ?? button._slot;
             if (target !== rowSlot) {
+                activeSlots = moveAppSlot(activeSlots, rowSlot, index);
                 if (target)
                     this.row.set_child_below_sibling(rowSlot, target);
                 else
@@ -5718,7 +5851,7 @@ class Taskbar extends St.Widget {
         super.destroy();
     }
 
-    iconGeometry(button, plate = false, followSlide = true) {
+    iconGeometry(button, plate = false, followSlide = true, slots = null) {
         if (button === this._overflow) {
             button._slot = this._overflowSlot;
         } else if (button._overflowed || (!button._slot.visible && this._overflowSlot.get_parent())) {
@@ -5726,28 +5859,28 @@ class Taskbar extends St.Widget {
             button = this._overflow;
             plate = false;
         }
-        const bounds = this._iconBounds(button, plate || this._sizes === COMPACT, followSlide);
+        const bounds = this._iconBounds(button, plate || this._sizes === COMPACT, followSlide, slots);
         return bounds ? new Mtk.Rectangle({x: Math.round(bounds.x), y: Math.round(bounds.y),
             width: Math.round(bounds.width), height: Math.round(bounds.height)}) : null;
     }
 
-    windowIconTarget(button, window) {
+    windowIconTarget(button, window, slots = null) {
         const own = this._windowButtons.get(window.get_stable_sequence());
         if (own?._slot.visible && !own._titleHiding)
             return own;
         if (button._slot.visible && !button._titleHiding)
             return button;
-        return this._appSlots(button)[0]?.child ?? button;
+        return this._appSlots(button, slots)[0]?.child ?? button;
     }
 
-    _launchTarget(id, window) {
+    _launchTarget(id, window, slots = null) {
         if (this._monitor.inFullscreen)
             return null;
-        return launchTarget(this.buttons.get(id), window, (app, target) => this.windowIconTarget(app, target),
+        return launchTarget(this.buttons.get(id), window, (app, target) => this.windowIconTarget(app, target, slots),
             this._overflowSlot.get_parent() ? this._overflow : null);
     }
 
-    _iconBounds(button, plate = false, followSlide = true) {
+    _iconBounds(button, plate = false, followSlide = true, slots = null) {
         const overflow = button === this._overflow;
         if (followSlide && this._showTitles && button[this._rowTranslation] && !button._titleHiding) {
             const actor = plate ? (overflow ? button._stack : button._iconPlate) : button;
@@ -5767,7 +5900,7 @@ class Taskbar extends St.Widget {
         const size = Math.round(diameter * scale);
         const inset = Math.floor((appButton - diameter) * scale / 2);
         const {x: shiftX, y: shiftY} = this._plateOffset;
-        const slots = this.row.get_children().filter(slot => slot.visible);
+        slots ??= this.row.get_children().filter(slot => slot.visible);
         const length = slot => {
             if (!followSlide) {
                 const child = slot.child;
@@ -5825,7 +5958,7 @@ class Taskbar extends St.Widget {
         return null;
     }
 
-    syncIconPhase() {
+    syncIconPhase(slots = null) {
         const scale = this.monitorIndex >= 0 && this.monitorIndex < global.display.get_n_monitors()
             ? global.display.get_monitor_scale(this.monitorIndex) : 0;
         // A monitor can disappear before its bar rebuild. Skip stale geometry
@@ -5839,7 +5972,7 @@ class Taskbar extends St.Widget {
             if (validScale)
                 plate.setDeviceScale(scale);
             // Pixel alignment is relative to the resting slot even while it slides.
-            const bounds = validScale ? this._iconBounds(button, !!button._window || this._sizes === COMPACT, false) : null;
+            const bounds = validScale ? this._iconBounds(button, !!button._window || this._sizes === COMPACT, false, slots) : null;
             if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) {
                 plate.translation_x = shiftX;
                 plate.translation_y = shiftY;
@@ -5901,13 +6034,13 @@ class Taskbar extends St.Widget {
         }
     }
 
-    _appSlots(button) {
+    _appSlots(button, slots = null) {
         if (!button)
             return [];
         if ((button._slot.visible && !button._titleHiding) || button._overflowed)
             return [button._slot];
         // The row supplies group order and omits hidden window slots.
-        const group = this.row.get_children().filter(slot =>
+        const group = (slots ?? this.row.get_children()).filter(slot =>
             slot.visible && slot.child?.app === button.app && !slot.child._titleHiding);
         return group.length ? group : [button._slot];
     }
@@ -6561,6 +6694,8 @@ export class TaskbarFeature {
                     bar._queueOverflow();
             }
         }, this);
+        // An open menu's modal grab hides presses from the bar, so see them first.
+        this._menuPressFilter = Clutter.Event.add_filter(null, event => this._switchMenuOnPress(event));
         Main.layoutManager.connectObject('monitors-changed', () => {
             this._resetLaunchCard();
             // The rebuild syncs the new bars before later monitors-changed handlers run.
@@ -6643,7 +6778,6 @@ export class TaskbarFeature {
             'changed::themed-icons', () => this._syncIconCircles(),
             'changed::taskbar-desk-pill-always-show', () => this._queueDeskPills(),
             'changed::taskbar-desk-pill-show-name', () => this._queueDeskPills(),
-            'changed::taskbar-enabled', () => this._queueDeskPills(),
             'changed::desks-enabled', () => this._queueDeskPills(), this);
         connectShellStyle(() => this._syncStyle(), this);
         Main.sessionMode.connectObject('updated', () => {
@@ -6654,7 +6788,7 @@ export class TaskbarFeature {
                 this._hideShortcutNumbers();
             this._queueNotificationDots();
         }, this);
-        this._controls._stateAdjustment.connectObject('notify::value', () => this._syncLauncher(), this);
+        this._controls._stateAdjustment.connectObject('notify::value', () => this.syncVisibility(), this);
         const beginOverviewDrag = () => {
             this._overviewDragging = true;
             this.hideTooltip();
@@ -6668,7 +6802,7 @@ export class TaskbarFeature {
             // Sync before hiding tooltips or updating the launcher, which can reveal stashed bars.
             this._syncDeskPills();
             this.hideTooltip();
-            this._syncLauncher();
+            this.syncVisibility();
         },
             'item-drag-begin', beginOverviewDrag,
             'window-drag-begin', beginOverviewDrag,
@@ -6680,8 +6814,8 @@ export class TaskbarFeature {
                 this._syncDeskPills();
                 this.hideTooltip();
                 this.closeMenus();
-                this._syncLauncher();
-            }, 'hidden', () => this._syncLauncher(), this);
+                this.syncVisibility();
+            }, 'hidden', () => this.syncVisibility(), this);
         this._dragMonitor = {dragMotion: event => {
             for (const bar of this._bars) {
                 if (bar._dropPositionIndex !== null &&
@@ -6691,20 +6825,10 @@ export class TaskbarFeature {
             return DND.DragMotionResult.CONTINUE;
         }};
         DND.addDragMonitor(this._dragMonitor);
-        this._stockLauncher = () => {
-            if (this._launcherExpanded)
-                Main.overview.hide();
-            else {
-                Main.overview.showApps();
-                // showApps() returns early if the window picker is already open.
-                this._dash.showAppsButton.checked = true;
-            }
-        };
-        this._launcherHandler ??= this._stockLauncher;
         this._syncSession();
         this._overrideWorkspaceSwitcher();
         this._rebuild();
-        this._syncLauncher();
+        this.syncVisibility();
         this._touchSwipe = new TouchOverviewSwipe(this);
         this._touchSwipe.enable();
         // WindowManager connected a bound method, so replacing it cannot intercept
@@ -7019,7 +7143,6 @@ export class TaskbarFeature {
         actor.set_scale(1, 1);
         actor.set_opacity(255);
         actor.set_pivot_point(0, 0);
-        Main.wm._minimizing.add(actor);
 
         // This can sync the icons before the lamp below is registered.
         this._landingWindow = this._lampSelected ? window : null;
@@ -7031,6 +7154,12 @@ export class TaskbarFeature {
             console.error(`Andromeda taskbar: icon position failed: ${error.message}\n${error.stack}`);
         }
         this._landingWindow = null;
+        // GNOME's effect flies to the icon too, so it runs after the refresh.
+        if (this._settings.get_string('minimize-effect') === 'gnome') {
+            Main.wm._minimizeWindow(shellwm, actor);
+            return;
+        }
+        Main.wm._minimizing.add(actor);
         const [hasIcon, geometry] = window.get_icon_geometry();
         const frame = window.get_frame_rect();
         if (this._lampSelected && hasIcon) {
@@ -7182,7 +7311,7 @@ export class TaskbarFeature {
         }
     }
 
-    // Shrink keeps GNOME's restore, so only Magic Lamp takes over unminimize.
+    // Shrink and GNOME keep the stock restore, so only Magic Lamp takes over unminimize.
     _syncMinimizeEffect(effect) {
         const selected = effect === 'magic-lamp' && this._stockMinimizeId > 0;
         if (selected === this._lampSelected)
@@ -7321,11 +7450,12 @@ export class TaskbarFeature {
         return Boolean(this._drawer()?._gesture);
     }
 
-    // The drawer can replace the handler and own the expanded state in part 2.
     setLauncherHandler(handler) {
-        this._launcherHandler = handler ?? this._stockLauncher;
-        if (this._enabled)
-            this._syncLauncher();
+        this._launcherHandler = handler;
+        if (!handler)
+            this.setLauncherExpanded(false);
+        else
+            this.syncVisibility();
     }
 
     setLauncherExpanded(expanded) {
@@ -7337,15 +7467,6 @@ export class TaskbarFeature {
             this.hideTooltip();
         for (const bar of this._bars ?? [])
             bar.launcher.checked = this._launcherExpanded;
-        this.syncVisibility();
-    }
-
-    _syncLauncher() {
-        if (this._launcherHandler === this._stockLauncher) {
-            const {finalState} = this._controls._stateAdjustment.getStateTransitionParams();
-            this.setLauncherExpanded(Main.overview.visibleTarget &&
-                finalState === ControlsState.APP_GRID);
-        }
         this.syncVisibility();
     }
 
@@ -7918,9 +8039,9 @@ export class TaskbarFeature {
         }
     }
 
-    _playLaunchHops(id, window, kind, source = null) {
+    _playLaunchHops(id, window, kind, source = null, slotsByBar = null) {
         for (const bar of this._bars) {
-            const target = bar._launchTarget(id, window);
+            const target = bar._launchTarget(id, window, slotsByBar?.get(bar));
             if (target?.mapped)
                 target._playLaunchHop(kind, target === source);
         }
@@ -8091,11 +8212,12 @@ export class TaskbarFeature {
             this._launchCard?.finish(exit);
     }
 
-    _launchPlate(record, monitor, followSlide = false) {
+    _launchPlate(record, monitor, followSlide = false, slotsByBar = null) {
         const bar = this._bars.find(candidate => candidate.monitorIndex === (record.monitor ?? monitor)) ??
             this._bars.find(candidate => candidate.monitorIndex === Main.layoutManager.primaryIndex);
-        const target = bar?._launchTarget(record.key, record.anchorWindow);
-        const plate = target ? bar.iconGeometry(target, true, followSlide) : null;
+        const slots = slotsByBar?.get(bar);
+        const target = bar?._launchTarget(record.key, record.anchorWindow, slots);
+        const plate = target ? bar.iconGeometry(target, true, followSlide, slots) : null;
         // A window grows from the plate on screen, not from where a sliding row will rest.
         const offset = plate && followSlide ? bar._slideOffset() : 0;
         if (!offset || !bar.row.contains(target))
@@ -8103,21 +8225,21 @@ export class TaskbarFeature {
         return bar._side ? {...plate, y: plate.y + offset} : {...plate, x: plate.x + offset};
     }
 
-    _showPendingLaunchCard() {
+    _showPendingLaunchCard(slotsByBar = null) {
         const record = this._pendingCardLaunch;
         if (record?.state !== 'waiting' || this._bars.some(bar => bar.mapped && bar._titleLayoutDirty))
             return;
         this._pendingCardLaunch = null;
-        this._showLaunchCard(record, record.app);
+        this._showLaunchCard(record, record.app, slotsByBar);
     }
 
-    _showLaunchCard(record, app) {
+    _showLaunchCard(record, app, slotsByBar = null) {
         if (!this._canShowLaunchFeedback() || !launchAnimationsEnabled() || Main.overview.visibleTarget)
             return;
         const monitor = Main.layoutManager.monitors[global.display.get_current_monitor()];
         if (!monitor || monitor.inFullscreen)
             return;
-        const plate = this._launchPlate(record, monitor.index);
+        const plate = this._launchPlate(record, monitor.index, false, slotsByBar);
         if (!plate || plate.width <= 0 || plate.height <= 0)
             return;
         this._launchCard?.finish();
@@ -8264,14 +8386,20 @@ export class TaskbarFeature {
             button._syncLaunchLine();
     }
 
-    _syncLaunchIndicators() {
+    _syncLaunchIndicators(slotsByBar = null) {
         this._syncLaunchLines();
-        this._showPendingLaunchCard();
+        const card = this._launchCard;
+        this._showPendingLaunchCard(slotsByBar);
+        if (slotsByBar && card && card !== this._launchCard) {
+            // Finishing the old card can hide a bar and destroy its shrinking slots.
+            for (const bar of this._bars)
+                slotsByBar.set(bar, bar.row.get_children().filter(slot => slot.visible));
+        }
         const reduced = !launchAnimationsEnabled();
         if (this._newSlotHops.size && (reduced || !this._bars.some(bar => bar.mapped && bar._titleLayoutDirty))) {
             if (!reduced) {
                 for (const record of this._newSlotHops.values())
-                    this._playLaunchHops(record.key, record.anchorWindow ?? record.mappedWindow, 'launch');
+                    this._playLaunchHops(record.key, record.anchorWindow ?? record.mappedWindow, 'launch', null, slotsByBar);
             }
             this._newSlotHops.clear();
         }
@@ -8285,7 +8413,7 @@ export class TaskbarFeature {
             if (record.ringSince === null && (this._newSlotHops.has(record.key) || this._restoreLaunch?.hops.has(record.key)))
                 continue;
             for (const bar of this._bars) {
-                const button = bar._launchTarget(record.key, record.anchorWindow ?? record.mappedWindow);
+                const button = bar._launchTarget(record.key, record.anchorWindow ?? record.mappedWindow, slotsByBar?.get(bar));
                 if (button?.mapped) {
                     // Several launches can share the overflow button. Show the latest.
                     targets.set(button, record);
@@ -8540,7 +8668,8 @@ export class TaskbarFeature {
     }
 
     _syncIconGeometry() {
-        this._syncLaunchIndicators();
+        const slotsByBar = new Map(this._bars.map(bar => [bar, bar.row.get_children().filter(slot => slot.visible)]));
+        this._syncLaunchIndicators(slotsByBar);
         const windows = new Set();
         const primary = this._bars.find(bar => bar.monitorIndex === Main.layoutManager.primaryIndex);
         for (const button of (primary ?? this._bars[0])?.buttons.values() ?? []) {
@@ -8549,8 +8678,9 @@ export class TaskbarFeature {
                 const target = bar?.buttons.get(button.app.get_id());
                 if (!target)
                     continue;
-                const icon = bar.windowIconTarget(target, window);
-                this._setIconGeometry(window, bar.iconGeometry(icon, !!icon._window));
+                const slots = slotsByBar.get(bar);
+                const icon = bar.windowIconTarget(target, window, slots);
+                this._setIconGeometry(window, bar.iconGeometry(icon, !!icon._window, true, slots));
                 windows.add(window);
             }
         }
@@ -8562,7 +8692,7 @@ export class TaskbarFeature {
         }
         this._iconWindows = windows;
         for (const bar of this._bars)
-            bar.syncIconPhase();
+            bar.syncIconPhase(slotsByBar.get(bar));
     }
 
     _setIconGeometry(window, rect) {
@@ -8703,10 +8833,31 @@ export class TaskbarFeature {
             bar.clearDrop(immediate);
     }
 
+    // With a bar menu open, one right-click on another app or Phone Link closes it and opens that item's menu.
+    _switchMenuOnPress(event) {
+        if (event.type() !== Clutter.EventType.BUTTON_PRESS || event.get_button() !== Clutter.BUTTON_SECONDARY ||
+            !this._bars.some(bar => bar.menuManager.activeMenu?.isOpen))
+            return Clutter.EVENT_PROPAGATE;
+        const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...event.get_coords());
+        const phoneBar = this._bars.find(bar => bar._phoneAt(actor));
+        if (phoneBar && !phoneBar._phoneMenu?.isOpen) {
+            phoneBar._phonePopupMenu();
+            return Clutter.EVENT_STOP;
+        }
+        // Icons inside the overflow menu are within its grab and open their own menus.
+        const button = this._bars.flatMap(bar => [...bar._allButtons()])
+            .find(candidate => !candidate._inOverflow && candidate.contains(actor));
+        if (!button || button._menu?.isOpen)
+            return Clutter.EVENT_PROPAGATE;
+        button.popupMenu();
+        return Clutter.EVENT_STOP;
+    }
+
     closeMenus(keepOverflow = null) {
         this._extension?._features.get('phone')?.close(false);
         for (const bar of this._bars) {
             bar._menu?.close({animate: false});
+            bar._phoneMenu?.close({animate: false});
             if (bar._overflowMenu !== keepOverflow)
                 bar._overflowMenu?.close({animate: false});
             for (const button of bar._allButtons())
@@ -9146,6 +9297,8 @@ export class TaskbarFeature {
         this._touchSwipe = null;
         DND.removeDragMonitor(this._dragMonitor);
         this._dragMonitor = null;
+        Clutter.Event.remove_filter(this._menuPressFilter);
+        this._menuPressFilter = null;
         this._syncMinimizeEffect(null);
         this._dropInterruptedLamp();
         global.window_manager.disconnectObject(this);
@@ -9235,12 +9388,10 @@ export class TaskbarFeature {
             delete this._dash._queueRedisplay;
         const desks = this._extension._features.get('desks')?._overview;
         desks?._geometryChanged();
-        this._dash.visible = desks?._enabled && this._settings.get_boolean('taskbar-enabled') ? false : this._dashVisible;
+        this._dash.visible = desks?._enabled ? false : this._dashVisible;
         if (this._dashDirty)
             this._dash._queueRedisplay();
         this._controls.queue_relayout();
-        if (this._launcherHandler === this._stockLauncher)
-            this._launcherHandler = null;
         this._dash = null;
         this._controls = null;
         flushPendingMenus();

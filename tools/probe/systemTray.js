@@ -10,10 +10,10 @@ import {dbusCall, unpack, WATCHER_NAME} from '../../lib/statusNotifier.js';
 import {expectedTopBarHeights} from './topBarHeights.js';
 
 function trayStatusGeometry(size, neighbourSize, buttonBox, neighbourBox, role, scale, compactWidth = 0, inset = 6 * scale) {
-    // Spec 06 Rev 2026-12-08: compact icons have 10dp of padding per side.
+    // Spec 06 Rev 2026-12-17: one-icon buttons have 14dp of padding per side, 10dp in the compact bar.
     // Glint's fill leaves at least 4dp on each side of its glyph.
     const iconSize = Math.round(size), neighbourIconSize = Math.round(neighbourSize);
-    const expectedButtonWidth = Math.max(iconSize + 20 * scale, compactWidth);
+    const expectedButtonWidth = Math.max(iconSize + (inset < 6 * scale ? 20 : 28) * scale, compactWidth);
     const expectedNeighbourWidth = role === 'magic-pointer'
         ? Math.max(neighbourIconSize + 8 * scale + 2 * inset, compactWidth)
         : expectedButtonWidth;
@@ -190,9 +190,9 @@ export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featur
         const glyph = bounds(icon), buttonBox = bounds(feature._panel);
         const size = icon.get_theme_node().get_length('icon-size');
         const ink = color(icon.get_theme_node().get_foreground_color());
-        const {bar, compact, highlight, inset, scale, textScale} = expectedTopBarHeights(ext.stateObj._settings);
-        const compactWidth = !compact && Math.round(24 * textScale) === 24 ? 0 :
-            Math.max((compact ? 28 : 24) * scale, highlight) + 2 * inset;
+        const {bar, compact, highlight, inset, scale} = expectedTopBarHeights(ext.stateObj._settings);
+        const compactWidth = 2 * inset + (compact ? Math.max(28 * scale, highlight)
+            : Math.round(highlight * 4 / 3 / scale) * scale);
         check(`system-tray: ${name} chevron centered vertically`,
             Math.abs(glyph[1] + glyph[3] / 2 - buttonBox[1] - buttonBox[3] / 2) <= 1);
         for (const neighbour of neighbours) {

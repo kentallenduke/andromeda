@@ -24,6 +24,7 @@ import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
 import {syncAppColorIcons} from '../lib/appColorIcons.js';
 import {rescanAppIconTheme} from '../lib/shellIconTheme.js';
 import {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk4WindowCss, gtk3WindowCss, windowGlyphSvg} from '../lib/appWindowShape.js';
+import {browserTheme, publishBrowserTheme} from '../lib/browserTheme.js';
 import {buttonSide} from '../lib/buttonLayout.js';
 import {holdReducedMotion, releaseReducedMotion} from '../lib/reducedMotionHold.js';
 import {getAppMotionSettings, repairMotionJournal} from '../lib/motionJournal.js';
@@ -62,7 +63,7 @@ const SHELL_SETTINGS = [
 const GENERATOR_FILES = [
     'features/dynamicColor.js', 'lib/accentPortal.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js',
     'lib/appColorIcons.js', 'lib/appColors.js',
-    'lib/appWindowShape.js', 'lib/buttonLayout.js', 'lib/dconfStored.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/motionJournal.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
+    'lib/appWindowShape.js', 'lib/browserTheme.js', 'lib/buttonLayout.js', 'lib/dconfStored.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/motionJournal.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/ownedFiles.js', 'lib/retiredWallpapers.js', 'lib/sessionMode.js', 'lib/shellStyle.js',
     'lib/wallpaper.js', 'lib/wallpaperSlides.js',
@@ -138,19 +139,6 @@ function shellSheetStamp(file) {
         info.get_attribute_uint64('unix::inode');
 }
 
-function foreignSheetStamps(application, sheets, extensionSheet) {
-    const files = sheets.filter(file => !file.equal(extensionSheet));
-    if (application)
-        files.push(application);
-    const stamps = new Map();
-    for (const file of files) {
-        const uri = file.get_uri();
-        if (!stamps.has(uri))
-            stamps.set(uri, shellSheetStamp(file));
-    }
-    return stamps;
-}
-
 function shellSetStamp(set) {
     return `${shellSheetStamp(set.shell)}\n${shellSheetStamp(set.extension)}`;
 }
@@ -162,39 +150,61 @@ function checkShellSet(set, stamp, shell, extension) {
         throw new Error('stylesheets changed during verification');
 }
 
-function readShellSet(variant) {
+function validateShellSheet(file) {
+    const check = new St.Theme();
     try {
-        const [, bytes] = shellManifest(variant).load_contents(null);
+        check.load_stylesheet(file);
+    } finally {
+        // No theme node uses this off-stage validation sheet.
+        check.unload_stylesheet(file);
+    }
+}
+
+function readShellSet(variant) {
+    const manifest = shellManifest(variant);
+    try {
+        const manifestStamp = shellSheetStamp(manifest);
+        const [, bytes] = manifest.load_contents(null);
         const data = parseShellManifest(bytes, variant);
-        if (data)
-            return {...shellSet(data, SNAPSHOT_DIR), snapshot: true};
+        if (data && shellSheetStamp(manifest) === manifestStamp)
+            return {...shellSet(data, SNAPSHOT_DIR), snapshot: true, manifestStamp};
     } catch {
         // A missing or unreadable cache is rebuilt by the normal apply.
     }
     return null;
 }
 
-function stockIdentity(file, css) {
+function stockSheetStamp(file) {
+    const uri = file.get_uri();
+    return uri.startsWith(STOCK_THEME_URI) ? uri : shellSheetStamp(file);
+}
+
+function stockIdentity(file, css, stamp) {
     if (!file)
         return null;
     const uri = file.get_uri();
-    const compiled = uri.startsWith(STOCK_THEME_URI);
-    if (compiled && stockIdentities.has(uri))
-        return stockIdentities.get(uri);
-    if (css === undefined) {
-        try {
+    try {
+        const current = stockSheetStamp(file);
+        const cached = stockIdentities.get(uri);
+        if (cached?.stamp === current && (css === undefined || stamp === current))
+            return cached.id;
+        if (css === undefined) {
+            stamp = current;
             const [, bytes] = file.load_contents(null);
             css = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
-        } catch (e) {
-            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                throw e;
-            css = null;
         }
+        const id = css === null ? null : [uri, GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, css, -1)];
+        if (stamp === current && stockSheetStamp(file) === current)
+            stockIdentities.set(uri, {stamp, id});
+        return id;
+    } catch (e) {
+        if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            throw e;
+        // A compiled variant that GNOME doesn't ship stays absent.
+        if (uri.startsWith(STOCK_THEME_URI))
+            stockIdentities.set(uri, {stamp: uri, id: null});
+        return null;
     }
-    const id = css === null ? null : [uri, GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, css, -1)];
-    if (compiled)
-        stockIdentities.set(uri, id);
-    return id;
 }
 
 async function pruneShellFiles(path, keep, priority) {
@@ -649,11 +659,12 @@ function shellRoleRules(c, scheme, style, dotFiles = new Map()) {
     // Every popup shares the quick settings panel's color. The box pointer is left alone:
     // it fills its outline with -arrow-background-color, and without an arrow radius that
     // outline is a square behind the rounded menu.
-    css += menuRule('.popup-menu-content, .popup-menu-content.quick-settings', {
+    css += menuRule('.popup-menu-content, .popup-menu-content.quick-settings, .popup-menu-content.andromeda-agents-menu', {
         'color': ink.text,
         'background-color': panel,
         'border-color': ink.divider,
     });
+    css += menuRule('.popup-menu-content.andromeda-agents-menu .andromeda-agents-secondary', {color: ink.textVariant});
     css += menuRule('.popup-sub-menu', {'background-color': hex(tile)});
     css += menuRule('.popup-sub-menu.andromeda-menu-tray.andromeda-menu-tray', {
         'background-color': scheme.isDark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(27, 28, 23, 0.06)',
@@ -1031,6 +1042,10 @@ function desktopIconRules(c, scheme) {
         .map(selector => `${windowMenu}.andromeda-window-keyfocus ${selector}:focus`);
     const selectedButton = `${windowMenu} .andromeda-window-button.selected`;
     const selectedButtonFocus = `${windowMenu}.andromeda-window-keyfocus .andromeda-window-button.selected:focus`;
+    // A solid row reads as a hole in the glass, so rows and arrow buttons get a wash there instead.
+    const wash = scheme.isDark ? {hover: 'rgba(255, 255, 255, 0.10)', pressed: 'rgba(255, 255, 255, 0.16)'}
+        : {hover: 'rgba(0, 0, 0, 0.08)', pressed: 'rgba(0, 0, 0, 0.12)'};
+    const onGlass = (selector, glass = 'andromeda-glass-ink') => selector.replace(' ', ` .${glass} `);
     let css = rule('.andromeda-desktop-item.andromeda-desktop-item:focus .andromeda-desktop-focus-ring',
         {'border-color': hex(c.primary)});
     if (!scheme.isDark) {
@@ -1059,6 +1074,12 @@ function desktopIconRules(c, scheme) {
     css += rule([...windowControls.flatMap(selector => [':active', ':active:hover', ':active:focus']
         .map(state => selector + state)), ...windowFocus.map(selector => `${selector}:active`)].join(', '),
     {'background-color': hex(layer(c.surfaceVariant, c.onSurface, 0.08))});
+    const glassControls = windowControls.map(selector => onGlass(selector, 'andromeda-glass'));
+    const glassFocus = windowFocus.map(selector => onGlass(selector, 'andromeda-glass'));
+    css += rule([...glassControls.map(selector => `${selector}:hover`), ...glassFocus].join(', '),
+        {'background-color': wash.hover});
+    css += rule([...glassControls, ...glassFocus].map(selector => `${selector}:active`).join(', '),
+        {'background-color': wash.pressed});
     css += rule(`${selectedButton}, ${selectedButton}:focus`, {'background-color': hex(c.primary)});
     css += rule(`${selectedButton} StIcon`, {'color': hex(c.onPrimary)});
     css += rule(`${selectedButton}:hover, ${selectedButtonFocus}`,
@@ -1094,6 +1115,11 @@ function desktopIconRules(c, scheme) {
     css += rule(rows.flatMap(selector => [':active', ':active:hover', ':active:focus']
         .map(state => selector + state)).join(', '),
         {'background-color': hex(layer(c.surfaceVariant, c.onSurface, 0.08))});
+    css += rule([...rows.map(selector => `${onGlass(selector)}:hover`),
+        `${menu}.andromeda-desktop-keyfocus .andromeda-glass-ink .andromeda-desktop-rev2-row:focus`,
+        `${appMenu}.andromeda-desktop-keyfocus .andromeda-glass-ink .andromeda-desktop-menu-card:focus`].join(', '),
+    {'background-color': wash.hover});
+    css += rule(rows.map(selector => `${onGlass(selector)}:active`).join(', '), {'background-color': wash.pressed});
     const emptyTrash = `${appMenu} .andromeda-files-empty-trash.andromeda-files-empty-trash.andromeda-files-empty-trash`;
     css += rule([emptyTrash, ...[':hover', ':focus', ':active', ':active:hover', ':active:focus']
         .map(state => emptyTrash + state)].join(', '),
@@ -1102,6 +1128,8 @@ function desktopIconRules(c, scheme) {
         {'background-color': hex(c.surfaceContainerHighest), 'color': ink.textVariant});
     css += glassInkRule([menu, appMenu].map(root =>
         `${root} .andromeda-glass-ink .andromeda-desktop-expand`).join(', '), ink);
+    css += rule([menu, appMenu].map(root => `${root} .andromeda-glass-ink .andromeda-desktop-expand`).join(', '),
+        {'background-color': wash.hover});
     css += rule(`${appMenu} .andromeda-app-menu-check, ` +
         '.andromeda-taskbar-menu.andromeda-drawer-sort-menu .andromeda-app-menu-check', {'color': hex(c.primary)});
     const appSwitch = `${appMenu} .toggle-switch.andromeda-app-menu-switch`;
@@ -1298,7 +1326,7 @@ function widgetRules(c, scheme) {
         {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
     css += rule(`${strong('add')}, ${strong('add')}:hover, ${strong('add')}:focus`,
         {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
-    css += rule(`${strong('app-icon')}, ${strong('create')}`,
+    css += rule(`${strong('app-icon')}, ${strong('create')}, ${strong('install-tile')}`,
         {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
     // Install widget start card tiles (51 Rev 1): the tonal button with the app row's hover layer.
     css += rule(`${strong('install-tile')}:hover, ${strong('install-tile')}:focus`,
@@ -1319,6 +1347,9 @@ function widgetRules(c, scheme) {
     css += rule(strong('weekday'), {'color': hex(c.primary)});
     for (const name of ['detail', 'description', 'app-subtitle', 'event-time'])
         css += rule(strong(name), {'color': hex(c.onSurfaceVariant)});
+    // onSurfaceVariant drops to 2:1 on secondaryContainer at high contrast.
+    css += rule(`${strong('install-tile')} ${strong('app-subtitle')}, ${strong('app-row')}:checked ${strong('app-subtitle')}`,
+        {'color': hex(c.onSecondaryContainer)});
     for (const name of ['preview', 'face-choice', 'close']) {
         css += rule(`${strong(name)}:hover, ${strong(name)}:focus`,
             {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
@@ -1486,6 +1517,9 @@ function notificationCardRules(c, scheme) {
         css += rule(within(selectors, ['.andromeda-notification-expand', '.message-collapse-button',
             '.notification-button']), {'color': text});
     }
+    css += glassInkRule(within(lockRows.map(selector => `${selector}.andromeda-glass`), ['.message-header',
+        '.message-header .event-time', '.message-header .message-source-title', '.andromeda-notification-meta']),
+    {text: c.onSurface, textVariant: c.onSurfaceVariant});
     // The static stylesheet paints the lock screen rows' buttons and icons light.
     css += rule(lockRows.flatMap(selector => [`${selector} StButton`, `${selector} StIcon`]).join(', '),
     {'color': hex(c.onSurface)});
@@ -1535,10 +1569,12 @@ function notificationCardRules(c, scheme) {
     const plates = '.andromeda-phone-notification-plates';
     for (const [part, opacity] of [['one', 0.72], ['two', 0.44]]) {
         const plate = `.andromeda-phone-notification-plate-${part}`;
-        const fill = layer(panel, card, opacity);
-        css += rule(plate, {'background-color': fill});
+        // Translucent, so the stack fades into a glass panel as well as a solid one.
+        css += rule(plate, {'background-color': rgba(argbOf(card), opacity)});
+        // The same fill under onSurface at 0.08, as one color.
+        const hovered = Number((0.08 + 0.92 * opacity).toFixed(4));
         css += rule(`${plates}:hover ${plate}, ${plates}:focus ${plate}`,
-            {'background-color': layer(fill, c.onSurface, 0.08)});
+            {'background-color': rgba(argbOf(layer(card, c.onSurface, 0.08 / hovered)), hovered)});
     }
     for (const part of ['name', 'clear', 'collapse']) {
         const button = `.andromeda-phone-notification-${part}`;
@@ -1813,9 +1849,10 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule(['card', 'avatar', 'tile', 'group-row', 'key'].map(part =>
         `${phone} .andromeda-phone-${part}`).join(', '),
         {'background-color': tile, 'color': ink.text});
-    css += rule(['subline', 'status', 'searching', 'waiting', 'note'].map(part =>
-        `${phone} .andromeda-phone-${part}`).join(', '), {'color': ink.textVariant});
-    css += rule(`${phone} .andromeda-phone-section-row .andromeda-phone-spinner`, {'color': ink.textVariant});
+    const phoneSecondary = ['subline', 'status', 'searching', 'waiting', 'note', 'section-row .andromeda-phone-spinner']
+        .map(part => `.andromeda-phone-${part}`);
+    css += rule(phoneSecondary.map(selector => `${phone} ${selector}`).join(', '), {'color': ink.textVariant});
+    css += glassInkRule(phoneSecondary.map(selector => `${phone}.andromeda-glass ${selector}`).join(', '), ink);
     css += rule(`${phone} .andromeda-phone-button, ${phone} .andromeda-phone-icon-button`,
         {'background-color': hex(c.surfaceContainerHigh), 'color': ink.text});
     css += rule(`${phone} .andromeda-phone-settings`, {'background-color': 'transparent', 'color': ink.text});
@@ -1834,6 +1871,10 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += rule(`${phone} .andromeda-phone-${part}:active`,
             {'background-color': pressed(base, foreground)});
     }
+    // Spec 149's Silent tile; after the tile's :hover and :active so the checked fill wins.
+    css += rule(`${phone} .andromeda-phone-tile:checked`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${phone} .andromeda-phone-tile:checked:hover`, {'background-color': hover(hex(c.primary), hex(c.onPrimary))});
+    css += rule(`${phone} .andromeda-phone-tile:checked:active`, {'background-color': pressed(hex(c.primary), hex(c.onPrimary))});
     for (const part of ['settings', 'chooser']) {
         css += rule(`${phone} .andromeda-phone-${part}:hover`,
             {'background-color': rgba(c.onSurface, 0.08)});
@@ -1862,7 +1903,6 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule(drawer(''), {'background-color': hex(drawerPanel), 'color': hex(c.onSurface)});
     css += rule(drawer('.andromeda-drawer-search') + ', ' + drawer('.andromeda-drawer-result'),
         {'background-color': rgba(scheme.neutralPalette.tone(scheme.isDark ? 6 : 98), TILE_ALPHA), 'color': hex(c.onSurface)});
-    css += rule(drawer('.andromeda-drawer-handle'), {'background-color': hex(c.onSurface)});
     css += rule(drawer('.andromeda-drawer-recent-divider'), {'background-color': hex(c.outlineVariant)});
     css += rule(drawer('.andromeda-drawer-app-label') + ', ' + drawer('.andromeda-drawer-section-title'),
         {'color': hex(c.onSurface)});
@@ -1912,6 +1952,13 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule('.andromeda-magic-chip', {'background-color': hex(c.surface), 'color': hex(c.onSurface)});
     css += rule('.andromeda-magic-chip:hover', {'background-color': hex(layer(c.surface, c.onSurface, 0.08))});
     css += rule('.andromeda-magic-chip:active', {'background-color': hex(layer(c.surface, c.onSurface, 0.12))});
+    for (const [assistant, tint] of [['gemini', '#1A73E8'], ['local', '#2EBD85']]) {
+        const chip = `.andromeda-magic-assistant-${assistant} .andromeda-magic-action-chip`;
+        for (const [state, alpha] of [['', 0], [':hover', 0.08], [':active', 0.12]]) {
+            const fill = alpha ? layer(c.surface, c.onSurface, alpha) : c.surface;
+            css += rule(`${chip}${state}`, {'background-color': `st-mix(${hex(fill)}, ${tint}, 84%)`});
+        }
+    }
     css += rule('.andromeda-magic-actions, .andromeda-magic-add-tile', {'color': hex(c.onSurfaceVariant)});
     css += rule('.andromeda-magic-add-tile', {'-mp-outlineVariant': hex(c.outlineVariant)});
     // Match the specificity of the static dark fallback before replacing its roles.
@@ -1945,6 +1992,14 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
     css += rule('.andromeda-magic-entry', {'color': hex(c.onSurface)});
     css += rule('.andromeda-magic-entry .hint-text', {'color': hex(c.onSurfaceVariant)});
+    const glintInk = {text: c.onSurface, textVariant: c.onSurfaceVariant};
+    css += glassInkRule('.andromeda-glass .andromeda-magic-actions, .andromeda-glass .andromeda-magic-add-tile, ' +
+        '.andromeda-glass .andromeda-magic-entry .hint-text', glintInk);
+    css += glassInkRule(['body', 'note', 'adjust'].map(part =>
+        `${setupRoot}.andromeda-glass .andromeda-magic-setup-${part}`).join(', '), glintInk);
+    css += rule(`${setupRoot}.andromeda-glass .andromeda-magic-setup-settings .andromeda-magic-setup-body`, {'color': 'inherit'});
+    css += rule('.andromeda-magic-field .andromeda-magic-mic:checked',
+        {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
     const taskbar = (selector, state = '') =>
         `.andromeda-taskbar${state} ${selector}, .andromeda-taskbar-overflow-menu${state} ${selector}`;
     const launcher = (part, checked, state = '') =>
@@ -2342,6 +2397,7 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     css += rule('.andromeda-dictation:live .andromeda-dictation-circle, .andromeda-dictation:live .andromeda-dictation-bar',
         {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule('.andromeda-dictation-subtitle', {'color': ink.textVariant});
+    // The wave runs behind these words.
     css += rule('.andromeda-desk-switcher-ring', {'border-color': hex(c.primary)});
     css += rule('.andromeda-desk-switcher-pill', {'background-color': hex(tile)});
     const deskMenu = '.popup-menu-content.andromeda-desk-label-menu.andromeda-desk-label-menu.andromeda-desk-label-menu';
@@ -2713,9 +2769,10 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': hex(c.surfaceContainer), 'color': ink.text});
     css += rule('.quick-insert-field, .quick-insert-badge', {'background-color': rgba(argbOf(tile), 0.72)});
     css += rule('.quick-insert-tones, .quick-insert-tooltip', {'background-color': hex(tile), 'color': ink.text});
-    css += rule('.quick-insert-section, .quick-insert-subtitle, .quick-insert-entry StLabel, ' +
-        '.quick-insert-search-icon, .quick-insert-category-tab, .quick-insert-tab, .quick-insert-footer, .quick-insert-badge',
-    {'color': ink.textVariant});
+    const insertSecondary = ['section', 'subtitle', 'entry StLabel', 'search-icon', 'category-tab', 'tab', 'footer', 'badge']
+        .map(part => `.quick-insert-${part}`);
+    css += rule(insertSecondary.join(', '), {'color': ink.textVariant});
+    css += glassInkRule(insertSecondary.map(selector => `.andromeda-glass ${selector}`).join(', '), ink);
     css += rule('.quick-insert-field .quick-insert-entry, .quick-insert-field .quick-insert-entry:hover, ' +
         '.quick-insert-field .quick-insert-entry:focus', {'color': ink.text});
     const snippetEditor = '.quick-insert-snippet-editor';
@@ -2729,6 +2786,7 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': rgba(argbOf(tile), 0.72)});
     css += rule('.quick-insert-rewrite-field', {'background-color': rgba(argbOf(tile), 0.72), color: ink.text});
     css += rule('.quick-insert-rewrite-preview', {color: ink.textVariant});
+    css += glassInkRule('.andromeda-glass .quick-insert-rewrite-preview', ink);
     css += rule('.high-contrast .quick-insert-rewrite-field', {'box-shadow': `inset 0 0 0 1px ${ink.textVariant}`});
     css += rule('.high-contrast .quick-insert-row.quick-insert-rewrite-choice:focus',
         {'box-shadow': `inset 0 0 0 2px ${hex(c.onPrimary)}`});
@@ -2736,7 +2794,9 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         'color': ink.text, 'caret-color': ink.text,
         'selection-background-color': hex(c.primary), 'selected-color': hex(c.onPrimary),
     });
-    css += rule(`${snippetEntry} StLabel, ${snippetEditor} .quick-insert-snippet-error`, {'color': ink.textVariant});
+    const snippetSecondary = [`${snippetEntry} StLabel`, `${snippetEditor} .quick-insert-snippet-error`];
+    css += rule(snippetSecondary.join(', '), {'color': ink.textVariant});
+    css += glassInkRule(snippetSecondary.map(selector => `.andromeda-glass ${selector}`).join(', '), ink);
     css += rule(`${snippetField}:focus, ${snippetName}:focus`,
         {'box-shadow': `inset 0 0 0 2px ${rgba(c.primary, 0.65)}`});
     css += rule('.quick-insert-hairline', {'background-color': ink.divider});
@@ -2966,8 +3026,6 @@ export class DynamicColorFeature {
         this._accentPortal = new AccentPortal();
         this._accentPortalRequested = false;
         this._preparedSets = new Map();
-        this._readyThemes = new Map();
-        this._themeStamps = new WeakMap();
         this._validatedDefaults = new Map();
         this._verifiedShellSets = new Map();
         this._unusableShellSets = new Set();
@@ -3467,6 +3525,7 @@ export class DynamicColorFeature {
         // even when settings or wallpaper extraction change during file I/O.
         const shell = this._shellInputs();
         const {customHue} = shell;
+        const preferDark = this._interface.get_string('color-scheme') === 'prefer-dark';
         const inputs = {
             generation: this._applyGeneration = {},
             ...shell,
@@ -3477,7 +3536,8 @@ export class DynamicColorFeature {
             shellStyle: this._style('shell'),
             appsStyle: this._style('apps'),
             contrast: this._settings.get_string('dynamic-color-contrast'),
-            gtk3Dark: this._interface.get_string('color-scheme') === 'prefer-dark' ||
+            preferDark,
+            gtk3Dark: preferDark ||
                 this._interface.get_string('gtk-theme').toLowerCase().includes('dark'),
         };
         inputs.windowShape = inputs.apps && this._settings.get_boolean('app-window-shape');
@@ -3498,6 +3558,8 @@ export class DynamicColorFeature {
         if (!this._current(inputs))
             return;
         if (inputs.seed === null) {
+            if (!this._greeter && inputs.highContrast)
+                publishBrowserTheme('');
             // A slideshow's file identities can stay the same across slide changes.
             // Wait for extraction to identify the active slide before reusing its palette.
             const prev = this._shellReload;
@@ -3587,7 +3649,7 @@ export class DynamicColorFeature {
 
     _substituteReload(context, theme) {
         if (!this._enabled || context !== this._themeContext || this._installing ||
-            !this._readyThemes.size || St.Settings.get().high_contrast || this._highContrastSheet)
+            St.Settings.get().high_contrast || this._highContrastSheet)
             return false;
         const live = context.get_theme();
         if (live !== this._installedTheme || !this._installedSet)
@@ -3595,8 +3657,10 @@ export class DynamicColorFeature {
         const inputs = this._shellInputs();
         if (inputs.slideshow || this._installedSet.data.variant === inputs.variant)
             return false;
-        const ready = this._readyThemes.get(inputs.variant);
-        if (!ready || !theme?.default_stylesheet?.equal(this._stockDefault(false)))
+        const stamp = this._verifiedShellSets.get(inputs.variant);
+        if (!stamp)
+            return false;
+        if (!theme?.default_stylesheet?.equal(this._stockDefault(false)))
             return false;
         // GNOME updates foreign variant sheets on the live theme after its reload.
         if (live.get_custom_stylesheets().some(sheet => {
@@ -3608,13 +3672,31 @@ export class DynamicColorFeature {
         const liveApplication = live.application_stylesheet;
         if (application !== liveApplication && !(application && liveApplication && application.equal(liveApplication)))
             return false;
-        if (!this._sameSheets(this._shellThemeSheets(theme, ready.set.extension, inputs.ownSheet),
-            ready.theme.get_custom_stylesheets()) || !this._matchesReadyTheme(ready, this._findShellSet(inputs)))
+        let set, compiled;
+        try {
+            set = this._findShellSet(inputs, null, true);
+            if (!set || stamp !== shellSetStamp(set))
+                return false;
+            // Another extension's sheet on the new theme goes through stock's reload. Don't parse ours first.
+            if (!this._sameSheets(this._shellThemeSheets(theme, set.extension, inputs.ownSheet),
+                this._shellThemeSheets(live, set.extension, inputs.ownSheet)))
+                return false;
+            const compile = this._compileSessionTheme(live, set, inputs.ownSheet, stamp);
+            let step;
+            do {
+                step = compile.next();
+            } while (!step.done);
+            compiled = step.value;
+            if (!compiled)
+                return false;
+        } catch (e) {
+            console.warn(`andromeda: can't compile the dynamic color theme: ${e.message}`);
             return false;
+        }
 
         const stockSheet = this._stockSheet;
         this._stockSheet = theme.default_stylesheet;
-        if (this._publish(ready.set, ready.set.shell, ready.theme))
+        if (this._publish(set, set.shell, compiled))
             return true;
         this._stockSheet = stockSheet;
         return false;
@@ -3659,7 +3741,6 @@ export class DynamicColorFeature {
         }
         if (!changed && !highContrastChanged)
             return;
-        this._readyThemes.clear();
         if (highContrast) {
             if (replaced || !this._highContrastSheet) {
                 // Main can abort its reload while copying an unreadable custom sheet.
@@ -3703,20 +3784,7 @@ export class DynamicColorFeature {
         return sheets.length === previous.length && sheets.every((sheet, index) => sheet.equal(previous[index]));
     }
 
-    _matchesReadyTheme(ready, set) {
-        try {
-            if (ready.set !== set || shellSetStamp(set) !== ready.stamp)
-                return false;
-            const stamps = foreignSheetStamps(ready.theme.application_stylesheet,
-                ready.theme.get_custom_stylesheets(), set.extension);
-            return stamps.size === ready.foreignStamps.size &&
-                [...stamps].every(([uri, stamp]) => ready.foreignStamps.get(uri) === stamp);
-        } catch {
-            return false;
-        }
-    }
-
-    _findShellSet(inputs, wallpaper = null) {
+    _findShellSet(inputs, wallpaper = null, verifiedOnly = false) {
         const activeWallpaper = wallpaper && JSON.stringify(wallpaper);
         const matches = set => {
             try {
@@ -3732,7 +3800,7 @@ export class DynamicColorFeature {
                     data.wallpaper.every(([uri, id]) => {
                         const file = Gio.File.new_for_uri(uri);
                         return (file.is_native() || file.has_uri_scheme('resource')) && identitySync(file) === id;
-                    }) && this._matchesStock(set, inputs) && shellFiles(set).every(file => {
+                    }) && this._matchesStock(set, inputs, verifiedOnly) && shellFiles(set).every(file => {
                         const info = file.query_info('standard::type,access::can-read',
                             Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
                         return info.get_file_type() === Gio.FileType.REGULAR && info.get_attribute_boolean('access::can-read');
@@ -3748,11 +3816,18 @@ export class DynamicColorFeature {
             .find(set => set?.shell.get_parent().get_path() === RUNTIME_DIR && matches(set));
         if (prepared)
             return prepared;
+        // The switch can use a prepared snapshot while its manifest is unchanged.
+        if (verifiedOnly) {
+            const manifest = shellManifest(inputs.variant);
+            return variantSet?.snapshot && manifest.query_exists(null) &&
+                variantSet.manifestStamp === shellSheetStamp(manifest) && matches(variantSet) ? variantSet : null;
+        }
         const cached = readShellSet(inputs.variant);
         if (!matches(cached))
             return null;
         // Keep the prepared snapshot's identity once its manifest has been checked again.
-        return variantSet?.shell.equal(cached.shell) && JSON.stringify(variantSet.data) === JSON.stringify(cached.data)
+        return variantSet?.manifestStamp === cached.manifestStamp && variantSet.shell.equal(cached.shell) &&
+            JSON.stringify(variantSet.data) === JSON.stringify(cached.data)
             ? variantSet : cached;
     }
 
@@ -3871,10 +3946,16 @@ export class DynamicColorFeature {
         return [source, darkSource];
     }
 
-    _matchesStock(set, inputs) {
+    _matchesStock(set, inputs, verifiedOnly) {
         try {
-            const identities = this._stockSources(inputs).map(file => stockIdentity(file));
-            return identities[0] !== null && JSON.stringify(set.data.stock) === JSON.stringify(identities);
+            const identities = this._stockSources(inputs).map(file => {
+                if (!verifiedOnly || !file)
+                    return stockIdentity(file);
+                const cached = stockIdentities.get(file.get_uri());
+                return cached?.stamp === stockSheetStamp(file) ? cached.id : undefined;
+            });
+            return identities[0] && !identities.includes(undefined) &&
+                JSON.stringify(set.data.stock) === JSON.stringify(identities);
         } catch {
             return false;
         }
@@ -3882,6 +3963,7 @@ export class DynamicColorFeature {
 
     async _buildShell(colors, light, dark, inputs) {
         const [source, darkSource] = this._stockSources(inputs);
+        const stamps = !this._greeter && [source, darkSource].map(file => file && stockSheetStamp(file));
         const shellCss = source && await readText(source);
         if (shellCss == null)
             return null;
@@ -3895,7 +3977,7 @@ export class DynamicColorFeature {
         const render = this._renderShellCss(colors, light, dark, inputs, {shellCss, ownCss, darkCss});
         const generated = await this._runShellSlices(render, inputs);
         return generated && {...generated, stock: this._greeter ? null :
-            [stockIdentity(source, shellCss), stockIdentity(darkSource, darkCss)]};
+            [stockIdentity(source, shellCss, stamps[0]), stockIdentity(darkSource, darkCss, stamps[1])]};
     }
 
     _runShellSlices(work, inputs) {
@@ -4009,6 +4091,8 @@ export class DynamicColorFeature {
                 return null;
             await write(set.extension, generated.extension);
             this._unusableShellSets.delete(set.shell.get_uri());
+        } else {
+            set.data.validated = this._installedSet.data.validated;
         }
         return this._current(inputs) ? set : null;
     }
@@ -4036,7 +4120,7 @@ export class DynamicColorFeature {
         }));
     }
 
-    // A replaced or prepared theme holds about 14 MB of parsed CSS until a collection its small JS wrapper never triggers.
+    // A replaced theme holds about 14 MB of parsed CSS until a collection its small JS wrapper never triggers.
     // The pacer waits for a quiet stage.
     _queueCollect() {
         if (!this._enabled || this._collectCancel)
@@ -4106,6 +4190,9 @@ export class DynamicColorFeature {
             if (json !== JSON.stringify(readShellSet(variant)?.data)) {
                 GLib.file_set_contents(temporary.get_path(), json);
                 temporary.move(manifest, flags, null, null);
+                // A light/dark switch only uses a prepared snapshot that matches its manifest.
+                if (set.snapshot)
+                    set.manifestStamp = shellSheetStamp(manifest);
             }
             this._unusableShellSets.delete(snapshot.shell.get_uri());
         } finally {
@@ -4213,7 +4300,7 @@ export class DynamicColorFeature {
         return theme ? this._publish(set, set.shell, theme) || null : theme;
     }
 
-    *_compileSessionTheme(prev, set, ownSheet, stamp) {
+    *_validateShellDefault(set) {
         const {variant} = set.data;
         try {
             // St's constructor only logs default parse errors. Validate changed
@@ -4221,29 +4308,28 @@ export class DynamicColorFeature {
             // Recheck the file identity after yielding to the next idle.
             while (true) {
                 const defaultStamp = shellSheetStamp(set.shell);
-                if (this._validatedDefaults.get(variant) === defaultStamp)
-                    break;
-                const check = new St.Theme();
-                try {
-                    check.load_stylesheet(set.shell);
-                } finally {
-                    // No theme node uses this off-stage validation sheet.
-                    check.unload_stylesheet(set.shell);
-                }
+                // The manifest's record covers the content id, so it only counts for the file checked against that id.
+                const checked = this._verifiedShellSets.get(variant)?.startsWith(`${defaultStamp}\n`);
+                const valid = this._validatedDefaults.get(variant) === defaultStamp || checked && set.data.validated === true;
+                if (!valid)
+                    validateShellSheet(set.shell);
                 this._validatedDefaults.set(variant, defaultStamp);
+                if (checked)
+                    set.data.validated = true;
+                if (valid)
+                    return true;
                 yield;
             }
         } catch (e) {
             return this._discardShellFile(set, set.shell, e);
         }
+    }
+
+    *_compileSessionTheme(prev, set, ownSheet, stamp) {
+        if (!(yield* this._validateShellDefault(set)))
+            return false;
         const application = prev.application_stylesheet;
         const sheets = this._shellThemeSheets(prev, set.extension, ownSheet);
-        let foreignStamps;
-        try {
-            foreignStamps = foreignSheetStamps(application, sheets, set.extension);
-        } catch {
-            // The normal publish can still attempt to parse these sheets.
-        }
         const theme = new St.Theme({application_stylesheet: application, default_stylesheet: set.shell});
         yield;
         for (const file of sheets) {
@@ -4262,8 +4348,6 @@ export class DynamicColorFeature {
         } catch (e) {
             return this._rejectShellSet(set, e);
         }
-        if (foreignStamps)
-            this._themeStamps.set(theme, {stamp, foreignStamps});
         return theme;
     }
 
@@ -4275,7 +4359,6 @@ export class DynamicColorFeature {
 
     _invalidateShellSet(set) {
         const {variant} = set.data;
-        this._readyThemes.clear();
         this._unusableShellSets.add(set.shell.get_uri());
         this._verifiedShellSets.delete(variant);
         this._validatedDefaults.delete(variant);
@@ -4371,8 +4454,7 @@ export class DynamicColorFeature {
         }
 
         const loaded = theme.get_custom_stylesheets();
-        const retiring = prev === this._installedTheme;
-        const sameForeign = !retiring && defaultSheet.equal(prev.default_stylesheet) &&
+        const sameForeign = prev !== this._installedTheme && defaultSheet.equal(prev.default_stylesheet) &&
             this._sameSheets(loaded, prev.get_custom_stylesheets());
         this._installing = true;
         try {
@@ -4388,14 +4470,10 @@ export class DynamicColorFeature {
             this._shellReload = null;
             this._installedTheme = sameForeign && !set ? null : this._liveTheme;
             const previous = this._installedSet;
-            const previousStamps = retiring && this._themeStamps.get(prev);
             this._installedSet = set;
-            this._readyThemes.clear();
             if (set) {
                 this._highContrastSheet = null;
                 this._preparedSets.delete(set.data.variant);
-                if (previous && previous.data.variant !== set.data.variant && previousStamps)
-                    this._readyThemes.set(previous.data.variant, {theme: prev, set: previous, ...previousStamps});
             }
             if (previous && previous.data.variant !== set?.data.variant &&
                 !this._preparedSets.has(previous.data.variant))
@@ -4493,26 +4571,30 @@ export class DynamicColorFeature {
             this._preparedSets.delete(variant);
         else
             this._preparedSets.set(variant, set);
-        this._queueShellSnapshot(set, prepared);
         this._queueRuntimePrune();
+        // Saved after the check, so the manifest can record it.
+        if (await this._verifyPreparedSet(set, prepared) && this._current(prepared))
+            this._queueShellSnapshot(set, prepared);
+    }
 
+    // Returns false when the set can't be used or the preparation was canceled.
+    async _verifyPreparedSet(set, prepared) {
+        const {variant, cancellable} = prepared;
         if (!this._setThemePatch || St.Settings.get().high_contrast || !this._installedSet ||
-            this._installedSet.data.variant === variant)
-            return;
-        const live = this._themeContext.get_theme();
-        if (live !== this._installedTheme)
-            return;
-        const ready = this._readyThemes.get(variant);
-        if (ready && this._matchesReadyTheme(ready, set))
-            return;
-        this._readyThemes.clear();
-        const sheets = live.get_custom_stylesheets();
-        const theme = await this._compileShellTheme(live, set, prepared);
-        this._queueCollect();
-        const stamps = theme && this._themeStamps.get(theme);
-        if (stamps && this._current(inputs) && !cancellable.is_cancelled() && this._themeContext.get_theme() === live &&
-            this._sameSheets(live.get_custom_stylesheets(), sheets))
-            this._readyThemes.set(variant, {theme, set, ...stamps});
+            this._installedSet.data.variant === variant || this._themeContext.get_theme() !== this._installedTheme)
+            return true;
+        let stamp;
+        try {
+            stamp = await this._readVerifiedShellSetStamp(set, cancellable);
+        } catch (e) {
+            if (this._current(prepared) && !cancellable.is_cancelled())
+                this._rejectShellSet(set, e);
+            return false;
+        }
+        if (!this._current(prepared) || cancellable.is_cancelled())
+            return false;
+        this._verifiedShellSets.set(variant, stamp);
+        return this._runShellSlices(this._validateShellDefault(set), prepared);
     }
 
     // The status bar reads this class to give the overview's top bar dark text.
@@ -4532,6 +4614,8 @@ export class DynamicColorFeature {
     async _applyApps(light, dark, inputs) {
         if (this._greeter || !this._current(inputs))
             return;
+        publishBrowserTheme(inputs.highContrast ? '' :
+            browserTheme(inputs.preferDark ? dark : light, inputs.preferDark));
         const primary = Hct.fromInt(light.primary);
         const {gtk3Dark, windowShape, leftButtons, rightButtons} = inputs;
         const [gtk4, gtk3] = this._gtkDirs();
@@ -4877,6 +4961,7 @@ export class DynamicColorFeature {
     async _removeApps(generation = this._extension._loadGeneration, removePortalFiles = true) {
         if (this._greeter)
             return;
+        publishBrowserTheme('');
         this._stopAccentPortal();
         if (removePortalFiles)
             await removeAccentPortalFiles()
@@ -4945,6 +5030,8 @@ export class DynamicColorFeature {
         const shuttingDown = this._extension._shuttingDown;
         const apps = this._settings.get_boolean('dynamic-color-apps');
         this._enabled = false;
+        if (!this._greeter)
+            publishBrowserTheme('');
         this._stopAccentPortal();
         this._collectCancel?.();
         this._collectCancel = null;
@@ -4958,7 +5045,6 @@ export class DynamicColorFeature {
             }
             this._setThemePatch = null;
         }
-        this._readyThemes.clear();
         setDynamicShell(false, !this._greeter && shuttingDown);
         if (this._greeter || shuttingDown)
             setShellVariant(null);

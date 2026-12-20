@@ -1200,6 +1200,7 @@ class StockCheckTest(unittest.TestCase):
     def test_audited_instance_override_inventory(self):
         assignments = (
             ('features/desksOverview.js', 'card.set_scale', 'ui/workspace.js', 'Workspace'),
+            ('features/desksOverview.js', 'display.prepareToEnterOverview', 'ui/workspacesView.js', 'WorkspacesDisplay'),
             ('features/fullscreenFront.js', 'display.get_monitor_in_fullscreen', 'gi://Meta', 'Display'),
             ('features/keyboardMenu.js', 'item.setOrnament', 'ui/popupMenu.js', 'PopupBaseMenuItem'),
             ('features/notificationBanner.js', 'bin.ease', 'gi://Clutter', 'Actor'),
@@ -1229,6 +1230,8 @@ class StockCheckTest(unittest.TestCase):
         for path, selector, module, cls in assignments:
             member = selector.rpartition('.')[2]
             code = f'{selector} = item => {{ state.callback = item; }};\n'
+            if selector == 'display.prepareToEnterOverview':
+                code = "this._patch(display, 'prepareToEnterOverview', () => () => {});\n"
             annotated[path].append(f'// stock: {module} {cls}\n{code}')
             unannotated[path].append(code)
             if not module.startswith('gi://'):

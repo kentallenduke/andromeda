@@ -36,7 +36,7 @@ const KeyboardProxy = Gio.DBusProxy.makeProxyWrapper(
 
 export function bottomOsdPosition(monitor, width, height, scale, settings) {
     // TaskbarFeature creates a bar on every monitor, including when auto-hidden.
-    const hasTaskbar = isUserSession(Main.sessionMode) && settings.get_boolean('taskbar-enabled');
+    const hasTaskbar = isUserSession(Main.sessionMode);
     const offset = (hasTaskbar && taskbarEdge(settings) === 'bottom'
         ? taskbarTable(settings, monitor).thickness + 12 : 48) * scale;
     return [monitor.x + Math.round((monitor.width - width) / 2),
@@ -376,8 +376,9 @@ class Osd {
             this._releaseGlyph();
             return;
         }
+        // Gray waits for the cross. Unmuting never starts gray: it would flash before the accent.
         if (this._sliderKind === 'volume')
-            setSliderMuted([this.fill, this.thumb, this.glyph], kind === 'headphones' ? from.muted : from === 0);
+            setSliderMuted([this.fill, this.thumb, this.glyph], false);
         this._leadId = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, lead, () => {
             this._leadId = 0;
             this._releaseGlyph();
@@ -756,6 +757,9 @@ class Osd {
     }
 }
 
+// A custom shortcut runs its command after the key press. A later change has nothing to do with the key.
+const DND_SHORTCUT_US = 1500000;
+
 const POWER_ICONS = ['power-saver', 'balanced', 'performance'].map(mode => `power-profile-${mode}-symbolic`);
 
 class PowerOsdIcon {
@@ -890,6 +894,13 @@ export class OsdFeature {
         }, this);
         // GNOME ignores a keyboard's Do Not Disturb key. Whoever grabbed it first keeps it.
         this._notificationSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+        // A custom shortcut that switches Do Not Disturb gets the pill too. The Quick Settings tile never does.
+        this._shortcutTime = 0;
+        this._notificationSettings.connectObject('changed::show-banners', () => {
+            if (GLib.get_monotonic_time() - this._shortcutTime < DND_SHORTCUT_US &&
+                !this._quickSettingsMenu?.isOpen && isUserSession(Main.sessionMode))
+                this._showDnd();
+        }, this);
         this._dndAction = global.display.grab_accelerator('XF86DoNotDisturb', Meta.KeyBindingFlags.IGNORE_AUTOREPEAT);
         if (this._dndAction !== Meta.KeyBindingAction.NONE) {
             Main.wm.allowKeybinding(Meta.external_binding_name_for_action(this._dndAction),
@@ -898,8 +909,13 @@ export class OsdFeature {
         // Fires before gnome-settings-daemon hears about the key, so before its OSD request.
         global.display.connectObject('accelerator-activated', (display, action) => {
             // Menus on the lock and login screens use popup mode too.
-            if (action === this._dndAction && action !== Meta.KeyBindingAction.NONE && isUserSession(Main.sessionMode))
-                this._toggleDnd();
+            if (action === this._dndAction && action !== Meta.KeyBindingAction.NONE) {
+                this._shortcutTime = 0;
+                if (isUserSession(Main.sessionMode))
+                    this._toggleDnd();
+            } else {
+                this._shortcutTime = GLib.get_monotonic_time();
+            }
             this._mediaKeyIcon = mediaKeyIcon(action, (keycode, control) =>
                 display.get_keybinding_action(keycode, control ? Clutter.ModifierType.CONTROL_MASK : 0));
         }, this);
@@ -938,7 +954,11 @@ export class OsdFeature {
     _toggleDnd() {
         const settings = this._notificationSettings;
         settings.set_boolean('show-banners', !settings.get_boolean('show-banners'));
-        const on = !settings.get_boolean('show-banners');
+        this._showDnd();
+    }
+
+    _showDnd() {
+        const on = !this._notificationSettings.get_boolean('show-banners');
         Main.osdWindowManager.showAll(new Gio.ThemedIcon({
             name: on ? 'notifications-disabled-symbolic' : 'preferences-system-notifications-symbolic',
         }), on ? 'Do Not Disturb Enabled' : 'Do Not Disturb Disabled');
@@ -1011,6 +1031,7 @@ export class OsdFeature {
             // allowKeybinding keeps modes by action name, and every grab gets a new name.
             delete Main.wm._allowedKeybindings[Meta.external_binding_name_for_action(this._dndAction)];
         }
+        this._notificationSettings.disconnectObject(this);
         this._notificationSettings = null;
         this._uiGroup.disconnectObject(this);
         for (const container of this._powerIcons.keys())

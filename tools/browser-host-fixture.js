@@ -2,7 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {browserHostStatus, syncBrowserHosts, uninstallBrowserHosts, watchBrowserInstalls} from '../lib/browserHost.js';
+import {browserHostStatus, syncBrowserHosts, uninstallBrowserHosts, watchBrowserInstalls, xpiVersion} from '../lib/browserHost.js';
 import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
 
 const [root, source] = ARGV;
@@ -419,13 +419,52 @@ await sync(fixtureSource);
 assert(read(override) === original + later, 'An older journal still respects an intentionally removed key');
 await uninstallBrowserHosts();
 
+const writeBytes = (path, bytes) => {
+    mkdir(file(path).get_parent().get_path());
+    GLib.file_set_contents(path, bytes);
+};
+function fakeXpi(version) {
+    const name = new TextEncoder().encode('manifest.json');
+    const body = new TextEncoder().encode(JSON.stringify({version}));
+    const local = new Uint8Array(30 + name.length + body.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint32(18, body.length, true);
+    lv.setUint32(22, body.length, true);
+    lv.setUint16(26, name.length, true);
+    local.set(name, 30);
+    local.set(body, 30 + name.length);
+    const cd = new Uint8Array(46 + name.length);
+    const cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint32(20, body.length, true);
+    cv.setUint32(24, body.length, true);
+    cv.setUint16(28, name.length, true);
+    cd.set(name, 46);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, 1, true);
+    ev.setUint16(10, 1, true);
+    ev.setUint32(12, cd.length, true);
+    ev.setUint32(16, local.length, true);
+    const out = new Uint8Array(local.length + cd.length + eocd.length);
+    out.set(local, 0);
+    out.set(cd, local.length);
+    out.set(eocd, local.length + cd.length);
+    return out;
+}
+
 detected = {arch: 'x86_64', branch: 'test-branch'};
 if (exists(`${source}/browser/andromeda-stash.xpi`))
     copy('andromeda-stash.xpi');
 else
-    write(`${fixtureSource}/browser/andromeda-stash.xpi`, 'fixture XPI');
+    writeBytes(`${fixtureSource}/browser/andromeda-stash.xpi`, fakeXpi('1.0.3'));
 {
-    const signedVersion = json(`${fixtureSource}/browser/manifest.firefox.json`).version;
+    const signedVersion = xpiVersion(GLib.Bytes.new(GLib.file_get_contents(`${fixtureSource}/browser/andromeda-stash.xpi`)[1]));
     const archive = `${branch}/andromeda-stash-${signedVersion}.xpi`;
     const foreignConfigManifest = '{"description":"foreign Firefox XDG host"}\n';
     write(sandboxConfigManifest, foreignConfigManifest);
@@ -595,7 +634,7 @@ else
     if (exists(`${source}/browser/andromeda-stash.xpi`))
         copy('andromeda-stash.xpi');
     else
-        write(`${fixtureSource}/browser/andromeda-stash.xpi`, 'fixture XPI');
+        writeBytes(`${fixtureSource}/browser/andromeda-stash.xpi`, fakeXpi('1.0.3'));
     await sync(fixtureSource);
 
     write(policy, 'invalid json\n');
@@ -610,8 +649,7 @@ else
     const versionParts = signedVersion.split('.').map(Number);
     versionParts[versionParts.length - 1]++;
     const nextVersion = versionParts.join('.');
-    const manifest = `${fixtureSource}/browser/manifest.firefox.json`;
-    write(manifest, JSON.stringify({...json(manifest), version: nextVersion}));
+    writeBytes(`${fixtureSource}/browser/andromeda-stash.xpi`, fakeXpi(nextVersion));
     write(`${branch}/andromeda-stash-99.xpi`, 'user file');
     await sync(fixtureSource);
     const merged = json(policy);

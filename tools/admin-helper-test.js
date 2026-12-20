@@ -39,6 +39,24 @@ const query = (file, metadata = entries) => {
     return info;
 };
 const adminArgv = makeAdminArgv(query);
+{
+    const helper = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_child('helper');
+    const policy = new TextDecoder().decode(helper.get_child('io.github.kentallenduke.Andromeda.policy').load_contents(null)[1]);
+    const action = policy.match(/<action id="io\.github\.kentallenduke\.Andromeda\.packages-install">([\s\S]*?)<\/action>/)?.[1];
+    assert(action?.includes('<allow_active>auth_admin</allow_active>') &&
+        action.includes('Authentication is required to install system packages that Andromeda\'s features need') &&
+        action.includes(`key="org.freedesktop.policykit.exec.path">${executable}</annotate>`) &&
+        action.includes('key="org.freedesktop.policykit.exec.argv1">packages-install</annotate>'),
+    'Package installation has its own administrator authorization');
+    assert(adminArgv(checkout, 'packages-install', 'vulkan').join('|') ===
+        ['pkexec', executable, 'packages-install', 'vulkan', '--source', checkout].join('|'),
+    'Vulkan uses the trusted packages-install action');
+    const script = new TextDecoder().decode(helper.get_child('andromeda-admin').load_contents(null)[1]);
+    assert(script.includes("'dnf': ['vulkan-loader', 'mesa-vulkan-drivers', 'libgomp']") &&
+        script.includes("'apt-get': ['libvulkan1', 'mesa-vulkan-drivers', 'libgomp1']") &&
+        script.includes("'pacman': ['vulkan-icd-loader', 'vulkan-radeon', 'vulkan-intel', 'gcc-libs']"),
+    'The package map uses the supported Vulkan packages');
+}
 const accessOptions = {available: true, admin: adminArgv};
 const ready = {installed: true, dropIn: true, helperVersion: 7, bundleInstallable: true, optionalSetupGrant: true, reason: null};
 const manual = 'Run sudo tools/install-wifi-direct.sh in the Andromeda folder';
@@ -165,7 +183,8 @@ for (const args of adminActions)
             const call = line.match(/\b(?:adminArgv|admin)\([^,]+,\s*(.*)/);
             if (!call || line.includes('.slice(1)') || /function|=>/.test(line.slice(0, call.index)))
                 continue;
-            const verbs = [...call[1].matchAll(/'([a-z-]+)'/g)].map(match => match[1]);
+            const literal = call[1].match(/^'([a-z-]+)'/);
+            const verbs = literal ? [literal[1]] : [...call[1].matchAll(/'([a-z-]+)'/g)].map(match => match[1]);
             assert(verbs.length || (/^action\b/.test(call[1]) && runs.length),
                 `Know the commands of the pkexec call in ${file.get_basename()}: ${line.trim()}`);
             for (const verb of verbs.length ? verbs : runs)
@@ -184,6 +203,7 @@ for (const args of adminActions)
     const required = 'Authentication is required to';
     const expected = {
         'setup': ['setup', `${required} set up Andromeda, including the login screen, required apps and Swoop Share Wi-Fi Direct access`],
+        'packages-install': ['packages-install', `${required} install system packages that Andromeda's features need`],
         'uninstall-session': ['uninstall', `${required} uninstall Andromeda`],
         'purge': ['purge', `${required} uninstall Andromeda`],
         'install': ['login-screen-install', `${required} show Andromeda on the login screen`],
@@ -539,7 +559,8 @@ write(home / '.config/monitors.xml', '<monitors version="2"></monitors>')
 write(paths.live / 'palette.json', 'live palette')
 write(paths.live / 'cover.jpg', 'live cover')
 assets_before, live_before = snapshot(paths.assets), snapshot(paths.live)
-for name in ('extension.js', 'prefs.js', 'stylesheet.css', 'schemas/gschemas.compiled'):
+for name in ('extension.js', 'prefs.js', 'stylesheet.css', 'schemas/gschemas.compiled',
+             'andromeda_pip.py', 'andromeda-model-server.py', 'data/model-server.json', 'lib/modelServer.js'):
     write(destination / name, '')
 write(destination / 'metadata.json', json.dumps({'uuid': 'andromeda@kent', 'shell-version': ['51'],
                                                   'settings-schema': 'org.gnome.shell.extensions.andromeda'}))

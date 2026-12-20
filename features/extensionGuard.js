@@ -619,10 +619,10 @@ export class ExtensionGuardFeature {
     _warning(uuid) {
         if (Object.hasOwn(NOTICE_EXTENSIONS, uuid))
             return 'notice';
-        if (Object.hasOwn(UNTESTED_EXTENSIONS, uuid))
-            return 'untested';
         if (this._developerMode() && isBlocked(uuid, this._settings, false) && !this._needsAuthorization(uuid))
             return 'unsupported';
+        if (Object.hasOwn(UNTESTED_EXTENSIONS, uuid))
+            return 'untested';
         return null;
     }
 

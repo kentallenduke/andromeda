@@ -24,6 +24,7 @@ import {ABOUT_ICON_PATH, APP_COLOR_ICON_DIR, SETTINGS_ICON_PATH, TIPS_ICON_NAME,
 import {ensureTipsDesktopEntry, TIPS_DESKTOP_ID} from '../lib/settingsDesktopEntry.js';
 import {EXTENSION_NAMES, LEGACY_SCRIPT_NAMES, syncDesktop, syncFilesComputer, syncQuickShare, uninstallLegacyScripts,
     installStash, refreshStash, stashInstalled, uninstallStash} from '../lib/toteScripts.js';
+import {isDriveMounted, removeGoogleDrive} from '../lib/retiredGoogleDrive.js';
 
 const under = (path, parent) => path?.startsWith(`${parent}/`);
 const temporary = GLib.canonicalize_filename(GLib.get_tmp_dir(), null);
@@ -247,6 +248,75 @@ function reset() {
 
 const worktree = `${root}/worktree`;
 makeSource(worktree);
+{
+    const home = GLib.get_home_dir();
+    const mount = `${home}/Google Drive 2`;
+    const uri = Gio.File.new_for_path(mount).get_uri();
+    const unit = `${config}/systemd/user/andromeda-drive.service`;
+    const bookmarks = `${config}/gtk-3.0/bookmarks`;
+    const userConfig = `${config}/rclone/rclone.conf`;
+    const folders = [`${config}/andromeda/drive`, `${cache}/andromeda/drive`, `${data}/andromeda/drive`];
+    const mounted = `42 30 0:55 / ${mount.replaceAll(' ', '\\040')} rw,nosuid - fuse.rclone andromeda-google-drive ro,user_id=1000\n`;
+    assert(isDriveMounted(mounted, mount) && !isDriveMounted(mounted, `${home}/Google Drive`) &&
+        !isDriveMounted(mounted.replace('andromeda-google-drive', 'gdrive:'), mount), "only Andromeda's own mount counts");
+    const prepare = () => {
+        write(unit, '# Andromeda managed: Google Drive\n[Unit]\n');
+        GLib.mkdir_with_parents(mount, 0o700);
+        const made = Gio.File.new_for_path(mount).query_info('unix::device,unix::inode', 0, null);
+        for (const folder of folders)
+            write(`${folder}/.andromeda-managed`, '# Andromeda managed: Google Drive');
+        write(`${folders[0]}/mount.json`, JSON.stringify({path: mount, created: true,
+            identity: [made.get_attribute_uint32('unix::device'), made.get_attribute_uint64('unix::inode')]}));
+        write(`${folders[0]}/rclone.conf`, 'RCLONE_ENCRYPT_V0:\n');
+        write(`${folders[1]}/vfs/file`, 'cached');
+        write(`${folders[2]}/rclone`, 'program');
+        write(userConfig, '[mine]\n');
+        write(bookmarks, `file:///srv/keep Keep\n${uri} Drive\n${uri}/Work\n${uri}0\n`);
+        settings.set_strv('files-pinned-folders', ['file:///srv/keep', uri, `${uri}/Work`]);
+    };
+    const calls = [];
+    let cleared = 0;
+    const ports = {command: async argv => { calls.push(argv.join(' ')); }, readMounts: async () => mounted,
+        clearSecret: async () => { cleared++; }};
+
+    await removeGoogleDrive(settings, ports);
+    assert(!calls.length && !cleared, 'without a version 47 setup the cleanup does nothing');
+
+    prepare();
+    await removeGoogleDrive(settings, {...ports, clearSecret: async () => { throw new Error('keyring locked'); }});
+    assert(calls.join('|') === `systemctl --user disable --now andromeda-drive.service|fusermount3 -uz ${mount}|` +
+        'systemctl --user daemon-reload', `stop, unmount, then forget the service: ${calls.join('|')}`);
+    assert(!exists(unit) && !exists(mount) && folders.every(folder => !exists(folder)), 'the whole setup is gone');
+    assert(read(bookmarks) === `file:///srv/keep Keep\n${uri}0\n` &&
+        settings.get_strv('files-pinned-folders').join() === 'file:///srv/keep', 'only the shortcuts to Drive go');
+    assert(read(userConfig) === '[mine]\n', "the user's own rclone setup stays");
+
+    prepare();
+    write(`${mount}/mine.txt`, 'keep');
+    let failed = false;
+    await removeGoogleDrive(settings, {...ports, command: async () => { throw new Error('no systemd'); }})
+        .catch(() => { failed = true; });
+    assert(failed && exists(unit) && folders.every(exists), 'a failed stop leaves everything for the next sign-in');
+    await removeGoogleDrive(settings, {...ports, readMounts: async () => ''});
+    assert(read(`${mount}/mine.txt`) === 'keep' && read(bookmarks).includes(`${uri} Drive`) && cleared === 1 &&
+        !exists(unit) && folders.every(folder => !exists(folder)), "the user's files in the folder stay, with their shortcuts");
+
+    Gio.File.new_for_path(`${mount}/mine.txt`).delete(null);
+    prepare();
+    write(`${folders[0]}/mount.json`, JSON.stringify({path: mount}));
+    await removeGoogleDrive(settings, {...ports, readMounts: async () => ''});
+    assert(exists(mount) && read(bookmarks).includes(`${uri} Drive`) && !exists(folders[0]),
+        'an empty folder the user made after disconnecting stays');
+
+    write(`${folders[2]}/mine`, 'keep');
+    write(unit, '[Unit]\nDescription=Mine\n');
+    calls.length = 0;
+    await removeGoogleDrive(settings, ports);
+    assert(!calls.length && exists(unit) && exists(`${folders[2]}/mine`), 'a unit and a folder without the marker are left alone');
+    for (const file of [unit, `${folders[2]}/mine`, folders[2], mount, userConfig, GLib.path_get_dirname(userConfig), bookmarks])
+        Gio.File.new_for_path(file).delete(null);
+    settings.reset('files-pinned-folders');
+}
 const compiled = 'schemas/gschemas.compiled';
 GLib.mkdir_with_parents(`${worktree}/schemas`, 0o700);
 Gio.File.new_for_path(`${GLib.getenv('GSETTINGS_SCHEMA_DIR')}/gschemas.compiled`)
@@ -617,6 +687,7 @@ for (const directory of [`${cache}/andromeda`, `${runtime}/andromeda`,
     ...['andromeda', 'chromeos-gnome', 'tonal'].map(theme => `${data}/sounds/${theme}`)])
     write(`${directory}/nested/state`, 'owned data');
 write(`${data}/applications/org.gnome.Andromeda.MagicPointer.Web.desktop`, 'owned desktop entry');
+write(`${data}/applications/org.gnome.Andromeda.MagicPointer.Local.desktop`, 'owned desktop entry');
 write(`${data}/applications/org.gnome.Andromeda.Settings.desktop`, 'owned settings entry');
 write(`${data}/applications/org.gnome.Andromeda.AboutComputer.desktop`, 'owned About This Computer entry');
 const servicesDir = `${data}/dbus-1/services`;
@@ -766,6 +837,7 @@ for (const path of [`${data}/andromeda`, `${data}/tote`, `${cache}/andromeda`, `
     `${GLib.get_home_dir()}/.cache/andromeda`,
     ...['andromeda', 'chromeos-gnome', 'tonal'].map(theme => `${data}/sounds/${theme}`),
     `${data}/applications/org.gnome.Andromeda.MagicPointer.Web.desktop`,
+    `${data}/applications/org.gnome.Andromeda.MagicPointer.Local.desktop`,
     `${data}/applications/org.gnome.Andromeda.Settings.desktop`,
     `${data}/applications/org.gnome.Andromeda.AboutComputer.desktop`,
     tipsEntry,
@@ -932,6 +1004,22 @@ try {
 }
 assert(!(await restoreFixture()).length && !exists(adwaitaOverlay), 'Uninstall can retry failed folder tint removals');
 print('PASS: folder tint cleanup preserves user overrides, sweeps staging files and reports partial uninstall failures');
+const retiredAssistantFile = `${data}/applications/org.gnome.Andromeda.Mira.desktop`;
+write(retiredAssistantFile, 'retired assistant launcher');
+Gio.File.prototype.delete_async = function (...args) {
+    if (this.get_path() === retiredAssistantFile)
+        throw new Error('Fixture deletion failure');
+    return deleteAsync.value.apply(this, args);
+};
+try {
+    const failures = await restoreFixture();
+    assert(failures.length === 1 && failures[0].startsWith('Retired assistant data:') &&
+        failures[0].includes('org.gnome.Andromeda.Mira.desktop') && exists(retiredAssistantFile),
+    'Uninstall reports the retired launcher it could not remove');
+} finally {
+    Object.defineProperty(Gio.File.prototype, 'delete_async', deleteAsync);
+}
+assert(!(await restoreFixture()).length && !exists(retiredAssistantFile), 'Uninstall can retry the retired assistant removal');
 phone.set_string('name', 'Computer without legacy schemas');
 const missingSchemaOps = stubs({dconfError: 'dconf could not connect to the session bus'});
 const missingSchemas = await run({settings, path: absentSource}, missingSchemaOps);
@@ -1255,6 +1343,7 @@ write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
 write(`${data}/andromeda/web-chromium/brave-origin-stable/Default/Cookies`, 'private Chromium profile');
 for (const [directory, file] of dictationPaths)
     write(`${directory}/${file}`, 'dictation data');
+write(`${data}/andromeda/.rambler-venv.lock`, 'lock');
 for (const provider of WEB_ASSISTANTS) {
     write(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`, 'owned provider entry');
     write(`${data}/andromeda/assistant-icons/${provider.id}.svg`, 'owned site icon');
@@ -1269,7 +1358,8 @@ assert(exists(extension) && read(`${data}/andromeda/clipboard/keep`) === 'state 
 assert(settings.get_int('magic-pointer-sensitivity') === 3, 'Failure erased retry settings');
 assert(!exists(`${data}/andromeda/web`) && !exists(`${data}/andromeda/web-chromium`),
     'Both private browser profiles must be removed even when the restore journal is retained');
-assert(dictationPaths.every(([directory]) => !exists(directory)), 'Dictation data is removed even on a partial uninstall');
+assert(!exists(`${data}/andromeda/.rambler-venv.lock`) && dictationPaths.every(([directory]) => !exists(directory)),
+    'Dictation data is removed even on a partial uninstall');
 assert(!exists(`${data}/andromeda/assistant-icons`) && WEB_ASSISTANTS.every(provider =>
     !exists(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`)),
 'Provider entries and site icons must be removed even when the restore journal is retained');
@@ -1870,4 +1960,41 @@ try {
     await canceledPipes.close();
 }
 print('PASS: the administrator session, direct erase, account cleanup, source retention, and finish dialog cover Rev 6');
+{
+    const fakeBin = `${root}/fake-agent-bin`;
+    const agentLog = `${root}/fake-agent-calls.log`;
+    GLib.mkdir_with_parents(fakeBin, 0o700);
+    for (const agent of ['claude', 'codex']) {
+        const script = `${fakeBin}/${agent}`;
+        write(script, `#!/usr/bin/python3
+import json, sys
+with open(${JSON.stringify(agentLog)}, 'a', encoding='utf-8') as log:
+    log.write(json.dumps([${JSON.stringify(agent)}, *sys.argv[1:]]) + '\\n')
+if sys.argv[1:] == ['plugin', 'list', '--json']:
+    print('[{"id":"andromeda-agents@andromeda"}]')
+`);
+        Gio.File.new_for_path(script).set_attribute_uint32('unix::mode', 0o755, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    }
+    const savedPath = GLib.getenv('PATH');
+    GLib.setenv('PATH', `${fakeBin}:${savedPath}`, true);
+    try {
+        write(`${data}/andromeda/agents/plugin/report.py`, '# fixture\n');
+        settings.set_boolean('addon-agents', true);
+        const failures = await restoreFixture();
+        assert(!failures.length, `Agents uninstall step failed: ${failures.join('; ')}`);
+        assert(!exists(`${data}/andromeda/agents`), 'Uninstall removes the agents plugin folder');
+        const logged = read(agentLog).trim().split('\n').map(line => JSON.parse(line));
+        assert(JSON.stringify(logged) === JSON.stringify([
+            ['claude', 'plugin', 'uninstall', 'andromeda-agents@andromeda'],
+            ['claude', 'plugin', 'marketplace', 'remove', 'andromeda'],
+            ['codex', 'plugin', 'remove', 'andromeda-agents@andromeda'],
+            ['codex', 'plugin', 'marketplace', 'remove', 'andromeda'],
+            ['codex', 'app-server'],
+        ]), `Uninstall disconnects both agents: ${JSON.stringify(logged)}`);
+    } finally {
+        GLib.setenv('PATH', savedPath, true);
+        reset();
+    }
+}
+print('PASS: uninstall disconnects Agents plugins and removes the plugin folder');
 print('All uninstall tests passed (temporary HOME/XDG directories, memory settings, stubbed D-Bus and subprocesses).');

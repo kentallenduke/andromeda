@@ -4,6 +4,10 @@ Andromeda (`andromeda@kent`) is a GNOME Shell 51 extension that recreates Google
 behaviors on GNOME. These rules apply to every agent that edits or reviews this repo.
 Specs and the per-spec workflow are in `docs/specs/README.md`.
 
+**Feature freeze (user, 2026-12-19, from v58 on).** Andromeda is feature-complete. Only bug fixes,
+performance work, polish of existing features and removals. Don't spec or build a new feature, even when
+a brief or peer asks for one: say it is a new feature under the freeze and wait for the user to lift it.
+
 ## Implementer agents
 - Never change git state or run `gsettings`, `tools/probe/*` or nested shells. The manager handles them.
 - Match surrounding code. Skip `?.`, `??` and `??=` on fields always set in the constructor
@@ -70,6 +74,14 @@ Which findings get fixed (user, 2026-12-15; replaces fixing every finding in the
 - Quick check after a change, before anything slower: `tools/run-unit-tests.sh && tools/lint.sh`
   (plus `glib-compile-schemas --strict --dry-run schemas/` when schemas change). Read the pass/fail,
   not the whole log.
+- New unit tests import pure `lib/` modules for real. Don't write new tests that cut methods out of
+  feature source and rebuild them with `new Function(...)`, or that assert on source text: they break
+  on every refactor. Put new logic in a `lib/` module and test that, and check feature behavior with a
+  probe step. When an existing extraction test breaks and a probe step covers the same behavior,
+  delete the test instead of repairing it.
+- v58 removed 21 fake-actor layout/motion extraction tests (taskbar, desks, window tiling, drawer, overview,
+  media, OSD and more). They are kept at the tag `unit-tests-v57`: `git show unit-tests-v57:tools/<name>-test.js`
+  lists the scenarios a fix in that area should re-check with a probe step.
 - `/tmp` is RAM. Never create per-run npm or ESLint caches there. `tools/lint.sh` uses a shared
   on-disk cache. Tests must delete their temporary directories even on failure.
 - `tools/probe/runprobe.sh <outdir>` runs the extension in a headless shell (needs D-Bus, so
@@ -83,6 +95,8 @@ Which findings get fixed (user, 2026-12-15; replaces fixing every finding in the
   (`trackFullscreen: true`, or `monitor.inFullscreen` + `in-fullscreen-changed`), so games keep Mutter's direct scanout.
   Hold `global.compositor.disable_unredirect()` only while something transient shows, always paired with
   `enable_unredirect()` (also in disable()/destroy), and never force a software cursor.
+  Spec 147 section 5 allows the desktop-control light to stay over fullscreen. Hold unredirect while
+  the light is visible over a fullscreen window or while the four-second floating pill is visible.
 
 **Probing a change.** Run `tools/probe/select.sh <base> --run` for each change. Add new probe steps
 and feature files to `tools/probe/coverage.json`. Run full sweeps only through

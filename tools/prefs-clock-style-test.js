@@ -141,7 +141,7 @@ try {
     settings.set_boolean('lock-screen-enabled', true);
     assert(clock.sensitive, 'Clock becomes sensitive with the lock screen on');
 
-    const [style, {child: faces}, color, {child: colorControls}, {child: size}, large, small] = clock.children;
+    const [style, {child: faces}, color, {child: colorControls}] = clock.children;
     const [chips, tone] = colorControls.children;
     assert(style.title === 'Clock style' && faces.homogeneous && faces.selection_mode === Gtk.SelectionMode.SINGLE &&
         faces.min_children_per_line === 2 && faces.max_children_per_line === 5 &&
@@ -196,15 +196,6 @@ try {
     settings.disconnect(countTone);
     settings.set_string('lock-clock-color', 'auto');
     assert(!tone.visible && chips.children[0].child.active, 'external Automatic selection hides the slider again');
-
-    assert(size.label === 'Size' && large.title === 'Large' &&
-        large.subtitle === 'Big clock in the middle of the screen, beside notifications when there are any' &&
-        small.title === 'Small' && small.subtitle === 'Small clock at the top left' &&
-        large.activatable_widget.active, 'size rows show the specified labels and default to Large');
-    small.activatable_widget.active = true;
-    assert(settings.get_string('lock-clock-size') === 'small' && !large.activatable_widget.active, 'Small writes the size key');
-    settings.set_string('lock-clock-size', 'large');
-    assert(large.activatable_widget.active && !small.activatable_widget.active, 'size changes round-trip to the radio group');
     pages.destroy();
     settings.set_string('lock-clock-face', 'analog');
     assert(faces.get_selected_children()[0].name === 'thin', 'closing the page disconnects settings listeners');
@@ -221,7 +212,7 @@ const parse = data => parseShellManifest(new TextEncoder().encode(JSON.stringify
 assert(parse(valid)?.seed === valid.seed && !parse({...valid, variant: 'light'}) &&
     !parse({...valid, seed: -1}) && !parse({...valid, dots: ['unrelated.svg']}), 'automatic uses the shared shell manifest validation');
 assert(typeof Adw.StyleManager.prototype.get_accent_color_rgba === 'function', 'Adwaita exposes the current accent fallback');
-print('PASS: Lock & Login clock faces, colors, tone release, size, sensitivity and manifest parsing');
+print('PASS: Lock & Login clock faces, colors, tone release, sensitivity and manifest parsing');
 
 const fontMap = PangoCairo.FontMap.new();
 const bundledFonts = ensureClockFonts(root.get_path(), fontMap);

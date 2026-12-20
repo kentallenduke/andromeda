@@ -27,9 +27,12 @@ extension_dir = datadir / 'gnome-shell/extensions/andromeda@kent'
 helper_dir = libexecdir / 'andromeda'
 wifi_direct_dir = '/usr/libexec/andromeda'
 
-foreach rambler_file : ['andromeda-rambler.py', 'rambler_cleanup.py', 'data/rambler-requirements.txt']
-  if not fs.is_file(rambler_file)
-    error('Missing Dictation runtime file: ' + rambler_file)
+foreach runtime_file : ['andromeda-rambler.py', 'rambler_cleanup.py', 'andromeda_pip.py', 'data/rambler-requirements.txt',
+                        'andromeda-model-server.py', 'data/model-server.json', 'lib/modelServer.js',
+                        'magic-pointer-local.js', 'local-answer/answer.js', 'local-answer/view.js',
+                        'local-answer/style.js', 'local-answer/inputPrivacy.js']
+  if not fs.is_file(runtime_file)
+    error('Missing runtime file: ' + runtime_file)
   endif
 endforeach
 

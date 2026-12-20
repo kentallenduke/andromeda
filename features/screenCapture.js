@@ -1,6 +1,7 @@
 import Atk from 'gi://Atk';
 import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -15,6 +16,9 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {holdStable, isDisposed, stableTree} from '../lib/a11y.js';
 import {appMenuIcon} from '../lib/appIconMenu.js';
+import {drawMarks} from '../lib/captureMarkup.js';
+import {MARKUP_WIDTH, addMarkupPenPoint, appendMarkupChunks, clampMarkupPoint, keepMarkupMark,
+    markupContains, markupPenTail, markupRectangles, markupSegments} from '../lib/markupGeometry.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {AnimationClock, easeActor, motionTime} from '../lib/motion.js';
 import {spring} from '../lib/spring.js';
@@ -25,8 +29,19 @@ import {assembleOcrText, captureWorkArea, clampPosition, collisionOpacity, neare
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {dimWhenInsensitive} from '../lib/insensitiveOpacity.js';
 import {usesStaticColors, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {withCoveredCorners} from '../lib/windowCorners.js';
 
 const owners = new WeakMap();
+const MARKUP_TOOLS = [
+    ['pen', 'Pen', 'document-edit-symbolic', Clutter.KEY_p],
+    ['arrow', 'Arrow', 'andromeda-markup-arrow-symbolic', Clutter.KEY_a],
+    ['box', 'Box', 'andromeda-markup-box-symbolic', Clutter.KEY_b],
+    ['redact', 'Redact', 'andromeda-markup-redact-symbolic', Clutter.KEY_r],
+];
+const MARKUP_COLORS = [['Red', '#e53935'], ['Yellow', '#fdd835'], ['Blue', '#1e88e5'], ['White', '#ffffff']];
+const KEY_MODIFIERS = Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.CONTROL_MASK |
+    Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK |
+    Clutter.ModifierType.HYPER_MASK | Clutter.ModifierType.META_MASK;
 const animations = () => St.Settings.get().enable_animations &&
     St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE;
 const scale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -51,8 +66,8 @@ function content(glyph, text) {
     box.add_child(new St.Label({text, y_align: Clutter.ActorAlign.CENTER}));
     return box;
 }
-function button(name, text, action, style = 'andromeda-capture-icon-button') {
-    const actor = new St.Button({style_class: style, child: icon(name, 24),
+function button(name, text, action, style = 'andromeda-capture-icon-button', iconSize = 24) {
+    const actor = new St.Button({style_class: style, child: icon(name, iconSize),
         accessible_name: text, can_focus: true, reactive: true, track_hover: true,
         x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
     actor.connect('clicked', action);
@@ -238,7 +253,14 @@ export class ScreenCaptureFeature {
         this._textLayer = null;
         this._textLater = 0;
         this._textAnchor = this._textFocus = -1;
-        this._textToolbarFaded = false;
+        this._captureToolbarFaded = false;
+        this._markup = this._markupClosing = false;
+        this._markupTool = 'arrow';
+        this._markupColor = 0;
+        this._markupGroups = new Map();
+        this._markupTarget = this._markupStroke = this._markupLayer = null;
+        this._markupLater = 0;
+        this._drawMarkup = drawMarks;
         this._resultCancellable = new Gio.Cancellable();
         this._ui = Main.screenshotUI;
         this._sources = new Set();
@@ -271,6 +293,7 @@ export class ScreenCaptureFeature {
         this._later = 0;
         this._glintPending = false;
         this._ui.connectObject('closed', () => {
+            this._resetMarkupSession();
             // Glint captures the stage, so it opens only once this UI is hidden.
             if (this._glintPending) {
                 this._glintPending = false;
@@ -365,6 +388,7 @@ export class ScreenCaptureFeature {
             }
             if (this._ui === actor) {
                 this._resetTextSession(false);
+                this._resetMarkupSession(false);
                 this._ui = null;
             }
         }, this);
@@ -477,7 +501,6 @@ export class ScreenCaptureFeature {
             this._buttons.set('text', this._textButton);
             this._textButton.connectObject('clicked', () => this._setTextMode(!this._textMode), this);
             this._tooltip(this._textButton);
-            ui.connectObject('key-press-event', (_actor, event) => this._onTextKeyPress(event), this._textButton);
             ui._shotButton.connectObject('clicked', () => this._setTextMode(false), this);
             ui._castButton.connectObject('clicked', () => this._setTextMode(false),
                 'notify::checked', () => {
@@ -504,6 +527,14 @@ export class ScreenCaptureFeature {
         this._replaceChild(ui._captureButton, content(icon('camera-photo-symbolic'), 'Take screenshot of selected area'));
         this._shutterIcon = ui._captureButton.child.get_first_child();
         this._shutterLabel = ui._captureButton.child.get_last_child();
+        this._prepareMarkup();
+        for (const actor of [ui._captureButton, this._markupButton]) {
+            const syncSize = () => {
+                if (actor.mapped)
+                    this._queueSync();
+            };
+            actor.connectObject('notify::mapped', syncSize, 'notify::width', syncSize, 'notify::height', syncSize, this);
+        }
         this._remember(ui._panel);
         ui._panel.hide();
         this._menu = new CaptureSettings(ui._showPointerButton);
@@ -548,26 +579,29 @@ export class ScreenCaptureFeature {
         });
         // stock: ui/screenshot.js ScreenshotUI
         this._patch(ui, 'open', function (original, ...args) {
+            if (this._openingCoroutineInProgress || this._screencastInProgress ||
+                (args[0] === 1 && !this._screencastSupported))
+                return original.apply(this, args);
             const generation = feature._generation;
             // Reopened during the closing fade: "closed" never came.
             feature._glintPending = false;
+            feature._resetMarkupSession();
+            feature._markupClosing = false;
             feature._resetTextSession();
             feature._releaseNotification(feature._pendingShelf);
             feature._pendingShelf = feature._saving = null;
             feature._shelf?.dispose();
             // The stage snapshot below would include a message still on screen.
             feature._snackbar?.destroy();
-            if (!this._openingCoroutineInProgress && !this._screencastInProgress &&
-                !(args[0] === 1 && !this._screencastSupported))
-                feature._drag = 'none';
+            feature._drag = 'none';
             // capture() constructs the stock window content synchronously, before
             // screenshot_stage_to_content() has painted newly mapped windows.
             const actors = this.visible || this._openingCoroutineInProgress ? null : global.get_window_actors();
             const userActors = actors?.filter(actor => !isHiddenPlayerWindow(actor.metaWindow));
             const sources = userActors ? feature._windowSources(userActors) : null;
+            const open = () => withCoveredCorners(() => original.apply(this, args));
             const result = actors && userActors.length < actors.length
-                ? feature._openWithWindowActors(userActors, () => original.apply(this, args))
-                : original.apply(this, args);
+                ? feature._openWithWindowActors(userActors, open) : open();
             Promise.resolve(result).then(() => {
                 if (feature._enabled && feature._generation === generation && feature._ui === this &&
                     !isDisposed(this) && this.visible) {
@@ -578,10 +612,13 @@ export class ScreenCaptureFeature {
                             continue;
                         feature._windowSignals.add(win);
                         win.connectObject('notify::checked', () => feature._queueSync(),
+                            'notify::mapped', () => feature._queueSync(),
                             'notify::allocation', () => feature._queueSync(),
                             'destroy', () => {
                                 win.disconnectObject(feature);
                                 feature._windowSignals.delete(win);
+                                feature._dropMarkupTarget(win);
+                                feature._queueSync();
                             }, feature);
                     }
                     feature._queueSync();
@@ -599,6 +636,10 @@ export class ScreenCaptureFeature {
             // Stock closes at once for a session or display change: not a moment for Glint.
             if (instantly)
                 feature._glintPending = false;
+            feature._markupClosing = true;
+            feature._dismissMarkupGrab();
+            if (feature._markup)
+                feature._toolbarViewport.remove_transition('opacity');
             feature._resetTextSession();
             feature._menuOpen(false);
             feature._hideTooltips();
@@ -619,11 +660,22 @@ export class ScreenCaptureFeature {
         });
         // stock: ui/screenshot.js ScreenshotUI
         this._patch(ui, '_onCaptureButtonClicked', function (original, ...args) {
+            if (feature._markupClosing || feature._markupStroke)
+                return Promise.resolve();
             return feature._textMode && feature._textAvailable()
                 ? feature._captureText() : original.apply(this, args);
         });
         this._compositeToStream = this._patch(Shell.Screenshot, 'composite_to_stream', function (original, ...args) {
-            const cleanup = feature._trackScreenshotStream(args.at(-1), feature._captureSave);
+            const saving = feature._captureSave;
+            if (saving?.markup) {
+                try {
+                    args[0] = feature._drawMarkup(args[0], saving.markup);
+                } catch (error) {
+                    Main.notifyError('Screenshot not saved', 'The markup could not be added to it.');
+                    throw error;
+                }
+            }
+            const cleanup = feature._trackScreenshotStream(args.at(-1), saving);
             try {
                 return original.apply(this, args).catch(error => {
                     cleanup?.();
@@ -677,12 +729,22 @@ export class ScreenCaptureFeature {
             this._drag = 'none';
             this._queueSync();
         }, this);
+        ui.connectObject('key-press-event', (_actor, event) => this._onCaptureKeyPress(event), this);
+        ui._castButton.connectObject('notify::checked', () => {
+            if (ui._castButton.checked)
+                this._setMarkup(false);
+        }, this);
         this._eventFilter = Clutter.Event.add_filter(null, event => {
             if (!this._enabled || !ui.visible)
                 return Clutter.EVENT_PROPAGATE;
+            // Let releases through, or a button pressed before the fade stays pressed.
+            if (this._markupClosing && (this._markup || this._markupGroups.size) &&
+                [Clutter.EventType.KEY_PRESS, Clutter.EventType.BUTTON_PRESS, Clutter.EventType.MOTION,
+                    Clutter.EventType.SCROLL, Clutter.EventType.TOUCH_BEGIN, Clutter.EventType.TOUCH_UPDATE].includes(event.type()))
+                return Clutter.EVENT_STOP;
             // Run before stock's binding pool and modal Escape controller.
             if (event.type() === Clutter.EventType.KEY_PRESS &&
-                this._onTextKeyPress(event) === Clutter.EVENT_STOP)
+                this._onCaptureKeyPress(event) === Clutter.EVENT_STOP)
                 return Clutter.EVENT_STOP;
             if (!this._menu.visible)
                 return Clutter.EVENT_PROPAGATE;
@@ -702,6 +764,7 @@ export class ScreenCaptureFeature {
         });
         this._watchScreenSelectors();
         Main.layoutManager.connectObject('monitors-changed', () => {
+            this._resetMarkupSession();
             this._resetTextSession();
             this._watchScreenSelectors();
             this._shelf?.dispose();
@@ -784,7 +847,7 @@ export class ScreenCaptureFeature {
             hide();
             if (!alive || !this._enabled || this._generation !== generation || this._ui !== ui ||
                 isDisposed(actor) || isDisposed(ui) || !actor.hover || !actor.visible || !actor.reactive || this._menu?.visible ||
-                !ui.visible || this._drag !== 'none')
+                !ui.visible || this._markupStroke || this._markupClosing || this._drag !== 'none')
                 return;
             this._hideTooltips();
             this._tooltipActor = actor;
@@ -793,7 +856,7 @@ export class ScreenCaptureFeature {
                 source = 0;
                 if (!alive || !this._enabled || this._generation !== generation || this._ui !== ui ||
                     isDisposed(actor) || isDisposed(ui) || isDisposed(label) || isDisposed(this._toolbarViewport) ||
-                    !actor.hover || !actor.reactive || !actor.visible || this._tooltipActor !== actor)
+                    !actor.hover || !actor.reactive || !actor.visible || this._markupStroke || this._tooltipActor !== actor)
                     return GLib.SOURCE_REMOVE;
                 label.text = actor.accessible_name ?? '';
                 const [x, y] = actor.get_transformed_position();
@@ -869,8 +932,7 @@ export class ScreenCaptureFeature {
         }
         let rect;
         if (ui._windowButton.checked) {
-            const win = ui._windowSelectors.flatMap(selector => selector.windows()).find(actor => actor.checked);
-            rect = win?.boundingBox;
+            rect = this._selectedWindow()?.boundingBox;
         } else {
             const [x, y, width, height] = ui._areaSelector.getGeometry();
             rect = {x, y, width, height};
@@ -878,6 +940,11 @@ export class ScreenCaptureFeature {
         return rect ? Main.layoutManager.monitors.findIndex(m => rect.x + rect.width / 2 >= m.x &&
             rect.x + rect.width / 2 < m.x + m.width && rect.y + rect.height / 2 >= m.y &&
             rect.y + rect.height / 2 < m.y + m.height) : Main.layoutManager.primaryIndex;
+    }
+
+    _selectedWindow(ui = this._ui) {
+        return ui._windowSelectors.flatMap(selector => selector.windows())
+            .find(win => !isDisposed(win) && win.checked) ?? null;
     }
 
     _watchScreenSelectors() {
@@ -944,7 +1011,7 @@ export class ScreenCaptureFeature {
                     const bufferScale = actor.get_resource_scale();
                     let captured = null;
                     try {
-                        captured = actor.paint_to_content(null);
+                        captured = withCoveredCorners(() => actor.paint_to_content(null));
                     } catch (error) {
                         console.warn(`Andromeda capture: window snapshot retry failed: ${error.message}`);
                     }
@@ -999,8 +1066,434 @@ export class ScreenCaptureFeature {
         return captureWorkArea(Main.layoutManager, index);
     }
 
+    _prepareMarkup() {
+        this._markupButton = new St.Button({style_class: 'andromeda-capture-toggle markup',
+            child: content(icon('document-edit-symbolic'), 'Markup'), accessible_name: 'Markup',
+            can_focus: true, track_hover: true, visible: false});
+        this._layer.add_child(this._markupButton);
+        this._markupButton.connectObject('clicked', () => {
+            this._setMarkup(true, this._markupButton.has_key_focus());
+        }, this);
+        this._tooltip(this._markupButton);
+        this._markupBack = button('andromeda-markup-back-symbolic', 'Back to capture modes',
+            () => this._setMarkup(false));
+        this._tooltip(this._markupBack);
+        this._markupTools = inert(new St.BoxLayout({style_class: 'andromeda-capture-group markup-tools'}));
+        this._markupToolButtons = new Map(MARKUP_TOOLS.map(([tool, name, glyph]) => {
+            const actor = new St.Button({style_class: 'andromeda-capture-toggle', child: icon(glyph),
+                accessible_name: name, can_focus: true, track_hover: true,
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+            actor.connectObject('clicked', () => this._selectMarkupTool(tool), this);
+            this._markupTools.add_child(actor);
+            this._tooltip(actor);
+            return [tool, actor];
+        }));
+        this._markupColors = inert(new St.BoxLayout({style_class: 'andromeda-capture-markup-colors'}));
+        this._markupColorButtons = MARKUP_COLORS.map(([name, hex], i) => {
+            const dot = new St.Widget({style_class: 'andromeda-capture-markup-dot',
+                style: `background-color: ${hex};`, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+            const ring = new St.Bin({style_class: 'andromeda-capture-markup-ring', child: dot,
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+            const actor = new St.Button({style_class: 'andromeda-capture-markup-color', child: ring,
+                accessible_name: name, can_focus: true, track_hover: true, y_align: Clutter.ActorAlign.CENTER});
+            dimWhenInsensitive(actor, 0.38);
+            actor.connectObject('clicked', () => {
+                this._markupColor = i;
+                this._syncMarkupControls();
+            }, this);
+            this._markupColors.add_child(actor);
+            this._tooltip(actor);
+            return actor;
+        });
+        this._markupUndo = button('edit-undo-symbolic', 'Undo', () => this._undoMarkup(),
+            'andromeda-capture-icon-button markup-undo', 20);
+        dimWhenInsensitive(this._markupUndo, 0.38);
+        this._tooltip(this._markupUndo);
+        this._markupBar = [this._markupBack, this._markupTools, this._markupColors, this._markupUndo];
+        for (const actor of this._markupBar) {
+            actor.hide();
+            this._toolbar.insert_child_at_index(actor, this._toolbar.get_children().indexOf(this._glintGroup));
+        }
+        this._syncMarkupControls();
+    }
+
+    _canMarkup() {
+        return this._ui._shotButton.checked && !this._textMode && this._drag === 'none';
+    }
+
+    _syncCaptureModes() {
+        const ui = this._ui;
+        this._settingsButton.visible = ui._closeButton.visible = !this._markup;
+        this._regionGroup.visible = !this._textMode && !this._markup;
+        this._typeGroup.visible = !this._markup && (ui._castButton.visible || this._textAvailable());
+        // Glint is unavailable for an app's screenshot request and over fullscreen.
+        this._glintGroup.visible = !this._markup && this._extension._features.has('magic-pointer') &&
+            ui._currentMode !== 2 && !Main.layoutManager.primaryMonitor?.inFullscreen;
+        for (const actor of this._markupBar)
+            actor.visible = this._markup;
+    }
+
+    _setMarkup(active, focusTool = false) {
+        if (active === this._markup || this._markupClosing || active && !this._markupButton.visible)
+            return;
+        const focus = global.stage.get_key_focus();
+        const restoreFocus = !active && focus && this._toolbar.contains(focus);
+        this._markup = active;
+        this._cancelAnimation(this._toolbarViewport);
+        this._toolbarViewport.remove_transition('opacity');
+        this._toolbarViewport.set({scale_x: 1, scale_y: 1, translation_y: 0});
+        this._toolbarViewport.opacity = 255;
+        this._captureToolbarFaded = false;
+        this._toolbar.remove_transition('opacity');
+        this._toolbar.opacity = 255;
+        this._menuOpen(false);
+        this._hideTooltips();
+        if (active) {
+            this._markupButton.hide();
+            this._pill.hide();
+            this._createMarkupLayer();
+        } else {
+            this._finishMarkupStroke(false);
+            this._markupButton.visible = this._canMarkup();
+        }
+        this._syncCaptureModes();
+        this._placeCaptureButton(active);
+        if (active) {
+            this._syncMarkupLayer(this._ui._windowButton.checked ? this._selectedWindow() : null);
+        } else {
+            this._markupLayer.reactive = false;
+            this._markupLayer.set_cursor_type(Clutter.CursorType.DEFAULT);
+            if (!this._ui._shotButton.checked)
+                this._markupLayer.hide();
+            this._markupLayer.queue_relayout();
+        }
+        if (active && focusTool)
+            this._markupToolButtons.get(this._markupTool).grab_key_focus();
+        else if (restoreFocus && this._markupButton.visible)
+            this._markupButton.grab_key_focus();
+        this._queueSync();
+    }
+
+    _selectMarkupTool(tool) {
+        this._markupTool = tool;
+        this._syncMarkupControls();
+    }
+
+    _syncMarkupControls() {
+        const selected = this._markupToolButtons.get(this._markupTool);
+        for (const actor of this._markupToolButtons.values()) {
+            actor.toggle_mode = actor !== selected;
+            actor.checked = actor === selected;
+        }
+        const colorsEnabled = this._markupTool !== 'redact';
+        const undoEnabled = !!this._markupGroups.get(this._markupTarget)?.marks.length;
+        if (this._markup && (!undoEnabled && this._markupUndo.has_key_focus() ||
+            !colorsEnabled && this._markupColorButtons.some(actor => actor.has_key_focus())))
+            selected.grab_key_focus();
+        this._markupColorButtons.forEach((actor, i) => {
+            actor.toggle_mode = i !== this._markupColor;
+            actor.checked = i === this._markupColor;
+            actor.reactive = actor.can_focus = colorsEnabled;
+        });
+        this._markupUndo.reactive = this._markupUndo.can_focus = undoEnabled;
+    }
+
+    _createMarkupLayer() {
+        if (this._markupLayer)
+            return;
+        const ui = this._ui;
+        const layer = inert(new St.Widget({layout_manager: new Clutter.FixedLayout(),
+            x_expand: true, y_expand: true}));
+        layer.add_constraint(new Clutter.BindConstraint({source: ui, coordinate: Clutter.BindCoordinate.ALL}));
+        ui.insert_child_below(layer, this._layer);
+        this._markupLayer = layer;
+        this._markupInk = new Clutter.Actor({layout_manager: new Clutter.FixedLayout()});
+        this._markupInk.add_constraint(new Clutter.BindConstraint({source: layer, coordinate: Clutter.BindCoordinate.SIZE}));
+        layer.add_child(this._markupInk);
+        const onInput = (_actor, event) => this._onMarkupInput(event);
+        layer.connectObject('button-press-event', onInput, 'motion-event', onInput,
+            'button-release-event', onInput, 'touch-event', onInput,
+            'enter-event', (_actor, event) => {
+                this._markupCursor(event.get_coords());
+                return Clutter.EVENT_PROPAGATE;
+            }, 'leave-event', () => {
+                layer.set_cursor_type(Clutter.CursorType.DEFAULT);
+                return Clutter.EVENT_PROPAGATE;
+            }, this);
+    }
+
+    _markupRegion(target) {
+        const ui = this._ui;
+        let x, y, width, height;
+        if (ui._windowButton.checked) {
+            if (!target)
+                return null;
+            const actor = target.child.get_first_child();
+            if (!actor.has_allocation())
+                return null;
+            [x, y] = actor.get_transformed_position();
+            [width, height] = actor.get_transformed_size();
+        } else {
+            [x, y, width, height] = ui._getSelectedGeometry(false);
+        }
+        return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0 ? {x, y, width, height} : null;
+    }
+
+    _syncMarkupLayer(target) {
+        if (!this._markupLayer || this._markupClosing)
+            return;
+        const showMarks = this._ui._shotButton.checked && !this._textMode;
+        const region = showMarks ? this._markupRegion(target) : null;
+        if (showMarks && target && !region)
+            return;
+        if (this._markup && (!region || this._markupTarget !== target && this._markupStroke))
+            this._finishMarkupStroke(false);
+        if (this._markup && !region) {
+            this._setMarkup(false);
+            return;
+        }
+        this._markupTarget = target;
+        this._markupLayer.visible = !!region && (this._markup || this._markupGroups.has(target));
+        if (this._markupLayer.reactive !== this._markup) {
+            this._markupLayer.reactive = this._markup;
+            this._markupLayer.queue_relayout();
+        }
+        if (region)
+            this._markupInk.set_clip(region.x, region.y, region.width, region.height);
+        for (const [key, group] of this._markupGroups)
+            group.actor.visible = key === target;
+        this._markupCursor(global.get_pointer());
+        this._syncMarkupControls();
+    }
+
+    _markupCursor(point) {
+        const region = this._markup && this._markupRegion(this._markupTarget);
+        this._markupLayer.set_cursor_type(region && markupContains(region, point)
+            ? Clutter.CursorType.CROSSHAIR : Clutter.CursorType.DEFAULT);
+    }
+
+    _onMarkupInput(event) {
+        if (!this._markup || this._markupClosing)
+            return Clutter.EVENT_STOP;
+        const E = Clutter.EventType, type = event.type();
+        const touch = [E.TOUCH_BEGIN, E.TOUCH_UPDATE, E.TOUCH_END, E.TOUCH_CANCEL].includes(type);
+        const slot = touch ? event.get_event_sequence().get_slot() : null;
+        const device = event.get_source_device();
+        const point = event.get_coords();
+        const stroke = this._markupStroke;
+        if (type === E.MOTION)
+            this._markupCursor(point);
+        if (type === E.BUTTON_PRESS || type === E.TOUCH_BEGIN) {
+            if (!stroke && (touch || event.get_button() === 1)) {
+                const region = this._markupRegion(this._markupTarget);
+                if (region && markupContains(region, point)) {
+                    this._ui.grab_key_focus();
+                    this._beginMarkupStroke(point, region, device, slot);
+                }
+            }
+        } else if (stroke && type === E.BUTTON_RELEASE) {
+            if (stroke.slot === null && event.get_button() === 1) {
+                if (device === stroke.device)
+                    this._updateMarkupStroke(point);
+                this._finishMarkupStroke(true);
+            }
+        } else if (stroke && slot === stroke.slot && device === stroke.device) {
+            if (type === E.TOUCH_CANCEL) {
+                this._finishMarkupStroke(false);
+            } else {
+                this._updateMarkupStroke(point);
+                if (type === E.TOUCH_END)
+                    this._finishMarkupStroke(true);
+            }
+        }
+        return Clutter.EVENT_STOP;
+    }
+
+    _beginMarkupStroke(point, region, device, slot) {
+        const tool = this._markupTool, target = this._markupTarget;
+        const color = tool === 'redact' ? [0, 0, 0]
+            : MARKUP_COLORS[this._markupColor][1].slice(1).match(/../g).map(hex => parseInt(hex, 16) / 255);
+        const mark = {tool, color, points: tool === 'pen' ? [point] : [point, point], target};
+        let group = this._markupGroups.get(target);
+        if (!group) {
+            group = {actor: new Clutter.Actor({layout_manager: new Clutter.FixedLayout()}), marks: []};
+            this._markupInk.add_child(group.actor);
+            this._markupGroups.set(target, group);
+        }
+        const actor = new Clutter.Actor({layout_manager: new Clutter.FixedLayout()});
+        group.actor.add_child(actor);
+        this._markupStroke = {mark, actor, region, device, slot, grab: global.stage.grab(this._markupLayer),
+            chunks: [], canvases: [], dirty: 0};
+        this._hideTooltips();
+        this._paintMarkupStroke();
+        this._fadeCaptureToolbar({x: point[0], y: point[1]});
+    }
+
+    _updateMarkupStroke(point) {
+        const stroke = this._markupStroke, {mark} = stroke;
+        const [x, y] = point;
+        this._fadeCaptureToolbar({x, y});
+        point = clampMarkupPoint(stroke.region, point);
+        if (mark.tool === 'pen') {
+            const segments = addMarkupPenPoint(mark.points, point);
+            if (!segments)
+                return;
+            stroke.dirty = Math.min(stroke.dirty, Math.max(0, stroke.chunks.length - 1));
+            appendMarkupChunks(stroke.chunks, segments);
+        } else {
+            mark.points[1] = point;
+        }
+        if (!this._markupLater) {
+            this._markupLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                this._markupLater = 0;
+                this._paintMarkupStroke();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    _paintMarkupStroke() {
+        const {mark, actor, chunks, canvases, dirty} = this._markupStroke;
+        if (mark.tool === 'redact' || mark.tool === 'box') {
+            const strips = actor.get_children();
+            markupRectangles(mark.tool, ...mark.points).forEach(([x, y, right, bottom], i) => {
+                let strip = strips[i];
+                if (!strip) {
+                    const background_color = new Cogl.Color();
+                    background_color.init_from_4f(...mark.color, 1);
+                    strip = new Clutter.Actor({background_color});
+                    actor.add_child(strip);
+                }
+                strip.set_position(x, y);
+                strip.set_size(right - x, bottom - y);
+            });
+            return;
+        }
+
+        const last = chunks.at(-1);
+        const tail = last ? [{...last, segments: [...last.segments]}] : [];
+        appendMarkupChunks(tail, mark.tool === 'pen' ? markupPenTail(mark.points) : markupSegments(mark));
+        const changed = chunks.slice(dirty, -1).concat(tail);
+        changed.forEach((chunk, i) => {
+            const index = dirty + i;
+            let canvas = canvases[index];
+            if (!canvas) {
+                canvas = new St.DrawingArea();
+                canvas.connect('repaint', () => this._repaintMarkupLine(canvas, mark.color));
+                actor.add_child(canvas);
+                canvases.push(canvas);
+            }
+            canvas._chunk = chunk;
+            canvas.set_position(chunk.left, chunk.top);
+            canvas.set_size(chunk.right - chunk.left, chunk.bottom - chunk.top);
+            canvas.queue_repaint();
+        });
+        for (const canvas of canvases.splice(dirty + changed.length))
+            canvas.destroy();
+        this._markupStroke.dirty = Math.max(0, chunks.length - 1);
+    }
+
+    _repaintMarkupLine(canvas, color) {
+        const {left, top, segments} = canvas._chunk;
+        const cr = canvas.get_context();
+        cr.setSourceRGB(...color);
+        cr.translate(-left, -top);
+        cr.setLineWidth(MARKUP_WIDTH);
+        cr.setLineCap(Cairo.LineCap.ROUND);
+        cr.setLineJoin(Cairo.LineJoin.ROUND);
+        let previous = null;
+        for (const [a, b] of segments) {
+            if (!previous || previous[0] !== a[0] || previous[1] !== a[1])
+                cr.moveTo(...a);
+            cr.lineTo(...b);
+            previous = b;
+        }
+        cr.stroke();
+        cr.$dispose();
+    }
+
+    _dismissMarkupGrab() {
+        if (this._markupStroke?.grab) {
+            this._markupStroke.grab.dismiss();
+            this._markupStroke.grab = null;
+        }
+        if (this._markupLater) {
+            global.compositor.get_laters().remove(this._markupLater);
+            this._markupLater = 0;
+        }
+    }
+
+    _finishMarkupStroke(commit) {
+        const stroke = this._markupStroke;
+        if (!stroke)
+            return;
+        const needsPaint = !!this._markupLater;
+        this._dismissMarkupGrab();
+        const {mark, actor} = stroke;
+        const group = this._markupGroups.get(mark.target);
+        if (commit && keepMarkupMark(mark)) {
+            if (needsPaint)
+                this._paintMarkupStroke();
+            group.marks.push({mark, actor});
+        } else {
+            actor.destroy();
+            if (!group.marks.length) {
+                group.actor.destroy();
+                this._markupGroups.delete(mark.target);
+            }
+        }
+        this._markupStroke = null;
+        this._fadeCaptureToolbar(null);
+        this._syncMarkupControls();
+    }
+
+    _undoMarkup() {
+        if (this._markupClosing)
+            return;
+        const group = this._markupGroups.get(this._markupTarget);
+        const removed = group?.marks.pop();
+        if (removed) {
+            removed.actor.destroy();
+            if (!group.marks.length) {
+                group.actor.destroy();
+                this._markupGroups.delete(this._markupTarget);
+            }
+        }
+        this._syncMarkupControls();
+    }
+
+    _dropMarkupTarget(target) {
+        if (this._markupClosing)
+            return;
+        const group = this._markupGroups.get(target);
+        if (this._markup && (this._markupTarget === target || group))
+            this._setMarkup(false);
+        if (this._markupGroups.has(target)) {
+            group.actor.destroy();
+            this._markupGroups.delete(target);
+        }
+    }
+
+    _resetMarkupSession(restore = true) {
+        this._dismissMarkupGrab();
+        this._markupStroke = this._markupTarget = null;
+        this._markupGroups.clear();
+        if (this._markup && restore) {
+            this._placeCaptureButton(false);
+            this._toolbarViewport.remove_transition('opacity');
+            this._toolbarViewport.opacity = 255;
+            this._captureToolbarFaded = false;
+        }
+        this._markup = false;
+        if (!isDisposed(this._markupLayer)) {
+            this._markupLayer.disconnectObject(this);
+            this._markupLayer.destroy();
+        }
+        this._markupLayer = this._markupInk = null;
+    }
+
     _syncGroups() {
-        for (const group of [this._regionGroup, this._typeGroup, this._glintGroup]) {
+        for (const group of [this._regionGroup, this._typeGroup, this._glintGroup, this._markupTools]) {
             const children = group.get_children().filter(actor => actor.visible);
             // Classes describe the painted ends, including RTL packing order.
             if (group.get_text_direction() === Clutter.TextDirection.RTL)
@@ -1024,6 +1517,8 @@ export class ScreenCaptureFeature {
         const ui = this._ui;
         if (isDisposed(ui) || [...this._buttons.values(), ui._areaSelector, ui._captureButton,
             this._toolbarViewport].some(actor => isDisposed(actor)) || this._buttons.size !== (this._textButton ? 8 : 7))
+            return;
+        if (this._markup && this._markupClosing && ui.visible)
             return;
         const s = scale();
         const textAvailable = this._textAvailable();
@@ -1057,14 +1552,26 @@ export class ScreenCaptureFeature {
                     actor.remove_style_pseudo_class('checked');
             }
         }
-        this._typeGroup.visible = ui._castButton.visible || textAvailable;
-        this._regionGroup.visible = !this._textMode;
-        // Not for an app's screenshot request, and Glint doesn't open over fullscreen.
-        this._glintGroup.visible = this._extension._features.has('magic-pointer') && ui._currentMode !== 2 &&
-            !Main.layoutManager.primaryMonitor?.inFullscreen;
+        const selectedWindow = ui._windowButton.checked ? this._selectedWindow() : null;
+        const pendingWindow = selectedWindow && [selectedWindow, selectedWindow.child.get_first_child()]
+            .some(actor => actor.mapped && !actor.has_allocation());
+        // A checked style can invalidate the allocation without changing its box.
+        if (ui.visible && pendingWindow) {
+            // The window's own marks wait for its clip in _syncMarkupLayer().
+            if (!this._markupClosing) {
+                for (const [key, group] of this._markupGroups) {
+                    if (key !== selectedWindow)
+                        group.actor.visible = false;
+                }
+            }
+            this._queueSync();
+        }
+        if (!pendingWindow || !ui._shotButton.checked || this._textMode)
+            this._syncMarkupLayer(selectedWindow);
+        this._syncCaptureModes();
         const cast = ui._castButton.checked;
         const textShutter = model.find(item => item.id === 'text')?.shutter;
-        const label = this._textMode ? textShutter.name : model.find(item => item.id === (ui._windowButton.checked ? 'window'
+        const label = this._markup ? 'Take screenshot' : this._textMode ? textShutter.name : model.find(item => item.id === (ui._windowButton.checked ? 'window'
             : ui._screenButton.checked ? 'fullscreen' : 'partial')).name;
         this._shutterLabel.text = label;
         const shutterIcon = this._textMode ? textShutter.icon
@@ -1076,6 +1583,13 @@ export class ScreenCaptureFeature {
             this._shutterIcon.icon_name = shutterIcon;
         ui._captureButton.accessible_name = label;
         this._syncGroups();
+        const showMarkup = this._canMarkup() && !this._markup;
+        for (const actor of showMarkup ? [ui._captureButton, this._markupButton] : [ui._captureButton]) {
+            actor.ensure_style();
+            actor.child.ensure_style();
+            for (const child of actor.child.get_children())
+                child.ensure_style();
+        }
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor)
             return;
@@ -1089,9 +1603,9 @@ export class ScreenCaptureFeature {
         this._toolbarBounds = {x: toolbarX, y: toolbarY, width: toolbarWidth, height: toolbar.height};
         const [x, y, width, height] = ui._areaSelector.getGeometry();
         const region = {x, y, width, height};
-        // Text mode fades the viewport instead (_fadeTextToolbar); leave the row
+        // Text and Markup fade the viewport instead. Leave the row
         // at full opacity so the two never compound.
-        if (!this._textMode) {
+        if (!this._textMode && !this._markup) {
             const opacity = collisionOpacity(ui._selectionButton.checked ? region : null, this._toolbarBounds, this._drag !== 'none');
             this._toolbar.remove_transition('opacity');
             this._toolbar.opacity = Math.round(255 * opacity);
@@ -1107,37 +1621,50 @@ export class ScreenCaptureFeature {
         if (!area)
             return;
         this._pill.text = ui._selectionButton.checked && ui._scale ? pillText(ui._getSelectedGeometry(true)) : '';
-        this._pill.visible = !this._textMode && ui._selectionButton.checked && pillVisible(this._drag);
+        this._pill.visible = !this._textMode && !this._markup && ui._selectionButton.checked && pillVisible(this._drag);
         const pill = naturalSize(this._pill);
         const pp = pillPlacement(region, pill, area, s);
         this._pill.set_position(pp.x, pp.y);
         const shutter = naturalSize(ui._captureButton);
+        const markupOffset = shutter.width + 8 * s;
+        const markup = showMarkup ? naturalSize(this._markupButton) : null;
+        const block = markup ? {width: markupOffset + markup.width, height: Math.max(shutter.height, markup.height)} : shutter;
         const selectedMonitor = Main.layoutManager.monitors[this._captureMonitor()] ?? monitor;
-        let p = ui._selectionButton.checked ? shutterPlacement(region, shutter, pill, area, s, this._toolbarBounds)
-            : clampPosition({x: selectedMonitor.x + (selectedMonitor.width - shutter.width) / 2,
-                y: selectedMonitor.y + (selectedMonitor.height - shutter.height) / 2}, shutter, area, 16 * s);
-        const selectedWindow = ui._windowSelectors.flatMap(selector => selector.windows()).find(win => win.checked);
-        if (ui._windowButton.checked) {
-            p = null;
-            if (selectedWindow?.has_allocation()) {
-                const [wx, wy] = selectedWindow.get_transformed_position();
-                const [ww, wh] = selectedWindow.get_transformed_size();
-                p = windowShutterPlacement({x: wx, y: wy, width: ww, height: wh}, shutter, area, s);
+        let p = null;
+        if (!this._textMode && !this._markup) {
+            if (ui._windowButton.checked) {
+                if (!pendingWindow && selectedWindow?.mapped && selectedWindow.has_allocation()) {
+                    const [wx, wy] = selectedWindow.get_transformed_position();
+                    const [ww, wh] = selectedWindow.get_transformed_size();
+                    p = windowShutterPlacement({x: wx, y: wy, width: ww, height: wh}, block, area, s);
+                }
+            } else if (ui._selectionButton.checked) {
+                p = shutterPlacement(region, block, pill, area, s, this._toolbarBounds);
+            } else {
+                p = clampPosition({x: selectedMonitor.x + (selectedMonitor.width - block.width) / 2,
+                    y: selectedMonitor.y + (selectedMonitor.height - block.height) / 2}, block, area, 16 * s);
             }
         }
-        // Allocation notifications queue another sync after the preview's first
-        // real box. Never put an unallocated transform into the stock shutter.
-        if (this._textMode)
-            p = null;
-        if (p && ui._screenButton.checked && ui.visible && this._drag === 'none' && animations())
-            easeActor(ui._captureButton, {x: p.x, y: p.y, duration: 150});
-        else if (p) {
-            ui._captureButton.remove_all_transitions();
-            ui._captureButton.set_position(p.x, p.y);
+        const ease = p && ui._screenButton.checked && ui.visible && this._drag === 'none' && animations() &&
+            ui._captureButton.visible && ui._captureButton.fixed_position_set &&
+            (!showMarkup || this._markupButton.visible);
+        const move = (actor, offset) => {
+            if (ease) {
+                easeActor(actor, {x: Math.round(p.x + offset), y: Math.round(p.y), duration: 150});
+            } else {
+                actor.remove_all_transitions();
+                if (p)
+                    actor.set_position(Math.round(p.x + offset), Math.round(p.y));
+            }
+        };
+        move(ui._captureButton, 0);
+        if (showMarkup && p) {
+            move(this._markupButton, markupOffset);
+        } else {
+            this._markupButton.remove_all_transitions();
         }
-        if (!p)
-            ui._captureButton.remove_all_transitions();
-        ui._captureButton.visible = this._textMode || !!p;
+        this._markupButton.visible = showMarkup && !!p;
+        ui._captureButton.visible = this._textMode || this._markup || !!p;
         ui._captureButton.reactive = this._textMode ? textShutter.enabled : this._drag === 'none';
         ui._captureButton.can_focus = ui._captureButton.reactive;
         const corners = [[x + s, y + s], [x + width - s, y + s],
@@ -1167,16 +1694,19 @@ export class ScreenCaptureFeature {
     }
 
     _setTextMode(text) {
-        text = !!text && this._textAvailable();
+        text = !!text && !this._markupClosing && this._textAvailable();
         if (text === !!this._textMode)
             return;
+        if (text)
+            this._setMarkup(false);
         this._textMode = text;
         const ui = this._ui;
         if (text) {
+            this._markupButton.hide();
             ui._shotButton.checked = true;
             ui._areaSelector.stopDrag();
             // Region mode may have left the toolbar at its collision opacity.
-            this._textToolbarFaded = false;
+            this._captureToolbarFaded = false;
             this._toolbar.remove_transition('opacity');
             this._toolbar.opacity = 255;
             this._toolbarViewport.remove_transition('opacity');
@@ -1193,10 +1723,8 @@ export class ScreenCaptureFeature {
             }
             this._createTextLayer();
             this._textLayer.show();
-            ui._captureButton.get_parent().remove_child(ui._captureButton);
-            this._toolbar.insert_child_at_index(ui._captureButton,
-                this._toolbar.get_children().indexOf(ui._closeButton));
-            ui._captureButton.fixed_position_set = false;
+            this._placeCaptureButton(true);
+            this._syncMarkupLayer(ui._windowButton.checked ? this._selectedWindow() : null);
             if (!this._textCache) {
                 this._textCache = {words: [], error: false, monitors: Main.layoutManager.monitors.map(monitor =>
                     ({x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height}))};
@@ -1235,11 +1763,31 @@ export class ScreenCaptureFeature {
             }
         }
         this._textHidden = null;
+        this._placeCaptureButton(this._markup);
+    }
+
+    _placeCaptureButton(inToolbar) {
         const capture = this._ui?._captureButton;
-        if (!isDisposed(capture) && capture.get_parent() === this._toolbar) {
-            this._toolbar.remove_child(capture);
-            this._layer.add_child(capture);
-        }
+        if (isDisposed(capture))
+            return;
+        const parent = capture.get_parent();
+        const destination = inToolbar ? this._toolbar : this._layer;
+        if (parent === destination || isDisposed(destination))
+            return;
+        // Before _prepare(), the button still belongs to stock.
+        if (parent !== this._toolbar && parent !== this._layer)
+            return;
+        parent.remove_child(capture);
+        capture.remove_all_transitions();
+        capture.fixed_position_set = false;
+        if (inToolbar && !this._markup)
+            this._toolbar.insert_child_at_index(capture, this._toolbar.get_children().indexOf(this._ui._closeButton));
+        else
+            destination.add_child(capture);
+        if (inToolbar && this._markup)
+            capture.add_style_class_name('markup');
+        else
+            capture.remove_style_class_name('markup');
     }
 
     _createTextLayer() {
@@ -1348,7 +1896,7 @@ export class ScreenCaptureFeature {
         }
         if (this._textDrag) {
             this._textGrab = global.stage.grab(this._textLayer);
-            this._fadeTextToolbar({x, y});
+            this._fadeCaptureToolbar({x, y});
         }
         return Clutter.EVENT_STOP;
     }
@@ -1358,7 +1906,7 @@ export class ScreenCaptureFeature {
         this._textLayer.set_cursor_type(nearestWord(this._textWords(), x, y,
             {padding: 4 * scale(), maxDistance: 0}) >= 0 ? Clutter.CursorType.TEXT : Clutter.CursorType.DEFAULT);
         if (this._textDrag) {
-            this._fadeTextToolbar({x, y});
+            this._fadeCaptureToolbar({x, y});
             this._textMotion = {x, y};
             if (!this._textLater) {
                 const generation = this._generation, layer = this._textLayer;
@@ -1398,16 +1946,17 @@ export class ScreenCaptureFeature {
         this._textMotion = this._textDrag = null;
         this._textGrab?.dismiss();
         this._textGrab = null;
-        this._fadeTextToolbar(null);
+        if (!this._markup)
+            this._fadeCaptureToolbar(null);
         if (!isDisposed(this._textLayer))
             this._textLayer.set_cursor_type(Clutter.CursorType.DEFAULT);
     }
 
-    _fadeTextToolbar(point) {
-        const faded = this._textMode && textToolbarOpacity(point, this._toolbarBounds, 48 * scale()) === 0;
-        if (faded === !!this._textToolbarFaded || isDisposed(this._toolbarViewport))
+    _fadeCaptureToolbar(point) {
+        const faded = !!point && textToolbarOpacity(point, this._toolbarBounds, 48 * scale()) === 0;
+        if (faded === this._captureToolbarFaded || isDisposed(this._toolbarViewport))
             return;
-        this._textToolbarFaded = faded;
+        this._captureToolbarFaded = faded;
         // The viewport carries the capsule's soft shadow effect, so it fades too.
         const opacity = faded ? 0 : 255;
         if (animations())
@@ -1416,13 +1965,73 @@ export class ScreenCaptureFeature {
             this._toolbarViewport.opacity = opacity;
     }
 
+    _onCaptureKeyPress(event) {
+        if (!this._enabled || !this._ui.visible)
+            return Clutter.EVENT_PROPAGATE;
+        if (this._markupClosing)
+            return Clutter.EVENT_STOP;
+        const state = event.get_state() & KEY_MODIFIERS;
+        let key = event.get_key_symbol();
+        if (key >= Clutter.KEY_A && key <= Clutter.KEY_Z)
+            key += Clutter.KEY_a - Clutter.KEY_A;
+        const handled = this._onMarkupKeyPress(key, state);
+        return handled === Clutter.EVENT_STOP ? handled : this._onTextKeyPress(event);
+    }
+
+    _onMarkupKeyPress(key, state) {
+        if (!this._markup) {
+            if (!state && key === Clutter.KEY_m && this._markupButton.visible) {
+                this._setMarkup(true, true);
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+        if (key === Clutter.KEY_Escape) {
+            if (this._markupStroke)
+                this._finishMarkupStroke(false);
+            else
+                this._setMarkup(false);
+            return Clutter.EVENT_STOP;
+        }
+        if (this._markupStroke)
+            return Clutter.EVENT_STOP;
+        const ctrl = Clutter.ModifierType.CONTROL_MASK;
+        if (key === Clutter.KEY_z && state === ctrl) {
+            this._undoMarkup();
+            return Clutter.EVENT_STOP;
+        }
+        const tool = MARKUP_TOOLS.find(([, , , shortcut]) => shortcut === key);
+        if (!state && tool) {
+            this._selectMarkupTool(tool[0]);
+            return Clutter.EVENT_STOP;
+        }
+        const focus = global.stage.get_key_focus();
+        const shift = Clutter.ModifierType.SHIFT_MASK;
+        if ((!state || state === shift) && [Clutter.KEY_Tab, Clutter.KEY_ISO_Left_Tab].includes(key)) {
+            const actors = [this._markupBack, ...this._markupToolButtons.values(), ...this._markupColorButtons,
+                this._markupUndo, this._ui._captureButton].filter(actor => actor.can_focus);
+            const back = key === Clutter.KEY_ISO_Left_Tab || state === shift;
+            const index = actors.indexOf(focus);
+            actors[index < 0 ? (back ? actors.length - 1 : 0)
+                : (index + (back ? -1 : 1) + actors.length) % actors.length].grab_key_focus();
+            return Clutter.EVENT_STOP;
+        }
+        if ((!state && [Clutter.KEY_Return, Clutter.KEY_space].includes(key)) || key === Clutter.KEY_c && state === ctrl) {
+            if (!state && focus instanceof St.Button && this._toolbar.contains(focus))
+                return Clutter.EVENT_PROPAGATE;
+            this._ui._onCaptureButtonClicked().catch(logError);
+            return Clutter.EVENT_STOP;
+        }
+        if ([Clutter.KEY_Left, Clutter.KEY_Right, Clutter.KEY_Up, Clutter.KEY_Down,
+            Clutter.KEY_s, Clutter.KEY_c, Clutter.KEY_w, Clutter.KEY_v, Clutter.KEY_t, Clutter.KEY_m].includes(key))
+            return Clutter.EVENT_STOP;
+        return Clutter.EVENT_PROPAGATE;
+    }
+
     _onTextKeyPress(event) {
-        const modifiers = Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.CONTROL_MASK |
-            Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK |
-            Clutter.ModifierType.HYPER_MASK | Clutter.ModifierType.META_MASK;
         if (!this._enabled || !this._ui?.visible || !this._textAvailable())
             return Clutter.EVENT_PROPAGATE;
-        const state = event.get_state() & modifiers;
+        const state = event.get_state() & KEY_MODIFIERS;
         const key = event.get_key_symbol();
         if (!state && [Clutter.KEY_t, Clutter.KEY_T].includes(key)) {
             this._setTextMode(!this._textMode);
@@ -1487,8 +2096,8 @@ export class ScreenCaptureFeature {
         this._textMode = false;
         this._textCache = null;
         this._textAnchor = this._textFocus = -1;
-        this._textToolbarFaded = false;
-        if (!isDisposed(this._toolbarViewport)) {
+        if (!this._markup && !isDisposed(this._toolbarViewport)) {
+            this._captureToolbarFaded = false;
             this._toolbarViewport.remove_transition('opacity');
             this._toolbarViewport.opacity = 255;
         }
@@ -1646,14 +2255,33 @@ export class ScreenCaptureFeature {
     }
 
     async _saveScreenshot(original, ui, args) {
+        const win = ui._windowButton.checked ? this._selectedWindow(ui) : null;
+        const marks = this._markupGroups.get(win)?.marks;
         const area = this._workArea();
-        if (!area)
+        if (!area) {
+            if (marks?.length) {
+                Main.notifyError('Screenshot not saved', 'The markup could not be added to it.');
+                throw new Error('Capture work area disappeared while saving markup');
+            }
             return original.apply(ui, args);
-        const [x, y, width, height] = ui._getSelectedGeometry(false);
-        const win = ui._windowButton.checked &&
-            ui._windowSelectors.flatMap(selector => selector.windows()).find(actor => actor.checked);
+        }
+        // A Mtk.Rectangle has no own properties to spread.
+        const [x, y, width, height] = win
+            ? [win.boundingBox.x, win.boundingBox.y, win.boundingBox.width, win.boundingBox.height]
+            : ui._getSelectedGeometry(false);
         const saving = {generation: this._generation, area,
-            origin: win ? {...win.boundingBox} : {x, y, width, height}, showFlash: ui._screenButton.checked};
+            origin: {x, y, width, height}, showFlash: ui._screenButton.checked};
+        if (marks?.length) {
+            const current = marks.map(({mark}) => mark);
+            if (win) {
+                const region = this._markupRegion(win);
+                saving.markup = region ? {marks: current, x: region.x, y: region.y,
+                    scale: win.windowContent?.get_texture().get_width() / region.width}
+                    : {marks: current, x: 0, y: 0, scale: 0};
+            } else {
+                saving.markup = {marks: current, x: 0, y: 0, scale: ui._scale};
+            }
+        }
         this._saving = this._captureSave = saving;
         this._resultSaves.add(saving);
         try {
@@ -1859,9 +2487,8 @@ export class ScreenCaptureFeature {
         this._generation++;
         this._glintPending = false;
         this._resetTextSession(false);
+        this._resetMarkupSession(false);
         this._tesseract = null;
-        if (this._textButton && !isDisposed(this._ui))
-            this._ui.disconnectObject(this._textButton);
         for (const saving of this._resultSaves)
             this._releaseNotification(saving);
         for (const restore of this._captureStreams.values())
@@ -2030,6 +2657,8 @@ export class ScreenCaptureFeature {
         this._tooltipHides.clear();
         this._buttons.clear();
         this._textButton = this._glintGroup = this._glintButton = this._compositeToStream = null;
+        this._markupButton = this._markupBar = this._markupBack = this._markupTools = this._markupToolButtons =
+            this._markupColors = this._markupColorButtons = this._markupUndo = null;
         this._ownedChildren = [];
         owners.delete(ui);
         this._adapted = false;

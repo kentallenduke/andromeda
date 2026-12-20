@@ -30,7 +30,7 @@ import {DeskNameContents, watchDeskName} from '../lib/deskNameContents.js';
 import {DESK_NAME_PENCIL_SIZE, deskNameWidth} from '../lib/deskNameGeometry.js';
 import {defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
 import {editWhileFocused} from '../lib/entryFocus.js';
-import {canPrebuildOverview, canReuseOverview, overviewSignature} from '../lib/overviewPrebuild.js';
+import {canKeepOverview, canPrebuildOverview, canReuseOverview, overviewSignature} from '../lib/overviewPrebuild.js';
 import {addIdleWarmup, warmStyleSlice, WarmupOrder} from '../lib/styleWarmup.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {RoundedBoxClip} from '../lib/roundedClip.js';
@@ -46,11 +46,13 @@ import {SNAP_OUTLINE_TIME, SnapZoneLayer} from '../lib/overviewSnapLayer.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {landingTransform, matches} from '../lib/windowResize.js';
+import {watchCloneHosts} from '../lib/windowCorners.js';
 import {DeskAi} from './deskAi.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 import {WindowTilingFeature} from './windowTiling.js';
 
 const PREFIX = 'andromeda-desks';
+const thumbnailCornerHosts = new WeakMap();
 const OVERVIEW_SNAP_KEY = 'window-tiling-overview-snap';
 const HALF_SETTLE_TIME = 200;
 const HALF_SETTLE_LIMIT = 2000;
@@ -214,7 +216,7 @@ export class DesksOverview {
         });
         for (const window of global.display.list_all_windows())
             this._windowParents.watch(window);
-        this._cacheSearchSettings();
+        this._typeToSearch = this._settings.get_boolean('overview-type-to-search');
         this._inputTarget = undefined;
         this._cards = new Map();
         this._hoverCards = new Set();
@@ -278,7 +280,7 @@ export class DesksOverview {
         this._fadeExitFill = this._exitScroll = false;
         this._exitScrollTarget = null;
         this._exitScrollIdle = 0;
-        this._preparingGesture = this._gestureScrollLocked = false;
+        this._keepViews = this._enteringViews = this._preparingGesture = this._gestureScrollLocked = false;
         this._workspaceScrollOwner = null;
         this._gesturePickerOnly = this._gestureFling = false;
         this._fourFingerSwipe = null;
@@ -732,11 +734,6 @@ export class DesksOverview {
         this._patch(this._controls._searchController, '_onStageKeyPress', original => function (...args) {
             if (feature._half)
                 return original.apply(this, args);
-            if (feature._useGnomeSearch()) {
-                if (feature._editing || feature._textEntryFocused() && !this._entry.contains(global.stage.key_focus))
-                    return Clutter.EVENT_PROPAGATE;
-                return original.apply(this, args);
-            }
             if (feature._useDrawerSearch()) {
                 if (feature._editing || feature._textEntryFocused())
                     return Clutter.EVENT_PROPAGATE;
@@ -944,18 +941,19 @@ export class DesksOverview {
             feature._stopClips();
             // Stock must be able to stop the exit and run its hide callback.
             feature._releaseFirstFrame(Boolean(feature._heldScrollTransition));
+            feature._keepViews = feature._canKeepViews();
             feature._gesture = true;
             feature._gestureFling = false;
-            feature._hideChrome();
-            feature._gesturePickerOnly = feature._taskbarEnabled && feature._adjustment.value <= 1;
-            feature._preparingGesture = true;
             try {
+                feature._hideChrome();
+                feature._gesturePickerOnly = feature._adjustment.value <= 1;
+                feature._preparingGesture = true;
                 feature._lockWorkspaceScroll();
                 const proxy = feature._gesturePickerOnly ? {confirmSwipe: (distance, points, progress, cancel) =>
                     tracker.confirmSwipe(distance, points.filter(p => p <= 1), Math.min(progress, 1), Math.min(cancel, 1))} : tracker;
                 return original.call(this, proxy);
             } finally {
-                feature._preparingGesture = false;
+                feature._keepViews = feature._preparingGesture = false;
             }
         });
         // stock: ui/overviewControls.js ControlsManager
@@ -1194,8 +1192,6 @@ export class DesksOverview {
             this._syncCardButtons();
         }, this);
         global.stage.connectObject('notify::key-focus', () => {
-            if (this._useGnomeSearch())
-                this._syncSearch();
             let actor = global.stage.key_focus;
             while (actor && !this._cards.has(actor))
                 actor = actor.get_parent();
@@ -1216,7 +1212,7 @@ export class DesksOverview {
             this._syncClips();
             this._syncSearch();
             this._syncProgress();
-            if (this._adjustment.gestureInProgress || this._appGridActive() || this._gnomeSearchActive())
+            if (this._adjustment.gestureInProgress || this._appGridActive())
                 this._hideChrome();
             else if (this._adjustment.value === 1)
                 this._settleChrome();
@@ -1322,17 +1318,9 @@ export class DesksOverview {
             this._deskNames = this._feature._wmSettings.get_strv('workspace-names');
             this._queueRefresh();
         }, this);
-        this._settings.connectObject('changed::taskbar-enabled', () => {
-            this._cacheSearchSettings();
-            this._syncDash();
-            this._syncSearch(true);
-            this._geometryChanged();
-        }, 'changed::taskbar-position', () => this._geometryChanged(),
-        'changed::app-drawer-enabled', () => {
-            this._cacheSearchSettings();
-            this._syncSearch(true);
-        }, 'changed::overview-type-to-search', () => {
-            this._cacheSearchSettings();
+        this._settings.connectObject('changed::taskbar-position', () => this._geometryChanged(),
+        'changed::overview-type-to-search', () => {
+            this._typeToSearch = this._settings.get_boolean('overview-type-to-search');
             this._syncSearch(true);
         },
         'changed::popup-blur-enabled', () => {
@@ -1474,21 +1462,18 @@ export class DesksOverview {
         // for opacity fades, which is what stock needs it for.
         this._searchRedirect = this._controls._searchEntry.offscreen_redirect;
         this._controls._searchEntry.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
-        this._searchShown = this._gnomeSearch = null;
+        this._searchShown = null;
         this._dashVisible = this._extension._features.get('taskbar')?._dashVisible ?? this._controls.dash.visible;
         this._releaseDashIconScales = deferIconScales(this._controls.dash);
         // ControlsManagerLayout.vfunc_allocate measures these even when hidden.
         // stock: gi://St Bin
         this._patch(this._controls._searchEntryBin, 'get_preferred_height', original => function (...args) {
-            return feature._appGridActive() || feature._gnomeSearchActive() ? original.apply(this, args) : [0, 0];
+            return feature._appGridActive() ? original.apply(this, args) : [0, 0];
         });
         // Taskbar owns an instance override. Put ours on the Dash prototype so
-        // either feature can toggle without restoring the other's stale method.
-        // When the taskbar is off, leave both stock measurement and visibility.
+        // each feature can restore its own override.
         // stock: ui/dash.js Dash
-        this._patch(Object.getPrototypeOf(this._controls.dash), 'get_preferred_height', original => function (...args) {
-            return feature._taskbarEnabled ? [0, 0] : original.apply(this, args);
-        });
+        this._patch(Object.getPrototypeOf(this._controls.dash), 'get_preferred_height', () => () => [0, 0]);
         // stock: gi://Clutter Text
         this._patch(this._controls._searchController._text, 'set_input_interceptor', original => function (target) {
             if (feature._half)
@@ -1499,7 +1484,8 @@ export class DesksOverview {
             return original.call(this, target);
         });
         this._syncSearch(true);
-        this._syncDash();
+        this._controls.dash.hide();
+        this._controls.queue_relayout();
         this._rebuildBackdrop();
         this._styleThumbnails(this._controls._thumbnailsBox);
         this._controls._thumbnailsBox._updateShouldShow();
@@ -1527,6 +1513,56 @@ export class DesksOverview {
         this._enablePrebuild(display);
     }
 
+    _canKeepViews() {
+        const overview = Main.overview;
+        if (overview._shownState !== 'SHOWN' || !overview._shown || !overview._visible || overview._animationInProgress)
+            return false;
+
+        const layout = Main.layoutManager;
+        const manager = global.workspace_manager;
+        const display = this._controls._workspacesDisplay;
+        const views = display._workspacesViews;
+        if (!canKeepOverview({
+            picker: this._adjustment.value === 1 && !this._adjustment.get_transition('value') &&
+                !this._adjustment.gestureInProgress && !this._gesture,
+            display: display.visible && display.mapped && !display._leavingOverview && !display._inWindowDrag,
+            scroll: !display._gestureActive && display._swipeTracker._state !== SCROLLING &&
+                !this._scroll.get_transition('value') && this._scroll.value === manager.get_active_workspace_index(),
+            // The search fade can outlive searchActive.
+            search: !this._controls._searchController.searchActive && !display.get_transition('opacity'),
+            drag: !overview._inWindowDrag && !overview._inItemDrag && !overview._inXdndDrag && !this._deskDrag,
+            session: !this._half && !this._halfSettling && !this._snapAction && !this._closing && !this._pendingHideDone,
+            windows: !this._changedParents.size,
+            desks: !this._editing && !this._feature._removals.size && !this._pendingCards.size && !this._deskExits.size &&
+                !this._deskEntries.size && !this._removalGlides.size,
+            monitors: views.length === layout.monitors.length && display._primaryIndex === layout.primaryIndex,
+        }))
+            return false;
+
+        for (const {drag} of this._windowDrags.values()) {
+            if (drag)
+                return false;
+        }
+        for (const {workspace, menu, menuAction} of this._cards.values()) {
+            if (workspace._layoutFrozenId !== 0 || workspace._container.layout_manager.layout_frozen ||
+                menu?.actor.visible || menuAction)
+                return false;
+        }
+        return views.every((root, index) => {
+            const primary = index === layout.primaryIndex;
+            if (root.get_parent() !== (primary ? display : layout.overviewGroup) || root._monitorIndex !== index)
+                return false;
+            const view = primary ? root : root._workspacesView;
+            if (view._inDrag || (!primary && view.get_parent() !== root))
+                return false;
+            if (view instanceof ExtraWorkspaceView)
+                return view._workspace.get_parent() === view;
+            return view instanceof WorkspacesView && !view._animating && !view._gestureActive &&
+                view._workspaces.length === manager.n_workspaces && view._workspaces.every((card, i) =>
+                    card.get_parent() === view && card.metaWorkspace === manager.get_workspace_by_index(i));
+        });
+    }
+
     _enablePrebuild(display) {
         const feature = this;
         const buildViews = display._updateWorkspacesViews.bind(display);
@@ -1548,8 +1584,27 @@ export class DesksOverview {
             [this._workspacesView] = feature._assembling.get(this._monitorIndex);
             this.add_child(this._workspacesView);
         });
+        // Keep the opening call's signal handlers until stock hides the display.
+        // stock: ui/workspacesView.js WorkspacesDisplay
+        this._patch(display, 'prepareToEnterOverview', original => function () {
+            if (!feature._keepViews) {
+                feature._enteringViews = true;
+                try {
+                    return original.call(this);
+                } finally {
+                    feature._enteringViews = false;
+                }
+            }
+            feature._prebuildWarmup.cancel();
+            feature._cancelCollect();
+        });
         // stock: ui/workspacesView.js WorkspacesDisplay
         this._patch(display, '_updateWorkspacesViews', original => function () {
+            // Shell 51.2 also calls this on monitors-changed. Off screen that
+            // would cancel the idle build and leave views the next entry
+            // destroys again. Our own handler replaces the prebuilt set.
+            if (!feature._enteringViews && !this.mapped)
+                return;
             feature._prebuildWarmup.cancel();
             feature._cancelCollect();
             const build = feature._prebuilt;
@@ -1947,7 +2002,7 @@ export class DesksOverview {
     _canAnimateRemoval() {
         return this._enabled && St.Settings.get().enable_animations && Main.overview.visible &&
             (!St.ReducedMotion || St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE) &&
-            !this._closing && !this._appGridActive() && !this._gnomeSearchActive();
+            !this._closing && !this._appGridActive();
     }
 
     _removalBezier(actor, properties) {
@@ -2372,7 +2427,7 @@ export class DesksOverview {
             return Clutter.EVENT_PROPAGATE;
         if (this._half && !this._landingHalf || Main.overview._inWindowDrag)
             return Clutter.EVENT_STOP;
-        if (event.get_touchpad_gesture_finger_count() !== 4 || !this._settings.get_boolean('taskbar-enabled'))
+        if (event.get_touchpad_gesture_finger_count() !== 4)
             return Clutter.EVENT_PROPAGATE;
         const phase = event.get_gesture_phase();
         if (phase === Clutter.TouchpadGesturePhase.BEGIN || !this._fourFingerSwipe)
@@ -2483,7 +2538,7 @@ export class DesksOverview {
     get canSwitchDesk() {
         return this._enabled && Main.overview.visibleTarget && !this._closing &&
             !Main.overview._inWindowDrag && !this._workspaceScrollLocked &&
-            !this._appGridActive() && !this._gnomeSearchActive();
+            !this._appGridActive();
     }
 
     // Wheel toward the start on desk 1 bumps the strip; plain arrows stay St focus navigation.
@@ -2522,56 +2577,23 @@ export class DesksOverview {
     _syncSearch(force = false) {
         if (!this._enabled)
             return;
-        if (this._gnomeSearchActive())
-            this._cancelDeskDrag(true);
         const appGrid = this._appGridActive() && !this._useDrawerSearch();
-        const gnomeSearch = !this._half && this._useGnomeSearch();
         const controller = this._controls._searchController;
-        const leavingGnomeSearch = this._gnomeSearch && !gnomeSearch;
-        this._gnomeSearch = gnomeSearch;
-        if (leavingGnomeSearch && !appGrid && controller.searchActive)
-            controller.reset();
-        // An interceptor on the stage would otherwise compete with inline rename.
-        const editing = this._editing || this._textEntryFocused() && !this._controls._searchEntry.contains(global.stage.key_focus);
-        const intercept = (gnomeSearch ? !editing : appGrid) && Main.overview.visibleTarget;
-        const target = intercept ? global.stage : null;
+        const target = appGrid && Main.overview.visibleTarget ? global.stage : null;
         if (this._inputTarget !== target)
             controller._text.set_input_interceptor(target);
-        const searching = this._gnomeSearchActive();
-        const shown = appGrid || searching;
-        if (this._searchShown === shown && !force)
+        if (this._searchShown === appGrid && !force)
             return;
-        this._searchShown = shown;
-        this._controls._searchEntry.visible = shown && this._searchVisible;
-        this._controls._searchEntryBin.opacity = shown ? this._searchBinOpacity : 0;
-        // Stock places results below the entry and fades workspaces/thumbnails.
-        // Keep card geometry stable during that fade, and hide our extra chrome.
-        if (searching) {
-            this._hideChrome();
-            this._hideTooltip();
-        } else {
-            this._settleChrome();
-        }
+        this._searchShown = appGrid;
+        this._controls._searchEntry.visible = appGrid && this._searchVisible;
+        this._controls._searchEntryBin.opacity = appGrid ? this._searchBinOpacity : 0;
+        this._settleChrome();
         this._syncClips();
         this._controls.queue_relayout();
     }
 
-    _cacheSearchSettings() {
-        this._taskbarEnabled = this._settings.get_boolean('taskbar-enabled');
-        this._drawerEnabled = this._settings.get_boolean('app-drawer-enabled');
-        this._typeToSearch = this._settings.get_boolean('overview-type-to-search');
-    }
-
-    _useGnomeSearch() {
-        return !this._taskbarEnabled || !this._drawerEnabled;
-    }
-
-    _gnomeSearchActive() {
-        return this._useGnomeSearch() && this._controls._searchController.searchActive;
-    }
-
     _useDrawerSearch() {
-        return this._typeToSearch && this._drawerEnabled && this._taskbarEnabled;
+        return this._typeToSearch;
     }
 
     _textEntryFocused() {
@@ -2580,11 +2602,6 @@ export class DesksOverview {
                 return true;
         }
         return false;
-    }
-
-    _syncDash() {
-        this._controls.dash.visible = this._taskbarEnabled ? false : this._dashVisible;
-        this._controls.queue_relayout();
     }
 
     _queueCollect() {
@@ -2850,13 +2867,9 @@ export class DesksOverview {
         if (side && bar)
             area = subtractBar(area, bar._restingRect, bar._edgeName);
         const secondary = index !== Main.layoutManager.primaryIndex;
-        // ControlsManagerLayout.vfunc_allocate caps the stock dash at 16% of
-        // its work area. Measure its preferred height, never its allocation.
-        const dashHeight = !secondary && !this._taskbarEnabled
-            ? Math.min(this._controls.dash.get_preferred_height(area.width)[1], Math.round(area.height * 0.16)) : 0;
         // Taskbar's constructor knows this resting height before allocation.
         // Account for it even with autohide, when it has no desktop strut.
-        const availableHeight = Math.min(area.height, monitor.y + monitor.height - (side ? 0 : bar?._stashDistance ?? 0) - area.y) - dashHeight;
+        const availableHeight = Math.min(area.height, monitor.y + monitor.height - (side ? 0 : bar?._stashDistance ?? 0) - area.y);
         const thumbnailHeight = this._thumbnailHeight(index);
         const ringClearance = (CARD_RING_OUTSET + CARD_CLEARANCE) * s;
         // The primary strip's translation cancels stock's top spacing and
@@ -3181,7 +3194,7 @@ export class DesksOverview {
         const monitor = Main.layoutManager.monitors[workspace.monitorIndex];
         return this._enabled && this._overviewSnapEnabled && !this._half && !this._snapAction &&
             Main.overview.visibleTarget && !!monitor && !monitor.inFullscreen &&
-            this._adjustment.value === 1 && !this._gnomeSearchActive() && !this._workspaceScrollLocked &&
+            this._adjustment.value === 1 && !this._workspaceScrollLocked &&
             !this._scroll.get_transition('value') && !this._controls._workspacesDisplay._gestureActive &&
             (!workspace.metaWorkspace || workspace.metaWorkspace.active);
     }
@@ -4221,7 +4234,7 @@ export class DesksOverview {
             !this._removalGlides.size && Main.overview.visibleTarget && !Main.overview.animationInProgress &&
             this._adjustment.value === 1 && !this._closing && !this._gesture &&
             !this._adjustment.gestureInProgress && !this._scroll.get_transition('value') &&
-            !this._appGridActive() && !this._gnomeSearchActive();
+            !this._appGridActive();
     }
 
     _deskDragEvent(event) {
@@ -5122,9 +5135,11 @@ export class DesksOverview {
         this._trackClip(clip, actor.metaWorkspace, true);
         actor.add_effect_with_name(`${PREFIX}-thumbnail-clip`, clip);
         this._thumbnailClips.add(actor);
+        thumbnailCornerHosts.set(actor, watchCloneHosts(actor._contents, [actor], 'plain', true));
         this._syncFlattening([actor]);
         actor.connectObject('destroy', () => {
             this._thumbnailClips.delete(actor);
+            thumbnailCornerHosts.delete(actor);
             this._untrackClip(clip);
         }, this);
     }
@@ -5153,7 +5168,7 @@ export class DesksOverview {
 
     _thumbnailClipsAtRest() {
         return this._enabled && Main.overview.visibleTarget && !Main.overview.animationInProgress &&
-            !this._halfSettling && !this._gnomeSearchActive() &&
+            !this._halfSettling &&
             this._adjustment.value === 1 && !this._gesture && !this._adjustment.gestureInProgress &&
             !this._closing && !this._heldTransition && !this._adjustment.get_transition('value') &&
             this._removalGlides.size === 0;
@@ -5519,7 +5534,7 @@ export class DesksOverview {
 
     _beginRename(data) {
         if (data.exiting || this._deskExits.has(data.workspace.metaWorkspace) ||
-            !Main.overview.visibleTarget || this._adjustment.value !== 1 || this._gnomeSearchActive())
+            !Main.overview.visibleTarget || this._adjustment.value !== 1)
             return;
         const index = this._workspaceIndex(data.workspace);
         if (index === null)
@@ -5686,7 +5701,7 @@ export class DesksOverview {
         if (painted)
             this._hoverFrame++;
         let hovered = null;
-        if (Main.overview.visibleTarget && this._adjustment.value === 1 && !this._closing && !this._gnomeSearchActive()) {
+        if (Main.overview.visibleTarget && this._adjustment.value === 1 && !this._closing) {
             const [px, py] = global.get_pointer();
             for (const data of this._cards.values()) {
                 if (this._cardContainsPoint(data, px, py, true)) {
@@ -5769,7 +5784,7 @@ export class DesksOverview {
     _settleChrome() {
         this._syncClips();
         if (!Main.overview.visibleTarget || this._adjustment.value !== 1 || this._gesture || this._adjustment.gestureInProgress ||
-            this._closing || this._gnomeSearchActive())
+            this._closing)
             return;
         this._feature._windows?.finishHeaders();
         if (this._chrome.value !== 1 && !this._chrome.get_transition('value'))
@@ -6138,7 +6153,7 @@ export class DesksOverview {
         this._stopClips();
         this._removeSwipeFilter();
         this._gesture = this._gesturePickerOnly = this._gestureFling = false;
-        this._preparingGesture = this._gestureScrollLocked = false;
+        this._keepViews = this._enteringViews = this._preparingGesture = this._gestureScrollLocked = false;
         this._workspaceScrollOwner = null;
         this._powerSaver.destroy();
         // Let a held open run on (stock owns the adjustment again after disable).
@@ -6236,6 +6251,8 @@ export class DesksOverview {
         this._thumbnailMembership.clear();
         for (const actor of this._thumbnailClips) {
             actor.disconnectObject(this);
+            thumbnailCornerHosts.get(actor)?.();
+            thumbnailCornerHosts.delete(actor);
             actor.remove_effect_by_name(`${PREFIX}-thumbnail-clip`);
             actor.offscreen_redirect = 0;
         }

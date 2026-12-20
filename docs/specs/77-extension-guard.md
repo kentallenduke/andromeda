@@ -109,6 +109,9 @@ GSConnect and Night Theme Switcher handling (`lib/phoneConflict.js`, `features/d
 stays. It still covers a KDE Connect or GSConnect daemon running outside the Shell, and an
 extension enabled while the guard key is off.
 
+Round window corners ([spec 145](145-window-corners.md), v54): the four Rounded Window Corners extensions below are in both lists. They are
+blocked while `round-window-corners` is on (has: round window corners) and keep the untested warning while it is off.
+
 ### Untested: `UNTESTED_EXTENSIONS`, uuid → name
 
 | uuid | Name |

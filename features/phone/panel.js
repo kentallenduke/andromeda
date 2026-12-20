@@ -10,6 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {paintBattery, batteryIconSize, phoneBatteryState} from '../battery.js';
 import {canInstallWithDnf, phoneFirewallHint} from '../../lib/compatibility.js';
 import {openAnchoredPopup, closeAnchoredPopup} from '../../lib/popupMotion.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../../lib/glassRegistration.js';
 import {addSoftShadow, ShadowedBoxLayout} from '../../lib/softShadow.js';
 import {animationsEnabled} from '../../lib/titlePan.js';
 import {setLabelLayoutAttributes, setLabelLineHeight, TextRow} from '../../lib/textLayout.js';
@@ -162,6 +163,12 @@ export class PhonePanel {
         Main.layoutManager.connectObject('monitors-changed', () => this.close(false), this);
         Main.overview.connectObject('showing', () => this.close(false), this);
         Main.layoutManager.addTopChrome(this.actor);
+        // The height follows the phone's state. Capturing the whole column keeps the glass while the panel grows.
+        this._glass = registerGlassProvider(update => update(this.actor, () => ({flatten: true, sources: [{actor: this.actor}],
+            captureBounds: rect => {
+                const area = this._anchor.anchor?.area;
+                return area ? {...rect, y: area.y, height: area.height} : rect;
+            }})));
     }
 
     open(button) {
@@ -445,7 +452,11 @@ export class PhonePanel {
         this._content.style_class = `andromeda-phone-content${state === 'discover' ? ' andromeda-phone-discover' : ''}`;
         this.actor.accessible_name = state === 'connected' ? device.name : 'Phone Link';
         if (state === 'connected') {
-            this._connected(view);
+            const settings = feature._settings;
+            this._connected({...view, localTiles: [
+                ['silent', 'Silent', 'Silence phone notifications', 'notifications-disabled-symbolic',
+                    () => settings.set_boolean('phone-silent', !settings.get_boolean('phone-silent'))],
+            ]});
         } else if (state === 'conflict') {
             this._header('Phone Link is off', 'mobile-off-symbolic');
             const name = status.conflict.name;
@@ -570,8 +581,24 @@ export class PhonePanel {
         return row;
     }
 
+    _bindSilentTile(tile) {
+        const settings = this._feature._settings;
+        tile.toggle_mode = false;
+        tile.accessible_role = Atk.Role.TOGGLE_BUTTON;
+        const sync = () => {
+            tile.checked = settings.get_boolean('phone-silent');
+            if (tile.checked)
+                tile.add_accessible_state(Atk.StateType.CHECKED);
+            else
+                tile.remove_accessible_state(Atk.StateType.CHECKED);
+        };
+        settings.connectObject('changed::phone-silent', sync, this);
+        tile.connect('destroy', () => settings.disconnectObject(this));
+        sync();
+    }
+
     _connected(view) {
-        const {device, paired} = view;
+        const {device, paired, localTiles = []} = view;
         const feature = this._feature;
         const status = box({style_class: 'andromeda-phone-status'});
         if (device.battery) {
@@ -615,6 +642,7 @@ export class PhonePanel {
             ['ring', 'Locate', 'Locate phone', 'phone-locate-symbolic', () => feature.devices.ring(device.id)],
             ['mount', filesText, filesText, 'folder-remote-symbolic', () => feature.browseFiles(device.id)],
         ].filter(([action]) => device.actions[action]);
+        tiles.push(...localTiles);
         const grid = tiles.length ? box({orientation: vertical, style_class: 'andromeda-phone-grid'}) : null;
         // Compact icon-over-label tiles, up to four to a row; a lone tile keeps half the row.
         const perRow = Math.max(2, Math.min(4, tiles.length));
@@ -630,6 +658,8 @@ export class PhonePanel {
                 }
                 button.style_class = 'andromeda-phone-tile';
                 button.accessible_name = name;
+                if (action === 'silent')
+                    this._bindSilentTile(button);
                 button.width = tileWidth;
                 const content = box({orientation: vertical, style_class: 'andromeda-phone-tile-content',
                     x_expand: true, x_align: Clutter.ActorAlign.FILL, y_align: Clutter.ActorAlign.CENTER});
@@ -721,6 +751,7 @@ export class PhonePanel {
         this.close(false);
         Main.layoutManager.disconnectObject(this);
         Main.overview.disconnectObject(this);
+        unregisterGlassProvider(this._glass);
         this.actor.destroy();
     }
 }

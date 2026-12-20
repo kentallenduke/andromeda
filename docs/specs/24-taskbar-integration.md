@@ -413,6 +413,10 @@ fullscreen windows. They'd vanish while scanout runs and flash back whenever som
 - Real-hardware check (user, optional): with a game fullscreen, `MUTTER_DEBUG=kms` in a debug session shows
   "Assigning scanout to stage view". The probe can't see this, since headless and nested sessions have no KMS.
 
+**Spec 147 section 5 exception (2026-12-17).** The desktop-control light stays over fullscreen while
+the session warrants a light. The floating control pill stays for four seconds on entry. Together
+they take one unredirect hold while the pill is visible or the light is visible over fullscreen.
+
 ## *Rev 16* Bars slide away when a window goes fullscreen (user request 2026-11-20)
 User: "Add an animation when entering full screen that slides the dock down and the top bar up, just like when logging off."
 Today, stock chrome tracking (`trackFullscreen`) hides the top bar and taskbar in the same frame the monitor enters fullscreen.

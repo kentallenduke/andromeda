@@ -16,8 +16,8 @@ export async function launchUnpinnedProbe(ext, check, {featureReady, paintFrame,
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
-    const keys = ['taskbar-enabled', 'taskbar-always-show', 'taskbar-centered', 'taskbar-position',
-        'taskbar-window-titles', 'app-drawer-enabled', 'desks-enabled', 'animation-scale'];
+    const keys = ['taskbar-always-show', 'taskbar-centered', 'taskbar-position',
+        'taskbar-window-titles', 'desks-enabled', 'animation-scale'];
     const saved = [...keys.map(key => [settings, key]), [iface, 'enable-animations'],
         [a11y, 'reduced-motion'], [global.settings, 'favorite-apps']]
         .map(([store, key]) => [store, key, store.get_user_value(key)]);
@@ -83,11 +83,9 @@ export async function launchUnpinnedProbe(ext, check, {featureReady, paintFrame,
         iface.set_boolean('enable-animations', true);
         a11y.set_string('reduced-motion', 'no-preference');
         settings.set_double('animation-scale', 1);
-        settings.set_boolean('taskbar-enabled', true);
         settings.set_boolean('taskbar-always-show', true);
         settings.set_boolean('taskbar-centered', true);
         settings.set_boolean('taskbar-window-titles', false);
-        settings.set_boolean('app-drawer-enabled', true);
         settings.set_boolean('desks-enabled', true);
         settings.set_string('taskbar-position', 'bottom');
         favorite([]);

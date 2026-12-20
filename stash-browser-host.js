@@ -3,6 +3,7 @@ import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 
 import {browserFor, encodeFrame, FrameDecoder, SnapshotPacer, validateDownloadsMessage} from './lib/browserDownloads.js';
+import {parseBrowserTheme} from './lib/browserTheme.js';
 import {DBUS_DOWNLOAD_FIELDS, STASH_BUS_NAME, STASH_INTERFACE, STASH_PATH} from './lib/toteDownloads.js';
 
 Gio._promisify(Gio, 'bus_get', 'bus_get_finish');
@@ -82,22 +83,95 @@ async function run() {
     let closing = false;
     let wakeId = 0;
     let sending = null;
+    let themeMode = false;
+    let themeSignalId = 0;
+    let lastTheme = undefined;
+    let themeCall = null;
+    let themeGeneration = 0;
+
+    function emitTheme(theme) {
+        const serialized = JSON.stringify(theme);
+        if (serialized === lastTheme)
+            return;
+        lastTheme = serialized;
+        void write({type: 'theme', theme});
+    }
+
+    async function fetchTheme(gen) {
+        try {
+            const reply = await bus.call(STASH_BUS_NAME, STASH_PATH, STASH_INTERFACE, 'GetTheme',
+                null, new GLib.VariantType('(s)'), Gio.DBusCallFlags.NO_AUTO_START, 5000, cancellable);
+            hadOwner = true;
+            if (closing || unavailable || cancellable.is_cancelled() || gen !== themeGeneration)
+                return;
+            const [text] = reply.deep_unpack();
+            emitTheme(parseBrowserTheme(text));
+        } catch (error) {
+            if (cancellable.is_cancelled() || closing || gen !== themeGeneration)
+                return;
+            const noOwner = error.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
+                error.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER);
+            if ((noOwner && !hadOwner) || error.matches?.(Gio.DBusError, Gio.DBusError.ACCESS_DENIED)) {
+                unavailable = true;
+                await write({type: 'unavailable'});
+                cancellable.cancel();
+            } else {
+                if (!noOwner)
+                    report('reading browser theme', error);
+                emitTheme(null);
+            }
+        }
+    }
+
+    function subscribeTheme() {
+        if (themeMode || unavailable)
+            return;
+        themeMode = true;
+        themeSignalId = bus.signal_subscribe(STASH_BUS_NAME, STASH_INTERFACE, 'ThemeChanged', STASH_PATH,
+            null, Gio.DBusSignalFlags.NONE, (_bus, sender, _path, _iface, _signal, params) => {
+                if (unavailable || closing || !owner || sender !== owner || params.get_type_string() !== '(s)')
+                    return;
+                const [text] = params.deep_unpack();
+                emitTheme(parseBrowserTheme(text));
+            });
+        if (nameReady) {
+            if (hadOwner && !owner)
+                emitTheme(null);
+            else
+                themeCall = fetchTheme(++themeGeneration);
+        }
+    }
+
     const watchId = Gio.bus_watch_name_on_connection(bus, STASH_BUS_NAME, Gio.BusNameWatcherFlags.NONE,
         (_bus, _name, newOwner) => {
-            if (newOwner !== owner)
-                snapshots.replay();
+            const changed = newOwner !== owner;
             owner = newOwner;
             hadOwner = true;
             nameReady = true;
-            flush();
+            if (themeMode) {
+                if (changed || lastTheme === undefined)
+                    themeCall = fetchTheme(++themeGeneration);
+            } else {
+                if (changed)
+                    snapshots.replay();
+                flush();
+            }
         }, () => {
             owner = null;
             nameReady = true;
-            flush();
+            if (themeMode) {
+                themeGeneration++;
+                if (hadOwner)
+                    emitTheme(null);
+                else
+                    themeCall = fetchTheme(themeGeneration);
+            } else {
+                flush();
+            }
         });
     const signalId = bus.signal_subscribe(STASH_BUS_NAME, STASH_INTERFACE, 'DownloadAction', STASH_PATH,
         source, Gio.DBusSignalFlags.NONE, (_bus, sender, _path, _iface, _signal, params) => {
-            if (unavailable || !owner || sender !== owner || params.get_type_string() !== '(sss)')
+            if (themeMode || unavailable || !owner || sender !== owner || params.get_type_string() !== '(sss)')
                 return;
             const [senderSource, id, action] = params.deep_unpack();
             if (senderSource === source && /^\d{1,20}$/u.test(id) && actions.includes(action))
@@ -152,11 +226,16 @@ async function run() {
                 break;
             }
             for (const message of decoder.push(bytes.get_data())) {
-                const items = validateDownloadsMessage(message);
-                if (items && !unavailable)
-                    snapshots.replace(items);
+                if (message?.type === 'theme-subscribe') {
+                    subscribeTheme();
+                } else if (!themeMode) {
+                    const items = validateDownloadsMessage(message);
+                    if (items && !unavailable)
+                        snapshots.replace(items);
+                }
             }
-            flush();
+            if (!themeMode)
+                flush();
         }
     } catch (error) {
         if (!cancellable.is_cancelled())
@@ -165,23 +244,30 @@ async function run() {
         closing = true;
         if (wakeId)
             GLib.source_remove(wakeId);
-        await sending;
-        if (!cancellable.is_cancelled() && (!hadOwner || owner)) {
-            snapshots.replace([]);
-            const delay = Math.ceil(snapshots.delay());
-            if (delay > 0) {
-                await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
-                    resolve();
-                    return GLib.SOURCE_REMOVE;
-                }));
+        if (themeMode) {
+            cancellable.cancel();
+            await themeCall;
+        } else {
+            await sending;
+            if (!cancellable.is_cancelled() && (!hadOwner || owner)) {
+                snapshots.replace([]);
+                const delay = Math.ceil(snapshots.delay());
+                if (delay > 0) {
+                    await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+                        resolve();
+                        return GLib.SOURCE_REMOVE;
+                    }));
+                }
+                if (!cancellable.is_cancelled() && (!hadOwner || owner))
+                    await setDownloads([]);
             }
-            if (!cancellable.is_cancelled() && (!hadOwner || owner))
-                await setDownloads([]);
+            cancellable.cancel();
         }
-        cancellable.cancel();
         await writes;
         Gio.bus_unwatch_name(watchId);
         bus.signal_unsubscribe(signalId);
+        if (themeSignalId)
+            bus.signal_unsubscribe(themeSignalId);
         bus.disconnect(closedId);
     }
 }

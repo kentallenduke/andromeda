@@ -315,7 +315,7 @@ Read them for details left open in this section. Draw original icons.
   a 3/4-finger swipe up from the desktop opens Overview and a further swipe up does nothing
   (patch the overview controls' gesture so its snap points exclude APP_GRID; GNOME's own app
   grid stays reachable only if the user turns the feature off). Super+A and the taskbar's
-  app drawer keep their current behavior.
+  app drawer keep their current behavior. (2026-12-16: Super+A does nothing while the app drawer is on; spec 10.)
 
 ### Part 7: drag a window to another desk
 
@@ -544,13 +544,15 @@ held-frame collection doesn't remove it); likely first-time GPU work (blur downs
 
 ## Rev (2026-11-04)
 
+Spec 10 (2026-12-16) supersedes the stock dock, app grid and Rev 12 GNOME search behavior.
+
 - **Stock dock with Googlebook overview:** `taskbar-enabled` off keeps the backdrop, cards,
   headers and workspace thumbnails, with GNOME's stock dash at the bottom. Its visibility,
   preferred height, icon sizing and Show Apps behavior stay stock. Card geometry reserves
   its preferred height, capped at GNOME's 16% limit, on the primary monitor. Turning the
   taskbar back on hides and collapses the dash again. Desks and taskbar can enable/disable
   in either order without retaining the other's height override.
-- **App grid and search:** Show Apps and Super+A reach the stock APP_GRID state. With the
+- **App grid and search:** Show Apps and Super+A reach the stock APP_GRID state while the app drawer is off (spec 10). With the
   stock dock, overview swipes also retain the app-grid snap point. Picker typing remains
   blocked and its search entry hidden (rev 4); in the app grid the entry, stage input
   interceptor and typing/search work as stock. Picker-to-grid transitions and grid

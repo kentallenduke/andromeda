@@ -539,3 +539,63 @@ context menu". Asked which menus: **taskbar only**; the app drawer keeps all of 
 
 Expanded submenu rows sit in the inset tray defined in spec 16 Rev 17 (rounded translucent
 surface under the header, shorter child rows, shared icon column only when a row has an icon).
+
+## Rev 12 — an open taskbar menu stays until a click, one right-click switches it (user, 2026-12-17)
+
+User: "If I right-click an app from the taskbar, it should stay open when I move my cursor to the next app."
+
+- Cause: stock `PopupMenuManager._checkHoveredMenu` switches to the menu of the item under the pointer. App menus are
+  built on their first open, so it switched only over apps that had been right-clicked before.
+- Each bar's `menuManager` no longer switches on hover. This covers every menu on the bar: app, overflow, phone and empty area.
+- "If I right-click on a different app, the one before it closes and the new app's right click menu opens": the open
+  menu's grab swallowed that press, so it only closed. `_switchMenuOnPress` (an event filter, as in `pressedPill.js`)
+  now opens the pressed app's menu in the same click, on any bar. A right press on the menu's own app still closes it.
+- The same holds between apps and Phone Link, both ways (user, 2026-12-17): its menu opens only on a right-click on it.
+- Unchanged: any other press outside, Esc, or opening another menu closes it. The top bar and the drawer keep their own managers.
+- Check: the `taskbar` probe step opens one app's menu, moves over an app whose menu already exists, and the first stays open; then a
+  real right-click there closes the first and opens the second.
+
+## Rev 13 — a shorter app menu (user, 2026-12-17)
+
+User, with a screenshot of the Files menu in the drawer: "the nautilus right-click menu is enormous. For all apps in the app
+drawer, remove the ability to rename and change icon since that is done through nautilus now. For shortcuts, since there's
+only "new window," put it where the "add to home screen" is."
+
+- The drawer menu loses **Rename…**, **Change Icon…** and **Reset Name and Icon** for every app (the taskbar lost them in
+  Rev 10). All three stay on Files' Apps page. Replaces the drawer part of spec 74 5f; Files keeps its
+  `andromeda-app-customize` action, which the Shell no longer calls.
+- When **New Window** is an app's only desktop action, there is no Shortcuts row, running or not: New Window is a plain row.
+- With no Shortcuts row, New Window opens the group with Add to / Remove from Taskbar and Add to home screen. With one, it stays
+  above Shortcuts as before. Both menus, taskbar and drawer.
+- The Files menu loses **Home** (user, 2026-12-17: "Ok remove home"): a click on Files opens Home by default. **Computer** stays, as
+  the way to drives and the Apps page. Places are now Favorites, Computer, Downloads, Documents, Trash, on both menus.
+- New Window on another desk: Rev 14.
+- Known limit: an app whose only action is a New Window under another ID, such as `NewWindow`, keeps it under Shortcuts, as before.
+  None of the user's installed apps do this.
+- Check: `tools/app-icon-menu-test.js`; the `app-menu` probe opens the drawer menu of a stopped app whose only action is New Window.
+
+## Rev 14 — "New desk" button on New Window (user, 2026-12-17)
+
+User: "the new desk button should be for this release", after seeing it rendered.
+
+- The **New Window** row gets a small trailing button, **New desk**, built by the same helper as Trash's Empty button: same look and
+  hover, Right / Left move between row and button, Enter / Space press it, and a click on it never activates the row.
+- Press: close the menu, add a desk, switch to it, then open the window with that desk as its launch workspace. The overview and the
+  drawer close as for New Window. The row itself still opens on the current desk.
+- A stopped app with more shortcuts, such as Brave, now has New Window as a row above Shortcuts instead of inside it, the same as
+  when it runs. So every New Window has the button, in one place.
+- Shown on every New Window row, taskbar and drawer. Hidden when desks are off or there are already 14.
+- Size: 28 px high, 7 px side padding, so label and button fit the 216 px menu. When the row needs more, as with Large Text, the
+  whole menu widens to the row's preferred width.
+- Accessible name: "New Window on a new desk".
+- Known limits: if the app never opens a window, the new desk stays and is empty. The button's visibility and the menu's width are set
+  when the menu opens, so reaching 14 desks, turning desks off or changing the text size while it is open shows after reopening.
+- Check: `tools/app-icon-menu-test.js`; the `app-menu` probe measures the row, clicks the button with a virtual pointer and checks for one launch on the new desk.
+
+## Mutter 51.2: menus opened before their source is laid out (v55, 2026-12-18)
+Mutter 51.2's `get_transformed_extents()` warns and returns an empty rect for a never-allocated actor (51.1 returned NaN). The reposition
+guard in `lib/windowMenuAnchor.js` and the height cap in `lib/menuPanel.js` now check `sourceActor.allocation.is_initialized()` before
+reading extents; without it, Quick Settings opened at startup allocated its popup at NaN (Clutter-CRITICAL) and its tiles at -4 px.
+- Known limit: a menu opened in the first frames after login, before its panel button has a layout box, keeps the placeholder position
+  for one frame and moves on the next layout. With animations off that one frame can show at the old (or stage-origin) position. Same
+  behavior as on 51.1.

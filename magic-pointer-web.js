@@ -366,7 +366,7 @@ if (!WebKit) {
     }
 
     function handOff(request) {
-        if (request.signIn === true) {
+        if (request.signIn === true || request.openOnly === true) {
             if (!PROVIDERS[request.provider])
                 return;
             const url = requestUrl(request);
@@ -461,7 +461,7 @@ if (!WebKit) {
             Gtk.Settings.get_default().gtk_interface_reduced_motion = Gtk.ReducedMotion.REDUCE;
         app.hold();
         clipboard = Gdk.Display.get_default().get_clipboard();
-        print(JSON.stringify({webkit: true}));
+        print(JSON.stringify({webkit: true, pid: new Gio.Credentials().get_unix_pid()}));
         read();
     });
     app.connect('shutdown', () => {

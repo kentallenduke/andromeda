@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
@@ -10,15 +11,6 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 const fixtureId = 'org.probe.AppMenu.desktop';
 const appsName = 'org.gnome.Shell.Extensions.Andromeda.Apps';
 const appsPath = '/org/gnome/Shell/Extensions/Andromeda/Apps';
-const filesName = 'org.gnome.Nautilus';
-const filesPath = '/org/gnome/Nautilus';
-const actionsXml = `<node><interface name="org.gtk.Actions">
-  <method name="Activate">
-    <arg name="action_name" type="s" direction="in"/>
-    <arg name="parameter" type="av" direction="in"/>
-    <arg name="platform_data" type="a{sv}" direction="in"/>
-  </method>
-</interface></node>`;
 
 export async function appMenuProbe(ext, check, {poll}) {
     const home = Gio.File.new_for_path(GLib.get_home_dir());
@@ -56,28 +48,16 @@ export async function appMenuProbe(ext, check, {poll}) {
     });
     check('app-menu: GetAppState returns the seven fixture fields in order',
         JSON.stringify(appState) === JSON.stringify([false, pinned, true, true, false, details, canFavorite]), appState);
-    const state = {'new-window': false, close: false, 'app-info': details,
+    // Rev 13: the fixture's only action is New Window, so it replaces Shortcuts and joins group 2.
+    const state = {'new-window': true, shortcuts: false, close: false, 'app-info': details,
         'add-to-taskbar': canFavorite && !pinned, 'remove-from-taskbar': canFavorite && pinned,
         'add-to-home': !desktop.hasApp(fixtureId)};
     const expected = rows.filter(row => row.surfaces.includes('drawer') && (state[row.id] ?? true));
-    const expectedGroups = [...new Set(expected.map(row => row.group))].map(group =>
-        expected.filter(row => row.group === group).map(row => row.label));
-    let nameAcquired = false, owner = 0, menu;
-    const activations = [];
-    const service = Gio.DBusExportedObject.wrapJSObject(actionsXml, {
-        ActivateAsync([action, parameters, platformData], invocation) {
-            activations.push({action, parameters: parameters.map(value => [value.get_type_string(), value.deep_unpack()]),
-                platformData, menuClosed: !menu?.isOpen});
-            invocation.return_value(null);
-        },
-    });
-    service.export(bus, filesPath);
+    const groupOf = row => row.id === 'new-window' ? 2 : row.group;
+    const expectedGroups = [...new Set(expected.map(groupOf))].map(group =>
+        expected.filter(row => groupOf(row) === group).map(row => row.label));
+    let menu;
     try {
-        owner = Gio.bus_own_name_on_connection(bus, filesName, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
-            () => { nameAcquired = true; }, () => { nameAcquired = false; });
-        if (!await poll(() => nameAcquired, 5000, 25))
-            throw new Error('Could not acquire the fake Nautilus name on the probe bus');
-
         drawer.open(launcher);
         if (!await poll(() => drawer.isOpen && !drawer.isAnimating, 5000, 25))
             throw new Error('The app drawer did not open');
@@ -106,20 +86,67 @@ export async function appMenuProbe(ext, check, {poll}) {
         check('app-menu: separators appear between visible groups',
             JSON.stringify(groups) === JSON.stringify(expectedGroups) &&
             menu._groups._separators.size === expectedGroups.length - 1, {groups, expectedGroups});
-        const rename = items.find(item => item.label.text === 'Rename…');
-        if (!rename)
-            throw new Error('The fixture menu has no Rename… item');
-        rename.activate(null);
-        const received = await poll(() => activations.length > 0, 5000, 25);
-        const token = activations[0]?.platformData['activation-token']?.deep_unpack();
-        check('app-menu: Rename closes first and activates the fake Nautilus action with a token',
-            received && activations.length === 1 && activations[0].action === 'andromeda-app-customize' &&
-            activations[0].menuClosed && !!token && activations[0].platformData['desktop-startup-id']?.deep_unpack() === token &&
-            JSON.stringify(activations[0].parameters) === JSON.stringify([['(ss)', [fixtureId, 'rename']]]), activations);
+        check('app-menu: no Rename, Change Icon or Reset in the drawer',
+            !items.some(item => /Rename|Change Icon|Reset/.test(item.label.text)), actual);
+        const newWindow = items.find(item => item.label.text === 'New Window');
+        const button = menu._newDeskButton, label = newWindow?.label;
+        const right = label.get_transformed_position()[0] + label.get_transformed_size()[0];
+        const geometry = {right, button: button.get_transformed_position()[0], edge: button.get_transformed_extents().get_x() +
+            button.get_transformed_extents().get_width(), row: newWindow.get_transformed_extents().get_x() +
+            newWindow.get_transformed_extents().get_width(), width: menu.box.width};
+        check('app-menu: New Window and its New desk button both fit', button.visible &&
+            !label.clutter_text.get_layout().is_ellipsized() && geometry.right <= geometry.button &&
+            geometry.edge <= geometry.row, geometry);
+        const marker = home.get_child('new-window-launched');
+        const manager = global.workspace_manager, before = manager.n_workspaces, origin = manager.get_active_workspace();
+        // A real click: the button must take it without also activating the New Window row under it.
+        const launches = [];
+        app.launch_action = (...args) => {
+            launches.push(args[2]);
+            return Shell.App.prototype.launch_action.apply(app, args);
+        };
+        const pointer = global.stage.context.get_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const settle = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        }));
+        const bounds = button.get_transformed_extents();
+        for (const offset of [0, 1])
+            pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(bounds.get_x() + bounds.get_width() / 2) + offset,
+                Math.round(bounds.get_y() + bounds.get_height() / 2));
+        await settle(200);
+        for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED]) {
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
+            await settle(50);
+        }
+        check('app-menu: New desk adds a desk, switches to it and launches the app',
+            await poll(() => !menu.isOpen && !drawer.isOpen && marker.query_exists(null) && manager.n_workspaces === before + 1 &&
+                manager.get_active_workspace_index() === before, 5000, 25), [before, manager.n_workspaces]);
+        await settle(400);
+        delete app.launch_action;
+        check('app-menu: a click on New desk launches the app once, on the new desk',
+            JSON.stringify(launches) === JSON.stringify([before]), launches);
+        marker.delete(null);
+        const added = manager.get_workspace_by_index(before);
+        origin.activate(global.get_current_time());
+        manager.remove_workspace(added, global.get_current_time());
+
+        if (!await poll(() => !drawer.isOpen && !drawer.isAnimating, 5000, 25))
+            throw new Error('The app drawer did not close');
+        drawer.open(launcher);
+        if (!await poll(() => drawer.isOpen && !drawer.isAnimating, 5000, 25))
+            throw new Error('The app drawer did not reopen');
+        drawer._entry.set_text('App Menu Fixture');
+        if (!await poll(() => result()?.mapped && !drawer.isAnimating, 5000, 25))
+            throw new Error('The drawer did not show the fixture again');
+        result().popupMenu();
+        menu = result()._menu;
+        await poll(() => menu.isOpen && menu.actor.mapped && !menu._boxPointer._muteInput.enabled, 5000, 25);
+        menu._newWindowItem.activate(null);
+        check('app-menu: New Window closes the menu and launches the stopped app',
+            await poll(() => !menu.isOpen && marker.query_exists(null), 5000, 25) && manager.n_workspaces === before);
     } finally {
         drawer.close(false);
-        if (owner)
-            Gio.bus_unown_name(owner);
-        service.unexport();
     }
 }

@@ -37,7 +37,7 @@ export async function fullscreenSlideEnds(ext, check, {featureReady, motionPrefe
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     const fixtureSettings = {'fullscreen-front-window-enabled': true, 'fullscreen-bar-slide-enabled': true,
-        'taskbar-enabled': true, 'taskbar-always-show': true, 'taskbar-position': 'bottom',
+        'taskbar-always-show': true, 'taskbar-position': 'bottom',
         'secondary-top-bar-enabled': true};
     await motionPreferenceSettled(ext);
     const saved = [...Object.keys(fixtureSettings).map(key => [settings, key]), [desktop, 'enable-animations'],

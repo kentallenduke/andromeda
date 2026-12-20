@@ -10,7 +10,12 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
 import {isUserSession} from '../lib/sessionMode.js';
 import {holdStable, stable, stableTree} from '../lib/a11y.js';
-import {ASSISTANTS} from '../lib/assistants.js';
+import {ASSISTANTS, glintAssistant} from '../lib/assistants.js';
+import {addEvent, NoWritableCalendarError} from '../lib/calendarWrite.js';
+import {desktopStore} from '../lib/desktopStore.js';
+import {glintNoteText} from '../lib/glintActions.js';
+import {toTsv} from '../lib/glintTable.js';
+import {widgetDefinition} from '../lib/widgetDefinitions.js';
 import {addCompactButton, compactButtonMinWidth} from '../lib/compactCircle.js';
 import {EnergyEffect, prepareEnergy} from '../lib/energyEffect.js';
 import {ensureDesktopEntry} from '../lib/magicPointerDesktopEntry.js';
@@ -19,6 +24,7 @@ import {markUsed} from '../lib/tipsUsage.js';
 import {topBarHighlightHeight} from '../lib/topBarHeight.js';
 import {WiggleDetector} from '../lib/wiggleDetector.js';
 import {MagicPointerOverlay} from './magicPointerOverlay.js';
+import {DesktopSnackbar} from './desktopSnackbar.js';
 
 export class MagicPointerFeature {
     constructor(extension, settings) {
@@ -29,6 +35,9 @@ export class MagicPointerFeature {
     enable() {
         this._enabled = true;
         this._active = false;
+        this._actionSession = {};
+        this._actionStore = null;
+        this._actionSnackbar = null;
         this._energyWarmup = new Gio.Cancellable();
         this._energyWarmupId = 0;
         this._desktopEntryCancellable = new Gio.Cancellable();
@@ -96,7 +105,11 @@ export class MagicPointerFeature {
             () => this._setActive(false), this._buttonEnergy, () => {
                 if (this._enabled && !this._active)
                     this._setActive(true);
-            }, () => this._queueDesktopEntry());
+            }, () => this._queueDesktopEntry(), {
+                saveNote: (text, monitor) => this._saveActionNote(text, monitor),
+                writeEvent: (event, monitor) => this._addActionEvent(event, monitor),
+                copyTable: (rows, monitor) => this._copyActionTable(rows, monitor),
+            });
         Main.wm.addKeybinding('magic-pointer-shortcut', this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
             Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP, () => this.toggle());
         this._settings.connectObject('changed::magic-pointer-sensitivity', () =>
@@ -118,7 +131,16 @@ export class MagicPointerFeature {
         global.display.connectObject('grab-op-begin', () =>
             this._detector.ignore(GLib.get_monotonic_time() / 1000, true),
         'grab-op-end', () => this._detector.ignore(GLib.get_monotonic_time() / 1000), this);
+        Main.sessionMode.connectObject('updated', () => {
+            if (!this._inUnlockedUserSession()) {
+                this._actionSnackbar?.destroy();
+                if (this._active)
+                    this._overlay.close(true, false);
+                this._overlay._finishExit();
+            }
+        }, this);
         Main.layoutManager.connectObject('monitors-changed', () => {
+            this._actionSnackbar?.destroy();
             this._detector.reset();
             this._setActive(false);
         }, this);
@@ -131,6 +153,69 @@ export class MagicPointerFeature {
             this._queueEnergyWarmup();
             this._queueDesktopEntry();
         }
+    }
+
+    _inUnlockedUserSession() {
+        return this._enabled && isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked;
+    }
+
+    _actionNotice(message, monitorIndex, action = null, actionLabel = 'Undo', session = this._actionSession) {
+        if (session !== this._actionSession || !this._inUnlockedUserSession())
+            return;
+        const monitor = Main.layoutManager.monitors[monitorIndex] ?? Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+        this._actionSnackbar?.destroy();
+        const notice = this._actionSnackbar = new DesktopSnackbar(message, action, null,
+            {actionLabel, timeout: 8000, dismissOutside: false, trackFullscreen: true});
+        notice.connect('destroy', () => { this._actionSnackbar = null; });
+        notice.open(Main.layoutManager.getWorkAreaForMonitor(monitor.index),
+            St.ThemeContext.get_for_stage(global.stage).scale_factor);
+        if (!monitor.inFullscreen)
+            notice.get_accessible().emit('announcement', message);
+    }
+
+    async _saveActionNote(text, monitor) {
+        const session = this._actionSession;
+        const store = this._actionStore ??= desktopStore(undefined, {
+            lookupApp: id => Shell.AppSystem.get_default().lookup_app(id), lookupWidget: widgetDefinition,
+        });
+        try {
+            await store.load();
+            const {id} = store.createNote();
+            store.updateNote(id, {text: glintNoteText(text)});
+            this._actionNotice('Saved to a note', monitor, () => store.deleteNote(id), 'Undo', session);
+        } catch (error) {
+            this._actionNotice("Couldn't save to a note", monitor, null, 'Undo', session);
+        }
+    }
+
+    _writeCalendarEvent(event, cancellable) {
+        return addEvent(event, cancellable);
+    }
+
+    async _addActionEvent(event, monitor) {
+        const session = this._actionSession;
+        try {
+            const {calendar, remove} = await this._writeCalendarEvent(event, new Gio.Cancellable());
+            this._actionNotice(`Added to ${calendar}`, monitor, async () => {
+                try {
+                    await remove();
+                } catch (error) {
+                    this._actionNotice("Couldn't undo the calendar event", monitor, null, 'Undo', session);
+                }
+            }, 'Undo', session);
+        } catch (error) {
+            if (error instanceof NoWritableCalendarError)
+                this._actionNotice('No calendar to add this to', monitor, null, 'Undo', session);
+            else
+                this._actionNotice("Couldn't add the event", monitor, () => this._addActionEvent(event, monitor), 'Try again', session);
+        }
+    }
+
+    _copyActionTable(rows, monitor) {
+        St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, toTsv(rows));
+        this._actionNotice(`Table copied: ${rows.length} rows`, monitor);
     }
 
     _queueDesktopEntry() {
@@ -167,7 +252,7 @@ export class MagicPointerFeature {
     }
 
     _syncAssistant() {
-        const provider = ASSISTANTS.find(item => item.id === this._settings.get_string('magic-pointer-assistant')) ?? ASSISTANTS[0];
+        const provider = glintAssistant(this._settings);
         this._buttonEnergy?.setProvider(provider);
         this._buttonEnergy?.get_actor()?.queue_redraw();
     }
@@ -215,12 +300,12 @@ export class MagicPointerFeature {
     }
 
     toggle() {
-        if (this._enabled)
+        if (this._inUnlockedUserSession())
             this._setActive(!this._active);
     }
 
     openForTips() {
-        if (!this._enabled)
+        if (!this._inUnlockedUserSession())
             return false;
         if (!this._active)
             this._setActive(true);
@@ -259,6 +344,10 @@ export class MagicPointerFeature {
 
     disable() {
         this._enabled = false;
+        this._actionSession = null;
+        this._actionSnackbar?.destroy();
+        this._actionStore = null;
+        Main.sessionMode.disconnectObject(this);
         this._cancelWiggleSample();
         this._active = false;
         this._opening = null;

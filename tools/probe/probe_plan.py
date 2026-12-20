@@ -1,7 +1,9 @@
 """Map changed source and stylesheet rules to named probe steps."""
 
+from bisect import bisect_left
 from collections import defaultdict
 from fnmatch import fnmatchcase
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -9,14 +11,39 @@ import subprocess
 from tempfile import NamedTemporaryFile
 
 ROOT = Path(__file__).resolve().parents[2]
-PROBE = 'tools/probe/probe-ext/extension.js'
+PROBE_DIR = 'tools/probe/probe-ext'
+PROBE = f'{PROBE_DIR}/extension.js'
 COVERAGE = ROOT / 'tools/probe/coverage.json'
 BUDGET = 240
 CALL = re.compile(r'''\bstep\s*\(\s*['"]([^'"\n]+)['"]''')
-FUNCTION = re.compile(r'^(?:async )?function (\w+)\(([^)]*)\).*?^}', re.M | re.S)
-STEP_BODY = re.compile(r'''^( +)await step\(['"]([^'"\n]+)['"],[^\n]*'''
+IDENTIFIER = r'[a-zA-Z_$][\w$]*'
+FUNCTION = re.compile(rf'^(?:export )?(?:async )?function\*?\s+({IDENTIFIER})\s*\(', re.M)
+FUNCTION_BODY = re.compile(r'\s*\{')
+STEP_BODY = re.compile(r'''^( +)await [^\n]*?\bstep\(['"]([^'"\n]+)['"],[^\n]*'''
                        r'''(?:\n(?:\1 +[^\n]*|(?=\n)))*(?:\n\1}\);)?''', re.M)
-FUNCTION_CALL = re.compile(r'\b(\w+)\s*\(')
+# Helpers declared at the top of run(); step() and check() are the harness itself, used by every step.
+# Known limit: an edit inside a wrapper selects every step that uses the wrapper, even one whose arguments
+# never reach the edited branch (withTaskbarProbeScale's taskbarPosition guard, a default parameter).
+RUN_WRAPPER = re.compile(r'^    (?:const|let) (?!(?:step|check)\b)(\w+) = (?:async )?(?:\([^)\n]*\)|\w+) =>[^\n]*\n'
+                         r'|^    (?:async )?function (?!(?:step|check)\b)(\w+)\([^\n]*\n', re.M)
+PROBE_IMPORT = re.compile(r'^import[ \t]+([^;{\n]*?(?:\{[^}]*\})?)\s+from\b', re.M)
+PROBE_IMPORT_SOURCE = re.compile(r'''(?:\s|/\*.*?\*/|//[^\n]*)*['"]([^'"\n]+)['"]''', re.S)
+PROBE_EXPORT = re.compile(r'^export\s*\{([^}]+)\}\s*;', re.M)
+PROBE_VARIABLE = re.compile(r'^(?:export )?(?:const|let)\s+', re.M)
+JS_LITERAL = r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`|''' + (
+    r'''(?:(?<=[=(,;:!\[?])|(?<=\breturn))\s*/(?![/*])'''
+    r'''(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\[\\\n])+/[a-z]*''')
+JS_TEXT = re.compile(JS_LITERAL, re.S)
+JS_INTERPOLATION = re.compile(JS_LITERAL + r'|[{}]', re.S)
+JS_TEMPLATE = re.compile(r'(?:\\.|[^\\`$]|\$(?!\{))*(?:`|\$\{)', re.S)
+JS_DELIMITER = re.compile(r'[(){}\[\],;=:]')
+JS_LOCAL = re.compile(r'[{}]|\b(?:const|let|var|function\*?)\s+(?=[a-zA-Z_$\[{])')
+JS_NAME = re.compile(IDENTIFIER)
+JS_REFERENCE = re.compile(
+    rf'(?<=[{{,])\s*{IDENTIFIER}\s*(?=:)|'
+    rf'(?P<member>(?<!\.)\.(?!\.)\s*)?(?<![\w$])(?P<name>{IDENTIFIER})(?![\w$])'
+    r'(?P<call>\s*(?:\?\.\s*)?\()?',
+)
 MODE = re.compile(r"^    if \((?:mode === '([\w-]+)'(?: \|\| mode === '[\w-]+')*|"
                   r"Main\.sessionMode\.currentMode === 'gdm')\)(?: \{\n(.*?)^    }|\n(        [^\n]+))",
                   re.M | re.S)
@@ -111,6 +138,171 @@ def contents(path, rev):
     return file.read_text(errors='replace') if file.is_file() else ''
 
 
+def probe_file(path):
+    return path.startswith(f'{PROBE_DIR}/') and path.endswith('.js')
+
+
+def probe_sources(rev):
+    if rev:
+        paths = git('ls-tree', '-r', '--name-only', '-z', rev, '--', PROBE_DIR).split('\0')
+    else:
+        paths = (path.relative_to(ROOT).as_posix() for path in (ROOT / PROBE_DIR).rglob('*.js'))
+    return sorted(path for path in paths if probe_file(path))
+
+
+@lru_cache(maxsize=256)
+def probe_code(source):
+    """Blank comments and literals while keeping offsets and template expressions."""
+    parts, end = [], 0
+
+    def blank(first, last):
+        nonlocal end
+        parts.extend((source[end:first], re.sub(r'[^\n]', ' ', source[first:last])))
+        end = last
+
+    def scan(pos, depth=0):
+        while match := (JS_INTERPOLATION if depth else JS_TEXT).search(source, pos):
+            pos = match.end()
+            if match[0] == '{':
+                depth += 1
+            elif match[0] == '}':
+                depth -= 1
+                if not depth:
+                    return pos
+            else:
+                blank(*match.span())
+                if match[0] == '`':
+                    while text := JS_TEMPLATE.match(source, pos):
+                        pos = text.end()
+                        if text[0].endswith('`'):
+                            blank(text.start(), pos)
+                            break
+                        blank(text.start(), pos - 1)
+                        pos = scan(pos, 1)
+        return len(source)
+
+    scan(0)
+    return ''.join(parts) + source[end:]
+
+
+def named_bindings(source):
+    for item in source.split(','):
+        names = item.split()
+        if names:
+            yield names[0], names[-1]
+
+
+def probe_imports(path, source):
+    code = probe_code(source)
+    bindings = {}
+    for match in PROBE_IMPORT.finditer(code):
+        specifier = PROBE_IMPORT_SOURCE.match(source, match.end())
+        if not specifier:
+            continue
+        target = local_import(path, specifier[1]) or specifier[1]
+        clause = match[1].strip()
+        if not clause.startswith(('{', '*')):
+            default, _, clause = clause.partition(',')
+            bindings[default.strip()] = (target, 'default')
+            clause = clause.strip()
+        for original, local in named_bindings(clause.strip('{}')):
+            bindings[local] = (target, original)
+    return bindings
+
+
+def js_delimiters(source, start=0):
+    depth = 0
+    for match in JS_DELIMITER.finditer(source, start):
+        token = match[0]
+        if not depth:
+            yield match
+        if token in '([{':
+            depth += 1
+        elif token in ')]}':
+            if not depth:
+                break
+            depth -= 1
+
+
+def binding_names(source):
+    """Read simple and destructured names from a declaration or parameter list."""
+    start = 0
+    commas = [match.start() for match in js_delimiters(source) if match[0] == ',']
+    for end in (*commas, len(source)):
+        part = source[start:end].strip().removeprefix('...').lstrip()
+        start = end + 1
+        for match in js_delimiters(part):
+            if match[0] == '=':
+                part = part[:match.start()].rstrip()
+                break
+            if match[0] == ':':
+                part = part[match.end():].lstrip()
+                break
+        if part.startswith(('{', '[')):
+            end = next((match.start() for match in js_delimiters(part, 1) if match[0] in ']}'), None)
+            if end is not None:
+                yield from binding_names(part[1:end])
+        elif name := JS_NAME.match(part):
+            yield name[0]
+
+
+def probe_functions(code):
+    for match in FUNCTION.finditer(code):
+        first = match.end()
+        last = next((item for item in js_delimiters(code, first) if item[0] == ')'), None)
+        if last is not None and (body := FUNCTION_BODY.match(code, last.end())):
+            end = next((item.end() for item in js_delimiters(code, body.end()) if item[0] == '}'), None)
+            if end is not None:
+                yield match[1], (match.start(), first, last.start(), end)
+
+
+def variable_bindings(code, start):
+    for match in js_delimiters(code, start):
+        if match[0] in ',;)]}':
+            binding = code[start:match.start()]
+            first = start + len(binding) - len(binding.lstrip())
+            for name in binding_names(binding):
+                yield name, first, match.end()
+            if match[0] != ',':
+                break
+            start = match.end()
+
+
+def probe_variables(code):
+    for declaration in PROBE_VARIABLE.finditer(code):
+        for name, start, end in variable_bindings(code, declaration.end()):
+            first = declaration.start() if not code[declaration.end():start].strip() else start
+            yield name, first, end, start
+
+
+def probe_references(code, names, parameters=()):
+    # Record each block's local names before resolving references, including calls
+    # that precede a nested function declaration.
+    shadows = defaultdict(list)
+    scopes = [(0, set(parameters))]
+    for match in JS_LOCAL.finditer(code):
+        if match[0] == '{':
+            scopes.append((match.start(), set()))
+        elif match[0] == '}':
+            if len(scopes) > 1:
+                start, locals_ = scopes.pop()
+                for name in names & locals_:
+                    shadows[name].append((start, match.end()))
+        elif match[0].startswith('function'):
+            scopes[-1][1].add(JS_NAME.match(code, match.end())[0])
+        else:
+            scopes[-1][1].update(name for name, _, _ in variable_bindings(code, match.end()))
+    for start, locals_ in scopes:
+        for name in names & locals_:
+            shadows[name].append((start, len(code)))
+
+    for match in JS_REFERENCE.finditer(code):
+        name = match['name']
+        pos = match.start('name')
+        if name in names and not match['member'] and not any(start <= pos < end for start, end in shadows[name]):
+            yield name, bool(match['call']), pos
+
+
 def css_classes(source, ranges):
     # Preserve line offsets while excluding classes in comments and strings.
     source = re.sub(r'''/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''',
@@ -144,53 +336,153 @@ def mode_guards(source):
         yield start, start + len(source[start:end].rstrip()), condition, modes
 
 
-def changed_steps(source, ranges):
-    def overlaps(start, end):
-        first = source.count('\n', 0, start) + 1
-        last = source.count('\n', 0, end - 1) + 1
-        return any(start <= last and first < start + count for start, count in ranges if count)
+def overlaps(source, ranges, start, end):
+    if not ranges:
+        return False
+    first = source.count('\n', 0, start) + 1
+    last = source.count('\n', 0, end - 1) + 1
+    return any(start <= last and first < start + count for start, count in ranges if count)
 
-    functions = {match[1]: match for match in FUNCTION.finditer(source)}
-    run = functions.pop('run', None)
+
+def changed_probe_steps(rev, edits, import_edits):
+    # Resolve against the same revision as the edited line ranges.
+    sources = {path: contents(path, rev) for path in probe_sources(rev)}
+    codes = {path: probe_code(source) for path, source in sources.items()}
+    functions = {(path, name): span for path, code in codes.items() for name, span in probe_functions(code)}
+    variables = {(path, name): (start, end, value) for path, code in codes.items()
+                 for name, start, end, value in probe_variables(code)}
+    exports = {(path, exported): (path, local) for path, code in codes.items()
+               for match in PROBE_EXPORT.finditer(code) for local, exported in named_bindings(match[1])}
+    run = functions.pop((PROBE, 'run'), None)
     if not run:
         return set(), {}
-    step_bodies = list(STEP_BODY.finditer(source, *run.span()))
-    calls = {name: set(FUNCTION_CALL.findall(match[0])) & functions.keys() for name, match in functions.items()}
-    step_calls = [(match[2], set(FUNCTION_CALL.findall(match[0]))) for match in step_bodies]
+    run_start, _, _, run_end = run
+
+    bindings = {path: {name: exports.get(target, target) for name, target in probe_imports(path, source).items()}
+                for path, source in sources.items()}
+    declarations = functions.keys() | variables.keys()
+    for path, name in declarations:
+        bindings[path][name] = (path, name)
+    for path, names in bindings.items():
+        bindings[path] = {name: target for name, target in names.items()
+                          if target in declarations or name in import_edits.get(path, ())}
+
+    def targets(path, refs):
+        for name, _, _ in refs:
+            target = bindings[path][name]
+            # A helper passed as a callback is a dependency too.
+            if target in variables or target in functions:
+                yield target
+
+    changed = set()
+    callers = defaultdict(set)
+    for (path, name), (start, first, last, end) in functions.items():
+        code = codes[path]
+        refs = list(probe_references(code[first:end], bindings[path].keys(), binding_names(code[first:last])))
+        if (overlaps(code, edits.get(path, ()), start, end) or
+                any(local in import_edits.get(path, ()) for local, _, _ in refs)):
+            changed.add((path, name))
+        for target in targets(path, refs):
+            callers[target].add((path, name))
+    for (path, name), (start, end, value) in variables.items():
+        code = codes[path]
+        refs = list(probe_references(code[value:end], bindings[path].keys()))
+        if (overlaps(code, edits.get(path, ()), start, end) or
+                any(local in import_edits.get(path, ()) for local, _, _ in refs)):
+            changed.add((path, name))
+        for target in targets(path, refs):
+            if target != (path, name):
+                callers[target].add((path, name))
+
+    step_bodies = list(STEP_BODY.finditer(sources[PROBE], run_start, run_end))
+    refs = list(probe_references(codes[PROBE][run_start:run_end], bindings[PROBE].keys()))
+    offsets = [run_start + offset for _, _, offset in refs]
+    def span_refs(start, end):
+        return refs[bisect_left(offsets, start):bisect_left(offsets, end)]
+
+    def span_touched(start, end, refs_in_span):
+        return (overlaps(sources[PROBE], edits.get(PROBE, ()), start, end) or
+                any(name in import_edits.get(PROBE, ()) for name, _, _ in refs_in_span))
+
+    # Wrappers declared in run() (checkedTaskbarStep, ...) pass their own references to the steps that use them.
+    wrappers = {}
+    for match in RUN_WRAPPER.finditer(sources[PROBE], run_start, run_end):
+        end = match.end()
+        for line in re.finditer(r'[^\n]*\n', sources[PROBE][end:run_end]):
+            if not re.match(r'(?: {5}|\n)|    [})\]]', line[0]):
+                break
+            end = match.end() + line.end()
+            if re.match(r'    [})\]]', line[0]):
+                break
+        wrapper_refs = span_refs(match.start(), end)
+        wrappers[match[1] or match[2]] = [set(targets(PROBE, wrapper_refs)),
+                                          span_touched(match.start(), end, wrapper_refs), sources[PROBE][match.start():end]]
+    for _ in wrappers:
+        for name, wrapper in wrappers.items():
+            for other, (other_targets, other_touched, _) in wrappers.items():
+                if other != name and re.search(rf'(?<![.\w$]){other}\b', wrapper[2]):
+                    wrapper[0] |= other_targets
+                    wrapper[1] = wrapper[1] or other_touched
+
+    # Steps inside a wrapper's callback (withTaskbarProbeScale(..., async () => {...})) use it too.
+    enclosing = defaultdict(list)
+    for name in wrappers:
+        for call in re.finditer(rf'^( +)[^\n]*(?<![.\w$]){name}\(', sources[PROBE][run_start:run_end], re.M):
+            start = end = run_start + call.start()
+            for line in re.finditer(r'[^\n]*\n', sources[PROBE][start:run_end]):
+                if line.start() and not line[0].startswith(call[1] + ' ') and line[0].strip():
+                    if re.match(rf'{call[1]}[}})\]]', line[0]):
+                        end = start + line.end()
+                    break
+                end = start + line.end()
+            enclosing[name].append((start, end))
+
+    step_calls, touched = [], set()
+    for match in step_bodies:
+        refs_in_step = span_refs(*match.span())
+        step_targets = set(targets(PROBE, refs_in_step))
+        used = [wrapper for name, wrapper in wrappers.items()
+                if re.search(rf'(?<![.\w$]){name}\b', match[0]) or
+                any(start < match.start() < end for start, end in enclosing[name])]
+        for wrapper_targets, _, _ in used:
+            step_targets |= wrapper_targets
+        step_calls.append((match[2], step_targets))
+        if span_touched(*match.span(), refs_in_step) or any(touched_wrapper for _, touched_wrapper, _ in used):
+            touched.add(match[2])
 
     def calling_steps(changed):
-        if not changed:
-            return set()
-        while True:
-            callers = {name for name, targets in calls.items() if targets & changed}
-            if callers <= changed:
-                return {name for name, targets in step_calls if targets & changed}
-            changed.update(callers)
+        pending = list(changed)
+        while pending:
+            new = callers[pending.pop()] - changed
+            changed.update(new)
+            pending.extend(new)
+        return {name for name, targets in step_calls if targets & changed}
 
-    changed = {name for name, match in functions.items() if overlaps(*match.span())}
-    touched = calling_steps(changed) | {match[2] for match in step_bodies if overlaps(*match.span())}
+    touched.update(calling_steps(changed))
     guarded, dispatcher, helpers = defaultdict(set), defaultdict(set), defaultdict(set)
-    for start, end, condition, modes in mode_guards(source):
-        if run.start() <= start < run.end():
-            steps = {match[2] for match in step_bodies if match.start() < end and start < match.end()}
-            changed_guard = overlaps(start, end)
-            # A leading !mode branch already runs these steps in an ordinary lane.
-            if condition.lstrip().startswith('!mode ||'):
-                if changed_guard:
-                    touched.update(steps)
-                continue
-            for mode in modes:
-                dispatcher[mode].update(steps)
-                if changed_guard:
-                    guarded[mode].update(steps)
-        elif overlaps(start, end):
-            # A helper's mode parameter describes a variant, independent of PROBE_MODE.
-            functions_in_guard = {name for name, match in functions.items()
-                                  if match.start() <= start < match.end() and not MODE_PARAMETER.search(match[2])}
-            if not functions_in_guard:
-                continue
-            for mode in modes:
-                helpers[mode].update(functions_in_guard)
+    for path in edits.keys() | {PROBE}:
+        source = sources.get(path, '')
+        for start, end, condition, modes in mode_guards(source):
+            changed_guard = overlaps(source, edits.get(path, ()), start, end)
+            if path == PROBE and run_start <= start < run_end:
+                steps = {match[2] for match in step_bodies if match.start() < end and start < match.end()}
+                # A leading !mode branch already runs these steps in an ordinary lane.
+                if condition.lstrip().startswith('!mode ||'):
+                    if changed_guard:
+                        touched.update(steps)
+                    continue
+                for mode in modes:
+                    dispatcher[mode].update(steps)
+                    if changed_guard:
+                        guarded[mode].update(steps)
+            elif changed_guard:
+                # A helper's mode parameter describes a variant, independent of PROBE_MODE.
+                functions_in_guard = {key for key, (first, params, body, last) in functions.items()
+                                      if key[0] == path and first <= start < last
+                                      and not MODE_PARAMETER.search(source[params:body])}
+                if functions_in_guard:
+                    for mode in modes:
+                        helpers[mode].update(functions_in_guard)
     for mode, names in helpers.items():
         guarded[mode].update(calling_steps(names))
     for mode, steps in guarded.items():
@@ -202,6 +494,8 @@ def changed_steps(source, ranges):
 def diff_details(changes):
     edits, classes, added_steps, touched = [], set(), set(), set()
     guarded = defaultdict(set)
+    probe_edits = defaultdict(lambda: defaultdict(list))
+    probe_import_edits = defaultdict(lambda: defaultdict(set))
     for path, pairs in changes.items():
         if not path.endswith(('.js', '.mjs', '.css')):
             continue
@@ -212,22 +506,30 @@ def diff_details(changes):
                          if line.startswith(('+', '-')) and not line.startswith(('+++ ', '--- ')))
             if args is None:
                 edits.append(contents(path, None))
-            if path not in ('stylesheet.css', PROBE):
+            if path != 'stylesheet.css' and not probe_file(path):
                 continue
-            old = contents(path, before) if args else ''
-            current = contents(path, after)
             if path == PROBE:
+                old = probe_dispatch(before) if args else ''
+                current = probe_dispatch(after)
                 added_steps.update(set(CALL.findall(current)) - set(CALL.findall(old)))
-            for side, source in [(0, old), (2, current)]:
+            if probe_file(path):
+                old = probe_imports(path, contents(path, before)) if args else {}
+                current = probe_imports(path, contents(path, after))
+                rebound = {name for name in old.keys() | current.keys() if old.get(name) != current.get(name)}
+            for side, rev in ((0, before), (2, after)) if args else ((2, None),):
                 ranges = [(int(h[side]), int(h[side + 1] or 1)) for h in hunks] if args else [(1, float('inf'))]
-                if source and any(count for _, count in ranges):
-                    if path == PROBE:
-                        steps, modes = changed_steps(source, ranges)
-                        touched.update(steps)
-                        for mode, roots in modes.items():
-                            guarded[mode].update(roots)
-                    else:
-                        classes.update(css_classes(source, ranges))
+                if not any(count for _, count in ranges):
+                    continue
+                if path == 'stylesheet.css':
+                    classes.update(css_classes(contents(path, rev), ranges))
+                else:
+                    probe_edits[rev][path].extend(ranges)
+                    probe_import_edits[rev][path].update(rebound & (old if side == 0 else current).keys())
+    for rev, ranges in probe_edits.items():
+        steps, modes = changed_probe_steps(rev, ranges, probe_import_edits[rev])
+        touched.update(steps)
+        for mode, roots in modes.items():
+            guarded[mode].update(roots)
     return '\n'.join(edits), classes, added_steps, touched, guarded
 
 
@@ -280,7 +582,7 @@ def importers():
 
 
 def mapped_areas(changes, areas, classes):
-    names = set()
+    names, direct = set(), set()
     reverse = importers() if any(path.startswith('lib/') for path in changes) else {}
     for path in changes:
         pending, seen = [path], set()
@@ -289,8 +591,11 @@ def mapped_areas(changes, areas, classes):
             if candidate in seen:
                 continue
             seen.add(candidate)
-            names.update(name for name, area in areas.items()
-                         if any(fnmatchcase(candidate, glob) for glob in area['globs']))
+            hits = {name for name, area in areas.items()
+                    if any(fnmatchcase(candidate, glob) for glob in area['globs'])}
+            names.update(hits)
+            if candidate == path:
+                direct.update(hits)
             pending.extend(reverse.get(candidate, ()))
     css = set()
     for cls in classes:
@@ -299,11 +604,11 @@ def mapped_areas(changes, areas, classes):
         if matches:
             longest = max(length for length, _ in matches)
             css.update(name for length, name in matches if length == longest)
-    return names | css, bool(css)
+    return names | css, bool(css), direct | css
 
 
-def probe_dispatch():
-    return contents(PROBE, None).split('async function run() {', 1)[1].split('\n}\n', 1)[0]
+def probe_dispatch(rev=None):
+    return contents(PROBE, rev).partition('async function run() {')[2].partition('\n}\n')[0]
 
 
 def probe_metadata(run=None):
@@ -347,14 +652,14 @@ def run_steps(mode, roots, steps):
     return step_closure(roots, steps)
 
 
-def plan(base, override):
+def plan(base, override, only=None):
     data = json.loads(COVERAGE.read_text())
     changes = changed_files(base)
-    if not changes:
+    if not changes and not only:
         return None
     edits, classes, new, touched, guarded = diff_details(changes)
     areas = data['areas']
-    names, css_hit = mapped_areas(changes, areas, classes)
+    names, css_hit, direct = mapped_areas(changes, areas, classes)
     registry_changed = 'extension.js' in changes
     # Glass spans several unrelated surfaces. Keep each surface's existing targeted checks.
     broad = (len(names - {'frosted-glass'}) > 4 or ('stylesheet.css' in changes and not css_hit)
@@ -380,6 +685,8 @@ def plan(base, override):
         mode = inferred_modes.get(name)
         steps[name] = dict(modes=[mode] if mode else [], scaled=False, needs=[], secs={name: 30})
     selected = set(data['broad']) if broad else {step for name in names for step in areas[name]['steps']}
+    # A broad plan's fixed set can miss the areas the diff edits directly; list them for --steps.
+    own = {step for name in direct for step in areas[name]['steps']} if broad else set()
     if 'frosted-glass' in names:
         selected.update(areas['frosted-glass']['steps'])
     # Title coverage shares the taskbar-position mapping. Keep the dedicated run
@@ -400,16 +707,34 @@ def plan(base, override):
         if (TEXT.search(edits) or any(TEXT_CLASS.search(name) for name in classes) or
                 any('text_scale' in steps[name] for name in selected)):
             lanes.append('lt')
+    budget = BUDGET
+    if only:
+        # Explicit steps: run exactly these (and what they need), unbudgeted.
+        unknown = only - order.keys()
+        if unknown:
+            raise ValueError(f'Unknown probe steps: {", ".join(sorted(unknown))}')
+        selected, guarded, own, budget = set(only), {}, set(), float('inf')
+        broad = registry_changed = False
+        # Without --scales, each step runs on s1667 or else the first lane it supports.
+        lanes = override or sorted({next((lane for lane in ('s1667', *LANES) if step_supported(steps[name], lane)), 's1667')
+                                    for name in only}, key=list(LANES).index)
     if not selected and not guarded:
         if not startup:
             raise ValueError('No startup step found in the probe')
         selected.add(startup)
-    gdm_startup = GDM_STARTUP in touched or greeter_import_changed(changes)
+    gdm_startup = not only and (GDM_STARTUP in touched or greeter_import_changed(changes))
     return names, broad, new, make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup,
-                                        registry_changed)
+                                        registry_changed, budget), sorted(own & order.keys())
 
 
-def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup, registry_changed):
+def unscheduled(only, lanes):
+    """Requested steps that no lane runs."""
+    ran = {step for _, runs, _ in lanes for _, steps, _ in runs for step in steps}
+    return sorted(set(only) - ran)
+
+
+def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup, registry_changed,
+               budget=BUDGET):
     plans = []
     mode_slots = 2
     # The quarter fixture needs its own display, even across multiple scale lanes.
@@ -455,26 +780,26 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup
         modes = sorted((name for name in groups if name not in plain_modes),
                        key=lambda name: (name not in required_modes, name not in guarded,
                                          not bool(groups[name] & new), -len(groups[name]), name))
-        for mode in modes[mode_slots:]:
+        for mode in modes[mode_slots if budget == BUDGET else len(modes):]:
             deferred.update(groups.pop(mode) or {mode})
 
         def total():
             return sum(seconds(mode, roots) for mode, roots in groups.items())
 
-        while total() > BUDGET:
+        while total() > budget:
             candidates = [(mode in guarded, name in new, -steps[name]['secs'][name], name, mode)
                           for mode, roots in groups.items() for name in roots
                           if (mode, name) not in required and
                           name not in step_closure(roots - {name}, steps)]
-            _, _, _, name, mode = min(candidates)
+            *_, name, mode = min(candidates)
             groups[mode].remove(name)
             deferred.add(name)
 
-        if not any(groups.values()) and not unfiltered.intersection(groups):
+        if budget == BUDGET and not any(groups.values()) and not unfiltered.intersection(groups):
             smoke = {'s2': {'qsEdit', 'overviewSnap'}, 'lt': {'largeTextSurfaces'}}
             for name in sorted(smoke.get(lane, {startup}) & steps.keys(), key=order.get):
                 if (step_closure({name}, steps) <= eligible and
-                        seconds('', groups[''] | {name}) <= BUDGET):
+                        seconds('', groups[''] | {name}) <= budget):
                     groups[''].add(name)
         ordered = [(mode, sorted(run_steps(mode, roots, steps), key=order.get), seconds(mode, roots))
                    for mode, roots in sorted(groups.items()) if roots or mode in unfiltered]

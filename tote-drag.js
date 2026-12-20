@@ -15,15 +15,12 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 import System from 'system';
 
+import {io} from './lib/desktopStore.js';
 import {shelfGesture, shelfOutsideMonitor} from './lib/screenCapture.js';
+import {hasPngBounds, MAX_PNG_BYTES, PREVIEW_HEIGHT, PREVIEW_WIDTH, thumbnailSize} from './lib/toteDragImage.js';
 
-// The window is the same size whatever the file: a preview of this size, the name and a hint.
-const PREVIEW_WIDTH = 176;
-const PREVIEW_HEIGHT = 120;
 const DRAG_WIDTH = 96;
 const DRAG_HEIGHT = 64;
-// Thumbnails are decoded at twice the preview size so they stay sharp on HiDPI screens.
-const THUMBNAIL_SCALE = 2;
 
 // Libadwaita's colors, which dynamicColor.js sets from the wallpaper through gtk.css, and the
 // 28px corners of the shell's popups.
@@ -120,15 +117,29 @@ function loadThumbnail(file, mime) {
         const [format, width, height] = GdkPixbuf.Pixbuf.get_file_info(path);
         if (!format || !width || !height)
             return null;
-        const scale = Math.min(1, Math.max(PREVIEW_WIDTH * THUMBNAIL_SCALE / width,
-            PREVIEW_HEIGHT * THUMBNAIL_SCALE / height));
-        const pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path,
-            Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), false);
+        const pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, ...thumbnailSize(width, height), false);
         return Gdk.Texture.new_for_pixbuf(pixbuf);
     } catch (error) {
         printerr(`tote-drag: no thumbnail: ${error.message}`);
         return null;
     }
+}
+
+// Glycin is optional at runtime: without its typelibs the drag icon is the file icon.
+let glycinModules = null;
+const glycin = () => (glycinModules ??= Promise.all([import('gi://Gly?version=2'), import('gi://GlyGtk4?version=2')])
+    .then(([gly, glyGtk]) => [gly.default, glyGtk.default]));
+
+async function loadThumbnailAsync(file, cancellable) {
+    // Glycin decodes in its own process. GdkPixbuf's async loader still decodes on
+    // this main loop, which can hold the input commit or start_drag past a quick press.
+    const [Gly, GlyGtk4] = await glycin();
+    const loader = Gly.Loader.new(file);
+    const image = await io(loader, 'load_async', 'load_finish', cancellable);
+    const request = new Gly.FrameRequest();
+    request.set_scale(...thumbnailSize(image.get_width(), image.get_height()));
+    const frame = await io(image, 'get_specific_frame_async', 'get_specific_frame_finish', request, cancellable);
+    return GlyGtk4.frame_get_texture(frame);
 }
 
 function previewContent(info, thumbnail, iconSize) {
@@ -499,7 +510,7 @@ function surfaceMode(capture = false, desktop = false) {
     };
     const source = new Gtk.DragSource({actions: Gdk.DragAction.COPY});
     source.connect('prepare', () => {
-        if (item?.canDrag && !item.canDrag(press))
+        if (!item || (item.canDrag && !item.canDrag(press)))
             return null;
         if (capture && (press?.choice !== 'file' || !Gio.File.new_for_uri(item.uri).query_exists(null)))
             return null;
@@ -511,7 +522,11 @@ function surfaceMode(capture = false, desktop = false) {
                 return null;
             source.actions = copy ? Gdk.DragAction.MOVE | Gdk.DragAction.COPY : Gdk.DragAction.MOVE;
         }
-        return item?.content ?? null;
+        // Wayland start_drag must reach Mutter before button release. Neither
+        // prepare nor drag-begin can wait for image data.
+        if (item.png)
+            return Gdk.ContentProvider.new_union([item.content, Gdk.ContentProvider.new_for_bytes('image/png', item.png)]);
+        return item.content;
     });
     source.connect('drag-begin', (_source, drag) => {
         dragging = true;
@@ -523,7 +538,8 @@ function surfaceMode(capture = false, desktop = false) {
         dragIcon.child = desktop
             ? new FixedFrame(new Gtk.Image({gicon: item.icon, pixel_size: iconSize}),
                 iconSize, iconSize, 'tote-drag-icon')
-            : new FixedFrame(previewContent(item.info, item.thumbnail, 48), DRAG_WIDTH, DRAG_HEIGHT, 'tote-drag-icon');
+            : new FixedFrame(previewContent(item.info, item.thumbnail, 48),
+                DRAG_WIDTH, DRAG_HEIGHT, 'tote-drag-icon');
         report('drag-begin');
     });
     source.connect('drag-cancel', () => {
@@ -542,6 +558,27 @@ function surfaceMode(capture = false, desktop = false) {
         // Shell parks the actor, then sends disarm. GTK never unmaps this window.
     });
     area.add_controller(source);
+
+    const preloadImage = armed => {
+        const request = new Gio.Cancellable();
+        armed.imageRequest = request;
+        const failed = error => {
+            if (!request.is_cancelled())
+                printerr(`tote-drag: ${error.message}`);
+        };
+        loadThumbnailAsync(armed.file, request).then(thumbnail => {
+            if (item === armed)
+                armed.thumbnail = thumbnail;
+        }, failed);
+        // GJS cannot override write_mime_type_async (it takes a callback).
+        // Preload original PNGs only, independently of the preview decode.
+        if (armed.offerPng && armed.mime === 'image/png') {
+            io(armed.file, 'load_bytes_async', 'load_bytes_finish', request).then(([bytes]) => {
+                if (item === armed && hasPngBounds(bytes))
+                    armed.png = bytes;
+            }, failed);
+        }
+    };
 
     const read = () => input.read_line_async(GLib.PRIORITY_DEFAULT, cancellable, (stream, result) => {
         try {
@@ -585,6 +622,7 @@ function surfaceMode(capture = false, desktop = false) {
                 click.reset();
                 source.reset();
                 seq = command.seq;
+                item?.imageRequest?.cancel();
                 if (command.uri === null) {
                     item = null;
                     syncInput();
@@ -597,27 +635,17 @@ function surfaceMode(capture = false, desktop = false) {
                     const file = files[0];
                     const info = fileInfo(file);
                     const mime = Gio.content_type_get_mime_type(info.get_content_type() ?? '') ?? '';
-                    const providers = [Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_array(files))];
-                    // Offer PNG bytes explicitly, just like Stash's Copy. Bound
-                    // the source file size using the same limit as Copy.
-                    if (!desktop && mime.startsWith('image/') && info.get_size() <= 20 * 1024 * 1024) {
-                        try {
-                            const texture = Gdk.Texture.new_from_file(file);
-                            providers.push(Gdk.ContentProvider.new_for_bytes('image/png', texture.save_to_png_bytes()));
-                        } catch (error) {
-                            // A failed image decode still leaves a useful file drag.
-                        }
-                    }
                     if (desktop)
                         copy = !!command.copy;
                     if (capture || desktop)
                         Gtk.Settings.get_default().gtk_dnd_drag_threshold = Math.max(1, Math.round(command.threshold));
-                    item = {uri: command.uri, uris, info, thumbnail: desktop ? null : loadThumbnail(file, mime),
+                    item = {uri: command.uri, file, info, mime, thumbnail: null,
+                        offerPng: !desktop && mime.startsWith('image/') && info.get_size() <= MAX_PNG_BYTES,
                         canDrag: desktop ? gesture => gesture?.button === 1 && !gesture.handled &&
                             files.every(sourceFile => sourceFile.query_exists(null)) : null,
                         icon: desktop && command.icon ? Gio.Icon.new_for_string(command.icon) : info.get_icon(),
                         iconSize: Math.max(1, Math.round(command.iconSize ?? 48)), width: command.width, threshold: command.threshold,
-                        content: Gdk.ContentProvider.new_union(providers)};
+                        content: Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_array(files))};
                     if (capture)
                         item.bounds = command.bounds;
                     window.set_default_size(Math.max(1, Math.round(command.width)),
@@ -625,6 +653,8 @@ function surfaceMode(capture = false, desktop = false) {
                     // Arming has no map signal: restore the full input region.
                     syncInput();
                     report('surface-state', surfaceState('arm'));
+                    if (!desktop && mime.startsWith('image/'))
+                        preloadImage(item);
                 }
             }
             read();

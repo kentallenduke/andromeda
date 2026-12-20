@@ -23,7 +23,7 @@ assert(layered.length === 1 && layered[0].kind === 'status' && !layered[0].actio
 
 const cases = [
     ['idle', 0, '', '', '', null, '', 'Andromeda is up to date'],
-    ['available', 0, 'Update', 'Update available', '7 changes: Smooth wheel scrolling, and 6 more.', null,
+    ['available', 0, 'Update Andromeda', 'Update available', '7 changes: Smooth wheel scrolling, and 6 more.', null,
         "What's New|Later|Update", 'Update available'],
     ['downloading', 4, 'Updating 4%', 'Updating Andromeda', 'Downloading', 0.04, 'Details|Cancel', 'Updating Andromeda'],
     ['building', 62, 'Updating 62%', 'Updating Andromeda', 'Building · about 2 minutes left', 0.62,
@@ -65,7 +65,7 @@ assert(chip().card.actions[0].id === 'whats-new', 'The available update links to
 assert(chip({phase: 'building', percent: 62}).card.actions[0].id === 'about', 'Update progress details still link to About');
 
 const pendingBuild = 'b'.repeat(40);
-assert(chip({installed: pendingBuild}, {}, pendingBuild).chip.label === 'Update' &&
+assert(chip({installed: pendingBuild}, {}, pendingBuild).chip.label === 'Update Andromeda' &&
     about({installed: pendingBuild}, {}, pendingBuild)[0].title === 'Update available',
     'A newer update is offered while the installed build waits for logout');
 const deferred = chip({installed: pendingBuild}, {laterTarget: target}, pendingBuild);

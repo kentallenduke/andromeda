@@ -23,7 +23,7 @@ export async function magicLampProbe(ext, check, {featureReady, taskbarInputRead
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     await motionPreferenceSettled(ext);
-    const saved = [...['minimize-effect', 'taskbar-enabled', 'taskbar-always-show', 'taskbar-position', 'taskbar-centered',
+    const saved = [...['minimize-effect', 'taskbar-always-show', 'taskbar-position', 'taskbar-centered',
         'taskbar-window-titles', 'bar-size'].map(key => [settings, key]), [desktop, 'enable-animations'],
     [motion, 'reduced-motion']].map(([object, key]) => [object, key, object.get_user_value(key)]);
     const layout = Main.layoutManager;
@@ -281,7 +281,6 @@ export async function magicLampProbe(ext, check, {featureReady, taskbarInputRead
         motion.set_string('reduced-motion', 'no-preference');
         settings.set_string('taskbar-position', 'bottom');
         settings.set_boolean('taskbar-always-show', true);
-        settings.set_boolean('taskbar-enabled', true);
         settings.set_boolean('taskbar-centered', true);
         settings.set_boolean('taskbar-window-titles', false);
         settings.set_string('bar-size', 'normal');
@@ -296,7 +295,8 @@ export async function magicLampProbe(ext, check, {featureReady, taskbarInputRead
             '[Desktop Entry]\nType=Application\nName=Magic Lamp probe\nExec=/usr/bin/true\nIcon=utilities-terminal\n');
         await until('fixture desktop entry installed', () => !!Shell.AppSystem.get_default().lookup_app(desktopId));
         const window = await launch();
-        settings.set_string('minimize-effect', 'magic-lamp');
+        settings.reset('minimize-effect');
+        check(`${step}: Magic Lamp is the default`, settings.get_string('minimize-effect') === 'magic-lamp');
         await until('the setting takes over restore', () => feature._stockUnminimizeId > 0 && feature._unminimizeId > 0);
 
         const monitor = layout.primaryMonitor;
@@ -365,6 +365,72 @@ export async function magicLampProbe(ext, check, {featureReady, taskbarInputRead
         window.minimize();
         await until('Shrink runs', () => running(window.get_compositor_private())?.transition && !running(window.get_compositor_private()).lamp);
         await until('Shrink ends', () => !feature._minimizeTransitions.size && window.minimized);
+
+        // GNOME's own effects, on a floating and a maximized window.
+        settings.set_string('minimize-effect', 'gnome');
+        settings.set_boolean('taskbar-always-show', true);
+        const actor = window.get_compositor_private();
+        const atHome = () => {
+            const {x, y} = window.get_buffer_rect();
+            return actor.x === x && actor.y === y && actor.scale_x === 1 && actor.scale_y === 1 && actor.opacity === 255;
+        };
+        const place = () => ({actor: [actor.x, actor.y, actor.scale_x, actor.scale_y, actor.opacity], buffer: rectOf(window.get_buffer_rect())});
+        const still = () => !Main.wm._minimizing.size && !Main.wm._unminimizing.size;
+        const idle = () => still() && settled();
+        Main.activateWindow(window);
+        await until('GNOME: the window Shrink minimized returns', () => !window.minimized && idle() && atHome(), place);
+        for (const maximized of [false, true]) {
+            const name = `GNOME ${maximized ? 'maximized' : 'floating'}`;
+            if (maximized)
+                window.maximize();
+            else
+                window.unmaximize();
+            await until(`${name}: placed`, () => window.is_maximized() === maximized && !Main.wm._resizing.size &&
+                !Main.wm._resizePending.size && idle() && atHome(), place);
+            window.minimize();
+            await until(`${name}: GNOME's minimize runs`, () => Main.wm._minimizing.has(actor) && actor.get_transition('x'));
+            const icon = window.get_icon_geometry()[1];
+            const target = ['x', 'y'].map(key => actor.get_transition(key).interval.final);
+            check(`${step}: ${name}: flies to the icon without an Andromeda effect`, !running(actor) &&
+                target[0] === icon.x && target[1] === icon.y, {target, icon: rectOf(icon)});
+            await until(`${name}: lands`, () => window.minimized && idle());
+            Main.activateWindow(window);
+            await until(`${name}: GNOME's restore runs`, () => Main.wm._unminimizing.has(actor) && actor.get_transition('x'));
+            check(`${step}: ${name}: restore has no Andromeda effect`, !running(actor));
+            await until(`${name}: is back in place`, () => !window.minimized && idle() && atHome(), place);
+        }
+        window.make_fullscreen();
+        // The taskbar hides here, so it never counts as settled.
+        await until('GNOME fullscreen: placed', () => window.is_fullscreen() && !Main.wm._resizing.size &&
+            !Main.wm._resizePending.size && still() && atHome(), place);
+        window.minimize();
+        await until('GNOME fullscreen: fades in place', () => Main.wm._minimizing.has(actor) &&
+            actor.get_transition('opacity') && !actor.get_transition('x') && !running(actor));
+        await until('GNOME fullscreen: lands', () => window.minimized && idle());
+        Main.activateWindow(window);
+        await until('GNOME fullscreen: is back in place', () => !window.minimized && still() && atHome(), place);
+        window.unmake_fullscreen();
+        await until('GNOME: out of fullscreen', () => !window.is_fullscreen() && !Main.wm._resizing.size &&
+            !Main.wm._resizePending.size && idle() && atHome(), place);
+        window.minimize();
+        await until('GNOME: minimize before turning back', () => Main.wm._minimizing.has(actor));
+        Main.activateWindow(window);
+        await until('GNOME: turned back, the window is in place', () => !window.minimized && idle() && atHome(), place);
+        // Shell skips the restore effect while the overview is open.
+        window.minimize();
+        await until('GNOME: minimized before the overview', () => window.minimized && idle());
+        Main.overview.show();
+        await until('GNOME: overview open', () => Main.overview.visible && !Main.overview.animationInProgress);
+        window.unminimize();
+        await paintFrame();
+        Main.overview.hide();
+        await until('GNOME: restored in the overview, the window is in place', () => !Main.overview.visible &&
+            !window.minimized && idle() && atHome(), place);
+        settings.set_string('minimize-effect', 'magic-lamp');
+        await until('GNOME: Magic Lamp takes restore over again', () => feature._stockUnminimizeId > 0);
+        window.minimize();
+        await lampStarted('Magic Lamp after GNOME', window);
+        await until('Magic Lamp after GNOME: lands', () => !feature._minimizeTransitions.size && window.minimized);
 
         const errors = shellErrorsMatching(logOffset,
             /JS ERROR|CRITICAL|Can't update stage views|should not be reached|effect_completed|enable_unredirect|end_work/);

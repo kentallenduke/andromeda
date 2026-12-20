@@ -1,3 +1,4 @@
+import json
 import os
 import runpy
 import select
@@ -292,6 +293,129 @@ def check_pacing_and_replay():
         assert fails(bus.BusError, fresh.handle, message) == message.fields["error"]
 
 
+def check_theme():
+    parse = host["parse_theme"]
+    light = {"dark": False, "colors": {key: "#112233" for key in sorted(host["THEME_KEYS"])}}
+    dark = {"dark": True, "colors": {key: "#abcdef" for key in sorted(host["THEME_KEYS"])}}
+    light_text = json.dumps(light)
+    dark_text = json.dumps(dark)
+    assert parse(light_text) == light
+    assert parse(dark_text) == dark
+    assert parse(json.dumps({"dark": False, "colors": {"frame": "#AaBbCc"}})) == {
+        "dark": False, "colors": {"frame": "#AaBbCc"}}
+    small = json.dumps({"dark": False, "colors": {"frame": "#112233"}})
+    assert parse(small + " " * (8192 - len(small))) == {"dark": False, "colors": {"frame": "#112233"}}
+    for invalid in (
+        "", None, "null", "{", "[]",
+        small + " " * (8193 - len(small)),
+        json.dumps({"dark": 1, "colors": {"frame": "#112233"}}),
+        json.dumps({"dark": "true", "colors": {"frame": "#112233"}}),
+        json.dumps({"dark": False, "colors": {}}),
+        json.dumps({"dark": False, "colors": {"frame": "#112233"}, "extra": 1}),
+        json.dumps({"dark": False, "colors": {"unknown_key": "#112233"}}),
+        json.dumps({"dark": False, "colors": {"frame": "#123"}}),
+        json.dumps({"dark": False, "colors": {"frame": "#11223344"}}),
+        json.dumps({"dark": False, "colors": {"frame": "rgb(1, 2, 3)"}}),
+        json.dumps({"dark": False, "colors": {"frame": "#112233\n"}}),
+        json.dumps({"dark": False, "colors": {"frame": 123}}),
+    ):
+        assert parse(invalid) is None, f"parse_theme accepted {invalid!r}"
+
+    now = 0.0
+    calls = []
+    requests = []
+    output = []
+
+    class FakeBus:
+        def request(self, member, signature="", args=(), reply_signature=""):
+            requests.append((member, signature, args, reply_signature))
+            return ()
+
+        def call(self, destination, path, interface, method, signature, args, flags):
+            calls.append((now, destination, path, interface, method, signature, args, flags))
+            return len(calls)
+
+    stash = host["StashHost"](FakeBus(), SOURCE, "Firefox", ".part", ":1.1", lambda: now, output.append)
+    stash.subscribe_theme()
+    assert requests == [("AddMatch", "s", (host["THEME_MATCH"],), "")]
+    timeout = stash.pump()
+    assert timeout == 5
+    assert calls == [(0.0, BUS_NAME, PATH, INTERFACE, "GetTheme", "", (), bus.NO_AUTO_START)]
+    assert stash.theme_serial == 1 and stash.serial is None
+
+    stash.handle(bus.Message(bus.RETURN, 10, {"reply_serial": 1, "signature": "s"}, (light_text,)))
+    assert output == [{"type": "theme", "theme": light}]
+    assert stash.pump() is None  # Idle theme host blocks in select() with no timeout.
+
+    def theme_signal(text, sender=":1.1", path=PATH, interface=INTERFACE):
+        stash.handle(bus.Message(bus.SIGNAL, 20, {
+            "sender": sender, "path": path, "interface": interface,
+            "member": "ThemeChanged", "signature": "s",
+        }, (text,)))
+
+    theme_signal(light_text)  # Unchanged theme is not written twice.
+    assert len(output) == 1
+    theme_signal(dark_text, sender=":1.99")  # Wrong sender ignored.
+    theme_signal(dark_text, path="/wrong")
+    theme_signal(dark_text, interface="org.example.Other")
+    assert len(output) == 1
+    theme_signal(dark_text)
+    assert output[-1] == {"type": "theme", "theme": dark}
+    theme_signal("not json")
+    assert output[-1] == {"type": "theme", "theme": None}
+    theme_signal("")  # Already null, not written twice.
+    assert len(output) == 3
+
+    theme_signal(light_text)
+    assert output[-1] == {"type": "theme", "theme": light}
+    stash.handle(owner_change(":1.1", ""))
+    assert output[-1] == {"type": "theme", "theme": None}
+    assert stash.pump() is None
+
+    stash.handle(owner_change("", ":1.2"))
+    assert stash.pump() == 5
+    assert len(calls) == 2 and calls[-1][4] == "GetTheme"
+    stash.handle(bus.Message(bus.RETURN, 11, {"reply_serial": 2, "signature": "s"}, (dark_text,)))
+    assert output[-1] == {"type": "theme", "theme": dark}
+    assert stash.pump() is None
+
+    # Error reply counts as null.
+    stash.handle(owner_change(":1.2", ":1.3"))
+    stash.pump()
+    assert len(calls) == 3
+    stash.handle(error_reply(3, "Failed"))
+    assert output[-1] == {"type": "theme", "theme": None}
+
+    # 5 s timeout counts as null.
+    stash.handle(owner_change(":1.3", ":1.4"))
+    stash.pump()
+    assert len(calls) == 4
+    stash.handle(bus.Message(bus.RETURN, 12, {"reply_serial": 4, "signature": "s"}, (light_text,)))
+    assert output[-1] == {"type": "theme", "theme": light}
+    stash.handle(owner_change(":1.4", ":1.5"))
+    stash.pump()
+    now = 4.999
+    assert stash.pump() > 0
+    now = 5.0
+    assert stash.pump() is None
+    assert output[-1] == {"type": "theme", "theme": None}
+
+    # EOF exits immediately with no SetDownloads call.
+    stash.queue([{"id": "1"}])
+    stash.finish()
+    assert stash.pump() is None
+    assert stash.done()
+    assert all(call[4] == "GetTheme" for call in calls)
+
+    # UNAVAILABLE errors keep today's handling.
+    for error, initial_owner in (("ServiceUnknown", ""), ("NameHasNoOwner", ""), ("AccessDenied", ":1.3")):
+        fresh = host["StashHost"](FakeBus(), SOURCE, "Firefox", ".part", initial_owner, lambda: now, output.append)
+        fresh.subscribe_theme()
+        fresh.pump()
+        message = error_reply(len(calls), error)
+        assert fails(bus.BusError, fresh.handle, message) == message.fields["error"]
+
+
 def next_snapshot(owner):
     while True:
         message = owner.reader.pop()
@@ -340,6 +464,92 @@ def check_system_replay(address):
             finally:
                 if native.poll() is None:
                     native.kill()
+
+
+def next_call(owner, expected_member):
+    while True:
+        message = owner.reader.pop()
+        if message is None:
+            owner.receive()
+        elif message.kind == bus.CALL:
+            assert message.fields["member"] == expected_member, message.fields["member"]
+            return message
+
+
+def read_native_frame(stream):
+    assert select.select([stream], [], [], 4)[0], "No native frame received"
+    header = stream.read(4)
+    assert len(header) == 4, "Truncated native header"
+    size, = struct.unpack("<I", header)
+    payload = stream.read(size)
+    assert len(payload) == size, "Truncated native payload"
+    return json.loads(payload.decode("utf-8"))
+
+
+def check_live_theme(address, command):
+    light = {"dark": False, "colors": {"frame": "#112233", "toolbar": "#223344"}}
+    dark = {"dark": True, "colors": {"frame": "#010203", "toolbar": "#040506"}}
+    owner = bus.Bus.connect(address)
+    successor = bus.Bus.connect(address)
+    impostor = bus.Bus.connect(address)
+    with owner.sock, successor.sock, impostor.sock:
+        env = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": address, "FLATPAK_ID": "org.mozilla.firefox"}
+        # Without an owner, theme-subscribe reports unavailable and exits.
+        with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as native:
+            try:
+                native.stdin.write(host["encode_frame"]({"type": "theme-subscribe"}))
+                native.stdin.flush()
+                assert read_native_frame(native.stdout) == {"type": "unavailable"}
+                assert native.wait(timeout=4) == 0
+            finally:
+                if native.poll() is None:
+                    native.kill()
+
+        assert owner.request("RequestName", "su", (BUS_NAME, 0), reply_signature="u") == (1,)
+        with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as native:
+            try:
+                native.stdin.write(host["encode_frame"]({"type": "theme-subscribe"}))
+                native.stdin.flush()
+                call = next_call(owner, "GetTheme")
+                owner.send(bus.RETURN, {"destination": call.fields["sender"], "reply_serial": call.serial},
+                           "s", (json.dumps(light),))
+                assert read_native_frame(native.stdout) == {"type": "theme", "theme": light}
+
+                impostor.send(bus.SIGNAL, dict(path=PATH, interface=INTERFACE, member="ThemeChanged"),
+                              "s", (json.dumps({"dark": True, "colors": {"frame": "#ff0000"}}),))
+                owner.send(bus.SIGNAL, dict(path=PATH, interface=INTERFACE, member="ThemeChanged"),
+                           "s", (json.dumps(dark),))
+                assert read_native_frame(native.stdout) == {"type": "theme", "theme": dark}
+
+                # Bad payloads become null; repeated bad payloads are deduplicated.
+                owner.send(bus.SIGNAL, dict(path=PATH, interface=INTERFACE, member="ThemeChanged"),
+                           "s", (json.dumps({"dark": False, "colors": {"unknown": "#112233"}}),))
+                assert read_native_frame(native.stdout) == {"type": "theme", "theme": None}
+                owner.send(bus.SIGNAL, dict(path=PATH, interface=INTERFACE, member="ThemeChanged"),
+                           "s", ("not json",))
+                owner.send(bus.SIGNAL, dict(path=PATH, interface=INTERFACE, member="ThemeChanged"),
+                           "s", (json.dumps(light) + " " * 9000,))
+                owner.send(bus.SIGNAL, dict(path=PATH, interface=INTERFACE, member="ThemeChanged"),
+                           "s", (json.dumps(dark),))
+                assert read_native_frame(native.stdout) == {"type": "theme", "theme": dark}
+
+                assert owner.request("ReleaseName", "s", (BUS_NAME,), reply_signature="u") == (1,)
+                assert read_native_frame(native.stdout) == {"type": "theme", "theme": None}
+
+                assert successor.request("RequestName", "su", (BUS_NAME, 0), reply_signature="u") == (1,)
+                call = next_call(successor, "GetTheme")
+                successor.send(bus.RETURN, {"destination": call.fields["sender"], "reply_serial": call.serial},
+                               "s", (json.dumps(light),))
+                assert read_native_frame(native.stdout) == {"type": "theme", "theme": light}
+
+                native.stdin.close()
+                assert native.wait(timeout=4) == 0
+                assert native.stdout.read() == b""
+                assert not select.select([successor.sock], [], [], 0.1)[0], "Theme host called bus on EOF"
+            finally:
+                if native.poll() is None:
+                    native.kill()
+        assert successor.request("ReleaseName", "s", (BUS_NAME,), reply_signature="u") == (1,)
 
 
 def check_live():
@@ -397,6 +607,8 @@ def check_live():
                             if native.poll() is None:
                                 native.kill()
                 check_system_replay(address)
+                check_live_theme(address, [sys.executable, "-I", "-B", str(HOST)])
+                check_live_theme(address, ["gjs", "-m", str(ROOT / "stash-browser-host.js")])
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -409,5 +621,6 @@ check_sources()
 check_wire()
 check_auth_and_replies()
 check_pacing_and_replay()
+check_theme()
 check_live()
 print("Sandbox host framing, D-Bus wire protocol, pacing, and replay checks passed.")

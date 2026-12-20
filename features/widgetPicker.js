@@ -19,7 +19,9 @@ import {parseManifest, parseLayout, installLabel} from '../lib/widgets/declarati
 import {DeclarativeWidget} from '../lib/widgets/declarative.js';
 import {thirdPartyWidgets} from '../lib/widgets/thirdParty.js';
 import {packageProcess, userWidgetRoot, widgetCache} from '../lib/widgets/thirdPartyIO.js';
+import {BADGE_SHAPES, badgeShape} from '../lib/widgets/badgeShapes.js';
 import {ClockWidget} from '../lib/widgets/clock.js';
+import {paintCountdown} from '../lib/widgets/dashboard.js';
 import {weatherClient} from '../lib/widgets/weather.js';
 import {contactsSource} from '../lib/widgets/contactsData.js';
 import {singleLineText} from '../lib/widgets/text.js';
@@ -331,6 +333,63 @@ class ClockFaceChooser extends WidgetSurface {
 
 export function showClockFaces(feature, config, accept) {
     return new ClockFaceChooser(feature, config, accept).open();
+}
+
+// Spec 32 Rev 43: the Up next countdown badge's Material shape.
+export const BadgeShapeChooser = GObject.registerClass(
+class BadgeShapeChooser extends WidgetSurface {
+    _init(feature, config, accept) {
+        super._init(feature, 'Select a shape', 760, 492, true);
+        this.shapes = new Map();
+        const s = this._scale;
+        const scroll = accessible(new St.ScrollView({style_class: 'vfade', x_expand: true, y_expand: true,
+            hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC}));
+        this.scroll = scroll;
+        const rows = accessible(vertical({style_class: 'andromeda-widget-shape-rows'}));
+        // 16 dp card insets, 8 dp gaps and 12 dp for a scrollbar on short screens.
+        const inner = this.cardWidth / s - 32 - 12;
+        const cellFor = count => Math.floor((inner - 8 * (count - 1)) / count);
+        const columns = [6, 3].find(count => cellFor(count) >= 88) ?? 2;
+        const cell = Math.max(48, cellFor(columns)), size = Math.min(76, cell - 12);
+        let row = null;
+        for (const [index, shape] of BADGE_SHAPES.entries()) {
+            if (index % columns === 0) {
+                row = accessible(new St.BoxLayout({style_class: 'andromeda-widget-shape-row',
+                    x_align: Clutter.ActorAlign.CENTER}));
+                rows.add_child(row);
+            }
+            const content = accessible(vertical({style_class: 'andromeda-widget-shape-content'}));
+            const sample = new St.DrawingArea({style_class: 'andromeda-widget andromeda-widget-face-sample',
+                width: size * s, height: size * s, x_align: Clutter.ActorAlign.CENTER});
+            sample.connectObject('repaint', () => paintCountdown(sample, sample, shape, {number: 'Now', unit: ''}),
+                'style-changed', () => sample.queue_repaint(), this);
+            content.add_child(sample);
+            const name = label(shape.name, 'andromeda-widget-face-name andromeda-widget-shape-name',
+                {x_align: Clutter.ActorAlign.CENTER});
+            // Large Text wraps the longer names; the rows grow and the card scrolls.
+            name.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR, ellipsize: Pango.EllipsizeMode.NONE});
+            content.add_child(name);
+            const button = new St.Button({style_class: 'andromeda-widget-face-choice', width: cell * s,
+                can_focus: true, accessible_name: shape.name, child: content});
+            if (shape === badgeShape(config))
+                button.add_style_pseudo_class('checked');
+            button.connectObject('clicked', () => {
+                const feature = this.feature;
+                this.close(() => {
+                    if (feature._enabled)
+                        accept({...(config ?? {}), shape: shape.id});
+                });
+            }, 'key-focus-in', () => ensureActorVisibleInScrollView(scroll, button), this);
+            row.add_child(button);
+            this.shapes.set(shape.id, button);
+        }
+        scroll.set_child(rows);
+        this.card.add_child(scroll);
+    }
+});
+
+export function showBadgeShapes(feature, config, accept) {
+    return new BadgeShapeChooser(feature, config, accept).open();
 }
 
 // FixedLayout otherwise reports the unscaled live widget's preferred size to BoxLayout.

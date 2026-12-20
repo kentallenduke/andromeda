@@ -3,6 +3,7 @@ from enum import StrEnum
 import os
 from pathlib import PurePosixPath
 import re
+from threading import Thread
 
 from gi.repository import Gio, GLib
 
@@ -21,7 +22,7 @@ NETWORK_SCHEMES = {
     'smb', 'sftp', 'ssh', 'ftp', 'ftps', 'dav', 'davs', 'webdav', 'webdavs',
     'nfs', 'afp', 'google-drive', 'onedrive', 'wsdd', 'smb2', 'smb3',
 }
-NETWORK_FILESYSTEMS = {'cifs', 'smb3', 'nfs4', 'davfs', '9p', 'ceph', 'glusterfs'}
+NETWORK_FILESYSTEMS = {'cifs', 'smb3', 'nfs4', 'davfs', '9p', 'ceph', 'glusterfs', 'rclone'}
 MONITOR_SIGNALS = (
     'drive-connected', 'drive-disconnected', 'drive-changed',
     'volume-added', 'volume-removed', 'volume-changed',
@@ -302,11 +303,26 @@ class DriveModel:
                     log_once(error)
             if cancellable.is_cancelled():
                 return
-            targets = self._snapshot() + [DriveTarget(swap) for swap in swaps]
+            monitor_targets = self._monitor_snapshot()
+
+            def read_unix():
+                try:
+                    targets = self._snapshot(monitor_targets)
+                except Exception as error:
+                    log_once(error)
+                    targets = monitor_targets
+                GLib.idle_add(snapshot_ready, targets + [DriveTarget(swap) for swap in swaps])
+
+            Thread(target=read_unix, daemon=True).start()
+
+        @guarded
+        def snapshot_ready(targets):
+            if cancellable.is_cancelled():
+                return GLib.SOURCE_REMOVE
             root = next((index for index, target in enumerate(targets) if target.info.path == '/'), None)
             if root is None:
                 callback(targets)
-                return
+                return GLib.SOURCE_REMOVE
             target = targets[root]
 
             def disk_ready(model, vendor, encrypted):
@@ -316,6 +332,7 @@ class DriveModel:
                 callback(targets)
 
             read_root_disk(target.info.device, cancellable, disk_ready)
+            return GLib.SOURCE_REMOVE
 
         Gio.File.new_for_path('/proc/swaps').load_contents_async(cancellable, swaps_ready)
 
@@ -339,23 +356,28 @@ class DriveModel:
         Gio.File.new_for_uri(target.info.uri).query_filesystem_info_async(
             USAGE_ATTRIBUTES, GLib.PRIORITY_DEFAULT, cancellable, ready)
 
-    def _snapshot(self):
+    def _monitor_snapshot(self):
+        targets = []
+        for mount in self._monitor.get_mounts():
+            if mount.is_shadowed():
+                continue
+            targets.append(_mount_info(mount.get_root(), mount.get_volume(), mount))
+        for volume in self._monitor.get_volumes():
+            if volume.get_mount() is None:
+                targets.append(_mount_info(volume.get_activation_root(), volume))
+        return targets
+
+    def _snapshot(self, monitor_targets):
+        # Gio's Unix mount display guesses can stat a mount, which blocks on a stalled disk. Keep them off the GTK thread.
         unix_mounts = mount_entries()
         root = unix_mounts.get('/')
         root_device = mount_device(root) if root is not None else ''
         targets = {}
-        for mount in self._monitor.get_mounts():
-            if mount.is_shadowed():
-                continue
-            target = _mount_info(mount.get_root(), mount.get_volume(), mount)
+        for target in monitor_targets:
             entry = unix_mounts.pop(target.info.path, None)
             if entry is not None:
                 target = replace(target, info=self._with_unix_info(target.info, entry))
             targets[target.info.id] = target
-        for volume in self._monitor.get_volumes():
-            if volume.get_mount() is None:
-                target = _mount_info(volume.get_activation_root(), volume)
-                targets[target.info.id] = target
 
         for path, entry in unix_mounts.items():
             file = Gio.File.new_for_path(path)

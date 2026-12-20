@@ -6,10 +6,13 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+import {carryAssistantIntoGlint} from './lib/assistants.js';
 import {fillLegacyPreferencesWindow} from './lib/prefsWindow.js';
 
 export default class AndromedaPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
+        const settings = this.getSettings();
+        carryAssistantIntoGlint(settings);
         const launch = () => Gio.Subprocess.new(['gjs', '-m', `${this.path}/settings/main.js`], Gio.SubprocessFlags.NONE);
         let subprocess;
         try {

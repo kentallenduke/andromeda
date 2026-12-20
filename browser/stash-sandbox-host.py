@@ -4,6 +4,7 @@
 import json
 import math
 import os
+import re
 import selectors
 import struct
 import sys
@@ -18,6 +19,8 @@ BUS_NAME = "io.github.kentallenduke.Andromeda.Stash"
 INTERFACE = f"{BUS_NAME}1"
 OBJECT_PATH = "/io/github/kentallenduke/Andromeda/Stash"
 MAX_FRAME = 256 * 1024
+MAX_THEME_BYTES = 8 * 1024
+THEME_TIMEOUT = 5
 MAX_ITEMS = 32
 MAX_UINT64 = 2**64 - 1
 NO_OWNER = f"{stashbus.BUS}.Error.NameHasNoOwner"
@@ -25,6 +28,26 @@ NO_OWNER_ERRORS = {NO_OWNER, f"{stashbus.BUS}.Error.ServiceUnknown"}
 UNAVAILABLE = NO_OWNER_ERRORS | {f"{stashbus.BUS}.Error.AccessDenied"}
 OWNER_MATCH = (f"type='signal',sender='{stashbus.BUS}',path='{stashbus.BUS_PATH}',"
                f"interface='{stashbus.BUS}',member='NameOwnerChanged',arg0='{BUS_NAME}'")
+THEME_MATCH = (f"type='signal',sender='{BUS_NAME}',path='{OBJECT_PATH}',"
+               f"interface='{INTERFACE}',member='ThemeChanged'")
+HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}", re.ASCII)
+THEME_KEYS = frozenset({
+    "frame", "frame_inactive", "sidebar",
+    "toolbar",
+    "tab_selected",
+    "toolbar_field", "toolbar_field_focus",
+    "popup",
+    "ntp_background",
+    "ntp_card_background",
+    "tab_text", "bookmark_text", "toolbar_field_text", "toolbar_field_text_focus",
+    "popup_text", "sidebar_text", "ntp_text",
+    "tab_background_text", "icons",
+    "tab_line", "toolbar_field_border_focus", "icons_attention",
+    "toolbar_field_highlight", "popup_highlight", "sidebar_highlight",
+    "toolbar_field_highlight_text", "popup_highlight_text", "sidebar_highlight_text",
+    "toolbar_top_separator", "toolbar_bottom_separator", "popup_border", "sidebar_border",
+})
+_UNSET = object()
 REPORTED = set()
 
 
@@ -107,6 +130,26 @@ def validate_downloads(message):
     return items
 
 
+def parse_theme(text):
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        if len(text.encode("utf-8")) > MAX_THEME_BYTES:
+            return None
+        data = json.loads(text, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        return None
+    if type(data) is not dict or data.keys() != {"dark", "colors"}:
+        return None
+    dark, colors = data["dark"], data["colors"]
+    if type(dark) is not bool or type(colors) is not dict or not colors:
+        return None
+    for key, value in colors.items():
+        if key not in THEME_KEYS or not isinstance(value, str) or not HEX_COLOR.fullmatch(value):
+            return None
+    return {"dark": dark, "colors": dict(colors)}
+
+
 def browser_for(args, flatpak_id):
     if flatpak_id == "org.mozilla.firefox" or "andromeda-stash@kentallenduke.github.io" in args:
         return "Firefox", ".part"
@@ -147,14 +190,40 @@ class StashHost:
         self.deadline = 0
         self.next_send = 0
         self.closing = False
+        self.theme_mode = False
+        self.theme_pending = False
+        self.theme_serial = None
+        self.theme_deadline = 0
+        self.last_theme = _UNSET
+
+    def _emit_theme(self, theme):
+        if theme == self.last_theme:
+            return
+        self.last_theme = theme
+        self.write({"type": "theme", "theme": theme})
+
+    def subscribe_theme(self):
+        if self.theme_mode:
+            return
+        self.theme_mode = True
+        self.pending = False
+        self.latest = None
+        self.bus.request("AddMatch", "s", (THEME_MATCH,))
+        if self.had_owner and not self.owner:
+            self._emit_theme(None)
+        else:
+            self.theme_pending = True
 
     def queue(self, items):
+        if self.theme_mode:
+            return
         self.latest = items
         self.pending = True
 
     def finish(self):
         self.closing = True
-        self.queue([])
+        if not self.theme_mode:
+            self.queue([])
 
     def handle(self, message):
         fields = message.fields
@@ -171,23 +240,71 @@ class StashHost:
                 raise ValueError("Unexpected SetDownloads reply signature")
             else:
                 self.had_owner = True
+        elif (self.theme_mode and message.kind in (stashbus.RETURN, stashbus.ERROR)
+              and fields["reply_serial"] == self.theme_serial):
+            self.theme_serial = None
+            if message.kind == stashbus.ERROR:
+                error = fields["error"]
+                if error in NO_OWNER_ERRORS and self.had_owner:
+                    self._emit_theme(None)
+                    return
+                if error in UNAVAILABLE:
+                    raise stashbus.BusError(error)
+                report("reading browser theme", error)
+                self._emit_theme(None)
+            else:
+                self.had_owner = True
+                if not self.owner and fields.get("sender"):
+                    self.owner = fields["sender"]
+                text = message.args[0] if fields.get("signature") == "s" else ""
+                self._emit_theme(parse_theme(text))
         elif message.kind == stashbus.SIGNAL and fields.get("signature") == "sss":
             route = (fields.get("sender"), fields["path"], fields["interface"], fields["member"])
             if route == (stashbus.BUS, stashbus.BUS_PATH, stashbus.BUS, "NameOwnerChanged"):
                 name, _, owner = message.args
                 if name == BUS_NAME:
-                    if owner and owner != self.owner:
+                    previous = self.owner
+                    self.owner = owner
+                    if self.theme_mode:
+                        if owner != previous:
+                            self.theme_serial = None
+                            if owner:
+                                self.had_owner = True
+                                self.theme_pending = True
+                            else:
+                                self.theme_pending = False
+                                self._emit_theme(None)
+                    elif owner and owner != previous:
                         self.had_owner = True
                         self.pending = self.latest is not None
-                    self.owner = owner
-            elif self.owner and route == (self.owner, OBJECT_PATH, INTERFACE, "DownloadAction"):
+            elif not self.theme_mode and self.owner and route == (self.owner, OBJECT_PATH, INTERFACE, "DownloadAction"):
                 source, item_id, action = message.args
                 if (source == self.source and 0 < len(item_id) <= 20 and item_id.isascii() and item_id.isdecimal()
                         and action in ("pause", "resume", "cancel")):
                     self.write({"type": "action", "id": item_id, "action": action})
+        elif self.theme_mode and message.kind == stashbus.SIGNAL and fields.get("signature") == "s":
+            route = (fields.get("sender"), fields["path"], fields["interface"], fields["member"])
+            if self.owner and route == (self.owner, OBJECT_PATH, INTERFACE, "ThemeChanged"):
+                self._emit_theme(parse_theme(message.args[0]))
 
     def pump(self):
         now = self.clock()
+        if self.theme_mode:
+            if self.closing:
+                return None
+            if self.theme_serial is not None:
+                if now < self.theme_deadline:
+                    return self.theme_deadline - now
+                self.theme_serial = None
+                report("reading browser theme", "GetTheme timed out")
+                self._emit_theme(None)
+            if not self.theme_pending or (self.had_owner and not self.owner):
+                return None
+            self.theme_serial = self.bus.call(BUS_NAME, OBJECT_PATH, INTERFACE, "GetTheme",
+                                              "", (), stashbus.NO_AUTO_START)
+            self.theme_pending = False
+            self.theme_deadline = now + THEME_TIMEOUT
+            return max(0, self.theme_deadline - self.clock())
         if self.serial is not None:
             if now < self.deadline:
                 return self.deadline - now
@@ -207,6 +324,8 @@ class StashHost:
         return max(0, self.deadline - self.clock())
 
     def done(self):
+        if self.theme_mode:
+            return self.closing
         return self.closing and self.serial is None and (not self.pending or not self.owner)
 
 
@@ -243,9 +362,12 @@ def run():
                         data = os.read(fd, 65536)
                         if data:
                             for message in decoder.push(data):
-                                items = validate_downloads(message)
-                                if items is not None:
-                                    host.queue(items)
+                                if isinstance(message, dict) and message.get("type") == "theme-subscribe":
+                                    host.subscribe_theme()
+                                elif not host.theme_mode:
+                                    items = validate_downloads(message)
+                                    if items is not None:
+                                        host.queue(items)
                             continue
                         decoder.finish()
                     except (OSError, ValueError, RecursionError) as error:

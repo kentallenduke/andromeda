@@ -1263,6 +1263,10 @@ for (const {path, uuid = GSCONNECT_UUIDS[1], owned = true, failed = false} of [
     equal(notifications.map(({title, body, actions}) => [title, body, actions]), [
         ['AppIndicator was turned off', "Andromeda's System tray is on again, and it does the same thing.", []],
     ], 'F describes the switch and has no action');
+    for (const [uuid, entry] of Object.entries(guard.BLOCKED_EXTENSIONS)) {
+        if (entry.keys || entry.anyKeys)
+            assert(guard.guardPreferences(entry, settings)[0]?.title, `${uuid} names the setting that blocks it`);
+    }
     const wiggle = guard.BLOCKED_EXTENSIONS[WIGGLE];
     assert(isBlocked(WIGGLE, settings) && guard.guardPreferences(wiggle, settings)[0]?.key === 'cursor-shake-enabled',
         'Wiggle points to shake while shake owns the gesture');
@@ -1344,6 +1348,23 @@ for (const {path, uuid = GSCONNECT_UUIDS[1], owned = true, failed = false} of [
         'E warns once per user enable at normal urgency');
     equal(settings.writes, [WARNINGS_SHOWN], 'Do not rewrite extension-warnings-shown');
     equal(manager.disables, [], 'Untested extensions stay on');
+    feature.disable();
+}
+
+for (const uuid of ['rounded-window-corners@fxgn', 'rounded-window-corners@ztrahmet.github.io',
+    'rounded-window-corners@yilozt', 'rounded-windows@marcosgt.github.io']) {
+    const {feature, manager, settings, notifications, flush} = fixture({'round-window-corners': false});
+    const {name} = guard.BLOCKED_EXTENSIONS[uuid];
+    manager.add(uuid, ExtensionState.ACTIVE, true, name);
+    feature.enable();
+    flush();
+    equal(manager.disables, [], `${name} stays on while Round window corners is off`);
+    equal(notifications.map(({title}) => title), [`${name} hasn't been tested with Andromeda`], `${name} still warns`);
+    settings.set_boolean('round-window-corners', true);
+    flush();
+    equal(manager.disables, [uuid], `Round window corners turns ${name} off`);
+    equal(notifications.at(-1).body, "Andromeda's Round window corners is on again, and it does the same thing.",
+        `${name}: the notice names the setting`);
     feature.disable();
 }
 
@@ -1781,8 +1802,13 @@ for (const {path, uuid = GSCONNECT_UUIDS[1], owned = true, failed = false} of [
         class { group = new Widget({title: '', visible: false}); },
         class { group = new Widget({title: 'Publish update', visible: false}); },
         () => ({faces: new Widget(), chips: new Widget(), tone: new Widget(), destroy() {}}),
-        target => resets.push(target), () => ({available: false}));
+        target => {
+            resets.push(target);
+            if (failReset)
+                throw new Error('fixture reset failure');
+        }, () => ({available: false}));
     const resets = [];
+    let failReset = false;
     const pages = new Pages({metadata: {version: 1}});
     pages._settings = settings;
     pages._switch = (_settings, _key, title) => new Widget({title});
@@ -1857,9 +1883,16 @@ for (const {path, uuid = GSCONNECT_UUIDS[1], owned = true, failed = false} of [
         ['Reset all settings?', 'cancel', 'cancel', ['reset', 'destructive']], 'Reset asks first, Cancel is default');
     resetDialog.respond(resetDialog, 'cancel');
     equal([resets.length, toasts.length], [0, 1], 'Cancel resets nothing');
+    assert(resetDialog.body.includes('Your home screen, app order, Stash pins, clipboard history and desk names stay.'),
+        'Reset describes the data it keeps');
     resetDialog.respond(resetDialog, 'reset');
-    assert(resets.length === 1 && resets[0] === settings && toasts.at(-1) === 'Settings reset',
-        'Reset resets the Andromeda settings once and shows a toast');
+    assert(resets.length === 1 && resets[0] === settings && toasts.at(-1) === 'Settings reset' && resetButton.sensitive,
+        'Reset applies the settings and reports success');
+    failReset = true;
+    resetButton.handlers.clicked();
+    dialogs.at(-1).respond(dialogs.at(-1), 'reset');
+    assert(resets.length === 2 && toasts.at(-1) === "Couldn't reset settings" && resetButton.sensitive,
+        'Reset reports failure and allows a retry');
 
     pages._aboutUpdates.pending = 'check';
     uninstallButton.handlers.clicked();

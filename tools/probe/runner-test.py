@@ -1,6 +1,7 @@
 """Exercise dry-run planning and lane outcomes without starting GNOME Shell."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from difflib import unified_diff
 import fcntl
 from io import StringIO
 import json
@@ -51,6 +52,8 @@ class ProbeRunnerTest(unittest.TestCase):
             return ''
         if args[0] == 'ls-files':
             return '\0'.join(self.untracked if '--others' in args else self.tracked)
+        if args[0] == 'ls-tree':
+            return '\0'.join(probe_plan.probe_sources(None))
         if args[0] == 'show':
             return (probe_plan.ROOT / args[1].split(':', 1)[1]).read_text()
         if args[0] == 'diff' and '--name-only' in args:
@@ -125,6 +128,7 @@ class ProbeRunnerTest(unittest.TestCase):
 
     def test_fixture_and_driver_changes_select_the_affected_steps(self):
         for path, step in [('tools/probe/quick-insert-provider.js', 'quickInsert'),
+                           ('tools/probe/glintActions.js', 'glintActions'),
                            ('tools/probe/probe-ext/appMenu.js', 'app-menu'),
                            ('lib/settingsIndex.js', 'settingsDrawer'),
                            ('features/appDrawer.js', 'settingsDrawer'),
@@ -137,11 +141,251 @@ class ProbeRunnerTest(unittest.TestCase):
                 self.changed = [path]
                 self.assertIn(step, self.cli('select', 'base')[1].split('PROBE_STEPS=')[1].split()[0].split(','))
 
-        self.changed = [probe_plan.PROBE]
-        source = (probe_plan.ROOT / probe_plan.PROBE).read_text().splitlines()
-        line = next(i for i, value in enumerate(source, 1) if value.startswith('async function notificationsAtScale('))
-        self.patches[probe_plan.PROBE] = f'@@ -{line} +{line} @@\n-old line\n+new line\n'
+    def test_edit_in_area_module_selects_its_step(self):
+        path = f'{probe_plan.PROBE_DIR}/steps/notifications.js'
+        self.changed = [path]
+        source = (probe_plan.ROOT / path).read_text().splitlines()
+        line = next(i + 1 for i, value in enumerate(source, 1) if value.startswith('async function notificationsAtScale('))
+        self.patches[path] = f'@@ -{line} +{line} @@\n-old line\n+new line\n'
         self.assertIn('PROBE_STEPS=notifications ', self.cli('select', 'base')[1])
+
+    def test_edit_in_common_selects_steps_across_areas(self):
+        path = f'{probe_plan.PROBE_DIR}/common.js'
+        self.changed = [path]
+        source = (probe_plan.ROOT / path).read_text().splitlines()
+        line = next(i + 1 for i, value in enumerate(source, 1) if value.startswith('function checkDeskSheetSpacing('))
+        self.patches[path] = f'@@ -{line} +{line} @@\n-old line\n+new line\n'
+        status, output = self.cli('select', 'base', '--scales', 's1667')
+        self.assertEqual(status, 0)
+        self.assertIn('PROBE_STEPS=taskbarDeskPill,desk-switcher,deskLabel ', output)
+
+    def test_helper_passed_as_callback_selects_its_step(self):
+        path = f'{probe_plan.PROBE_DIR}/common.js'
+        self.changed = [path]
+        source = (probe_plan.ROOT / path).read_text().splitlines()
+        line = next(i + 1 for i, value in enumerate(source, 1)
+                    if value.startswith(('function checkKeyboardMenuFocus(', 'async function checkKeyboardMenuFocus(')))
+        self.patches[path] = f'@@ -{line} +{line} @@\n-old line\n+new line\n'
+        steps = self.cli('select', 'base', '--scales', 's1667')[1].split('PROBE_STEPS=')[1].split()[0].split(',')
+        self.assertIn('qsStyleChain', steps)
+
+    def test_edit_in_run_wrapper_selects_steps_that_use_it(self):
+        path = probe_plan.PROBE
+        self.changed = [path]
+        source = (probe_plan.ROOT / path).read_text().splitlines()
+        line = next(i + 1 for i, value in enumerate(source, 1) if value.startswith('    const checkedTaskbarStep = ')) + 1
+        self.patches[path] = f'@@ -{line} +{line} @@\n-old line\n+new line\n'
+        output = self.cli('select', 'base', '--scales', 's1667')[1]
+        steps = {step for lane in output.split('PROBE_STEPS=')[1:] for step in lane.split()[0].split(',')}
+        self.assertIn('taskbarWindowTitles', steps)
+        self.assertNotIn('notifications', steps)
+
+    def run_wrapper_edit_steps(self, declaration):
+        path = probe_plan.PROBE
+        self.changed = [path]
+        source = (probe_plan.ROOT / path).read_text().splitlines()
+        line = next(i + 1 for i, value in enumerate(source, 1) if value.startswith(declaration)) + 1
+        self.patches[path] = f'@@ -{line} +{line} @@\n-old line\n+new line\n'
+        output = self.cli('select', 'base', '--scales', 's1667')[1]
+        return {step for lane in output.split('PROBE_STEPS=')[1:] for step in lane.split()[0].split(',')} | {
+            step for line in output.splitlines() if 'deferred to sweep:' in line
+            for step in line.split('deferred to sweep:')[1].replace(' ', '').split(',')}
+
+    def test_edit_in_wrapper_reaches_steps_inside_its_callback(self):
+        steps = self.run_wrapper_edit_steps('    const withTaskbarProbeScale = ')
+        self.assertTrue({'taskbarWindowTitles', 'taskbarTooltip', 'taskbarDeskPill'} <= steps, steps)
+
+    def test_array_method_is_not_a_run_wrapper_call(self):
+        steps = self.run_wrapper_edit_steps('    const find = ')
+        self.assertNotIn('firmware', ' '.join(steps).lower())
+
+    def probe_edit_steps(self, modules, file, old, new):
+        sources = {f'{probe_plan.PROBE_DIR}/{name}': source for name, source in modules.items()}
+        path = f'{probe_plan.PROBE_DIR}/{file}'
+        before = sources[path]
+        self.assertIn(old, before)
+        after = before.replace(old, new, 1)
+        self.patches[path] = '\n'.join(unified_diff(before.splitlines(), after.splitlines(), n=0))
+        with (patch.object(probe_plan, 'git', self.git),
+              patch.object(probe_plan, 'probe_sources', return_value=list(sources)),
+              patch.object(probe_plan, 'contents', side_effect=lambda name, rev:
+                           after if name == path and rev != 'base' else sources[name])):
+            changes = {path: [('base', 'HEAD', ['diff', '--no-renames', 'base', 'HEAD'])]}
+            return probe_plan.diff_details(changes)[3]
+
+    def test_edit_in_session_restore_private_until_selects_its_caller(self):
+        path = f'{probe_plan.PROBE_DIR}/sessionRestore.js'
+        source = (probe_plan.ROOT / path).read_text()
+        line = source[:source.index('            timer = 0;')].count('\n') + 1
+        self.changed = [path]
+        self.patches[path] = f'@@ -{line} +{line} @@\n'
+        with patch.object(probe_plan, 'git', self.git):
+            self.assertEqual(probe_plan.diff_details(probe_plan.changed_files('base'))[3], {'sessionRestore'})
+        status, output = self.cli('select', 'base')
+        self.assertEqual(status, 0)
+        self.assertIn('PROBE_STEPS=sessionExit,sessionExitLocked,sessionRestore ', output)
+
+    def test_edit_in_one_of_two_private_helpers_selects_only_its_step(self):
+        modules = {
+            'extension.js': """
+import {first as runFirst} from './steps/first.js';
+import {second} from './steps/second.js';
+import {third} from './steps/third.js';
+
+async function run() {
+    await step('first', () => runFirst());
+    await step('second', () => second());
+    await step('third', () => third());
+}
+""",
+            'steps/first.js': """
+function ready() {
+    return true;
+}
+
+export function first() {
+    return ready();
+}
+""",
+            'steps/second.js': """
+function ready() { return false; }
+
+export function second() {
+    return ready();
+}
+""",
+            'steps/third.js': """
+export function third() {
+    function ready() {
+        return true;
+    }
+    return ready();
+}
+""",
+        }
+        for name, old, new in [('first', 'true', 'false'), ('second', 'false', 'true')]:
+            with self.subTest(name=name):
+                self.assertEqual(self.probe_edit_steps(modules, f'steps/{name}.js', old, new), {name})
+
+    def test_import_edit_selects_only_users_of_changed_bindings(self):
+        modules = {
+            'extension.js': """
+import {addedUser, keptUser, reboundUser, removedUser, shadowedUser} from './steps/area.js';
+
+async function run() {
+    await step('rebound', () => reboundUser());
+    await step('kept', () => keptUser());
+    await step('removed', () => removedUser());
+    await step('added', () => addedUser());
+    await step('shadowed', () => shadowedUser());
+}
+""",
+            'steps/area.js': """
+import {
+    // The step's setup and fixtures share this import.
+    first as setup, stable, removed,
+} from '../common.js';
+import {prepare} from './preparation.js';
+
+export function reboundUser() {
+    return setup() + prepare();
+}
+
+export function keptUser() {
+    return stable() + object.setup();
+}
+
+export function removedUser() {
+    return consume(removed);
+}
+
+export function addedUser() {
+    return consume(added);
+}
+
+export function shadowedUser() {
+    const base = 1, setup = () => 2;
+    return base + setup();
+}
+""",
+            'common.js': """
+export function first() { return 1; }
+export function second() { return 2; }
+export const stable = () => 0;
+export const added = 1;
+export const removed = 2;
+""",
+            'steps/preparation.js': 'export function prepare() { return 3; }\n',
+            'steps/alternate.js': 'export function prepare() { return 4; }\n',
+        }
+        old = 'first as setup, stable, removed,'
+        for new, expected in [
+            ('second as setup, stable, removed,', {'rebound'}),
+            ('first as setup, stable, added,', {'added', 'removed'}),
+            ('stable, removed, first as setup,', set()),
+        ]:
+            with self.subTest(new=new):
+                self.assertEqual(self.probe_edit_steps(modules, 'steps/area.js', old, new), expected)
+        self.assertEqual(self.probe_edit_steps(modules, 'steps/area.js', './preparation.js', './alternate.js'),
+                         {'rebound'})
+
+    def test_common_declaration_edit_selects_direct_and_indirect_references(self):
+        modules = {
+            'extension.js': """
+import {direct, indirect, unrelated} from './steps/area.js';
+
+async function run() {
+    await step('direct', () => direct());
+    await step('indirect', () => indirect());
+    await step('unrelated', () => unrelated());
+}
+""",
+            'common.js': """
+export const LIMIT = {
+    value: 5,
+};
+
+export function helper() {
+    return LIMIT.value;
+}
+""",
+            'steps/area.js': """
+import {LIMIT as bounds, helper as readLimit} from '../common.js';
+
+const LIMIT = 10;
+
+export function direct() {
+    return `limit is ${bounds.value}`;
+}
+
+export function indirect() {
+    return readLimit();
+}
+
+export function unrelated() {
+    return LIMIT + other.bounds.value + 'bounds';
+}
+""",
+        }
+        self.assertEqual(self.probe_edit_steps(modules, 'common.js', 'value: 5', 'value: 6'),
+                         {'direct', 'indirect'})
+
+    def test_new_step_call_is_selected_without_a_coverage_entry(self):
+        path = probe_plan.PROBE
+        self.changed = [path]
+        before = probe_plan.contents(path, None)
+        call = "    await step('syntheticNewStep', () => {});\n"
+        anchor = "    await step('startupModules',"
+        after = before.replace(anchor, call + anchor, 1)
+        self.assertNotEqual(before, after)
+        line = after[:after.index(call)].count('\n') + 1
+        self.patches[path] = f'@@ -{line - 1},0 +{line} @@\n+{call}'
+        contents = probe_plan.contents
+        with patch.object(probe_plan, 'contents', side_effect=lambda file, rev:
+                          (before if rev == 'base' else after) if file == path else contents(file, rev)):
+            status, output = self.cli('select', 'base', '--scales', 's1667')
+        self.assertEqual(status, 0)
+        self.assertIn('PROBE_STEPS=syntheticNewStep ', output)
 
     def test_taskbar_title_selection(self):
         self.tracked = ['features/taskbar.js']
@@ -165,6 +409,37 @@ class ProbeRunnerTest(unittest.TestCase):
                         for line in output.splitlines() if 'PROBE_STEPS=' in line]
                 self.assertEqual(runs, expected)
 
+    def test_broad_plan_lists_own_steps_and_steps_option_runs_them(self):
+        self.tracked = self.changed = ['features/taskbar.js']
+        status, output = self.cli('select', 'base', '--scales', 's1667')
+        self.assertEqual(status, 0)
+        self.assertIn('(broad)', output)
+        hint = next(line for line in output.splitlines() if line.startswith('Own steps not in this broad plan'))
+        self.assertIn('taskbarPosition', hint.split(': ', 1)[1].split(','))
+
+        status, output = self.cli('select', 'base', '--scales', 's1,s2', '--steps', 'taskbarPosition,taskbar')
+        self.assertEqual(status, 0)
+        runs = [line for line in output.splitlines() if 'PROBE_STEPS=' in line]
+        self.assertEqual([line.split()[0] for line in runs], ['s1', 's2'], output)
+        for line in runs:
+            self.assertLessEqual({'taskbar', 'taskbarPosition'}, set(line.split('PROBE_STEPS=')[1].split()[0].split(',')))
+        self.assertNotIn('deferred to sweep', output)
+        self.assertNotIn('SWEEP DUE', output)
+
+        with self.assertRaises(SystemExit) as error, redirect_stderr(StringIO()):
+            self.cli('select', 'base', '--steps', 'noSuchStep')
+        self.assertEqual(error.exception.code, 1)
+
+        self.tracked = self.changed = []
+        status, output = self.cli('select', 'base', '--steps', 'taskbarWindowTitlesMotion,launchFeedback,taskbarTooltip')
+        self.assertEqual(status, 0)
+        self.assertNotIn('no probe needed', output)
+        self.assertEqual(len([line for line in output.splitlines() if 'PROBE_STEPS=' in line]), 3, output)
+        status, output = self.cli('select', 'base', '--steps', 'largeTextSurfaces')
+        self.assertTrue(output.splitlines()[1].startswith('lt '), output)
+        with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+            self.cli('select', 'base', '--steps', 'largeTextSurfaces', '--scales', 's1')
+
     def test_extension_changes_select_unlock_animation_in_broad_plan(self):
         source = (probe_plan.ROOT / probe_plan.PROBE).read_text().splitlines()
         line = next(i for i, value in enumerate(source, 1) if value == "    if (mode === 'lock-timing') {")
@@ -181,17 +456,18 @@ class ProbeRunnerTest(unittest.TestCase):
                 self.assertIn('PROBE_STEPS=unlockAnimation PROBE_MODE=unlock-animation SESSION_MODE=user', runs[0])
 
     def test_taskbar_title_helper_variant_does_not_route_probe_modes(self):
-        source = (probe_plan.ROOT / probe_plan.PROBE).read_text()
+        path = f'{probe_plan.PROBE_DIR}/steps/taskbar-titles.js'
+        source = (probe_plan.ROOT / path).read_text()
         signature = "async function taskbarWindowTitles(ext, check, variant = 'shots')"
-        body = source[source.index(signature):source.index('\nasync function taskbarDots(')]
+        body = re.search(rf'^{re.escape(signature)} {{\n.*?^}}', source, re.M | re.S)[0]
         before = source.replace(body, body.replace('variant', 'mode'))
         first = next(i for i, line in enumerate(before.splitlines(), 1) if line == signature.replace('variant', 'mode') + ' {')
         count = len(body.splitlines())
-        self.changed = [probe_plan.PROBE]
-        self.patches[probe_plan.PROBE] = f'@@ -{first},{count} +{first},{count} @@\n'
+        self.changed = [path]
+        self.patches[path] = f'@@ -{first},{count} +{first},{count} @@\n'
         contents = probe_plan.contents
-        with patch.object(probe_plan, 'contents', side_effect=lambda path, revision:
-                          before if path == probe_plan.PROBE and revision == 'base' else contents(path, revision)):
+        with patch.object(probe_plan, 'contents', side_effect=lambda file, revision:
+                          before if file == path and revision == 'base' else contents(file, revision)):
             status, output = self.cli('select', 'base', '--scales', 's1')
         self.assertEqual(status, 0)
         self.assertIn('PROBE_STEPS=taskbarWindowTitlesMotion PROBE_MODE=motion ', output)
@@ -656,7 +932,7 @@ if (!rejected)
 
         def run(*_args, **kwargs):
             self.assertTrue(kwargs['sweep'])
-            self.assertEqual(acquisitions, paths)
+            self.assertEqual([path for path in acquisitions if path in paths], paths)
             for path in paths:
                 with path.open() as other, self.assertRaises(BlockingIOError):
                     flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)

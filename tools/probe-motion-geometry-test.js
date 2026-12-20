@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
+const {probeSource} = require('./probe-source.js');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const tray = read('tools/probe/systemTray.js');
 const trayGeometry = new Function(tray.slice(tray.indexOf('function trayStatusGeometry('),
@@ -10,13 +11,14 @@ const trayGeometry = new Function(tray.slice(tray.indexOf('function trayStatusGe
 for (const [monitorScale, uiScale] of [[1, 1], [5 / 3, 1], [2, 2]]) {
     for (const textScale of [1, 1.25]) {
         const size = 16.00104921875 * textScale * uiScale;
-        // Spec 06 Rev 2026-12-08: 10dp padding per side; Glint is a 24dp circle (wider with Large Text) + 6dp per side.
-        const width = Math.round(size) + 20 * uiScale;
-        const glint = Math.max(24 * uiScale, Math.round(size) + 8 * uiScale) + 12 * uiScale;
+        // Spec 06 Rev 2026-12-17: every one-icon button is a pill a third wider than the 24dp highlight + 6dp per side.
+        const minimumWidth = (Math.round(24 * textScale * 4 / 3) + 12) * uiScale;
+        const width = Math.max(Math.round(size) + 28 * uiScale, minimumWidth);
+        const glint = minimumWidth;
         const trayBox = [100, 0, width, 36 * uiScale];
         for (const role of ['clipboard', 'magic-pointer', 'notifications']) {
             const neighbourBox = [200, 0, role === 'magic-pointer' ? glint : width, 36 * uiScale];
-            assert(trayGeometry(size, size, trayBox, neighbourBox, role, uiScale).fits,
+            assert(trayGeometry(size, size, trayBox, neighbourBox, role, uiScale, minimumWidth).fits,
                 `${monitorScale}/${textScale}: fractional em length, integer glyph and each specified button width`);
             for (const [wrongSize, wrongTray, wrongNeighbour] of [
                 [size + 2, trayBox, neighbourBox],
@@ -24,7 +26,7 @@ for (const [monitorScale, uiScale] of [[1, 1], [5 / 3, 1], [2, 2]]) {
                 [size, trayBox, [200, 0, neighbourBox[2], neighbourBox[3] - 3]],
                 [size, [100, 0, width + 3, 36 * uiScale], neighbourBox],
             ]) {
-                assert(!trayGeometry(size, wrongSize, wrongTray, wrongNeighbour, role, uiScale).fits,
+                assert(!trayGeometry(size, wrongSize, wrongTray, wrongNeighbour, role, uiScale, minimumWidth).fits,
                     'wrong icon sizes, heights and either button width still fail');
             }
         }
@@ -102,7 +104,7 @@ const {skippedLeaveFade, checkLeaveSamples} = new Function(panelArrival.slice(pa
     }
 }
 
-const probe = read('tools/probe/probe-ext/extension.js');
+const probe = probeSource();
 // Use the real hook/restore machinery: work spans must preserve returns, nested
 // timings, method ownership and the normal rendering path when tracing stops.
 {

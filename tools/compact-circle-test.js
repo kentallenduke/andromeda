@@ -70,22 +70,25 @@ const floor = width => `padding: 0; min-width: ${width}px;`;
 for (const scale of [1, 2]) {
     const {button, panel, release} = fixture(scale, 23.99);
     const {container} = button;
-    assert(button.has_style_class_name(compact) && container.writes === 0,
-        'text scale 1 leaves the compact width untouched');
-    for (const [textScale, highlight, width] of [[1.25, 29.99, 42], [1.5, 35.99, 48], [2, 47.99, 60]]) {
+    assert(button.has_style_class_name(compact) && container.writes === 1 && container.style === floor(44),
+        'text scale 1 reserves the 32px pill plus the borders');
+    for (const [textScale, highlight, width] of [[1.25, 29.99, 52], [1.5, 35.99, 60], [2, 47.99, 76]]) {
         const writes = container.writes;
         panel.highlight = highlight;
         panel.emit('style-changed');
         button.emit('style-changed');
         assert(container.style === floor(width) && container.writes === writes + 1,
-            `text scale ${textScale} at UI scale ${scale} reserves a circle and sets its width once`);
+            `text scale ${textScale} at UI scale ${scale} reserves a pill and sets its width once`);
     }
     panel.highlight = 18;
     button.emit('style-changed');
-    assert(container.style === floor(36), 'small text still fits the highlight in the 36px bar');
+    assert(container.style === floor(44), 'small text still fits the highlight in the 36px bar');
+    panel.highlight = 0;
+    button.emit('style-changed');
+    assert(container.style === 'padding: 0;', 'a panel without a highlight height restores the original style');
     panel.highlight = 23.99;
     button.emit('style-changed');
-    assert(container.style === 'padding: 0;', 'returning to default text restores the original style');
+    assert(container.style === floor(44), 'returning to default text restores the default pill');
     panel.compact = true;
     for (const [highlight, width] of [[19.994, 36], [24.99, 36], [29.99, 38]]) {
         panel.highlight = highlight;
@@ -100,7 +103,7 @@ for (const scale of [1, 2]) {
     assert(container.style === 'padding: 0;', 'removing the compact class restores the original style');
     button.classes.add(compact);
     button.emit('notify::style-class');
-    assert(container.style === floor(42), 'adding the compact class again restores the minimum width');
+    assert(container.style === floor(52), 'adding the compact class again restores the minimum width');
     release();
     panel.highlight = 36;
     panel.emit('style-changed');
@@ -116,11 +119,11 @@ for (const className of ['axb35-power-indicator', 'andromeda-focus-chip']) {
 }
 
 const {button, panel, release} = fixture(1, 36);
-assert(button.container.style === floor(48), 'a button created with Large Text starts at the correct width');
+assert(button.container.style === floor(60), 'a button created with Large Text starts at the correct width');
 button.emit('destroy');
 assert(!panel.signals.length && !button.signals.length, 'destroying an owned button disconnects its watchers');
 const writes = button.container.writes;
 release();
 assert(button.container.writes === writes, 'cleanup after destroy leaves the disposed container alone');
 
-print('Compact circles: PASS (text and UI scales, pills, class removal, disable and destroy)');
+print('Compact pills: PASS (text and UI scales, pills, class removal, disable and destroy)');

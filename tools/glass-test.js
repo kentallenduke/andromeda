@@ -1,10 +1,13 @@
 // Run with gjs -m tools/glass-test.js. No Shell or GPU is required.
 import GLib from 'gi://GLib';
 
-import {GLASS_SIGMA, GlassChainPool, captureRectangle, damageRectangle, glassCurve, glassLuminance,
-    kawaseMargin, kawaseParams, reserveCaptureHeight, roundCaptureSize} from '../lib/glassMath.js';
+import {GLASS_SIGMA, GlassChainPool, captureRectangle, damageRectangle,
+    kawaseMargin, kawaseParams, reserveCaptureHeight, roamingBounds, roundCaptureSize} from '../lib/glassMath.js';
 import {registerGlassProvider, setGlassRegistry, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {getOffscreenRedirect, redirectGlassHost, setOffscreenRedirect} from '../lib/offscreenRedirect.js';
+
+const root = GLib.path_get_dirname(GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]));
+const read = (...parts) => new TextDecoder().decode(GLib.file_get_contents(GLib.build_filenamev([root, ...parts]))[1]);
 
 let checks = 0;
 function equal(actual, expected, message) {
@@ -15,17 +18,6 @@ function equal(actual, expected, message) {
 function near(actual, expected, message) {
     equal(Math.abs(actual - expected) < 0.00001, true, message);
 }
-
-equal(glassCurve([90, 90, 90], true), [90, 90, 90], 'dark pivot remains fixed');
-equal(glassCurve([140, 140, 140], false), [140, 140, 140], 'light pivot remains fixed');
-near(glassLuminance(glassCurve([255, 255, 255], true)), 90 + 60 * (1 - Math.exp(-165 / 60)), 'dark shoulder');
-near(glassLuminance(glassCurve([0, 0, 0], false)), 140 - 50 * (1 - Math.exp(-140 / 50)), 'light toe');
-const hot = [230, 210, 20], lifted = [12, 25, 70];
-const dimmed = glassCurve(hot, true);
-near(dimmed[0] / hot[0], dimmed[1] / hot[1], 'dark curve scales each encoded channel equally');
-const lightened = glassCurve(lifted, false);
-near((255 - lightened[0]) / (255 - lifted[0]), (255 - lightened[2]) / (255 - lifted[2]),
-    'light curve blends every encoded channel toward white equally');
 
 for (const [scale, expectedLevels, expectedMargin] of [[1, 4, 104], [5 / 3, 5, 190], [2, 5, 218]]) {
     const {levels, offset} = kawaseParams(GLASS_SIGMA * scale);
@@ -46,6 +38,14 @@ equal(damageRectangle(damage, area, view, 5 / 3), {x1: 20, y1: 19, x2: 33, y2: 4
 equal(damageRectangle(damage, area, view, 1), {x1: 11, y1: 10, x2: 21, y2: 30}, 'integer damage copies to the edge');
 equal(damageRectangle({x: -190, y: 110, width: 1, height: 1}, area, view, 5 / 3), null,
     'fractional damage can inset to an empty rectangle');
+
+const roam = roamingBounds(100);
+const home = roam({x: 200, y: 200, width: 50, height: 20});
+equal(home, {x: 100, y: 100, width: 250, height: 220}, 'a roaming capture leaves room on every side');
+equal(roam({x: 249, y: 151, width: 50, height: 20}) === home, true, 'small moves keep the same capture');
+equal(roam({x: 200, y: 200, width: 99, height: 60}) === home, true, 'small growth keeps the same capture');
+equal(roam({x: 251, y: 200, width: 50, height: 20}), {x: 151, y: 100, width: 250, height: 220},
+    'a surface near the edge gets a new capture while the old one still covers it');
 
 for (const bottom of [false, true]) {
     const reserved = 456;
@@ -82,6 +82,53 @@ for (const glassFirst of [false, true]) {
     }
 }
 
+// Use the effect's real capture and unmap paths with stand-ins for GPU operations.
+const glass = read('lib', 'glass.js');
+const start = glass.indexOf('class GlassEffect extends Clutter.Effect');
+const effectSource = glass.slice(start, glass.indexOf('\n});', start) + 2);
+let allocations = 0;
+const GlassEffect = new Function('Clutter', 'GLASS_SIGMA', 'kawaseParams', 'kawaseMargin', 'captureRectangle',
+    'roundCaptureSize', 'createChain', 'copyDamage', 'drawInto', 'glassStats', 'MAX_REFILLS', 'queueStageRedraw',
+    'stageRectangle', `return (${effectSource});`)({Effect: class {}}, GLASS_SIGMA, kawaseParams, kawaseMargin,
+    captureRectangle, roundCaptureSize, (width, height, levels, offset) => {
+        allocations++;
+        return {capture: {width, height, levels, offset}, targets: [], down: [], up: []};
+    }, (_capture, full, _framebuffer, _layout, _scale, area) => full ? (area.x2 - area.x1) * (area.y2 - area.y1) : 0,
+    () => {}, {captures: 0, chains: 0}, 3, () => {}, () => {});
+
+for (const [scale, width, height] of [[1, 1366, 768], [Math.fround(5 / 3), 2560, 1600], [2, 2560, 1600]]) {
+    const layout = {x: 0, y: 0, width: Math.round(width / scale), height: Math.round(height / scale)};
+    const view = {get_scale: () => scale, connect: () => 1, disconnect() {}};
+    const tracked = {view, framebuffer: {get_width: () => width, get_height: () => height}, target: {}};
+    const pool = new GlassChainPool();
+    const effect = new GlassEffect({pool}, {sources: []});
+    // A 216 dp drawer app menu (four 52 dp rows and one group gap) below its icon.
+    // A subpixel change in its settled bounds crosses a bucket with the blur clipped at the bottom of 1366×768.
+    const rect = {x: Math.round((layout.width - 672) / 2) - 37, y: layout.height - 280, width: 216, height: 216};
+    const opening = {...rect, y: rect.y - 1 / 32768};
+    const capture = (bounds, full = true) => effect._capture(full, tracked, layout, bounds, rect);
+    const {chain: initialChain, chainKey: initialKey} = capture(opening);
+    const settled = capture(rect);
+    if (scale === 1) {
+        equal([settled.area, settled.chain.capture], [{x1: 206, y1: 384, x2: 630, y2: 768},
+            {width: 448, height: 384, levels: 4, offset: 2.25}], 'settled drawer app menu clips to the bottom edge');
+        equal(initialChain.capture.height, 448, 'opening needs the next bucket for one additional row');
+    }
+
+    effect._releaseViews();
+    const before = allocations;
+    for (let cycle = 0; cycle < 10; cycle++) {
+        const openingChain = capture(opening).chain;
+        const fallback = capture(rect, false);
+        equal(fallback.chain === openingChain, true, `opening blur stays available during refill at ${scale}`);
+        equal(pool.take(initialKey), null, `other surfaces cannot take the refill fallback at ${scale}`);
+        capture(rect);
+        effect._releaseViews();
+        equal(effect._views.size, 0, `unmap releases the view at ${scale}`);
+    }
+    equal(allocations - before, 0, `ten drawer app menu reopens reuse the warmed chains at ${scale}`);
+}
+
 const pool = new GlassChainPool();
 const chain = {};
 pool.put('64,64', chain);
@@ -89,10 +136,12 @@ equal(pool.take('64,128'), null, 'different dimensions cannot reuse a chain');
 equal(pool.take('64,64') === chain, true, 'the matching idle chain is reused');
 equal(pool.take('64,64'), null, 'an acquired chain leaves the pool');
 pool.put('64,64', chain);
-pool.put('64,128', chain);
-equal(pool.take('64,64'), null, 'the pool retains one idle chain');
+for (const height of [128, 192, 256, 320])
+    pool.put(`64,${height}`, {height});
+equal(pool.take('64,64'), null, 'the pool evicts the oldest idle chain at capacity');
+equal(pool.take('64,128'), {height: 128}, 'the pool keeps other recently used sizes');
 pool.clear();
-equal(pool.take('64,128'), null, 'disabling clears the idle chain');
+equal(pool.take('64,320'), null, 'disabling clears the idle chains');
 
 let enumerated = 0, updated = 0;
 const provider = registerGlassProvider(update => {
@@ -113,25 +162,41 @@ equal(provider.update, null, 'disabling disconnects the live registry');
 unregisterGlassProvider(provider);
 
 // The static gray text rules: scoped to the static classes, the same in both variants, at glassInkRule()'s 70% mix.
-const sheetText = new TextDecoder().decode(GLib.file_get_contents(
-    GLib.build_filenamev([GLib.path_get_dirname(GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0])),
-        'frosted-glass.css']))[1]).replace(/\/\*[\s\S]*?\*\//g, '');
+const sheetText = read('frosted-glass.css').replace(/\/\*[\s\S]*?\*\//g, '');
 const sheetRules = [...sheetText.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectors, body]) =>
     ({selectors: selectors.split(',').map(selector => selector.trim()), body: body.trim()}));
 equal(sheetRules[0], {selectors: ['.andromeda-glass'], body: 'background-color: transparent !important;'},
     'the fill rule stays unscoped');
+// The lock screen's cards are dark in both variants without Dynamic Color, and Dynamic Color's own rule outranks this one.
+const lockRule = sheetRules.pop();
+equal(lockRule.selectors, ['.unlock-dialog .unlock-dialog-notifications-container .andromeda-lock-notification.andromeda-glass ' +
+    '.andromeda-notification-meta'], 'the lock screen rule applies only to glass cards');
+equal(lockRule.body, 'color: #D9DAE2;', 'lock screen gray text uses the 70% mix');
 const variantRules = name => sheetRules.slice(1).filter(({selectors}) =>
     selectors.every(selector => selector.startsWith(`.andromeda-static-${name} `)))
     .map(({selectors}) => selectors.map(selector => selector.slice(`.andromeda-static-${name} `.length)));
 equal(variantRules('dark').length + variantRules('light').length, sheetRules.length - 1,
-    'gray text rules apply only while Dynamic Color is off');
-equal(variantRules('dark'), variantRules('light'), 'dark and light strengthen the same text');
+    'static rules apply only while Dynamic Color is off');
+equal(variantRules('dark'), variantRules('light'), 'dark and light cover the same selectors');
 equal(variantRules('dark').flat().every(selector => /\.andromeda-glass(-ink)?(?![\w-])/.test(selector)), true,
-    'gray text rules apply only on glass');
+    'static rules apply only on glass');
 const mix = (from, to) => `color: #${Math.round(from * 0.3 + to * 0.7).toString(16).repeat(3).toUpperCase()};`;
 for (const [name, from, to] of [['dark', 0xC4, 0xE3], ['light', 0x47, 0x1F]]) {
     equal(sheetRules.slice(1).find(({selectors}) => selectors[0].startsWith(`.andromeda-static-${name} `)).body, mix(from, to),
         `${name} gray text uses the 70% mix`);
+}
+
+// The row and arrow button washes match desktopIconRules()' dynamic ones.
+const colors = read('features', 'dynamicColor.js');
+const washes = [...colors.matchAll(/\{hover: '([^']+)', pressed: '([^']+)'\}/g)].map(([, hover, pressed]) => [hover, pressed]);
+equal(washes.length, 2, 'dynamic glass washes for dark and light');
+for (const [i, name] of ['dark', 'light'].entries()) {
+    const fill = selector => sheetRules.find(({selectors, body}) =>
+        body.startsWith('background-color') && selectors.includes(`.andromeda-static-${name} ${selector}`))?.body;
+    equal([fill('.andromeda-desktop-rev2 .andromeda-glass-ink .andromeda-desktop-rev2-row:hover'),
+        fill('.andromeda-glass-ink .andromeda-desktop-expand'),
+        fill('.andromeda-desktop-rev2 .andromeda-glass-ink .andromeda-desktop-rev2-row.andromeda-desktop-rev2-row:active')],
+    [washes[i][0], washes[i][0], washes[i][1]].map(value => `background-color: ${value};`), `${name} washes match Dynamic Color`);
 }
 
 print(`Frosted glass: ${checks} checks passed`);

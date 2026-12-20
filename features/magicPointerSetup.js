@@ -10,7 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {stableTree} from '../lib/a11y.js';
-import {ASSISTANTS, WEB_ASSISTANTS, assistantIcon} from '../lib/assistants.js';
+import {glintAssistant, ASSISTANTS, WEB_ASSISTANTS, assistantIcon} from '../lib/assistants.js';
 import {checkLocalModels, parseServerAddress} from '../lib/localModel.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {magicPointerEngine} from '../lib/chromiumBrowser.js';
@@ -52,7 +52,7 @@ export class MagicPointerSetup {
     }
 
     prepare(root) {
-        this._provider = ASSISTANTS.find(provider => provider.id === this._settings.get_string('magic-pointer-assistant')) ?? ASSISTANTS[0];
+        this._provider = glintAssistant(this._settings);
         const top = Main.panel.height + 8 * this._scale;
         // A plain parent keeps the card's style independent of sibling layers
         // appearing and disappearing, including the sparkle above the card.
@@ -83,10 +83,11 @@ export class MagicPointerSetup {
         this.actor.connect('captured-event', (_actor, event) => this._captureEvent(event));
         global.stage.connectObject('notify::key-focus', () => this._syncKeyboardFocus(), this);
         connectShellStyle(() => this._syncStyle(), this);
-        this._settings.connectObject('changed::magic-pointer-assistant', () => {
-            this._provider = ASSISTANTS.find(provider => provider.id === this._settings.get_string('magic-pointer-assistant')) ?? ASSISTANTS[0];
+        const syncAssistant = () => {
+            this._provider = glintAssistant(this._settings);
             this._banner?.setProvider(this._provider);
-        }, this);
+        };
+        this._settings.connectObject('changed::magic-pointer-assistant', syncAssistant, this);
     }
 
     _captureEvent(event) {
@@ -408,12 +409,14 @@ export class MagicPointerSetup {
             this._providers(syncDescription);
             this._gap(24);
             this._actions([['Back', () => this._screen(0)], ['Next', () => {
-                if (this._provider.webUrl && !magicPointerEngine(this._settings.get_string('magic-pointer-web-engine'))) {
+                const provider = this._provider;
+                if (provider.webUrl && !magicPointerEngine(this._settings.get_string('magic-pointer-web-engine'))) {
                     this._screen('browser');
                     return;
                 }
-                this._settings.set_string('magic-pointer-assistant', this._provider.id);
-                this._screen(this._provider.id === 'local' ? 3 : 2);
+                if (provider.id !== this._settings.get_string('magic-pointer-assistant'))
+                    this._settings.set_string('magic-pointer-assistant', provider.id);
+                this._screen(provider.id === 'local' ? 3 : 2);
             }]]);
         } else if (step === 2) {
             // Setup can come back to this screen without passing "Turn on" (after signing in).

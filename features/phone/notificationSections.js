@@ -28,6 +28,7 @@ class PhoneNotificationPlatesLayout extends Clutter.LayoutManager {
 
     vfunc_allocate(container, box) {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const peek = Math.round(Math.min(6 * scale, box.get_height()));
         for (const plate of container.get_children().filter(child => child.visible)) {
             const second = plate === container.get_first_child();
             const inset = (second ? 24 : 12) * scale;
@@ -35,6 +36,10 @@ class PhoneNotificationPlatesLayout extends Clutter.LayoutManager {
             const bottom = Math.round(Math.min((second ? 12 : 6) * scale, box.get_height()));
             plate.allocate(new Clutter.ActorBox({x1: box.x1 + inset, x2: box.x2 - inset,
                 y1: box.y1 + bottom - height, y2: box.y1 + bottom}));
+            // Plate one reaches 6 px up behind the card's round corners. Plate two starts where plate
+            // one ends: the fills are translucent, so an overlap would show.
+            const top = second ? peek : -Math.round(6 * scale);
+            plate.set_clip(0, top - bottom + height, box.get_width() - 2 * inset, bottom - top);
         }
     }
 });
@@ -42,18 +47,19 @@ class PhoneNotificationPlatesLayout extends Clutter.LayoutManager {
 const PhoneNotificationStackLayout = GObject.registerClass(
 class PhoneNotificationStackLayout extends Clutter.LayoutManager {
     vfunc_get_preferred_width(container, forHeight) {
-        return container.get_first_child().get_preferred_width(forHeight);
+        const [, cards] = container.get_children();
+        return cards.get_preferred_width(forHeight);
     }
 
     vfunc_get_preferred_height(container, forWidth) {
-        const [cards, plates] = container.get_children();
+        const [plates, cards] = container.get_children();
         const [min, nat] = cards.get_preferred_height(forWidth);
         const extra = plates.visible ? plates.get_preferred_height(forWidth)[1] : 0;
         return [min + extra, nat + extra];
     }
 
     vfunc_allocate(container, box) {
-        const [cards, plates] = container.get_children();
+        const [plates, cards] = container.get_children();
         const [, height] = cards.get_preferred_height(box.get_width());
         cards.allocate(new Clutter.ActorBox({x1: box.x1, x2: box.x2, y1: box.y1, y2: box.y1 + height}));
         if (plates.visible) {
@@ -62,6 +68,14 @@ class PhoneNotificationStackLayout extends Clutter.LayoutManager {
             plates.allocate(new Clutter.ActorBox({x1: box.x1, x2: box.x2,
                 y1: box.y1 + top, y2: box.y1 + top + extra}));
         }
+    }
+});
+
+// The cards paint over the plates but come first in the Tab order.
+const PhoneNotificationStack = GObject.registerClass(
+class PhoneNotificationStack extends St.Widget {
+    vfunc_get_focus_chain() {
+        return this.get_children().filter(child => child.visible).reverse();
     }
 });
 
@@ -94,7 +108,7 @@ class PhoneNotificationSection extends St.BoxLayout {
         this.cards = stable(new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
             style_class: 'andromeda-phone-notification-cards', x_expand: true}));
         this.platesButton = new St.Button({style_class: 'andromeda-phone-notification-plates',
-            can_focus: true, accessible_role: Atk.Role.PUSH_BUTTON, clip_to_allocation: true});
+            can_focus: true, accessible_role: Atk.Role.PUSH_BUTTON});
         // St.Button centers a child that doesn't expand, and this layout has no width of its own.
         const plates = stable(new St.Widget({layout_manager: new PhoneNotificationPlatesLayout(),
             x_expand: true, y_expand: true}));
@@ -103,9 +117,9 @@ class PhoneNotificationSection extends St.BoxLayout {
         plates.add_child(this.plateTwo);
         plates.add_child(this.plateOne);
         this.platesButton.child = plates;
-        this.stack = stable(new St.Widget({layout_manager: new PhoneNotificationStackLayout(), x_expand: true}));
-        this.stack.add_child(this.cards);
+        this.stack = stable(new PhoneNotificationStack({layout_manager: new PhoneNotificationStackLayout(), x_expand: true}));
         this.stack.add_child(this.platesButton);
+        this.stack.add_child(this.cards);
         this.motion = new NotificationHeightMotion(this.stack);
         this.add_child(this.header);
         this.add_child(this.stack);
@@ -313,8 +327,14 @@ export class PhoneNotificationSections {
                         this.messages.set(notification, message);
                         // A standalone card acknowledges on map, as stock groups do.
                         // Actors have no 'map' signal; watch the mapped property.
+                        // The card can outlive its notification for a frame while a menu
+                        // opens; a destroyed notification must not be touched.
+                        let destroyed = false;
+                        notification.connectObject('destroy', () => {
+                            destroyed = true;
+                        }, message);
                         message.connectObject('notify::mapped', () => {
-                            if (message.mapped)
+                            if (message.mapped && !destroyed)
                                 notification.acknowledged = true;
                         }, 'notify::translation-x', () => {
                             if (message.translation_x !== 0)

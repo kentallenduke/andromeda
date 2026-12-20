@@ -17,13 +17,15 @@ import statistics
 import subprocess
 import sys
 from time import perf_counter
+import unicodedata
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from rambler_cleanup import SAMPLE_RATE, clean, passes_audio_gate, pcm_samples
+from rambler_cleanup import INITIAL_PROMPTS, SAMPLE_RATE, clean, passes_audio_gate, pcm_samples
 
 
 _ENGINES = ('faster-whisper', 'ov-genai', 'whisper-cpp')
+_CER_LANGUAGES = frozenset(INITIAL_PROMPTS)
 _LLM_PROMPT = ('Rewrite this dictated text as the speaker meant it. Remove fillers and false starts, apply '
                'self-corrections, fix punctuation. Do not add or change facts. Output only the text.\n\n')
 _CPP_NOTE = ('whisper.cpp timings include CLI startup, model reload, and WAV reading. '
@@ -90,6 +92,19 @@ def words(text):
     return [word.replace("'", '').replace('’', '') for word in _WORD.findall(text.casefold())]
 
 
+def characters(text):
+    return [ch for ch in unicodedata.normalize('NFKC', text).casefold() if ch.isalnum()]
+
+
+def score_units(text, language='en'):
+    return characters(text) if language in _CER_LANGUAGES else words(text)
+
+
+def error_rate(actual, reference, language='en'):
+    ref = score_units(reference, language)
+    return edit_distance(score_units(actual, language), ref) / len(ref) if ref else None
+
+
 def edit_distance(first, second):
     previous = list(range(len(second) + 1))
     for row, left in enumerate(first, 1):
@@ -101,10 +116,10 @@ def edit_distance(first, second):
     return previous[-1]
 
 
-def correctness(actual, expected):
+def correctness(actual, expected, language='en'):
     if actual.casefold().split() == expected.casefold().split():
         return 'exact'
-    if edit_distance(words(actual), words(expected)) <= 1:
+    if edit_distance(score_units(actual, language), score_units(expected, language)) <= 1:
         return 'near'
     return 'wrong'
 
@@ -126,7 +141,7 @@ def _peak_rss_mb():
     raise RuntimeError('VmHWM missing from Linux process status')
 
 
-def _load_faster_whisper(model, threads):
+def _load_faster_whisper(model, threads, language='en'):
     try:
         from faster_whisper import WhisperModel
         import numpy as np
@@ -144,8 +159,10 @@ def _load_faster_whisper(model, threads):
         audio *= 1 / 32768
         return audio
 
+    whisper_language = 'zh' if language in ('zh-hans', 'zh-hant') else language
+
     def transcribe(audio):
-        segments, _ = pipeline.transcribe(audio, language='en', beam_size=1, vad_filter=False)
+        segments, _ = pipeline.transcribe(audio, language=whisper_language, beam_size=1, vad_filter=False)
         return ' '.join(segment.text.strip() for segment in segments).strip()
 
     return prepare, transcribe, cold_load
@@ -163,18 +180,21 @@ def _float_samples(pcm):
     return array('f', (sample / 32768 for sample in pcm_samples(pcm))).tolist()
 
 
-def _load_openvino(model, device):
+def _load_openvino(model, device, language='en'):
     genai = _openvino_genai()
     started = perf_counter()
     pipeline = genai.WhisperPipeline(model, device)
     cold_load = perf_counter() - started
-    options = {'language': '<|en|>', 'task': 'transcribe'}
+    whisper_language = 'zh' if language in ('zh-hans', 'zh-hant') else language
+    options = {'language': f'<|{whisper_language}|>', 'task': 'transcribe'}
+    if prompt := INITIAL_PROMPTS.get(language):
+        options['initial_prompt'] = prompt
 
     def transcribe(audio):
         try:
             result = pipeline.generate(audio, **options)
         except (RuntimeError, TypeError, ValueError):
-            if not options:
+            if language != 'en' or not options:
                 raise
             result = pipeline.generate(audio)
             options.clear()
@@ -183,8 +203,9 @@ def _load_openvino(model, device):
     return _float_samples, transcribe, cold_load
 
 
-def _run_cpp(binary, model, path, threads, *, quiet):
-    command = [binary, '-m', model, '-f', str(path), '-nt', '-l', 'en', '-t', str(threads)]
+def _run_cpp(binary, model, path, threads, *, quiet, language='en'):
+    whisper_language = 'zh' if language in ('zh-hans', 'zh-hant') else language
+    command = [binary, '-m', model, '-f', str(path), '-nt', '-l', whisper_language, '-t', str(threads)]
     if quiet:
         command.append('-np')
     result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -194,7 +215,7 @@ def _run_cpp(binary, model, path, threads, *, quiet):
     return result
 
 
-def _cpp_transcriber(model, threads):
+def _cpp_transcriber(model, threads, language='en'):
     binary = shutil.which('whisper-cli') or shutil.which('whisper-cpp')
     if not binary:
         raise RuntimeError('Install whisper-cli or whisper-cpp and make it available on PATH.')
@@ -202,26 +223,26 @@ def _cpp_transcriber(model, threads):
         raise ValueError(f'{model}: whisper.cpp model file not found')
 
     def transcribe(path):
-        return _run_cpp(binary, model, path, threads, quiet=True).stdout.strip()
+        return _run_cpp(binary, model, path, threads, quiet=True, language=language).stdout.strip()
 
     def warmup(path):
         # The CLI prints its internal load timing only with diagnostics enabled.
-        result = _run_cpp(binary, model, path, threads, quiet=False)
+        result = _run_cpp(binary, model, path, threads, quiet=False, language=language)
         match = _LOAD_TIME.search(result.stderr)
         return float(match[1]) / 1000 if match else None
 
     return transcribe, warmup
 
 
-def _transcribe_all(clips, engine, model, device, threads):
+def _transcribe_all(clips, engine, model, device, threads, language='en'):
     cpp = engine == 'whisper-cpp'
     if cpp:
-        transcribe, warmup = _cpp_transcriber(model, threads)
+        transcribe, warmup = _cpp_transcriber(model, threads, language)
         cold_load = None
     elif engine == 'faster-whisper':
-        prepare, transcribe, cold_load = _load_faster_whisper(model, threads)
+        prepare, transcribe, cold_load = _load_faster_whisper(model, threads, language)
     else:
-        prepare, transcribe, cold_load = _load_openvino(model, device)
+        prepare, transcribe, cold_load = _load_openvino(model, device, language)
 
     results = []
     warmed = False
@@ -241,19 +262,21 @@ def _transcribe_all(clips, engine, model, device, threads):
             raw = transcribe(audio)
             latency = perf_counter() - started
         started = perf_counter()
-        cleaned = clean(raw)
+        cleaned = clean(raw, language)
         cleanup_latency = perf_counter() - started
 
-        reference = words(clip.spoken) if clip.spoken is not None else []
-        wer = edit_distance(words(raw), reference) / len(reference) if reference else None
-        grade = ('exact' if not cleaned else 'wrong') if clip.kind == 'silence' else correctness(cleaned, clip.expected)
+        metric = 'cer' if language in _CER_LANGUAGES else 'wer'
+        rate = error_rate(raw, clip.spoken, language) if clip.spoken is not None else None
+        grade = ('exact' if not cleaned else 'wrong') if clip.kind == 'silence' else correctness(cleaned, clip.expected, language)
         results.append(dict(id=clip.path.stem, kind=clip.kind, duration_s=duration, latency_s=latency,
-                            real_time_factor=latency / duration, cleanup_s=cleanup_latency, wer=wer,
+                            real_time_factor=latency / duration, cleanup_s=cleanup_latency,
+                            wer=rate if metric == 'wer' else None, cer=rate if metric == 'cer' else None,
                             correctness=grade, raw=raw, cleaned=cleaned,
                             expected=clip.expected, spoken=clip.spoken))
     worker_rss = _peak_rss_mb()
     peak_rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024 / 1_000_000 if cpp else worker_rss
-    return dict(clips=results, cold_load_s=cold_load, peak_rss_mb=peak_rss, worker_peak_rss_mb=worker_rss)
+    return dict(language=language, metric='cer' if language in _CER_LANGUAGES else 'wer', clips=results,
+                cold_load_s=cold_load, peak_rss_mb=peak_rss, worker_peak_rss_mb=worker_rss)
 
 
 def _rewrite_all(model, clips):
@@ -321,27 +344,43 @@ def _exact_near_pct(clips):
 
 def _summarize(results):
     prompts = _prompt_kinds()
+    metric = results.get('metric', 'wer')
     clips = [clip for clip in results['clips'] if clip['kind'] != 'silence']
     silence = [clip for clip in results['clips'] if clip['kind'] == 'silence']
-    wers = [clip['wer'] for clip in clips if clip['wer'] is not None]
-    mean_wer = 100 * statistics.mean(wers) if wers else None
+    rates = [clip[metric] for clip in clips if clip.get(metric) is not None]
+    mean_rate = 100 * statistics.mean(rates) if rates else None
     timings = [(clip['duration_s'], clip['latency_s'] + clip['cleanup_s']) for clip in clips]
     short = _latency_stats(latency for duration, latency in timings if duration <= 20)
     exact_near = _exact_near_pct(clips)
-    return dict(cold_load_s=results['cold_load_s'], peak_rss_mb=results['peak_rss_mb'],
+    return dict(language=results.get('language', 'en'), metric=metric, cold_load_s=results['cold_load_s'], peak_rss_mb=results['peak_rss_mb'],
                 worker_peak_rss_mb=results['worker_peak_rss_mb'],
                 latency_all=_latency_stats(latency for _, latency in timings),
                 latency_10_to_20_s=_latency_stats(latency for duration, latency in timings if 10 <= duration <= 20),
-                latency_up_to_20_s=short, mean_wer_pct=mean_wer, scripted_count=len(wers),
+                latency_up_to_20_s=short,
+                mean_wer_pct=mean_rate if metric == 'wer' else None,
+                mean_cer_pct=mean_rate if metric == 'cer' else None,
+                scripted_count=len(rates),
                 exact_near_pct=exact_near, silence_ok=sum(clip['correctness'] == 'exact' for clip in silence),
                 silence_count=len(silence), silence_required=list(prompts.values()).count('silence'),
                 prompts_required=len(prompts), missing_clips=sorted(prompts.keys() - {clip['id'] for clip in results['clips']}))
 
 
 def _gate(summary):
+    metric = summary.get('metric', 'wer')
+    rate_key = f'mean_{metric}_pct'
+    if summary.get('language', 'en') != 'en':
+        # Spec 103's ship rule for the other languages.
+        rate, count = summary[rate_key], summary['scripted_count']
+        checks = {
+            rate_key: dict(value=rate, comparison='<=', limit=8, passed=None if rate is None else rate <= 8),
+            'scripted_count': dict(value=count, comparison='>=', limit=40, passed=True if count >= 40 else None),
+        }
+        statuses = [check['passed'] for check in checks.values()]
+        verdict = 'FAIL' if False in statuses else 'INCOMPLETE' if None in statuses else 'PASS'
+        return dict(verdict=verdict, checks=checks)
     checks = {
         'p90_up_to_20_s': (summary['latency_up_to_20_s']['p90_s'], '<=', 1.0),
-        'mean_wer_pct': (summary['mean_wer_pct'], '<=', 8),
+        rate_key: (summary[rate_key], '<=', 8),
         'exact_near_pct': (summary['exact_near_pct'], '>=', 85),
         'peak_rss_mb': (summary['peak_rss_mb'], '<=', 800),
     }
@@ -366,37 +405,41 @@ def _number(value, precision=3):
 
 
 def print_report(report):
-    print(f"{report['engine']} | {report['model']} | {report['device']}")
+    header = f"{report['engine']} | {report['model']} | {report['device']}"
+    print(f"{header} | {report['language']}" if report.get('language') else header)
     for note in report['notes']:
         print(note)
+    summary = report['summary']
+    metric = summary.get('metric', 'wer')
+    label = metric.upper()
     llm = report.get('llm', {})
     llm_summary = llm.get('summary')
     extra = '   LLM (s)  LLM grade  Meaning changed' if llm_summary else ''
     print(f'\n{"Clip":<8} {"Audio (s)":>9} {"ASR (s)":>8} {"RTF":>7} '
-          f'{"WER (%)":>8} {"Cleanup (s)":>12} {"Grade":>7}{extra}')
+          f'{f"{label} (%)":>8} {"Cleanup (s)":>12} {"Grade":>7}{extra}')
     for clip in report['clips']:
-        wer = None if clip['wer'] is None else 100 * clip['wer']
+        rate = clip.get(metric)
+        rate = None if rate is None else 100 * rate
         extra = ''
         if 'llm' in clip:
             rewrite = clip['llm']
             changed = 'yes' if rewrite['meaning_changed'] else 'no'
             extra = f" {rewrite['latency_s']:9.3f} {rewrite['correctness']:>10} {changed:>16}"
         print(f"{clip['id']:<8} {clip['duration_s']:9.2f} {clip['latency_s']:8.3f} "
-              f"{clip['real_time_factor']:7.3f} {_number(wer, 1):>8} {clip['cleanup_s']:12.6f} "
+              f"{clip['real_time_factor']:7.3f} {_number(rate, 1):>8} {clip['cleanup_s']:12.6f} "
               f"{clip['correctness']:>7}{extra}")
 
-    summary = report['summary']
     print(f"\nCold load (s) {_number(summary['cold_load_s'])} | Peak RSS (MB) {summary['peak_rss_mb']:.1f}")
     print('Warm engine latency (ASR + cleanup)')
-    for label, key in (('Overall', 'latency_all'), ('10–20 s', 'latency_10_to_20_s'),
-                       ('Up to 20 s', 'latency_up_to_20_s')):
+    for row_label, key in (('Overall', 'latency_all'), ('10–20 s', 'latency_10_to_20_s'),
+                           ('Up to 20 s', 'latency_up_to_20_s')):
         stats = summary[key]
-        print(f"{label:<10} ({stats['count']:2} clips)  p50 {_number(stats['p50_s'])} s  "
+        print(f"{row_label:<10} ({stats['count']:2} clips)  p50 {_number(stats['p50_s'])} s  "
               f"p90 {_number(stats['p90_s'])} s")
-    print(f"Mean WER (%) {_number(summary['mean_wer_pct'], 1)} ({summary['scripted_count']} scripted clips) | "
+    print(f"Mean {label} (%) {_number(summary[f'mean_{metric}_pct'], 1)} ({summary['scripted_count']} scripted clips) | "
           f"Exact + near {_number(summary['exact_near_pct'], 1)}% | "
           f"silence ok {summary['silence_ok']}/{summary['silence_count']}")
-    print(f"Gate {report['gate']['verdict']} (engine p90 ≤ 1.0 s for clips up to 20 s, WER ≤ 8%, exact + near ≥ 85%, "
+    print(f"Gate {report['gate']['verdict']} (engine p90 ≤ 1.0 s for clips up to 20 s, {label} ≤ 8%, exact + near ≥ 85%, "
           f"RSS ≤ 800 MB, silence ok {summary['silence_ok']}/{summary['silence_required']})")
     if summary['missing_clips']:
         print('Missing prompt clips: ' + ', '.join(summary['missing_clips']))
@@ -416,16 +459,19 @@ def main():
     parser.add_argument('--engine', required=True, choices=_ENGINES)
     parser.add_argument('--model', required=True, help='model name or path')
     parser.add_argument('--device', choices=('CPU', 'NPU', 'GPU'), default='CPU', help='OpenVINO device (default CPU)')
+    parser.add_argument('--language', default='en', help='language code for ASR and cleanup (default en)')
     parser.add_argument('--threads', type=int, default=4, help='faster-whisper and whisper.cpp threads (default 4)')
     parser.add_argument('--llm', metavar='OV_MODEL_DIR', help='also measure an OpenVINO LLM on CPU')
     parser.add_argument('--json', type=Path, metavar='OUT', help='save metrics and transcripts')
     args = parser.parse_args()
     if args.threads < 1:
         parser.error('--threads must be positive')
+    if not re.fullmatch(r'[a-z]{2,3}(?:-[a-z]+)?', args.language):
+        parser.error('--language must be a lowercase language code')
 
     try:
         clips = load_clips(args.clips)
-        base = _in_child(_transcribe_all, clips, args.engine, args.model, args.device, args.threads)
+        base = _in_child(_transcribe_all, clips, args.engine, args.model, args.device, args.threads, args.language)
         summary = _summarize(base)
         notes = ['p50 is the median and p90 uses nearest rank. RSS is in decimal MB.']
         if args.engine == 'whisper-cpp':
@@ -433,7 +479,7 @@ def main():
             if base['cold_load_s'] is None:
                 notes.append('This CLI build did not report its cold load time.')
         device = {'faster-whisper': 'CPU', 'ov-genai': args.device, 'whisper-cpp': 'CLI default'}
-        report = dict(engine=args.engine, model=args.model, device=device[args.engine],
+        report = dict(engine=args.engine, model=args.model, device=device[args.engine], language=args.language,
                       threads=None if args.engine == 'ov-genai' else args.threads, notes=notes,
                       summary=summary, gate=_gate(summary), clips=base['clips'])
         if args.llm:

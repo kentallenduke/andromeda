@@ -29,7 +29,7 @@ const TOOLS = [
     ['phone-files-enabled', "Show my phone's files in Files", "Your phone appears in Files while it's connected", true],
     ['magic-pointer-enabled', 'Glint', 'Wiggle the cursor to ask about anything on screen', true],
     ['quick-insert-enabled', 'Drop-in', 'Super+Q inserts emoji, symbols and files', true],
-    ['clipboard-enabled', 'Clipboard history', 'Super+C opens recent copies', true],
+    ['clipboard-enabled', 'Clipboard history', 'Super+V opens recent copies', true],
     ['tote-enabled', 'Stash', 'Recent screenshots, downloads and pinned files', true],
     ['drawer-web-suggestions', 'Web suggestions in search',
         'Sends what you type in the app drawer to your search engine', false],

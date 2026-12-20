@@ -53,7 +53,7 @@ When the wallpaper is busy and the bar does not use dark text, the scrim uses:
   band where linear pieces meet.
 
 Not busy: today's 70 dp `#222222` SysUiScrim, unchanged. Dark text: scrim hidden, unchanged. The
-opaque-bar state (a window touches the bar) is unchanged.
+opaque-bar state (a window touches the bar) is unchanged here; see Rev 2.
 
 Switching between the two:
 - The main scrim and any live workspace-switch scrims take the new height and repaint
@@ -74,3 +74,13 @@ Switching between the two:
   pixbuf of alternating 1-px dark and bright vertical stripes is; an RGBA pixbuf whose bright stripes
   are alpha 0 is not. Keep the existing assertions passing.
 - Run: `GI_TYPELIB_PATH=/usr/lib64/mutter-51 LD_LIBRARY_PATH=/usr/lib64/mutter-51 gjs -m tools/status-bar-test.js`.
+
+## Rev 2: no gradient below a black bar (v54, user 2026-12-17)
+With one window tiled to a half, the bar turns black but the gradient still showed below it over the free half of the wallpaper.
+- The gradient is hidden whenever the bar is black, on both busy and calm wallpapers. It fades with the bar's fill (200 ms, accelerate out,
+  decelerate in) and snaps whenever the fill snaps: fullscreen, an unmapped bar, animations off or reduced motion.
+- Desk-switch copies stay bound to the live gradient, so it always changes together with the fill.
+- Probe step `barScrimOpaque`.
+- **Known limit:** on a touchpad desk swipe the fill and the gradient both change when the swipe lands, because the active desk does.
+- **Known limit:** the gradient starts its fade up to 100 ms before the fill, which waits for the bar's next paint, and an action reversed
+  within those 200 ms gives the two slightly different timing.

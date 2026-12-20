@@ -17,7 +17,7 @@ export async function taskbarMinimizeFlushProbe(ext, check, {featureReady, taskb
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     await motionPreferenceSettled(ext);
-    const saved = [...['taskbar-enabled', 'taskbar-always-show', 'taskbar-position', 'taskbar-centered',
+    const saved = [...['taskbar-always-show', 'taskbar-position', 'taskbar-centered',
         'taskbar-window-titles'].map(key => [settings, key]), [desktop, 'enable-animations'], [motion, 'reduced-motion']]
         .map(([object, key]) => [object, key, object.get_user_value(key)]);
     const layout = Main.layoutManager;
@@ -182,7 +182,6 @@ export async function taskbarMinimizeFlushProbe(ext, check, {featureReady, taskb
         motion.set_string('reduced-motion', 'no-preference');
         settings.set_string('taskbar-position', 'bottom');
         settings.set_boolean('taskbar-always-show', true);
-        settings.set_boolean('taskbar-enabled', true);
         settings.set_boolean('taskbar-centered', true);
         settings.set_boolean('taskbar-window-titles', false);
         feature = await featureReady(ext, 'taskbar');

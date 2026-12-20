@@ -1,4 +1,5 @@
 // No display or session bus required: gjs -m tools/performance-test.js
+import {probeSource} from './probe-source.mjs';
 import {shellStyleBindings} from './shell-style-test-utils.js';
 import './motion-test-utils.js';
 import GdkPixbuf from 'gi://GdkPixbuf';
@@ -13,6 +14,7 @@ import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
 import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, syncAppColorIcons, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {ADWAITA_TINT_MARKER} from '../lib/adwaitaTintMarker.js';
 import {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg} from '../lib/appWindowShape.js';
+import {browserTheme, publishBrowserTheme} from '../lib/browserTheme.js';
 import {buttonSide} from '../lib/buttonLayout.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_tonal_spot.js';
@@ -129,11 +131,11 @@ const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
         'const checks = () => ({blocked: {gnome: false, packages: false, displayManager: false}, magicAvailable: true});\n' +
         'const hardRequirementsMet = () => true;\nconst existingInstall = () => false;\n' +
         `${extensionSource.match(/^function pendingSetupChoices\([\s\S]*?\n\}\n/mu)[0]}` +
-        'let runtimeError = null;\nlet startupCompatibility = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
+        'let retiredCleanupStarted = false;\nlet runtimeError = null;\nlet startupCompatibility = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
         'let runtime = {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit, ' +
         'PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor, UnifiedMenus, batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
         'PanelEdges: DesktopStartup, TopBarTooltips: DesktopStartup, ' +
-        'createGreeterCover, restoreDesksSettings, syncFilesComputer, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, ' +
+        'createGreeterCover, restoreDesksSettings, syncFilesComputer, removeGoogleDrive, removeMira: async () => {}, carryAssistantIntoGlint() {}, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, ' +
         'setAppColorIconSessionCheck() {}, trackStockSlideshow: () => () => {}, ' +
         'queueStockAppColorIcons: async () => {}, reloadAppColorIcons, IconThemeReload, removeReloadIconTheme};\n')
     .replace('export default class Andromeda', 'return class Andromeda')
@@ -148,6 +150,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     let monotonicTime = 0;
     const appLifecycle = [];
     const filesComputerSyncs = [];
+    const driveCleanups = [];
     const motionRepairs = [];
     let motionHeld = false;
     const off = new Set(['debug-motion-trace', 'setup-rerun-requested']);
@@ -197,7 +200,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     const ExtensionClass = new Function('isUserSession', 'normalizeSessionMode', 'Gio', 'GLib', 'St', 'Extension', 'Main', 'ExtensionState',
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale', 'StockSessionFixes', 'UiGroupStop',
-        'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
+        'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'removeGoogleDrive', 'shouldDisableCursorShake',
         'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold',
         'holdReducedMotion', 'releaseReducedMotion', 'repairMotionJournal',
         'moveRetiredWallpapers', 'console',
@@ -205,7 +208,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
         class { enable() {} disable() {} }, class { enable() {} disable() {} }, class { enable() {} disable() {} }, () => {},
-        {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
+        {enable() {}, disable() {}, sync() {}}, syncFilesComputer, async () => { driveCleanups.push(mode); },
         shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
         (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {},
         () => {
@@ -239,7 +242,7 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
             module.stopAppUninstall = () => {};
         request.resolve(module);
     };
-    return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, filesComputerSyncs, environment,
+    return {extension, requests, enabled, disabled, errors, logs, off, resolve, main, appLifecycle, filesComputerSyncs, driveCleanups, environment,
         iconReloads, themeHandlers, motionRepairs, setBoolean(key, value) {
             if (value)
                 off.delete(key);
@@ -307,6 +310,7 @@ assert(gdm.extension._lastFeatureTimings.reason === 'shutdown' &&
     gdm.logs.at(-1) === `andromeda: shutdown disable ${gdmModuleCount + 5} ms: quick-settings 6`,
 'feature teardown times the reverse-order calls');
 assert(!gdm.filesComputerSyncs.length, 'GDM must never sync the Files Computer provider');
+assert(!gdm.driveCleanups.length, 'GDM leaves the retired Google Drive setup alone');
 
 const cancelled = loaderFixture('user');
 cancelled.off.add('magic-pointer-enabled');
@@ -315,6 +319,7 @@ cancelled.environment.set('MALLOC_MMAP_THRESHOLD_', '131072');
 cancelled.extension.enable();
 assert(cancelled.environment.size === 1 && cancelled.environment.get('MALLOC_TRIM_THRESHOLD_') === '0131072',
     'Enable only clears exact Andromeda allocator values');
+assert(cancelled.driveCleanups.join() === 'user', 'a user session takes the retired Google Drive setup away once');
 assert(cancelled.motionRepairs.join() === 'true', 'a cold user enable hands the journal to the fallback before Theme colors loads');
 const cancelledReady = cancelled.extension.featureReady('taskbar').then(() => {
     throw new Error('a canceled enable must not report readiness');
@@ -396,16 +401,16 @@ const toggled = loaderFixture('user');
 toggled.extension.enable();
 assert(toggled.filesComputerSyncs.length === 1 && toggled.filesComputerSyncs[0] === true,
     'user-mode enable must sync the Files Computer provider with true');
-toggled.setBoolean('app-drawer-enabled', false);
+toggled.setBoolean('calendar-enabled', false);
 for (const request of [...toggled.requests].reverse())
     toggled.resolve(request);
 await until(() => !toggled.extension._loadingFeatures.size);
-assert(!toggled.enabled.includes('app-drawer'), 'a key switched off while importing must stay off');
+assert(!toggled.enabled.includes('calendar'), 'a key switched off while importing must stay off');
 assert(toggled.extension._lastFeatureTimings.reason === 'startup' && toggled.extension._lastFeatureTimings.total > 0 &&
     !toggled.logs.length, 'trace off still exposes probe timings without logging');
-toggled.setBoolean('app-drawer-enabled', true);
-assert(toggled.extension._features.has('app-drawer'), 'a completed import must support warm key toggles');
-assert(await toggled.extension.featureReady('app-drawer') === toggled.extension._features.get('app-drawer'),
+toggled.setBoolean('calendar-enabled', true);
+assert(toggled.extension._features.has('calendar'), 'a completed import must support warm key toggles');
+assert(await toggled.extension.featureReady('calendar') === toggled.extension._features.get('calendar'),
     'warm key toggles must expose the new enabled instance');
 const restoreBeforeLock = toggled.extension._features.get('session-restore');
 const userFeatures = toggled.extension._unlockFeatureNames();
@@ -476,10 +481,14 @@ reentrant.disable = function () {
     disableDrawer.call(this);
     toggled.extension._syncFeatures();
 };
-toggled.off.add('app-drawer-enabled');
+const wantsFeature = Object.getPrototypeOf(toggled.extension)._wantsFeature;
+toggled.extension._wantsFeature = function (name, ...args) {
+    return name !== 'app-drawer' && wantsFeature.call(this, name, ...args);
+};
 toggled.extension._syncFeatures();
 assert(drawerDisables() === disablesBefore + 1 &&
     !toggled.extension._features.has('app-drawer'), 'a disable that re-enters the sync must run once');
+delete toggled.extension._wantsFeature;
 toggled.main.extensionManager.lookup = () => ({state: 7, enabled: false});
 toggled.extension.disable();
 assert(toggled.appLifecycle.at(-1)[0] === 'disable' && toggled.appLifecycle.at(-1)[1] === true,
@@ -755,7 +764,7 @@ function colorFixture(holdWrites = false) {
                 Gio.File.new_for_uri(uri);
         return target[name];
     }});
-    const deps = {isUserSession, buttonSide, Gio: new Proxy(Gio, {get(target, name) {
+    const deps = {isUserSession, browserTheme, publishBrowserTheme, buttonSide, Gio: new Proxy(Gio, {get(target, name) {
         if (name === 'Settings') {
             return class {
                 static sync() {
@@ -1351,7 +1360,8 @@ try {
     const published = flip.ctx.get_theme();
     const {shell, extension} = warm._installedSet;
     const replacementParses = flip.sliceParses.slice(startupSlices + 1);
-    const expectedParses = [shell, shell, custom, extension];
+    // The manifest records the validation, so the default sheet is only parsed for the theme itself.
+    const expectedParses = [shell, custom, extension];
     assert(warm._seed === null && published === warm._installedTheme &&
         warm._installedSet.data.variant === 'light' && flip.stats.themeSwaps === startupSwaps + 1 &&
         replacementParses.length === expectedParses.length &&
@@ -2965,6 +2975,7 @@ const {ReachFeature, ReachIconThemeReload, syncReach: syncReachWith, endApplyWai
     'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
     'holdReducedMotion', 'releaseReducedMotion', 'getAppMotionSettings', 'repairMotionJournal', 'whenStored',
     'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME', 'Hct', 'AccentPortal', 'removeAccentPortalFiles',
+    'browserTheme', 'publishBrowserTheme',
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
     shellIconThemeSource + '\n' +
@@ -2982,7 +2993,7 @@ const {ReachFeature, ReachIconThemeReload, syncReach: syncReachWith, endApplyWai
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
     }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow,
     () => {}, () => {}, getAppMotionSettings, repairMotionJournal, reachWatch, parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME,
-    Hct, TestAccentPortal, async () => {});
+    Hct, TestAccentPortal, async () => {}, browserTheme, publishBrowserTheme);
 const syncReach = (settings, accent, ...args) => syncReachWith(settings, accent, storeMarker, ...args);
 const deferred = () => {
     let resolve;
@@ -3105,10 +3116,10 @@ try {
     // Spec 19 Rev 17: the Settings, About and Tips icons stay stock whatever the palette style.
     const iconsMatch = () => appIcons.every(({file, stock}) => reachRead(file) === stock);
     const staleIcon = stock => `${stock}<!-- stale -->`;
-    const probeSource = read('tools/probe/probe-ext/extension.js').split('async function appThemingReach(')[1];
+    const probe = probeSource().split('async function appThemingReach(')[1];
     const readerFailures = [];
     const readers = new Function('Gio', 'GLib', 'global', 'state', 'check',
-        probeSource.slice(probeSource.indexOf('    const read ='), probeSource.indexOf('    const settled =')) +
+        probe.slice(probe.indexOf('    const read ='), probe.indexOf('    const settled =')) +
         '\nreturn {read, readState, filesystems, write};')(Gio, GLib, reachFile, reachState,
         (name, passed) => { if (!passed) readerFailures.push(name); });
     assert(readers.read(reachFile) === null && readers.filesystems().length === 0 && readers.readState() === null &&
@@ -5721,6 +5732,8 @@ lock._notificationList = {get_children: () => [...lockSources.values()].map(obj 
 lock._rows = new Map();
 lock._dirtySources = new Set();
 lock._syncMediaCards = () => mediaScans++;
+lock._syncGlass = () => {};
+lock._glass = {update: null};
 lock._syncRowSwipe = () => {};
 const builtRows = [];
 lock._buildRow = row => builtRows.push(row);

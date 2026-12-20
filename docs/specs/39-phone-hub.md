@@ -419,6 +419,10 @@ This replaces H.3's "Collapsed ... shows the header alone".
    the card, plate 2 **24 px**. Their visible bottom corners are round (radius 16 for plate 1,
    12 for plate 2); their tops are hidden behind the card or plate above. No shadow, no
    border (AGENTS.md: no blurred box-shadow).
+   *Rev (2026-12-16, user report: the stack looks wrong with blur on):* the cards paint above the
+   plates, and plate 1 reaches 6 px up behind the card, so its flat top no longer shows as two
+   points beside the card's round corners. Plate 2 is clipped to start where plate 1 ends, because
+   the fills are now translucent (2.). Tab still goes to the card before the plates.
    The newest card's expand pill shows the **stack's count and the chevron** (`3 ⌄`, spec 03's
    counted pill, as a collapsed computer group shows), whenever the collapsed section has 2 or
    more notifications (user, 2026-11-13: "There should be a number and chevron"). Expanded,
@@ -427,6 +431,9 @@ This replaces H.3's "Collapsed ... shows the header alone".
    `bubbleColors` in `features/dynamicColor.js`, so the stack fades into the panel; dark and
    light schemes alike. The static `stylesheet.css` keeps matching olive fallbacks. Hovering
    either plate lays onSurface 0.08 over both, as the cards' hover does.
+   *Rev (2026-12-16):* the plates are the card's color at alpha 0.72 and 0.44 instead of those
+   opaque mixes: the same pixels on a solid panel, and on frosted glass (spec 136) the stack
+   fades into the glass instead of ending in a hard band.
 3. **Interaction.** The newest card behaves as any phone card (click, actions, swipe to dismiss
    that one notification), except that its counted pill expands the section. The plates together form one focusable
    button (accessible name "Show N more notifications from <phone>", role button) that expands

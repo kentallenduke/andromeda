@@ -1015,7 +1015,7 @@ shows text only, no icons, user 2026-11-21):
   and a signal `AppStateChanged(s app_id)` on running/favorite/customized changes. Each checks the id is a real installed
   app; `CloseApp` uses the same close path as the drawer's Close. Callers are the session bus only (same policy as
   `Uninstall`).
-- Customization belongs to Files (5f). The drawer's **Rename…**, **Change Icon…** and **Reset Name and Icon** activate a
+- *(Superseded 2026-12-17 by spec 36 Rev 13: the drawer no longer has these three rows.)* Customization belongs to Files (5f). The drawer's **Rename…**, **Change Icon…** and **Reset Name and Icon** activate a
   new Files app action `app.andromeda-app-customize(ss)` (app id, `rename` | `icon` | `reset`) over `org.gtk.Actions`
   on `org.gnome.Nautilus` (as the low-space notification already does for `app.andromeda-storage`). Files then opens (or
   focuses) a window on the Apps page with that app selected and shows the same dialog as its own menu; `reset` needs no
@@ -1648,3 +1648,8 @@ the tile still opens the "Received with Swoop Share" dialog.
   other error logged once and the folder opened anyway, so Files shows its own error). Deleting the folder and
   clicking the row therefore recreates it empty.
 - The toggle, icon, position and visibility rules above stay.
+
+## Rev 2026-12-16 — A stalled mount no longer freezes Files (kept from the removed spec 138)
+`DriveModel` reads VolumeMonitor on the main loop and the Unix mount table in a thread, an exception to rule 10: Gio's display guesses can
+`stat` a mount, which blocks for good on a stalled network disk. rclone mounts count as Network.
+**Known limit:** while a disk is stalled, the drive cards and Free up space wait for it, and each refresh leaves a waiting thread behind.

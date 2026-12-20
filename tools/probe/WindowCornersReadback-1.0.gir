@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<repository version="1.2" xmlns="http://www.gtk.org/introspection/core/1.0"
+    xmlns:c="http://www.gtk.org/introspection/c/1.0">
+  <include name="Cogl" version="51"/>
+  <namespace name="WindowCornersReadback" version="1.0" shared-library="libmutter-cogl-51.so.0">
+    <!-- Cogl.Bitmap.map lacks the array length in its stock GIR. The probe
+         allocates one 96x32 RGBA bitmap with a 384-byte stride. -->
+    <function name="map_rgba" c:identifier="cogl_bitmap_map" throws="1">
+      <return-value transfer-ownership="none" nullable="1">
+        <array fixed-size="12288" zero-terminated="0" c:type="uint8_t*">
+          <type name="guint8" c:type="uint8_t"/>
+        </array>
+      </return-value>
+      <parameters>
+        <parameter name="bitmap" transfer-ownership="none">
+          <type name="Cogl.Bitmap" c:type="CoglBitmap*"/>
+        </parameter>
+        <parameter name="access" transfer-ownership="none">
+          <type name="Cogl.BufferAccess" c:type="CoglBufferAccess"/>
+        </parameter>
+        <parameter name="hints" transfer-ownership="none">
+          <type name="Cogl.BufferMapHint" c:type="CoglBufferMapHint"/>
+        </parameter>
+      </parameters>
+    </function>
+  </namespace>
+</repository>

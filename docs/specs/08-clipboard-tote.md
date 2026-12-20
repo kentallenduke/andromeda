@@ -29,6 +29,11 @@ centered title 17 600 · 36 circle action button at the end.
 - Screen captures: 3 thumbnails per row, 72 tall, gap 4, rounded as one group (outer 20,
   inner 4); recordings get a 32 dark circle play badge.
 - Keep the existing empty-state prompt text.
+- *Rev (2026-12-16, user request)* The Stash button stays in the top bar when there are no items. It then shows the
+  plain Stash icon, the same one as with "Hide previews", and opens to the prompt text. Clearing or removing the last
+  item leaves an open Stash open.
+  Known limit: if another program deletes the only pinned file while its item menu is open, its row and preview stay
+  until that menu closes, as with any other item.
 
 ## Rev 2 (2026-11-02): pinned clipboard items
 The user wants clipboard items they pin to survive signing out (and reboots).
@@ -203,3 +208,113 @@ Placement, in the work area of the monitor that contains the anchor:
      `Object.getOwnPropertyDescriptor(Main.inputMethod, '_currentFocus')` is a plain data property.
   4b. After the clipboard popup's Clear all, a virtual Ctrl+V in the entry shows the nudge.
   5. No JS ERROR or CRITICAL lines, at `PROBE_SCALE=1`, `1.6666667` (2560x1600) and `2`.
+
+## *Rev (2026-12-19)* Super+V opens clipboard history, Super+C the calendar (user request 2026-12-19)
+
+**Why.** Win+V on Windows and Launcher+V on ChromeOS open clipboard history, so people already press Super+V for it.
+GNOME gives Super+V **and** Super+M to `toggle-message-tray` (the calendar and notifications). Andromeda takes
+Super+V for the clipboard and gives the calendar Super+C in its place. Super+M stays on the calendar (spec 151 gave
+it back when Mira was cut). Earlier specs' "Super+C" for the clipboard (113, 128, this spec) means the clipboard
+shortcut, now Super+V.
+
+**Rule.** While `clipboard-shortcut` has `<Super>v` among its entries, Andromeda owns Super+V and GNOME's calendar key has
+Super+C in its place. When the clipboard feature is turned off for good, or the user picks another clipboard
+shortcut, GNOME's calendar key goes back to what it was. Someone who stored their own clipboard shortcut keeps it,
+and nothing else changes for them.
+
+### Keys
+- `clipboard-shortcut` default `['<Super>c']` -> `['<Super>v']`.
+- New state keys, no row, left alone by Reset all (like `voice-shortcut-taken` was):
+  - `clipboard-took-super-v` (b, false): Andromeda removed `<Super>v` from `toggle-message-tray`.
+  - `clipboard-added-super-c` (b, false): Andromeda put `<Super>c` into `toggle-message-tray` in its place.
+- `glib-compile-schemas --strict --dry-run schemas/` passes.
+
+### `lib/shellShortcuts.js` (new, moved code)
+Move `parseAccelerator`, `hasAccelerator` and `shellShortcuts` out of `lib/retiredMira.js` unchanged, except that
+`shellShortcuts(andromeda, skip = [])` also leaves out the Andromeda keys in `skip`. `uses(accelerator)` keeps
+saying whether anything other than `toggle-message-tray` (and the skipped keys) has it. `lib/retiredMira.js` imports
+them from there and behaves as before (`tools/retired-mira-test.js` passes unchanged).
+
+### `lib/clipboardShortcut.js` (new; Gio only through its arguments, testable like spec 142's voiceShortcut)
+`settings` is Andromeda's Gio.Settings, `shell` the `org.gnome.shell.keybindings` Gio.Settings (or null when the
+schema or key is missing: then both functions do nothing), `uses` comes from `shellShortcuts(settings,
+['clipboard-shortcut'])`. Entries are compared with `hasAccelerator` (so `<Super>V` and `<Mod4>v` match). V is
+`<Super>v`, C is `<Super>c`, tray is `shell.get_strv('toggle-message-tray')`.
+
+`syncShortcut(settings, shell, uses)`:
+1. No entry of `clipboard-shortcut` equals V (so `['<Super>v', '<Super>x']` still owns V): if
+   `clipboard-took-super-v` is set, run `giveBack`.
+   Stop.
+2. Tray lacks V: if `uses(V)`, apply the **fallback**. Otherwise change nothing. Stop.
+3. Tray has V, but the key isn't writable or `uses(V)`: apply the **fallback**. Stop.
+4. Build the new tray list: V's entry is replaced in place by C when the tray lacks C and `!uses(C)`; otherwise V is
+   just removed. If the list would be empty, apply the **fallback** instead and stop (the calendar keeps its only
+   key). Write the list, then set `clipboard-took-super-v`, and set `clipboard-added-super-c` when C was put in now,
+   or when it was already set and the tray still has C (a retake must not forget Andromeda's C).
+   Stock `['<Super>v', '<Super>m']` becomes `['<Super>c', '<Super>m']`.
+
+**Fallback:** `clipboard-shortcut` becomes `['<Super>c']` when the tray lacks C and `!uses(C)`, otherwise `[]`.
+(This is a user with something else on Super+V or a locked calendar key: they keep the old Super+C.)
+
+`giveBack(settings, shell, uses)`, only when `clipboard-took-super-v` is set:
+- Tray writable, tray lacks V and `!uses(V)`: if `clipboard-added-super-c` and the tray has C, V replaces that C in
+  place; otherwise V goes first. If the result equals `shell.get_default_value('toggle-message-tray')`, `reset()`
+  the key instead of writing it.
+- Tray already has V (the user put it back): leave the list alone, C included.
+- Then reset both state keys. If the write threw, log `Andromeda: could not give Super+V back: <message>` and keep
+  the state keys, so the next give back tries again.
+
+### Where it runs
+- `features/clipboard.js` `enable()`: before `Main.wm.addKeybinding('clipboard-shortcut', ...)`, call
+  `syncShortcut` once, then call it again on `changed::clipboard-shortcut` (Andromeda settings) and
+  `changed::toggle-message-tray` (the shell keybindings Gio.Settings, created in `enable()`, both through
+  `connectObject(..., this)`). The writes are idempotent, so the signals they cause end in step 1 or 2 doing nothing.
+  This also repairs the Keyboard page's "Reset all", which puts V back on both keys.
+- `disable()`: disconnect, then call `giveBack` **only when** `normalizeSessionMode(Main.sessionMode) === 'user'`
+  and the extension isn't shutting down (`this._extension._shuttingDown`, as `features/notifications.js` checks):
+  logout tears features down in user mode and must not move the keys.
+  The clipboard feature runs in `['user']` only, so it is disabled on every screen lock (`_wantsFeature`); a lock
+  must not move the keys. Turning off `clipboard-enabled` or the extension in the user session gives Super+V back.
+- `lib/uninstall.js`: call `giveBack` next to `removeMira`, before Andromeda's keys are reset.
+- No dconf writes on lock, unlock, logout, or a normal login after the first.
+- `prefsShortcuts.js` Reset all: reset `clipboard-shortcut` after every other row, so the running sync never sees
+  the clipboard back on V while another row (say Maximize) still holds V and falls back for good.
+
+### Text
+- `prefsPages.js` clipboard group and `lib/settingsIndex.js` subtitle: `Super+V opens recent copies at the pointer`.
+- `lib/tipsCatalog.js` clipboard step: `Press Super+V where you want to paste.`
+- `lib/shortcutCatalog.js` row for `toggle-message-tray`: title `Calendar and notifications` (was `Notifications`),
+  and the same title wherever `lib/settingsIndex.js` names that row.
+- `lib/whatsNew.js`, item in the release this ships in: title `Super+V opens clipboard history`, subtitle
+  `Like Windows and ChromeOS. Super+C now opens the calendar and notifications`, icon `andromeda-paste-symbolic`.
+- Tests that pin the old text or default (`tools/nudges-test.js`, `tools/andromeda-test/setupDialog.js`,
+  `tools/tips-model-test.js` only if it asserts the default) follow. The nudge body already reads the live shortcut.
+- `README.md`'s clipboard animation shows Super+C; it is re-recorded later (known limit, alt text stays with it).
+
+### Tests
+- `tools/clipboard-shortcut-test.js` (memory-backend Gio.Settings, like `tools/retired-mira-test.js`), in
+  `tools/run-unit-tests.sh`: stock tray -> `['<Super>c','<Super>m']` + both flags; take then give back leaves the
+  tray at its default (`reset`, no user value); tray `['<Super>v']` with C used elsewhere -> fallback, tray untouched;
+  a custom shortcut on Super+V -> clipboard `['<Super>c']`; locked tray -> fallback; stored clipboard `['<Super>c']`
+  -> nothing changes; user put V back on the tray -> give back leaves it and clears the flags; `<Mod4>V` counts as V;
+  a second `syncShortcut` writes nothing.
+- Probe step `clipboardSuperV` (entry under `clipboard` in `tools/probe/coverage.json`): after enable the probe
+  shell's tray is `['<Super>c','<Super>m']` and `clipboard-took-super-v` is true; a virtual Super+V opens the
+  clipboard popup; a lock/unlock cycle leaves the tray as it is; setting `clipboard-enabled` false puts the tray back
+  to its default, and true takes it again. No JS ERROR or CRITICAL.
+
+### Known limits
+- While the extension is off but installed, GNOME's own Super+V is back; nothing is lost.
+- A user who adds Super+V to the calendar in GNOME Settings while the clipboard has it gets it taken again; they
+  change the clipboard shortcut on Andromeda's Keyboard page instead (the recorder's Replace does that).
+- If another shortcut takes Super+V while the clipboard owns it (only possible outside Andromeda's recorder), turning
+  the clipboard off can't put V back and clears the flags; the calendar keeps Super+C and Super+M. Rare; not retried.
+- Review 2 (2026-12-19), rare, recorded instead of fixed:
+  - A user who also gives the clipboard Super+C, then turns clipboard history off and on, can end up with Super+C on
+    both the clipboard and the calendar (the sync skips the whole clipboard key when checking C).
+  - The fallback replaces the whole clipboard list, so a second clipboard shortcut (say Super+X) is lost when
+    something else takes Super+V in GNOME Settings.
+  - Moving Super+V from the clipboard to another action with the recorder's Replace clears the clipboard first; the
+    running sync may give V to the calendar before the other action saves it, so both hold Super+V.
+  - Turning off another extension that loaded before Andromeda tears Andromeda down and up again: Super+V goes to
+    the calendar and back (two extra dconf writes; the end state is right).

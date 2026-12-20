@@ -2139,9 +2139,14 @@ export class NotificationsFeature {
 
     _registerBannerGlass(banner, update) {
         const bin = this._bannerBin;
-        if (banner instanceof MessageList.NotificationMessage && banner.get_parent() === bin)
-            update(bin, () => ({flatten: true, lifetime: banner, sources: [{actor: banner, moving: true}],
-                hostOffset: () => ({x: bin.translation_x, y: 0})}));
+        if (!(banner instanceof MessageList.NotificationMessage) || banner.get_parent() !== bin)
+            return;
+        // A banner grows when it expands. Capturing the whole column keeps the glass on every frame.
+        update(bin, () => ({flatten: true, lifetime: banner, sources: [{actor: banner, moving: true}],
+            hostOffset: () => ({x: bin.translation_x, y: 0}), captureBounds: rect => {
+                const {y, height} = Main.layoutManager.primaryMonitor;
+                return {...rect, y, height};
+            }}));
     }
 
     _notificationEdge(area, rtl, width) {

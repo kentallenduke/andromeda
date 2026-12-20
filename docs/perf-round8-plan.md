@@ -121,6 +121,8 @@ mostly parsed themes, objects and signal connections, and compiled JavaScript. N
 - **M6. Wallpaper changes:** measure 20 in a row again with the copied patch; act only if memory keeps climbing.
 
 ## Tools in `tools/perf/round8/`
+
+Removed in v58 (dead-code cleanup); recover them with `git show 7ef204771:tools/perf/round8/<file>`.
 Copied from the laptop's rounds 3 to 7. They are measuring aids, not product code; don't add them to a release.
 
 | File | Use |

@@ -66,7 +66,7 @@ equal([deskNudgeTriggered(1, 7), deskNudgeTriggered(1, 8), deskNudgeTriggered(1,
     'eight normal windows or more on a single desk');
 
 const defaults = {
-    'clipboard-shortcut': ['<Super>c'],
+    'clipboard-shortcut': ['<Super>v'],
     'desks-switch-previous': ['<Super><Control>bracketleft'],
     'desks-switch-next': ['<Super><Control>bracketright'],
     'toggle-tiled-left': ['<Super>Left'],
@@ -81,7 +81,7 @@ for (const id of [clipboard, desks, quarters]) {
     const file = icons.get_child(`${icon}.svg`);
     equal(file.query_file_type(Gio.FileQueryInfoFlags.NONE, null), Gio.FileType.REGULAR, `${id} bundles ${icon}.svg`);
 }
-equal(nudgeContent(clipboard, read).body, 'Press Super+C to see everything you copied, right at the pointer.', 'clipboard copy');
+equal(nudgeContent(clipboard, read).body, 'Press Super+V to see everything you copied, right at the pointer.', 'clipboard copy');
 equal(nudgeContent(desks, read).body, 'Add a desk for each task. Ctrl+Super+[ and ] move between desks.', 'desks copy');
 equal(nudgeContent(quarters, read).body, 'Super+← or → fills half the screen. Then Super+↑ or ↓ makes it a quarter.', 'tiling copy');
 defaults['clipboard-shortcut'] = ['', 'disabled', '<Primary><Alt>v'];

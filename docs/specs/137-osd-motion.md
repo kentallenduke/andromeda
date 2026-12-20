@@ -79,7 +79,8 @@ State before the press (an `Osd` remembers the last state it showed for each kin
   bottom pills, 0 if the surface was already visible.
 - During the lead, updates (`stream-updated`, a second request) only change the state it will go to. They never start it early
   or cancel it. If the final state equals the starting one, nothing plays.
-- The muted gray (`setSliderMuted` on the fill, thumb and glyph) switches when the lead ends, with the cross. A drag
+- Muting turns the fill, thumb and glyph gray (`setSliderMuted`) when the lead ends, with the cross. Unmuting shows the accent
+  from the first frame and only the icon moves (user, 2026-12-16: gray during the lead flashed before the accent). A drag
   (`drag-begin`) ends the lead at once.
 - The slider's fill, thumb and the pill's label show the requested value from the first frame, as today.
 - Repeated keys while the display is visible behave as today.
@@ -112,6 +113,9 @@ Andromeda's own. Mockup: https://claude.ai/artifact/M6ovDuFaAJeAbx2NbiaJdr. GNOM
   around, as the stock tile does. Then the normal pill shows "Do Not Disturb Enabled" / "Do Not Disturb Disabled" with
   `notifications-disabled-symbolic` / `preferences-system-notifications-symbolic`, drawn with `ICON_MOTIONS.dnd`.
 - If something else already holds the key, nothing happens here. With "On-screen displays" off the key does nothing, as in GNOME.
+- Rev 2 (user, 2026-12-16: a custom GNOME shortcut and their keyboard's key both switch it, "the OSD isn't showing up"): the same pill also
+  shows when `show-banners` changes within 1.5 s of any grabbed shortcut (`accelerator-activated`), as when a custom shortcut in Settings runs a
+  command. Not with Quick Settings open, so the tile still gets none, and not on the lock or login screen. Andromeda still has no shortcut of its own.
 
 ## 8. No motion
 
@@ -123,7 +127,8 @@ once: no lead, no rise, no opening width. A change of either setting mid-motion 
 - The remembered state is from the last display, so a change made elsewhere in between (Quick Settings, an app) can make the
   next first press start from an older state. It always ends right.
 - A shake or pop on a themed icon uses that theme's icon; drawn icons are Adwaita's, like the volume and brightness icons.
-
+- A shortcut's command that takes over 1.5 s to switch Do Not Disturb gets no pill. Switching it by hand elsewhere within 1.5 s of a volume or
+  media key does get one. A one-way command that stores the default for the first time gets one too; it still says the right state.
 - The same icon requested again during the 150 ms fade-out plays once more.
 - On the lock and login screens, with a menu open, the Do Not Disturb key is caught but does nothing. GNOME 51 has no other use for it there.
 - Turning on reduced motion in the 75 ms while a slider icon changes sides lets that short fade finish.
@@ -132,5 +137,5 @@ once: no lead, no rise, no opening width. A change of either setting mid-motion 
 - `tools/osd-icon-motion-test.js`, `tools/slider-icon-motion-test.js`: drawing. Add `tools/osd-motion-test.js` for the play
   table (§2), the starting states (§4), the lead, width bookkeeping after interrupted entrances and the AXB35 binding/restore.
 - Probe step `osdMotion` (`coverage.json`: `features/osd.js`, `lib/osdGlyph.js`, `lib/osdIconMotion.js`, `lib/sliderGlyph.js`; scaled):
-  film airplane on/off, touchpad, rotation lock and eject with their text, the Do Not Disturb key on a virtual keyboard, one mute press, one mic press and a fake AXB35 card; each must show more than one distinct glyph
+  film airplane on/off, touchpad, rotation lock and eject with their text, the Do Not Disturb key on a virtual keyboard, one mute press, one unmute press (one bar color in every painted frame), one mic press and a fake AXB35 card; each must show more than one distinct glyph
   frame and end at rest, the pill must end at its natural width, centered, with `translation_y` 0, and no JS ERROR / CRITICAL.

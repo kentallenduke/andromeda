@@ -1,5 +1,6 @@
 // Native pointer sprites must be repicked after a transparent helper is unparked.
 // No display or client process: gjs -m tools/tote-drag-surface-test.js
+import {probeSource} from './probe-source.mjs';
 import Gio from 'gi://Gio';
 import {isUserSession} from '../lib/sessionMode.js';
 
@@ -30,6 +31,20 @@ for (const reason of ['first map', 'native remap', 'stack repair']) {
         `${reason}: revealing a still-pointer helper queues a native repick before handing over the press`);
     DragSurface.prototype._place.call(surface);
     assert(repicks === 1, `${reason}: unchanged placement does not repeatedly invalidate layout`);
+
+    // The screenshot shelf has no menu grab. The first pick can see the
+    // empty region, and the pointer need not move again before the press.
+    surface._releaseGrab = () => {};
+    helper.armSeq++;
+    actor.opacity = 0;
+    DragSurface.prototype._place.call(surface);
+    helper.lastSurfaceState = {seq: helper.armSeq, inputEnabled: false};
+    DragSurface.prototype._place.call(surface);
+    assert(repicks === 2, `${reason}: a stale or pending arm only repicks for the lift`);
+    helper.lastSurfaceState.inputEnabled = true;
+    DragSurface.prototype._place.call(surface);
+    DragSurface.prototype._place.call(surface);
+    assert(repicks === 3, `${reason}: the committed input region repicks once even without a menu grab`);
 }
 print('Stash drag surface: first map, remap and stack repair repick the still pointer PASS');
 
@@ -70,9 +85,9 @@ fallback.disarm();
 assert(!classes.has('hover') && classes.has('drag-hover') && !fallback._item, 'disarm clears only the default hover state');
 print('Stash drag surface: omitted hover state falls back to hover PASS');
 
-const probeSource = new TextDecoder().decode(root.resolve_relative_path('tools/probe/probe-ext/extension.js').load_contents(null)[1]);
-const start = probeSource.indexOf('    const waitForHelperEnter =');
-const end = probeSource.indexOf('    const arm =', start);
+const probe = probeSource();
+const start = probe.indexOf('    const waitForHelperEnter =');
+const end = probe.indexOf('    const arm =', start);
 for (const newEnter of [true, false]) {
     const parked = [90, 90], row = [120, 128];
     const helper = {armSeq: 8, armed: true};
@@ -101,7 +116,7 @@ for (const newEnter of [true, false]) {
     }};
     const waiter = new Function('surface', 'events', 'pointer', 'dropPoint', 'menu', 'manager',
         'rowPoint', 'helperPicked', 'now', 'poll', 'verify', 'diagnostics', 'global', 'log',
-        `${probeSource.slice(start, end)} return waitForHelperEnter;`)(
+        `${probe.slice(start, end)} return waitForHelperEnter;`)(
         state, events, pointer, parked, menu, manager, () => row, () => state._released, () => 0,
         async predicate => predicate(), (_name, passed) => {
             assert(passed === newEnter,

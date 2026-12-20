@@ -698,7 +698,8 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertEqual(len(self.commands()), 4)
 
     def test_failed_optional_package_warns_and_continues(self):
-        for name, package in (('dnf', 'python3-openvino'), ('pacman', 'ddcutil'), ('apt-get', 'flatpak'),
+        for name, package in (('dnf', 'python3-openvino'),
+                              ('pacman', 'ddcutil'), ('apt-get', 'flatpak'),
                               ('apt-get', 'fonts-adwaita-sans')):
             with self.subTest(manager=name):
                 self.set_package_managers(name)

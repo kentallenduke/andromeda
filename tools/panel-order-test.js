@@ -53,9 +53,9 @@ class Actor {
 
 const STOCK_USER = ['screenRecording', 'screenSharing', 'dwellClick', 'a11y', 'keyboard', 'quickSettings'];
 const STOCK_LOCK = ['dwellClick', 'a11y', 'keyboard', 'quickSettings'];
-const FEATURES = ['notifications', 'magic-pointer', 'clipboard', 'axb35-power', 'system-tray', 'tote', 'focus', 'media'];
+const FEATURES = ['notifications', 'magic-pointer', 'clipboard', 'axb35-power', 'system-tray', 'tote', 'agents', 'focus', 'media'];
 const USER_ONLY = FEATURES.filter(role => role !== 'focus' && role !== 'axb35-power');
-const ORDER = 'screenRecording screenSharing media focus tote dwellClick a11y keyboard system-tray axb35-power clipboard magic-pointer notifications quickSettings';
+const ORDER = 'screenRecording screenSharing media focus agents tote dwellClick a11y keyboard system-tray axb35-power clipboard magic-pointer notifications quickSettings';
 const SEEDS = [1, 2, 7, 19, 31, 42, 97, 123, 257, 997, 4096, 65535];
 
 function expectOrder(box, expected, message) {
@@ -137,7 +137,7 @@ for (const seed of SEEDS) {
     const chip = add('transient-chip', box.children.indexOf(statusArea.quickSettings.container));
     const dots = add('overflow-dots', box.children.length);
     const unranked = add('other-extension');
-    for (const role of ['focus', 'tote', 'notifications'])
+    for (const role of ['focus', 'agents', 'tote', 'notifications'])
         place(buttons[role], role);
     expectOrder(box, `other-extension ${ORDER.replace('quickSettings', 'transient-chip quickSettings overflow-dots')}`,
         'transient chip, overflow dots and other extension keep their places');

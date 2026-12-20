@@ -406,13 +406,14 @@ function fixture(last = 0) {
     await advance(60);
     assert(!feature._notification && !settings.values[NOTIFIED].length && sources.includes(software),
         'a translated critical Software notice suppresses posting and remembering');
-    software.notifications[0].title = 'Updates Available';
+    software.notifications[0]._andromedaOsUpdateSilenced = true;
+    software.notifications[0].acknowledged = true;
     signal('Changed');
     await advance(300);
     const notification = feature._notification;
     assert(notification?.title === 'Critical firmware update' && notification.gicon.get_names()[0] === 'input-mouse-symbolic' &&
         notification.urgency === 1 && notification.privacyScope === 2 && !notification.isTransient &&
-        settings.values[NOTIFIED].join() === 'com.example.Mouse:2.0', 'ordinary Software notice allows posting and remembering');
+        settings.values[NOTIFIED].join() === 'com.example.Mouse:2.0', 'a silenced critical Software notice allows posting and remembering');
     notification.actions[0].activate();
     notification.emit('activated');
     assert(opened.join() === 'about/firmware-updates,about/firmware-updates', 'action and card open the firmware page');

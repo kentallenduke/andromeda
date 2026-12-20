@@ -9,7 +9,42 @@ const delayedTitle = ARGV[1] === 'web-window-delayed';
 const webWindow = ARGV[1] === 'web-window' || startupWindow || delayedTitle;
 const app = new Adw.Application({application_id: webWindow ? 'org.gnome.Andromeda.MagicPointer.Web' : 'org.gnome.AndromedaMagicPointer',
     flags: Gio.ApplicationFlags.NON_UNIQUE});
+function actionsWindow() {
+    const window = new Adw.ApplicationWindow({application: app, title: 'Glint actions probe', default_width: 760});
+    const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 30,
+        margin_start: 24, margin_end: 24, margin_top: 30, margin_bottom: 30});
+    const entries = {
+        event: 'Launch review on December 31, 2030 at 9:40 AM',
+        table: 'Item           Qty\nApples         12\nPears          18',
+    };
+    const labels = Object.fromEntries(Object.entries(entries).map(([key, label]) => {
+        const widget = new Gtk.Label({label, xalign: 0, halign: Gtk.Align.START, css_classes: ['glint-actions-text']});
+        box.append(widget);
+        return [key, widget];
+    }));
+    const provider = new Gtk.CssProvider();
+    provider.load_from_string('window { background: white; } .glint-actions-text { color: black; font: 24px monospace; }');
+    Gtk.StyleContext.add_provider_for_display(window.get_display(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER);
+    window.set_content(box);
+    window.present();
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+        const rects = {};
+        for (const [key, label] of Object.entries(labels)) {
+            const [ok, bounds] = label.compute_bounds(window);
+            if (!ok || !bounds.get_width())
+                return GLib.SOURCE_CONTINUE;
+            rects[key] = {x: bounds.get_x(), y: bounds.get_y(), width: bounds.get_width(), height: bounds.get_height()};
+        }
+        GLib.file_set_contents(ARGV[0], JSON.stringify(rects));
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
 app.connect('activate', () => {
+    if (ARGV[1] === 'glint-actions') {
+        actionsWindow();
+        return;
+    }
     const title = delayedTitle ? 'Probe loading' : startupWindow ? 'Probe browser startup' : webWindow ? 'Probe assistant — Glint' : 'Glint probe';
     const window = new Adw.ApplicationWindow({application: app, title,
         default_width: 640, default_height: webWindow ? 845 : 420});
