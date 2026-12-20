@@ -170,6 +170,16 @@ Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis 
     <td align="center">On-screen displays</td>
     <td align="center">Taskbar menu</td>
   </tr>
+  <tr>
+    <td><img src="docs/screenshots/login-users.webp" alt="The optional matching login screen, with two users, Alex Rivera and Sam Chen, and an Other user button"></td>
+    <td><img src="docs/screenshots/login-password.webp" alt="The login screen asking Alex Rivera for a password, with Back and Sign in buttons"></td>
+    <td><img src="docs/screenshots/boot-animation.webp" alt="Animation: the boot screen, a thin white bar on black that fills and fades out"></td>
+  </tr>
+  <tr>
+    <td align="center">Login screen (optional)</td>
+    <td align="center">Signing in</td>
+    <td align="center">Boot animation (optional)</td>
+  </tr>
 </table>
 
 <p align="center">
