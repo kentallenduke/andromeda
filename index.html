@@ -64,6 +64,16 @@
   performance work and polish, not new features. It's a v1.0 beta, tested on Fedora 45 with GNOME 51.
 </div>
 
+<h2>New in recent versions</h2>
+<ul class="features">
+  <li>Clipboard history opens with <kbd>Super</kbd> + <kbd>V</kbd>; <kbd>Super</kbd> + <kbd>C</kbd> opens the calendar</li>
+  <li>Markup for screenshots: pen, arrows, boxes and redaction</li>
+  <li>Round corners for every app</li>
+  <li>Update Andromeda and Update Fedora pills in the top bar</li>
+  <li>Quick drags out of Stash into any app</li>
+  <li>Fixes for black corner squares in browsers and Bluetooth rows in Quick Settings</li>
+</ul>
+
 <h2>Tools</h2>
 <div class="grid">
   <figure><img src="shots/tool-glint.webp" alt="Animation: Glint starts with Super+G, a drag selects a widget, and a question is typed for Claude" loading="lazy">
@@ -74,6 +84,8 @@
     <figcaption><b>Clipboard history</b><span>Recent copies, right at the pointer. <kbd>Super</kbd>+<kbd>V</kbd>.</span></figcaption></figure>
   <figure><img src="shots/tool-stash.webp" alt="Animation: a photo arrives in Downloads, Stash opens from the top bar and the photo is pinned" loading="lazy">
     <figcaption><b>Stash</b><span>Recent screenshots, downloads and pinned files in the top bar. Drag them straight into any app.</span></figcaption></figure>
+  <figure><img src="shots/tool-markup.webp" alt="Animation: an area is selected for a screenshot, Markup opens, and a red arrow and a yellow box are drawn" loading="lazy">
+    <figcaption><b>Markup</b><span>Mark up a screenshot before you save or copy it: pen, arrows, boxes and redaction.</span></figcaption></figure>
 </div>
 
 <h2>Desktop</h2>
@@ -94,12 +106,31 @@
   <figure><img src="shots/overview.webp" alt="The desks overview with desk thumbnails along the top" loading="lazy"><figcaption><b>Desks</b></figcaption></figure>
   <figure><img src="shots/lock-screen.webp" alt="The lock screen with a large two-line clock" loading="lazy"><figcaption><b>Lock screen</b></figcaption></figure>
   <figure><img src="shots/desktop-dark.webp" alt="The desktop in the dark theme" loading="lazy"><figcaption><b>Dark theme</b></figcaption></figure>
+  <figure><img src="shots/tiling.webp" alt="Animation: two windows are dragged into opposite corners and each fills a quarter of the screen" loading="lazy"><figcaption><b>Quarter tiling</b><span>Drag a window into a corner.</span></figcaption></figure>
+  <figure><img src="shots/desks-rename.webp" alt="Animation: a desk is renamed in the overview" loading="lazy"><figcaption><b>Named desks</b></figcaption></figure>
+  <figure><img src="shots/round-corners.webp" alt="Files, Text Editor and Calculator side by side, all with round corners" loading="lazy"><figcaption><b>Round corners for every app</b></figcaption></figure>
+  <figure><img src="shots/notifications.webp" alt="The notification list open from the bell in the top bar" loading="lazy"><figcaption><b>Notifications</b></figcaption></figure>
+  <figure><img src="shots/osd-volume.webp" alt="The volume on-screen display in the top-right corner" loading="lazy"><figcaption><b>On-screen displays</b></figcaption></figure>
+  <figure><img src="shots/taskbar-menu.webp" alt="The right-click menu of Files on the taskbar" loading="lazy"><figcaption><b>Taskbar menu</b></figcaption></figure>
 </div>
 <p>Change the wallpaper and the shell's colors follow:</p>
 <div class="grid">
   <figure><img src="shots/colors-m31.webp" alt="Quick Settings in warm amber over a photo of the Andromeda galaxy" loading="lazy"></figure>
   <figure><img src="shots/colors-palouse.webp" alt="Quick Settings in soft teal over a photo of rolling green hills" loading="lazy"></figure>
   <figure><img src="shots/colors-earth.webp" alt="Quick Settings in deep blue over a photo of Earth from space" loading="lazy"></figure>
+</div>
+
+<figure style="margin-top:20px"><img src="shots/update-pills.webp" alt="The top bar with two pills, Update Andromeda and Update Fedora" loading="lazy"><figcaption><b>Update pills</b><span>Updates for Andromeda and for your system show up in the top bar.</span></figcaption></figure>
+<div class="grid" style="max-width:480px;margin-left:auto;margin-right:auto">
+  <figure><img src="shots/quick-settings-edit.webp" alt="Animation: Quick Settings tiles are resized and a Screenshot tile is added in edit mode" loading="lazy"><figcaption><b>Edit Quick Settings</b><span>Make tiles small or wide, add, remove and reorder them.</span></figcaption></figure>
+</div>
+
+<h2>Widgets</h2>
+<p>Right-click the desktop and choose <b>Browse widgets</b> to add clocks, weather, Focus, files and more, or
+<a href="https://github.com/kentallenduke/andromeda/blob/stable/docs/widgets/README.md">build your own from JSON</a>, with no JavaScript.</p>
+<div class="grid">
+  <figure><img src="shots/widgets-picker.webp" alt="The Widgets picker with categories on the left and clocks on the right" loading="lazy"><figcaption><b>Browse widgets</b></figcaption></figure>
+  <figure><img src="shots/widgets-desktop.webp" alt="The desktop with Up next, clock, weather, photo and calendar widgets" loading="lazy"><figcaption><b>Widgets on the desktop</b></figcaption></figure>
 </div>
 
 <h2>Phone Link and Swoop Share</h2>
@@ -109,6 +140,13 @@
   <figure><img src="shots/phone-link.webp" alt="Phone Link open from the taskbar with the phone's battery and a notification" loading="lazy"><figcaption><b>Phone Link</b></figcaption></figure>
   <figure><img src="shots/swoop-share.webp" alt="Swoop Share sending two photos to nearby devices" loading="lazy"><figcaption><b>Swoop Share</b></figcaption></figure>
 </div>
+
+<h2>Privacy</h2>
+<p>Andromeda has no accounts, analytics or telemetry, and there's no Andromeda server collecting anything about you.
+It goes online only for update checks (which you can turn off), weather from GNOME's own service, album art, and the AI
+assistant you choose when you use Glint. Phone Link and Swoop Share talk directly to your own devices on your network,
+after you pair them or compare a PIN. Dictation, clipboard history and Stash stay on your computer.
+The <a href="https://github.com/kentallenduke/andromeda#privacy">README</a> lists every connection.</p>
 
 <h2>Keyboard shortcuts</h2>
 <table>
