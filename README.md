@@ -69,6 +69,7 @@ the **System info** row in Andromeda Settings > About.
 | **Drop-in** | Insert emoji, symbols and files into what you're typing. |
 | **Clipboard history** | Open recent copies at the pointer. |
 | **Stash** | Recent screenshots, downloads and pinned files in the top bar. Can add Pin and Unpin to the Files menu. |
+| **Markup** | Mark up a screenshot before you save or copy it: pen, arrows, boxes and redaction. |
 
 <table>
   <tr>
@@ -86,6 +87,12 @@ the **System info** row in Andromeda Settings > About.
   <tr>
     <td align="center">Clipboard history</td>
     <td align="center">Stash</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/tool-markup.webp" width="50%" alt="Animation: an area of the screen is selected for a screenshot, Markup opens, and a red arrow and a yellow box are drawn over the Pictures folder in Files"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">Markup</td>
   </tr>
 </table>
 
@@ -142,6 +149,34 @@ Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis 
   <br><sub>Quick Settings tiles can be made small or wide, added, removed and reordered.</sub>
 </p>
 
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/tiling.webp" alt="Animation: Files is dragged into the top-left corner and Text Editor into the bottom-right corner, and each fills a quarter of the screen"></td>
+    <td width="33%"><img src="docs/screenshots/desks-rename.webp" alt="Animation: in the desks overview, Desk 1 is renamed by typing a new name under its thumbnail"></td>
+    <td width="33%"><img src="docs/screenshots/round-corners.webp" alt="Files, Text Editor and Calculator side by side, all with round corners"></td>
+  </tr>
+  <tr>
+    <td align="center">Quarter tiling</td>
+    <td align="center">Named desks</td>
+    <td align="center">Round corners for every app</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/notifications.webp" alt="The notification list open from the bell in the top bar, with three notifications from Priya Patel, Sam Chen and a calendar reminder"></td>
+    <td><img src="docs/screenshots/osd-volume.webp" alt="The volume on-screen display in the top-right corner"></td>
+    <td><img src="docs/screenshots/taskbar-menu.webp" alt="The right-click menu of Files on the taskbar, with favorite folders, New Window, Remove from Taskbar, Add to home screen, App info and Close"></td>
+  </tr>
+  <tr>
+    <td align="center">Notifications</td>
+    <td align="center">On-screen displays</td>
+    <td align="center">Taskbar menu</td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/update-pills.webp" alt="The top bar with two pills, Update Andromeda and Update Fedora">
+  <br><sub>Updates for Andromeda and for your system show up as pills in the top bar.</sub>
+</p>
+
 ### Phone Link and Swoop Share
 
 **Phone Link** shows your Android phone's battery and notifications and can make its files available
@@ -177,6 +212,17 @@ You can also install widgets from a file or folder, or make your own from JSON, 
   first widget
 - [Build an Andromeda widget](docs/widgets/README.md): the full reference, including app widgets over
   D-Bus
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/widgets-picker.webp" alt="The Widgets picker over the desktop, with categories on the left and analog, digital, stopwatch and timer clocks on the right"></td>
+    <td width="50%"><img src="docs/screenshots/widgets-desktop.webp" alt="The desktop with the Up next, clock, weather, photo and month calendar widgets"></td>
+  </tr>
+  <tr>
+    <td align="center">Browse widgets</td>
+    <td align="center">Widgets on the desktop</td>
+  </tr>
+</table>
 
 ### Keyboard shortcuts
 
