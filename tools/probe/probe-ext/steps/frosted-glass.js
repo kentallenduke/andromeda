@@ -258,6 +258,7 @@ async function frostedGlass(ext, check) {
     }
     const restoreScale = await probeScale(check);
     const {glassStats} = await import(`file://${ext.path}/lib/glass.js`);
+    const {showWidgetPicker} = await import(`file://${ext.path}/features/widgetPicker.js`);
     const {glassLuminance} = await import(`file://${ext.path}/lib/glassMath.js`);
     const {GLASS_CLASS, GLASS_INK_CLASS, glassFor} = await import(`file://${ext.path}/lib/glassRegistration.js`);
     const {getOffscreenRedirect} = await import(`file://${ext.path}/lib/offscreenRedirect.js`);
@@ -703,6 +704,7 @@ async function frostedGlass(ext, check) {
         const button = () => [...bar().buttons.values()].find(item => item.mapped);
         const windows = () => global.display.get_tab_list(Meta.TabList.NORMAL, null);
         const quickSwitch = features.get('quick-switch');
+        let picker = null;
         return [
             ['drop-in', () => {
                 insert.open();
@@ -736,6 +738,19 @@ async function frostedGlass(ext, check) {
                 quickSwitch.close(false);
                 delete quickSwitch._modifierReleased;
             }],
+            // The card is the one flattened source; its preview pane is a translucent layer (spec 136 Rev 9).
+            ['widget-picker', () => {
+                picker = showWidgetPicker(features.get('desktop'));
+                return {host: picker.card, settled: () => !!picker._grab && picker.card.translation_y === 0};
+            }, async () => {
+                const closing = picker;
+                closing.close();
+                await until('widget picker closed', () => !closing._alive);
+            }, {inspect: shotsMode ? null : effect => {
+                const pane = picker._rightPane.get_theme_node().get_background_color().alpha;
+                check('frosted glass: widget-picker preview pane is a translucent layer on the glass',
+                    effect._sources.length === 1 && pane > 0 && pane < 255, {sources: effect._sources.length, pane});
+            }}],
         ];
     };
     const createPhonePanel = async () => {
@@ -988,8 +1003,8 @@ async function frostedGlass(ext, check) {
                 return {host: drawer._sheetMotion, frame: drawer._panel,
                     settled: () => drawer.isOpen && !drawer.isAnimating};
             }, () => drawer.close(false), {inspect: shotsMode ? null : async () => checkDrawerMenu(drawer)});
-            for (const [name, open, close] of lateSurfaces())
-                await exercise(name, open, close);
+            for (const [name, open, close, options] of lateSurfaces())
+                await exercise(name, open, close, options);
             await exercise('lock-cards', openLock, closeLock, {inspect: shotsMode ? null : checkLockList});
             const insert = features.get('quick-insert');
             await menuCase('drop-in-more', () => insert._moreMenu, async () => {

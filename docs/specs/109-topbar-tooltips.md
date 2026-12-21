@@ -5,7 +5,8 @@ authorized Fable to decide).
 
 Top bar tooltips use the existing `.andromeda-tray-tooltip` styling. Rev 2 (user, 2026-12-06): they match the
 taskbar tooltip colors (surface container + popup ink in `features/dynamicColor.js`), light in light mode and dark in
-dark mode, instead of the Material 3 PlainTooltip inverse surface.
+dark mode, instead of the Material 3 PlainTooltip inverse surface. Rev 2026-12-21: they also take the taskbar
+tooltip's shape (see the end).
 
 ## 1. Items and strings
 
@@ -42,7 +43,7 @@ tooltip), then a stock-role override, then the item's `accessible_name`. Empty �
 - Fade in 100 ms (opacity); instant with animations off or reduced motion. Hide is instant.
 - Placement: below the bar, centered on the item's own transformed extents (edge items: on the pill, not the spec 05
   gap strip); y = item bottom + 8 dp; x clamped to the item's monitor work area with 8 dp side margin; all × scale_factor,
-  whole px. Tooltip width including padding is capped at 300 dp. Clock dates wrap so the full localized date
+  whole px. Tooltip width including padding is capped at 360 dp (300 dp before Rev 2026-12-21). Clock dates wrap so the full localized date
   remains visible. Other tooltips ellipsize. The two-line QS text is centered.
 - Spec 05 edge padding: the 24 dp gaps already hover the edge item, so they trigger its tooltip.
 - Hide on: pointer leave; press / touch begin / scroll / key press on the item; `key-focus-in`; item gains pseudo
@@ -220,7 +221,7 @@ peripheral's batteries."
 - Formatting is a pure function in `lib/` (no St/GI), unit-tested in `tools/topbar-tooltips-test.js`: device line only,
   peripherals only, both, coarse level, charging, stale charging, more than 4 devices, empty name, a name with a line
   break, a long name, greeter → no peripheral lines.
-- Text is still resolved at show time and frozen while shown. Each line ellipsizes at the 300 dp cap (long names); the
+- Text is still resolved at show time and frozen while shown. Each line ellipsizes at the width cap (long names); the
   lines stay centered.
 
 ## *Rev 2026-12-08* One timeline for the switch crossfade (sweep finding)
@@ -228,3 +229,13 @@ The 12-08 sweep caught the pill blank in 6 of 19 frames during a rapid switch at
 transition could get its first tick after the outgoing text had already faded to zero. Both fades now run on one
 timeline with unchanged timing, and a retarget keeps the leading layer's opacity. The probe counts hidden and
 textless frames separately.
+
+## *Rev 2026-12-21* Same pill as the taskbar tooltip (user)
+The user asked why the top bar and taskbar tooltips look different. Rev 2 matched only the colors. The top bar tooltip
+(`.andromeda-tray-tooltip`) now has the taskbar tooltip's shape: 10.5pt text, 8 × 16 px padding, 28 px corner radius
+and a 360 dp width cap including padding (`MAX_WIDTH` in `lib/hoverTooltip.js`; CSS `max-width: 328px` is the
+text's, so the desk-label tooltip, which takes its preferred width, also stays within 360 dp). The taskbar
+tooltip's `max-width` goes from 360px to 328px for the same 360 dp pill, so long titles wrap at the same width in both
+bars (it was 392 dp before). The `deskLabel` probe step checks the cap with a 28-character name. It replaces 9pt, 6 × 10 px, 10 px
+and 300 dp. There is still no arrow: the tooltip sits 8 dp below the bar, so there is no room for one. The shared
+class also restyles the system tray and desk-label tooltips the same way.

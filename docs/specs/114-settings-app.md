@@ -232,3 +232,25 @@ exits 0 before the name → destroyed; child exits 1 before the name → legacy 
 exit, name or timeout after the outcome does nothing. Register it in
 `tools/run-unit-tests.sh`.
 
+## Interrupted Settings launches (2026-12-21)
+
+Shell 51 tracks the Settings window before its first Wayland buffer. Mutter defers activation until
+the window maps. If the window closes first, Shell drops the window but keeps the app in STARTING
+until the sequence completes. Logging out before Mutter's 15-second timeout can abort Shell in
+`shell_app_dispose`. The drawer probe used to close Settings as soon as its GTK id appeared.
+
+Keep `StartupNotify=true` for focus. `watchSettingsStartup` in `lib/settingsStartup.js` watches the
+Settings app during STARTING for both Shell launch paths. If it loses its last window, recheck on
+idle because Shell can remove and re-add a window while updating its identity. Complete only
+unfinished Settings sequences through `Shell.WindowTracker`. At shutdown finish an interrupted
+Settings launch even if the first window has yet to arrive.
+
+`tools/settings-startup-test.js` tests the watcher directly. The Shell hand-off now runs in
+`settingsAppHandoff` in place of the extracted feature test, including immediate close and relaunch
+via `app.activate()`. `settingsDrawer` checks the live tracker, RUNNING state and focus before closing.
+Both shutdown paths report windowless STARTING or RUNNING apps before Shell finalizes them.
+
+- Locking while Andromeda Settings is still launching completes its startup sequence (the feature is off on the lock screen), so
+  a window that maps after unlock may open without focus.
+- The hand-off probe can't force a close before the first buffer; each lane's shutdown check (no app left starting) catches the
+  abort instead.

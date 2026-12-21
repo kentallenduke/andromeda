@@ -6,6 +6,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 import System from 'system';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
@@ -1378,6 +1379,21 @@ async function keyboardOsd(ext, check) {
         {errors, warnings});
 }
 
+function checkShutdownApps(check) {
+    const system = Shell.AppSystem.get_default();
+    // get_running() omits STARTING apps. Include Shell's installed app cache too.
+    const apps = new Set(system.get_running());
+    for (const info of system.get_installed()) {
+        const app = system.lookup_app(info.get_id());
+        if (app && app.state !== Shell.AppState.STOPPED)
+            apps.add(app);
+    }
+    const offenders = [...apps].filter(app => !app.get_n_windows()).map(app => ({
+        id: app.get_id(), state: app.state === Shell.AppState.STARTING ? 'STARTING' : 'RUNNING',
+    }));
+    check('shutdown: no app left starting or running without windows', !offenders.length, {offenders});
+}
+
 async function shutdownProbe(ext, check) {
     check('shutdown: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     Main.overview.hide();
@@ -1395,6 +1411,7 @@ async function shutdownProbe(ext, check) {
     // LayoutManager's earlier shutdown listener destroys uiGroup. Inspect only
     // surviving stage/JS state from this later listener, after that traversal.
     global.connect('shutdown', () => {
+        checkShutdownApps(check);
         check('shutdown: no modal or stage grab after UI destruction',
             Main.modalCount === 0 && !global.stage.get_grab_actor(),
             {modalCount: Main.modalCount, grab: global.stage.get_grab_actor()?.toString()});
@@ -3229,13 +3246,25 @@ async function run() {
     });
     await step('windowCorners', async () => {
         const {windowCornersProbe} = await import(`file://${ext.path}/tools/probe/windowCorners.js`);
-        await windowCornersProbe(ext, check, {featureReady, paintFrame, poll, wait, log});
+        // As windowCornersLook below: run alone, no earlier step has applied PROBE_SCALE.
+        const restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
+        try {
+            await windowCornersProbe(ext, check, {featureReady, paintFrame, poll, wait, log});
+        } finally {
+            await restoreScale?.();
+        }
     });
     await step('windowCornersLook', async () => {
         const {windowCornersLookProbe} = await import(`file://${ext.path}/tools/probe/windowCornersLook.js`);
-        await windowCornersLookProbe(ext, check, {featureReady, paintFrame, poll, wait, log,
-            shellLogOffset, shellErrorsSince, motionPreferenceSettled,
-            pointer: globalThis._probePointer, keyboard: bouncerKeyboardDevice()});
+        // Apply PROBE_SCALE here: run alone, no earlier step has, and the Shell stays at 1 ("mixed scales" [1,1]).
+        const restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
+        try {
+            await windowCornersLookProbe(ext, check, {featureReady, paintFrame, poll, wait, log,
+                shellLogOffset, shellErrorsSince, motionPreferenceSettled,
+                pointer: globalThis._probePointer, keyboard: bouncerKeyboardDevice()});
+        } finally {
+            await restoreScale?.();
+        }
     });
     await step('taskbarDots', () => taskbarDots(ext, check));
     await withTaskbarProbeScale(['taskbarAttention'], () =>
@@ -3816,6 +3845,7 @@ async function terminateAfterRun(ext, check) {
             ext.stateObj._shuttingDown && !ext.stateObj._features);
     });
     global.connect('shutdown', () => {
+        checkShutdownApps(check);
         check('shutdown: UI destruction has no Atk/GObject CRITICAL',
             a11yCriticalsSince(offset).length === 0, {criticals: a11yCriticalsSince(offset), stateless});
         log('DONE');

@@ -1724,10 +1724,12 @@
 /* Fallback monogram occupies the tray icon slot. */
 .andromeda-tray-fallback { font-size: 16px; font-weight: bold; }
 .andromeda-tray-tooltip {
-    padding: 6px 10px;
-    border-radius: 10px;
-    font-size: 9pt;
-    max-width: 300px;
+    /* Same pill as the taskbar tooltip (.andromeda-taskbar-tooltip-body). max-width is the
+       text's: with the padding the pill stays within the 360 dp cap (MAX_WIDTH, hoverTooltip.js). */
+    padding: 8px 16px;
+    border-radius: 28px;
+    font-size: 10.5pt;
+    max-width: 328px;
     text-align: center;
     background-color: #222226;
     color: #E3E3E3;
@@ -4548,7 +4550,8 @@
     box-shadow: inset 0 0 0 1.5px -st-accent-color;
 }
 .andromeda-taskbar-tooltip .andromeda-taskbar-tooltip-body {
-    max-width: 360px;
+    /* The text's width: with the 16px side padding the pill is at most 360 dp, as the top bar tooltip. */
+    max-width: 328px;
     border-radius: 28px; padding: 8px 16px; font-size: 10.5pt;
     text-align: center; background-color: #222226; color: #E3E3E3;
 }
@@ -7776,6 +7779,15 @@
 .andromeda-widget-light .andromeda-widget-description,
 .andromeda-widget-light .andromeda-widget-app-subtitle,
 .andromeda-widget-light .andromeda-widget-event-time { color: #49454f; }
+/* Frosted glass (136 Rev 9): the preview pane is a translucent step over the card's glass, so it fades with the card.
+   The picker's own gray labels are mixed 70% toward the text color: #cac4d0 toward #e6e0e9, #49454f toward #1d1b20; the checked row
+   keeps its solid gray, and live previews aren't touched. Dynamic Color writes its own. */
+.andromeda-static-dark .andromeda-widget-picker-card.andromeda-glass .andromeda-widget-picker-right { background-color: rgba(255, 255, 255, 0.04); }
+.andromeda-static-light .andromeda-widget-picker-card.andromeda-glass .andromeda-widget-picker-right { background-color: rgba(255, 255, 255, 0.3); }
+.andromeda-static-dark .andromeda-widget-picker-card.andromeda-glass .andromeda-widget-picker-gray { color: #ded8e2; }
+.andromeda-static-light .andromeda-widget-picker-card.andromeda-glass .andromeda-widget-picker-gray { color: #2a282e; }
+.andromeda-static-dark .andromeda-widget-picker-card.andromeda-glass .andromeda-widget-app-row:checked .andromeda-widget-picker-gray { color: #cac4d0; }
+.andromeda-static-light .andromeda-widget-picker-card.andromeda-glass .andromeda-widget-app-row:checked .andromeda-widget-picker-gray { color: #49454f; }
 .andromeda-widget-light .andromeda-widget-preview:focus,
 .andromeda-widget-light .andromeda-widget-face-choice:focus,
 .andromeda-widget-light .andromeda-widget-face-choice:checked,

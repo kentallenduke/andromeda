@@ -40,7 +40,6 @@ headless Shell without Andromeda, 2560x1600, Radeon 8060S.
 ## Which windows
 Decide by the window's pixels, not by app or toolkit. A window is a candidate while all of these hold:
 - type `NORMAL`, `DIALOG`, `MODAL_DIALOG` or `UTILITY`, at least 100 px wide and high; never menus, tooltips, popups, docks or the desktop;
-- not browser Picture-in-Picture (by title, or Firefox's X11 role);
 - not `isHiddenPlayerWindow()` and not one of Andromeda's own helper windows (Stash drag surface, desktop drop);
 - not fullscreen and no maximize flag set. Andromeda's half and quarter tiles count (Rev 4).
 
@@ -98,6 +97,53 @@ corner check also waits while a split divider (spec 73) is resized live or commi
 report had Brave stay square after it was dragged down from a top-edge maximize, through focus changes. That didn't
 reproduce in a nested Shell (Brave Origin, the user's settings, 3840x2160 at 1.5). A window that `getTile()` still
 counted as tiled after that drag matches it, so recheck it on the desktop after this change.
+
+**Rev 5 (2026-12-21, user question: why isn't Picture-in-Picture rounded?):** browser Picture-in-Picture is no longer excluded.
+ChromeOS rounds its Picture-in-Picture window, and the exclusion recorded no reason: the corner copy never changes the window's own
+pixels, so video plays as before. A Picture-in-Picture window is a candidate like any other floating window and the corner check
+decides; it has no shadow, so only the backdrop is put back. On a side with nothing 2 and 3 logical px past the frame (alpha
+0: no shadow, whether the buffer ends at the frame or has transparent padding) the edge line is transparent: a video's outermost px
+would otherwise be read as a border and freeze along the arc (two Codex reviews). Title changes no longer matter to the corner feature.
+
+**Rev 6 (2026-12-21, user report on Steam):** an XWayland window that Mutter draws the shadow for (Steam) showed a square patch
+lighter than the shadow around it in each rounded corner. Mutter paints that shadow in `meta_window_actor_x11_paint`, outside the
+actor's size, and clips it away under an opaque window (`clip_shadow_under_window`); `paint_to_content()` clips to the actor's size.
+So the corner check read no shadow and the corners put back the bare backdrop. Fix: model Mutter's shadow for these windows.
+- **Mutter-shadowed window**, all of: `get_client_type()` is X11; the buffer rect equals the frame rect (no frames client, no custom
+  frame extents); `get_tile_match()` is null; `actor.get_paint_box()` succeeds and its box reaches at least 16 logical px past the
+  frame on the left and the right (the effect never grows the paint volume; Mutter's shadow reaches 21 to 27 px). Decided when the
+  corner check starts, in the focus state it reads.
+- **Shadow model** (`lib/windowCornerGeometry.js`, Mutter 51.1 `meta-shadow-factory.c`, in logical px): parameters for every class
+  the candidate types use: focused radius 10, offset (0, 3), opacity 128; unfocused radius 8, offset (0, 2), opacity 64. Box size
+  `d = floor(0.5 + radius * 0.75 * sqrt(2 * PI))`, spread `3 * floor(d / 2)` (odd d) or `3 * floor(d / 2) - 1` (even d). The 1D profile
+  is a 255-valued step blurred by three `blur_xspan` passes with Mutter's integer rounding and offsets (d, d, d for odd d; d shift 1,
+  d shift -1, d + 1 for even d). The shadow of the frame rect is `opacity / 255 * P(x) * P(y) / 255^2`, with the shape moved by the offset:
+  measured inward from a top corner `inY - yOffset`, from a bottom corner `inY + yOffset`, and the same for x. Sample it bilinearly at
+  px centers, like the capture.
+- `readCorner` takes the model in place of the capture's alpha at every point outside the frame, and the cap past the frame is the
+  model itself. Inside the frame the capture still decides (square, settled, opaque). Edge line: the buffer ends at the frame, so the
+  window's border, if any, is its outermost capture px inside the frame (this also holds for a 1x buffer captured at 2, where the
+  usual reader walks past the frame). When that px matches the content 3 px in (within 0.02), the line is black at the model's alpha
+  0.5 px outside the edge, so the ring continues the shadow instead of leaving a bright rim (Codex review).
+- The shade map's straight edges come from the model alone (the capture's bilinear reader mixed the outermost window px into them), and
+  the shader's ring stops at the frame line for these windows (uniform `framed`): their border lies inside the frame, so past it the
+  capped shadow shows instead of a dark spur where the curve meets the straight edge (Codex review 2). The ring is fully gone at
+  the frame line and feathered over the 1 device px inside it, so no px center past the line gets any of it (Codex review 3).
+- The tiles of a Mutter-shadowed window reach 8 logical px past the frame like other windows: placement clamps them to the buffer rect
+  grown by 8 px on each side instead of the buffer rect, which stays inside Mutter's shadow paint volume. The shade outside the frame is
+  capped at the modeled square shadow, as for other windows, so it never gets darker than before.
+- Test tool: `NESTED_X11=1` runs `tools/nested.sh` without `--no-x11`, so the check can open an X11 window.
+- Checks: unit tests for the profile (zero past the spread, 255 deep inside, the even-d path) and for `readCorner` with the model on a
+  capture that ends at the frame. Nested at 1, 1.667 and 2: an undecorated opaque GTK 3 window (`GDK_BACKEND=x11`, `set_decorated(false)`)
+  on a uniform light backdrop, focused and unfocused. The model's darkening along the side and bottom, 40 logical px from the corner, 1 to 20
+  px out, within 0.02 of the stage's; the square-fixture scans above with a largest rise of at most 0.03. A Wayland window and a client-side
+  shadow X11 window (GTK 3 CSD under `GDK_BACKEND=x11`) are not Mutter-shadowed. Steam on the desktop after logout.
+- **Checked 2026-12-21** (nested, Mutter 51.1, 400x300 logical fixture): model vs stage along the edges within 0.002 / 0.005 / 0.007 at
+  1 / 1.667 / 2; largest rise at most 0.009 with the key on, focused and unfocused; 2 px outside the curve the darkening (0.24 focused) sits
+  between the side's and the bottom's, where it was the bare backdrop before. Xwayland scales X11 buffers natively at 1.667 and 2, and
+  Mutter's shadow stays in logical px there (paint box 21 px past the frame). The GTK 3 CSD window is not modeled. With a 1 px black
+  border (inset box-shadow) the border continues around the curve and the extra darkening 0.5 px outside the frame is at most 0.004.
+  Steam itself: owed.
 
 ## The effect (`lib/windowCorners.js`)
 - Radius: `appWindowRadius(settings)` (16, or 15 without Googlebook windows), in logical px, times the paint scale.
@@ -214,7 +260,7 @@ Timing gates compare medians of alternating runs (3 pairs, 5 in the long form), 
   focused and unfocused. Below each bottom corner and along its side, scan outward from 1.5 logical px outside the arc to 14 logical px
   past the frame. Scan columns and rows from 6 logical px outside the corner to the arc center. Darkening is `1 - R / R_backdrop`.
   Its largest rise along any scan must be at most 0.03 with the key on (the old square shadow measured 0.045 to 0.12). Log the rise with the key off.
-- Browser menus, tooltips, Picture-in-Picture and drag icons are not rounded.
+- Browser menus, tooltips and drag icons are not rounded. A shadowless square Picture-in-Picture window is rounded (Rev 5).
 
 Unit tests: corner placement, square/round decision with byte arrays (include a clip cut off by the buffer, Brave's case), candidate rules,
 the covered rule.
@@ -227,8 +273,10 @@ the covered rule.
   between a third and all of it at 1.667, between half and all at 1.5, depending on where the window's pixels fall. A strong border can look
   fainter at one end of the arc than at the other.
 - A recording or screenshot of an HDR monitor, which doesn't check colors, may show slightly wrong colors in the corners.
-- Picture-in-Picture with a translated title is rounded like other windows.
 - Windows on a rotated or HDR monitor keep their square corners.
+- A window with no shadow but a border outside its frame gets no edge line around the curve (Rev 5).
+- At a fractional scale, filtering can carry up to half a logical px of a shadowless window's alpha (Picture-in-Picture video) past
+  the frame; the shade map continues that around the curve as a faint rim, about 5% darker than the backdrop (Codex review 3, recorded).
 - A full screenshot's framebuffer (16 MB at 2560x1600) stays in memory until the next collection.
 - While a window leaves maximized, the shell's fading picture of its old size has square corners, as it does for native GTK apps.
 - When focus changes, the shadow inside the curve switches at once, while GTK apps fade theirs over 0.2 s.
@@ -237,6 +285,11 @@ the covered rule.
   once the picker closes.
 - After the corner radius changes, open windows have square corners for about 0.3 s, until they are read again. The radius has no settings row.
   A window covered by a maximized one is read again only once it is uncovered; a capture of it until then has square corners.
+- Mutter-shadowed X11 windows (Rev 6) use Mutter 51.1's built-in shadow values, which GJS can't read. A later Mutter with other values
+  or a window opacity property (`_NET_WM_WINDOW_OPACITY`) makes the curve's shadow differ a little from the sides.
+- A translucent frameless X11 window (an X11 terminal with a see-through background) has Mutter's shadow under it too, which the
+  capture doesn't show, so its curve's shade can differ slightly from the sides (spec-checker, recorded).
+- An X11 window that Mutter would shadow but marks itself shaped (`_NET_WM_SHAPE`) gets no Mutter shadow; the paint-box test keeps it out.
 - With the debug setting for the redesigned screenshot UI off, the stock window picker captures covered windows with square corners.
 - Edge line (Rev 2 review, recorded instead of another round):
   - At a fractional scale, a fully opaque light 1 px border can fade toward one end of the arc at some window sizes, because the filtered

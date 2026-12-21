@@ -562,12 +562,17 @@ export async function windowCornersLookProbe(ext, check, helpers) {
         const own16 = await openFixture('own16', '16');
         const own8 = await openFixture('own8', '8');
         const rounded8 = await poll(() => enabled(actorFor(own8)), 3000, 20);
+        const roundedPip = await poll(() => enabled(actorFor(pip)), 3000, 20);
         const on8 = await captureCorners(own8, stats), on16 = await captureCorners(own16, stats);
-        checkExcluded('Picture in picture', pip, pip.title === 'Picture in picture', true);
+        const onPip = await captureCorners(pip, stats);
         checkExcluded('16 px client radius', own16, on16.tip.every(value => value === 0) &&
             on16.inside.every(value => value === 255), true);
         await toggle(false);
         const off8 = await captureCorners(own8, stats), off16 = await captureCorners(own16, stats);
+        const offPip = await captureCorners(pip, stats);
+        checked('candidates Picture in picture rounded', pip.title === 'Picture in picture' && roundedPip &&
+            offPip.slope.every(value => value >= 230) && onPip.slope.every(value => value <= 8) &&
+            onPip.inside.every(value => value === 255), {effect: roundedPip, off: offPip, on: onPip});
         checked('candidates 8 px client radius', rounded8 && off8.slope.every(value => value >= 230) &&
             on8.slope.every(value => value <= 8) && on8.inside.every(value => value === 255),
         {effect: rounded8, off: off8, on: on8});

@@ -162,6 +162,20 @@ effect on the host after the flatten, so `lib/glass.js` puts a bounds effect (`S
 host carries its own soft shadow; otherwise the flatten's buffer would clip the shadow.
 On a fullscreen monitor it stays solid, like every other surface there.
 
+*Rev 9 (2026-12-21, user: "the widget picker doesn't inherit frosted glass when it's turned on"):* the widget picker is glass, and so are
+the clock face and badge shape choosers, which share its card (`WidgetSurface` in `features/widgetPicker.js`). The card fades and slides
+as a whole, so it is host and the only source, flattened, like Alt+Tab; its soft shadow gets the same bounds effect. Each surface registers
+just before it shows and unregisters on destroy.
+- The picker's preview pane (`andromeda-widget-picker-right`) is not a second glass source: each glass draw takes the card's opacity, so two
+  overlapping draws would show the pane ahead of the card during the fade. On glass its fill is a translucent step in the card's content,
+  white at 4% dark and 30% light (the same step as its solid color), so it fades once with the card. Dynamic Color writes it from
+  `scheme.isDark`, since the picker keeps its light class on in both variants; without Dynamic Color it is scoped to the static classes.
+- The picker's own gray labels (class `andromeda-widget-picker-gray`: app-row subtitles, preview sizes and descriptions, "No widgets
+  found") are mixed 70% toward the text color: `onSurfaceVariant` toward `onSurface`, statically #DED8E2 dark and #2A282E light. The
+  checked app row keeps its solid colors (`onSecondaryContainer`, statically #CAC4D0 / #49454F). Live widget previews share
+  `andromeda-widget-detail` but are not touched; install tiles sit on their own opaque fill and keep their subtitle color.
+- The search field, app rows, previews, face backdrops and the Add button keep their colors.
+
 They stay solid, with today's exact colors, when any of these is true:
 - Power Saver is on (`lib/powerSaver.js`), or Shell's high contrast setting is on (`St.Settings` `high-contrast`).
 - The taskbar only, while the overview is closed: on that bar's monitor and the active desk, a window that isn't minimized is maximized,
@@ -197,6 +211,7 @@ texture when only something below it changed, which is why a video behind the No
 | Phone Link | `PhonePanel.actor` | itself |
 | Desk switch pop-up | the monitor-sized pop-up, which fades | its `_list` |
 | Alt+Tab (Quick Switch) | `_panel`, which fades | itself |
+| Widget picker and choosers | `card`, which fades | itself |
 | Window previews | `TaskbarPreviews` | itself |
 | Lock screen cards | the notification list's scroll view | every card |
 | Glint's hint | the hint's slot | `_hintSurface` |
@@ -293,6 +308,9 @@ Probe steps `frostedGlass*`, in `tools/probe/coverage.json` with the feature fil
    slide, every frame of a real desk switch has it, and it leaves nothing behind. The log shows the glass paint time with and without it.
 
 ## Known limits
+- Widget picker (Rev 9): until its first capture, or on a view the glass can't blend in (native wide-gamut), the card paints its solid
+  tint while the pane is already the translucent step and the gray text already mixed. The step over the solid tint is the solid pane's
+  color within a few levels, so it looks the same.
 - If the pointer jumps more than 80 logical px in one frame, Glint's hint can be solid for a frame.
 - While a flattened surface fades in or out, its glass fades under its content, so it shows faintly through cards that are opaque at rest.
 - If drawing the glass ever fails, the surface can be see-through for one frame before its solid color is back.

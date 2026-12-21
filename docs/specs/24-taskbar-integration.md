@@ -282,7 +282,11 @@ All in `features/taskbarPreviews.js`. `pivot_point` is (0.5, 1), the popover's b
 
 **Open** (it wasn't visible): start at opacity 1, scale 0.94, `translation_y` +8 px scaled. Then ease to rest: scale and translation 200 ms `EASE_OUT_CUBIC`, opacity 120 ms `EASE_OUT_QUAD`.
 
-**Hover-out** (the `queueHide` path only, once its 200 ms delay has passed): ease to opacity 0, scale 0.97, `translation_y` +4 px scaled, 120 ms `EASE_IN_CUBIC`, then `dismiss()` in `onComplete`. `dismiss()` itself stays instant, so a press, a menu, a drag, the overview and a click on a preview still hide it at once, as this spec's hover section says.
+**Hover-out** (the `queueHide` path only, once its 200 ms delay has passed): ease to opacity 0, scale 0.97, `translation_y` +4 px scaled, 120 ms `EASE_IN_CUBIC`, then `dismiss()` in `onComplete`. `dismiss()` itself stays instant, so a press, a menu, a drag and the overview still hide it at once, as this spec's hover section says.
+
+Rev 2026-12-21: moving from the popover's button onto an app button with no windows is a hover-out too. The label's show step calls `close()`, which runs the same 120 ms ease, instead of `dismiss()`.
+Rev 2026-12-21: a click on a preview card also calls `close()`, pinned or not, so the popover fades out while the window comes forward.
+While the popover fades, window and desk refreshes wait; they apply if the fade reverses, and are dropped when it ends. Known limit: if the app loses its last window during the 120 ms fade and the pointer returns to its icon before the fade ends, the icon shows no name label until the pointer leaves and comes back. Known limit: if the taskbar row shifts during a fade and the pointer returns to the icon before it ends, the popover comes back at its old place until the next refresh.
 
 **Coming back during the hover-out**: `cancelHide()` also stops the exit and eases back to rest over 120 ms `EASE_OUT_CUBIC`. Every route back already calls it: the popover's hover, the button's hover, and `showFor`.
 

@@ -279,6 +279,61 @@ export async function previewHoverStable(ext, check, api) {
         check('previewHoverStable: moving across both cards keeps the preview fixed',
             hoveringCard(1) && rebuilds.length === beforeCount && sameGeometry(after),
             {hover: hoveringCard(1), before, after, beforeCount, rebuildCount: rebuilds.length});
+
+        // Spec 24 Rev 2026-12-21: a card click and moving onto a button with no windows fade the preview out.
+        const reopen = async label => {
+            move(pointer, global.stage.width / 2, global.stage.height / 3);
+            await ready(check, `previewHoverStable: ${label}: preview hidden before reopening`, () => !previews.visible, api);
+            const [bx, by] = button.get_transformed_position();
+            move(pointer, bx + button.width / 2, by + button.height / 2);
+            await ready(check, `previewHoverStable: ${label}: preview reopened`, () =>
+                previews.mapped && previews.button === button && previews.opacity === 255 &&
+                !previews._hiding && !previews._paintId, api);
+        };
+        previews._cards[1].emit('clicked', Clutter.BUTTON_PRIMARY);
+        const clicked = {visible: previews.visible, hiding: previews._hiding, closing: previews._closing, opacity: previews.opacity};
+        check('previewHoverStable: a card click fades the preview out', clicked.visible && clicked.hiding && clicked.closing, clicked);
+        await ready(check, 'previewHoverStable: click fade ends hidden', () => !previews.visible, api);
+
+        await reopen('no-window app');
+        const launcherButton = button._bar.launcher;
+        const [lx, ly] = launcherButton.get_transformed_position();
+        move(pointer, lx + launcherButton.width / 2, ly + launcherButton.height / 2);
+        let fading = null;
+        const cards = [...previews._cards], opacities = [];
+        let sameCards = true;
+        await ready(check, 'previewHoverStable: moving onto the launcher fades the preview out', () => {
+            if (previews.visible) {
+                opacities.push(previews.opacity);
+                sameCards &&= previews._cards.length === cards.length && previews._cards.every((c, i) => c === cards[i]);
+            }
+            // close() marks the popover closing; the 200 ms hover-out fade does not.
+            if (launcherButton.hover && taskbar._tooltipButton === launcherButton &&
+                previews.visible && previews._hiding && previews._closing)
+                fading ??= {opacity: previews.opacity};
+            return !previews.visible;
+        }, api);
+        check('previewHoverStable: the launcher hover hid the preview with a fade, not at once', fading !== null,
+            {fading, launcherHover: launcherButton.hover});
+        const falling = opacities.every((value, i) => i === 0 || value <= opacities[i - 1]);
+        check('previewHoverStable: the fade keeps its cards and only falls', sameCards && falling,
+            {sameCards, opacities});
+
+        // An idle refresh already queued when the fade starts waits instead of rebuilding the fading cards.
+        await reopen('queued refresh');
+        previews._queueSync();
+        const held = [...previews._cards];
+        previews.close();
+        const heldState = {syncId: previews._syncId, pending: previews._pendingSync.size, hiding: previews._hiding};
+        let keptCards = true;
+        await ready(check, 'previewHoverStable: queued refresh: fade ends hidden', () => {
+            if (previews.visible)
+                keptCards &&= previews._cards.length === held.length && previews._cards.every((c, i) => c === held[i]);
+            return !previews.visible;
+        }, api);
+        check('previewHoverStable: a refresh queued before the fade waits and is dropped',
+            heldState.hiding && !heldState.syncId && heldState.pending > 0 && keptCards &&
+            !previews._syncId && previews._pendingSync.size === 0, {heldState, keptCards});
     } finally {
         injections.clear();
         try {

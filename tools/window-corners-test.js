@@ -1,4 +1,5 @@
-import {CORNERS, cornerCandidate, cornerClip, coversWindow, placeCorners, readCorner} from '../lib/windowCornerGeometry.js';
+import {CORNERS, cornerCandidate, cornerClip, coversWindow, mutterProfile, mutterShadow, placeCorners,
+    readCorner} from '../lib/windowCornerGeometry.js';
 
 function assert(value, message) {
     if (!value)
@@ -64,6 +65,11 @@ for (const [index, [right, bottom]] of CORNERS.entries()) {
     for (const out of [-0.5, -1]) {
         put(out, 22, [16, 32, 48, 76]);
         put(22, out, [24, 38, 52, 96]);
+    }
+    // A faint shadow past the border: a window with nothing past its frame has no edge line.
+    for (const out of [-2, -3]) {
+        put(out, 22, [0, 0, 0, 20]);
+        put(22, out, [0, 0, 0, 20]);
     }
     const {opaque, square, side, end} = sample();
     equal({opaque, square, side, end}, {opaque: false, square: true,
@@ -241,6 +247,99 @@ assert(!coversWindow({...frame, y: 30}, {...cover, frame: {...workArea, width: 9
     }
     const square = read(framed);
     assert(square.settled && square.square, 'opaque content inside a clear margin is settled and square');
+}
+
+{
+    // Picture-in-Picture: no shadow past the frame, and the video's outer row and column differ from the px inside them.
+    // The buffer ends at the frame, or has 1 logical px of transparent padding on one side only.
+    const padded = {...captureFrame, x: captureFrame.x - 1, width: captureFrame.width + 1};
+    for (const buffer of [captureFrame, padded]) {
+        for (const [index, [right, bottom]] of CORNERS.entries()) {
+            const clip = cornerClip(captureFrame, buffer, index);
+            const width = clip.width * 2, height = clip.height * 2, stride = width * 4;
+            const pixels = new Uint8Array(height * stride);
+            for (let y = 0; y < height; y++) {
+                for (let x = 0; x < width; x++) {
+                    const u = clip.x + (x + 0.5) / 2, v = clip.y + (y + 0.5) / 2;
+                    if (u < captureFrame.x || u >= captureFrame.x + captureFrame.width)
+                        continue;
+                    const outer = (right ? u > (captureFrame.x + captureFrame.width) - 0.5 : u < captureFrame.x + 0.5) ||
+                        (bottom ? v > (captureFrame.y + captureFrame.height) - 0.5 : v < captureFrame.y + 0.5);
+                    pixels.set(outer ? [0, 255, 0, 255] : [255, 0, 0, 255], y * stride + x * 4);
+                }
+            }
+            const video = readCorner({pixels, width, height, stride, channels: 4}, clip, captureFrame, index, radius);
+            const name = `${buffer === padded ? 'padded' : 'unpadded'} ${index}`;
+            equal([video.side, video.end], [[0, 0, 0, 0], [0, 0, 0, 0]], `no edge line with nothing past the frame, ${name}`);
+            assert(video.square, `the video corner is still square, ${name}`);
+        }
+    }
+}
+
+
+// Mutter's own X11 shadow (Rev 6).
+{
+    const odd = mutterProfile(10);
+    equal(odd.spread, 27, 'focused shadow spread (box size 19)');
+    equal(odd.profile.length, 54, 'the profile spans the edge both ways');
+    assert(odd.profile[0] === 0 && odd.profile[53] >= 254, 'nothing past the spread, solid deep inside');
+    assert(odd.profile.every((value, i) => i === 0 || value >= odd.profile[i - 1]), 'the profile only rises inward');
+    assert(Math.abs(odd.profile[26] + odd.profile[27] - 255) <= 2, 'half of it at the edge');
+    const even = mutterProfile(4);
+    equal(even.spread, 11, 'an even box size (8) spreads one px less');
+    assert(even.profile[0] === 0 && even.profile[21] >= 254, 'the even path also fades to nothing and to solid');
+    assert(Math.abs(even.profile[10] + even.profile[11] - 255) <= 4, 'the even path stays close to symmetric');
+
+    const focused = mutterShadow(true), unfocused = mutterShadow(false);
+    assert(focused(-5, 60, 2) > unfocused(-5, 60, 2), 'the focused shadow is stronger');
+    assert(focused(60, -5, 2) > focused(60, -5, 0), 'the offset moves the shadow down: more below than above');
+    assert(Math.abs(focused(-5, 60, 0) - focused(-5, 60, 1)) < 1e-9, 'no sideways offset');
+    equal(focused(-40, 60, 2), 0, 'nothing past the spread');
+    assert(Math.abs(focused(-0.5, 60, 2) - 128 / 255 * 0.5) < 0.03, 'half the opacity at the edge');
+
+    // An opaque square window whose buffer ends at its frame, as Mutter shadows it.
+    const radius = 16, captureFrame = {x: 100, y: 100, width: 300, height: 200};
+    const clip = cornerClip(captureFrame, captureFrame, 2);
+    const width = clip.width * 2, height = clip.height * 2, stride = width * 4;
+    const pixels = new Uint8Array(height * stride);
+    for (let i = 0; i < width * height; i++)
+        pixels.set([30, 30, 30, 255], i * 4);
+    const capture = {pixels, width, height, stride, channels: 4};
+    const bare = readCorner(capture, clip, captureFrame, 2, radius);
+    const shaded = readCorner({...capture, shadow: focused}, clip, captureFrame, 2, radius);
+    assert(bare.square && shaded.square && shaded.settled, 'still square and settled');
+    assert(!bare.reach && shaded.reach, 'only the modeled corner reaches past the buffer');
+    const size = shaded.size, texel = (qx, qy) => Math.floor(qy * 2) * size + Math.floor(qx * 2);
+    // 2 logical px outside the arc, on the diagonal.
+    const d = (radius + 2) / Math.SQRT2;
+    equal(bare.shade[texel(d, d)], 0, 'without the model the corner had no shadow');
+    assert(shaded.shade[texel(d, d)] > 40, 'with it the corner continues the shadow');
+    // Far along the bottom edge's side of the arc, the shade matches the modeled straight edge 22 px in.
+    const below = shaded.shade[texel(0.25, radius + 3)] / 255;
+    assert(Math.abs(below - focused(22, -3, 2)) < 0.05, `the arc's shadow continues the bottom edge (${below})`);
+    // Past the frame, never darker than Mutter's square shadow there.
+    const out = radius + 4;
+    assert(shaded.shade[texel(out, out)] / 255 <= focused(radius - out, radius - out, 2) + 0.01,
+        'outside the frame the shade is capped at the square shadow');
+    equal([shaded.side, shaded.end], [[0, 0, 0, focused(-0.5, 22, 2)], [0, 0, 0, focused(22, -0.5, 2)]],
+        'without a border the ring carries the modeled shadow, not a bright rim');
+    // A 1 px border at the buffer's edge, captured at 2 (a 1x XWayland buffer on a 2x or fractional monitor).
+    const bordered = new Uint8Array(height * stride);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const u = clip.x + (x + 0.5) / 2 - captureFrame.x;
+            const v = captureFrame.y + captureFrame.height - clip.y - (y + 0.5) / 2;
+            bordered.set(u < 1 || v < 1 ? [90, 20, 20, 255] : [30, 30, 30, 255], (y * width + x) * 4);
+        }
+    }
+    const border = readCorner({...capture, pixels: bordered, bufferPx: 0.5, shadow: focused}, clip, captureFrame, 2, radius);
+    equal([border.side, border.end], [[90, 20, 20, 255].map(v => v / 255), [90, 20, 20, 255].map(v => v / 255)],
+        "an upscaled X11 window's own border continues around the arc");
+
+    // The modeled window's tiles reach past its buffer.
+    const reach = placeCorners({x: 0, y: 0, width: 300, height: 200}, {x: -8, y: -8, width: 316, height: 216},
+        [[0, 0], [300, 0], [0, 200], [300, 200]], radius, true);
+    equal(reach.tiles[0].box, {x: -8, y: -8, width: 24, height: 24}, 'a tile reaches 8 px past the frame');
 }
 
 print('window-corners: PASS');

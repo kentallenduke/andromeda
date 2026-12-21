@@ -168,12 +168,12 @@ async function topbarTooltips(ext, check) {
         const resourceScale = dateLabel.get_resource_scale();
         const width = Math.round(dateLabel.allocation.get_width() * resourceScale);
         const height = Math.round(dateLabel.allocation.get_height() * resourceScale);
-        // The date wraps only once the box reaches the 300 dp cap or the work area.
+        // The date wraps only once the box reaches the 360 dp cap or the work area, and never grows past it.
         const dateLines = dateLayout.get_line_count();
-        const widthCap = Math.min(300 * theme.scale_factor,
+        const widthCap = Math.min(360 * theme.scale_factor,
             Math.floor(layout.getWorkAreaForMonitor(primary.index).width - 16 * theme.scale_factor));
         verify('the full date fits', !dateLayout.is_ellipsized() && textWidth <= width && textHeight <= height &&
-            (dateLines === 1 || clockBounds.width >= widthCap),
+            (dateLines === 1 || clockBounds.width >= widthCap) && clockBounds.width <= widthCap,
             {textWidth, textHeight, width, height, lines: dateLines, boxWidth: clockBounds.width, widthCap});
 
         const isQuickSettings = () => visible() && matchesText(tooltip._label.text, 'Quick Settings');

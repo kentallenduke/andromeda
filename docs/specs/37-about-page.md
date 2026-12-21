@@ -1101,3 +1101,13 @@ the top of the public "Public Beta 1" entry: `tools/release-stable.sh --quiet --
 (spec 122 Rev 9). **In:** 155 (drawer mic with Dictation, Dictation intro card, translate in search, spoken-language detection,
 Dictation is Beta), 156 (calculator and unit conversion card; clipboard, notes, keyboard shortcuts, recent downloads and desks in
 drawer search), 122 Rev 9 (`--add-items`).
+
+## *Rev 76* nightly-12212026-4, version 66 (2026-12-21)
+Dev: `"version": 66` (and `Release: 66` in `packaging/andromeda.spec`), `"version-name": "nightly-12212026-4"`. Public: the same tree
+as a quiet update that keeps the name "Public Beta 1" and shows this release's five What's New items at the top of the public
+"Public Beta 1" entry, as in Rev 75: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta 1"`. **In:** 136 Rev 9 (frosted glass on the widget
+picker), 145 Rev 5 (Picture-in-Picture rounded) and Rev 6 (no light square in the corners of Steam and other Mutter-shadowed X11 windows), 24 (taskbar
+preview fades out on a windowless app and on card click), 109 (top bar tooltips take the taskbar pill shape, both capped at 360 dp),
+114 (the Shell no longer aborts at exit after Andromeda Settings closed mid-launch: `shell_app_dispose`), probe fixes (window-corner
+steps apply PROBE_SCALE; shutdown check that no app is left starting). Known: `frostedGlass` "two idle seconds do no glass work"
+fails at scale 1 on version 65 too (pre-existing, open).

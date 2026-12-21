@@ -92,6 +92,7 @@ function fixture() {
         wantsLightClass: () => false, connectShellStyle() {}, disconnectShellStyle() {},
         allWidgets: () => [], thirdPartyWidgets: registry, weatherClient: () => null, focusAvailability: new Signals(),
         contactsSource: {ref: () => () => {}}, addSoftShadow() {},
+        registerGlassProvider: () => ({update: null}), unregisterGlassProvider() {},
         easeActor() {}, motionTime: value => value, STANDARD_DECELERATE: [],
     });
     // Packaging and install-card rendering are covered by declarative-widgets-test.js.

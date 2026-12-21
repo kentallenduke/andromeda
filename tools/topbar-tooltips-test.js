@@ -96,10 +96,10 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
         }),
     };
     for (const [description, scale, naturalWidth, areaWidth, expectedWidth] of [
-        // A 300 dp label with 10 dp of padding on both sides measures 320 dp.
-        ['long label at scale 1', 1, 320, 800, 300],
-        ['long label at scale 2', 2, 640, 800, 600],
-        ['narrow work area', 1, 320, 250.75, 234],
+        // A 360 dp label with 16 dp of padding on both sides measures 392 dp.
+        ['long label at scale 1', 1, 392, 800, 360],
+        ['long label at scale 2', 2, 784, 800, 720],
+        ['narrow work area', 1, 392, 250.75, 234],
         ['short label', 1, 100.25, 800, 101],
     ]) {
         workArea = {x: 100, width: areaWidth};

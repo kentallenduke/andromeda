@@ -4,6 +4,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ensureSettingsDesktopEntry} from '../lib/settingsDesktopEntry.js';
+import {SETTINGS_ID, watchSettingsStartup} from '../lib/settingsStartup.js';
 
 export class SettingsAppFeature {
     constructor(extension) {
@@ -11,12 +12,15 @@ export class SettingsAppFeature {
         this._original = null;
         this._override = null;
         this._desktopEntryCancellable = null;
+        this._stopWatching = null;
     }
 
     enable() {
         const manager = Main.extensionManager;
         const original = manager.openExtensionPrefs;
         const {uuid, path} = this._extension;
+        const system = Shell.AppSystem.get_default();
+        this._stopWatching = watchSettingsStartup(system, Shell.WindowTracker.get_default(), Shell.AppState.STARTING);
         this._desktopEntryCancellable = new Gio.Cancellable();
         ensureSettingsDesktopEntry(path, this._desktopEntryCancellable).catch(error => {
             if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
@@ -26,7 +30,7 @@ export class SettingsAppFeature {
         const override = function (...args) {
             if (feature._override === override && args[0] === uuid) {
                 try {
-                    const app = Shell.AppSystem.get_default().lookup_app('org.gnome.Andromeda.Settings.desktop');
+                    const app = system.lookup_app(SETTINGS_ID);
                     if (app?.get_windows().length > 0)
                         app.activate();
                     else if (app)
@@ -47,6 +51,8 @@ export class SettingsAppFeature {
     }
 
     disable() {
+        this._stopWatching?.(this._extension._shuttingDown);
+        this._stopWatching = null;
         this._desktopEntryCancellable?.cancel();
         this._desktopEntryCancellable = null;
         const manager = Main.extensionManager;

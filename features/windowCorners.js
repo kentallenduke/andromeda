@@ -11,7 +11,7 @@ import {appWindowRadius} from '../lib/appWindowShape.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {retainPaintInputs} from '../lib/softShadow.js';
 import {attachWindowCorners, cornerCandidate, cornerClip, coversWindow, detachWindowCorners, keepCornersInnermost,
-    readCorner, WindowCornersEffect, windowCornerViews, withoutWindowCorners} from '../lib/windowCorners.js';
+    mutterShadow, readCorner, WindowCornersEffect, windowCornerViews, withoutWindowCorners} from '../lib/windowCorners.js';
 
 const DELAY = 300;
 const UNSETTLED_READS = 5;
@@ -25,16 +25,21 @@ function helperWindow(window) {
         ['Andromeda Stash drag surface', 'Andromeda desktop drop target'].includes(window.get_title());
 }
 
-// Browsers only mark this window by its title. Firefox also sets a role on X11.
-function pictureInPicture(window) {
-    return /^picture.in.picture$/i.test(window.get_title() || '') || window.get_role() === 'PictureInPicture';
-}
-
 function sameRect(a, b) {
     return a && ['x', 'y', 'width', 'height'].every(key => a[key] === b[key]);
 }
 
-async function inspectCorners(actor, frame, buffer, radius) {
+// Mutter draws the shadow of an opaque, unframed, unshaped X11 window itself, past the actor (Steam). The effect never
+// grows the paint volume, and Mutter's shadow reaches 21 to 27 px past the frame.
+function mutterShadowed(window, actor, frame) {
+    if (window.get_client_type() !== Meta.WindowClientType.X11 || !sameRect(window.get_buffer_rect(), frame) ||
+        window.get_tile_match())
+        return false;
+    const [painted, box] = actor.get_paint_box();
+    return painted && box.x1 <= frame.x - 16 && box.x2 >= frame.x + frame.width + 16;
+}
+
+async function inspectCorners(actor, frame, buffer, radius, shadow) {
     // Buffer px per logical px: Chromium's buffer is at the fractional scale, while the capture is at the whole scale above it.
     const texture = actor.get_texture(), source = texture.get_texture();
     const [, across, down] = texture.get_preferred_size();
@@ -51,7 +56,7 @@ async function inspectCorners(actor, frame, buffer, radius) {
             const pixbuf = await Shell.Screenshot.composite_to_stream(content.get_texture(), 0, 0, -1, -1, 1,
                 null, 0, 0, 1, stream);
             return readCorner({pixels: pixbuf.get_pixels(), width: pixbuf.width, height: pixbuf.height,
-                stride: pixbuf.rowstride, channels: pixbuf.n_channels, bufferPx: perLogical * clip.width / pixbuf.width},
+                stride: pixbuf.rowstride, channels: pixbuf.n_channels, bufferPx: perLogical * clip.width / pixbuf.width, shadow},
             clip, frame, index, radius);
         } finally {
             stream.close(null);
@@ -130,8 +135,7 @@ export class WindowCornersFeature {
         const state = {actor, window, ready, closing: false, candidate: false, covered: false,
             effect: null, frame: null, buffer: null, radius: 0, forceGeometry: false,
             looks: new Map(), look: null, opaque: false, requested: 0, revision: 0, unsettled: 0,
-            focus: window.appears_focused,
-            pip: pictureInPicture(window)};
+            focus: window.appears_focused};
         this._windows.set(window, state);
         actor.connectObject('first-frame', () => {
             state.ready = true;
@@ -156,14 +160,7 @@ export class WindowCornersFeature {
         }, 'position-changed', sync, 'workspace-changed', sync,
         'notify::fullscreen', sync, 'notify::maximized-horizontally', sync,
         'notify::maximized-vertically', sync, 'notify::minimized', sync,
-        'notify::window-type', sync, 'notify::wm-class', sync, 'notify::title', () => {
-            // Terminals change titles many times a second; only a Picture-in-Picture change matters.
-            const pip = pictureInPicture(window);
-            if (pip !== state.pip) {
-                state.pip = pip;
-                sync();
-            }
-        }, 'notify::appears-focused', () => {
+        'notify::window-type', sync, 'notify::wm-class', sync, 'notify::appears-focused', () => {
             state.focus = window.appears_focused;
             state.revision++;
             state.unsettled = 0;
@@ -205,7 +202,7 @@ export class WindowCornersFeature {
         if (!type || frame.width < 100 || frame.height < 100)
             return false;
         return cornerCandidate({type, frame, fullscreen: window.is_fullscreen(), maximized: window.get_maximize_flags(),
-            hidden: isHiddenPlayerWindow(window), helper: helperWindow(window) || pictureInPicture(window)});
+            hidden: isHiddenPlayerWindow(window), helper: helperWindow(window)});
     }
 
     _sync() {
@@ -389,7 +386,8 @@ export class WindowCornersFeature {
             return;
         }
         const check = this._activeCheck = {};
-        inspectCorners(actor, frame, window.get_buffer_rect(), this._radius).then(look => {
+        const shadow = mutterShadowed(window, actor, frame) ? mutterShadow(focus) : null;
+        inspectCorners(actor, frame, window.get_buffer_rect(), this._radius, shadow).then(look => {
             if (this._activeCheck !== check || this._windows.get(window) !== state || state.revision !== revision ||
                 candidate !== this._candidate(window, window.get_frame_rect()))
                 return;

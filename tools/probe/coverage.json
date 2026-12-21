@@ -6,7 +6,7 @@
         "features/appDrawer.js", "features/desktopMenu.js", "features/notificationBanner.js",
         "features/notifications.js", "features/taskbar.js", "features/windowMenu.js", "features/windowTiling.js",
         "features/quickInsert.js", "features/lockScreen.js", "features/deskSwitcher.js", "features/taskbarPreviews.js",
-        "features/quickSwitch.js",
+        "features/quickSwitch.js", "features/widgetPicker.js",
         "lib/glass.js", "lib/glassMath.js", "lib/glassRegistration.js", "lib/softShadow.js",
         "lib/groupedMenu.js", "lib/menuCardShadows.js", "lib/menuMotion.js", "lib/offscreenRedirect.js",
         "lib/shadeReveal.js", "lib/unifiedMenus.js", "frosted-glass.css", "tools/glass-test.js",
@@ -562,6 +562,7 @@
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",
+        "features/settingsApp.js", "lib/settingsStartup.js", "tools/probe/probe-ext/steps/settings-drawer.js",
         "lib/appColorIcons.js", "lib/appColors.js", "lib/appIconOverrides.js", "lib/settingsDesktopEntry.js",
         "icons/andromeda-app-settings.svg", "icons/andromeda-app-about.svg"],
       "css": ["andromeda-settings-search", "andromeda-drawer-settings"],
@@ -574,7 +575,8 @@
     "settings-app": {
       "globs": ["settings/*.js", "settings/addons/*.js", "prefs.js", "prefsPages.js", "lib/addons.js",
         "lib/prefsWindow.js", "lib/prefsSurfacePicker.js", "data/previews/settings-*.jpg", "features/settingsApp.js", "lib/textMatch.js", "lib/settingsIndex.js", "lib/settingsDesktopEntry.js", "tools/settings-app-test.js",
-        "tools/settings-handoff-test.js", "tools/text-match-test.js", "tools/settings-desktop-entry-test.js"],
+        "lib/settingsStartup.js", "tools/settings-startup-test.js", "tools/probe/probe-ext/steps/settings-app.js",
+        "tools/text-match-test.js", "tools/settings-desktop-entry-test.js"],
       "css": [],
       "steps": ["settingsAppHandoff"],
       "modes": [],

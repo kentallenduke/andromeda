@@ -40,12 +40,9 @@ async function settingsDrawer(ext, check) {
     const settingsId = 'org.gnome.Andromeda.Settings.desktop';
     const extensionsId = 'org.gnome.Shell.Extensions.desktop';
     const rowKey = 'andromeda-settings:rounded-screen-corners';
-    const until = async (name, predicate, detail = null, timeout = 6000, skipReason = null) => {
+    const until = async (name, predicate, detail = null, timeout = 6000) => {
         const passed = await poll(predicate, timeout, 50);
-        if (!passed && skipReason)
-            log(`settings-drawer: ${name}: SKIP ${skipReason}`);
-        else
-            check(`settings-drawer: ${name}`, passed, detail?.());
+        check(`settings-drawer: ${name}`, passed, detail?.());
         return passed;
     };
     let drawer = null, taskbar = null, prefsWindow = null;
@@ -78,7 +75,7 @@ async function settingsDrawer(ext, check) {
         }
         if (!prefsWindow || unmanaged)
             return true;
-        prefsWindow.delete(global.get_current_time());
+        prefsWindow.delete(global.display.get_current_time_roundtrip());
         return poll(() => unmanaged, 10000, 50);
     };
     const resultsSettled = () => !drawer.isAnimating && !drawer._refreshId && !drawer._refreshPending &&
@@ -516,17 +513,17 @@ async function settingsDrawer(ext, check) {
             prefsDestination === 'appearance/rounded-screen-corners');
         await until('activating the result closes the drawer', () => !drawer.isOpen && !drawer.isAnimating &&
             !drawer._actor.visible);
-        const prefsReady = await until('preferences window belongs to Andromeda Settings', findPrefs, null, 30000,
-            'no Andromeda Settings window appeared within 30 s in the headless session');
-        if (!prefsReady) {
-            for (const name of ['preferences title is Andromeda Settings', 'preferences consumes prefs-initial-page',
-                'taskbar groups the running window under Andromeda Settings', 'taskbar has no Extensions button',
-                'preferences window becomes unmanaged', 'unpinned Settings button disappears'])
-                log(`settings-drawer: ${name}: SKIP preferences window unavailable`);
-            if (mode === 'shots')
-                log('shot: settings-drawer-taskbar SKIP preferences window unavailable');
+        if (!await until('preferences window belongs to Andromeda Settings', findPrefs, null, 30000))
             return;
-        }
+        // window-created precedes the first Wayland buffer. Closing there can
+        // discard the pending activation before Mutter can focus the window.
+        const app = system.lookup_app(settingsId);
+        const tracker = Shell.WindowTracker.get_default();
+        await until('Shell tracks the mapped, focused Settings window as running', () =>
+            prefsWindow.mapped && global.display.focus_window === prefsWindow &&
+            tracker.get_window_app(prefsWindow) === app && app.state === Shell.AppState.RUNNING,
+        () => ({mapped: prefsWindow.mapped, focused: global.display.focus_window === prefsWindow,
+            tracked: tracker.get_window_app(prefsWindow)?.get_id(), state: app.state}));
         const titleMatches = await poll(() => prefsWindow.get_title() === 'Andromeda Settings', 6000, 50);
         log(`settings-drawer: preferences title=${JSON.stringify(prefsWindow.get_title())}`);
         check('settings-drawer: preferences title is Andromeda Settings', titleMatches);
@@ -548,6 +545,7 @@ async function settingsDrawer(ext, check) {
             await shot('settings-drawer-taskbar', global.stage, 0);
         }
         check('settings-drawer: preferences window becomes unmanaged', await closePrefs());
+        await until('Settings stops after close', () => app.state === Shell.AppState.STOPPED);
         await until('unpinned Settings button disappears', () => taskbar._bars.every(bar => !bar.buttons.has(settingsId)),
             taskbarDetails);
     } finally {

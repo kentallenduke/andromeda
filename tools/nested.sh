@@ -39,6 +39,8 @@
 # NESTED_SESSION_PREPARE=<executable> runs on the private session bus before Shell starts.
 # NESTED_CHECK=<executable> runs on the private bus alongside Shell, then stops the session and returns the check's status.
 # NESTED_SHELL_LOG=<file> saves the shell log there (default: a temporary file).
+# NESTED_X11=1 lets the shell start Xwayland (default --no-x11). A NESTED_CHECK gets no DISPLAY: open X11 fixtures from
+# inside Shell (Eval spawning `env GDK_BACKEND=x11 ...`), which has it.
 # NESTED_SYSTEM_BUS=<address> uses a private system bus and starts with desktop and extension defaults.
 # App uninstall always uses the fake. Set ANDROMEDA_UNINSTALL_FAKE_APPS and ANDROMEDA_UNINSTALL_FAKE_RESULT to seed it.
 # NESTED_HEADLESS=WxH runs the same session headless on a WxH virtual monitor (no window; it keeps painting when
@@ -562,6 +564,7 @@ run_shell() {
     ${NESTED_SYSTEM_BUS:+DBUS_SYSTEM_BUS_ADDRESS="$NESTED_SYSTEM_BUS"} \
     "${FWUPD_ENV[@]}" \
     NESTED_SESSION_PREPARE="${NESTED_SESSION_PREPARE:-}" \
+    NESTED_NO_X11="$([ -n "${NESTED_X11:-}" ] || echo --no-x11)" \
     NESTED_REAP_HOME="$HERE/reap-home.sh" NESTED_LAUNCHER_PID="$BASHPID" \
     ${NESTED_DEBUG:+SHELL_DEBUG=backtrace-warnings} ${FAKE_FINGERPRINT_OUT:+FAKE_FINGERPRINT_OUT="$FAKE_FINGERPRINT_OUT"} \
     ${FAKE_FINGERPRINT_DEMO:+FAKE_FINGERPRINT_DEMO="$FAKE_FINGERPRINT_DEMO"} \
@@ -590,9 +593,9 @@ run_shell() {
         "$NESTED_SESSION_PREPARE" || exit $?
       fi
       if [ -n "$7" ]; then
-        gnome-shell --headless --virtual-monitor "$7" --mode="$1" --no-x11 --wayland-display="$5" --force-animations $4 &
+        gnome-shell --headless --virtual-monitor "$7" --mode="$1" $NESTED_NO_X11 --wayland-display="$5" --force-animations $4 &
       else
-        gnome-shell --devkit --mode="$1" --no-x11 --wayland-display="$5" --force-animations $4 &
+        gnome-shell --devkit --mode="$1" $NESTED_NO_X11 --wayland-display="$5" --force-animations $4 &
       fi
       shell_pid=$!
       if [ -n "$8" ]; then

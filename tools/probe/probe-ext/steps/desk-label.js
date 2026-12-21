@@ -1,6 +1,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
@@ -220,6 +221,14 @@ async function deskLabel(ext, check) {
         await active(1);
         await move(Main.layoutManager.primaryMonitor.width / 2, 200);
         const button = feature()._panel;
+        // Spec 109 Rev 2026-12-21: the shared tooltip pill, padding included, stays within 360 dp.
+        const tooltip = feature()._tooltip;
+        tooltip.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        tooltip.text = 'W'.repeat(28);
+        const tooltipWidth = tooltip.get_preferred_width(-1)[1];
+        tooltip.text = '';
+        check('deskLabel: long-name tooltip reaches and stays within the 360 dp cap',
+            tooltipWidth > 300 * scale && tooltipWidth <= 360 * scale + 1, {tooltipWidth, scale});
         const activities = Main.panel.statusArea.activities.container;
         await until('Activities hidden with taskbar on and no desk label in any top bar', () =>
             !activities.visible && noPanelLabel());

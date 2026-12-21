@@ -9437,7 +9437,9 @@ export class TaskbarFeature {
             this.hideTooltip();
             return;
         }
-        this._previews.cancelHide();
+        // A fade-out keeps running across other buttons; showFor() still revives it for one with windows.
+        if (!this._previews._hiding || this._previews.button === button)
+            this._previews.cancelHide();
         // A label still showing (or fading) skips the first-open delay.
         const sliding = this._tooltip.visible && this._tooltipLeft !== null && this._tooltipLeft !== undefined;
         this._cancelTooltipSource();
@@ -9480,7 +9482,8 @@ export class TaskbarFeature {
                     return GLib.SOURCE_REMOVE;
                 }
             } else {
-                this._previews.dismiss();
+                // Onto an app with no windows: fade out as when the pointer leaves for the desktop.
+                this._previews.close();
                 if (button._window) {
                     this._clearTooltip();
                     return GLib.SOURCE_REMOVE;

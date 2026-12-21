@@ -1321,6 +1321,11 @@ function widgetRules(c, scheme) {
     // previews vanished into it; a panel tint keeps the pane lighter than the card but under them.
     const pickerPane = scheme.isDark ? iconContainer : layer(panel, scheme.neutralPalette.tone(98), 0.3);
     css += rule(strong('picker-right'), {'background-color': hex(pickerPane)});
+    // On glass the pane is the same step as a translucent layer, and gray text is mixed 70% toward onSurface (136 Rev 9).
+    css += rule(`.andromeda-glass ${strong('picker-right')}`,
+        {'background-color': scheme.isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(255, 255, 255, 0.3)'});
+    // Only the picker's own labels: live previews keep their colors, and the checked row's onSecondaryContainer outranks this.
+    css += rule(`.andromeda-glass ${strong('picker-gray')}`, {'color': layer(c.onSurfaceVariant, c.onSurface, 0.7)});
     // Neutral tone 27 keeps at least 1.2:1 against the tone 20 dial, including in vivid dark.
     css += rule(strong('face-backdrop'), {'background-color': hex(scheme.isDark ? scheme.neutralPalette.tone(27) : pickerPane)});
     // Bouncy ball's "Reset ball" label sits on the wallpaper, so it gets a tonal chip (48 Rev 5).

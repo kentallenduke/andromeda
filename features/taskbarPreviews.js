@@ -247,6 +247,7 @@ class TaskbarPreviews extends St.BoxLayout {
             this._setClosing(false);
             easeActor(this, {opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0,
                 duration: HIDE_DURATION});
+            this._startSync();
         }
     }
 
@@ -269,6 +270,9 @@ class TaskbarPreviews extends St.BoxLayout {
     _easeOut() {
         const scale = this._themeContext.scale_factor;
         this._hiding = true;
+        if (this._syncId)
+            GLib.source_remove(this._syncId);
+        this._syncId = 0;
         this.remove_all_transitions();
         const bar = this._button._bar;
         easeActor(this, {opacity: 0, scale_x: 0.97, scale_y: 0.97,
@@ -304,7 +308,12 @@ class TaskbarPreviews extends St.BoxLayout {
         if (this._destroyed || !this._button)
             return;
         this._pendingSync.add(window);
-        if (this._syncId)
+        this._startSync();
+    }
+
+    _startSync() {
+        // A fading popover keeps its cards; cancelHide() applies what is pending if it comes back.
+        if (this._syncId || this._hiding || !this._pendingSync.size)
             return;
         this._syncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._syncId = 0;
@@ -600,10 +609,7 @@ class TaskbarPreviews extends St.BoxLayout {
         focus.connectObject('clicked', () => {
             if (!isHiddenPlayerWindow(window))
                 Main.activateWindow(window);
-            if (this._pinned)
-                this.close();
-            else
-                this.dismiss();
+            this.close();
         }, card);
         if (window !== this._button._window) {
             window.connectObject('notify::title', () => {
@@ -672,6 +678,9 @@ class TaskbarPreviews extends St.BoxLayout {
         if (this._hiding)
             return;
         this._releaseGrab();
+        // Coming back from a Manage Windows fade rebuilds the cards as hover cards.
+        if (this._pinned)
+            this._pendingSync.add(null);
         this._pinned = false;
         this.cancelHide();
         this._setClosing(true);

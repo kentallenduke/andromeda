@@ -15,6 +15,7 @@ import {isUserSession} from '../lib/sessionMode.js';
 import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {CLOCK_FACES, clockFace, allWidgets} from '../lib/desktopWidgets.js';
 import {focusAvailability} from '../lib/focusAvailability.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {parseManifest, parseLayout, installLabel} from '../lib/widgets/declarativeModel.js';
 import {DeclarativeWidget} from '../lib/widgets/declarative.js';
 import {thirdPartyWidgets} from '../lib/widgets/thirdParty.js';
@@ -211,6 +212,9 @@ class WidgetSurface extends St.Widget {
             global.display.disconnectObject(this);
             theme.disconnectObject(this);
             disconnectShellStyle(this);
+            if (this._glass)
+                unregisterGlassProvider(this._glass);
+            this._glass = null;
             if (this._grab) {
                 const grab = this._grab;
                 this._grab = null;
@@ -230,6 +234,10 @@ class WidgetSurface extends St.Widget {
             this._idle = 0;
             if (!this._alive || !this.feature._enabled)
                 return GLib.SOURCE_REMOVE;
+            // The card fades as a whole, so it is both the glass host and a source, flattened (spec 136 Rev 9).
+            // The preview pane is a translucent layer in the card's content, so it fades with the card.
+            this._glass = registerGlassProvider(update => update(this.card, () => ({flatten: true,
+                sources: [{actor: this.card}]})));
             this.show();
             this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.POPUP});
             if (this._grab.is_revoked()) {
@@ -458,9 +466,9 @@ class WidgetPreview extends St.Button {
         content.add_child(frame);
         const details = accessible(vertical({style_class: 'andromeda-widget-preview-details', width: size * s}));
         details.add_child(label(singleLineText(definition.title), 'andromeda-widget-preview-title', {x_align: Clutter.ActorAlign.CENTER}));
-        this._sizeLabel = label(`${w} × ${h}`, 'andromeda-widget-detail', {x_align: Clutter.ActorAlign.CENTER});
+        this._sizeLabel = label(`${w} × ${h}`, 'andromeda-widget-detail andromeda-widget-picker-gray', {x_align: Clutter.ActorAlign.CENTER});
         details.add_child(this._sizeLabel);
-        const description = label(definition.description ?? '', 'andromeda-widget-description', {
+        const description = label(definition.description ?? '', 'andromeda-widget-description andromeda-widget-picker-gray', {
             width: Math.max(1, size - 8) * s, x_align: Clutter.ActorAlign.CENTER});
         // No ellipsis: the scrolled grid allocates minimum heights, and an ellipsizing label's
         // minimum is one line.
@@ -760,7 +768,8 @@ class WidgetPicker extends WidgetSurface {
             }
             const names = accessible(vertical({y_align: Clutter.ActorAlign.CENTER}));
             names.add_child(label(app === 'Featured' ? app : singleLineText(definition.app), 'andromeda-widget-app-title'));
-            names.add_child(label(`${widgets.length} ${widgets.length === 1 ? 'widget' : 'widgets'}`, 'andromeda-widget-app-subtitle'));
+            names.add_child(label(`${widgets.length} ${widgets.length === 1 ? 'widget' : 'widgets'}`,
+                'andromeda-widget-app-subtitle andromeda-widget-picker-gray'));
             content.add_child(names);
             const row = new St.Button({style_class: 'andromeda-widget-app-row', child: content,
                 can_focus: true, x_expand: true});
@@ -796,7 +805,7 @@ class WidgetPicker extends WidgetSurface {
                 child: new St.Icon({icon_name: 'list-add-symbolic', icon_size: 28})}));
             const installNames = accessible(vertical({y_align: Clutter.ActorAlign.CENTER}));
             installNames.add_child(label('Install widget', 'andromeda-widget-app-title'));
-            installNames.add_child(label('From a file or folder', 'andromeda-widget-app-subtitle'));
+            installNames.add_child(label('From a file or folder', 'andromeda-widget-app-subtitle andromeda-widget-picker-gray'));
             installContent.add_child(installNames);
             const install = new St.Button({style_class: 'andromeda-widget-app-row', child: installContent, can_focus: true});
             install.connectObject('clicked', () => this.selectApp(INSTALL), this);
@@ -906,7 +915,7 @@ class WidgetPicker extends WidgetSurface {
             }
         }
         if (!widgets.length) {
-            this._emptyPreview = label('No widgets found', 'andromeda-widget-detail');
+            this._emptyPreview = label('No widgets found', 'andromeda-widget-detail andromeda-widget-picker-gray');
             this.grid.add_child(this._emptyPreview);
         }
         this.right.vadjustment.value = 0;
