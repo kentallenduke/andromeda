@@ -19,6 +19,11 @@ preferences.
   <img src="docs/screenshots/desktop-light.webp" alt="The Andromeda desktop: the Up next widget on the left, Computer, Home, Documents and Andromeda Settings on the right, the top bar above and the taskbar below, all tinted violet to match the Prism &amp; Ember wallpaper">
 </picture>
 
+<p align="center">
+  <a href="https://kentallenduke.github.io/andromeda/#tour"><img src="docs/screenshots/promo-poster.webp" alt="Video tour: Glint asks Gemini about a photo of the Andromeda galaxy, right on the desktop" width="880"></a><br>
+  <a href="https://kentallenduke.github.io/andromeda/#tour"><b>▶ Watch the 70-second tour</b></a>
+</p>
+
 > [!NOTE]
 > **Early release (v1.0 beta).** Andromeda has been tested only on Fedora 45 and GNOME 51, on my own
 > laptop and desktop. It patches GNOME Shell internals, so expect rough edges, and expect each
