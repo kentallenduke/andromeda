@@ -671,7 +671,7 @@ class DesktopItem extends St.Widget {
 
     secondaryClick(target, position = null) {
         if (!this.folder && !this._content.showThumbnailMenu?.(target))
-            this.feature.itemMenu(this, position);
+            this.feature.itemMenu(this, position, this, null, target);
     }
 
     surfaceClick(button, count, state, position) {
@@ -2510,6 +2510,7 @@ export class DesktopFeature {
                 desktopSnackbar: text => { if (this._enabled) this._showSnackbar(text); },
                 trashFile: uri => this._trashWidgetFile(uri),
                 noteStore: ['note', 'note-collection', 'note-capture', 'up-next'].includes(item.kind) ? this._store : null, noteItem: item,
+                deleteNote: id => this.run(() => this._deleteNote(id)),
                 searchFiles: () => this._extension._features.get('app-drawer')?.openWithQuery(''),
                 openSound: () => this._extension._features.get('quick-settings')?.openSound(),
                 saveConfig: config => {
@@ -2891,6 +2892,10 @@ export class DesktopFeature {
             this._actors.delete(item);
         }
         this._store.changed();
+        this._layoutChanged();
+    }
+
+    _layoutChanged() {
         desktopChanged();
         for (const dialog of this._dialogs ?? [])
             dialog._queueRefresh?.();
@@ -3236,7 +3241,7 @@ export class DesktopFeature {
         return menu;
     }
 
-    itemMenu(actor, position = null, source = actor, actions = null) {
+    itemMenu(actor, position = null, source = actor, actions = null, target = null) {
         this._closeFolder(false);
         if (actions || !this._selected.has(actor.item))
             this.select(actor.item);
@@ -3248,6 +3253,11 @@ export class DesktopFeature {
             icon instanceof Gio.Icon ? icon :
                 new Gio.FileIcon({file: Gio.File.new_for_path(`${this._extension.path}/icons/andromeda-${icon}-symbolic.svg`)}),
             () => this.run(callback)), index);
+        if (item.kind === 'note-collection') {
+            const id = actor._content.noteIdAt(target);
+            if (id !== null)
+                add('Delete note', 'trash', () => this._deleteNote(id));
+        }
         const selected = [...this._selected].filter(value => value.type !== 'drive');
         const shareable = value => value.type === 'file' && !this._isShortcut(value) && this.directory.is_native() &&
             this._files.get(value.name)?.get_file_type() === Gio.FileType.REGULAR;
@@ -3420,6 +3430,10 @@ export class DesktopFeature {
                         add('Rename', 'rename', () => {
                             menu.close({animate: false});
                             actor._content.beginRenaming();
+                        });
+                        add('Delete note', 'trash', () => {
+                            if (this._store.items.includes(item) && !item.config.locked)
+                                this._deleteNote(item.config.noteId);
                         });
                     }
                 }
@@ -4131,7 +4145,7 @@ export class DesktopFeature {
     }
 
     _dismissSnackbar() {
-        this._undo = null;
+        this._commitRemoval(this._undo);
         const snackbar = this._snackbar;
         this._snackbar = null;
         snackbar?.destroy();
@@ -4156,18 +4170,25 @@ export class DesktopFeature {
         this._showSnackbar('Item removed', removal);
     }
 
+    _commitRemoval(removal) {
+        if (this._undo !== removal)
+            return;
+        this._undo = null;
+        if (removal?.takenNote)
+            this._store.discardNote(removal.takenNote);
+    }
+
     _showSnackbar(text, removal = null) {
         const g = this._geometry();
-        if (!this._enabled || !g?.area)
+        if (!this._enabled || !g?.area) {
+            this._commitRemoval(removal);
             return;
+        }
         this._snackbar?.destroy();
         const snackbar = new DesktopSnackbar(text, removal ? () => {
             // Validate and consume synchronously, before the widget's dismissal callback.
             this._undoRemoval(removal).catch(error => this._error(error));
-        } : null, () => {
-            if (this._undo === removal)
-                this._undo = null;
-        });
+        } : null, () => this._commitRemoval(removal), {trackFullscreen: true});
         this._snackbar = snackbar;
         this._snackbarGeometry = JSON.stringify([g.monitor, g.area, g.scale]);
         snackbar.connectObject('destroy', () => {
@@ -4175,6 +4196,25 @@ export class DesktopFeature {
                 this._snackbar = null;
         }, this);
         snackbar.open(g.area, g.scale);
+    }
+
+    _deleteNote(id) {
+        if (!this._enabled || !this._store.notes.get(id))
+            return;
+        const removal = this._beginRemoval();
+        for (const item of this._store.noteWidgets(id)) {
+            this._actors.get(item)?._content.endEditing();
+            removal.items.push({snapshot: JSON.parse(JSON.stringify(item)), index: removal.order.get(item)});
+            this._animateItemRemove(item);
+        }
+        const takenNote = this._store.takeNote(id);
+        removal.takenNote = takenNote;
+        // Persist the deletion so startup can prune the PNG after an abrupt exit.
+        if (takenNote.note.image)
+            this._store.flush();
+        this.select(null);
+        this._layoutChanged();
+        this._showSnackbar('Note deleted', removal);
     }
 
     async _trashWidgetFile(uri) {
@@ -4213,6 +4253,17 @@ export class DesktopFeature {
             return;
         this._undo = null;
         this._snackbar?.dismiss();
+        const {takenNote} = removal;
+        if (takenNote) {
+            for (const {snapshot, index} of removal.items)
+                this._store.items.splice(index, 0, snapshot);
+            this._store.restoreNote(takenNote);
+            // Persist the restored reference before a new Shell can prune its PNG.
+            if (takenNote.note.image)
+                this._store.flush();
+            this._layoutChanged();
+            return;
+        }
         const held = this._restoringFiles ??= new Set();
         const failed = new Set();
         for (const path of removal.files)

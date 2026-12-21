@@ -65,7 +65,7 @@ Pages, using the board's text exactly. Counter text at the top of the numbered p
 | Row | Passes when | Otherwise |
 |---|---|---|
 | GNOME version | Major 51: `GNOME 51`, `Supported` | Major 50: caution, `GNOME 50`, `Works, but Andromeda is built and tested mainly for GNOME 51` Anything else: **error**, `GNOME <n>`, `Needs GNOME 50 or 51` |
-| Linux distribution, from `/etc/os-release` | `ID=fedora` and `VERSION_ID=45`: `<NAME> <VERSION_ID>`, `Tested` | `ID=ubuntu`: caution, `Ubuntu isn't fully supported`. Anything else: caution, `This distribution hasn't been tested`. Title from `NAME` and `VERSION_ID`. A missing or unreadable file counts as anything else, titled `Unknown distribution` |
+| Linux distribution, from `/etc/os-release` | `ID=fedora` and `VERSION_ID=45`: `<NAME> <VERSION_ID>`, `Fully supported`. `ID=ubuntu`, `cachyos` or `arch`, or the layered atomic Fedora RPM: `Works. Fedora 45 gets the most testing` (Rev 23) | Anything else: caution, `This distribution hasn't been tested`. Title from `NAME` and `VERSION_ID`. A missing or unreadable file counts as anything else, titled `Unknown distribution` |
 | Required packages | Typelibs `Gtk-4.0` and `Adw-1`; programs `python3`, `pkexec`, `dconf`: `GTK 4, Libadwaita, Python 3, Polkit and dconf are installed` | **Error**: `Missing: <names>` |
 | Magic Pointer | Native Chromium browser: `Uses <browser name>`. Otherwise, typelib `WebKit-6.0`, and not Ubuntu: `Works best with a Chromium browser` | Without either usable engine: caution, `Needs a Chromium browser or webkitgtk6.0` |
 | Boot animation | `ID=fedora`, and the program, directory and `two-step.so` as the helper's `plymouth_status` checks: `Plymouth is installed` | Not Fedora: caution, `Only available on Fedora`. Fedora without Plymouth: caution, `Needs plymouth` |
@@ -231,7 +231,7 @@ To do before claiming support, in order:
 
 ## CachyOS (assessed 2026-11-07 from the code and web sources, not run there)
 
-Arch-based and rolling, with GNOME an installer option; its GNOME ISO was dropped in 2024. It gets the "hasn't been tested" caution and no boot animation, as any other distribution. Should work: session mode is plain `user`, the helper's paths and the typelib check include `/usr/lib`, and nothing suggests the AppArmor problem Ubuntu has, though that's unconfirmed. Known problems:
+Arch-based and rolling, with GNOME an installer option; its GNOME ISO was dropped in 2024. Rev 23: the distribution row says it works; it still gets no boot animation. Should work: session mode is plain `user`, the helper's paths and the typelib check include `/usr/lib`, and nothing suggests the AppArmor problem Ubuntu has, though that's unconfirmed. Known problems:
 - **Login screen, fixed in the helper (user decision 2026-11-07).** The Arch wiki says the `gdm` dconf profile isn't shipped there and must be created by hand, so the greeter would never have read our settings. The helper now creates it if it's missing. See spec 09. Unconfirmed on a real Arch install.
 - **Rolling GNOME** will reach 52 ahead of `shell-version`, so the extension stops loading until it's listed.
 - Packages: `webkitgtk-6.0` and the others have Arch names, and only an RPM is built. The uninstall hint says `dnf`.
@@ -1598,3 +1598,17 @@ an orange Mira. She sits on `bg`, never on `mid` or `hi`.
   have; her page shows the empty shortcut.
 - A policy that locks `addon-voice` while Applying runs leaves Mira off and setup finished; nothing reports it.
   Not changed here; for the coordinator.
+
+## Rev 23: the distribution row names the systems that work (user, 2026-12-20)
+
+The user: Fedora is fully supported and the most tested; it also works on Ubuntu, CachyOS, Arch and Silverblue (README and
+FAQ say the same since 2026-12-20). The distribution row in `lib/compatibility.js` (and its copy in `tools/andromeda-test/`):
+- `ID=fedora`, `VERSION_ID=45`, not atomic: ok, `Fully supported` (was `Tested`).
+- `ID=ubuntu`, `cachyos` or `arch` (not atomic), or the layered atomic Fedora RPM: ok, `Works. Fedora 45 gets the most testing`
+  (was a caution: `Ubuntu isn't fully supported`, `This distribution hasn't been tested`, `Atomic Fedora support is in
+  testing and hasn't been verified yet`).
+- Atomic without the layered RPM and every other distribution: unchanged cautions.
+Ubuntu 26.04 still fails the GNOME row (GNOME 50). Nothing reads the row's state; other rows still list what each system lacks.
+- The layered case needs `ID=fedora`: a layered install with an unreadable `/etc/os-release` keeps the untested caution.
+- Known limit: the setup preview in `tools/andromeda-test/` has no layered-RPM check, so on layered Silverblue the preview
+  (nested test shells only, never a user's setup) still shows the atomic caution.

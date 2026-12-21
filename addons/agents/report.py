@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Report Claude Code and Codex hook events to Andromeda's GNOME Shell extension."""
+"""Report Claude Code, Codex and Antigravity hook events to Andromeda's GNOME Shell extension."""
 
 import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
+from pathlib import PurePath
 
-AGENTS = ('claude', 'codex')
+DEFAULT_AGENTS = ('claude', 'codex')
+AGENTS = (*DEFAULT_AGENTS, 'agy')
 EVENTS = frozenset((
     'SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'Notification',
     'PostToolUse', 'Stop', 'StopFailure', 'Interrupt', 'SessionEnd',
@@ -18,6 +21,7 @@ SAFE_SESSION_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 # Closing emphasis, quotes and brackets may follow the mark. A backtick may not: `colou?r?` is code.
 QUESTION_RE = re.compile('[?\uff1f\u061f][\\s*_~"\'\u2019\u201d\u00bb)\\]]*$')
 MAX_STDIN = 1024 * 1024
+MAX_TRANSCRIPT_BYTES = 256 * 1024
 MAX_REPORT_BYTES = 8192
 MAX_FIELD_CHARS = 200
 MAX_CWD_CHARS = 1024
@@ -77,38 +81,60 @@ def _read_stat(proc_root, pid):
     return comm, ppid, tty_nr, start
 
 
-def _agent_from_proc(proc_root, pid, comm):
-    if comm in AGENTS:
-        return comm
+def _agent_from_proc(proc_root, pid, comm, allowed):
+    if comm in allowed and comm != 'agy':
+        return comm, ()
     try:
         with open(os.path.join(proc_root, str(pid), 'cmdline'), 'rb') as stream:
             raw = stream.read(4096)
     except OSError:
-        return None
-    parts = [part.decode('utf-8', errors='replace') for part in raw.split(b'\0') if part]
-    if not parts:
-        return None
-    first = os.path.basename(parts[0])
-    if first in AGENTS:
-        return first
-    if first in ('node', 'nodejs', 'bun', 'deno'):
-        for arg in parts[1:]:
-            if arg.startswith('-'):
+        raw = b''
+    argv0, *args = raw.decode('utf-8', errors='replace').split('\0')
+    first = os.path.basename(argv0)
+    name = comm if comm in allowed else first
+    if name in allowed:
+        return name, args
+    if 'agy' not in allowed and first in ('node', 'nodejs', 'bun', 'deno'):
+        for arg in args:
+            if not arg or arg.startswith('-'):
                 continue
             name = os.path.basename(arg)
-            if name in AGENTS:
-                return name
+            if name in allowed:
+                return name, ()
             break
     return None
 
 
+AGY_PRINT_FLAGS = frozenset(('p', 'print', 'prompt'))
+AGY_INTERACTIVE_FLAGS = frozenset(('i', 'prompt-interactive'))
+
+
+def _agy_print_mode(args):
+    """Whether agy runs one prompt and exits (`-p`, `--print`, `--prompt`, also `-print` and `=value`)."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg == '--':
+            break
+        if not arg.startswith('-'):
+            continue
+        name, has_value, _ = arg.lstrip('-').partition('=')
+        if name in AGY_PRINT_FLAGS:
+            return True
+        # The prompt after -i is text, even when it reads like a flag.
+        skip = name in AGY_INTERACTIVE_FLAGS and not has_value
+    return False
+
+
 def find_agent_process(proc_root, wanted=None):
-    """Walk ancestors from /proc/self/stat to find the nearest claude or codex process."""
+    """Find the nearest matching ancestor. Only an explicit agy hook looks for agy."""
     self_stat = _read_stat(proc_root, 'self')
     if self_stat is None:
         return None
     _, pid, _, at = self_stat
-    allowed = {wanted} if wanted in AGENTS else set(AGENTS)
+    allowed = (wanted,) if wanted in AGENTS else DEFAULT_AGENTS
     seen = set()
     agent = None
     agent_pid = 0
@@ -125,9 +151,11 @@ def find_agent_process(proc_root, wanted=None):
             break
         comm, ppid, tty_nr, start = stat
         if agent is None:
-            matched = _agent_from_proc(proc_root, pid, comm)
-            if matched in allowed:
-                agent = matched
+            match = _agent_from_proc(proc_root, pid, comm, allowed)
+            if match is not None:
+                agent, args = match
+                if agent == 'agy' and _agy_print_mode(args):
+                    return None
                 agent_pid = pid
                 agent_start = start
                 agent_tty = tty_nr
@@ -191,8 +219,65 @@ def _asks(text):
     return isinstance(text, str) and QUESTION_RE.search(text[-200:]) is not None
 
 
+def _agy_event(data):
+    event = data.get('hookEventName')
+    if event == 'SessionStart':
+        return event
+    if event == 'PreInvocation':
+        invocation = data.get('invocationNum')
+        return 'UserPromptSubmit' if invocation == 0 and invocation is not False else None
+    if event != 'Stop':
+        return None
+    reason = data.get('terminationReason')
+    if reason == 'USER_CANCELED':
+        return 'Interrupt'
+    if reason in ('ERROR', 'MAX_INVOCATIONS', 'MAX_FORCED_INVOCATIONS', 'MAX_TOKEN_BUDGET_EXCEEDED'):
+        return 'StopFailure'
+    return 'Stop'
+
+
+def _agy_last_reply(path):
+    home = os.environ.get('HOME', '')
+    if not os.path.isabs(home) or not isinstance(path, str) or not path.endswith('.jsonl'):
+        return None
+    root = PurePath(home) / '.gemini'
+    try:
+        parts = PurePath(path).relative_to(root).parts
+        if '..' in parts:
+            return None
+        # Open each directory without following symlinks. NONBLOCK also lets us reject a FIFO without waiting.
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+        directory = os.open(root, flags)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            stream.seek(max(0, info.st_size - MAX_TRANSCRIPT_BYTES))
+            tail = stream.read(MAX_TRANSCRIPT_BYTES)
+    except (OSError, ValueError):
+        return None
+    for line in reversed(tail.split(b'\n')):
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (isinstance(entry, dict) and entry.get('source') == 'MODEL' and
+                entry.get('type') == 'PLANNER_RESPONSE' and isinstance(entry.get('content'), str)):
+            return entry['content']
+    return None
+
+
 def _build_payload(data, agent, pid, start, ancestors, at):
-    event = data.get('hook_event_name')
+    agy = agent == 'agy'
+    event = _agy_event(data) if agy else data.get('hook_event_name')
     if not isinstance(event, str) or event not in EVENTS:
         return None
     if event == 'Notification':
@@ -202,7 +287,7 @@ def _build_payload(data, agent, pid, start, ancestors, at):
     if data.get('agent_id') and event != 'PermissionRequest':
         return None
 
-    session = data.get('session_id')
+    session = data.get('conversationId' if agy else 'session_id')
     cwd = data.get('cwd')
     if not isinstance(session, str) or not session.strip():
         return None
@@ -210,11 +295,17 @@ def _build_payload(data, agent, pid, start, ancestors, at):
         return None
 
     # A Notification's own 'title' is a heading such as "Permission needed", not the session's name.
-    raw_title = data.get('session_title')
+    raw_title = None if agy else data.get('session_title')
     title = raw_title.strip()[:MAX_FIELD_CHARS] if isinstance(raw_title, str) and raw_title.strip() else None
 
-    background = bool(data.get('background_tasks')) if event == 'Stop' else False
-    question = event == 'Stop' and _asks(data.get('last_assistant_message'))
+    background = question = False
+    if event == 'Stop':
+        if agy:
+            background = data.get('fullyIdle') is False
+            question = _asks(_agy_last_reply(data.get('transcriptPath')))
+        else:
+            background = bool(data.get('background_tasks'))
+            question = _asks(data.get('last_assistant_message'))
     payload = {
         'v': 1,
         'agent': agent,
@@ -260,7 +351,13 @@ def _run():
     if built is None:
         return
     event, session, payload_json = built
-    _update_waiting_marker(session, event in ('PermissionRequest', 'Notification'))
+    if agent == 'agy':
+        if os.fork():
+            return
+        # The CLI can finish reading the hook's pipes as soon as the parent exits.
+        os.closerange(0, 3)
+    else:
+        _update_waiting_marker(session, event in ('PermissionRequest', 'Notification'))
 
     subprocess.run(
         [

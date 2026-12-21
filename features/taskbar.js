@@ -26,6 +26,7 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import {registerShader} from '../lib/shaderEffect.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {appIcon} from '../lib/appIconOverrides.js';
+import {ATTENTION_FILL_DURATION, HOP_SEQUENCE, JUMP_SEQUENCE, attentionHopOffset, attentionJumpOffset} from '../lib/attentionMotion.js';
 import {currentApp, watchAppIdentity} from '../lib/appIdentity.js';
 import {wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
@@ -825,6 +826,40 @@ export class TaskbarAppMenu extends AppMenu {
     }
 }
 
+const TaskbarTitleFrame = GObject.registerClass(
+class TaskbarTitleFrame extends St.Widget {
+    _init(button, row) {
+        super._init({y_expand: true});
+        this._button = button;
+        this._row = row;
+        this._fill = new St.Widget({style_class: 'andromeda-taskbar-attention-fill', visible: false});
+        this.add_accessible_state(Atk.StateType.HORIZONTAL);
+        Shell.util_set_hidden_from_pick(this._fill, true);
+        this.add_child(this._fill);
+        this.add_child(row);
+    }
+
+    vfunc_get_preferred_width(forHeight) {
+        return this._row.get_preferred_width(forHeight);
+    }
+
+    vfunc_get_preferred_height(forWidth) {
+        return this._row.get_preferred_height(forWidth);
+    }
+
+    vfunc_allocate(box) {
+        this.set_allocation(box);
+        this._row.allocate(new Clutter.ActorBox({x1: 0, y1: 0, x2: box.get_width(), y2: box.get_height()}));
+        if (this._fill.visible) {
+            // StButton allocates its child inside the padding. The fill covers
+            // the button's whole box without contributing to its preferred size.
+            const button = this._button.allocation;
+            this._fill.allocate(new Clutter.ActorBox({x1: -box.x1, y1: -box.y1,
+                x2: button.get_width() - box.x1, y2: button.get_height() - box.y1}));
+        }
+    }
+});
+
 const TaskbarAppButton = GObject.registerClass(
 class TaskbarAppButton extends St.Button {
     _init(bar, app, inOverflow = false, window = null) {
@@ -846,6 +881,7 @@ class TaskbarAppButton extends St.Button {
         this._runningState = null;
         this._bounceTimeline = null;
         this._hopTimeline = null;
+        this._attentionTimeline = null;
         this._launchRing = null;
         this._launchLine = null;
         this._launchLineTimeline = null;
@@ -933,6 +969,9 @@ class TaskbarAppButton extends St.Button {
             width: iconSize, height: iconSize});
         this._launchVisual.set_pivot_point(0.5, 0.5);
         this._launchVisual.add_child(this._iconPlate);
+        if (!window)
+            this._attentionFill = addAttentionHalo(this, this._launchVisual, sizes.iconPlate,
+                inOverflow ? {x: 0, y: 0} : bar._plateOffset);
         content.add_child(this._launchVisual);
         // BinLayout centers children that don't expand; y_expand lets END apply.
         this._indicator = new St.Widget({style_class: 'andromeda-taskbar-indicator',
@@ -948,11 +987,13 @@ class TaskbarAppButton extends St.Button {
         if (window) {
             // Give the icon stack the full button height so its END-aligned
             // indicator sits below the plate, as it does in an icon-only button.
-            const row = new St.BoxLayout({style_class: 'andromeda-taskbar-window-content', y_expand: true,
+            const row = this._titleRow = new St.BoxLayout({style_class: 'andromeda-taskbar-window-content', x_expand: true, y_expand: true,
                 style: `spacing: ${sizes.windowTitle.gap}px;`});
             row.add_accessible_state(Atk.StateType.HORIZONTAL);
             row.add_child(content);
-            this.set_child(row);
+            const frame = new TaskbarTitleFrame(this, row);
+            this._attentionFill = frame._fill;
+            this.set_child(frame);
         } else {
             this.set_child(content);
         }
@@ -972,6 +1013,7 @@ class TaskbarAppButton extends St.Button {
                 bar.feature.queueIconGeometry();
             if (this.mapped)
                 return;
+            stopAttentionHop(this);
             this._stopLaunchHop();
             this._stopNotificationGlow();
             if (this._bounceTimeline || this._indicator.get_transition('scale-x'))
@@ -995,6 +1037,7 @@ class TaskbarAppButton extends St.Button {
         this._draggable.connectObject('drag-begin', () => {
             // Shell reads the source plate's transformed bounds after this signal.
             this._dragStartScale = this._iconPlate.scale_x;
+            stopAttentionHop(this);
             this._stopLaunchHop(false);
             resetPressSquish();
             this.remove_transition('opacity');
@@ -1028,6 +1071,8 @@ class TaskbarAppButton extends St.Button {
             bar.feature._launchLineButtons.delete(this);
             stopMotionTimeline(this._launchLineTimeline, this);
             this._stopBounce();
+            stopMotionTimeline(this._attentionTimeline, this);
+            this._attentionTimeline = null;
             stopMotionTimeline(this._hopTimeline, this);
             this._hopTimeline = null;
             this._stopDragSpring?.();
@@ -1333,6 +1378,7 @@ class TaskbarAppButton extends St.Button {
         const settings = St.Settings.get();
         if (!this.mapped || !settings.enable_animations || settings.reducedMotion === St.ReducedMotion.REDUCE)
             return;
+        stopAttentionHop(this);
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const minimized = this._runningState === 'minimized';
         const edgeSign = this._side && this._bar._edgeName === 'left' ? -1 : 1;
@@ -1386,6 +1432,7 @@ class TaskbarAppButton extends St.Button {
     }
 
     _playLaunchHop(kind, fromPress) {
+        stopAttentionHop(this);
         const axis = this._side ? 'translation_x' : 'translation_y';
         const translation = (this._hopTimeline ? this._launchVisual : this._icon)[axis];
         const scale = this._iconPlate.scale_x;
@@ -1476,6 +1523,13 @@ class TaskbarAppButton extends St.Button {
         const {feature} = this._bar;
         if (!feature.interactive || this._dragging)
             return;
+        const waiting = button === Clutter.BUTTON_PRIMARY ? feature.attentionWindow(this.app) : null;
+        if (waiting) {
+            feature.activateAttentionWindow(waiting);
+            if (this._inOverflow)
+                this._bar._overflowMenu.close();
+            return;
+        }
         const previews = feature._previews;
         const windows = appWindows(this.app, global.workspace_manager.get_active_workspace());
         const multiWindow = button === Clutter.BUTTON_PRIMARY && windows.length > 1;
@@ -1576,7 +1630,7 @@ class TaskbarWindowButton extends TaskbarAppButton {
             x_expand: true, y_align: Clutter.ActorAlign.CENTER, min_width: 0});
         this._titleLabel.clutter_text.single_line_mode = true;
         this._titleLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this.get_child().add_child(this._titleLabel);
+        this._titleRow.add_child(this._titleLabel);
         this.syncTitle();
         const {feature} = bar;
         this._titleLabel.clutter_text.connectObject('resource-scale-changed', () => bar._queueOverflow(true), this);
@@ -1601,7 +1655,7 @@ class TaskbarWindowButton extends TaskbarAppButton {
 
     get _restLength() {
         this.ensure_style();
-        this.get_child().ensure_style();
+        this._titleRow.ensure_style();
         this._titleLabel.ensure_style();
         this._slot.ensure_style();
         return this.get_preferred_width(-1)[1] + this._slot.get_theme_node().get_horizontal_padding();
@@ -1704,6 +1758,7 @@ class TaskbarOverflowButton extends St.Button {
         this._colorIdle = 0;
         this._minis = [];
         this._hopTimeline = null;
+        this._attentionTimeline = null;
         this._launchRing = null;
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const iconBox = this._sizes.overflow.iconBox * scale;
@@ -1714,9 +1769,19 @@ class TaskbarOverflowButton extends St.Button {
         this._stack.add_accessible_state(bar._orientation);
         this._stack.set_pivot_point(0.5, 0.5);
         this._launchVisual = this._stack;
-        const content = this._launchContent = new St.Widget({layout_manager: new Clutter.BinLayout()});
+        this._attentionFill = addAttentionHalo(this, this._stack, sizes.overflow.iconBox, {x: 0, y: 0});
+        const content = this._launchContent = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
         content.add_accessible_state(bar._orientation);
         content.add_child(this._stack);
+        const offset = sizes.indicator.offset * scale;
+        this._attentionLine = new St.Widget({style_class: 'andromeda-taskbar-indicator',
+            visible: false, x_expand: bar._side, y_expand: !bar._side,
+            x_align: !bar._side ? Clutter.ActorAlign.CENTER
+                : bar._edgeName === 'left' ? Clutter.ActorAlign.START : Clutter.ActorAlign.END,
+            y_align: bar._side ? Clutter.ActorAlign.CENTER : Clutter.ActorAlign.END,
+            translation_x: bar._side ? (bar._edgeName === 'left' ? -offset : offset) : 0,
+            translation_y: bar._side ? 0 : offset});
+        content.add_child(this._attentionLine);
         this.set_child(content);
         this._dot = new St.DrawingArea({width: iconBox, height: iconBox});
         this._dot.add_accessible_state(bar._orientation);
@@ -1735,13 +1800,17 @@ class TaskbarOverflowButton extends St.Button {
         this.connectObject('notify::mapped', () => {
             if (bar.feature._launchFeedback.size)
                 bar.feature.queueIconGeometry();
-            if (!this.mapped)
+            if (!this.mapped) {
+                stopAttentionHop(this);
                 this._stopLaunchHop();
+            }
         }, this);
         St.Settings.get().connectObject('notify::enable-animations', () => this._syncMotion(),
             'notify::reduced-motion', () => this._syncMotion(), this);
         this.connect('destroy', () => {
             bar.feature._launchRingButtons.delete(this);
+            stopMotionTimeline(this._attentionTimeline, this);
+            this._attentionTimeline = null;
             stopMotionTimeline(this._hopTimeline, this);
             this._hopTimeline = null;
             this._stopTimeline();
@@ -1755,6 +1824,7 @@ class TaskbarOverflowButton extends St.Button {
     }
 
     _playLaunchHop(kind) {
+        stopAttentionHop(this);
         const {x, y} = this._bar._plateOffset;
         const translation = this._bar._side ? this._stack.translation_x - x : this._stack.translation_y - y;
         stopMotionTimeline(this._hopTimeline, this);
@@ -1963,6 +2033,82 @@ function springPressScale(target, from, size, clockActor = target) {
 function launchAnimationsEnabled() {
     const settings = St.Settings.get();
     return settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+}
+
+function addAttentionHalo(button, visual, visualSize, {x, y}) {
+    const {appButton} = button._sizes;
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const inset = Math.round((visualSize - appButton) * scale / 2);
+    const size = Math.round(appButton * scale);
+    // A fixed layer lets the circle extend past the plate's BinLayout.
+    const layer = new Clutter.Actor({layout_manager: new Clutter.FixedLayout(), width: 0, height: 0,
+        x_expand: true, y_expand: true});
+    const fill = new St.Widget({style_class: 'andromeda-taskbar-attention-halo', visible: false,
+        x: inset + x, y: inset + y, width: size, height: size});
+    layer.add_accessible_state(button._bar._orientation);
+    layer.add_child(fill);
+    Shell.util_set_hidden_from_pick(layer, true);
+    Shell.util_set_hidden_from_pick(fill, true);
+    visual.insert_child_below(layer, null);
+    return fill;
+}
+
+function setAttentionTravel(button, translation) {
+    const {_side, _edgeName, _overflow, _plateOffset} = button._bar;
+    const {x, y} = button === _overflow ? _plateOffset : {x: 0, y: 0};
+    const travel = _edgeName === 'left' ? translation : -translation;
+    button._launchVisual.set_translation(x + (_side ? travel : 0), y + (_side ? 0 : travel), 0);
+}
+
+function stopAttentionHop(button) {
+    if (!button._attentionTimeline)
+        return;
+    stopMotionTimeline(button._attentionTimeline, button);
+    button._attentionTimeline = null;
+    setAttentionTravel(button, 0);
+    button._attentionFill.opacity = 255;
+}
+
+function syncButtonAttention(button, needed, hop) {
+    const className = 'andromeda-taskbar-needs-attention';
+    const wasNeeded = button.has_style_class_name(className);
+    const fill = button._attentionFill;
+    if (needed !== wasNeeded) {
+        if (!needed)
+            stopAttentionHop(button);
+        button[needed ? 'add_style_class_name' : 'remove_style_class_name'](className);
+        button.get_accessible().set_description(needed ? 'Needs attention' : '');
+        fill.opacity = hop ? 0 : 255;
+        fill.visible = needed;
+        // A hold applied out of sight (fullscreen, stashed bar) still fades in with its first visible hop.
+        fill._seen = false;
+        if (button === button._bar._overflow)
+            button._attentionLine.visible = needed;
+    }
+    // The overview hides window_group and shows the bar over a fullscreen app.
+    const onScreen = button.mapped && (!button._bar._monitor.inFullscreen || !global.window_group.visible);
+    if (!hop) {
+        // An unseen fill stays clear while its first hop waits for the slide-in.
+        if (needed && !fill._seen)
+            fill.opacity = button._bar._attentionDeferred ? 0 : 255;
+        if (needed && onScreen && !button._bar._attentionDeferred)
+            fill._seen = true;
+        return;
+    }
+    const fade = !fill._seen;
+    fill._seen = true;
+    if (fade)
+        fill.opacity = 0;
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    button._attentionTimeline = motionTimeline(button, {duration: HOP_SEQUENCE, to: HOP_SEQUENCE,
+        update: elapsed => {
+            setAttentionTravel(button, Math.round(attentionHopOffset(elapsed, button._sizes.attentionHop) * scale));
+            if (fade && fill.opacity < 255)
+                fill.opacity = Math.round(255 * Math.min(elapsed / ATTENTION_FILL_DURATION, 1));
+        },
+        complete: () => stopAttentionHop(button),
+    }, button);
+    button._attentionTimeline.start();
 }
 
 function playLaunchHop(button, kind, fromPress, fromScale, translation, apply) {
@@ -3496,6 +3642,18 @@ class Taskbar extends St.Widget {
         this._orderedApps = [];
         this._pinnedIds = new Set();
         this._hiddenApps = [];
+        const queues = feature._attentionQueues.get(monitor) ?? {pending: new Set(), fullscreen: new Set()};
+        feature._attentionQueues.set(monitor, queues);
+        this._attentionPending = queues.pending;
+        this._attentionFullscreen = queues.fullscreen;
+        this._attentionHeld = false;
+        this._attentionDeferred = false;
+        this._attentionReplayId = 0;
+        this._attentionJump = null;
+        this._attentionJumpTimeline = null;
+        this._attentionMark = null;
+        this._attentionMarkTimeline = null;
+        this._attentionMarkShown = false;
         this._overflowButtons = new Map();
         this._windows = new Set();
         this.buttons = new Map();
@@ -3785,7 +3943,10 @@ class Taskbar extends St.Widget {
                         button._menu?.close({animate: false});
             }
         }, 'notify::mapped', () => {
-            if (!this.mapped) {
+            if (this.mapped) {
+                if (this._attentionPending.size)
+                    feature.queueApps();
+            } else {
                 this._finishAlignmentSlide();
                 this._queueFinishApps();
                 const phone = feature._extension._features.get('phone');
@@ -3804,6 +3965,7 @@ class Taskbar extends St.Widget {
                 this._phoneMotion.stop();
                 this._stopPhoneAlert();
                 this.syncShortcutNumbers();
+                this._syncAttention();
             }
         };
         St.Settings.get().connectObject('notify::enable-animations', syncAnimation,
@@ -3819,6 +3981,10 @@ class Taskbar extends St.Widget {
         }
         this.connect('destroy', () => {
             this._destroying = true;
+            if (this._attentionReplayId)
+                GLib.source_remove(this._attentionReplayId);
+            this._stopAttentionJump();
+            this._hideAttentionMark(false);
             unregisterGlassProvider(this._glass);
             this._finishAlignmentSlide();
             this._cancelPhoneAlertTimeout();
@@ -4666,6 +4832,10 @@ class Taskbar extends St.Widget {
         this._syncStacking(this);
         if (this._edge)
             this._syncStacking(this._edge);
+        if (this._attentionJump)
+            this._syncStacking(this._attentionJump.actor);
+        if (this._attentionMark)
+            this._syncStacking(this._attentionMark);
     }
 
     _syncStacking(actor) {
@@ -4817,6 +4987,8 @@ class Taskbar extends St.Widget {
         }
         if (this.feature._shortcutNumbersShown)
             this.syncShortcutNumbers();
+        // Retry requests after the new title and overflow slots have been shown.
+        this._syncAttention();
         this.feature.queueIconGeometry();
         return motion;
     }
@@ -4911,10 +5083,11 @@ class Taskbar extends St.Widget {
             const updateClip = () => {
                 const box = slot.allocation;
                 const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-                // The running indicator can bounce below the slot's bottom edge.
+                // Preserve the vertical travel while the slot clips its changing width.
                 const {offset, bounceOffset} = this._sizes.indicator;
+                const lift = Math.round(this._sizes.attentionHop * scale);
                 const height = box.get_height() + (offset + bounceOffset) * scale;
-                slot.set_clip(0, 0, Math.round(box.get_width()), Math.ceil(height));
+                slot.set_clip(0, -lift, Math.round(box.get_width()), Math.ceil(height) + lift);
             };
             slot.connectObject('notify::allocation', updateClip, button);
             updateClip();
@@ -5066,6 +5239,7 @@ class Taskbar extends St.Widget {
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
         this._syncOverflowGrid();
         this._overflowMenu.open();
+        this._syncAttention();
     }
 
     _syncOverflowGrid() {
@@ -5291,6 +5465,265 @@ class Taskbar extends St.Widget {
         this._hideId = 0;
     }
 
+    queueAttention(window) {
+        const requests = this._monitor.inFullscreen ? this._attentionFullscreen : this._attentionPending;
+        requests.add(window);
+        this._syncAttention();
+    }
+
+    _attentionTarget(window, forMotion = false) {
+        const app = this.feature._attentionApp(window);
+        const button = this.buttons.get(app?.get_id());
+        if (!button)
+            return null;
+        const own = this._windowButtons.get(window.get_stable_sequence());
+        if (forMotion && this._showTitles && !own)
+            return null;
+        if (button._overflowed)
+            return this._overflowSlot.get_parent() ? this._overflow : null;
+        if (own?._slot.visible && !own._titleHiding)
+            return own;
+        // A title on this desk may belong to a different window. Its plate can
+        // anchor the jump, but the waiting state belongs to the actual window.
+        return this._hidden ? this.windowIconTarget(button, window) : button;
+    }
+
+    _syncAttention() {
+        if (this._destroying || !Main.layoutManager.monitors[this.monitorIndex])
+            return;
+        const {feature} = this;
+        const waiting = feature._attentionWindows;
+        if (!waiting.size && !this._attentionHeld)
+            return;
+        this._attentionHeld = waiting.size > 0;
+        const pending = this._attentionPending;
+        const queued = this._attentionFullscreen;
+        for (const requests of [pending, queued]) {
+            for (const window of requests) {
+                if (!waiting.has(window))
+                    requests.delete(window);
+            }
+        }
+        const fullscreen = this._monitor.inFullscreen;
+        const active = feature.interactive && !feature.held && !feature._startupPending && !feature._endingSession;
+        const animated = launchAnimationsEnabled();
+        const canShowHops = animated && active && !fullscreen && !this._hidden;
+        // The fullscreen slide clips the bar; its 'completed' resyncs.
+        const slides = feature._extension._features.get('fullscreen-bar-slide');
+        if (!active)
+            pending.clear();
+        if (!animated || !active || fullscreen || !this._hidden ||
+            this._attentionJump && !waiting.has(this._attentionJump.window))
+            this._stopAttentionJump();
+        const hops = new Set();
+        const stashed = this._hidden && !this.visible;
+        this._attentionDeferred = false;
+        if (active && !fullscreen) {
+            // Coalesce fullscreen requests into one sequence, using the latest
+            // waiting window that still has a place on this bar.
+            const latest = [...queued].reverse().find(window => {
+                const target = this._attentionTarget(window, true);
+                return target && (stashed || !this._hidden && target.mapped);
+            });
+            if (latest) {
+                queued.clear();
+                pending.add(latest);
+                // Leaving fullscreen: the bar's slide-in registers after this
+                // handler, so look again once it has.
+                if (!this._attentionReplayId) {
+                    this._attentionReplayId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                        this._attentionReplayId = 0;
+                        this._syncAttention();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+            }
+            this._attentionDeferred = this._attentionReplayId > 0 || !!slides?.isTaskbarSlidingIn(this);
+            const skipMotion = pending.size > 0 && (!animated || this.menuOpen ||
+                (feature._previews.visible && feature._previews.button?._bar === this));
+            const focus = global.display.focus_window;
+            for (const window of pending) {
+                if (skipMotion || window === focus || window.find_root_ancestor() === focus) {
+                    pending.delete(window);
+                    continue;
+                }
+                const target = this._attentionTarget(window, true);
+                if (!target)
+                    continue;
+                if (target._attentionTimeline || target._bounceTimeline || target._hopTimeline || target._dragging) {
+                    pending.delete(window);
+                    continue;
+                }
+                if (this._hidden) {
+                    if (!stashed || this._attentionJump && this._attentionJump.target !== target)
+                        continue;
+                    const center = this._attentionCenter(target);
+                    if (center === null)
+                        continue;
+                    if (!this._attentionJump)
+                        this._startAttentionJump(window, target, center);
+                } else {
+                    if (!target.mapped || this._attentionDeferred)
+                        continue;
+                    hops.add(target);
+                }
+                pending.delete(window);
+            }
+        }
+        const buttons = [...this._allButtons(), ...this._removingButtons.values(), this._overflow];
+        for (const button of buttons) {
+            const needsAttention = button === this._overflow
+                ? this._hiddenApps.some(app => feature.attentionWindow(app))
+                : button._window ? waiting.has(button._window) : !!feature.attentionWindow(button.app);
+            if (!canShowHops)
+                stopAttentionHop(button);
+            syncButtonAttention(button, needsAttention, needsAttention && hops.has(button));
+        }
+        if (!active || fullscreen || !waiting.size) {
+            this._hideAttentionMark(false);
+        } else if (!this._hidden) {
+            this._hideAttentionMark(animated);
+        } else if (stashed && !this._attentionJump) {
+            for (const window of [...waiting].reverse()) {
+                const target = this._attentionTarget(window);
+                if (target && this._showAttentionMark(target, animated))
+                    return;
+            }
+            this._hideAttentionMark(false);
+        }
+    }
+
+    _attentionCenter(target) {
+        if (target === this._overflow)
+            target._slot = this._overflowSlot;
+        const box = this._iconBounds(target, true, false);
+        if (!box)
+            return null;
+        return Math.round(this._side ? box.y + box.height / 2 : box.x + box.width / 2);
+    }
+
+    _attentionEdgePosition(center, along, across) {
+        const {x, y, width, height} = this._monitor;
+        const lead = Math.round(center - along / 2);
+        if (!this._side)
+            return {x: lead, y: y + height - across, width: along, height: across};
+        return {x: this._edgeName === 'left' ? x : x + width - across, y: lead, width: across, height: along};
+    }
+
+    _startAttentionJump(window, target, center) {
+        const {feature} = this;
+        const app = feature._attentionApp(window);
+        this._hideAttentionMark(false);
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const size = Math.round(this._sizes.appButton * scale);
+        const peak = Math.round(16 * scale);
+        // The stationary clip keeps the jump on this monitor, including where
+        // the screen edge touches another monitor. Leave room for the shadow.
+        const shadow = Math.round(10 * scale);
+        const along = size + 2 * shadow;
+        const across = size + peak + shadow;
+        const actor = new St.Widget({name: 'andromeda-taskbar-attention-jump',
+            ...this._attentionEdgePosition(center, along, across), clip_to_allocation: true,
+            layout_manager: new Clutter.FixedLayout()});
+        actor.add_accessible_state(this._orientation);
+        if (wantsLightClass())
+            actor.add_style_class_name('andromeda-taskbar-light');
+        const left = this._edgeName === 'left';
+        const outside = left ? -size - shadow : across + shadow;
+        const icon = new St.Button({style_class: 'andromeda-taskbar-attention-icon',
+            x: this._side ? outside : shadow, y: this._side ? shadow : outside,
+            width: size, height: size, reactive: true, accessible_name: app.get_name(),
+            child: new IconPlate(app, this._sizes.iconPlate, {themable: true})});
+        icon.get_accessible().set_description('Needs attention');
+        actor.add_child(icon);
+        icon.connectObject('clicked', () => feature.activateAttentionWindow(feature.attentionWindow(app)), actor);
+        this._attentionJump = {actor, window, target};
+        Main.layoutManager.addChrome(actor, {trackFullscreen: true});
+        this._syncStacking(actor);
+        this._attentionJumpTimeline = motionTimeline(actor, {duration: JUMP_SEQUENCE, to: JUMP_SEQUENCE,
+            update: elapsed => {
+                const travel = Math.round(attentionJumpOffset(elapsed, size + peak + shadow));
+                icon[this._stashTranslation] = left ? travel : -travel;
+            },
+            complete: () => {
+                this._stopAttentionJump();
+                this._syncAttention();
+            },
+        }, this);
+        this._attentionJumpTimeline.start();
+    }
+
+    _stopAttentionJump() {
+        if (!this._attentionJump)
+            return;
+        stopMotionTimeline(this._attentionJumpTimeline, this);
+        this._attentionJumpTimeline = null;
+        const {actor} = this._attentionJump;
+        this._attentionJump = null;
+        actor.destroy();
+    }
+
+    _showAttentionMark(target, animate) {
+        const center = this._attentionCenter(target);
+        if (center === null)
+            return false;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const {length, thickness} = this._sizes.edgeMark;
+        const bounds = this._attentionEdgePosition(center, Math.round(length * scale), Math.round(thickness * scale));
+        if (!this._attentionMark) {
+            const mark = this._attentionMark = new St.Widget({...bounds, opacity: 0, reactive: false,
+                style_class: `andromeda-taskbar-attention-mark andromeda-taskbar-attention-mark-${this._edgeName}`});
+            mark.connect('destroy', () => {
+                this._stopAttentionMarkFade();
+                this._attentionMark = null;
+                this._attentionMarkShown = false;
+            });
+            if (wantsLightClass())
+                mark.add_style_class_name('andromeda-taskbar-light');
+            Main.layoutManager.addChrome(mark, {trackFullscreen: true});
+            this._syncStacking(mark);
+        } else {
+            this._attentionMark.set_position(bounds.x, bounds.y);
+        }
+        if (!animate) {
+            this._stopAttentionMarkFade();
+            this._attentionMark.opacity = 255;
+        } else if (!this._attentionMarkShown) {
+            this._fadeAttentionMark(255, 200);
+        }
+        this._attentionMarkShown = true;
+        return true;
+    }
+
+    _hideAttentionMark(animate) {
+        const mark = this._attentionMark;
+        if (!mark || (animate && !this._attentionMarkShown))
+            return;
+        this._attentionMarkShown = false;
+        if (animate)
+            this._fadeAttentionMark(0, 120, () => mark.destroy());
+        else
+            mark.destroy();
+    }
+
+    _fadeAttentionMark(to, duration, complete) {
+        this._stopAttentionMarkFade();
+        const mark = this._attentionMark;
+        this._attentionMarkTimeline = motionTimeline(mark, {duration, curve: STANDARD, from: mark.opacity, to,
+            update: opacity => { mark.opacity = Math.round(opacity); },
+            complete: () => {
+                this._stopAttentionMarkFade();
+                complete?.();
+            },
+        }, this);
+        this._attentionMarkTimeline.start();
+    }
+
+    _stopAttentionMarkFade() {
+        stopMotionTimeline(this._attentionMarkTimeline, this);
+        this._attentionMarkTimeline = null;
+    }
+
     syncVisibility() {
         if (this._destroying || this.feature._rebuilding ||
             !Main.layoutManager.monitors[this.monitorIndex])
@@ -5301,6 +5734,7 @@ class Taskbar extends St.Widget {
             this._cancelHide();
             this._setShown(false, !this.feature._startupPending && !this.feature.held);
             this._edge?.hide();
+            this._syncAttention();
             return;
         }
         if (this._alwaysShow) {
@@ -5400,11 +5834,13 @@ class Taskbar extends St.Widget {
                 animate = false;
             this._edge?.hide();
         }
+        this._syncAttention();
         const finish = () => {
             if (hidden) {
                 this.hide();
                 if (this._edge)
                     this._edge.visible = reveal;
+                this._syncAttention();
             } else {
                 if (this._strut) {
                     Main.layoutManager.untrackChrome(this);
@@ -6629,6 +7065,7 @@ export class TaskbarFeature {
         }, this);
         Main.layoutManager.addTopChrome(this._tooltip);
         this._previews = new TaskbarPreviews(() => this.syncVisibility());
+        this._enableAttention();
         this._enableNotificationDots();
         this._enableShortcutNumbers();
         this._enableLaunchFeedback();
@@ -6648,6 +7085,10 @@ export class TaskbarFeature {
         this._playerWindowsChanged = false;
         this._windowParents = new WindowParentWatch(window => {
             const hidden = isHiddenPlayerWindow(window);
+            if (hidden)
+                this._clearAttention(window);
+            else if (this._attentionWindows.has(window))
+                this._syncAttention();
             for (const bar of this._bars) {
                 if (hidden)
                     bar._untrackWindow(window);
@@ -6686,6 +7127,9 @@ export class TaskbarFeature {
             }
             this.queueIconGeometry();
             this.syncVisibility();
+            for (const bar of this._bars)
+                bar._syncAttention();
+            this._previews.syncAttention();
         },
         'workareas-changed', () => {
             this.queueApps();
@@ -6843,6 +7287,120 @@ export class TaskbarFeature {
             console.warn('Andromeda taskbar: no stock minimize handler found; keeping GNOME\'s minimize effect');
         }
         this._syncMinimizeEffect(this._settings.get_string('minimize-effect'));
+    }
+
+    _enableAttention() {
+        this._attentionWindows = new Set();
+        this._attentionApps = new Map();
+        this._attentionQueues = new WeakMap();
+        const request = (_display, window) => {
+            if (!this._attentionEnabled || !this._watchAttention(window))
+                return;
+            this._indexAttentionApps();
+            for (const bar of this._bars)
+                bar.queueAttention(window);
+            this._previews.syncAttention();
+            this.queueApps();
+        };
+        global.display.connectObject('window-demands-attention', request, 'window-marked-urgent', request,
+            'notify::focus-window', () => this._pruneAttention(), this);
+        this._settings.connectObject('changed::taskbar-attention', () => this._resetAttention(), this);
+        this._resetAttention();
+    }
+
+    _resetAttention() {
+        this._disconnectAttentionWindows();
+        this._attentionEnabled = this._settings.get_boolean('taskbar-attention');
+        if (this._attentionEnabled) {
+            for (const window of global.display.list_all_windows()) {
+                if (window.demands_attention || window.urgent)
+                    this._watchAttention(window);
+            }
+        }
+        for (const bar of this._bars) {
+            bar._attentionPending.clear();
+            bar._attentionFullscreen.clear();
+        }
+        this._syncAttention();
+    }
+
+    _watchAttention(window) {
+        const waiting = this._attentionWindows;
+        const focus = global.display.focus_window;
+        if (waiting.has(window) || window.skip_taskbar || isHiddenPlayerWindow(window) ||
+            window === focus || window.find_root_ancestor() === focus ||
+            ![Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG].includes(window.get_window_type()))
+            return false;
+        waiting.add(window);
+        const stateChanged = () => {
+            if (window.skip_taskbar || (!window.demands_attention && !window.urgent))
+                this._clearAttention(window);
+        };
+        window.connectObject('notify::demands-attention', stateChanged, 'notify::urgent', stateChanged,
+            'notify::skip-taskbar', stateChanged, 'unmanaged', () => this._clearAttention(window), waiting);
+        return true;
+    }
+
+    _pruneAttention() {
+        const focus = global.display.focus_window;
+        if (!focus)
+            return;
+        let changed = false;
+        for (const window of this._attentionWindows) {
+            if (window !== focus && window.find_root_ancestor() !== focus)
+                continue;
+            this._attentionWindows.delete(window);
+            window.disconnectObject(this._attentionWindows);
+            changed = true;
+        }
+        if (changed)
+            this._syncAttention();
+    }
+
+    _clearAttention(window) {
+        if (!this._attentionWindows.delete(window))
+            return;
+        window.disconnectObject(this._attentionWindows);
+        this._syncAttention();
+    }
+
+    _disconnectAttentionWindows() {
+        for (const window of this._attentionWindows)
+            window.disconnectObject(this._attentionWindows);
+        this._attentionWindows.clear();
+    }
+
+    _attentionApp(window) {
+        return getWindowApp(window.find_root_ancestor());
+    }
+
+    _indexAttentionApps() {
+        this._attentionApps.clear();
+        // Insertion order leaves the latest request as each app's click target.
+        for (const window of this._attentionWindows) {
+            const app = this._attentionApp(window);
+            if (app)
+                this._attentionApps.set(app.get_id(), window);
+        }
+    }
+
+    _syncAttention() {
+        this._indexAttentionApps();
+        for (const bar of this._bars)
+            bar._syncAttention();
+        this._previews.syncAttention();
+    }
+
+    attentionWindow(app) {
+        return this._attentionApps.get(app.get_id());
+    }
+
+    activateAttentionWindow(window) {
+        if (!this.interactive || !this._attentionWindows.has(window))
+            return;
+        this.hideTooltip();
+        Main.activateWindow(window);
+        Main.overview.hide();
     }
 
     _enableNotificationDots() {
@@ -7577,6 +8135,7 @@ export class TaskbarFeature {
         for (const bar of this._bars) {
             bar.syncShieldStacking();
             bar.setInteractive(interactive);
+            bar._syncAttention();
         }
         this._drawer()?.syncStacking();
         if (interactive)
@@ -7768,6 +8327,7 @@ export class TaskbarFeature {
         const actors = [...this._bars, this._tooltip, this._previews];
         for (const bar of this._bars) {
             actors.push(bar._menu?.actor, bar._phoneMenu?.actor, bar._overflowMenu?.actor);
+            actors.push(bar._attentionJump?.actor, bar._attentionMark);
             for (const button of bar._allButtons())
                 actors.push(button._menu?.actor);
         }
@@ -8652,6 +9212,8 @@ export class TaskbarFeature {
         }
         if (this._restoreLaunch)
             this.syncVisibility();
+        if (this._attentionWindows.size)
+            this._indexAttentionApps();
         for (const bar of this._bars)
             bar.sync(apps, favorites.length, rowFits?.get(bar.monitorIndex));
         this.queueIconGeometry();
@@ -9277,6 +9839,9 @@ export class TaskbarFeature {
         this._trashRequest = null;
         this._phoneOffSource?.destroy();
         this._phoneOffSource = null;
+        this._disconnectAttentionWindows();
+        this._attentionApps.clear();
+        this._attentionQueues = null;
         this._workspaceSwitcherInjection.clear();
         this._syncWorkspaceSwitcherMargins();
         this._workspaceSwitcherInjection = this._workspaceSwitcherStyles = null;

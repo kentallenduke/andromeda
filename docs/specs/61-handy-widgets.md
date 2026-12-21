@@ -457,3 +457,19 @@ missing), `features/clipboard.js` (watch API), `lib/audioDevice.js` + `features/
 filter), `stylesheet.css` (or the widget stylesheet the other local widgets use) and the picker only
 if a new group needs ordering. Item-menu entries ("Choose toggles…", "Edit countdown…") go next to
 "Reset ball" and "Call fly home" in `features/desktop.js` (around line 2146).
+
+## Rev 4 (2026-12-20): Volume mixer scrolls instead of "+N"
+
+User: the "+1" chip is odd; use a scrollbar, and the rows should be closer.
+- **Rows closer.** A full row (4 columns wide) is 64 dp: name line 20 dp on top (the 9 pt
+  `andromeda-widget-mixer-name`, vertically centered in it), then a 44 dp line with icon (32 dp slot),
+  slider and mute button (32 dp slot), as today. Compact rows (under 4 columns) stay 40 dp. Rows sit 12 dp
+  from the card edges, with no gap between rows. At the default 4×2 the output row and one app row both fit.
+- **Overflow scrolls.** The "+N" chip and its Open Sound action are removed. All rows live in a vertical
+  `St.ScrollView` (hscrollbar NEVER, vscrollbar AUTOMATIC, overlay scrollbars like the Notes list, Rev 47 of
+  spec 32, but always shown while the list overflows, so the user sees there is more), so every app row is
+  reachable. A picker preview's scroll view isn't reactive, so wheel scrolling moves the picker. A wheel or touchpad scroll over the card scrolls the list;
+  dragging a slider still sets that row's volume and never scrolls.
+- "No apps are playing sound" stays under the output row. The preview shows the same rows (Speakers, Music,
+  Web) and scrolls the same way.
+- Supersedes "Rows that don't fit are dropped from the bottom; a "+N" chip ..." in Part A above.

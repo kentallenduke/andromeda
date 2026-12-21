@@ -111,22 +111,20 @@ assert(!chip({...failed, checked: '2026-11-29T10:06:00Z', checkError: 'github-au
 assert(chip({...failed, failedAt: '2026-11-29T10:07:00Z'}, dismissed).chip.visible,
     'Another failure for the same target gets a chip');
 assert(about({phase: 'idle'}, {checking: true})[0].busy, 'Check Now can show a spinner');
-assert(about({phase: 'idle'})[0].subtitle === '1.0 Beta · Public beta · checked 5 minutes ago', 'R1 checked time');
-assert(about({phase: 'idle'})[1].options.map(({label}) => label).join('|') === 'Public beta', 'R1 offers only Public beta');
+assert(about({phase: 'idle'})[0].subtitle === '1.0 Beta · Release · checked 5 minutes ago', 'R1 checked time');
+assert(about({phase: 'idle'})[1].options.map(({label}) => label).join('|') === 'Release', 'R1 offers only Release');
 for (const failure of [{error: 'network'}, {checkError: 'check-failed'}]) {
     const [status] = about({phase: 'idle', ...failure}, {now: Date.parse(state.checked)});
     assert(status.title === 'Could not check for updates.' && labels(status.actions) === 'Check Now' &&
-        status.subtitle === '1.0 Beta · Public beta', 'Idle check errors keep Check Now and omit the success timestamp');
+        status.subtitle === '1.0 Beta · Release', 'Idle check errors keep Check Now and omit the success timestamp');
 }
-assert(!updateAboutRows({...state, phase: 'idle'}, running, running, {...settings, channel: 'branch', devAccess: true})
-    .some(({id}) => id === 'update-channel' || id === 'update-branch'), 'Rev 11 hides the channel and branch while Dev is the only channel');
 const developerRows = about({phase: 'idle'}, {channel: 'branch', branch: 'next', devAccess: true});
-assert(developerRows[1].options.map(({label}) => label).join('|') === 'Public beta|Dev' && developerRows[2].value === 'next',
+assert(developerRows[1].options.map(({label}) => label).join('|') === 'Release|Dev' && developerRows[2].value === 'next',
     'R1 exposes the Dev option and entry with access');
 const savedDevRows = about({phase: 'idle'}, {channel: 'branch', devAccess: false});
-assert(savedDevRows[1].options.map(({label}) => label).join('|') === 'Public beta|Dev' &&
+assert(savedDevRows[1].options.map(({label}) => label).join('|') === 'Release|Dev' &&
     savedDevRows[1].value === 'branch' && !savedDevRows.some(({id}) => id === 'update-branch'),
-'R1 keeps the saved Dev choice during access failure so Public beta can be chosen');
+'R1 keeps the saved Dev choice during access failure so Release can be chosen');
 for (const phase of ['available', 'ready-to-install']) {
     const rows = about({phase, channel: 'branch', branch: 'next'}, {branch: 'next', devAccess: true});
     assert(rows.slice(1).map(({id}) => id).join('|') === 'changes|update-channel|update-branch' && rows[3].value === 'next',
@@ -146,8 +144,8 @@ for (const phase of ['available', 'ready-to-install', 'failed']) {
 assert(chip({phase: 'building', channel: 'branch', branch: 'master'}, {channel: 'stable'}).chip.label === 'Updating 0%' &&
     chip({channel: 'branch', branch: 'master'}, {channel: 'stable'}, pendingBuild).chip.label === 'Log out to finish',
 'Hiding stale offers preserves running jobs and the disk-based logout prompt');
-assert(about()[0].subtitle === '7 changes · Public beta · published 2 hours ago' && about()[1].more === 'and 6 more' &&
-    about()[1].monospace.endsWith(' · Public beta channel'), 'R2 publication time and folded list');
+assert(about()[0].subtitle === '7 changes · Release · published 2 hours ago' && about()[1].more === 'and 6 more' &&
+    about()[1].monospace.endsWith(' · Release channel'), 'R2 publication time and folded list');
 const ready = about({phase: 'ready-to-install'});
 assert(ready[0].subtitle === about()[0].subtitle && ready[0].actions[0].id === 'install' && ready[1].id === 'changes',
     'Ready to install preserves the R2 publication and change details');

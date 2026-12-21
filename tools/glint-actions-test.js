@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 
 import {glintNoteText, planGlintChips, storedFieldBounds} from '../lib/glintActions.js';
 import {chipSources} from '../lib/magicPointerChips.js';
-import {ocrScaleMultiplier} from '../lib/screenCapture.js';
+import {ocrScaleMultiplier, parseOcrTsv} from '../lib/screenCapture.js';
 
 function assert(condition, message) {
     if (!condition)
@@ -17,7 +17,7 @@ function equal(actual, expected, message) {
 const today = {year: 2026, month: 12, day: 16};
 const plan = (state, model = true) => planGlintChips(state, model, today, {dayFirst: false});
 const recognized = {text: 'Quarterly sales total twelve', words: ['Quarterly', 'sales', 'total', 'twelve']
-    .map((text, index) => ({text, x: index * 30, y: 0, width: 25, height: 10}))};
+    .map((text, index) => ({text, x: index * 30, y: 0, width: 25, height: 10, block: 1, par: 1, line: '1.1.1', conf: 95}))};
 const pending = {visible: false, reserve: true, ocr: true, visionPending: true};
 const reveal = plan(pending);
 equal(reveal, {actions: [], reserve: true, keepTop: false}, 'reserve room for the late actions');
@@ -43,8 +43,35 @@ equal(ocrScaleMultiplier(4000, 3000, 4000), 1, 'read a 12 MP crop as it is');
 equal(ocrScaleMultiplier(4000, 3001, 4000), 0, 'skip original crops larger than 12 MP');
 equal(ocrScaleMultiplier(4000, 3000, 2000), 1, 'use a dense crop at its original size');
 const fullNote = `${'a'.repeat(19_999)}🪐`;
-assert(glintNoteText(`${fullNote}b`) === fullNote, 'preserve a complete astral character at the note cutoff');
-assert(glintNoteText('short 🪐 note') === 'short 🪐 note', 'keep short notes intact');
+const word = (text, conf = 95, line = 1) => ({text, conf, block: 1, par: 1, line: `1.1.${line}`});
+assert(glintNoteText([word(`${fullNote}b`)]) === fullNote, 'preserve a complete astral character at the note cutoff');
+equal(glintNoteText(['short', '🪐', 'note'].map(text => word(text))), 'short 🪐 note', 'keep short notes intact');
+
+// Tesseract 5.5.5 rows for the user's Glint selection of the Up next widget (block, par, line, left, top, width, conf, text).
+const upNext = [
+    [3, 1, 1, 260, 36, 25, 96, 'Up'], [3, 1, 1, 292, 37, 41, 95, 'next'],
+    [5, 1, 1, 226, 318, 58, 93, 'Work'], [5, 1, 1, 292, 327, 8, 91, '-'], [5, 1, 1, 308, 318, 57, 92, 'MIDS'],
+    [5, 1, 2, 261, 348, 37, 95, '4:30'], [5, 1, 2, 306, 348, 24, 96, 'PM'],
+    [6, 1, 1, 27, 380, 56, 38, 'ry)'], [6, 1, 1, 99, 401, 26, 96, 'No'], [6, 1, 1, 131, 401, 50, 82, 'tasks'],
+    [7, 1, 1, 43, 506, 25, 31, '(8)'], [7, 1, 1, 98, 512, 109, 72, 'Screenshot'], [7, 1, 1, 214, 512, 46, 95, 'From'],
+    [7, 1, 1, 269, 512, 114, 93, '2026-12-20'], [7, 1, 1, 391, 512, 127, 92, '17-27-56.png'],
+    [8, 1, 1, 268, 456, 56, 96, 'Recent'],
+].map(([block, par, line, left, top, width, conf, text]) =>
+    `5\t1\t${block}\t${par}\t${line}\t1\t${left}\t${top}\t${width}\t15\t${conf}\t${text}`).join('\n');
+const upNextWords = parseOcrTsv(upNext, 1, 0, 0);
+equal(glintNoteText(upNextWords), 'Up next\n\nWork - MIDS\n4:30 PM\n\nNo tasks\n\nScreenshot From 2026-12-20 17-27-56.png\n\nRecent',
+    'leave icon words out of the note');
+equal(glintNoteText([word('Agenda', 95, 1), word('@', 75, 2), word('CG', 65, 2), word('OK', 96, 3)]), 'Agenda\nOK',
+    'drop a line of icon-sized words below 80 and keep a confident short line');
+equal(glintNoteText([word('Launch'), word('review'), word('at'), word('9:40', 15), word('AM')]), 'Launch review at 9:40 AM',
+    'keep a correctly read time that Tesseract scored low');
+equal(glintNoteText([word('at', 30), word('Launch'), word('review'), word('to', 20)]), 'Launch review',
+    'drop barely read short words at either end of a line');
+const iconsOnly = {...ocrFirst, visionPending: false, recognized: {text: 'ry) (8) [8',
+    words: [word('ry)', 38), word('(8)', 31), word('[8', 29), word('tasks', 45)]}};
+equal(plan(iconsOnly, false), {actions: [], reserve: false, keepTop: true}, 'offer no note for words Tesseract barely read');
+equal(plan({...iconsOnly, recognized: {text: '', words: upNextWords}}, false).actions, [{kind: 'note'}],
+    'offer the note for confidently read text');
 
 const fieldsBox = {};
 const row = {allocation: {y1: 45}, get_parent: () => fieldsBox};

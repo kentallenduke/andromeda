@@ -74,14 +74,16 @@ export function runChecks(pretend) {
     const bootReason = atomic ? 'Not available on atomic systems'
         : distro.ID !== 'fedora' ? 'Only available on Fedora'
             : plymouth ? 'Plymouth is installed' : 'Needs plymouth';
+    const fedora45 = distro.ID === 'fedora' && distro.VERSION_ID === '45';
+    const works = ['ubuntu', 'cachyos', 'arch'].includes(distro.ID);
     const rows = [
         {state: blocked.gnome ? 'error' : 'ok', title: `GNOME ${version}`,
             subtitle: blocked.gnome ? 'Needs GNOME 51 or later' : 'Supported'},
-        {state: !atomic && distro.ID === 'fedora' && distro.VERSION_ID === '45' ? 'ok' : 'warn',
+        {state: !atomic && (fedora45 || works) ? 'ok' : 'warn',
             title: [distro.NAME, distro.VERSION_ID].filter(Boolean).join(' ') || 'Unknown distribution',
             subtitle: atomic ? "Atomic systems aren't fully supported. Login screen, boot animation and package changes are off. Sounds still install per user."
-                : distro.ID === 'fedora' && distro.VERSION_ID === '45' ? 'Tested'
-                    : distro.ID === 'ubuntu' ? "Ubuntu isn't fully supported"
+                : fedora45 ? 'Fully supported'
+                    : works ? 'Works. Fedora 45 gets the most testing'
                         : "This distribution hasn't been tested"},
         {state: missing.length ? 'error' : 'ok', title: 'Required packages',
             subtitle: missing.length ? `Missing: ${missing.join(', ')}`

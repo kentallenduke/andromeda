@@ -29,6 +29,8 @@ from rambler_cleanup import (ENERGY_FLOOR_DBFS, INITIAL_PROMPTS, SAMPLE_RATE, Sp
 
 CACHE_LIMIT = 2_000_000_000
 CACHE_GRACE_NS = 60 * 1_000_000_000
+# OpenVINO never deletes a compiled blob: a model, device or OpenVINO change leaves the old one behind.
+CACHE_UNUSED_NS = 14 * 24 * 3600 * 1_000_000_000
 MODEL_IDLE_SECONDS = 300
 TURBO_IDLE_SECONDS = 60
 CAPTURE_SECONDS = 30
@@ -97,7 +99,11 @@ def cpu_fallback():
 
 
 def prune_cache(directory, limit=CACHE_LIMIT):
-    cutoff = time.time_ns() - CACHE_GRACE_NS
+    now = time.time_ns()
+    cutoff = now - CACHE_GRACE_NS
+    # relatime refreshes the access time of a file read at least once a day, so a blob
+    # the engine loads stays; files not read for 14 days go even under the limit.
+    unused = now - CACHE_UNUSED_NS
     fallback = cpu_fallback()
     files = []
     for path in directory.rglob('*'):
@@ -108,12 +114,14 @@ def prune_cache(directory, limit=CACHE_LIMIT):
         except OSError:
             continue
         if stat.S_ISREG(info.st_mode):
-            files.append((info.st_mtime_ns, path, info.st_size))
+            files.append((info.st_mtime_ns, path, info.st_size, max(info.st_atime_ns, info.st_mtime_ns)))
 
-    remaining = sum(size for _, _, size in files)
-    for modified, path, size in sorted(files):
-        if remaining <= limit or modified > cutoff:
+    remaining = sum(file[2] for file in files)
+    for modified, path, size, used in sorted(files):
+        if modified > cutoff:
             break
+        if remaining <= limit and used >= unused:
+            continue
         try:
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_mtime_ns != modified:

@@ -153,6 +153,15 @@ grays (#D6D6D6 dark, #323232 light). Thumbnails, the checked microphone and the 
   that frame (`slidingCorners()` in `features/windowTiling.js`, `slidingNotch()` in `lib/taskbarGeometry.js`), from the blur it already has.
 - A piece is cut where its bar ends, so it never shows on the next monitor, and left out where a higher window of its desk, or a window shown on all desks, covers it.
 
+*Rev 8 (2026-12-20, user: "there's an oversight with frosted glass where glass doesn't apply to Recent apps via Alt + tab"):* the
+Alt+Tab switcher (Quick Switch, `features/quickSwitch.js`) is glass too. Its panel is both host and source and is flattened, like the desk
+switch pop-up, because it fades as a whole. It registers when the cards are built, just before it shows, so a quick Alt+Tab that never
+shows the panel costs nothing. Thumbnails, their title chips and the scroll buttons keep their colors. While glass is drawn, the
+glass edge replaces the panel's own 1 px border (transparent in `stylesheet.css`, important over Dynamic Color's rule); solid, the border is back. The panel's shadow is an
+effect on the host after the flatten, so `lib/glass.js` puts a bounds effect (`SoftShadowBounds`) before the flatten whenever a flattened
+host carries its own soft shadow; otherwise the flatten's buffer would clip the shadow.
+On a fullscreen monitor it stays solid, like every other surface there.
+
 They stay solid, with today's exact colors, when any of these is true:
 - Power Saver is on (`lib/powerSaver.js`), or Shell's high contrast setting is on (`St.Settings` `high-contrast`).
 - The taskbar only, while the overview is closed: on that bar's monitor and the active desk, a window that isn't minimized is maximized,
@@ -163,7 +172,7 @@ They stay solid, with today's exact colors, when any of these is true:
   and HDR monitors, not with the native wide-gamut color mode). A failure must look like today's solid surface, never see-through.
 
 Not covered: the Quick Share and update panels, cards in the notification list, menus added by other extensions, the keyboard accent popup,
-tooltips, Drop-in's skin tone row, the Alt+Tab switcher, Glint's answer window (an app window), Dictation's pill, and the media pill, whose whole card is album art. Those keep today's look.
+tooltips, Drop-in's skin tone row, Glint's answer window (an app window), Dictation's pill, and the media pill, whose whole card is album art. Those keep today's look.
 
 ## How it is drawn
 New `lib/glass.js` (effect, capture, pool) and `features/frostedGlass.js` (registry, sheet, conditions; in `FEATURES` with modes `['user', 'unlock-dialog']`).
@@ -187,6 +196,7 @@ texture when only something below it changed, which is why a video behind the No
 | Drop-in | `_surfaces` | `_sheet` |
 | Phone Link | `PhonePanel.actor` | itself |
 | Desk switch pop-up | the monitor-sized pop-up, which fades | its `_list` |
+| Alt+Tab (Quick Switch) | `_panel`, which fades | itself |
 | Window previews | `TaskbarPreviews` | itself |
 | Lock screen cards | the notification list's scroll view | every card |
 | Glint's hint | the hint's slot | `_hintSurface` |
@@ -278,7 +288,7 @@ Probe steps `frostedGlass*`, in `tools/probe/coverage.json` with the feature fil
    growing card keep the glass, and closing leaves nothing registered.
 13. `bannerGlass`: a banner keeps the glass on every frame while it expands and collapses, and reuses its textures.
 14. `panelGlass`: Quick Settings keeps the glass on every frame into and out of its edit page. `frostedGlass` compares the corner piece
-   with the taskbar, glass and solid.
+   with the taskbar, glass and solid. It also opens Alt+Tab (Rev 8) like the Rev 2 surfaces.
 15. `glassSlide`: with a lone tiled window on either side, the sliding corner piece matches the glass taskbar below it at three points of the
    slide, every frame of a real desk switch has it, and it leaves nothing behind. The log shows the glass paint time with and without it.
 
@@ -297,3 +307,5 @@ Probe steps `frostedGlass*`, in `tools/probe/coverage.json` with the feature fil
 - A menu that another extension puts in place of a stock panel button's own menu (`setMenu()`) can still get glass.
 - If an administrator locks `frosted-glass-enabled` with dconf, clicking a tile selects it although the setting doesn't change (Settings and setup).
 - On a small screen (1366x768) with Large Text, setup's "Choose a look" page scrolls a little.
+- Alt+Tab's panel can be solid without its 1 px border until its first capture is ready, and over a fullscreen app with Reduced
+  Motion until the deferred style update brings the border back (Rev 8): the class hides the border before the glass draws its edge.

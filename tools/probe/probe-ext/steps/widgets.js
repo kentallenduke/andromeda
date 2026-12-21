@@ -3,6 +3,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
@@ -571,6 +572,15 @@ async function widgets(ext, check) {
         }
         if (mode === 'shots')
             await shot('widgets-picker', picker.card, 0);
+        // 32 Rev 48: without a location the Weather preview's button opens Weather (not clicked here:
+        // it would launch the real app).
+        const forecast = picker.previews.get('weather');
+        if (forecast && !forecast._available) {
+            const weatherApp = Shell.AppSystem.get_default().lookup_app('org.gnome.Weather.desktop');
+            check('widgets: Set a location is live when Weather is installed', forecast.addButton.reactive === !!weatherApp &&
+                forecast.reactive === !!weatherApp && (!weatherApp || forecast.accessible_name === 'Weather: Set a location in Weather'),
+            {reactive: forecast.addButton.reactive, app: !!weatherApp, name: forecast.accessible_name});
+        }
         const analog = picker.previews.get('clock-analog');
         check('widgets: analog has Add button', !!analog?.addButton);
         if (!analog?.addButton)

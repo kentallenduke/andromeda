@@ -42,7 +42,7 @@ Decide by the window's pixels, not by app or toolkit. A window is a candidate wh
 - type `NORMAL`, `DIALOG`, `MODAL_DIALOG` or `UTILITY`, at least 100 px wide and high; never menus, tooltips, popups, docks or the desktop;
 - not browser Picture-in-Picture (by title, or Firefox's X11 role);
 - not `isHiddenPlayerWindow()` and not one of Andromeda's own helper windows (Stash drag surface, desktop drop);
-- floating: not fullscreen, no maximize flag set, and `getTile()` in `features/windowTiling.js` returns null.
+- not fullscreen and no maximize flag set. Andromeda's half and quarter tiles count (Rev 4).
 
 Corner check, once per candidate: for each corner, `actor.paint_to_content()` with a 64x64 logical px clip around the frame corner, then
 `Shell.Screenshot.composite_to_stream()`, which resolves to a pixbuf.
@@ -88,6 +88,16 @@ read corner is not settled, apply the result at once (that corner square, the ot
 times (the count resets on a focus change, resize or scheme change). Only a settled result is kept per focus state, so the next focus change
 reads an unsettled window afresh. A corner whose capture failed counts as not settled. The cover check of a maximized or fullscreen window retries the same
 way and calls the window opaque only from a settled read.
+
+**Rev 4 (2026-12-20, user report on Brave Origin at 1.5, rounded corners off in Brave):** a half-tiled Brave had round top
+corners and square bottom ones, and the user wants all four round. Mutter sends Andromeda's tiles no tiled state, so apps
+keep the corners they draw when floating: Brave its round top, GTK 4 all four. Spec 12 Rev 53 builds on that, with taskbar
+fillets shaped for a rounded corner. So `getTile()` no longer excludes a window: a half or quarter tile is a candidate and
+the corner check decides as for a floating window. Stock Mutter tiles still set a maximize flag and stay excluded. The
+corner check also waits while a split divider (spec 73) is resized live or commits its final size, as it waits for a resize animation. The same
+report had Brave stay square after it was dragged down from a top-edge maximize, through focus changes. That didn't
+reproduce in a nested Shell (Brave Origin, the user's settings, 3840x2160 at 1.5). A window that `getTile()` still
+counted as tiled after that drag matches it, so recheck it on the desktop after this change.
 
 ## The effect (`lib/windowCorners.js`)
 - Radius: `appWindowRadius(settings)` (16, or 15 without Googlebook windows), in logical px, times the paint scale.
@@ -223,6 +233,8 @@ the covered rule.
 - While a window leaves maximized, the shell's fading picture of its old size has square corners, as it does for native GTK apps.
 - When focus changes, the shadow inside the curve switches at once, while GTK apps fade theirs over 0.2 s.
 - A maximized window that turns translucent when focus or the color style changes keeps the corners below it square for about 0.3 s.
+- A window tiled from Snap Assist keeps square corners while the picker shows (its actor is hidden behind a clone) and is read
+  once the picker closes.
 - After the corner radius changes, open windows have square corners for about 0.3 s, until they are read again. The radius has no settings row.
   A window covered by a maximized one is read again only once it is uncovered; a capture of it until then has square corners.
 - With the debug setting for the redesigned screenshot UI off, the stock window picker captures covered windows with square corners.

@@ -95,3 +95,27 @@ User session only. Closing Glint, disabling, locking, fullscreen or a monitor ch
 - Recognition is English only unless other Tesseract languages are installed, and only English month and weekday names are understood without a model.
 - Retyping a date exactly as the form showed it before (`Tue, Dec 1`) keeps the year it had then, even after other edits in between.
 - Light text over a busy photo often reads as nothing (spec 36): no actions then.
+
+## *Rev 2026-12-20* Save to note keeps only confident words
+User report 2026-12-20: Glint over the Up next widget saved `Up next / Work - MIDS / 4:30 PM / ry) No tasks / (FA) Screenshot
+From 2026-12-20 17-27-56.png`. "ry)" and "(FA)" are Tesseract reading the round icons. Tesseract 5.5.5 on that crop gave real
+words a confidence of 82-96 and icon junk 29-42 (`iS` 42, `ry)` 38, `(8)` 31, `[8` 29, `GC` 40). Two icon-button words
+scored higher (`@` 75, `CG` 65), alone on their own line. Turning a dark-mode crop gray or inverted did not help, so the
+image going to Tesseract stays as it is.
+- `parseOcrTsv()` (`lib/screenCapture.js`) also keeps each word's `conf` (the TSV column, a number 0-100). Nothing else
+  changes for the screenshot tool's text selection.
+- `glintNoteText(words)` (`lib/glintActions.js`, pure) builds the note from `recognized.words` instead of `recognized.text`:
+  1. drop words with `conf < 50` that have at most 2 letters or digits and are the first or last word of their line
+     (Tesseract scored a correctly read `9:40` at 15 at scale 2, so a plain confidence cut loses real words);
+  2. group the rest into lines by `word.line`; drop a line when every word in it has at most 2 letters or digits
+     (`\p{L}\p{N}`) and the line's mean `conf` is below 80;
+  3. `cleanOcrText(assembleOcrText(kept))`, then the existing 20,000 code point cap.
+- The Save to note chip shows only when `glintNoteText(words)` has at least 3 letters or digits **and** the mean `conf` of all
+  recognized words, weighted by each word's letter and digit count, is at least 60. Otherwise no note chip, so the third
+  slot stays a question (as when no action applies).
+- `features/glintActions.js` passes `state.recognized.words` to `saveNote`; `_saveActionNote` stores `glintNoteText(words)`.
+- Unit (`tools/glint-actions-test.js`): Tesseract's real TSV rows for the user's selection give
+  `Up next\n\nWork - MIDS\n4:30 PM\n\nNo tasks\n\nScreenshot From 2026-12-20 17-27-56.png\n\nRecent`; a `@ CG` line at
+  75/65 is dropped and an `OK` line at 96 is kept; barely read words (mean below 60) show no note chip; the cap and
+  astral-character tests keep passing.
+- Known limit: an icon Tesseract reads as a real word with high confidence stays in the note.

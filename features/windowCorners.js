@@ -107,8 +107,7 @@ export class WindowCornersFeature {
             this._scheduleCheck();
         }, this);
         this._settings.connectObject('changed::dynamic-color-enabled', sync, 'changed::dynamic-color-apps', sync,
-            'changed::app-window-shape', sync, 'changed::window-tiling-quarters', sync,
-            'changed::window-tiling-snap-assist', sync, this);
+            'changed::app-window-shape', sync, this);
         for (const actor of global.get_window_actors())
             this._watch(actor, true);
     }
@@ -205,12 +204,8 @@ export class WindowCornersFeature {
         const type = TYPES.get(window.get_window_type());
         if (!type || frame.width < 100 || frame.height < 100)
             return false;
-        const maximized = window.get_maximize_flags();
-        const fullscreen = window.is_fullscreen();
-        const tiling = this._extension._features.get('window-tiling');
-        return cornerCandidate({type, frame, fullscreen, maximized,
-            hidden: isHiddenPlayerWindow(window), helper: helperWindow(window) || pictureInPicture(window),
-            tile: !maximized && !fullscreen && tiling ? tiling.getTile(window) : null});
+        return cornerCandidate({type, frame, fullscreen: window.is_fullscreen(), maximized: window.get_maximize_flags(),
+            hidden: isHiddenPlayerWindow(window), helper: helperWindow(window) || pictureInPicture(window)});
     }
 
     _sync() {
@@ -380,6 +375,7 @@ export class WindowCornersFeature {
         if (this._grabbing || Main.overview.animationInProgress || Main.overview._inWindowDrag || this._switchGroups.size ||
             [wm._mapping, wm._minimizing, wm._unminimizing, wm._resizing, wm._resizePending, wm._destroying]
                 .some(actors => actors.size) || tiling?._resize.animations.size ||
+            [...tiling?._dividers.values() ?? []].some(divider => divider.liveResizing || divider.committing) ||
             !this._atRest(actor)) {
             this._request(state, 100);
             this._scheduleCheck();

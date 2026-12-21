@@ -429,11 +429,16 @@ export async function agentsProbe(ext, check, {paintFrame, poll, shot, spawnTask
                 await shot(`agents-codex-${light ? 'light' : 'dark'}`, feature._panel, 12);
             }
         }
+        await report('agy-question', 'Stop', {agent: 'agy', question: true});
+        await until('Antigravity question uses its name and tint', () => feature._chipLabel.text === 'Antigravity needs you' &&
+            feature._pill.has_style_class_name('andromeda-agents-tint-agy') && feature._chipIcons.agy.visible);
+        for (const light of [true, false]) {
+            setLightBar(light);
+            chipColors(`Antigravity on a ${light ? 'light' : 'dark'} bar`, '8ab4f8', '06214d');
+        }
         setLightBar(lightBar);
-        // No Gemini session can be reported yet, so only its color is checked.
-        feature._updateChip({state: 'working', agent: 'gemini', label: '', accessibleName: 'Agents'});
-        chipColors('working Gemini', '8ab4f8', '06214d');
-        feature._sync();
+        await report('agy-question', 'SessionEnd', {agent: 'agy'});
+        await until('working takes over after the Antigravity session ends', working);
 
         settings.set_string('bar-size', 'compact');
         await until('chip fits the compact top bar', () => Main.panel.has_style_class_name('andromeda-compact') &&

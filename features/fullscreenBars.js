@@ -64,6 +64,11 @@ export class FullscreenBarsFeature {
         return Boolean(this._monitors.get(monitorIndex)?.slides.size);
     }
 
+    isTaskbarSlidingIn(bar) {
+        const slide = this._monitors.get(bar.monitorIndex)?.slides.get('taskbar');
+        return slide?.source === bar && !slide.clone;
+    }
+
     finishTaskbarSlideIn(bar) {
         const state = this._monitors.get(bar.monitorIndex);
         const slide = state?.slides.get('taskbar');
@@ -306,6 +311,9 @@ export class FullscreenBarsFeature {
             for (const actor of actors)
                 actor[property] = 0;
             source.clip_to_allocation = clip;
+            // Hops held while the bar slid back in play now, unclipped (also when canceled).
+            if (kind === 'taskbar')
+                source._syncAttention();
         }
         if (!state.slides.size) {
             this._disarmSlides(state);

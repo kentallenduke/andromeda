@@ -79,6 +79,10 @@ if sys.argv[1] == 'app-server' and 'hooks' in spec:
     sys.exit(0)
 key = ' '.join(sys.argv[1:])
 reply = spec.get(key) or spec.get(sys.argv[1] + ' ' + (sys.argv[2] if len(sys.argv) > 2 else '')) or spec.get('default', {})
+if isinstance(reply, list):
+    reply = reply.pop(0)
+    with open(${JSON.stringify(scriptPath)}, 'w', encoding='utf-8') as stream:
+        json.dump(spec, stream)
 if reply.get('sleep'):
     import time
     time.sleep(reply['sleep'])
@@ -105,7 +109,7 @@ const savedEnv = Object.fromEntries(['HOME', 'XDG_DATA_HOME', 'PATH'].map(key =>
 try {
     // 1. ADDONS catalog shape
     assert(ADDONS.length === 1 && ADDONS[0].id === 'agents' && ADDONS[0].title === 'Agents' &&
-        ADDONS[0].subtitle === 'See what Claude Code and Codex are doing, in the top bar' &&
+        ADDONS[0].subtitle === 'See what Claude Code, Codex and Antigravity are doing, in the top bar' &&
         ADDONS[0].icon === 'andromeda-agents-symbolic' && ADDONS[0].key === 'addon-agents' &&
         ADDONS[0].page === '../settings/addons/agents.js' && ADDONS[0].pageName === 'agents' && ADDONS[0].experimental,
     'the catalog registers Agents');
@@ -121,16 +125,19 @@ try {
         'plugin/.codex-plugin/plugin.json',
         'plugin/.mcp.json',
         'plugin/hooks/hooks.json',
+        'plugin/agy/plugin.json',
+        'plugin/agy/hooks.json',
         'plugin/report.py',
         'plugin/mcp.py',
     ].join(','), 'pluginFiles returns the expected relative paths');
     const marketplace = JSON.parse(files.get('.claude-plugin/marketplace.json'));
     assert(marketplace.name === 'andromeda' && marketplace.plugins[0].name === 'andromeda-agents' &&
-        marketplace.plugins[0].version === '1.1.1' && marketplace.plugins[0].source === './plugin',
+        marketplace.plugins[0].version === '1.2.0' && marketplace.plugins[0].source === './plugin',
         'marketplace.json matches spec values');
-    for (const rel of ['plugin/.claude-plugin/plugin.json', 'plugin/.codex-plugin/plugin.json']) {
+    for (const rel of ['plugin/.claude-plugin/plugin.json', 'plugin/.codex-plugin/plugin.json', 'plugin/agy/plugin.json']) {
         const manifest = JSON.parse(files.get(rel));
-        assert(manifest.name === 'andromeda-agents' && manifest.version === '1.1.1', `${rel} matches spec`);
+        assert(JSON.stringify(manifest) === JSON.stringify({name: 'andromeda-agents', version: '1.2.0',
+            description: "Report Claude Code, Codex and Antigravity session status to Andromeda's top bar"}), `${rel} matches spec`);
     }
     const hooks = JSON.parse(files.get('plugin/hooks/hooks.json')).hooks;
     const expectedEvents = ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'Notification',
@@ -138,6 +145,12 @@ try {
     assert(Object.keys(hooks).join(',') === expectedEvents.join(','), 'hooks.json lists all nine events');
     assert(hooks.Notification[0].matcher === 'permission_prompt|elicitation_dialog', 'Notification matcher');
     const expectedQuoted = GLib.shell_quote(`${weirdData}/andromeda/agents/plugin/report.py`);
+    const agyHooks = JSON.parse(files.get('plugin/agy/hooks.json'));
+    const agyHook = {type: 'command', command: `[ ! -f ${expectedQuoted} ] || python3 -I ${expectedQuoted} agy >/dev/null 2>&1; exit 0`,
+        timeout: 5};
+    assert(JSON.stringify(agyHooks) === JSON.stringify({'andromeda-agents': {
+        SessionStart: [agyHook], PreInvocation: [agyHook], Stop: [agyHook],
+    }}), 'agy uses the three flat hooks with the safe command and the agy argument');
     for (const event of expectedEvents) {
         const hook = hooks[event][0].hooks[0];
         assert(hook.type === 'command' && hook.timeout === 5, `${event} command and timeout`);
@@ -158,7 +171,7 @@ try {
     const fixture = pluginFiles('/data', '', '');
     const checksum = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256,
         fixture.get('plugin/hooks/hooks.json') + fixture.get('plugin/.mcp.json'), -1).slice(0, 12);
-    assert(checksum === '5aa11ac432ee' && marketplace.plugins[0].version === '1.1.1',
+    assert(checksum === '5aa11ac432ee' && marketplace.plugins[0].version === '1.2.0',
         `hooks.json or .mcp.json changed (${checksum}): raise PLUGIN_VERSION`);
     // An agent can take exit code 2 as "block this", and that is what Python returns for a missing file.
     // A waiting marker of our own, so PostToolUse takes its report path whatever the user's runtime dir holds.
@@ -166,19 +179,22 @@ try {
     GLib.mkdir_with_parents(`${runtime}/andromeda/agents`, 0o700);
     GLib.file_set_contents(`${runtime}/andromeda/agents/waiting`, '');
     const hookEnv = GLib.environ_setenv(GLib.get_environ(), 'XDG_RUNTIME_DIR', runtime, true);
-    for (const event of expectedEvents) {
-        const [, stdout, stderr, status] = GLib.spawn_sync(null, ['sh', '-c', hooks[event][0].hooks[0].command], hookEnv,
+    const commands = [...expectedEvents.map(event => [event, hooks[event][0].hooks[0].command]), ['agy', agyHook.command]];
+    for (const [event, command] of commands) {
+        const [, stdout, stderr, status] = GLib.spawn_sync(null, ['sh', '-c', command], hookEnv,
             GLib.SpawnFlags.SEARCH_PATH, null);
         assert(status === 0 && !stdout.length && !stderr.length, `${event} is silent and exits 0 without report.py`);
     }
     // With report.py present and no python3 on PATH, the hooks stay silent too.
     const silentDir = `${temp}/silent`;
-    const silentHooks = JSON.parse(pluginFiles(silentDir, '', '').get('plugin/hooks/hooks.json')).hooks;
+    const silentFiles = pluginFiles(silentDir, '', '');
+    const silentHooks = JSON.parse(silentFiles.get('plugin/hooks/hooks.json')).hooks;
+    const silentAgyHook = JSON.parse(silentFiles.get('plugin/agy/hooks.json'))['andromeda-agents'].SessionStart[0];
     GLib.mkdir_with_parents(`${silentDir}/andromeda/agents/plugin`, 0o700);
     GLib.file_set_contents(`${silentDir}/andromeda/agents/plugin/report.py`, '');
     const noPython = GLib.environ_setenv(hookEnv, 'PATH', `${temp}/empty-path`, true);
-    for (const event of expectedEvents) {
-        const [, stdout, stderr, status] = GLib.spawn_sync(null, ['/bin/sh', '-c', silentHooks[event][0].hooks[0].command],
+    for (const [event, command] of [...expectedEvents.map(key => [key, silentHooks[key][0].hooks[0].command]), ['agy', silentAgyHook.command]]) {
+        const [, stdout, stderr, status] = GLib.spawn_sync(null, ['/bin/sh', '-c', command],
             noPython, 0, null);
         assert(status === 0 && !stdout.length && !stderr.length, `${event} is silent and exits 0 without python3`);
     }
@@ -233,6 +249,7 @@ try {
         `${pluginFolder}/plugin/.claude-plugin`,
         `${pluginFolder}/plugin/.codex-plugin`,
         `${pluginFolder}/plugin/hooks`,
+        `${pluginFolder}/plugin/agy`,
     ])
         assert(modeOf(dir) === 0o700, `folder mode is 0700: ${dir}`);
     for (const rel of [
@@ -241,6 +258,8 @@ try {
         'plugin/.codex-plugin/plugin.json',
         'plugin/.mcp.json',
         'plugin/hooks/hooks.json',
+        'plugin/agy/plugin.json',
+        'plugin/agy/hooks.json',
     ])
         assert(modeOf(`${pluginFolder}/${rel}`) === 0o600, `file mode is 0600: ${rel}`);
     assert(modeOf(`${pluginFolder}/plugin/report.py`) === 0o700, 'report.py mode is 0700');
@@ -310,13 +329,16 @@ try {
         'removePlugin refuses a symlinked folder and keeps its target');
     Gio.File.new_for_path(pluginFolder).delete(null);
 
-    // 5. isConnected, connect, disconnect with fake claude and codex
+    // 5. isConnected, connect, disconnect with stand-in CLIs
     const claudeBin = `${pathBin}/claude`;
     const codexBin = `${pathBin}/codex`;
+    const agyBin = `${pathBin}/agy`;
     const logPath = `${temp}/agent.log`;
     const scriptPath = `${temp}/agent-script.json`;
     makeFakeAgent(claudeBin, logPath, scriptPath);
     makeFakeAgent(codexBin, logPath, scriptPath);
+    makeFakeAgent(agyBin, logPath, scriptPath);
+    assert(findAgent('agy', {home, systemBin: sysBin}) === agyBin, 'finds agy in PATH');
 
     // isConnected cases
     for (const [stdout, expected, label] of [
@@ -337,6 +359,17 @@ try {
     assert(await isConnected('codex', codexBin), 'isConnected finds the plugin in Codex');
     assert(JSON.stringify(readLog(logPath)) === JSON.stringify([['plugin', 'list', '--json', '--marketplace', 'andromeda']]),
         "isConnected names the marketplace, so Codex doesn't wait for its online plugins");
+    for (const [plugins, expected] of [
+        [[], false],
+        [[{name: 'other', enabled: true}], false],
+        [[{name: 'andromeda-agents', enabled: 'true'}], false],
+        [[{name: 'andromeda-agents', enabled: false}], false],
+        [[{name: 'andromeda-agents', enabled: true}], true],
+    ]) {
+        GLib.file_set_contents(scriptPath, JSON.stringify({'plugin list --json': {stdout: JSON.stringify(plugins)}}));
+        assert(await isConnected('agy', agyBin) === expected, `isConnected agy: ${JSON.stringify(plugins)}`);
+        assert(JSON.stringify(readLog(logPath)) === JSON.stringify([['plugin', 'list', '--json']]), 'agy lists plugins directly');
+    }
     // Remove must not take "couldn't ask" for "not connected" and leave the plugin behind.
     for (const answer of [{code: 1, stderr: 'boom\n'}, {stdout: 'not json'}]) {
         GLib.file_set_contents(scriptPath, JSON.stringify({'plugin list --json': answer}));
@@ -361,7 +394,6 @@ try {
         ['plugin', 'install', 'andromeda-agents@andromeda', '--scope', 'user'],
     ]), 'connect claude runs exact command lines');
 
-    const readScript = () => JSON.parse(new TextDecoder().decode(Gio.File.new_for_path(scriptPath).load_contents(null)[1]));
     const failure = async operation => {
         try {
             await operation;
@@ -370,6 +402,26 @@ try {
             return error.message;
         }
     };
+    const agyEnabled = [{name: 'andromeda-agents', enabled: true}];
+    const agyDisabled = [{name: 'andromeda-agents', enabled: false}];
+    const agyListError = 'Antigravity did not list the Andromeda plugin';
+    for (const [label, lists, error] of [
+        ['already enabled', [agyEnabled], null],
+        ['missing after install', [[]], agyListError],
+        ['enabled after enable', [agyDisabled, agyEnabled], null],
+        ['still disabled after enable', [agyDisabled, agyDisabled], agyListError],
+    ]) {
+        GLib.file_set_contents(scriptPath, JSON.stringify({
+            'plugin list --json': lists.map(plugins => ({stdout: JSON.stringify(plugins)})),
+        }));
+        assert(await failure(connect('agy', agyBin, ROOT)) === error, `connect agy result with plugin ${label}`);
+        const expected = [['plugin', 'install', `${pluginFolder}/plugin/agy`], ['plugin', 'list', '--json']];
+        if (lists.length === 2)
+            expected.push(['plugin', 'enable', 'andromeda-agents'], ['plugin', 'list', '--json']);
+        assert(JSON.stringify(readLog(logPath)) === JSON.stringify(expected), `connect agy commands with plugin ${label}`);
+    }
+
+    const readScript = () => JSON.parse(new TextDecoder().decode(Gio.File.new_for_path(scriptPath).load_contents(null)[1]));
     const ownCommands = [...new Set(Object.values(
         JSON.parse(pluginFiles(data, '', '').get('plugin/hooks/hooks.json')).hooks).map(([entry]) => entry.hooks[0].command))];
     const ownKeys = ownCommands.map((_command, index) => `andromeda-agents@andromeda:${index}`);
@@ -456,7 +508,7 @@ try {
     assert(cancelled, 'connect respects cancellable');
     readLog(logPath);
 
-    // disconnect claude and codex exact command lines
+    // Disconnect each agent with its own command lines.
     GLib.file_set_contents(scriptPath, JSON.stringify({}));
     await disconnect('claude', claudeBin);
     assert(JSON.stringify(readLog(logPath)) === JSON.stringify([
@@ -473,6 +525,12 @@ try {
         ['app-server'],
     ]), 'disconnect codex runs remove then marketplace remove');
     assert(JSON.stringify(readScript().trust) === '{"other@x:0":"sha256:x"}', "disconnect takes back only Andromeda's permission");
+    for (const reply of [{}, {code: 1, stderr: 'Plugin andromeda-agents is not installed\n'}]) {
+        GLib.file_set_contents(scriptPath, JSON.stringify({'plugin uninstall': reply}));
+        await disconnect('agy', agyBin);
+        assert(JSON.stringify(readLog(logPath)) === JSON.stringify([['plugin', 'uninstall', 'andromeda-agents']]),
+            'disconnect agy only runs uninstall and accepts an already absent plugin');
+    }
 
     // disconnect treats "not installed" as done
     GLib.file_set_contents(scriptPath, JSON.stringify({

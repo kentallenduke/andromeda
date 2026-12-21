@@ -233,3 +233,13 @@ already runs the encoder in 34 ms, and AMD's Linux stack is ~8.5 GB, Ubuntu-only
 At scale 1.667 with Large Text, the taskbar idle probe recorded short bursts of stage paints while the clock text stayed fixed.
 Set `PROBE_TASKBAR_IDLE_TRACE=1` to record repaint regions and actor changes during wallpaper settling and the idle sample.
 The trace marks the start of each two-second sample so it can distinguish a late transition from a new redraw.
+
+## Rev 8 (2026-12-20) The compile cache drops blobs nobody reads (user request: "make this light on resources")
+OpenVINO never deletes a blob from `~/.cache/andromeda/ov-cache`; a model, device, compile setting or OpenVINO change leaves the old one behind (the classifier's blob alone is about 350 MB).
+
+Change, in `magic-pointer-vision.py`: `prune_cache(cache)` deletes each regular file directly in the cache directory whose newer of access and modification time is more than 14 days old (`CACHE_UNUSED_SECONDS`). Folders and links stay; errors are ignored. `load_classifier()` calls it as its last step, after `self.classifier` is set, so every blob this helper compiled from or wrote has just been read or written. A classifier failure skips it.
+
+Test: `tools/vision-test.py` keeps a blob read a day ago and one written 13 days ago, deletes one neither read nor written for 15 days, and keeps a folder.
+
+Known limit: on a `noatime` mount a blob's access time never moves, so a blob older than 14 days is deleted after it is read and compiled again on the next start (one slower start every two weeks).
+Known limit: if a second helper (another monitor's Glint) reads a blob between the age check and the delete, that blob is compiled again on its next load.

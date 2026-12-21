@@ -19,6 +19,7 @@ import {adminArgv} from '../lib/adminHelper.js';
 import {whenStored} from '../lib/dconfStored.js';
 import {io} from '../lib/appColors.js';
 import {CHROMIUM_FLATPAK_ID, findFlatpakChromium} from '../lib/compatibility.js';
+import {CHROMIUM_NETWORK_ERROR} from '../lib/chromiumInstall.js';
 import {GSCONNECT_BUS_NAME} from '../lib/phoneConflict.js';
 import {installStash, syncDesktop, syncFilesComputer} from '../lib/toteScripts.js';
 import {recordInstalledFlatpaks, recordInstalledPackages} from '../lib/setupPackages.js';
@@ -531,9 +532,8 @@ export class SetupGate {
         } catch (error) {
             if (this._active(operation)) {
                 const message = error.message.trim();
-                const networkError = /could(?: not|n't) (?:resolve|connect)|failed to resolve|name resolution|name or service not known|error resolving|network is unreachable|no route to host|connection (?:timed out|refused|reset)|timeout was reached/i;
                 this._reportStep(operation, 'FAIL', name,
-                    networkError.test(message) ? 'No internet connection' : message.split('\n').at(-1).trim());
+                    CHROMIUM_NETWORK_ERROR.test(message) ? 'No internet connection' : message.split('\n').at(-1).trim());
             }
         }
         if (this._active(operation))

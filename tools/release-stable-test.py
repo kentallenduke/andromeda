@@ -181,6 +181,46 @@ class ReleaseStableTest(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), master)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_version_name_renames_only_the_public_tree(self):
+        (self.checkout / "metadata.json").write_text(
+            '{\n  "version": 63,\n  "version-name": "nightly-12212026",\n  "uuid": "andromeda@kent"\n}\n')
+        (self.checkout / "lib").mkdir()
+        (self.checkout / "lib" / "whatsNew.js").write_text(
+            "export const RELEASES = [\n    {\n        version: 'nightly-12212026',\n    },\n"
+            "    {\n        version: 'nightly-12202026',\n    },\n];\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Version 63")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
+        master_tree = self.git("rev-parse", "HEAD^{tree}")
+        result = self.release("--yes", "--version-name", "Public Beta 1")
+        new = self.tip()
+        self.assertIn("Public version-name: Public Beta 1 (Dev: nightly-12212026)", result.stdout)
+        self.assertIn('"version-name": "Public Beta 1"', self.git("show", f"{new}:metadata.json", cwd=self.public))
+        whats_new = self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public)
+        self.assertIn("version: 'Public Beta 1'", whats_new)
+        self.assertIn("version: 'nightly-12202026'", whats_new)
+        self.assertEqual(self.git("show", f"{new}:tracked.txt", cwd=self.public), "Next version")
+        self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), master_tree)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_refuses_a_nightly_public_build(self):
+        (self.checkout / "metadata.json").write_text('{"version": 63, "version-name": "nightly-12212026"}\n')
+        self.git("add", ".")
+        self.git("commit", "-qm", "Version 63")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
+        result = self.release("--yes", check=False)
+        self.assertIn("would be named nightly-12212026", result.stderr)
+        self.assertEqual(self.tip(), self.old)
+
+    def test_version_name_refuses_quotes(self):
+        result = self.release("--yes", "--version-name", "Public Beta 1's", check=False)
+        self.assertIn("uses only letters", result.stderr)
+
+    def test_version_name_refuses_a_nightly_name(self):
+        result = self.release("--yes", "--version-name", "nightly-12212026", check=False)
+        self.assertIn("must not start with nightly-", result.stderr)
+        self.assertEqual(self.tip(), self.old)
+
 
 if __name__ == "__main__":
     unittest.main()

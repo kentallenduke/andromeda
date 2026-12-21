@@ -2073,6 +2073,21 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += rule(taskbar('.andromeda-taskbar-notification-glow', state),
             {'-glow-color': hex(scheme.tertiaryPalette.tone(tone - 10))});
     }
+    const attention = '.andromeda-taskbar-needs-attention';
+    const attentionIcon = '.andromeda-taskbar-attention-icon';
+    const attentionMark = '.andromeda-taskbar-attention-mark';
+    const halo = scheme.isDark ? c.errorContainer : scheme.errorPalette.tone(80);
+    css += rule(windowStyle('.andromeda-taskbar-attention-fill'), {'background-color': hex(c.errorContainer)});
+    css += rule(windowStyle(`${windowButton}${attention} ${windowLabel}`), {'color': hex(c.onErrorContainer)});
+    css += rule(`${windowStyle('.andromeda-taskbar-attention-halo')}, ${attentionIcon}, .andromeda-taskbar-light ${attentionIcon}`,
+        {'background-color': hex(halo)});
+    const attentionLine = `.andromeda-taskbar-app${attention} ${indicator}`;
+    css += rule(`${windowStyle(attentionLine)}, ${windowStyle(`${attentionLine}.andromeda-taskbar-minimized`)}, ${attentionMark}, ${attentionMark}.andromeda-taskbar-light`,
+        {'background-color': hex(c.error)});
+    css += rule(`${attentionIcon}, .andromeda-taskbar-light ${attentionIcon}, ${previewPart('.andromeda-taskbar-attention-preview-ring')}`,
+        {'border-color': hex(c.error)});
+    css += rule(previewPart(`.andromeda-taskbar-window-card${attention} .andromeda-taskbar-window-title`),
+        {'color': hex(scheme.isDark ? c.error : scheme.errorPalette.tone(30))});
     css += rule('.andromeda-taskbar-tooltip .andromeda-taskbar-tooltip-body, ' +
         '.andromeda-taskbar-tooltip.andromeda-taskbar-light .andromeda-taskbar-tooltip-body', {
         'background-color': hex(c.surfaceContainer), 'color': ink.text,

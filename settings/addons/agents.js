@@ -18,8 +18,12 @@ const AGENTS = [
         id: 'codex',
         title: 'Codex',
     },
+    {
+        id: 'agy',
+        title: 'Antigravity',
+    },
 ];
-// Both agents share the plugin folder, so only one change runs at a time. A started one finishes even if its page is left.
+// The agents share the plugin folder, so only one change runs at a time. A started one finishes even if its page is left.
 let changes = Promise.resolve();
 
 const ACCESS_SUBTITLE = 'Each agent asks you first. Applies to agent sessions you start from now on';
@@ -28,7 +32,7 @@ const getGrants = settings => unpackGrantValues(settings.get_value('agents-grant
 
 // Claude's mark keeps its own color, the others follow the text.
 function agentImage(path, key) {
-    const icon = key === 'codex' ? 'andromeda-agent-codex-symbolic' : 'andromeda-agents-symbolic';
+    const icon = Object.hasOwn(AGENT_NAMES, key) ? `andromeda-agent-${key}-symbolic` : 'andromeda-agents-symbolic';
     return new Gtk.Image({pixel_size: 22, ...key === 'claude'
         ? {gicon: Gio.Icon.new_for_string(`${path}/icons/assistants/claude.svg`)} : {icon_name: icon}});
 }
@@ -171,8 +175,11 @@ export async function found() {
     const installed = AGENTS.filter(agent => findAgent(agent.id)).map(agent => agent.title);
     if (!installed.length)
         return null;
-    return installed.length > 1 ? `See what ${installed.join(' and ')} are doing, in the top bar. Both are on this computer`
-        : `See what ${installed[0]} is doing, in the top bar. It's on this computer`;
+    if (installed.length === 1)
+        return `See what ${installed[0]} is doing, in the top bar. It's on this computer`;
+    if (installed.length === 2)
+        return `See what ${installed.join(' and ')} are doing, in the top bar. Both are on this computer`;
+    return 'See what Claude Code, Codex and Antigravity are doing, in the top bar. All three are on this computer';
 }
 
 export function createGroups(context) {
@@ -194,7 +201,8 @@ export function createGroups(context) {
             continue;
         }
 
-        const disconnectedSubtitle = `Adds an Andromeda plugin to ${agent.title} and allows it to run`;
+        const disconnectedSubtitle = agent.id === 'agy' ? 'Adds an Andromeda plugin to Antigravity'
+            : `Adds an Andromeda plugin to ${agent.title} and allows it to run`;
         row.subtitle = disconnectedSubtitle;
         const spinner = new Gtk.Spinner({valign: Gtk.Align.CENTER, visible: true, spinning: true});
         const button = new Gtk.Button({label: 'Connect', valign: Gtk.Align.CENTER, sensitive: false});
@@ -271,11 +279,10 @@ export function createGroups(context) {
                 try {
                     await disconnect(agent.id, agentPath);
                     state.connected = false;
-                    const other = agent.id === 'claude' ? 'codex' : 'claude';
-                    const otherPath = findAgent(other);
                     // A failed lookup is no reason to delete the folder the other agent may use.
-                    const inUse = otherPath && await isConnected(other, otherPath).catch(() => true);
-                    if (!inUse)
+                    const others = AGENTS.filter(other => other !== agent);
+                    const inUse = await Promise.all(others.map(({id}) => isConnected(id, findAgent(id)).catch(() => true)));
+                    if (!inUse.some(Boolean))
                         await removePlugin();
                     if (cancellable.is_cancelled())
                         return;
@@ -302,7 +309,7 @@ export function createGroups(context) {
     const chipRow = switchRow('agents-chip', 'Show agents in the top bar',
         'See which ones are working, finished or waiting for you');
     chipRow.name = 'agents-chip';
-    const soundRow = switchRow('agents-sound', 'Play a sound when an agent needs you');
+    const soundRow = switchRow('agents-sound', 'Play a sound when an agent needs you or finishes');
     soundRow.name = 'agents-sound';
     topBarGroup.add(chipRow);
     topBarGroup.add(soundRow);

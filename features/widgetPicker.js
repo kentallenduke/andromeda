@@ -440,11 +440,14 @@ class WidgetPreview extends St.Button {
         const s = picker._scale;
         size = Math.max(100, Math.min(240, positive(size, 100)));
         const available = !definition.available || definition.available();
-        super._init({style_class: 'andromeda-widget-preview', can_focus: true, track_hover: true,
-            accessible_name: available ? `Add ${definition.app} ${definition.title}` : `${definition.app}: ${definition.reason ?? 'Set a location'}`,
-            reactive: available, width: (size + 14) * s});
+        // Without a location the Weather previews open Weather, where the location is set.
+        const setupApp = available || !['weather', 'weather-freeform'].includes(definition.kind) ? null
+            : Shell.AppSystem.get_default().lookup_app('org.gnome.Weather.desktop');
+        super._init({style_class: 'andromeda-widget-preview', can_focus: !!(available || setupApp), track_hover: true,
+            reactive: !!(available || setupApp), width: (size + 14) * s});
         this.definition = definition;
         this._available = available;
+        this._setupApp = setupApp;
         this._alive = true;
         this.connect('destroy', () => { this._alive = false; });
         const content = accessible(vertical({x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START,
@@ -469,35 +472,41 @@ class WidgetPreview extends St.Button {
         addContent.add_child(new St.Icon({icon_name: 'list-add-symbolic', icon_size: 18}));
         addContent.add_child(label(available ? 'Add' : definition.reason ? 'Unavailable' : 'Set a location', 'andromeda-widget-add-label'));
         this.addButton = new St.Button({style_class: 'andromeda-widget-add', child: addContent,
-            can_focus: available, reactive: available, x_align: Clutter.ActorAlign.CENTER, opacity: available ? 0 : 255});
+            can_focus: !!(available || setupApp), reactive: !!(available || setupApp), x_align: Clutter.ActorAlign.CENTER,
+            opacity: available ? 0 : 255});
         const sync = () => this._syncAddButton();
         this.addButton.track_hover = true;
         this.connectObject('notify::hover', sync, 'key-focus-in', sync, 'key-focus-out', sync, this);
         this.addButton.connectObject('notify::hover', sync, 'key-focus-in', sync, 'key-focus-out', sync, this);
-        this.addButton.connectObject('clicked', () => picker.add(definition), picker);
-        this.connectObject('clicked', () => picker.add(definition), picker);
+        const activate = () => setupApp ? picker.openApp(setupApp) : picker.add(definition);
+        this.addButton.connectObject('clicked', activate, picker);
+        this.connectObject('clicked', activate, picker);
         content.add_child(this.addButton);
         if (definition.reason) this.addButton.hide();
         this.set_child(content);
         this.syncLimit(picker);
         widgetLongPress(this, (_gesture, event) => {
             this._press = event;
-            return this.reactive && !picker._closing;
+            // Only an addable preview drags; a hold on Set a location stays a click.
+            return this.reactive && this._available && !this._limited && !picker._closing;
         }, hold => picker.drag(this, hold));
     }
 
     syncLimit(picker) {
         const limit = this.definition.maxCopies ?? picker.feature.constructor.MAX_WIDGET_COPIES;
-        const limited = picker.feature.widgetCount(this.definition.kind) >= limit;
+        // The copy limit gates adding, never the Weather setup action.
+        const limited = this._available && picker.feature.widgetCount(this.definition.kind) >= limit;
         if (this._limited === limited)
             return;
         this._limited = limited;
         this.opacity = limited ? 97 : 255;
-        this.reactive = this.can_focus = this.addButton.reactive = this.addButton.can_focus = this._available && !limited;
+        this.reactive = this.can_focus = this.addButton.reactive = this.addButton.can_focus =
+            (this._available || !!this._setupApp) && !limited;
         const [w, h] = this.definition.spans;
         this._sizeLabel.text = limited ? limit === 1 ? '1 of 1' : `${limit} on desktop` : `${w} × ${h}`;
         this.accessible_name = limited ? `${this.definition.app} ${this.definition.title}: ${limit} already on the desktop`
             : this._available ? `Add ${this.definition.app} ${this.definition.title}`
+            : this._setupApp ? `${this.definition.app}: Set a location in Weather`
             : `${this.definition.app}: ${this.definition.reason ?? 'Set a location'}`;
         this._syncAddButton();
     }
@@ -1202,6 +1211,12 @@ class WidgetPicker extends WidgetSurface {
             else
                 feature.addWidget(definition, {}, origin);
         });
+    }
+
+    openApp(app) {
+        if (!this._alive || this._closing || this._dragging)
+            return;
+        this.close(() => app.activate());
     }
 
     drag(preview, hold) {

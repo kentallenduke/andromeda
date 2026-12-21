@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import struct
 import sys
 import tempfile
@@ -52,6 +53,22 @@ def gpu_compile_properties(device):
     with_l3 = glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cache/index3")
     return {"COMPILATION_NUM_THREADS": 1} if with_l3 and len(with_l3) < len(cpus) else {}
 
+
+# OpenVINO never deletes a compiled blob: a model, device or OpenVINO change leaves the old one behind.
+CACHE_UNUSED_SECONDS = 14 * 24 * 3600
+
+
+def prune_cache(cache):
+    # relatime refreshes the access time of a blob read at least once a day, so every blob
+    # this helper compiled from or wrote stays; blobs not read for 14 days go.
+    unused = time.time() - CACHE_UNUSED_SECONDS
+    for path in cache.iterdir():
+        try:
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and max(info.st_atime, info.st_mtime) < unused:
+                path.unlink()
+        except OSError:
+            continue
 
 
 def model_path(model):
@@ -428,6 +445,8 @@ class Vision:
                 {"CACHE_DIR": str(cache), "PERFORMANCE_HINT": "LATENCY"})
             self.class_names, self.class_vectors = names, vectors
             self.classifier = classifier
+            # Last: every model this helper uses has been compiled or read from the cache by now.
+            prune_cache(cache)
         except Exception:
             # Optional suggestion chips must never interrupt object selection or stdout.
             pass

@@ -4470,6 +4470,35 @@
     background-color: #ffd6f7; border-color: #ffffff;
 }
 .andromeda-taskbar-light .andromeda-taskbar-notification-dot { background-color: #e2bada; }
+.andromeda-taskbar-attention-fill,
+.andromeda-taskbar-attention-halo,
+.andromeda-taskbar-attention-icon { border-radius: 999px; background-color: #8c1d18; }
+.andromeda-taskbar-light .andromeda-taskbar-attention-fill { background-color: #f9dedc; }
+.andromeda-taskbar-light .andromeda-taskbar-attention-halo,
+.andromeda-taskbar-light .andromeda-taskbar-attention-icon { background-color: #f2b8b5; }
+.andromeda-taskbar-window.andromeda-taskbar-needs-attention .andromeda-taskbar-window-label {
+    color: #f9dedc; font-weight: 600;
+}
+.andromeda-taskbar-light .andromeda-taskbar-window.andromeda-taskbar-needs-attention .andromeda-taskbar-window-label {
+    color: #410e0b;
+}
+.andromeda-taskbar-app.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator,
+.andromeda-taskbar-app.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator.andromeda-taskbar-minimized,
+.andromeda-taskbar-attention-mark { background-color: #ef4b3f; }
+.andromeda-taskbar-light .andromeda-taskbar-app.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator,
+.andromeda-taskbar-light .andromeda-taskbar-app.andromeda-taskbar-needs-attention .andromeda-taskbar-indicator.andromeda-taskbar-minimized,
+.andromeda-taskbar-attention-mark.andromeda-taskbar-light { background-color: #b3261e; }
+.andromeda-taskbar-attention-icon {
+    min-width: 0; min-height: 0; padding: 0;
+    border: 2px solid #ef4b3f; box-shadow: 0 2px 8px rgba(0,0,0,0.35);
+}
+.andromeda-taskbar-light .andromeda-taskbar-attention-icon { border-color: #b3261e; }
+.andromeda-taskbar-attention-mark-bottom { border-radius: 2px 2px 0 0; }
+.andromeda-taskbar-attention-mark-left { border-radius: 0 2px 2px 0; }
+.andromeda-taskbar-attention-mark-right { border-radius: 2px 0 0 2px; }
+.andromeda-taskbar-window:focus .andromeda-taskbar-attention-fill {
+    box-shadow: inset 0 0 0 1.5px -st-accent-color;
+}
 .andromeda-taskbar-number {
     min-width: 8px; padding: 0 3px; border-width: 2px; border-radius: 7px;
     font-size: 7.5pt; font-weight: bold; text-align: center;
@@ -4491,6 +4520,7 @@
     border-radius: 16px; padding: 0 12px 0 2px;
 }
 .andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-window:rtl { padding: 0 2px 0 12px; }
+.andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-attention-fill { border-radius: 16px; }
 .andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-window-label { font-size: 13px; }
 .andromeda-taskbar.andromeda-taskbar-compact .andromeda-taskbar-number {
     min-width: 7px; padding: 0 2px; border-width: 1.5px; border-radius: 6px; font-size: 7pt;
@@ -4637,6 +4667,14 @@
     font-size: 9pt; font-weight: 500; text-align: left; padding: 0 4px; color: inherit;
 }
 .andromeda-taskbar-window-title:rtl { text-align: right; }
+.andromeda-taskbar-window-card.andromeda-taskbar-needs-attention .andromeda-taskbar-window-title {
+    color: #f2b8b5; font-weight: 600;
+}
+.andromeda-taskbar-light .andromeda-taskbar-window-card.andromeda-taskbar-needs-attention .andromeda-taskbar-window-title {
+    color: #8c1d18;
+}
+.andromeda-taskbar-attention-preview-ring { border: 2px solid #ef4b3f; border-radius: 14px; }
+.andromeda-taskbar-light .andromeda-taskbar-attention-preview-ring { border-color: #b3261e; }
 .andromeda-taskbar-previews .andromeda-taskbar-window-preview {
     padding: 0; border: 0; border-radius: 12px; background-color: #202020;
 }
@@ -4702,6 +4740,8 @@
 .andromeda-quick-switch-light .andromeda-quick-switch-scroll:focus {
     background-color: rgba(31, 31, 31, 0.12);
 }
+/* Frosted glass draws the panel's edge; Dynamic Color's border rule is more specific (spec 136 Rev 8). */
+.andromeda-quick-switch.andromeda-glass { border-color: transparent !important; }
 
 /* Opaque drawer sheet and the desktop scrim (spec 10 Rev 25). */
 .andromeda-drawer-scrim { background-color: rgba(0, 0, 0, 0.32); }
@@ -7907,6 +7947,8 @@
 .andromeda-widget-note-title { font-size: 13.5pt; /* 18px at 96 dpi, following the text scale. */ font-weight: 500; }
 .andromeda-widget-note-collection-title { font-size: 13.5pt; /* 18px at 96 dpi, following the text scale. */ font-weight: 500; }
 .andromeda-widget-note-excerpt { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ color: #cac4d0; }
+.andromeda-widget-note-screenshot { padding: 0; border-radius: 12px; }
+.andromeda-widget-note-screenshot:focus { box-shadow: 0 0 0 2px -st-accent-color; }
 .andromeda-widget-note-inline-body.andromeda-widget-note-inline-body { margin: 0; padding: 0; background-color: transparent; border-radius: 0; }
 .andromeda-widget-note-action { padding: 0; width: 40px; height: 40px; min-width: 24px; min-height: 24px; border-radius: 20px; background-color: #49454f; color: #e6e0e9; }
 .andromeda-widget-note-action.primary { background-color: #d0bcff; color: #381e72; }
@@ -7958,7 +8000,9 @@
 .andromeda-widget-toggle-circle:focus { border: 2px solid; }
 .andromeda-widget-toggle-title { font-size: 8.25pt; /* 11px at 96 dpi, following the text scale. */ text-align: center; }
 .andromeda-widget-mixer-name { font-size: 9pt; /* 12px at 96 dpi, following the text scale. */ }
-.andromeda-widget-mixer-more { border-radius: 12px; padding: 0 8px; }
+.andromeda-widget-mixer-scroll { padding: 12px 0; }
+.andromeda-widget-mixer-rows { padding: 0 12px; }
+.andromeda-widget-mixer-empty { margin-top: 8px; }
 .andromeda-widget-local { background-color: #211f26; color: #e6e0e9; border-radius: 28px; }
 .andromeda-widget-local-header { spacing: 4px; }
 .andromeda-widget-capture-tile { border-radius: 12px; }
@@ -8865,13 +8909,13 @@
     background-color: #FFFFFF;
     color: #1F1F1F;
 }
-#panel .panel-button.andromeda-agents-button .andromeda-agents-pill.andromeda-agents-tint-gemini {
+#panel .panel-button.andromeda-agents-button .andromeda-agents-pill.andromeda-agents-tint-agy {
     background-color: #8AB4F8;
     color: #06214D;
 }
 #panel .panel-button.andromeda-agents-button:hover .andromeda-agents-pill.andromeda-agents-tint-claude { background-color: #F8D08C; }
 #panel .panel-button.andromeda-agents-button:hover .andromeda-agents-pill.andromeda-agents-tint-codex { background-color: #E6E6E6; }
-#panel .panel-button.andromeda-agents-button:hover .andromeda-agents-pill.andromeda-agents-tint-gemini { background-color: #A8C7FA; }
+#panel .panel-button.andromeda-agents-button:hover .andromeda-agents-pill.andromeda-agents-tint-agy { background-color: #A8C7FA; }
 /* White needs an edge on a light bar. */
 #panel.chromeos-status-bar-light .andromeda-agents-tint-codex {
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16);
@@ -8881,8 +8925,8 @@
 #panel .panel-button.andromeda-agents-button:checked .andromeda-agents-pill.andromeda-agents-tint-claude,
 #panel .panel-button.andromeda-agents-button:active .andromeda-agents-pill.andromeda-agents-tint-codex,
 #panel .panel-button.andromeda-agents-button:checked .andromeda-agents-pill.andromeda-agents-tint-codex,
-#panel .panel-button.andromeda-agents-button:active .andromeda-agents-pill.andromeda-agents-tint-gemini,
-#panel .panel-button.andromeda-agents-button:checked .andromeda-agents-pill.andromeda-agents-tint-gemini {
+#panel .panel-button.andromeda-agents-button:active .andromeda-agents-pill.andromeda-agents-tint-agy,
+#panel .panel-button.andromeda-agents-button:checked .andromeda-agents-pill.andromeda-agents-tint-agy {
     box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.3);
 }
 

@@ -13,7 +13,7 @@ let notesKeyboard = null;
 // changed by the deterministic provider fixtures below.
 export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, probeScale, allocatedBounds, mode, out, pointer, log}) {
     const {widgetDefinition} = await import(`file://${ext.path}/lib/desktopWidgets.js`);
-    const {DesktopStore} = await import(`file://${ext.path}/lib/desktopStore.js`);
+    const {DesktopStore, ensureDirectory} = await import(`file://${ext.path}/lib/desktopStore.js`);
     const {editNote} = await import(`file://${ext.path}/lib/widgets/noteViews.js`);
     const feature = ext.stateObj._features.get('desktop');
     const quickNote = ext.stateObj._features.get('quick-settings')?._quickNote;
@@ -182,13 +182,125 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
         board.add_child(actor);
         return actor;
     };
-    const click = async button => {
+    const click = async (button, mouseButton = Clutter.BUTTON_PRIMARY) => {
         const [x, y] = button.get_transformed_position(), [w, h] = button.get_transformed_size();
         pointer.notify_absolute_motion(GLib.get_monotonic_time(), x + w / 2, y + h / 2);
         await wait(40);
-        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
-        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        pointer.notify_button(GLib.get_monotonic_time(), mouseButton, Clutter.ButtonState.PRESSED);
+        pointer.notify_button(GLib.get_monotonic_time(), mouseButton, Clutter.ButtonState.RELEASED);
         await wait(100);
+    };
+    const checkNoteDeletion = async () => {
+        const store = feature._store;
+        const notes = store.notes.notes, quick = {id: store.quickNoteId, text: store.quickNote};
+        store.notes.notes = [];
+        store.quickNoteId = null;
+        store.quickNote = '';
+        const older = store.createNote(false, {title: 'Older note', text: 'Keep me'});
+        const newer = store.createNote(false, {title: 'Newer note', text: 'Delete me'});
+        newer.updated = older.updated + 1;
+        const item = (kind, config, col, row, w, h) => ({type: 'widget', kind, id: GLib.uuid_string_random(),
+            config, anchor: 'start', col, row, w, h});
+        const unlocked = item('note', {noteId: newer.id}, 0, 0, 2, 2);
+        const locked = item('note', {noteId: newer.id, locked: true}, 0, 2, 2, 2);
+        const list = item('note-collection', {}, 2, 0, 4, 3);
+        const image = `${GLib.uuid_string_random()}.png`;
+        const png = store.noteDirectory.get_child(image);
+        let imageNote = null;
+        const deleteRow = menu => menu._getMenuItems().find(row => row.label?.text === 'Delete note');
+        const undo = id => {
+            const bar = feature._snackbar;
+            check('widgets: note deletion offers Undo', bar?.get_first_child().text === 'Note deleted' && bar._button.label === 'Undo');
+            bar._button.emit('clicked', 1);
+            check('widgets: Undo restores the note', !!store.notes.get(id));
+        };
+        try {
+            store.items = [unlocked, locked, list];
+            feature._changed();
+            check('widgets: note deletion fixtures are mapped', await poll(() => store.items.every(value =>
+                feature._actors.get(value)?.mapped), 3000, 20));
+            const frame = feature._actors.get(list), collection = frame._content;
+            const row = id => collection._noteRows.get(id);
+            const before = JSON.stringify(store.items);
+            let menu = feature.itemMenu(feature._actors.get(locked));
+            check('widgets: locked note menu omits Delete note', !deleteRow(menu));
+            menu = feature.itemMenu(feature._actors.get(unlocked));
+            const entries = menu._getMenuItems(), entry = deleteRow(menu);
+            check('widgets: note menu places Delete note after Rename with the trash icon',
+                entries[entries.indexOf(entry) - 1]?.label?.text === 'Rename' &&
+                entry._desktopIcon.gicon.get_file().get_basename() === 'andromeda-trash-symbolic.svg');
+            entry.activate(null);
+            check('widgets: deleting a note removes every matching widget and its Notes list row', await poll(() =>
+                !store.notes.get(newer.id) && store.items.length === 1 && !row(newer.id) &&
+                !feature._actors.has(unlocked) && !feature._actors.has(locked)));
+            undo(newer.id);
+            check('widgets: Undo restores widget positions, sizes, and Quick note', JSON.stringify(store.items) === before &&
+                store.quickNoteId === newer.id && store.quickNote === newer.text);
+            check('widgets: restored widgets are mapped', await poll(() => store.items.every(value =>
+                feature._actors.get(value)?.mapped), 3000, 20));
+
+            frame.secondaryClick(collection._buttons[0]);
+            menu = [...feature._menus].find(value => value.isOpen && value.sourceActor === frame);
+            check('widgets: Notes menu outside a row omits Delete note', !deleteRow(menu));
+            menu.close({animate: false});
+            check('widgets: restored Notes row is allocated', await poll(() => row(newer.id).has_allocation()));
+            await click(row(newer.id), Clutter.BUTTON_SECONDARY);
+            menu = [...feature._menus].find(value => value.isOpen && value.sourceActor === frame);
+            check('widgets: a Notes row right-click puts Delete note first', menu?._getMenuItems()[0].label.text === 'Delete note');
+            deleteRow(menu).activate(null);
+            check('widgets: the row menu deletes the picked note only', await poll(() => !store.notes.get(newer.id) &&
+                !!store.notes.get(older.id)));
+            undo(newer.id);
+            check('widgets: restored Notes row is allocated before the selected right-click', await poll(() => row(older.id).has_allocation()));
+            const [rx, ry] = row(older.id).get_transformed_position(), [rw, rh] = row(older.id).get_transformed_size();
+            // User report (nested, 12-20): right-clicking a row of a selected Notes list offered no Delete note once.
+            feature.select(list);
+            await paintFrame(); await paintFrame();
+            await click(row(older.id), Clutter.BUTTON_SECONDARY);
+            menu = [...feature._menus].find(value => value.isOpen && value.sourceActor === frame);
+            check('widgets: right-clicking a row of a selected Notes list offers Delete note for that row',
+                menu?._getMenuItems()[0].label.text === 'Delete note',
+                JSON.stringify({open: !!menu, labels: menu?._getMenuItems().map(item => item.label?.text),
+                    older: older.id,
+                    box: [rx, ry, rw, rh], menus: [...feature._menus].map(value => [value.isOpen, value.sourceActor === frame])}));
+            if (!deleteRow(menu))
+                throw new Error('selected Notes list right-click offered no Delete note');
+            deleteRow(menu).activate(null);
+            check('widgets: the selected list row menu deletes the clicked note only', await poll(() => !store.notes.get(older.id) &&
+                !!store.notes.get(newer.id)));
+            undo(older.id);
+
+            for (const [symbol, removed, next] of [[Clutter.KEY_Delete, newer, older], [Clutter.KEY_KP_Delete, older, newer]]) {
+                row(removed.id).grab_key_focus();
+                await key(symbol);
+                check(`widgets: ${symbol === Clutter.KEY_Delete ? 'Delete focuses the next row' : 'Keypad Delete focuses the previous row'}`,
+                    !store.notes.get(removed.id) && global.stage.get_key_focus() === row(next.id));
+                undo(removed.id);
+            }
+
+            await ensureDirectory(store.noteDirectory);
+            png.replace_contents(GLib.base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGOwCdCAIwZkDgBJ2gWhSEwHyAAAAABJRU5ErkJggg=='),
+                null, false, Gio.FileCreateFlags.NONE, null);
+            imageNote = store.createNote(false, {title: 'Screenshot deletion fixture', image});
+            row(imageNote.id).grab_key_focus();
+            await key(Clutter.KEY_Delete);
+            check('widgets: the PNG survives while Undo is available', !store.notes.get(imageNote.id) && png.query_exists(null));
+            undo(imageNote.id);
+            check('widgets: Undo keeps the PNG', png.query_exists(null));
+            row(imageNote.id).grab_key_focus();
+            await key(Clutter.KEY_Delete);
+            check('widgets: snackbar timeout deletes the unreferenced PNG', await poll(() => !png.query_exists(null), 8000, 25) &&
+                !store.notes.get(imageNote.id) && !feature._undo);
+        } finally {
+            feature._dismissSnackbar();
+            if (imageNote)
+                await store.deleteNote(imageNote.id);
+            await clear();
+            store.notes.notes = notes;
+            store.quickNoteId = quick.id;
+            store.quickNote = quick.text;
+            feature._changed();
+        }
     };
     try {
         for (const kind of ['battery', 'calendar-schedule', 'calendar-month', 'note', 'note-collection', 'note-capture']) {
@@ -278,6 +390,7 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
                 {requested: 1.667, applied: restoreScale?.scale});
         if (!restoreScale || Math.abs(restoreScale.scale - 1.667) >= 0.01)
             return;
+        await checkNoteDeletion();
         for (const light of [true, false]) {
             iface.set_string('color-scheme', light ? 'prefer-light' : 'prefer-dark');
             await ext.stateObj._features.get('dynamic-color')?.whenIdle();
@@ -340,6 +453,55 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
             check('widgets: collection rows contain a title and excerpt', collection._list.get_children().every(button =>
                 button.child instanceof St.BoxLayout && button.child.get_n_children() === 2 &&
                 button.child.get_children().every(child => child instanceof St.Label)));
+            // Spec 32 Rev 46: Pango drew soft breaks merged into the last excerpt line as boxes.
+            const long = fixture.createNote();
+            const longText = ['Up next', '', 'Work - MIDS review of the quarterly numbers', '4:30 PM', '', 'No tasks', '', 'Recent'].join('\n');
+            const heading = longText.indexOf('Work');
+            fixture.updateNote(long.id, {text: longText, spans: [{start: heading, end: heading + 'Work - MIDS review of the quarterly numbers'.length, style: 'h1'}]});
+            // The list rebuilds from an idle and the excerpt is cut from another after allocation.
+            await settle();
+            await settle();
+            const longExcerpt = collection._list.get_children().find(button =>
+                button.child.get_child_at_index(1).text.startsWith('Up next'))?.child.get_child_at_index(1);
+            check('widgets: a long note excerpt ends in an ellipsis with no soft break past its second line',
+                !!longExcerpt && longExcerpt.text.endsWith('…') && (longExcerpt.text.match(/\u2028/g) ?? []).length <= 2 &&
+                longExcerpt.clutter_text.get_layout().get_line_count() <= 3,
+                JSON.stringify({text: longExcerpt?.text, lines: longExcerpt?.clutter_text.get_layout().get_line_count()}));
+            // Spec 32 Rev 47: the bar paints above the rows while it shows and drops below them when it fades.
+            for (let i = 0; i < 6; i++)
+                fixture.updateNote(fixture.createNote().id, {text: `Filler note ${i}`});
+            await settle();
+            await settle();
+            const listScroll = collection._listScroll, listBar = listScroll.get_children().find(child =>
+                child instanceof St.ScrollBar && child.adjustment === listScroll.vadjustment);
+            const stack = () => listScroll.get_children().map(child => child.constructor.name).join(',');
+            check('widgets: the hidden Notes list scrollbar stays below the rows', listScroll.get_last_child() !== listBar, stack());
+            listScroll.vadjustment.value = listScroll.vadjustment.upper - listScroll.vadjustment.page_size;
+            const setValue = listScroll.vadjustment.value;
+            // The bar shows from an idle after the value changes.
+            await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => { resolve(); return GLib.SOURCE_REMOVE; }));
+            check('widgets: the Notes list scrollbar paints above the rows while it shows',
+                setValue > 0 && listScroll.get_last_child() === listBar && listBar.reactive && listBar.opacity === 255,
+                JSON.stringify({setValue, value: listScroll.vadjustment.value, upper: listScroll.vadjustment.upper, page: listScroll.vadjustment.page_size,
+                    rows: collection._list.get_n_children(), notes: fixture.notes.notes.length, height: listScroll.height, mapped: listScroll.mapped, stack: stack()}));
+            await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => { resolve(); return GLib.SOURCE_REMOVE; }));
+            check('widgets: the faded Notes list scrollbar drops below the rows again',
+                listScroll.get_last_child() !== listBar && listBar.opacity === 0 && !listBar.reactive, stack());
+            // Spec 32 Rev 49: a note change rebuilds the rows; a scrolled list keeps its place.
+            const adjustment = listScroll.vadjustment;
+            adjustment.value = Math.round((adjustment.upper - adjustment.page_size) / 2);
+            const kept = adjustment.value, stages = [];
+            fixture.updateNote(plain.id, {text: `${fixture.notes.text(plain.id)} edited`});
+            stages.push(['sync', adjustment.value]);
+            await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => { resolve(); return GLib.SOURCE_REMOVE; }));
+            stages.push(['idle', adjustment.value]);
+            await paintFrame();
+            stages.push(['frame', adjustment.value]);
+            await settle();
+            stages.push(['settle', adjustment.value]);
+            check('widgets: a scrolled Notes list keeps its place when a note changes', kept > 0 && adjustment.value === kept,
+                JSON.stringify({kept, stages, upper: adjustment.upper, page: adjustment.page_size}));
+            adjustment.value = 0;
             const before = list.checklist[0].checked;
             await click(note._checkButtons[0]);
             check('widgets: checklist pointer toggle persists locally and in config.text',

@@ -364,7 +364,8 @@ async function frostedGlass(ext, check) {
                     card.get_theme_node().get_background_color().alpha === 0));
             await toggle(false);
             check(`frosted glass: ${name} restores the live stock state`, !glassFor(host) &&
-                !host.get_effect('andromeda-glass-flatten') && host.get_offscreen_redirect() === redirect &&
+                !host.get_effect('andromeda-glass-flatten') && !host.get_effect('andromeda-glass-shadow-bounds') &&
+                host.get_offscreen_redirect() === redirect &&
                 cards.every(card => !card.has_style_class_name(GLASS_CLASS)) && !ink?.has_style_class_name(GLASS_INK_CLASS));
             await toggle(true);
             await until(`${name} recaptures after off`, () => captureReady(host));
@@ -701,6 +702,7 @@ async function frostedGlass(ext, check) {
         const previews = features.get('taskbar').getPreviewsActor();
         const button = () => [...bar().buttons.values()].find(item => item.mapped);
         const windows = () => global.display.get_tab_list(Meta.TabList.NORMAL, null);
+        const quickSwitch = features.get('quick-switch');
         return [
             ['drop-in', () => {
                 insert.open();
@@ -724,6 +726,16 @@ async function frostedGlass(ext, check) {
                 previews.showFor(button(), windows(), windows);
                 return {host: previews, settled: () => previews.visible && previews.scale_x === 1};
             }, () => previews.dismiss()],
+            // Alt+Tab without a held Alt: the instance stub keeps the switcher open (spec 136 Rev 8).
+            ['quick-switch', () => {
+                quickSwitch._modifierReleased = () => false;
+                quickSwitch._handler(global.display, null, null,
+                    {is_reversed: () => false, get_mask: () => Clutter.ModifierType.MOD1_MASK});
+                return {host: quickSwitch._panel, settled: () => quickSwitch._panel?.visible && !quickSwitch._timeline};
+            }, () => {
+                quickSwitch.close(false);
+                delete quickSwitch._modifierReleased;
+            }],
         ];
     };
     const createPhonePanel = async () => {

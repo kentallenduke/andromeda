@@ -9,6 +9,7 @@ import System from 'system';
 
 import {carryAssistantIntoGlint, glintAssistant} from '../lib/assistants.js';
 import {findChromiumBrowser} from '../lib/chromiumBrowser.js';
+import {CHROMIUM_NETWORK_ERROR} from '../lib/chromiumInstall.js';
 import {bootAnimationStatus, CHROMIUM_FLATPAK_ID, findFlatpakChromium, FIREWALL_FEATURES, FLATPAK_BROWSERS,
     hardRequirementsMet, isAtomic, parsePretend, RAMBLER_PYTHONS, runChecks} from '../lib/compatibility.js';
 import {io, readTextWithEtag, writeText} from '../lib/appColors.js';
@@ -768,7 +769,7 @@ export async function setupTests() {
     systemMarkers.add('/run/ostree-booted');
     const layered = fixtureChecks({shellVersion: '51', checkGdm});
     assert(layered.layered && layered.loginAvailable && !layered.loginReason && !layered.bootAvailable &&
-        !layered.packagesAvailable && layered.rows[1].subtitle.includes('hasn\'t been verified yet'),
+        !layered.packagesAvailable && layered.rows[1].subtitle === 'Works. Fedora 45 gets the most testing' && layered.rows[1].state === 'ok',
     'The layered RPM enables login setup and keeps boot and system packages off');
     systemMarkers.clear();
     programs.clear();
@@ -913,7 +914,7 @@ export async function setupTests() {
     const [welcomeText] = featurePages._body.children[0].children;
     const [icon, beta] = welcomeText.children[0].children;
     assert(icon.style_class === 'andromeda-setup-feature-icon' && icon.child.icon_name === 'computer-symbolic' &&
-        beta.style_class === 'andromeda-setup-beta' && beta.text === 'Nightly',
+        beta.style_class === 'andromeda-setup-beta' && beta.text === 'Beta',
     'Welcome shows a Nightly pill beside its feature icon');
     featurePages._body = new CheckActor();
     featurePages._optPage('glint');
@@ -922,7 +923,7 @@ export async function setupTests() {
     const glintFile = root.resolve_relative_path('icons/magic-pointer-symbolic.svg');
     assert(glintIcon.style_class === 'andromeda-setup-feature-icon' && glintIcon.child.gicon instanceof Gio.FileIcon &&
         glintIcon.child.gicon.get_file().equal(glintFile) && glintFile.query_exists(null) &&
-        !labelsIn(featurePages._body).includes('Nightly'), 'Glint keeps its bare icon and has no Nightly pill');
+        !labelsIn(featurePages._body).includes('Beta'), 'Glint keeps its bare icon and has no Beta pill');
     const flatpakPage = Object.assign(new Pages(), {_body: new CheckActor(), _checks: packageDialog._checks,
         _choices: defaultChoices(), _settings: assistantSettings, _dotPages: ['welcome', 'glint', 'look'], _gate: featurePages._gate,
         dialogLayout: {}, _animationsEnabled: () => false, _actions() {}, _syncReady() {}});
@@ -1562,7 +1563,7 @@ export async function setupTests() {
     const gateClass = (overrides = {}) => {
         const dependencies = {Gio, GLib, Clutter: {Timeline}, normalizeChoices, choiceSettings, isUserSession,
             adminArgv: makeAdminArgv(() => null), motionTime: ms => ms, adjustAnimationTime: ms => ms, GSCONNECT_BUS_NAME,
-            whenStored: () => null,
+            whenStored: () => null, CHROMIUM_NETWORK_ERROR,
             logError: () => {}, ...overrides};
         return new Function(...Object.keys(dependencies), gateSource)(...Object.values(dependencies));
     };

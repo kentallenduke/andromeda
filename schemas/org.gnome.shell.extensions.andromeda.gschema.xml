@@ -7,7 +7,7 @@
   </enum>
   <schema id="org.gnome.shell.extensions.andromeda" path="/org/gnome/shell/extensions/andromeda/">
     <key name="update-channel" enum="org.gnome.shell.extensions.andromeda.UpdateChannel">
-      <default>'branch'</default>
+      <default>'stable'</default>
       <summary>Andromeda update channel</summary>
       <description>The obsolete dev value is read as stable. The branch value selects Dev.</description>
     </key>
@@ -556,6 +556,11 @@
       <summary>Notification dot on app icon</summary>
       <description>Show a dot on taskbar apps with notifications when Do Not Disturb and Focus are off.</description>
     </key>
+    <key name="taskbar-attention" type="b">
+      <default>true</default>
+      <summary>Show apps that need attention</summary>
+      <description>Hop the taskbar icon and mark it red when a window needs attention</description>
+    </key>
     <key name="taskbar-shortcut-numbers" type="b">
       <default>true</default>
       <summary>Show Super+number badges on pinned taskbar apps while Super is held</summary>
@@ -869,7 +874,7 @@
     </key>
     <key name="agents-sound" type="b">
       <default>true</default>
-      <summary>Play a sound when an agent needs you</summary>
+      <summary>Play a sound when an agent needs you or finishes</summary>
     </key>
     <key name="agents-access" type="b">
       <default>false</default>

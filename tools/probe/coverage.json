@@ -6,6 +6,7 @@
         "features/appDrawer.js", "features/desktopMenu.js", "features/notificationBanner.js",
         "features/notifications.js", "features/taskbar.js", "features/windowMenu.js", "features/windowTiling.js",
         "features/quickInsert.js", "features/lockScreen.js", "features/deskSwitcher.js", "features/taskbarPreviews.js",
+        "features/quickSwitch.js",
         "lib/glass.js", "lib/glassMath.js", "lib/glassRegistration.js", "lib/softShadow.js",
         "lib/groupedMenu.js", "lib/menuCardShadows.js", "lib/menuMotion.js", "lib/offscreenRedirect.js",
         "lib/shadeReveal.js", "lib/unifiedMenus.js", "frosted-glass.css", "tools/glass-test.js",
@@ -176,8 +177,9 @@
     },
     "agents": {
       "globs": ["features/agents.js", "features/panelOverflow.js", "lib/agentSessions.js",
+        "lib/agentPlugin.js", "addons/agents/report.py", "settings/addons/agents.js", "lib/addons.js",
         "lib/panelOrder.js", "lib/menuOwner.js", "icons/andromeda-agent*-symbolic.svg",
-        "tools/agent-sessions-test.js", "tools/panel-order-test.js", "tools/probe/agents.js",
+        "tools/agent-sessions-test.js", "tools/agents-report-test.py", "tools/panel-order-test.js", "tools/probe/agents.js",
         "docs/specs/140-agents-addon.md"],
       "css": ["andromeda-agents-"],
       "steps": ["agents"],
@@ -401,6 +403,18 @@
       "needs": [],
       "scaled": true,
       "secs": {"taskbarDots": 7}
+    },
+    "taskbar-attention": {
+      "globs": ["features/taskbar.js", "features/taskbarPreviews.js", "features/dynamicColor.js",
+        "lib/taskbarGeometry.js", "lib/attentionMotion.js", "tools/attention-motion-test.js",
+        "schemas/org.gnome.shell.extensions.andromeda.gschema.xml", "prefsPages.js", "lib/settingsIndex.js",
+        "docs/specs/152-taskbar-attention.md"],
+      "css": ["andromeda-taskbar-attention", "andromeda-taskbar-needs-attention"],
+      "steps": ["taskbarAttention"],
+      "modes": ["taskbar"],
+      "needs": [],
+      "scaled": true,
+      "secs": {"taskbarAttention": 28}
     },
     "taskbar-shortcut-numbers": {
       "globs": ["features/taskbar.js", "features/dynamicColor.js", "lib/taskbarDots.js", "tools/taskbar-dots-test.js",
@@ -662,7 +676,9 @@
     "widgets": {
       "globs": ["features/widgetPicker.js", "features/desktop.js", "lib/gridSlots.js", "lib/deskIcon.js", "lib/widgets/dashboard.js", "lib/widgets/badgeShapes.js", "lib/widgets/emptyBadge.js", "lib/widgets/calendarAccounts.js", "lib/widgets/imageLoader.js",
         "lib/entryFocus.js", "lib/widgets/localWidget.js", "lib/widgets/note.js", "lib/widgets/noteViews.js", "lib/widgets/timeEntry.js",
+        "lib/desktopStore.js", "lib/notesModel.js", "tools/note-delete-test.js", "docs/specs/154-delete-notes.md",
         "lib/widgets/focus.js", "lib/widgets/focusData.js", "tools/focus-widget-test.js",
+        "lib/widgets/contacts.js", "lib/widgets/files.js", "lib/widgets/quickToggles.js", "lib/widgets/volumeMixer.js",
         "tools/probe/widgetsLocal.js", "tools/probe/widgetsMore.js"],
       "css": ["andromeda-widget"],
       "steps": ["widgets"],
@@ -670,7 +686,7 @@
       "needs": [],
       "scaled": true,
       "lanes": ["s1667", "lt"],
-      "secs": {"widgets": 96}
+      "secs": {"widgets": 105}
     },
     "widget-text": {
       "globs": ["features/widgetPicker.js", "tools/probe/widgetsLocal.js", "tools/probe/widgetsMore.js", "tools/probe/recentFeatures.js"],
@@ -1305,13 +1321,17 @@
       "secs": {"captureMarkup": 60}
     },
     "capture": {
-      "globs": ["features/screenCapture.js", "features/screenCaptureShelf.js", "lib/gradia.js", "lib/screenCapture.js", "lib/screenCaptureDrag.js", "tote-drag.js", "tools/probe/probe-ext/screenCapture.js"],
-      "css": ["andromeda-capture", "andromeda-screenshot"],
+      "globs": ["features/screenCapture.js", "features/screenCaptureShelf.js", "lib/gradia.js", "lib/screenCapture.js",
+        "lib/screenCaptureDrag.js", "tote-drag.js", "tools/probe/probe-ext/screenCapture.js",
+        "lib/desktopStore.js", "lib/notesModel.js", "lib/widgets/noteViews.js",
+        "tools/note-images-test.js", "docs/specs/153-screenshot-to-note.md"],
+      "css": ["andromeda-capture", "andromeda-screenshot", "andromeda-widget-note-screenshot"],
       "steps": ["screenCapture"],
       "modes": ["screen-capture"],
       "needs": [],
       "scaled": true,
-      "secs": {"screenCapture": 36}
+      "lanes": ["s1", "s1667", "s2", "lt"],
+      "secs": {"screenCapture": 42}
     },
     "session": {
       "globs": ["features/endSessionDialog.js", "features/sessionRestore.js", "lib/deskLauncher.js", "lib/sessionExit.js", "tools/probe/probe-ext/sessionRestore.js", "tools/probe/session-exit-window.js", "tools/probe/session-restore-window.js"],
@@ -1716,7 +1736,8 @@
       "secs": {"magicPointerVision": 7}
     },
     "glint-setup": {
-      "globs": ["features/magicPointerSetup.js", "features/magicPointerOverlay.js", "lib/setupIllustration.js"],
+      "globs": ["features/magicPointerSetup.js", "features/magicPointerOverlay.js", "lib/setupIllustration.js",
+        "lib/chromiumInstall.js", "tools/chromium-install-test.js"],
       "css": ["andromeda-magic-setup"],
       "steps": ["magicPointerSetupFlow"],
       "modes": [],

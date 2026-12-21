@@ -1023,7 +1023,7 @@ Once per provider page record, without delaying or failing a hand-off, the helpe
 - Validate: at most 1 MiB, starts with the PNG signature, or ICO (use its largest PNG-encoded entry, and skip the file if there is none), or contains `<svg` in its first 1 KiB. The content is what decides the extension.
 - Write atomically only if the bytes changed, remove the other extension's file, mode 0600, directories 0700. On a change print `{stage: 'icon', provider}`; the shell then re-runs `ensureDesktopEntry`.
 
-A window that opened before its entry existed keeps its generic identity until it closes (Shell doesn't re-match a window), so the first ever launch of a provider can show the Magic Pointer icon.
+Rev BG corrects the original assumption here. Shell 51 can re-match a window after its app cache refreshes.
 
 `lib/uninstall.js` removes the three entries and `andromeda/assistant-icons`.
 
@@ -1934,3 +1934,132 @@ background and clashed with the blue rim. Approved from a before and after mocku
 - With Frosted glass on, the same grays tint the glass (spec 136 Rev 4). The "no blur" part of Rev 2026-11-08 only holds with that switch off.
 - Action chips (spec 139) keep their assistant's tint, mixed into the gray. The setup card keeps its own colors.
 - Probe `glintGlass` checks the three fills for all four assistants.
+
+## *Rev BD* The vision helper lets go after a minute (user request 2026-12-20: "make this light on resources")
+Rev Z's helper now holds about 1.7 GB (1.3 GB its own) with the classifier in, measured on the desktop 2026-12-20, and it stayed loaded for 5 minutes after every close.
+A cold start from the compile cache answers its hello in about 0.5 s on the desktop (546 and 519 ms, CPU).
+
+Change, in `features/magicPointerOverlay.js`: the close timeout from Rev Z is 60 s instead of 5 minutes. Nothing else changes: `_beginVision()` still removes it, `_stopVision()` and `destroy()` still clear it.
+
+Known limit: reopening Glint more than a minute after closing it waits for the helper's cold start (about 0.5 s on the desktop, not measured on the laptop) before the first suggestions.
+
+## *Rev BE* Glint's own setup can install Chromium (user request 2026-12-20)
+First-run setup installs Chromium when Glint is on and no Chromium-family browser is found. Someone who turns Glint on later in Settings gets Glint's own setup on the first Super + G, and its **chromium** and **browser** screens only say "On Fedora, run: sudo dnf install chromium". This adds the same one-click install there. Polish of an existing path (feature freeze holds): nothing new is installed that first-run setup wouldn't install.
+
+**New `lib/chromiumInstall.js`** (GLib and Gio only, no St/Shell, importable by a host test):
+- `chromiumInstallMethod({distro = readOsRelease(), atomic = isAtomic(), manager = packageManager(), flatpak = Boolean(GLib.find_program_in_path('flatpak'))} = {})` returns `'packages'` when `!atomic && manager` and the distro isn't Ubuntu (same test as `runChecks` in `lib/compatibility.js`: `ID === 'ubuntu'` or `ID_LIKE` lists `ubuntu`); else `'flatpak'` when `flatpak`; else `null`. This is the same choice `runChecks` makes for `chromiumAvailable` / `flatpakChromiumAvailable`, without the installed-browser check (the caller only asks when no browser was found).
+- `async installChromium(method, extensionPath, cancellable)` returns `{ok, cancelled, detail}`:
+  - `'packages'`: run `adminArgv(extensionPath, 'packages-install', 'chromium')` (`lib/adminHelper.js`) with stdout piped. Exit 126 or 127 before any output → `{ok: false, cancelled: true}` (authentication dismissed). A stdout line `INSTALLED packages <ids>` → `recordInstalledPackages(ids)` (as `setup/setupGate.js:719-724`, a failure only logged). Success is exit 0 and a stdout line exactly `OK packages`; a line `WARN packages <ids>: <message>` → `detail` = `<message>`.
+  - `'flatpak'`: the same two commands as `setup/setupGate.js:504-505` (`flatpak remote-add --user --if-not-exists flathub …`, then `flatpak install --user -y --noninteractive flathub org.chromium.Chromium`), skipping both when `findFlatpakChromium({appId: CHROMIUM_FLATPAK_ID})` already finds it, then `recordInstalledFlatpaks([CHROMIUM_FLATPAK_ID])` (failure only logged). On a cancel, `force_exit()` the running flatpak process. `detail` on failure: "No internet connection" when stderr matches the network regex in `setup/setupGate.js:532`, else the last non-empty stderr line. Move that regex into `lib/chromiumInstall.js` as an export and import it in `setupGate.js` so there is one copy.
+  - A cancel during the root helper doesn't kill it (it runs as root); the caller just stops waiting.
+
+**`features/magicPointerSetup.js`**, the `chromium` and `browser` screens (`_screen`, now lines 360-380). Compute `method = chromiumInstallMethod()` once per screen draw.
+- With a method: drop the "On Fedora, run: sudo dnf install chromium" note (and its 8 px gap). Buttons: **chromium** screen `Continue anyway`, `Install Chromium` (Close goes: the card has no room for three buttons at Large Text, and Close here never marked setup done anyway); **browser** screen `Close`, `Install Chromium`. `Install Chromium` is last, so it sits at the right like `Turn on`.
+- Without a method: the screens stay exactly as today (Fedora note only when `canInstallChromiumWithDnf()`, today's buttons).
+- Pressing `Install Chromium`: every button on the card becomes insensitive and `Install Chromium` reads `Installing Chromium…` (U+2026). Run `installChromium(method, <extension path>, this._installCancellable)`; the extension path is the one `features/magicPointerSetup.js` already resolves its icons from (`import.meta.url` parent's parent).
+- Result, if the card is still open:
+  - `ok` and `magicPointerEngine(this._settings.get_string('magic-pointer-web-engine'))` now returns an engine with `engine === 'chromium'`: set `this._engine` to it. From **chromium** go to screen 1. From **browser** do what **Next** on screen 1 does after its browser check: save the provider when it differs, then screen 2 (screen 3 for local).
+  - `cancelled`: redraw the same screen (buttons back), no message.
+  - Otherwise (failed, or installed but still not found): redraw the same screen with a note under the body, before the buttons: "Chromium wasn't installed: <detail>" when there is a detail, else "Chromium wasn't installed". Style `'note'`, 16 px gap above it, one template literal.
+- `close()` cancels `this._installCancellable` (a new `Gio.Cancellable` made when an install starts, set to null when it ends). No other lifecycle change.
+- No new JS sizes; gaps go through `_gap()` as today.
+
+**Not changed:** first-run setup's own install steps (only the network regex moves), Settings (it still doesn't check for a browser when Glint is switched on: the first Super + G runs this setup anyway), uninstall (it already offers to remove a recorded Flatpak Chromium; a recorded package goes through the existing `recordInstalledPackages` path).
+
+**Tests:** a host test `tools/chromium-install-test.js` imports `lib/chromiumInstall.js` for real: `chromiumInstallMethod` for Fedora, Fedora atomic with and without flatpak, Ubuntu with and without flatpak, Arch, no package manager; the network regex on "Could not resolve host", "Network is unreachable" and a non-network error. Probe (`tools/probe/probe-ext/steps/glint-setup.js`, `magicPointerSetupFlow`, which already drives `setup._screen(step)`): also draw `'chromium'` and `'browser'` at the current scale; with `chromiumInstallMethod()` non-null (the probe host is Fedora) assert the button labels are exactly `Continue anyway`, `Install Chromium` and `Close`, `Install Chromium`, that no label contains `sudo dnf`, and that the card's content fits its width (no child wider than `_contentWidth`). Never press Install in the probe. The real install is checked by hand.
+
+Review fixes: with `magic-pointer-web-engine` set to `webkit` the screens offer no install (an installed Chromium wouldn't be used), and the Flatpak commands are awaited without the cancellable (a cancel stops them through `force_exit()`), so an install that finished just as the card closed is still recorded.
+
+Known limits: on a system with no usable engine at all (for example Ubuntu with only Firefox and Flatpak), the Settings switch and the Super + G binding stay unavailable as before, so Glint's own setup and this button can't be reached; first-run setup still installs Chromium there. The install runs only from these two screens; a user who picks Continue anyway and later wants Chromium installs it themselves (or reruns setup). Closing the card during a package install leaves the root helper running to the end; Chromium then shows up on the next Super + G. Closing the card in the moment after Flatpak has deployed Chromium but before the install command exits stops it without recording the install, so the uninstaller won't offer to remove that Chromium (rare: a window of about a second at the end of a minutes-long install). With `magic-pointer-web-engine` forced to `webkit`, WebKitGTK missing and Chromium installed (a hidden setting, never set by the UI), the browser screen still shows its old Chromium text and Fedora note (pre-existing text; no install is offered).
+
+## *Rev BF* The taskbar falls back to the assistant's logo (user request 2026-12-20)
+"Why is the Glint icon there instead of Gemini on the taskbar?" ... "fix the taskbar logo fallback". Rev AH gave each assistant's
+desktop entry the saved site icon, falling back to `icons/magic-pointer.svg` until the site's icon is saved (the first launch in a
+new home). Rev AW later bundled each assistant's logo (`icons/assistants/`), but only Settings and Glint setup used them.
+
+`lib/magicPointerDesktopEntry.js`, `ensureDesktopEntry`: for the Gemini, ChatGPT and Claude entries the fallback becomes
+`<extension path>/<assistantAppIcon(provider)>` (`lib/assistants.js`): the Rev AW logo, except ChatGPT, whose symbolic file is a
+black `currentColor` glyph that a desktop entry never recolors (unreadable on the dark taskbar with App icon backgrounds off, and
+in stock surfaces without plates). It gets `icons/assistants/chatgpt-app.svg`: the same glyph in black at 60 % on a full white disc,
+which `classifyIcon` treats as a full icon, so it reads on any background (coordinator review, 2026-12-20). The saved site icon still wins as soon as there is one. The Web and Local entries (named Glint) keep Glint's icon.
+Entries already written with Glint's icon change on the next `ensureDesktopEntry` (enable or a site-icon save), because
+`refreshProviderIcon` and `writeEntry` rewrite the `Icon` key when it differs.
+Probe: no new step; `tools/probe/select.sh` picks the Glint steps that cover this file.
+
+## *Rev BG* All four assistants have the right taskbar identity from the first frame (user report 2026-12-20, third attempt)
+
+On a fresh home Gemini showed Brave's page icon and `brave-gemini.google.com__app-Default` for about a second, even
+when its desktop entry had existed for two seconds. Rev BF fixed the fallback artwork once Shell had matched the entry.
+
+`MagicPointerFeature` queued the writes at low priority after startup. `AssistantWindows._sendWeb` could start
+`magic-pointer-chromium.js` independently, and the helper passes `--app` to the browser immediately, before it reports ready.
+Even after the write, [Shell 51.2's app cache](https://github.com/GNOME/gnome-shell/blob/51.2/src/shell-app-cache.c#L184-L215)
+defers the reload for five seconds after a monitor change. While the class lookup misses, the tracker can create a window-backed
+app. [ShellAppSystem.installed_changed](https://github.com/GNOME/gnome-shell/blob/51.2/src/shell-app-system.c#L254-L269)
+rebuilds the class index and notifies `wm-class` on windows whose app has no cached entry. The
+[tracker](https://github.com/GNOME/gnome-shell/blob/51.2/src/shell-window-tracker.c#L469-L487) then removes and adds the
+window again before Shell emits `installed-changed`. That explains the late correction. The taskbar already follows
+`app-state-changed` and `installed-changed` in `features/taskbar.js`. A site PNG updates an existing desktop ID through
+`lib/appIdentity.js` and `lib/iconPlate.js`. It takes no PNG to trigger the re-match.
+
+The shared assistant window manager owns the serialized writes in `lib/magicPointerDesktopEntry.js`. Before spawning a
+helper or sending to a running one it finishes the queued write, starting one itself if needed.
+
+For a new Chromium helper, Shell resolves the browser once per launch. If the cached `StartupWMClass` or desktop ID
+differs, it rewrites the entries before checking `lookup_startup_wmclass` for the selected browser's native or Flatpak ID.
+It passes that same choice to `magic-pointer-chromium.js`, including an explicit null when no browser was found. A running
+helper keeps its browser for later hand-offs and site-icon updates even if the default changes. The next new helper gets
+a fresh choice. Gemini, ChatGPT and Claude use Rev BF's bundled logos until their saved PNGs take over.
+
+No browser choice is stored. A launch passes its browser to its own write. Every other write (startup, engine change,
+saved site icon) asks `desktopEntryBrowser()` in `lib/magicPointerDesktopEntry.js`: null when the engine is WebKit, so
+existing shortcuts only get their icon refreshed; the browser of the Chromium helper that is running; otherwise the
+current default. No helper exit has anything to clear.
+
+For GTK helpers, Shell checks `lookup_app` with `org.gnome.Andromeda.MagicPointer.Local.desktop` for Local and
+`org.gnome.Andromeda.MagicPointer.Web.desktop` for WebKit. Both use the taskbar name **Glint**. Local uses
+`icons/assistants/local.svg` and WebKit uses `icons/magic-pointer.svg`. The WebKit check runs for an explicit
+`magic-pointer-web-engine=webkit` and on each automatic fallback, including when no Chromium browser was found.
+
+Every lookup must match the ID, name and icon. A match proceeds immediately. Otherwise each `installed-changed` retries
+the lookup. A failed write, an unsupported browser or a cache that still has no match after ten seconds leaves the
+assistant usable, with a possible generic button in those cases. An entry that reached the ten seconds is not waited for
+again while Glint stays enabled, so a system where Shell never registers it pays the delay once, not on every launch.
+Releasing the last client cancels the wait and prevents
+late updates from scheduling another idle. After a partial enable, Glint releases the manager only if it acquired it
+and completes the remaining teardown either way.
+
+**Manager probe.** Use a fresh home per provider. Launch as soon as Eval works, repeat two seconds after the entry appears,
+then relaunch with a warm cache. Use Brave Origin with sign-in for each site and a local question for Local. From before
+launch through 12 seconds after map, timestamp the write, `installed-changed`, helper spawn, `window-created`, map and
+`notify::wm-class`. Sample every 50 ms and on the first taskbar paint. Record the class or GTK ID, Shell lookup ID,
+tracker ID and `is_window_backed()`, button `appName` and `_iconPlate._icon.gicon`. The first visible button must already
+have the matching name and logo, with no `window:…` button. Allow the logo to switch to the saved PNG. Repeat with
+WebKit selected directly and with automatic fallback on a system without Chromium. Change the default browser after
+the initial write, again while the helper is running, and check the next launch after it exits. Disable during a cold
+wait to check that no helper starts.
+
+**Known limits.**
+- The default browser changes during a cold wait (ten seconds at most) and an engine change queues another write before
+  the helper starts: the entries then describe the new default, and that helper's windows can show a generic button
+  until its next site-icon write puts its own browser back.
+- Another desktop file that claims the same `StartupWMClass`, or an applications folder without change notifications,
+  keeps Shell from registering the entry: the first launch waits the ten seconds, later ones start at once with a
+  generic button.
+- The first launch within about five seconds of a new or changed entry (first login after install, a new default
+  browser) waits for Shell's cache, with no window on screen until then.
+
+**Probe fixture** (`tools/probe/magic-pointer-chromium-shell-test.sh`). `_snapshot()` reads the overlay's
+`_assistantWindows` (it read the selection list `_windows` since spec 151 B, so `providers` and `engine` were always
+empty). The no-browser case asserts a literal `null` after `--window-size` in the spawned argv, and `disable()` restores
+the patched `_findBrowser`.
+- Probe limits (2026-12-20): `tools/probe/magic-pointer-chromium-shell-test.sh` stops at "first: sent and HTTP receipt" on a
+  machine where the found browser is Brave Origin, because it asks for a keyring in the isolated Shell (master fails the same
+  way). Its Flatpak fixture rewrites entries to loopback classes that the launch gate doesn't look up, so the Flatpak path can
+  wait the 10 s cap there. Live check used instead: a fresh home per case, launch right after enable, the tracked app sampled
+  every 50 ms for 25 s: Gemini, ChatGPT, Claude, Local and WebKit each matched their own
+  entry from the first mapped frame (0 window-backed samples); the cold first launch took about 8 s to show.
+- Known limits from the last review (2026-12-20, rare timing; recorded, not fixed): (a) a cold launch that overlaps an entry
+  refresh for a different default browser can be released by that browser's registration, so the first button can be generic
+  (needs a default-browser change within the ~5 s cold wait); (b) if Shell indexes a site-icon rewrite before the write
+  finishes, the waiting launch can sit the full 10 s once (a write completion doesn't re-check registration).

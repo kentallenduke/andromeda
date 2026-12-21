@@ -49,7 +49,7 @@ import {Hct} from './lib/material-color-utilities/hct/hct.js';
 import {hexFromArgb} from './lib/material-color-utilities/utils/string_utils.js';
 
 const AUTHOR = 'Kent Duke';
-const RELEASE_TAG = 'Nightly';
+const RELEASE_TAG = 'Beta';
 const CORNER_ACTIONS = [
     ['none', 'None'], ['home', 'Home'], ['overview', 'Overview'],
     ['notifications', 'Notifications'], ['quick-settings', 'Quick settings'],
@@ -583,6 +583,8 @@ export class PreferencesPages {
                 'One button per window, with its title. Bottom taskbar only'),
             this._switch(settings, 'taskbar-notification-dots', 'Notification dot on app icon',
                 'Mark taskbar apps that have notifications'),
+            this._switch(settings, 'taskbar-attention', 'Show apps that need attention',
+                'Hop the icon and mark it red when an app asks for you'),
         ]));
         return page;
     }

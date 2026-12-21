@@ -14,6 +14,7 @@ import {glintAssistant, ASSISTANTS, WEB_ASSISTANTS, assistantIcon} from '../lib/
 import {checkLocalModels, parseServerAddress} from '../lib/localModel.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {magicPointerEngine} from '../lib/chromiumBrowser.js';
+import {chromiumInstallMethod, installChromium} from '../lib/chromiumInstall.js';
 import {canInstallChromiumWithDnf} from '../lib/compatibility.js';
 import {SetupIllustration} from '../lib/setupIllustration.js';
 import {SetupSlider} from '../lib/setupSlider.js';
@@ -22,6 +23,10 @@ import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion
 import {setLabelLineHeight} from '../lib/textLayout.js';
 
 const PREFIX = 'andromeda-magic-setup';
+
+function extensionDir() {
+    return Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+}
 
 const SetupCard = GObject.registerClass(
 class SetupCard extends St.BoxLayout {
@@ -44,6 +49,7 @@ export class MagicPointerSetup {
         this._onClose = onClose;
         this._onOpenSettings = onOpenSettings;
         this._onSignIn = onSignIn;
+        this._installCancellable = null;
     }
 
     open(root, step = 0) {
@@ -167,11 +173,18 @@ export class MagicPointerSetup {
         return button;
     }
 
-    _actions(actions) {
+    _actions(actions, wrap = false) {
         const row = box({x_align: Clutter.ActorAlign.END, style_class: `${PREFIX}-actions`});
         this._content.add_child(row);
-        for (const [text, action] of actions)
-            row.add_child(this._button(text, action));
+        for (const [text, action] of actions) {
+            const button = this._button(text, action);
+            if (wrap) {
+                button.set_style('text-align: center;');
+                button.child.set({single_line_mode: false, line_wrap: true,
+                    line_wrap_mode: Pango.WrapMode.WORD_CHAR, ellipsize: Pango.EllipsizeMode.NONE});
+            }
+            row.add_child(button);
+        }
     }
 
     _illustration(scene) {
@@ -216,8 +229,7 @@ export class MagicPointerSetup {
             dot.add_accessible_state(Atk.StateType.HORIZONTAL);
             radio.add_child(dot);
             row.add_child(radio);
-            const icon = new St.Icon({gicon: Gio.FileIcon.new(Gio.File.new_for_uri(import.meta.url)
-                .get_parent().get_parent().resolve_relative_path(assistantIcon(provider))), icon_size: 20,
+            const icon = new St.Icon({gicon: Gio.FileIcon.new(extensionDir().resolve_relative_path(assistantIcon(provider))), icon_size: 20,
                 style: `-st-icon-style: ${provider.id === 'chatgpt' ? 'symbolic' : 'regular'};`,
                 y_align: Clutter.ActorAlign.CENTER});
             icon.add_accessible_state(Atk.StateType.HORIZONTAL);
@@ -340,7 +352,41 @@ export class MagicPointerSetup {
         }, this);
     }
 
-    _screen(step) {
+    async _installChromium(step, method, button) {
+        const cancellable = this._installCancellable = new Gio.Cancellable();
+        this.actor.grab_key_focus();
+        for (const action of button.get_parent().get_children())
+            action.reactive = action.can_focus = false;
+        button.label = 'Installing Chromium…';
+
+        const {ok, cancelled, detail} = await installChromium(method, extensionDir().get_path(), cancellable);
+        if (this._installCancellable !== cancellable)
+            return;
+        this._installCancellable = null;
+        if (this._dismissing)
+            return;
+        if (ok) {
+            const engine = magicPointerEngine(this._settings.get_string('magic-pointer-web-engine'));
+            if (engine?.engine === 'chromium') {
+                this._engine = engine;
+                if (step === 'chromium')
+                    this._screen(1);
+                else
+                    this._saveProviderAndContinue();
+                return;
+            }
+        }
+        this._screen(step, cancelled ? '' : detail ? `Chromium wasn't installed: ${detail}` : "Chromium wasn't installed");
+    }
+
+    _saveProviderAndContinue() {
+        const provider = this._provider;
+        if (provider.id !== this._settings.get_string('magic-pointer-assistant'))
+            this._settings.set_string('magic-pointer-assistant', provider.id);
+        this._screen(provider.id === 'local' ? 3 : 2);
+    }
+
+    _screen(step, installError = '') {
         if (this._dismissing)
             return;
         this._stopWatching();
@@ -362,29 +408,38 @@ export class MagicPointerSetup {
         this._content.add_child(this._label(title, 'title'));
         this._gap(step === 1 ? 8 : 20);
         if (step === 'browser' || step === 'chromium') {
+            // A forced WebKit engine would ignore an installed Chromium, so the install couldn't move setup on.
+            const method = this._settings.get_string('magic-pointer-web-engine') === 'webkit' ? null : chromiumInstallMethod();
             this._content.add_child(this._label(step === 'browser'
                 ? "Install Google Chrome, Chromium, Brave, Microsoft Edge or Vivaldi, then press Super + G to set up Glint. Firefox can't be used. GNOME Web's engine, WebKitGTK, works too."
                 : "Install Google Chrome, Chromium, Brave, Microsoft Edge or Vivaldi, then press Super + G to set up Glint. Firefox can't be used."));
             this._gap(16);
-            if (canInstallChromiumWithDnf()) {
+            if (!method && canInstallChromiumWithDnf()) {
                 this._content.add_child(this._label('On Fedora, run: sudo dnf install chromium', 'note'));
                 this._gap(8);
             }
             this._content.add_child(this._label(step === 'browser'
                 ? "Snap versions can't be used."
                 : "Snap versions can't be used. Without a Chromium browser, Glint uses a basic WebKit window, and Gemini may hang in it.", 'note'));
+            if (installError) {
+                this._gap(16);
+                this._content.add_child(this._label(installError, 'note'));
+            }
             this._gap(24);
-            const actions = [['Close', () => this.dismiss()]];
+            const actions = [];
+            if (step === 'browser' || !method)
+                actions.push(['Close', () => this.dismiss()]);
             if (step === 'chromium')
                 actions.push(['Continue anyway', () => this._screen(1)]);
-            this._actions(actions);
+            if (method)
+                actions.push(['Install Chromium', button => this._installChromium(step, method, button)]);
+            this._actions(actions, Boolean(method));
         } else if (step === 0) {
             this._illustration('pointer');
             this._gap(24);
             const description = this._label(`With Glint, point at or drag to select objects on your screen and get help from ${this._provider.ask ?? this._provider.name}`);
             description.x_expand = true;
-            this._iconRow(new St.Icon({gicon: Gio.FileIcon.new(Gio.File.new_for_uri(import.meta.url)
-                .get_parent().get_parent().resolve_relative_path('icons/magic-pointer-symbolic.svg')), icon_size: 24}))
+            this._iconRow(new St.Icon({gicon: Gio.FileIcon.new(extensionDir().resolve_relative_path('icons/magic-pointer-symbolic.svg')), icon_size: 24}))
                 .add_child(description);
             this._gap(16);
             this._shortcut(this._iconRow(new St.Icon({icon_name: 'input-keyboard-symbolic', icon_size: 24})));
@@ -414,9 +469,7 @@ export class MagicPointerSetup {
                     this._screen('browser');
                     return;
                 }
-                if (provider.id !== this._settings.get_string('magic-pointer-assistant'))
-                    this._settings.set_string('magic-pointer-assistant', provider.id);
-                this._screen(provider.id === 'local' ? 3 : 2);
+                this._saveProviderAndContinue();
             }]]);
         } else if (step === 2) {
             // Setup can come back to this screen without passing "Turn on" (after signing in).
@@ -491,6 +544,10 @@ export class MagicPointerSetup {
     close(done = false, reset = false) {
         if (!this._layer)
             return;
+        if (this._installCancellable) {
+            this._installCancellable.cancel();
+            this._installCancellable = null;
+        }
         this._stopWatching();
         disconnectShellStyle(this);
         this._settings.disconnectObject(this);

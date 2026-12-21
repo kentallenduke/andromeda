@@ -752,3 +752,17 @@ switch on, `disable()` and uninstalling restore the theme through the wrapper's 
    the same event, whatever the extension. Sync leaves correct links in place and installs new links, including the mute
    marker, before removing obsolete ones. After a link changes, sync updates the data directory’s `sounds` folder mtime so
    libcanberra drops older cached paths when it rechecks the folders.
+
+## *Rev 24* Agent question sound (user, 2026-12-20)
+User asked for a sound for an agent's question and picked glass-r12 take 1 "Knock, then ask" (spec 140 Rev 12). A user-
+requested addition to the kept sounds, like Swoop Share's. New theme event `stereo/agent-question.oga` (E5 E5 -> F#5,
+0.9 s, -16 LUFS, md5 ee8c54634901c8299dc75687430c669a), also in AndromedaOS `andromeda-os/stereo/accepted/`. No
+freedesktop equivalent: callers use `themeSound('agent-question', 'message-new-instant')`. No switch of its own; the
+Agents add-on's `agents-sound` covers it.
+
+## *Rev 25* Agent done sound (user, 2026-12-20)
+User asked for sounds for a finished agent and picked glass-r13 take 1 "Answered" (spec 140 Rev 14, freeze lifted for
+this one item). A user-requested addition to the kept sounds, like Rev 24. New theme event `stereo/agent-done.oga`
+(F#5 -> E5, then A4 + E5 + A5; 1.0 s, -18 LUFS, md5 b78d529fe4fd4ce3f52cf7ead26a459b), also in AndromedaOS
+`andromeda-os/stereo/accepted/`. No freedesktop equivalent and no fallback: callers use `themeSound('agent-done', null)`
+and stay silent without it. No switch of its own; the Agents add-on's `agents-sound` covers it.

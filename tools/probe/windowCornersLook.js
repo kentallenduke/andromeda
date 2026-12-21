@@ -357,7 +357,10 @@ export async function windowCornersLookProbe(ext, check, helpers) {
         checkExcluded(`maximized ${mode}`, window, window.is_maximized());
         await size('unmaximize', () => window.unmaximize(), () => !window.get_maximize_flags(), {strict: true});
         await size('half tile', () => tiling.tile(window, 'left'), () => tiling.getTile(window) === 'left');
-        checkExcluded(`half tiled ${mode}`, window, tiling.getTile(window) === 'left');
+        // Andromeda's tiles keep the floating corners (spec 145 Rev 4), next to the taskbar fillets of spec 12.
+        await poll(() => enabled(actor) === on, 3000);
+        checked(`candidates half tiled ${mode}`, tiling.getTile(window) === 'left' && enabled(actor) === on,
+            {tile: tiling.getTile(window), enabled: enabled(actor)});
         await size('untile', () => tiling.untile(window), () => !tiling.getTile(window));
         await toggle(on, [window]);
 

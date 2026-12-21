@@ -525,6 +525,17 @@ class TaskbarPreviews extends St.BoxLayout {
         focus.set_child(stack);
         content.add_child(container(new St.Widget({style_class: 'andromeda-taskbar-window-focus',
             x_expand: true, y_expand: true})));
+        const ringOutset = Math.round(4 * scale);
+        const ringLayer = container(new Clutter.Actor({layout_manager: new Clutter.FixedLayout(), width: 0, height: 0,
+            x_expand: true, y_expand: true}));
+        const ring = focus._attentionRing = new St.Widget({style_class: 'andromeda-taskbar-attention-preview-ring',
+            x: -ringOutset, y: -ringOutset, width: width + 2 * ringOutset, height: height + 2 * ringOutset,
+            visible: false});
+        Shell.util_set_hidden_from_pick(ringLayer, true);
+        Shell.util_set_hidden_from_pick(ring, true);
+        ringLayer.add_child(ring);
+        content.add_child(ringLayer);
+        this._syncCardAttention(focus);
         let holder = null;
         let clone = null;
         let releaseCornerHost = null;
@@ -614,6 +625,7 @@ class TaskbarPreviews extends St.BoxLayout {
             if (changed) {
                 width = focus._previewWidth = nextWidth;
                 card.width = focus.width = titleClip.width = content.width = overlay.width = width;
+                ring.width = width + 2 * ringOutset;
                 stopPan();
                 if (card.hover || focus.has_key_focus())
                     syncPan();
@@ -636,6 +648,20 @@ class TaskbarPreviews extends St.BoxLayout {
         }, card);
         overlay.add_child(close);
         return card;
+    }
+
+    syncAttention() {
+        for (const card of this._cards)
+            this._syncCardAttention(card);
+    }
+
+    _syncCardAttention(card) {
+        const bar = this._button._bar;
+        const needed = !bar._monitor.inFullscreen && bar.feature._attentionWindows.has(card._previewWindow);
+        if (card._attentionRing.visible === needed)
+            return;
+        card._attentionRing.visible = needed;
+        card[needed ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-needs-attention');
     }
 
     close() {

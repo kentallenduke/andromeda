@@ -201,13 +201,13 @@ assert(opaque.opaque && opaque.square && opaque.side[3] === 0,
 outsideArc(opaque, 0, 'no buffer margin leaves no shade outside the arc');
 
 const candidate = {type: 'normal', frame: {width: 100, height: 100}, hidden: false, helper: false,
-    fullscreen: false, maximized: 0, tile: null};
+    fullscreen: false, maximized: 0};
 for (const type of ['normal', 'dialog', 'modal-dialog', 'utility'])
     assert(cornerCandidate({...candidate, type}), `${type} is eligible`);
 for (const type of ['menu', 'tooltip', 'popup', 'dock', 'desktop'])
     assert(!cornerCandidate({...candidate, type}), `${type} is excluded`);
 for (const disqualifier of [{frame: {width: 99, height: 100}}, {frame: {width: 100, height: 99}},
-    {hidden: true}, {helper: true}, {fullscreen: true}, {maximized: 1}, {maximized: 2}, {tile: 'top-left'}])
+    {hidden: true}, {helper: true}, {fullscreen: true}, {maximized: 1}, {maximized: 2}])
     assert(!cornerCandidate({...candidate, ...disqualifier}), `${JSON.stringify(disqualifier)} is excluded`);
 
 const monitor = {x: 0, y: 0, width: 1000, height: 800};

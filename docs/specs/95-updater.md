@@ -691,3 +691,20 @@ Settings build name for two commits of one version. The notice probe step also c
 Review decisions: a commit whose files are identical to the installed ones is still not offered (Rev 4), because there is
 nothing to install. Explore left open across two updates compares with the notes it started with, which match the build
 that is still running.
+
+## *Rev 12 (2026-12-21)* Public Beta 1 stages the Release channel
+User 2026-12-21: "with this one, we can do the public beta now. For public beta, make it 'release' on the updater, then remove
+the label at the bottom of the quick settings (reserve that one for dev)".
+
+- The `stable` channel is named **Release** in About (`CHANNEL_NAMES.stable`); the enum value on disk stays `stable`.
+- `update-channel` defaults to `stable`, so a new install follows public releases. `CHANNEL_CHOICE` is true again: About
+  shows the Update channel row with Release, and Dev only after the private-repository access check (Rev 10). A saved
+  `branch` value stays Dev; the user's own machine keeps Dev by choosing it once in About.
+- Known limit: the Release channel still follows the tip of the public `stable` branch, not the latest GitHub release
+  (Rev 11's note). Publish to public `stable` only for releases; a docs-only push there is offered as an update.
+- Known limit: a public install from before Public Beta 1 has the old `branch` default and can't reach the private Dev
+  repository, so its updater reports a check failure until the user runs the install command once.
+- Review (2026-12-21): `tools/release-stable.sh` refuses a public tree whose `version-name` starts with `nightly-` and a
+  `--version-name` with characters other than letters, digits, spaces and `. + -`. Known limits, rare: switching from
+  Release to Dev drops What's New notes for nightlies (Explore compares names, and "Public Beta N" sorts after every
+  `nightly-` name; only the owner switches); a channel change made as an update starts is saved but not checked (Rev 11).

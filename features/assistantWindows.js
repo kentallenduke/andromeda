@@ -7,11 +7,13 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ASSISTANTS, WEB_ASSISTANTS} from '../lib/assistants.js';
+import {findChromiumBrowser} from '../lib/chromiumBrowser.js';
 import {scopedCommand} from '../lib/helperScope.js';
 import {WebWindowPlacement} from '../lib/webWindowPlacement.js';
 import {handoffFailureReason} from '../lib/handoffScript.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {LOCAL_APPLICATION_ID, LOCAL_IMAGE_LIMIT, removeSelections, selectionFile} from '../lib/localModelHandoff.js';
+import {AssistantDesktopEntries, desktopEntryBrowser, ensureDesktopEntry} from '../lib/magicPointerDesktopEntry.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {copyPrivateText} from './clipboard.js';
 
@@ -26,13 +28,18 @@ function matchesGtkWindow(window, provider, helper) {
         (local || window.get_title() === `${provider.name} — Glint`);
 }
 
-export function acquireAssistantWindows(extension, settings, owner, onIcon = null) {
+export function acquireAssistantWindows(extension, settings, owner) {
     let windows = sessions.get(extension);
     if (!windows) {
-        windows = new AssistantWindows(extension, settings);
+        const entries = new AssistantDesktopEntries(Shell.AppSystem.get_default(), (cancellable, browser) => {
+            if (isUserSession(Main.sessionMode))
+                return ensureDesktopEntry(extension.path, browser, cancellable);
+        }, () => desktopEntryBrowser(settings.get_string('magic-pointer-web-engine'),
+            windows._helpers.get('chromium'), findChromiumBrowser));
+        windows = new AssistantWindows(extension, settings, entries);
         sessions.set(extension, windows);
     }
-    windows._clients.set(owner, onIcon);
+    windows._clients.add(owner);
     return windows;
 }
 
@@ -55,10 +62,11 @@ export function closeHelperStreams(helper) {
 }
 
 export class AssistantWindows {
-    constructor(extension, settings) {
+    constructor(extension, settings, entries) {
         this._extension = extension;
         this._settings = settings;
-        this._clients = new Map();
+        this._entries = entries;
+        this._clients = new Set();
         this._helpers = new Map();
         this._webHandoff = 0;
         this._webLaunch = Promise.resolve();
@@ -77,6 +85,7 @@ export class AssistantWindows {
             return;
         sessions.delete(this._extension);
         this._disposed = true;
+        this._entries.destroy();
         this._stopInstallWatch();
         for (const finish of this._clipboardReads)
             finish(null);
@@ -84,6 +93,10 @@ export class AssistantWindows {
             this._stopWebHelper(helper);
         for (const key of this._webPlacements.keys())
             this._stopWebPlacement(key);
+    }
+
+    queueDesktopEntry() {
+        this._entries.queue();
     }
 
     // A browser installed after the missing-browser notice works without logging out.
@@ -126,7 +139,7 @@ export class AssistantWindows {
             y: Math.round(area.y + area.height - height - margin), width, height};
     }
 
-    _spawnWebHelper(engine, url, placement = null, scope = null) {
+    _spawnWebHelper(engine, url, placement, scope, browser) {
         const launcher = new Gio.SubprocessLauncher({flags:
             Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE});
         const script = engine === 'webkit' ? 'web' : engine;
@@ -134,6 +147,9 @@ export class AssistantWindows {
         if (engine === 'chromium') {
             const {width, height} = placement ?? this._webWindowRect();
             command.push(url, `--window-size=${width},${height}`);
+            // An explicit null means discovery already ran and found no browser.
+            if (browser !== undefined)
+                command.push(JSON.stringify(browser));
         }
         try {
             return launcher.spawnv(scopedCommand(command,
@@ -143,15 +159,15 @@ export class AssistantWindows {
         }
     }
 
-    _startWebHelper(engine, url, placement) {
+    _startWebHelper(engine, url, placement, browser) {
         const current = this._helpers.get(engine);
         if (current && !current.exited)
             return current;
         if (current)
             this._stopWebHelper(current);
         const scope = `andromeda-glint-${GLib.uuid_string_random()}.scope`;
-        const process = this._spawnWebHelper(engine, url, placement, scope);
-        const helper = {process, scope, processPid: Number(process.get_identifier()), engine,
+        const process = this._spawnWebHelper(engine, url, placement, scope, browser);
+        const helper = {process, scope, processPid: Number(process.get_identifier()), engine, browser,
             requests: new Map(), retries: [], placementWindows: new WeakMap(), cancellable: new Gio.Cancellable(),
             input: new Gio.DataInputStream({base_stream: process.get_stdout_pipe()}),
             output: process.get_stdin_pipe()};
@@ -283,8 +299,7 @@ export class AssistantWindows {
             }
         } else if (message.stage === 'icon') {
             if (helper.engine === 'chromium' && WEB_ASSISTANTS.some(provider => provider.id === message.provider))
-                for (const onIcon of this._clients.values())
-                    onIcon?.();
+                this.queueDesktopEntry();
         } else {
             const pending = helper.requests.get(message.handoff);
             if (helper.engine === 'chromium') {
@@ -453,8 +468,12 @@ export class AssistantWindows {
             while (true) {
                 if (engine === 'webkit' && this._webUnavailable)
                     throw new Error('WebKit is unavailable');
+                // Chromium opens --app on spawn. A reused helper opens it on stdin.
+                const browser = await this._entries.prepare(engine, provider, this._helpers.get(engine));
+                if (this._disposed || request._cancelled?.() || !isUserSession(Main.sessionMode))
+                    return;
                 try {
-                    helper = this._startWebHelper(engine, request.url, request.placement);
+                    helper = this._startWebHelper(engine, request.url, request.placement, browser);
                     attempt = {request, retried};
                     helper.requests.set(request.handoff, attempt);
                     // Send before yielding for readiness: the initial --app window must

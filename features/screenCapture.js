@@ -2388,6 +2388,10 @@ export class ScreenCaptureFeature {
         showScreenshotUndo(this, file, area);
     }
 
+    _showNoteUndo(store, id, area) {
+        showCaptureSnackbar(this, 'Saved to a note', area, () => store.deleteNote(id), {trackFullscreen: true});
+    }
+
     _recordingChanged() {
         if (!this._enabled || !this._adapted || isDisposed(this._ui))
             return;

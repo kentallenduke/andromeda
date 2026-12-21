@@ -1949,3 +1949,73 @@ User (screenshot of a tall schedule card): "It's way too big, also fix the scrol
   pill instead of the shared spread-shadow thumb: an 8 px bar with a 4 px track and a 6 px thumb with round ends
   and no shadow, 4 px clear of the rows and 4 px from the top and bottom of the list. The thumb is at least
   24 px long (not the shared 52 px), so a short Today list under Large Text can still be dragged.
+
+## Rev 46 (2026-12-20): No boxes in the Notes list
+
+User screenshot: a Notes list row read `Work - MIDS■4:30 PM■■ry) No tasks■■(…`. The excerpt (3 lines) uses soft line breaks
+(U+2028) so Pango ellipsizes across the whole note. When a note has more lines than the excerpt shows, Pango merges the
+rest into the last line and draws each U+2028 there with the font's box glyph (reproduced with Pango in gjs). Any typed
+note longer than 3 lines showed it, not only Glint notes.
+- The excerpt is cut the way checklist previews already are (`previewText()` in `lib/widgets/localWidget.js`, before:
+  `checklistPreviewText`, now with a line count): lay the text out at the excerpt's width, keep the first two lines, end
+  the third at its wrap boundary with `…`. It recuts from an idle on width, resource scale and style changes.
+- Rich-text spans keep their offsets: only text after the cut is removed.
+- Probe: a note with 8 short lines shows 3 lines in the Notes list, ends in `…`, and holds no U+2028 after the second
+  line break, in the widgets lanes (1.667 and Large Text). Native ellipsizing is off for the excerpt: lines past
+  the third are clipped, and `previewText()` shortens the last line until `…` fits, so a heading line can't merge lines.
+- The cut removes whole graphemes (`Intl.Segmenter`), so a flag emoji or a conjunct is never split, and measures each
+  candidate with its own spans. Known limit: in a very narrow excerpt with large CJK text, `…` can still wrap onto a
+  clipped fourth line.
+  In an excerpt narrower than about 100 px with Large Text, the cut text can reflow onto two lines (also before this rev).
+
+## Rev 47 (2026-12-20): Notes list scrollbar above the rows
+
+User (nested test): "the scrollbar is underneath the cards". `St.ScrollView` adds its content after its scrollbars, so
+the opaque Notes list rows painted over the overlay scrollbar. `fadeNoteScroll()` (`lib/widgets/note.js`) raises the
+bar above the content while it shows and back below when it fades (800 ms), so the invisible bar never takes clicks
+meant for the rows; it is also non-reactive while hidden, so a click in the gap between rows can't page the list. Applies to the Notes list and the note body. Probe: with 6 filler notes the list scrolls; the bar is
+last while shown, not last and transparent after 1 s.
+
+## Rev 48 (2026-12-20): Widget polish from the user's nested look
+
+Fixes and polish of existing widgets (no new feature; freeze holds).
+
+1. **Picker "Set a location" works.** An unavailable Weather preview (Forecast, Weather) keeps its
+   "Set a location" button, now reactive and focusable. Clicking it (or the preview card) closes the picker
+   and opens GNOME Weather (`org.gnome.Weather.desktop`), where the user picks a location. If Weather isn't
+   installed the button stays the disabled hint it was. It never adds the widget, never starts a drag on a
+   hold, and the copy limit doesn't disable it. Accessible name "Weather: Set a location in Weather".
+   Known limit: Weather installed while the picker is open shows the old disabled hint until the picker
+   reopens (the preview cache keys on availability only). Supersedes the "disabled Set a location hint" wording above.
+2. **Individual contact, no contact chosen.** The prompt reads "Choose a contact" in full: when no
+   contact is set, the name label wraps to at most three lines (two at normal text size, no ellipsis), and the layout takes its
+   height from the label's preferred height as today. A chosen contact's name stays one line with ellipsis.
+3. **Favorite contacts, nothing chosen.** No scroll area and no scrollbar in the empty 4×1 card. The
+   message ("Choose contacts to show here", "Loading contacts…" or "No address book available") shows as
+   the card's title, one line with ellipsis, next to the existing add button, with the header centered
+   vertically in the card; the add button opens the chooser as before.
+4. **File collections: remove a collection.** The "Choose a folder" dialog lists one "Remove <name>"
+   button per collection shown (the chosen folder and the four defaults). Removing the chosen folder clears
+   `folder`; removing a default adds its id to the widget's `hidden` config list. When a default is hidden
+   the dialog also offers "Restore default collections", which clears `hidden`. With every
+   collection removed the card says "No collections. Choose a folder to add one." The chosen folder's
+   button reads "Remove chosen folder <name>", so a chosen ~/Documents differs from the default Documents.
+   `hidden` is a disposable setting for the copy-limit text check (`lib/desktopStore.js`).
+   Item counts read "1 item" and "<n> items".
+5. **Choose toggles dialog: checkboxes centered.** The check sits centered on its row and at the row's
+   right padding (16 dp). Cause: the dialog-wide `.check-box { min-height: 48px }` rule and the empty
+   label with 16 px spacing. The chooser's check sets `min-height: 0` inline and hides its empty label.
+
+## Rev 49 (2026-12-20): A scrolled Notes list keeps its place
+
+Any relayout of the Notes list widget (a note edit, delete or Undo rebuilding the rows, an image note
+finishing loading) scrolled the list back to the top. Cause: the list's St.Widget used Clutter's
+FixedLayout, which allocated the ScrollView at its natural height (page = whole list, so the value
+clamped to 0) before `_allocateCollection` gave it its real box. The list container now uses
+`CollectionLayout` (a FixedLayout subclass in `lib/widgets/noteViews.js`) whose `allocate` runs
+`_allocateCollection` only, so the ScrollView is allocated once. Preferred sizes are unchanged. A
+shorter list after a delete still clamps the value to the new end, as St does.
+Probe: `widgets: a scrolled Notes list keeps its place when a note changes` (widgetsMore).
+Known limit: an image note above the visible rows that finishes decoding while the list is scrolled
+grows its row by the 96 dp strip, so the rows being read shift down once. It needs a scroll during
+the decode (well under a second); reserving the strip while decoding would fix it if it is ever seen.

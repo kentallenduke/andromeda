@@ -18,11 +18,11 @@ import {toTsv} from '../lib/glintTable.js';
 import {widgetDefinition} from '../lib/widgetDefinitions.js';
 import {addCompactButton, compactButtonMinWidth} from '../lib/compactCircle.js';
 import {EnergyEffect, prepareEnergy} from '../lib/energyEffect.js';
-import {ensureDesktopEntry} from '../lib/magicPointerDesktopEntry.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {topBarHighlightHeight} from '../lib/topBarHeight.js';
 import {WiggleDetector} from '../lib/wiggleDetector.js';
+import {acquireAssistantWindows} from './assistantWindows.js';
 import {MagicPointerOverlay} from './magicPointerOverlay.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 
@@ -40,9 +40,6 @@ export class MagicPointerFeature {
         this._actionSnackbar = null;
         this._energyWarmup = new Gio.Cancellable();
         this._energyWarmupId = 0;
-        this._desktopEntryCancellable = new Gio.Cancellable();
-        this._desktopEntryId = 0;
-        this._desktopEntryPromise = Promise.resolve();
         this._wiggleSampleId = 0;
         this._touchpad = false;
         this._detector = new WiggleDetector(this._settings.get_int('magic-pointer-sensitivity'));
@@ -101,22 +98,23 @@ export class MagicPointerFeature {
         Main.panel.addToStatusArea(`${this._extension.uuid}-magic-pointer`, this._panel);
         placeInStatusArea(this._panel, 'magic-pointer');
         syncCircle();
+        this._assistantWindows = acquireAssistantWindows(this._extension, this._settings, this);
         this._overlay = new MagicPointerOverlay(this._extension, this._settings, this._panel,
             () => this._setActive(false), this._buttonEnergy, () => {
                 if (this._enabled && !this._active)
                     this._setActive(true);
-            }, () => this._queueDesktopEntry(), {
-                saveNote: (text, monitor) => this._saveActionNote(text, monitor),
+            }, this._assistantWindows, {
+                saveNote: (words, monitor) => this._saveActionNote(words, monitor),
                 writeEvent: (event, monitor) => this._addActionEvent(event, monitor),
                 copyTable: (rows, monitor) => this._copyActionTable(rows, monitor),
             });
-        Main.wm.addKeybinding('magic-pointer-shortcut', this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+        this._keybinding = Main.wm.addKeybinding('magic-pointer-shortcut', this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
             Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP, () => this.toggle());
         this._settings.connectObject('changed::magic-pointer-sensitivity', () =>
             this._detector.setSensitivity(this._settings.get_int('magic-pointer-sensitivity')),
         'changed::magic-pointer-wiggle', () => this._resetWiggle(),
         'changed::cursor-shake-enabled', () => this._resetWiggle(),
-        'changed::magic-pointer-web-engine', () => this._queueDesktopEntry(),
+        'changed::magic-pointer-web-engine', () => this._assistantWindows.queueDesktopEntry(),
         'changed::magic-pointer-assistant', () => this._syncAssistant(), this);
         this._deviceChanged(global.backend.get_last_input_device());
         global.backend.connectObject('last-device-changed', (_backend, device) => this._deviceChanged(device),
@@ -147,11 +145,11 @@ export class MagicPointerFeature {
         if (Main.layoutManager._startingUp) {
             Main.layoutManager.connectObject('startup-complete', () => {
                 this._queueEnergyWarmup();
-                this._queueDesktopEntry();
+                this._assistantWindows.queueDesktopEntry();
             }, this);
         } else {
             this._queueEnergyWarmup();
-            this._queueDesktopEntry();
+            this._assistantWindows.queueDesktopEntry();
         }
     }
 
@@ -175,7 +173,7 @@ export class MagicPointerFeature {
             notice.get_accessible().emit('announcement', message);
     }
 
-    async _saveActionNote(text, monitor) {
+    async _saveActionNote(words, monitor) {
         const session = this._actionSession;
         const store = this._actionStore ??= desktopStore(undefined, {
             lookupApp: id => Shell.AppSystem.get_default().lookup_app(id), lookupWidget: widgetDefinition,
@@ -183,7 +181,7 @@ export class MagicPointerFeature {
         try {
             await store.load();
             const {id} = store.createNote();
-            store.updateNote(id, {text: glintNoteText(text)});
+            store.updateNote(id, {text: glintNoteText(words)});
             this._actionNotice('Saved to a note', monitor, () => store.deleteNote(id), 'Undo', session);
         } catch (error) {
             this._actionNotice("Couldn't save to a note", monitor, null, 'Undo', session);
@@ -216,28 +214,6 @@ export class MagicPointerFeature {
     _copyActionTable(rows, monitor) {
         St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, toTsv(rows));
         this._actionNotice(`Table copied: ${rows.length} rows`, monitor);
-    }
-
-    _queueDesktopEntry() {
-        if (!this._enabled || this._desktopEntryId || !isUserSession(Main.sessionMode))
-            return;
-        this._desktopEntryId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
-            this._desktopEntryId = 0;
-            if (this._enabled && isUserSession(Main.sessionMode)) {
-                const cancellable = this._desktopEntryCancellable;
-                // An icon can arrive during the initial write. Let its refresh
-                // finish last so an older fallback cannot overwrite the site icon.
-                this._desktopEntryPromise = this._desktopEntryPromise.then(() => {
-                    if (!cancellable.is_cancelled())
-                        return ensureDesktopEntry(this._extension.path, this._settings, cancellable);
-                    return undefined;
-                }).catch(error => {
-                    if (!cancellable.is_cancelled())
-                        console.warn(`Glint desktop entry: ${error.message}`);
-                });
-            }
-            return GLib.SOURCE_REMOVE;
-        });
     }
 
     _queueEnergyWarmup() {
@@ -351,18 +327,19 @@ export class MagicPointerFeature {
         this._cancelWiggleSample();
         this._active = false;
         this._opening = null;
-        this._desktopEntryCancellable.cancel();
-        this._desktopEntryCancellable = null;
-        if (this._desktopEntryId)
-            GLib.source_remove(this._desktopEntryId);
-        this._desktopEntryId = 0;
+        try {
+            this._assistantWindows?.release(this);
+        } catch (error) {
+            console.warn(`Glint assistant windows: ${error.message}`);
+        }
+        this._assistantWindows = null;
         this._energyWarmup.cancel();
         this._energyWarmup = null;
         if (this._energyWarmupId)
             GLib.source_remove(this._energyWarmupId);
         this._energyWarmupId = 0;
         try {
-            this._overlay.destroy();
+            this._overlay?.destroy();
         } catch (error) {
             console.warn(`Glint close: ${error.message}`);
         }
@@ -373,13 +350,17 @@ export class MagicPointerFeature {
         global.display.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         this._settings.disconnectObject(this);
-        Main.wm.removeKeybinding('magic-pointer-shortcut');
-        this._detector.disconnectAll();
+        if (this._keybinding)
+            Main.wm.removeKeybinding('magic-pointer-shortcut');
+        this._keybinding = 0;
+        this._detector?.disconnectAll();
         this._detector = null;
-        this._panel.disconnectObject(this);
-        this._icon.disconnectObject(this);
         Main.panel.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
+        if (!this._panel)
+            return;
+        this._panel.disconnectObject(this);
+        this._icon?.disconnectObject(this);
         // ButtonBox.destroy() removes its wrapper too; protect that wrapper's stock parent.
         const parent = this._panel.container?.get_parent();
         const restore = parent instanceof St.Widget ? holdStable(parent) : null;

@@ -30,7 +30,7 @@ import {glintAssistant, paletteRGB} from '../lib/assistants.js';
 import {prepareVisionDirectory, saveVisionStatus, visionCommand} from '../lib/magicPointerVision.js';
 import {MagicPointerSetup} from './magicPointerSetup.js';
 import {GlintActions} from './glintActions.js';
-import {acquireAssistantWindows, closeHelperStreams} from './assistantWindows.js';
+import {closeHelperStreams} from './assistantWindows.js';
 import {clearDictationField, dictationAvailable, dropFieldDictation, resumeFieldDictation, setDictationField,
     startFieldDictation} from './rambler.js';
 import {AnimationClock, easeActor, STANDARD_DECELERATE, motionTime, STANDARD_ACCELERATE} from '../lib/motion.js';
@@ -61,18 +61,17 @@ function paddedRect(rect, pad) {
 }
 
 export class MagicPointerOverlay {
-    constructor(extension, settings, panel, onClose, buttonEnergy, onActivate, onIcon, actionCallbacks) {
+    constructor(extension, settings, panel, onClose, buttonEnergy, onActivate, assistantWindows, actionCallbacks) {
         this._extension = extension;
         this._settings = settings;
         this._panel = panel;
         this._onClose = onClose;
         this._buttonEnergy = buttonEnergy;
         this._onActivate = onActivate;
-        this._onIcon = onIcon;
+        this._assistantWindows = assistantWindows;
         this._actionCallbacks = actionCallbacks;
         this._serial = this._queryId = 0;
         this._windows = null;
-        this._assistantWindowManager = null;
         this._dictationKey = null;
         this._chipKey = 0;
         this._classifications = new Map();
@@ -1750,12 +1749,6 @@ export class MagicPointerOverlay {
         }
     }
 
-    get _assistantWindows() {
-        if (!this._assistantWindowManager)
-            this._assistantWindowManager = acquireAssistantWindows(this._extension, this._settings, this, this._onIcon);
-        return this._assistantWindowManager;
-    }
-
     _launchWeb(request) {
         const cancelled = request._cancelled;
         request._cancelled = () => this._disposed || cancelled?.();
@@ -1774,12 +1767,7 @@ export class MagicPointerOverlay {
         try {
             this.close(false);
         } finally {
-            try {
-                this._assistantWindowManager?.release(this);
-                this._assistantWindowManager = null;
-            } finally {
-                this._stopVision();
-            }
+            this._stopVision();
         }
     }
 
@@ -2302,7 +2290,8 @@ export class MagicPointerOverlay {
         step(() => {
             if (this._visionIdleTimeout)
                 GLib.source_remove(this._visionIdleTimeout);
-            this._visionIdleTimeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 300, () => {
+            // The helper holds about 1.7 GB; a cold start from the compile cache takes about 0.5 s.
+            this._visionIdleTimeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 60, () => {
                 this._visionIdleTimeout = 0;
                 this._stopVision();
                 return GLib.SOURCE_REMOVE;

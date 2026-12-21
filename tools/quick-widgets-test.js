@@ -36,6 +36,7 @@ class Modal extends Actor {
 }
 class Check extends Actor {
     _init(text) { super._init({text}); }
+    getLabelActor() { return {hide() {}}; }
 }
 const grid = new Actor();
 let opens = 0;

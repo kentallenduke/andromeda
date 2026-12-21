@@ -27,7 +27,23 @@ function fixture(dictationLanguage = 'en') {
         get id() { return this.requests.findLast(({cmd}) => cmd === 'start').id; }
     }
 
-    const service = new SpeechService(Helper);
+    const timers = new Map();
+    let nextTimer = 0;
+    const timer = {
+        add: (seconds, callback) => {
+            timers.set(++nextTimer, {seconds, callback});
+            return nextTimer;
+        },
+        remove: id => timers.delete(id),
+    };
+    const fire = () => {
+        check(timers.size === 1, `one idle stop is armed (${timers.size})`);
+        const [[id, {callback}]] = timers;
+        timers.delete(id);
+        callback();
+    };
+    const armed = () => [...timers.values()].map(({seconds}) => seconds);
+    const service = new SpeechService(Helper, timer);
     const open = language => {
         const events = [];
         const failures = [];
@@ -35,7 +51,66 @@ function fixture(dictationLanguage = 'en') {
             onEvent: event => events.push(event), onFailure: () => failures.push(true)});
         return {port, events, failures};
     };
-    return {helpers, dict: open(dictationLanguage), other: open('en')};
+    return {helpers, timers, fire, armed, dict: open(dictationLanguage), other: open('en')};
+}
+
+{
+    const {dict, other, helpers, timers, fire, armed} = fixture();
+    other.port.kill();
+    dict.port.send('prepare');
+    const [helper] = helpers;
+    check(!timers.size, 'no idle stop while the model is prepared');
+    helper.emit('ready');
+    check(armed().join() === '10', 'a helper that only prepared stops after 10 s');
+    fire();
+    check(helper.kills === 1 && !timers.size, 'the idle stop kills the helper process once');
+    check(dict.port.send('start', 1) && helpers.length === 1 && helper.requests.at(-1).cmd === 'start',
+        'the next command reuses the same helper, which starts its process again');
+    check(!timers.size, 'no idle stop during a capture');
+    helper.emit('listening', {id: helper.id});
+    helper.emit('result', {id: helper.id, text: 'hi'});
+    check(armed().join() === '330', 'after an English capture the stop waits for the model drop (330 s)');
+    dict.port.send('status');
+    check(armed().join() === '330', 'a status check keeps the warm wait and re-arms it');
+    fire();
+    check(helper.kills === 2, 'the warm helper stops after its wait');
+    dict.port.send('status');
+    helper.emit('ready');
+    check(armed().join() === '10', 'a restarted helper without a capture is cold again');
+    dict.port.send('start', 2);
+    helper.emit('error', {id: helper.id, code: 'no-model'});
+    helper.emit('ready');
+    check(armed().join() === '10', 'a capture the helper rejected before listening leaves it cold');
+    dict.port.send('start', 4);
+    helper.emit('result', {id: helper.id, text: ''});
+    check(armed().join() === '330', 'a short tap with an empty result before any audio keeps the warm wait');
+    dict.port.send('status');
+    helper.emit('ready');
+    fire();
+    dict.port.send('start', 3);
+    helper.emit('listening', {id: helper.id});
+    check(dict.port.restart() && helper.restarts === 1, 'a result timeout restarts the helper');
+    check(armed().join() === '10', 'a restarted process is cold again');
+    dict.port.kill();
+    check(!timers.size && helper.kills === 4, 'the last detach cancels the idle stop');
+}
+
+{
+    const {dict, other, helpers, timers, armed} = fixture('de');
+    other.port.kill();
+    dict.port.send('start', 4);
+    const [german] = helpers;
+    german.emit('listening', {id: german.id});
+    german.emit('result', {id: german.id, text: 'hallo'});
+    check(!timers.size, 'no idle stop while the status that follows a language switch is open');
+    german.emit('ready');
+    check(armed().join() === '90', 'another language stops 90 s after its capture');
+    const stale = [...timers.values()];
+    dict.port.kill();
+    check(!timers.size && german.kills === 1, 'no idle stop outlives the last port');
+    for (const {callback} of stale)
+        callback();
+    check(german.kills === 1, 'a stale idle stop never kills again');
 }
 
 {

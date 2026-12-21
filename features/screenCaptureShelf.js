@@ -5,6 +5,7 @@ import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Shell from 'gi://Shell';
 import St from '../lib/st.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -14,7 +15,9 @@ import {isUserSession} from '../lib/sessionMode.js';
 import {appIcon} from '../lib/appIconOverrides.js';
 import {watchAppIdentity} from '../lib/appIdentity.js';
 import {stableTree} from '../lib/a11y.js';
+import {desktopStore, io} from '../lib/desktopStore.js';
 import {cubicBezier} from '../lib/easing.js';
+import {HoverTooltip} from '../lib/hoverTooltip.js';
 import {AnimationClock, easeActor, motionTime} from '../lib/motion.js';
 import {GRADIA_STORE_URI, launchInfo} from '../lib/gradia.js';
 import {RoundedClip} from '../lib/roundedClip.js';
@@ -23,17 +26,15 @@ import {addSoftShadow} from '../lib/softShadow.js';
 import {captureWorkArea, clampPosition, preferredEditor, SHELF_MOTION, SHELF_TIMEOUT, shelfActionTranslation,
     shelfAdjustedVelocity, shelfDismissalDistance, shelfDismissalFrame, shelfDismissDirection, shelfDismisses,
     shelfPreviewFrame, shelfScrollTravel, shelfSwipeTranslation, viewerOnly} from '../lib/screenCapture.js';
+import {widgetDefinition} from '../lib/widgetDefinitions.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 
 const GRADIA_OFFERED = 'capture-gradia-offered';
 const SCROLL_END_DELAY = 150;
 const SCROLL_VELOCITY_WINDOW = 100;
-const io = (object, method, finish, ...args) => new Promise((resolve, reject) => {
-    object[method](...args, (_source, result) => {
-        try { resolve(object[finish](result)); } catch (error) { reject(error); }
-    });
-});
+const ICON_DIR = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_child('icons');
 const scale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
+const unlocked = () => isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked;
 const size = actor => ({width: actor.get_preferred_width(-1)[1], height: actor.get_preferred_height(-1)[1]});
 // Measuring the chrome actor itself clears Clutter's request flags, allowing
 // the next position or style change to queue another shallow relayout.
@@ -50,13 +51,24 @@ const fastOutSlowIn = cubicBezier(0.4, 0, 0.2, 1);
 const inert = actor => { actor.add_accessible_state(Atk.StateType.HORIZONTAL); return actor; };
 // A light elevation-4 shadow with a continuous tail, including outside the scroller.
 const shadow = (actor, radius) => addSoftShadow(actor, {radius, layers: [{x: 0, y: 4, blur: 16, alpha: 0.18}]});
-const icon = name => new St.Icon({icon_name: name, icon_size: 24});
-const action = (name, label, callback, style = 'andromeda-capture-action') => {
-    const button = new St.Button({style_class: style, child: icon(name), accessible_name: label,
+const icon = glyph => new St.Icon({icon_size: 24, ...(typeof glyph === 'string' ? {icon_name: glyph} : {gicon: glyph})});
+const action = (glyph, label, callback, style = 'andromeda-capture-action') => {
+    const button = new St.Button({style_class: style, child: icon(glyph), accessible_name: label,
         can_focus: true, reactive: true, track_hover: true});
     button.connect('clicked', callback);
     return button;
 };
+
+class ShelfTooltip extends HoverTooltip {
+    _measure() {
+        const box = super._measure();
+        if (box) {
+            const {anchor, area, scale: s} = this._placement;
+            box.y = Math.round(Math.max(area.y, anchor.y - box.height - 8 * s));
+        }
+        return box;
+    }
+}
 
 // BinLayout clamps an aligned child to the container's box, so a tiny or
 // sliver-thin screenshot would shrink the close badge along with its preview.
@@ -113,6 +125,15 @@ class CaptureShelf extends St.BoxLayout {
         this._shareButton = action('document-send-symbolic', 'Share screenshot', () => this._share());
         this._actions.add_child(this._shareButton);
         this._actions.add_child(action('document-edit-symbolic', 'Edit screenshot', () => this._edit()));
+        this._noteTooltip = null;
+        if (unlocked()) {
+            const noteIcon = new Gio.FileIcon({file: ICON_DIR.get_child('andromeda-quick-note-symbolic.svg')});
+            const save = action(noteIcon, 'Save to note', () => this._saveToNote());
+            this._actions.add_child(save);
+            this._noteTooltip = new ShelfTooltip({allow: actor => actor.allocation.is_initialized(), warm: false});
+            this._noteTooltip.enable();
+            this._noteTooltip.add(save, save.accessible_name);
+        }
         this._actions.add_child(action('user-trash-symbolic', 'Delete screenshot', () => this._delete()));
         this._scroll = inert(new St.ScrollView({style_class: 'andromeda-capture-action-scroll',
             hscrollbar_policy: St.PolicyType.EXTERNAL, vscrollbar_policy: St.PolicyType.NEVER,
@@ -168,6 +189,8 @@ class CaptureShelf extends St.BoxLayout {
         this._dragSurface.enable();
         this.connect('destroy', () => {
             this._live = false;
+            this._cancellable.cancel();
+            this._noteTooltip?.disable();
             this._clearSwipe();
             this._dragSurface?.disable();
             this._dragSurface = null;
@@ -782,6 +805,65 @@ class CaptureShelf extends St.BoxLayout {
         });
     }
 
+    _saveToNote() {
+        this._run(async () => {
+            const active = () => this._live && !this._dismissing && unlocked();
+            let store, copy = null, savedId = null;
+            try {
+                if (!active())
+                    return;
+                store = desktopStore(undefined, {
+                    lookupApp: id => Shell.AppSystem.get_default().lookup_app(id), lookupWidget: widgetDefinition,
+                });
+                await store.load();
+                if (!active())
+                    return;
+                if (store.loadFailed)
+                    throw new Error('Could not read the desktop layout');
+                const directory = store.noteDirectory;
+                try {
+                    directory.make_directory_with_parents(this._cancellable);
+                } catch (error) {
+                    if (!error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                        throw error;
+                }
+                copy = directory.get_child(`${GLib.uuid_string_random()}.png`);
+                try {
+                    await io(this.file, 'copy_async', 'copy_finish', copy, Gio.FileCopyFlags.NONE,
+                        GLib.PRIORITY_DEFAULT, this._cancellable, null);
+                } catch (error) {
+                    if (error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                        copy = null;
+                    throw error;
+                }
+                if (active()) {
+                    const {id} = store.createNote(false, {title: 'Screenshot', text: '', image: copy.get_basename()});
+                    if (store.flush())
+                        savedId = id;
+                }
+            } catch { /* Report the failure after cleaning up the copy. */ }
+            if (savedId) {
+                this._feature._showNoteUndo(store, savedId, this._area);
+                this.dismiss();
+                return;
+            }
+            if (copy) {
+                const name = copy.get_basename();
+                const note = store.notes.notes.find(entry => entry.image === name);
+                if (note) {
+                    try {
+                        await store.deleteNote(note.id);
+                    } catch (error) {
+                        logError(error);
+                    }
+                }
+                await io(copy, 'delete_async', 'delete_finish', GLib.PRIORITY_DEFAULT, null).catch(() => {});
+            }
+            if (active())
+                showCaptureSnackbar(this._feature, "Couldn't save to a note", this._area, null, {trackFullscreen: true});
+        });
+    }
+
     dismiss(velocity = null) {
         if (!this._live || this._dismissing)
             return;
@@ -833,6 +915,7 @@ class CaptureShelf extends St.BoxLayout {
         this._dragSurface?.disable();
         this._dragSurface = null;
         this._cancellable.cancel();
+        this._noteTooltip?.disable();
         for (const timeline of this._timelines) {
             timeline.disconnectObject(this);
             timeline.stop();

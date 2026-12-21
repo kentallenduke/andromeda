@@ -78,14 +78,13 @@ try {
     const auto = updateRow('update-auto-check');
     auto.active = false;
     assert(!settings.get_boolean('update-auto-check'), 'R1 auto-check setting binds both ways');
-    assert(!updateRow('update-channel') && !updateRow('update-branch'), 'R1 hides the channel choice while Dev is the only channel');
-    updates.channelChoice = true;
+    assert(updateRow('update-channel') && !updateRow('update-branch'), 'Rev 12 shows the channel choice');
     settings.set_string('update-channel', 'stable');
-    await waitFor(() => !updates.checking, 'Public beta check did not settle');
+    await waitFor(() => !updates.checking, 'Release check did not settle');
     updates.devAccess = false;
     updates._render();
     let channel = updateRow('update-channel');
-    assert(channel.model.get_n_items() === 1 && channel.selected === 0, 'R1 shows only Public beta without access');
+    assert(channel.model.get_n_items() === 1 && channel.selected === 0, 'R1 shows only Release without access');
     updates.devAccess = true;
     updates._render();
     channel = updateRow('update-channel');

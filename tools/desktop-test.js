@@ -418,7 +418,7 @@ const shell = {get_current_time: () => 1, get_pointer: () => mockPointer, create
             actor?.emit('key-focus-in');
         },
         grab(actor) { const grab = new Grab(); handleGrabs.push({actor, grab}); return grab; }, disconnectObject() {}},
-    display: {get_n_monitors: () => 1, get_monitor_scale: () => 1, get_monitor_in_fullscreen: () => false, disconnectObject() {}}};
+    display: {get_n_monitors: () => 1, get_monitor_scale: () => 1, get_monitor_in_fullscreen: () => false, connectObject() {}, disconnectObject() {}}};
 const modalGrabs = new Set();
 let styleVariant = 'dark';
 const notifications = [];
@@ -428,7 +428,7 @@ const main = {sessionMode: new Signals({currentMode: 'user'}), getStyleVariant: 
     popModal(grab) { modalGrabs.delete(grab); grab.dismiss(); },
     panel: {statusArea: {}},
     layoutManager: {get primaryMonitor() { return monitor; },
-    getWorkAreaForMonitor: () => workArea ?? ({x: monitor.x, y: monitor.y + 32, width: monitor.width, height: monitor.height - 32}),
+    findMonitorForPoint: () => monitor, getWorkAreaForMonitor: () => workArea ?? ({x: monitor.x, y: monitor.y + 32, width: monitor.width, height: monitor.height - 32}),
     uiGroup: new Actor(), trackChrome(actor) { pinnedChrome.add(actor); },
     untrackChrome(actor) { pinnedChrome.delete(actor); }, connect: () => 1, disconnect() {}, disconnectObject() {}}, overview: new Signals()};
 const monitorForIconRect = new Function('Main', windowEffectsSource
@@ -2505,7 +2505,7 @@ for (const widget of [false, true]) {
     actor._content.beginRenaming = () => renames++;
     feature.itemMenu(actor);
     const labels = () => rows.map(row => row.label?.text ?? row.label).filter(Boolean).join('|');
-    assert(labels() === 'Remove|Resize|Pin on top|Lock|Color|Rename', 'note menu adds pin, lock, color and rename');
+    assert(labels() === 'Remove|Resize|Pin on top|Lock|Color|Rename|Delete note', 'note menu adds pin, lock, color, rename and delete');
     assert(rows[2].icon.get_file().get_basename() === 'andromeda-pin-symbolic.svg' &&
         rows[3].icon.get_file().get_basename() === 'andromeda-lock-symbolic.svg', 'note toggles use Andromeda file icons');
     const colour = rows[4], palette = rows[5];
@@ -2528,7 +2528,7 @@ for (const widget of [false, true]) {
     }
     swatches[6].emit('clicked');
     assert(store.notes.get(item.config.noteId).color === 'fog' && !menu.isOpen, 'choosing a color persists it and closes the menu');
-    feature.itemMenu(actor); await rows.at(-1).callback();
+    feature.itemMenu(actor); await rows.find(row => row.label === 'Rename' || row.label?.text === 'Rename').callback();
     assert(renames === 1 && !menu.isOpen, 'Rename closes the menu before entering the header');
     feature.itemMenu(actor); await rows[2].callback(); feature._render();
     pinned = feature._pinnedLayer;

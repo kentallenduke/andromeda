@@ -168,7 +168,11 @@ export default class FixtureDesktop extends Extension {
                 }
                 return read.call(this, helper);
             };
-            windows._spawnWebHelper = function (engine, url, placement, scope) {
+            // Rev BG: Shell resolves the browser once and hands it to the child, so a missing
+            // browser is simulated in Shell's resolver, not only through the child's PATH.
+            const findBrowser = windows._entries._findBrowser;
+            windows._entries._findBrowser = () => driver._fixture.noBrowser ? null : findBrowser();
+            windows._spawnWebHelper = function (engine, url, placement, scope, browser) {
                 // Keep the real _spawnWebHelper/scopedCommand path. Only change the
                 // child environment on its launcher, never this threaded Shell's env.
                 const launch = Gio.SubprocessLauncher.prototype.spawnv;
@@ -198,16 +202,16 @@ export default class FixtureDesktop extends Extension {
                     }
                     const process = launch.call(this, argv);
                     driver._spawns.push({time: now(), engine, argv, processPid: Number(process.get_identifier()),
-                        fixture: {...driver._fixture}});
+                        fixture: {...driver._fixture}, browser: browser ? browser.executable : null});
                     return process;
                 };
                 try {
-                    return spawn.call(this, engine, url, placement, scope);
+                    return spawn.call(this, engine, url, placement, scope, browser);
                 } finally {
                     Gio.SubprocessLauncher.prototype.spawnv = launch;
                 }
             };
-            this._hooks.push({windows, read, spawn});
+            this._hooks.push({windows, read, spawn, findBrowser});
         }
         return overlay;
     }
@@ -215,7 +219,7 @@ export default class FixtureDesktop extends Extension {
     _snapshot() {
         const ext = Main.extensionManager.lookup(uuid);
         const overlay = ext?.stateObj?._features?.get('magic-pointer')?._overlay;
-        const windows = overlay?._windows;
+        const windows = overlay?._assistantWindows;
         const monitor = overlay?._monitor ?? Main.layoutManager.primaryMonitor;
         const area = monitor && global.workspace_manager.get_active_workspace().get_work_area_for_monitor(monitor.index);
         return {time: now(), state: ext?.state, extensionError: ext?.error,
@@ -340,10 +344,11 @@ export default class FixtureDesktop extends Extension {
         Main.layoutManager.disconnectObject(this);
         for (const [name, original] of this._moveMethods)
             Meta.Window.prototype[name] = original;
-        for (const {windows, read, spawn, input, finish} of this._hooks) {
+        for (const {windows, read, spawn, findBrowser, input, finish} of this._hooks) {
             if (windows) {
                 windows._readWebHelper = read;
                 windows._spawnWebHelper = spawn;
+                windows._entries._findBrowser = findBrowser;
             } else {
                 input.read_line_finish_utf8 = finish;
             }
@@ -1183,6 +1188,10 @@ def native_cases():
     spawns = snapshot['spawns'][len(absent['before']['spawns']):]
     assert [spawn['engine'] for spawn in spawns] == ['chromium', 'webkit'], spawns
     assert spawns[0]['fixture']['noBrowser'], spawns
+    # Shell's own "no browser" reaches the child as a literal null. An omitted argument would
+    # let the child rediscover, and its restricted PATH would report not-found as well.
+    size = next(index for index, arg in enumerate(spawns[0]['argv']) if arg and arg.startswith('--window-size='))
+    assert spawns[0]['browser'] is None and spawns[0]['argv'][size + 1:] == ['null'], spawns
     assert has_script(spawns[0]['argv'], 'magic-pointer-chromium.js'), spawns
     assert has_script(spawns[1]['argv'], 'magic-pointer-web.js'), spawns
     elapsed = spawns[1]['time'] - absent['time']

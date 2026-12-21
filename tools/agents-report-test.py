@@ -9,6 +9,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -86,11 +87,12 @@ def make_proc_tree(proc_dir, agent_comm='claude', tty_nr=34816, agent_cmdline=No
     write_stat(proc_dir, 200, 'ptyxis', 1, 0, 123456)
 
 
-def make_fake_gdbus(bin_dir, log_file, exit_code=0, stderr_text=''):
+def make_fake_gdbus(bin_dir, log_file, exit_code=0, stderr_text='', delay=0):
     script = bin_dir / 'gdbus'
     script.write_text(
         f'#!{sys.executable}\n'
-        'import json, sys\n'
+        'import json, sys, time\n'
+        f'time.sleep({delay!r})\n'
         f'with open({str(log_file)!r}, "a", encoding="utf-8") as stream:\n'
         '    stream.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")\n'
         + (f'sys.stderr.write({stderr_text!r})\n' if stderr_text else '')
@@ -399,12 +401,144 @@ def test_filters_and_error_resilience():
         run_reporter(valid, no_gdbus_env)
 
 
+def test_agy_events_and_transcript():
+    reporter = load_reporter()
+    base = {'conversationId': 'agy-1', 'cwd': '/tmp/project', 'session_title': 'Ignored'}
+
+    def build(event, **fields):
+        built = reporter._build_payload({**base, **fields, 'hookEventName': event}, 'agy', 400, 456789, [300], 900)
+        return json.loads(built[2]) if built else None
+
+    assert build('SessionStart') == {
+        'v': 1, 'agent': 'agy', 'event': 'SessionStart', 'session': 'agy-1', 'cwd': '/tmp/project',
+        'title': None, 'background': False, 'question': False, 'pid': 400, 'start': 456789,
+        'ancestors': [300], 'at': 900,
+    }
+    for value in (0, 0.0):
+        assert build('PreInvocation', invocationNum=value)['event'] == 'UserPromptSubmit'
+    for value in (False, '0', 1, -1, None):
+        assert build('PreInvocation', invocationNum=value) is None
+    assert build('PreInvocation') is None
+    for event in ('PreToolUse', 'PostToolUse', 'PostInvocation', 'PermissionRequest', 'Notification', None):
+        assert build(event) is None
+    assert build('SessionStart', conversationId='') is None
+    assert build('SessionStart', cwd='relative') is None
+    for reason, event in (
+        ('USER_CANCELED', 'Interrupt'), ('ERROR', 'StopFailure'), ('MAX_INVOCATIONS', 'StopFailure'),
+        ('MAX_FORCED_INVOCATIONS', 'StopFailure'), ('MAX_TOKEN_BUDGET_EXCEEDED', 'StopFailure'),
+        ('NO_TOOL_CALL', 'Stop'), ('TERMINAL_STEP_TYPE', 'Stop'), ('TERMINAL_CUSTOM_HOOK', 'Stop'),
+        ('INJECTED_RESPONSE', 'Stop'), ('FUTURE_REASON', 'Stop'),
+    ):
+        payload = build('Stop', terminationReason=reason, fullyIdle=False)
+        assert (payload['event'], payload['background'], payload['question']) == (event, event == 'Stop', False), reason
+    for fields in ({}, {'fullyIdle': True}, {'fullyIdle': 0}):
+        assert build('Stop', **fields)['background'] is False
+
+    with TemporaryDirectory(prefix='andromeda-agy-transcript-') as tmp:
+        home = Path(tmp)
+        directory = home / '.gemini' / 'sessions'
+        directory.mkdir(parents=True)
+        transcript = directory / 'turn.jsonl'
+        question = json.dumps({'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'content': 'Private reply?'}) + '\n'
+        other_lines = '\n'.join((
+            '{malformed', 'null', json.dumps({'source': 'USER', 'type': 'PLANNER_RESPONSE', 'content': 'Ignore me'}),
+            json.dumps({'source': 'MODEL', 'type': 'TOOL_CALL', 'content': 'Ignore me'}),
+            json.dumps({'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'content': ['Ignore me']}),
+        ))
+        outside = home / 'outside.jsonl'
+        outside.write_text(question, encoding='utf-8')
+        wrong_suffix = directory / 'turn.json'
+        wrong_suffix.write_text(question, encoding='utf-8')
+        symlink = directory / 'link.jsonl'
+        symlink.symlink_to(transcript)
+        symlink_dir = directory / 'linked-dir'
+        symlink_dir.symlink_to(home, target_is_directory=True)
+        fifo = directory / 'pipe.jsonl'
+        os.mkfifo(fifo)
+        saved_home = os.environ.get('HOME')
+        os.environ['HOME'] = str(home)
+        try:
+            filler = 'x' * (reporter.MAX_TRANSCRIPT_BYTES + 1) + '\n'
+            transcript.write_text(filler + question + other_lines, encoding='utf-8')
+            payload = build('Stop', transcriptPath=str(transcript))
+            assert payload == {**build('Stop'), 'question': True}, 'only the question flag leaves the reporter'
+            for reason in ('USER_CANCELED', 'ERROR'):
+                assert not build('Stop', terminationReason=reason, transcriptPath=str(transcript))['question']
+            for path in (outside, wrong_suffix, symlink, symlink_dir / outside.name, fifo,
+                         '../../outside.jsonl', directory / '../../outside.jsonl', directory / 'missing.jsonl'):
+                assert not build('Stop', transcriptPath=str(path))['question'], path
+            transcript.write_text(question + filler + other_lines, encoding='utf-8')
+            assert not build('Stop', transcriptPath=str(transcript))['question'], 'the reply is before the tail'
+            transcript.write_text(other_lines, encoding='utf-8')
+            assert not build('Stop', transcriptPath=str(transcript))['question'], 'no model reply'
+            transcript.write_text(question + question.replace('Private reply?', 'Later answer.'), encoding='utf-8')
+            assert not build('Stop', transcriptPath=str(transcript))['question'], 'use the latest reply'
+        finally:
+            if saved_home is None:
+                del os.environ['HOME']
+            else:
+                os.environ['HOME'] = saved_home
+
+
+def test_agy_process_and_fork():
+    reporter = load_reporter()
+    with TemporaryDirectory(prefix='andromeda-agy-hook-') as tmp:
+        root = Path(tmp)
+        proc = root / 'proc'
+        make_proc_tree(proc, agent_comm='agy')
+        assert reporter.find_agent_process(proc) is None, 'no argument never picks agy'
+        assert reporter.find_agent_process(proc, 'agy')[:2] == ('agy', 400), 'agy comm'
+        write_stat(proc, 300, 'claude', 200, 34816, 234567)
+        assert reporter.find_agent_process(proc)[:2] == ('claude', 300), 'ordinary hooks skip inner agy'
+        write_stat(proc, 300, 'launcher', 200, 34816, 234567, ['/fixture/bin/agy'])
+        write_stat(proc, 400, 'codex', 300, 34816, 456789)
+        assert reporter.find_agent_process(proc, 'agy')[:2] == ('agy', 300), 'explicit agy skips inner Codex and reads argv[0]'
+        write_stat(proc, 300, 'agy', 200, 0, 234567)
+        assert reporter.find_agent_process(proc, 'agy') is None, 'no controlling terminal'
+        write_stat(proc, 300, 'node', 200, 34816, 234567, ['node', '/fixture/bin/agy'])
+        assert reporter.find_agent_process(proc, 'agy') is None, 'agy looks only at comm and argv[0]'
+
+        for comm in ('agy', 'launcher'):
+            for flag in ('-p', '--print', '--print=x', '-p=x', '--prompt', '-prompt=x'):
+                make_proc_tree(proc, agent_comm=comm, agent_cmdline=['/fixture/bin/agy', flag])
+                write_stat(proc, 300, 'agy', 200, 34816, 234567, ['/fixture/bin/agy'])
+                assert reporter.find_agent_process(proc, 'agy') is None, f'{comm}: {flag} suppresses the report'
+
+        for args in (['-i', '--print'], ['--prompt-interactive', '-p'], ['--model', 'x'], ['--', '-p'], ['--print-timeout=5s']):
+            assert not reporter._agy_print_mode(args), f'{args}: interactive'
+        for args in (['--prompt-interactive=x', '-p', 'y'], ['--model', 'x', '--prompt', 'y']):
+            assert reporter._agy_print_mode(args), f'{args}: print mode'
+
+        make_proc_tree(proc, agent_comm='agy', agent_cmdline=['/fixture/bin/agy'])
+        log = root / 'gdbus.log'
+        runtime = root / 'runtime'
+        marker = runtime / 'andromeda' / 'agents' / 'agy-1'
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        env = {'HOME': tmp, 'PATH': tmp, 'XDG_RUNTIME_DIR': str(runtime),
+               'ANDROMEDA_AGENTS_PROC': str(proc), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/tmp/fake-bus'}
+        make_fake_gdbus(root, log, stderr_text='fixture error\n', delay=2)
+        request = json.dumps({'hookEventName': 'PreInvocation', 'invocationNum': 0, 'conversationId': 'agy-1', 'cwd': tmp})
+        run_reporter(request, env, ('agy',))
+        finished_before_delivery = not log.exists()
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline and not (log.exists() and log.stat().st_size):
+            time.sleep(0.02)
+        [call] = read_calls(log)
+        assert finished_before_delivery, 'the reporter returns before the two-second gdbus call'
+        sent = json.loads(unquote_gvariant_string(call[-1]))
+        assert (sent['agent'], sent['event'], sent['session']) == ('agy', 'UserPromptSubmit', 'agy-1')
+        assert marker.exists(), 'agy leaves another agent\'s waiting marker alone'
+
+
 def main():
     test_gvariant_quote()
     test_events_and_privacy()
     test_waiting_markers_and_post_tool_gate()
     test_filters_and_error_resilience()
-    print('Agents reporter: gvariant quoting, all events for both agents, privacy, markers, filters and silence PASS')
+    test_agy_events_and_transcript()
+    test_agy_process_and_fork()
+    print('Agents reporter: all three agents, event mapping, privacy, transcript tail, markers, filtering, fork and silence PASS')
 
 
 if __name__ == '__main__':

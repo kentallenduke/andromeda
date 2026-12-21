@@ -25,7 +25,7 @@ import {animationElapsed, easeActor, EMPHASIZED_DECELERATE, motionTime} from '..
 import {setLabelLayoutAttributes} from '../lib/textLayout.js';
 import {DURATIONS, ILLUSTRATIONS, SIZE as ILLUSTRATION_SIZE} from './illustrations.js';
 
-export const RELEASE_TAG = 'Nightly';
+export const RELEASE_TAG = 'Beta';
 
 const CHOICE_KEYS = {
     glint: 'magic-pointer-enabled',

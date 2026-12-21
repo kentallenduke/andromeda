@@ -63,9 +63,9 @@ may not exist in stock GNOME. My mess goes to me, not to them.
 
 ## Which systems does it run on?
 
-Fedora 45 with GNOME 51 is the tested system. Ubuntu 26.10 ships GNOME 51 and is supported.
-Ubuntu 26.04 LTS ships GNOME 50 and is unsupported. CachyOS works in a virtual machine but is still in
-testing on real computers, and other Arch-based systems are untested. Each new GNOME major version needs an updated Andromeda release.
+Fedora 45 with GNOME 51 is fully supported and the most tested. Andromeda also works on Ubuntu 26.10,
+which ships GNOME 51, and on CachyOS, Arch and Fedora Silverblue, but Fedora gets the most support.
+Ubuntu 26.04 LTS ships GNOME 50 and is unsupported. Each new GNOME major version needs an updated Andromeda release.
 
 ## Does it work in my language?
 
@@ -157,7 +157,7 @@ use it.
 
 The boot animation is available on Fedora, Ubuntu 26.10 or later, and CachyOS with Plymouth installed.
 The same install command layers a matching Andromeda RPM on atomic Fedora systems such as Silverblue and Bazzite.
-Atomic Fedora support, including the login screen, works in virtual machines but is still in testing on real computers, and the boot animation is unavailable.
+Atomic Fedora works too, including the login screen, but the boot animation is unavailable there.
 
 ### Phone Link or Swoop Share can't see my device
 

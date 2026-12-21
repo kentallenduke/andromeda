@@ -27,6 +27,109 @@ export async function captureInput(type, matches, send, {poll, paintFrame, deliv
     }
 }
 
+async function screenshotNoteProbe(ext, feature, check, {until, paintFrame, shot, drag, key}) {
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile' || GLib.getenv('XDG_DATA_HOME') !== GLib.get_user_data_dir())
+        throw new Error('screen-capture: screenshot notes need the isolated home');
+    const {desktopStore} = await import(`file://${ext.path}/lib/desktopStore.js`);
+    const {widgetDefinition} = await import(`file://${ext.path}/lib/widgetDefinitions.js`);
+    const {NotesWidget} = await import(`file://${ext.path}/lib/widgets/noteViews.js`);
+    const store = desktopStore(undefined, {
+        lookupApp: id => Shell.AppSystem.get_default().lookup_app(id), lookupWidget: widgetDefinition,
+    });
+    await store.load();
+    const desktop = ext.stateObj._features.get('desktop');
+    await until('desktop items ready for screenshot note', () => desktop._actors.size > 0);
+    const {constructor: DesktopItem} = desktop._actors.values().next().value;
+    const before = new Set(store.notes.notes.map(note => note.id));
+    const {file, _actions: actions} = feature._shelf;
+    const save = actions.get_children()[2];
+    const noteIcon = save.child.gicon;
+    check('screen-capture: Save to note uses the bundled icon', noteIcon instanceof Gio.FileIcon &&
+        noteIcon.get_file().equal(ext.dir.resolve_relative_path('icons/andromeda-quick-note-symbolic.svg')));
+    const [x, y] = save.get_transformed_position();
+    const [w, h] = save.get_transformed_size();
+    let board;
+    try {
+        const cx = Math.round(x + w / 2), cy = Math.round(y + h / 2);
+        await drag(cx, cy, cx, cy);
+        await until('Save to note shows Undo and dismisses the shelf', () => feature._snackbar && !feature._shelf);
+        const snackbar = feature._snackbar;
+        check('screen-capture: Save to note confirmation', snackbar.get_first_child().text === 'Saved to a note' &&
+            snackbar._button?.label === 'Undo');
+        const added = store.notes.notes.filter(note => !before.has(note.id));
+        check('screen-capture: Save to note creates one screenshot note', added.length === 1 &&
+            added[0].title === 'Screenshot' && store.notes.text(added[0].id) === '' && !!added[0].image);
+        const [note] = added;
+        const copy = store.noteDirectory.get_child(note.image);
+        const [, original] = file.load_contents(null);
+        const [, copied] = copy.load_contents(null);
+        check('screen-capture: screenshot note has its own exact PNG copy', !copy.equal(file) &&
+            copied.length === original.length && copied.every((byte, i) => byte === original[i]));
+
+        const s = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        board = new St.Widget({layout_manager: new Clutter.FixedLayout(), width: 656 * s, height: 280 * s});
+        Main.uiGroup.add_child(board);
+        board.set_position(Math.round(area.x + (area.width - board.width) / 2),
+            Math.round(area.y + (area.height - board.height) / 2));
+        const noteHost = new DesktopItem(desktop, {type: 'widget', kind: 'note', config: {noteId: note.id}});
+        const noteView = noteHost._content;
+        const collection = new NotesWidget({kind: 'note-collection', noteStore: store});
+        noteHost.set_size(320 * s, 280 * s);
+        collection.set_size(320 * s, 280 * s);
+        collection.set_position(336 * s, 0);
+        board.add_child(noteHost);
+        board.add_child(collection);
+        const row = collection._list.get_children().find(button =>
+            button.child?.get_children()[1]?._texture?._file.equal(copy));
+        check('screen-capture: screenshot note is present in the Notes list', !!row);
+        const [, strip, excerpt] = row.child.get_children();
+        const imageButton = noteView._imageButton;
+        const image = imageButton.child;
+        const texture = image._texture;
+        await until('note images decoded and allocated', () => texture.content && strip._texture.content &&
+            image.has_allocation() && strip.has_allocation());
+        await paintFrame();
+        const content = noteView.get_theme_node().get_content_box(noteView.allocation);
+        check('screen-capture: card image fits between header and body', imageButton.can_focus &&
+            imageButton.accessible_name === 'Open screenshot' && imageButton.width === content.get_width() &&
+            imageButton.height > 0 && imageButton.height <= content.get_height() / 2 &&
+            noteView._header.allocation.y2 <= imageButton.allocation.y1 &&
+            imageButton.allocation.y2 <= noteView._body.allocation.y1 &&
+            texture.width <= image.width && texture.height <= image.height);
+        check('screen-capture: Notes row shows a filled 96 dp strip and hides the empty excerpt',
+            strip.height === Math.round(96 * s) && strip.width === row.child.width && !excerpt.visible &&
+            strip._texture.width >= strip.width && strip._texture.height >= strip.height);
+        await shot('capture-screenshot-note', board, 12 * s);
+
+        const launch = Gio.AppInfo.launch_default_for_uri_async;
+        const launched = [];
+        Gio.AppInfo.launch_default_for_uri_async = uri => launched.push(uri);
+        try {
+            noteHost.grab_key_focus();
+            await key(Clutter.KEY_Tab);
+            check('screen-capture: Tab focuses Open screenshot', global.stage.get_key_focus() === imageButton);
+            await key(Clutter.KEY_Return);
+            check('screen-capture: Enter opens the copied screenshot', launched.length === 1 && launched[0] === copy.get_uri());
+            await key(Clutter.KEY_space);
+            check('screen-capture: Space opens the copied screenshot', launched.length === 2 && launched[1] === copy.get_uri());
+            await key(Clutter.KEY_Tab, true);
+            check('screen-capture: Shift+Tab returns focus to the note', global.stage.get_key_focus() === noteHost);
+        } finally {
+            Gio.AppInfo.launch_default_for_uri_async = launch;
+        }
+
+        check('screen-capture: screenshot note offers Undo through the layout check', feature._snackbar === snackbar);
+        snackbar._button.emit('clicked', 1);
+        await until('screenshot note and copy removed by Undo', () => !store.notes.get(note.id) && !copy.query_exists(null));
+        check('screen-capture: Undo leaves the captured file on disk', file.query_exists(null));
+    } finally {
+        board?.destroy();
+        for (const note of store.notes.notes.filter(entry => !before.has(entry.id) && entry.image))
+            await store.deleteNote(note.id);
+    }
+}
+
 export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, shot, log, featureReady, probeScale}) {
     if (Main.sessionMode.isGreeter || Main.sessionMode.isLocked) {
         check('screen-capture: lock/GDM has no adapter', !ext.stateObj._features.has('screen-capture') &&
@@ -136,14 +239,23 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
             }
         }
     };
-    const key = async symbol => {
+    const key = async (symbol, shift = false) => {
         // Escape's press is consumed by the settings filter, so acknowledge its
         // release. The stock key binding has run before release dispatch finishes.
-        await input(Clutter.EventType.KEY_RELEASE, event => event.get_key_symbol() === symbol, async () => {
-            keyboard.notify_keyval(GLib.get_monotonic_time(), symbol, Clutter.KeyState.PRESSED);
-            await wait(40);
-            keyboard.notify_keyval(GLib.get_monotonic_time(), symbol, Clutter.KeyState.RELEASED);
-        });
+        const send = (keyval, state) => keyboard.notify_keyval(GLib.get_monotonic_time(), keyval, state);
+        if (shift)
+            send(Clutter.KEY_Shift_L, Clutter.KeyState.PRESSED);
+        try {
+            await input(Clutter.EventType.KEY_RELEASE, event => event.get_key_symbol() === symbol ||
+                (shift && symbol === Clutter.KEY_Tab && event.get_key_symbol() === Clutter.KEY_ISO_Left_Tab), async () => {
+                send(symbol, Clutter.KeyState.PRESSED);
+                await wait(40);
+                send(symbol, Clutter.KeyState.RELEASED);
+            });
+        } finally {
+            if (shift)
+                send(Clutter.KEY_Shift_L, Clutter.KeyState.RELEASED);
+        }
     };
     const open = async (mode = 0, menu = null) => {
         Main.overview.hide();
@@ -422,8 +534,8 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
         await shot('capture-shelf-entry', global.stage, 0);
         await until('shelf entry settles', () => feature._shelf && !feature._shelf._entering);
         check('screen-capture: screenshot shelf exact saved file', feature._shelf.file.equal(files[0]));
-        check('screen-capture: Share/Edit/Delete order', feature._shelf._actions.get_children()
-            .map(actor => actor.accessible_name).join('/') === 'Share screenshot/Edit screenshot/Delete screenshot');
+        check('screen-capture: Share/Edit/Save to note/Delete order', feature._shelf._actions.get_children()
+            .map(actor => actor.accessible_name).join('/') === 'Share screenshot/Edit screenshot/Save to note/Delete screenshot');
         const preview = feature._shelf;
         const [ix, iy] = preview._image.get_transformed_position();
         const [iw, ih] = preview._image.get_transformed_size();
@@ -506,7 +618,7 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
         check('screen-capture: a window save shows its preview', feature._shelf.file.equal(files[1]) &&
             shelfWidth > 0 && shelfHeight > 0, {shelfWidth, shelfHeight});
         await shot('capture-shelf-window', global.stage, 0);
-        feature._shelf.dispose();
+        await screenshotNoteProbe(ext, feature, check, {until, paintFrame, shot, drag, key});
         await until('window shelf gone', () => !feature._shelf);
 
         // Click the real Edit button. Fake desktop entries in the isolated home record the files they are given.

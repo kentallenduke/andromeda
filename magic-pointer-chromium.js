@@ -1200,7 +1200,8 @@ GLib.set_application_name('Glint');
 if (ARGV[0] === '--browser') {
     browserLauncher();
 } else {
-    const browser = findChromiumBrowser();
+    // Shell already registered this browser's class. Standalone runs discover their own.
+    const browser = ARGV.length > 2 ? JSON.parse(ARGV[2]) : findChromiumBrowser();
     if (!browser) {
         print(JSON.stringify({engine: null, reason: 'not-found'}));
     } else {

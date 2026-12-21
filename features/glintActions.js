@@ -224,7 +224,7 @@ export class GlintActions {
             event: ({event}) => this._chip(EVENT, 'andromeda-event-new', () => this._openForm(state, event, text), true),
             note: () => this._chip(NOTE, 'andromeda-quick-note', () => {
                 if (this._current(state))
-                    this._finish(this._callbacks.saveNote, text);
+                    this._finish(this._callbacks.saveNote, state.recognized.words);
             }, true),
         };
         const third = this._questions.pop();

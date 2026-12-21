@@ -1047,3 +1047,41 @@ desktop detaches its items before destroying them on a scale or monitor change (
 **Tooling:** probe extension split into common.js + steps/*.js; `select.sh --steps`; dead code and one-off tools removed; 38 + 21
 fake-actor extraction tests removed or cut to their real lib/ tests (kept at tag `unit-tests-v57`); emoji-test.txt no longer committed.
 About 80k fewer lines than version 57.
+
+## *Rev 68* nightly-12202026, version 59 (user 2026-12-20: release with the idle-helper trim only; the second memory batch is dropped)
+Dev only. **metadata.json:** `"version": 59` (and `Release: 59` in `packaging/andromeda.spec`), `"version-name": "nightly-12202026"`.
+What's New keeps four entries (nightly-12182026 dropped).
+**In:** spec 13 Rev BD and spec 22 Rev 8 (Glint vision helper quits after 60 s idle instead of 300 s; its OpenVINO compile cache drops
+files unused for 14 days); spec 103 Rev 6 (the shared speech helper stops 10 s after its last user when no model is warm, 330 s (90 s turbo)
+after a capture warmed it, and respawns on the next send; its compile cache drops files unused for 14 days even under the 2 GB limit).
+
+## *Rev 69* nightly-12202026-2, version 60 (coordinator 2026-12-20; user: no full probe sweep)
+Dev only. **metadata.json:** `"version": 60` (and `Release: 60` in `packaging/andromeda.spec`), `"version-name": "nightly-12202026-2"`.
+What's New keeps four entries (nightly-12182026-2 dropped).
+**In:** spec 140 Rev 12 + spec 58 Rev 24 (a turn that ends on a question plays `agent-question`, falling back to `message-new-instant`);
+spec 140 Rev 13 (Antigravity CLI `agy` in Agents: Settings row, plugin hooks, chip and card tint; no desktop access);
+spec 13 Rev BE (Glint's own setup offers Install Chromium when only WebKit or no browser is found). README + docs/screenshots refreshed.
+
+## *Rev 70* nightly-12202026-3, version 61 (coordinator 2026-12-20; user: skip full probe sweep)
+Dev only. **metadata.json:** `"version": 61` (and `Release: 61` in `packaging/andromeda.spec`), `"version-name": "nightly-12202026-3"`.
+What's New keeps four entries (nightly-12192026 dropped).
+**In:** spec 152 (taskbar attention: hop, then hold; lone icon jump and edge mark with a hidden bar; queued behind fullscreen and
+replayed after the bar's slide-in; key `taskbar-attention`, row "Show apps that need attention"; freeze lifted by the user for this
+one feature); spec 13 Rev BF (Gemini, ChatGPT and Claude desktop entries fall back to the bundled logo, ChatGPT on a white disc).
+
+## *Rev 71* nightly-12202026-4, version 62 (coordinator 2026-12-20; user: skip full probe sweep)
+Dev only. **metadata.json:** `"version": 62` (and `Release: 62` in `packaging/andromeda.spec`), `"version-name": "nightly-12202026-4"`.
+What's New keeps four entries (nightly-12192026-2 dropped).
+**In:** spec 13 Rev BG (every Glint assistant window, Local and WebKit included, has its own taskbar identity from the first frame:
+launches wait, at most 10 s, until Shell registers the desktop entry).
+
+## *Rev 72* Public Beta 1: the pill says Beta (2026-12-21)
+`RELEASE_TAG` in `prefsPages.js` and `setup/setupDialog.js` goes from `Nightly` back to `Beta`, for public and Dev builds alike;
+Dev builds are told apart by their `nightly-` version-name and the Quick Settings build label (spec 122 Rev 7).
+
+## *Rev 73* nightly-12212026, version 63 = Public Beta 1 (coordinator 2026-12-21; user: skip full probe sweep)
+Dev: `"version": 63` (and `Release: 63` in `packaging/andromeda.spec`), `"version-name": "nightly-12212026"`. Public: the same tree
+published with `tools/release-stable.sh --version-name "Public Beta 1"` (spec 122 Rev 7). What's New keeps four entries
+(nightly-12202026 dropped). **In:** specs 153 and 154 (screenshot to a note, delete a note with Undo), 139 and 32 Revs 46-49 (Glint
+Save to note, Notes list), 140 Rev 14 + 58 Rev 25 (agent done sound), 32 Rev 48 + 61 Rev 4 (widget polish), 136 Rev 8 (Alt+Tab glass),
+145 Rev 4 (tiles keep round corners), 29 Rev 23 (setup distribution row), 95 Rev 12 + 37 Rev 72 (Release channel, Beta pill), README tour.

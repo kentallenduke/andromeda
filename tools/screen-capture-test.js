@@ -266,7 +266,7 @@ for (const factor of [1, 1.667, 2]) {
     const parsed = parseOcrTsv(tsv, factor, -1200, -200);
     equal(parsed.length, 5, 'all valid level-five words survive');
     equal(parsed[0], {text: 'Hello', x: 100 / factor - 1200, y: 100 / factor - 200,
-        width: 30 / factor, height: 20 / factor, block: 1, par: 1, line: '1.1.1'}, 'physical boxes become logical stage boxes');
+        width: 30 / factor, height: 20 / factor, block: 1, par: 1, line: '1.1.1', conf: 90}, 'physical boxes become logical stage boxes and keep confidence');
     assert(parsed[0].line !== parsed[4].line, 'line keys are unique across blocks');
 }
 equal(parseOcrTsv([tsvHeader, tsvRow(' '), tsvRow('bad', {conf: -1}),

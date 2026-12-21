@@ -480,12 +480,15 @@ try {
     let connectAgent = async () => {};
     let agentsConnected = false;
     let codexAllowed = true;
+    const agentLookups = [];
+    let agentPluginRemovals = 0;
     const agentsModule = new Function('Adw', 'Gio', 'GLib', 'Gtk', 'connect', 'disconnect', 'findAgent', 'hooksAllowed', 'isConnected', 'removePlugin',
         'GRANTS', 'TOOLS', 'orderedGrants', 'savedGrants', 'unpackGrantValues', 'AGENT_NAMES', 'AGENTS_INTERFACE', 'AGENTS_PATH', 'io',
         stripImports(read('settings/addons/agents.js')).replaceAll('export ', '') +
         '\nreturn {found, createGroups, remove};')(
         Adw, Gio, GLib, gtk, (...args) => connectAgent(...args), async () => {}, () => agentsInstalled ? '/fixture/bin' : null,
-        async () => codexAllowed, async () => agentsConnected, async () => {},
+        async () => codexAllowed, async agent => { agentLookups.push(agent); return agentsConnected; },
+        async () => { agentPluginRemovals++; },
         GRANTS, TOOLS, orderedGrants, savedGrants, unpackGrantValues, AGENT_NAMES, AGENTS_INTERFACE, AGENTS_PATH,
         async () => { throw new Error('No Shell in fixture'); });
     const speechStatusCalls = [];
@@ -654,7 +657,7 @@ try {
     const [aboutHeader] = aboutPage.children[0].children;
     const [, titleRow] = aboutHeader.children;
     const [aboutTitle, betaTag] = titleRow.children;
-    assert(aboutTitle.label === 'Andromeda' && betaTag.label === 'Nightly' && betaTag.css_classes.includes('andromeda-tag'),
+    assert(aboutTitle.label === 'Andromeda' && betaTag.label === 'Beta' && betaTag.css_classes.includes('andromeda-tag'),
         'the About header shows a Nightly tag next to Andromeda');
     assert(aboutPage.children.map(group => group.title).join('|') ===
         '|Updates||Details|Developer|Publish update|Reset and uninstall' && !aboutPage.children.at(-2).visible &&
@@ -684,7 +687,7 @@ try {
         'Run setup again|Reset all settings|Uninstall Andromeda', 'Uninstall is the last About row, after Reset');
     const updates = aboutPage.children[1];
     assert(updates.children.map(row => row.title).join('|') ===
-        `Andromeda is up to date|Check for updates automatically|${osUpdates.title}`,
+        `Andromeda is up to date|Update channel|Check for updates automatically|${osUpdates.title}`,
         'the OS switch follows Andromeda updates and precedes Details');
     const agentsPage = widgets.find(page => page.name === 'agents');
     assert(widgets.find(page => page.name === 'glint').icon_name === 'magic-pointer-cursor-symbolic',
@@ -719,7 +722,10 @@ try {
     agentsInstalled = true;
     agentsPage.map();
     await flushAddon();
-    assert(agentsHeader.subtitle.endsWith('Both are on this computer'), 'Agents detects installed agents on map');
+    assert(agentsHeader.subtitle.endsWith('All three are on this computer'), 'Agents detects all three installed agents on map');
+    const agentKeywords = SETTINGS_INDEX.find(entry => entry.id === 'agents').keywords;
+    assert(['antigravity', 'agy', 'gemini'].every(keyword => agentKeywords.includes(keyword)),
+        'Agents is indexed under Antigravity and its alternate names');
     agentsPage.unmap();
     agentsInstalled = false;
     agentsPage.map();
@@ -779,17 +785,25 @@ try {
     const asking = new Gio.Cancellable();
     const [askingGroup] = agentsModule.createGroups(pages._addonContext(settings, agentsPage, asking));
     await flushAddon();
-    const [claudeRow, codexRow] = askingGroup.children;
+    const [claudeRow, codexRow, agyRow] = askingGroup.children;
     assert(claudeRow.activatable_widget.label === 'Disconnect' && codexRow.activatable_widget.label === 'Allow' &&
         codexRow.subtitle === 'Codex needs your OK before the plugin can run', 'a plugin Codex does not run yet asks for permission');
+    assert(agyRow.title === 'Antigravity' && agyRow.activatable_widget.label === 'Disconnect' &&
+        agyRow.subtitle === 'Connected. Sessions started from now on show up', 'Antigravity follows Codex and connects directly');
     connectAgent = async () => {};
     await codexRow.activatable_widget.emit('clicked');
     assert(codexRow.activatable_widget.label === 'Disconnect', 'Allow finishes the connection');
+    agentLookups.length = 0;
     await codexRow.activatable_widget.emit('clicked');
     assert(codexRow.activatable_widget.label === 'Connect', 'a disconnected plugin no longer asks for permission');
+    assert(agentLookups.join() === 'claude,agy' && agentPluginRemovals === 0,
+        'Disconnect checks both remaining agents and keeps their shared plugin');
+    agentsConnected = false;
+    await agyRow.activatable_widget.emit('clicked');
+    assert(agyRow.subtitle === 'Adds an Andromeda plugin to Antigravity' && agentPluginRemovals === 1,
+        'Disconnect restores the Antigravity subtitle and removes an unused shared plugin');
     asking.cancel();
     codexAllowed = true;
-    agentsConnected = false;
     connectAgent = async () => {};
     agentsInstalled = wasInstalled;
 

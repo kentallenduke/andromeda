@@ -43,7 +43,7 @@ Keys: `addon-agents` (b, false), `agents-chip` (b, true), `agents-sound` (b, tru
 **Agents subpage** (`settings/addons/agents.js`)**:**
 - *Connected agents*: a row each for Claude Code and Codex. Not installed: insensitive, "Not installed". Otherwise the button **Connect** with "Adds an Andromeda plugin to Claude Code"; it writes the plugin folder and runs, without a shell, 60 s for all of it, spinner meanwhile: `plugin marketplace add <folder>` (skipped when `plugin marketplace list` already has `andromeda` at that folder), then `claude plugin install andromeda-agents@andromeda --scope user` or `codex plugin add andromeda-agents@andromeda`. Connected (the id is in `plugin list --json`, 10 s limit, read when the subpage opens): **Disconnect** (`claude plugin uninstall` / `codex plugin remove`, then `plugin marketplace remove andromeda`; "not installed" counts as done; the folder goes when neither is connected) and "Connected. Sessions started from now on show up".
   Failure: "Couldn't connect" plus the command's last line, as plain text. Codex: Rev 9 below.
-- *Status*: "Show agents in the top bar" (`agents-chip`), "See which ones are working, finished or waiting for you"; "Play a sound when an agent needs you" (`agents-sound`).
+- *Status*: "Show agents in the top bar" (`agents-chip`), "See which ones are working, finished or waiting for you"; "Play a sound when an agent needs you or finishes" (`agents-sound`, wording Rev 14).
 - **Remove**, with a confirmation: disconnects both, then turns `addon-agents` off. If disconnecting fails, it says so and the add-on stays. Uninstalling Andromeda disconnects too: a best-effort step in `restoreUser()` of `lib/uninstall.js`, with `USER_STEPS` and `tools/uninstall-test.js` updated.
 
 **Codex: no hang, no `/hooks` (Rev 9, 2026-12-17, user: "why is codex stuck?", "we shouldn't expect the user to know how to /hooks either").**
@@ -90,8 +90,8 @@ Keys: `addon-agents` (b, false), `agents-chip` (b, true), `agents-sound` (b, tru
   The ring's track is black at 20%. The open chip has an inner 2 px ring of black at 30%; without a service color (an open list with nothing left) it is the plain open button, no ring. Gemini's color is ready, but the add-on has no Gemini sessions yet (`report.py` knows `claude` and `codex`). Since color no longer tells the states apart, the form does: ring = working, speech bubble = needs you, check = finished.
 - **Nothing to show**: no waiting, working or unseen finished session: hidden.
 - **Working**: 20 px ring around an 11 px agent icon, and the number of working sessions from 2 up. The ring turns once in 1.4 s, linear, on the compositor; still with animations off or on battery saver. Icon: the agent of the newest one.
-- **Needs you**: `Claude needs you` or `Codex needs you` (`2 agents need you`) for 6 s, then the icon and the bubble, plus the number from 2 up. **Bubble (Rev 5, 2026-12-17, user picked option 2 of 4):** `andromeda-chat-bubble-symbolic` 16 px in the chip's ink, the whole time the chip shows needs you; the words come after it. Mark and bubble each sit in the middle of a 20 px box, 4 px apart. As the chip widens it uncovers the bubble and the words together. Shown until every waiting session has been answered, its card dismissed or its session ended, also for the tab on screen (Rev 8, 2026-12-17, user: "yes" to keeping it until answered); going to the tab doesn't clear it. `agents-sound` plays the sound theme's `message-new-instant` once per request, not in Do Not Disturb or for a session on screen.
-- **Finished**: a check and `Claude finished`, `Codex finished` or `${count} agents finished` for 6 s, then the check alone until clicked or cleared, also for a session on screen (Rev 8, above). (The mockup let it disappear.)
+- **Needs you**: `Claude needs you` or `Codex needs you` (`2 agents need you`) for 6 s, then the icon and the bubble, plus the number from 2 up. **Bubble (Rev 5, 2026-12-17, user picked option 2 of 4):** `andromeda-chat-bubble-symbolic` 16 px in the chip's ink, the whole time the chip shows needs you; the words come after it. Mark and bubble each sit in the middle of a 20 px box, 4 px apart. As the chip widens it uncovers the bubble and the words together. Shown until every waiting session has been answered, its card dismissed or its session ended, also for the tab on screen (Rev 8, 2026-12-17, user: "yes" to keeping it until answered); going to the tab doesn't clear it. `agents-sound` plays the sound theme's `message-new-instant` once per request, not in Do Not Disturb or for a session on screen; a question (`Asked you a question`) plays `agent-question` instead (Rev 12, below).
+- **Finished**: a check and `Claude finished`, `Codex finished` or `${count} agents finished` for 6 s, then the check alone until clicked or cleared, also for a session on screen (Rev 8, above). (The mockup let it disappear.) `agents-sound` plays `agent-done` once per finish (Rev 14, below).
 - **Order (Rev 6, 2026-12-17, user: "why is the top bar showing a checkmark when there are active claude sessions?")**: needs you, then a finish during its 6 s of words, then working, then the check of an unseen finish. So the check alone only shows when nothing is working.
 - Width changes 250 ms, `STANDARD_DECELERATE`; a new service's color applies at once; none with animations off. Accessible name: the full state, such as `Agents: 1 needs you, 2 working`.
 
@@ -152,3 +152,115 @@ The report receiver, sessions, daemon wrapper and tab IDs stay active during loc
 - Every hook sends `report.py`'s output and errors to /dev/null, so a missing `python3` or a Disconnect between the check and the run stays silent too.
 - `tools/addons-test.js` runs the hooks with its own runtime dir and a waiting marker, and once more with `report.py` present and no `python3` on PATH.
 - Known limit: an agent that connected with 1.1.0 keeps that copy until it reloads its plugins or is connected again. The old hook only speaks when a session is waiting and `report.py` was removed, which takes a Disconnect.
+
+## Rev 12 — A question has its own sound (2026-12-20)
+User: "come up with new sounds when agent has a question", then picked take 1 "Knock, then ask" of eight (glass-r12 board),
+"for questions only".
+- A session whose detail is `question` (its turn ended on a question) plays the theme event `agent-question` when
+  `agents-sound` would play. Permission requests, `Notification` and errors keep `message-new-instant`. Same gates as
+  before: Do Not Disturb, event sounds off, lock screen and a session on screen stay silent.
+- `agent-question` is an Andromeda OS theme event, not a freedesktop name: `themeSound('agent-question',
+  'message-new-instant')` falls back to the notification sound in any theme without it (spec 58 Rev 24).
+- The sound: E5 struck twice (the theme's "needs you"), the second lifting to F#5, which rings open; 0.9 s, -16 LUFS
+  like `message-new-instant`. Made by `~/Documents/AndromedaOS/branding/sounds/source/make_theme_glass_r12.py`
+  (take 1, md5 ee8c54634901c8299dc75687430c669a).
+- Known limit: the packaged install puts the new file in `/usr/share/sounds/andromeda-os`; until the next packaged
+  install and sign-out a question plays the notification sound. `lib/soundTheme.js` caches a missed lookup until the
+  theme changes, so a file added while the Shell already runs this code is heard after the next sign-out (Codex review,
+  low: the package installs code and sound together and Wayland needs a sign-out for the code anyway).
+
+## Rev 13 — Antigravity CLI (`agy`) (2026-12-20, v60, user lifted the feature freeze for this one item: "there should be an agy hook")
+Agents learns a third agent, the Antigravity CLI (`agy`, checked with 1.6.1). Key `agy`; full name `Antigravity`, short name `Antigravity`
+(`Antigravity needs you`, `Antigravity finished`). Desktop access (spec 141 MCP, spec 147 light) stays Claude Code and Codex only: the agy plugin has no MCP server.
+
+**What agy offers (1.6.1, tested in a scratch project).** Hook events are only `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`,
+`PostInvocation` and `Stop`; there is no permission or notification event. Hooks get camelCase JSON on stdin: `hookEventName`, `conversationId`,
+`cwd`, `transcriptPath`; `PreInvocation` adds `invocationNum` (0 = the model call that starts a turn; it fires before every model call);
+`Stop` adds `terminationReason` (`NO_TOOL_CALL` normal, `ERROR`, `USER_CANCELED`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`,
+`MAX_TOKEN_BUDGET_EXCEEDED`, `TERMINAL_STEP_TYPE`, `TERMINAL_CUSTOM_HOOK`, `INJECTED_RESPONSE`) and `fullyIdle` (false while background tasks run).
+The hook's parent process is `agy` itself. Hooks run **synchronously** (they hold the agent loop), and their stdout is parsed strictly; a hook that prints
+nothing fails open. The transcript is JSON lines; the agent's reply is a line with `"source": "MODEL"`, `"type": "PLANNER_RESPONSE"` and the text in `content`.
+`agy plugin install <dir>` copies only `plugin.json` and `hooks.json` into `~/.gemini/config/plugins/<name>/` (scripts are not copied, so hook commands use
+absolute paths) and replaces an earlier copy; `agy plugin list --json` prints `[]` or `[{name, enabled, path, hooks}]`; `agy plugin uninstall <name>` also
+succeeds when it isn't installed; `agy plugin enable <name>` turns a disabled one on.
+
+**Plugin.** `lib/agentPlugin.js` writes two more files into the plugin folder: `plugin/agy/plugin.json` (`{"name": "andromeda-agents", "version", "description"}`,
+same version bump as below) and `plugin/agy/hooks.json`: `{"andromeda-agents": {"SessionStart": [H], "PreInvocation": [H], "Stop": [H]}}`, each `H` =
+`{"type": "command", "command": <safe command with the argument agy>, "timeout": 5}` (flat lists, no matcher; no `async`, agy has none). The command is the
+existing safe command with ` agy` after the report path: `[ ! -f '<report.py>' ] || python3 -I '<report.py>' agy >/dev/null 2>&1; exit 0`. No `PreToolUse` or
+`PostToolUse` hook: a PreToolUse hook that prints nothing **refuses the tool** in agy, and there is no waiting state to end mid-turn. `PLUGIN_VERSION` 1.1.1 → 1.2.0;
+`DESCRIPTION` "Report Claude Code, Codex and Antigravity session status to Andromeda's top bar".
+
+**Connect / Disconnect (agy).** `findAgent` knows `agy` (same search: PATH, `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`). Connected = `agy plugin list
+--json` (10 s limit) has an entry named `andromeda-agents` with `enabled: true`. Connect writes the plugin folder as for the others, then `agy plugin install
+<data>/andromeda/agents/plugin/agy`, then, if the list shows it with `enabled: false`, `agy plugin enable andromeda-agents`; 60 s for all of it, no shell, no
+marketplace step. Disconnect: `agy plugin uninstall andromeda-agents` ("not installed" counts as done, as for the others). The plugin folder goes when none of
+the three is connected. Uninstalling Andromeda disconnects agy too (`lib/uninstall.js`, the loop over agents). Row: title `Antigravity`, subtitle `Adds an
+Andromeda plugin to Antigravity` / `Connected. Sessions started from now on show up` / `Not installed`, after Codex. `lib/addons.js` and `lib/settingsIndex.js`:
+subtitle `See what Claude Code, Codex and Antigravity are doing, in the top bar`; keywords gain `antigravity`, `agy`, `gemini`.
+
+**Reporter (`report.py agy`).** `AGENTS` gains `agy`, but only the argument picks it: without an argument the nearest `claude` or `codex` ancestor counts, as now,
+so a Claude Code session inside agy (or the reverse) isn't claimed by the wrong one. With `agy` the nearest ancestor named `agy` (comm or `argv[0]` basename)
+counts. The rule "no controlling terminal: exit" holds, so `agy -p` from a script or our own build runs (`tools/agy-run.sh`) never show. An agy payload is mapped
+before the usual checks:
+- `SessionStart` → `SessionStart`.
+- `PreInvocation` with `invocationNum` 0 → `UserPromptSubmit`; any other `invocationNum`, or none: exit without a report.
+- `Stop`: `terminationReason` `USER_CANCELED` → `Interrupt`; `ERROR`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS` or `MAX_TOKEN_BUDGET_EXCEEDED` → `StopFailure`;
+  anything else (`NO_TOOL_CALL` and the rest, or missing) → `Stop` with `background` = `fullyIdle === false` and `question` = `_asks()` of the last reply in the
+  transcript.
+- Any other event: exit. Session id = `conversationId`, folder = `cwd`, no title (the tab title or the folder name is used, as for Codex).
+- Last reply: only on a mapped `Stop`, and only when `transcriptPath` is absolute, under `$HOME/.gemini/`, ends in `.jsonl` and is a regular file; read at most the
+  last 256 KiB, walk its lines from the end and take the first parsable line with `source` `MODEL`, `type` `PLANNER_RESPONSE` and a string `content`. Anything
+  else: `question` false. Only the yes or no leaves the hook, as before; the transcript path is never sent.
+- **Doesn't hold the agent.** For `agy` only, after stdin is read and the payload is built, the reporter forks: the parent exits 0 at once (agy waits for it), the
+  child sends with `gdbus` as now and exits. The `at` tick already lets the Shell drop a report that arrives after a newer one.
+- The waiting marker file is never made for agy (it has no permission event).
+
+**Sessions and chip.** `lib/agentSessions.js` accepts `agy`; `AGENT_NAMES.agy = 'Antigravity'`; the short name `Antigravity`. `features/agents.js`: the icon set
+and the name gain `agy`; the tint key is `agy`. The spec's Gemini color row becomes **Antigravity** (same values: fill `#8AB4F8`, hover `#A8C7FA`, ink `#06214D`);
+`stylesheet.css` renames `andromeda-agents-tint-gemini` to `andromeda-agents-tint-agy` (every selector, also the light-bar and open/checked ones the Claude and Codex
+tints have; add the missing ones by copying Claude's set with these values). Mark: new `icons/andromeda-agent-agy-symbolic.svg`, a four-point sparkle, 16 x 16,
+one path `M8 1C8.6 4.8 11.2 7.4 15 8C11.2 8.6 8.6 11.2 8 15C7.4 11.2 4.8 8.6 1 8C4.8 7.4 7.4 4.8 8 1Z`, fill `#2e3436` like the other symbolic icons. On a card
+it takes the secondary ink (Codex's rule), not a brand color.
+
+**Checks.** `tools/agents-report-test.py`: each mapping above, the `invocationNum` filter, the transcript rules (outside `~/.gemini`, not `.jsonl`, a symlink,
+over 256 KiB with the reply in the tail, no MODEL line, a trailing question), the fork (the parent returns before a `gdbus` stand-in that sleeps 2 s), and that
+no argument still never picks `agy`. `tools/addons-test.js`: the agy `hooks.json` shape and command, and that the hook stays silent with `report.py` gone and
+with no `python3`. `tools/agent-sessions-test.js`: `agy` reports accepted, names. `tools/uninstall-test.js`: agy disconnect step. Probe: a step that sends an
+`agy` report over D-Bus and checks the chip text `Antigravity needs you` and the agy tint class.
+
+**Known limits (Rev 13).**
+- agy asks for permission without telling hooks, so an agy session waiting for your OK shows as working; only a turn that ends in a question shows as needs you.
+- If another `Stop` hook makes agy continue the turn (`decision: continue`), the chip shows finished until agy's next turn starts, because a continued turn doesn't
+  start at `invocationNum` 0.
+- agy has no session-end event; a closed agy session leaves when its process is gone (the usual `/proc` check).
+- The mark is a generic sparkle, not Antigravity's logo.
+- Print mode is read from agy's arguments (`-p`, `--print`, `--prompt`, one or two dashes, also `=value`; the text after `-i` /
+  `--prompt-interactive` is skipped). A flag that takes a value whose value looks like one (`--model -p`) can hide an interactive session, and one whose value is `--` (`--log-file -- -p`) can let a print run show; piping
+  `--input-format stream-json` into agy from a terminal without `-p` also shows (Codex review, low: unusual command lines).
+- If `agy plugin enable` succeeds but agy still lists the plugin as disabled, Connect says `Antigravity did not list the Andromeda plugin` rather than that it is
+  turned off (Codex review, low: needs a broken agy).
+
+## Rev 14 — A finish has its own sound (2026-12-20, user lifted the feature freeze for this one item)
+User: "add multiple sounds to a sound board that is good for when the agent is done", then "do 1": take 1 "Answered" of
+eight (glass-r13 board) and the go to wire it in. Until now a finish made no sound.
+- A session that turns `finished` (a `Stop` with no question and no background work) plays the theme event `agent-done`
+  when `agents-sound` would play: not in Do Not Disturb, with event sounds off, on the lock screen or for a session on
+  screen. A second `Stop` without new work in between, a background `Stop` (`Working in the background`) and a finish
+  found by the lost-report check (`claudeSettled`) stay silent. `AgentSessions.apply` returns `doneSound` beside
+  `needsSound`.
+- `agent-done` is an Andromeda OS theme event with no fallback: `themeSound('agent-done', null)`, so a theme without it
+  stays silent as before instead of playing a notification sound on every finished turn.
+- The `agents-sound` row reads "Play a sound when an agent needs you or finishes"; same key, same default.
+- The sound: the question's F#5 settles to E5, then lands on an open A4 + E5 + A5 that rings closed: the answer to
+  `agent-question`'s open F#5. 1.0 s, -18 LUFS, 2 dB under the "needs you" sounds (a finish is news, not a call). Made by
+  `~/Documents/AndromedaOS/branding/sounds/source/make_theme_glass_r13.py` (take 1, md5 b78d529fe4fd4ce3f52cf7ead26a459b).
+- Known limit: as in Rev 12, a finish stays silent until the packaged install puts the file in
+  `/usr/share/sounds/andromeda-os` and the user signs out.
+- Known limits (Codex review, rare; recorded per the review rules):
+  - A turn whose `Stop` report overtakes its own `UserPromptSubmit` (a turn quicker than the hook's own start, after a
+    finish) counts as the same finish: no chime and no new check. A model turn takes longer than a hook's start.
+  - A prompt reported after a switch to another Ptyxis tab within the report's few milliseconds binds the session to
+    the new tab, so its finish counts as on screen while that tab shows and stays silent (also for needs you, before Rev 14).
+  - After Clear finished, a second `Stop` with no new work in between makes a new card and chimes again; Claude sends one
+    `Stop` per turn.

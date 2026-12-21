@@ -1964,7 +1964,7 @@ print('PASS: the administrator session, direct erase, account cleanup, source re
     const fakeBin = `${root}/fake-agent-bin`;
     const agentLog = `${root}/fake-agent-calls.log`;
     GLib.mkdir_with_parents(fakeBin, 0o700);
-    for (const agent of ['claude', 'codex']) {
+    for (const agent of ['claude', 'codex', 'agy']) {
         const script = `${fakeBin}/${agent}`;
         write(script, `#!/usr/bin/python3
 import json, sys
@@ -1990,7 +1990,8 @@ if sys.argv[1:] == ['plugin', 'list', '--json']:
             ['codex', 'plugin', 'remove', 'andromeda-agents@andromeda'],
             ['codex', 'plugin', 'marketplace', 'remove', 'andromeda'],
             ['codex', 'app-server'],
-        ]), `Uninstall disconnects both agents: ${JSON.stringify(logged)}`);
+            ['agy', 'plugin', 'uninstall', 'andromeda-agents'],
+        ]), `Uninstall disconnects all three agents: ${JSON.stringify(logged)}`);
     } finally {
         GLib.setenv('PATH', savedPath, true);
         reset();

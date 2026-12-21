@@ -25,9 +25,10 @@ preferences.
 </p>
 
 > [!NOTE]
-> **Early release (v1.0 beta).** Andromeda has been tested only on Fedora 45 and GNOME 51, on my own
-> laptop and desktop. It patches GNOME Shell internals, so expect rough edges, and expect each
-> new GNOME release to need a new version.
+> **Early release (v1.0 beta).** Fedora 45 with GNOME 51 is fully supported and the most tested, on my
+> own laptop and desktop. Andromeda also works on Ubuntu 26.10, CachyOS, Arch and Fedora Silverblue.
+> It patches GNOME Shell internals, so expect rough edges, and expect each new GNOME release to need
+> a new version.
 >
 > **Feature-complete.** From version 58 on, Andromeda gets bug fixes, performance work and polish,
 > but no new features.
@@ -257,7 +258,7 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 |---|---|
 | **GNOME Shell** | 51 or later. This release lists GNOME 51 in its extension metadata. |
 | **Login manager** | GDM. Andromeda turns itself off under another login manager. |
-| **Distribution** | Fedora 45 is what it's tested on. Others may work, and setup tells you what isn't available. |
+| **Distribution** | Fedora 45 is fully supported and the most tested. Ubuntu 26.10, CachyOS, Arch and Fedora Silverblue also work. Setup tells you what isn't available. |
 | **Language** | Tested in English (US). Andromeda's own text is English only. Right-to-left languages such as Arabic, Hebrew and Persian are supported and mirror the layout. See the [FAQ](FAQ.md#does-it-work-in-my-language). |
 | **Runtime packages** | `gjs`, `gtk4`, `libadwaita`, `python3`, `polkit`, `dconf`, and `webkitgtk6.0` for Glint's fallback window |
 | **To build** | `meson` 1.3 or later, `glib2-devel`, `python3`, `gjs`, `cargo`, `rust`, `gcc`, `python3-cairo`, `python3-gobject`, `librsvg2`, `python3-numpy`, `python3-pillow` |
@@ -269,9 +270,9 @@ WebKit is available as a fallback, Glint uses a basic window that may have troub
 
 ## Install
 
-Fedora 45 is the tested system. Ubuntu 26.10 ships GNOME 51 and is supported. Ubuntu 26.04 LTS
-ships GNOME 50 and is unsupported. CachyOS works in a virtual machine but is still in testing on real
-computers, and other Arch-based systems are untested.
+Fedora 45 is fully supported and the most tested. Andromeda also works on Ubuntu 26.10, which ships
+GNOME 51, and on CachyOS, Arch and Fedora Silverblue, but Fedora gets the most support. Ubuntu 26.04 LTS
+ships GNOME 50 and is unsupported.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash
@@ -288,7 +289,7 @@ Run the same command again to update. To undo it, see [Uninstall](#uninstall).
 The optional boot animation is available on Fedora, Ubuntu 26.10 or later, and CachyOS with Plymouth installed.
 
 On atomic Fedora systems such as Silverblue and Bazzite, the same command layers a matching release RPM and asks you to restart.
-Atomic Fedora support works in virtual machines but is still in testing on real computers, and the boot animation is unavailable.
+Atomic Fedora works too, but the boot animation is unavailable there.
 
 ### From a checkout
 

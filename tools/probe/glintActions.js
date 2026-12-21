@@ -11,6 +11,7 @@ export async function glintActionsProbe(ext, check, {featureReady, paintFrame, p
     const {desktopStore} = await import(`file://${ext.path}/lib/desktopStore.js`);
     const {formatDateField} = await import(`file://${ext.path}/lib/glintEvent.js`);
     const {recognizeWords} = await import(`file://${ext.path}/lib/ocr.js`);
+    const {glintNoteText} = await import(`file://${ext.path}/lib/glintActions.js`);
     const settings = ext.stateObj._settings;
     const keys = ['magic-pointer-enabled', 'magic-pointer-setup-done', 'magic-pointer-vision-device',
         'magic-pointer-assistant', 'glint-actions', 'local-model-ready', 'local-model-server'];
@@ -230,8 +231,11 @@ export async function glintActionsProbe(ext, check, {featureReady, paintFrame, p
         await until('note saved in the probe store', () => !overlay._root && store.notes.notes.length === 2 &&
             glint._actionSnackbar?.get_first_child().text === 'Saved to a note');
         const newNote = store.notes.notes.find(note => note.id !== quickNote.id);
-        check('glint actions: note keeps recognized text and preserves Quick note', store.notes.text(newNote.id) === eventText.text &&
-            store.noteId() === quickNote.id && store.noteText() === 'Existing Quick note');
+        check('glint actions: note keeps confidently recognized text and preserves Quick note', store.notes.text(newNote.id) === glintNoteText(eventText.words) &&
+            /Launch review on December 31, 2030 at 9:40 AM/i.test(store.notes.text(newNote.id)) &&
+            store.noteId() === quickNote.id && store.noteText() === 'Existing Quick note',
+            JSON.stringify({saved: store.notes.text(newNote.id), raw: eventText.text,
+                low: eventText.words.filter(word => word.conf < 50).map(word => `${word.text}:${Math.round(word.conf)}`)}));
         undo(glint._actionSnackbar);
         check('glint actions: Undo deletes only the new note', store.notes.notes.length === 1 && !store.notes.get(newNote.id));
 
@@ -282,7 +286,7 @@ export async function glintActionsProbe(ext, check, {featureReady, paintFrame, p
         const loadingActions = overlay._glintActions;
         loadingActions._recognizeWords = async () => ({text: 'Quarterly sales total twelve',
             words: ['Quarterly', 'sales', 'total', 'twelve'].map((text, index) =>
-                ({text, x: index * 30, y: 0, width: 25, height: 10}))});
+                ({text, x: index * 30, y: 0, width: 25, height: 10, block: 1, par: 1, line: '1.1.1', conf: 95}))});
         await select('event');
         loadingActions.refresh(true);
         await until('questions reveal while a category is pending', () => chips().length === 3 &&

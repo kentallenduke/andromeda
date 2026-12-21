@@ -204,7 +204,7 @@ exit 1
         assert(row('update-status').actions[0].target === head, 'About initially offers the Dev target');
         const channel = row('update-channel');
         assert(channel.value === 'branch' && channel.options.map(({id}) => id).join('|') === 'stable|branch' &&
-            !row('update-branch'), 'Failed Dev access leaves the saved Dev value selected so Public beta can be chosen');
+            !row('update-branch'), 'Failed Dev access leaves the saved Dev value selected so Release can be chosen');
         fixture(publicOffer);
         // Keep the fast fake worker from publishing the new offer before the first render.
         GLib.file_set_contents(`${root}/hold-check`, '');
@@ -214,9 +214,9 @@ exit 1
         GLib.unlink(`${root}/hold-check`);
         await waitFor(() => !updates.checking, 'The new channel check finishes');
         assert(saved['update-channel'] === 'stable' && row('update-channel').options.length === 1,
-            'Choosing Public beta saves it and removes Dev when access is unavailable');
+            'Choosing Release saves it and removes Dev when access is unavailable');
         assert(row('update-status').actions[0].label === 'Switch' && row('update-status').actions[0].target === publicTarget,
-            'About offers Switch to the Public beta target');
+            'About offers Switch to the Release target');
 
         updates.devAccess = true;
         fixture({...devOffer, phase: 'ready-to-install'});
@@ -274,7 +274,7 @@ exit 1
 print('PASS: preferences validate branches, parse publishing output, and dispatch the reviewed update');
 print('PASS: Check Now uses the saved source and channel checks can finish after About closes');
 print('PASS: uninstall suspends About channel and branch listeners while settings reset');
-print('PASS: switching to Public beta without Dev access and applying a branch both replace stale offers');
+print('PASS: switching to Release without Dev access and applying a branch both replace stale offers');
 print('PASS: preferences show the distinct running and installed versions on open');
 print('PASS: preferences refresh the installed version name when metadata arrives after the commit');
 print('PASS: Fedora follows the Andromeda rows for every receive gate and tracks its own toggle and Shell reply');

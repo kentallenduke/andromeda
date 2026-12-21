@@ -288,6 +288,20 @@ with patch.object(vision, "read_png", side_effect=ValueError("Invalid PNG")):
         raise AssertionError("Invalid PNG must fail")
     except ValueError:
         assert subject.image is None and subject.capture_id is None
+with tempfile.TemporaryDirectory() as temporary:
+    cache = Path(temporary)
+    day = 24 * 3600
+    now = vision.time.time()
+    for name, atime, mtime in (("stale.blob", now - 15 * day, now - 20 * day),
+                               ("read.blob", now - day, now - 20 * day),
+                               ("fresh.blob", now - 13 * day, now - 13 * day)):
+        (cache / name).write_bytes(b"1")
+        os.utime(cache / name, (atime, mtime))
+    (cache / "folder").mkdir()
+    os.utime(cache / "folder", (now - 30 * day, now - 30 * day))
+    vision.prune_cache(cache)
+    assert sorted(path.name for path in cache.iterdir()) == ["folder", "fresh.blob", "read.blob"]
+print("PASS compile cache keeps blobs read in the last 14 days")
 print("PASS overlap union coverage, capture scale/clamping, null classifications, exception-safe protocol and capture cleanup")
 
 if len(sys.argv) == 1:

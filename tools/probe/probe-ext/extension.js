@@ -1413,6 +1413,180 @@ function retainVirtualDevices() {
     };
 }
 
+async function taskbarAttention(ext, check) {
+    if (!['keyfile', 'memory'].includes(GLib.getenv('GSETTINGS_BACKEND')))
+        throw new Error('taskbarAttention requires isolated settings');
+    const settings = ext.stateObj._settings;
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const keys = ['taskbar-attention', 'taskbar-always-show', 'taskbar-window-titles', 'taskbar-position', 'bar-size'];
+    const saved = [...keys.map(key => [settings, key]), [global.settings, 'favorite-apps'],
+        [desktop, 'enable-animations'], [desktop, 'color-scheme']]
+        .map(([object, key]) => [object, key, object.get_user_value(key)]);
+    const appId = 'org.probe.TaskbarAttention';
+    const directory = `${GLib.get_user_data_dir()}/applications`;
+    const file = Gio.File.new_for_path(`${directory}/${appId}.desktop`);
+    const children = [];
+    const hasAttention = button => button?.has_style_class_name('andromeda-taskbar-needs-attention') === true;
+    try {
+        await probeDesktop(ext, check, 'taskbarAttention');
+        const taskbar = await featureReady(ext, 'taskbar');
+        const bar = () => taskbar._bars.find(actor => actor.monitorIndex === Main.layoutManager.primaryIndex);
+        const button = () => bar()?.buttons.get(`${appId}.desktop`);
+        settings.set_boolean('taskbar-attention', true);
+        settings.set_boolean('taskbar-window-titles', false);
+        settings.set_boolean('taskbar-always-show', true);
+        settings.set_string('taskbar-position', 'bottom');
+        settings.set_string('bar-size', 'normal');
+        desktop.set_boolean('enable-animations', true);
+        GLib.mkdir_with_parents(directory, 0o755);
+        GLib.file_set_contents(file.get_path(),
+            '[Desktop Entry]\nType=Application\nName=Taskbar attention probe\nExec=/usr/bin/true\nIcon=utilities-terminal\n');
+        if (!await poll(() => taskbar._appSystem.lookup_app(`${appId}.desktop`), 10000))
+            throw new Error('The taskbar attention app was not registered');
+        global.settings.set_strv('favorite-apps', [`${appId}.desktop`]);
+        const open = async (id, count) => {
+            const child = spawnTaskbarWindow(ext, id, `--windows=${count}`);
+            children.push(child);
+            const pid = Number(child.get_identifier());
+            const windows = () => global.display.list_all_windows()
+                .filter(window => window.get_pid() === pid && window.get_compositor_private()?.mapped);
+            if (!await poll(() => windows().length === count, 5000))
+                throw new Error(`Expected ${count} taskbar attention test windows`);
+            return windows();
+        };
+        const [waiting, sibling] = await open(appId, 2);
+        const [cover] = await open('org.probe.TaskbarAttentionCover', 1);
+        Main.activateWindow(cover);
+        await paintFrame();
+        cover.maximize();
+        const {x, y, width, height} = bar()._monitor;
+        globalThis._probePointer.notify_absolute_motion(GLib.get_monotonic_time(), x + width / 2, y + height / 2);
+        await motionPreferenceSettled(ext);
+        if (!await poll(() => button()?.mapped && !button()._bounceTimeline && !taskbar._rebuildLater &&
+            cover.is_maximized() && global.display.focus_window === cover && windowMotionDone(cover), 5000))
+            throw new Error('The taskbar attention windows and bar did not settle');
+        waiting.set_demands_attention();
+        check('taskbarAttention: visible button hops and describes the request', await poll(() =>
+            hasAttention(button()) && button().get_accessible().get_description() === 'Needs attention' &&
+            button()._attentionTimeline));
+        button().emit('clicked', Clutter.BUTTON_PRIMARY);
+        check('taskbarAttention: click focuses the waiting window and clears the state', await poll(() =>
+            global.display.focus_window === waiting && !hasAttention(button()) &&
+            !button().get_accessible().get_description() && !button()._attentionTimeline));
+
+        Main.activateWindow(cover);
+        if (!await poll(() => global.display.focus_window === cover && windowMotionDone(cover), 5000))
+            throw new Error('The taskbar attention cover did not regain focus');
+        const previews = taskbar._previews;
+        previews.showFor(button(), [waiting, sibling], () => [waiting, sibling]);
+        const card = window => previews._cards.find(actor => actor._previewWindow === window);
+        waiting.set_demands_attention();
+        check('taskbarAttention: the open preview updates while the hop stays idle',
+            card(waiting)?._attentionRing.visible && !card(sibling)?._attentionRing.visible && !button()._attentionTimeline);
+        waiting.unset_demands_attention();
+        check('taskbarAttention: the preview ring clears live', !card(waiting)?._attentionRing.visible);
+        previews.dismiss();
+        settings.set_boolean('taskbar-always-show', false);
+        for (const [edge, size, color, markLength, markThickness] of [
+            ['bottom', 'normal', 'prefer-dark', 28, 4],
+            ['left', 'compact', 'prefer-light', 24, 3],
+            ['right', 'compact', 'prefer-dark', 24, 3],
+        ]) {
+            settings.set_string('taskbar-position', edge);
+            settings.set_string('bar-size', size);
+            desktop.set_string('color-scheme', color);
+            await ext.stateObj._features.get('dynamic-color')?.whenIdle();
+            await motionPreferenceSettled(ext);
+            const stashed = () => bar()?._edgeName === edge && bar()._hidden && !bar().visible &&
+                !taskbar._rebuildLater && global.display.focus_window === cover;
+            if (!await poll(stashed, 5000))
+                throw new Error(`The ${edge} taskbar did not stash`);
+            waiting.set_demands_attention();
+            check(`taskbarAttention: ${edge} jump leaves the bar stashed`, await poll(() =>
+                stashed() && bar()._attentionJump?.window === waiting && !!bar()._attentionJumpTimeline));
+            check(`taskbarAttention: ${edge} jump leaves a scaled passive mark`, await poll(() => {
+                const mark = bar()._attentionMark;
+                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                return stashed() && !bar()._attentionJump && mark?.mapped && mark.opacity === 255 &&
+                    mark.reactive === false &&
+                    Main.layoutManager._trackedActors.some(data => data.actor === mark && data.trackFullscreen) &&
+                    mark.width === (edge === 'bottom' ? markLength : markThickness) * scale &&
+                    mark.height === (edge === 'bottom' ? markThickness : markLength) * scale;
+            }, 4500));
+            waiting.unset_demands_attention();
+            check(`taskbarAttention: ${edge} mark clears with the window flag`, !bar()._attentionMark);
+        }
+
+        cover.make_fullscreen();
+        if (!await poll(() => bar()._monitor.inFullscreen, 5000))
+            throw new Error('The taskbar attention cover did not enter fullscreen');
+        waiting.set_demands_attention();
+        check('taskbarAttention: fullscreen queues the request without painting', hasAttention(button()) &&
+            bar()._attentionFullscreen.has(waiting) && !bar()._attentionJump && !bar()._attentionMark &&
+            !button()._attentionTimeline);
+        cover.unmake_fullscreen();
+        check('taskbarAttention: fullscreen exit plays the queued jump',
+            await poll(() => !bar()._monitor.inFullscreen && bar()._attentionJump?.window === waiting, 5000));
+        waiting.unset_demands_attention();
+        desktop.set_boolean('enable-animations', false);
+        if (!await poll(() => !St.Settings.get().enable_animations, 5000))
+            throw new Error('The taskbar attention animation setting did not settle');
+        waiting.set_demands_attention();
+        check('taskbarAttention: animations off shows the stashed mark immediately',
+            bar()._attentionMark?.opacity === 255 && !bar()._attentionJump && !button()._attentionTimeline);
+        waiting.unset_demands_attention();
+        desktop.set_boolean('enable-animations', true);
+
+        settings.set_boolean('taskbar-always-show', true);
+        settings.set_string('taskbar-position', 'bottom');
+        settings.set_boolean('taskbar-window-titles', true);
+        const titleButton = window => bar()._windowButtons.get(window.get_stable_sequence());
+        if (!await poll(() => St.Settings.get().enable_animations && titleButton(waiting)?.mapped &&
+            titleButton(sibling)?.mapped && !taskbar._rebuildLater && !bar()._titleLayoutDirty, 5000))
+            throw new Error('The taskbar attention title buttons did not settle');
+        waiting.set_demands_attention();
+        check('taskbarAttention: only the waiting window gets the title treatment',
+            hasAttention(titleButton(waiting)) && !hasAttention(titleButton(sibling)));
+
+        const titleBar = bar();
+        let lateWindow;
+        let requestedBeforeButton;
+        cover.make_above();
+        // Wayland can announce a window before its first buffer. Hold the title
+        // sync so the request lands between the map and the button rebuild.
+        titleBar._syncWindowButtons = () => {};
+        try {
+            [lateWindow] = await open(appId, 1);
+            lateWindow.unset_demands_attention();
+            lateWindow.set_demands_attention();
+            requestedBeforeButton = !titleButton(lateWindow) && taskbar.attentionWindow(button().app) === lateWindow;
+        } finally {
+            delete titleBar._syncWindowButtons;
+            cover.unmake_above();
+            taskbar.queueApps();
+        }
+        check('taskbarAttention: a request before the title button exists hops on its own button',
+            requestedBeforeButton && await poll(() => titleButton(lateWindow)?._attentionTimeline));
+
+        settings.set_boolean('taskbar-attention', false);
+        sibling.set_demands_attention();
+        check('taskbarAttention: the switch clears existing requests and ignores new ones',
+            await poll(() => !hasAttention(titleButton(waiting)) && !titleButton(waiting)._attentionTimeline) &&
+            !hasAttention(titleButton(sibling)));
+    } finally {
+        for (const child of children)
+            child.force_exit();
+        if (file.query_exists(null))
+            file.delete(null);
+        for (const [object, key, value] of saved) {
+            if (value)
+                object.set_value(key, value);
+            else
+                object.reset(key);
+        }
+    }
+}
+
 async function run() {
     retainVirtualDevices();
     await wait(4000);
@@ -2317,6 +2491,8 @@ async function run() {
             await step('taskbar-swipe', () => taskbarSwipe(ext, check));
         });
         await step('taskbarDots', () => taskbarDots(ext, check));
+        await withTaskbarProbeScale(['taskbarAttention'], () =>
+            step('taskbarAttention', checkedTaskbarStep('taskbarAttention', taskbarAttention)));
         await step('taskbarShortcutNumbers', () => taskbarShortcutNumbers(ext, check));
         await withTaskbarProbeScale(['launchFeedback'], () => step('launchFeedback', checkLaunchFeedback));
         await withTaskbarProbeScale(['launchCard'], () => step('launchCard', checkLaunchCard));
@@ -3045,6 +3221,8 @@ async function run() {
             pointer: globalThis._probePointer, keyboard: bouncerKeyboardDevice()});
     });
     await step('taskbarDots', () => taskbarDots(ext, check));
+    await withTaskbarProbeScale(['taskbarAttention'], () =>
+        step('taskbarAttention', checkedTaskbarStep('taskbarAttention', taskbarAttention)));
     await step('taskbarShortcutNumbers', () => taskbarShortcutNumbers(ext, check));
     await withTaskbarProbeScale(['launchFeedback'], () => step('launchFeedback', checkLaunchFeedback));
     await withTaskbarProbeScale(['launchCard'], () => step('launchCard', checkLaunchCard));

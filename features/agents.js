@@ -15,7 +15,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
 import {AgentAccess} from './agentAccess.js';
 import {plainName} from '../lib/agentAccess.js';
-import {AGENTS_PATH, AGENTS_XML, AgentSessions, agentChip, claudeSettled, parseAgentReport, processStart,
+import {AGENT_NAMES, AGENTS_PATH, AGENTS_XML, AgentSessions, agentChip, claudeSettled, parseAgentReport, processStart,
     sessionPlace, sessionStatus, sessionTime, sessionTitle} from '../lib/agentSessions.js';
 import {refreshPlugin} from '../lib/agentPlugin.js';
 import {addCompactButton} from '../lib/compactCircle.js';
@@ -28,6 +28,7 @@ import {placeInStatusArea} from '../lib/panelOrder.js';
 import {quietFocus} from '../lib/quietFocus.js';
 import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import {themeSound} from '../lib/soundTheme.js';
 import {makeSwipeDismissable} from './swipeDismiss.js';
 
 const PTYXIS = 'org.gnome.Ptyxis';
@@ -354,16 +355,20 @@ export class AgentsFeature {
         const result = this._alive(report) || report.event === 'SessionEnd' ? this._sessions.apply(report, now()) : null;
         this._pruneLocations();
         if (result) {
-            const {session, needsSound} = result;
+            const {session, needsSound, doneSound} = result;
             if (report.event === 'UserPromptSubmit')
                 this._bindPrompt(session);
             if (session.agent === 'claude' && !this._claudeMonitor)
                 this._watchClaude();
             this._syncFocused();
-            if (needsSound && !this._sessions.locked && !this._onScreen(session) && this._settings.get_boolean('agents-sound') &&
+            // A question has its own sound (Rev 12); a theme without it plays the notification sound.
+            // A finish plays agent-done (Rev 14); a theme without it stays silent.
+            const sound = !needsSound ? doneSound && themeSound('agent-done', null)
+                : session.detail === 'question' ? themeSound('agent-question', 'message-new-instant') : 'message-new-instant';
+            if (sound && !this._sessions.locked && !this._onScreen(session) && this._settings.get_boolean('agents-sound') &&
                 this._notifications.get_boolean('show-banners') && this._sound.get_boolean('event-sounds')) {
-                global.display.get_sound_player().play_from_theme('message-new-instant',
-                    'An agent needs you', this._soundCancellable);
+                global.display.get_sound_player().play_from_theme(sound,
+                    needsSound ? 'An agent needs you' : 'An agent finished', this._soundCancellable);
             }
         }
         this._queueSync();
@@ -461,7 +466,7 @@ export class AgentsFeature {
             layout_manager: new Clutter.BinLayout(), ...centered}));
         this._chipRing = progressRing(0.1);
         emblem.add_child(this._chipRing);
-        this._chipIcons = Object.fromEntries(['claude', 'codex', 'check', 'agents'].map(name => {
+        this._chipIcons = Object.fromEntries([...Object.keys(AGENT_NAMES), 'check', 'agents'].map(name => {
             const icon = this._icon(name === 'check' || name === 'agents' ? name : `agent-${name}`,
                 'andromeda-agents-chip-icon');
             emblem.add_child(icon);
@@ -547,7 +552,8 @@ export class AgentsFeature {
     }
 
     _queueSync() {
-        const working = this._sessions.items.some(session => session.state === 'working');
+        const working = this._sessions.items.some(session =>
+            session.state === 'working' && (session.agent === 'claude' || session.agent === 'codex'));
         if (working !== this._working) {
             this._working = working;
             this._extension._features.get('agent-control')?.agentsWorkingChanged(working);
@@ -562,7 +568,8 @@ export class AgentsFeature {
     }
 
     _toolUsed({tool, caller, appName}) {
-        const agent = caller.key === 'claude' ? 'Claude' : caller.key === 'codex' ? 'Codex' : plainName(caller.key);
+        const agent = caller.key === 'claude' ? 'Claude' :
+            Object.hasOwn(AGENT_NAMES, caller.key) ? AGENT_NAMES[caller.key] : plainName(caller.key);
         let label;
         switch (tool) {
         case 'open_app':
@@ -650,8 +657,7 @@ export class AgentsFeature {
                 this._pill[state === name ? 'add_style_class_name' : 'remove_style_class_name'](`andromeda-agents-${name}`);
         }
         // Idle only shows under an open list, as the plain button.
-        // Gemini has its color but no emblem yet; other callers get the plain chip.
-        const tint = state === 'idle' || !['claude', 'codex', 'gemini'].includes(agent) ? null : `andromeda-agents-tint-${agent}`;
+        const tint = state === 'idle' || !Object.hasOwn(AGENT_NAMES, agent) ? null : `andromeda-agents-tint-${agent}`;
         if (tint !== this._chipTint) {
             if (this._chipTint)
                 this._pill.remove_style_class_name(this._chipTint);
@@ -728,7 +734,8 @@ export class AgentsFeature {
             layout_manager: new Clutter.BinLayout(), ...centered}));
         const ring = progressRing(0.05);
         plate.add_child(ring);
-        plate.add_child(this._icon(`agent-${session.agent}`, `andromeda-agents-row-icon andromeda-agents-${session.agent}`));
+        const iconColor = session.agent === 'agy' ? 'andromeda-agents-secondary' : `andromeda-agents-${session.agent}`;
+        plate.add_child(this._icon(`agent-${session.agent}`, `andromeda-agents-row-icon ${iconColor}`));
         const text = stable(new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
             style_class: 'andromeda-agents-text', x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
         const title = new St.Label({style_class: 'andromeda-agents-title'});

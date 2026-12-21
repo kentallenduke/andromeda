@@ -607,3 +607,21 @@ New group **Dictation**, after Talk:
 - The mid-stream rule counts stream chunks as tokens; a server that sends several tokens per chunk is judged slower than it is,
   so a slow stream on such a server may run to the full budget.
 - A command said within 10 s that was meant as dictation ("scratch that" as text) is taken as the command; Undo brings the text back.
+
+## Rev 6 (2026-12-20): The speech helper stops when idle, and its cache drops unused blobs (user request: "make this light on resources")
+The helper started at login for the model check and stayed for the whole session, about 20 MB, even with Dictation never used. Its cache kept a stale 99 MB compiled blob because the 2 GB limit was never reached.
+
+Change:
+- `lib/speechService.js`: when no capture runs, no port is preparing and no prepare is pending, a timer stops the helper's process with `helper.kill()`. The `RamblerHelper` stays, so the next command starts the process again through `send()`. The wait is 10 s (`COLD_STOP_SECONDS`) unless, since its process started, a capture got `listening`, a `result` (an empty one too) or a `transcription-failed` error, each of which means the model loaded or is loading (a capture rejected during setup, a result-timeout restart and a helper failure leave it cold), else `helperOptions(language).stopSeconds`: 330 s for English and 90 s for other languages, 30 s after the helper's own model drop (`MODEL_IDLE_SECONDS`, `TURBO_IDLE_SECONDS`), so a warm model is never cut short. Every send, restart, event and failure re-arms or cancels it; closing the helper (language switch, last port gone) cancels it. A timer that fires for a replaced helper or a busy service does nothing. The timer is injected (`new SpeechService(Helper, timer)`) for tests.
+- `andromeda-rambler.py` `prune_cache()`: a file whose newer of access and modification time is more than 14 days old (`CACHE_UNUSED_NS`) is deleted even under the 2 GB limit. The 60 s grace for fresh files and the oldest-first limit stay.
+
+Tests: `tools/speech-service-test.js` (cold 10 s stop, reuse of the helper, no stop during a capture, warm 330 s / 90 s, cancel on the last detach, a stale timer never kills); `tools/rambler-helper-test.py` (unused files go under the limit).
+
+Known limits:
+- The first dictation after the helper stopped waits for a Python start (well under a second) on top of the model load it already had after 5 idle minutes.
+- On a `noatime` mount a compiled blob older than 14 days is deleted after its use and compiled again on the next load.
+- A first capture that can't take the model lock (for example a model folder with wrong permissions) answers `transcription-failed` and so keeps the helper for the warm wait (330 s / 90 s) instead of 10 s.
+- A capture that ends with `no-mic` leaves the helper cold, so if the model had started loading, the next dictation within 5 minutes loads it again.
+- A model download left half-finished in the cache's `hub`/`xet` folders for 14 days is deleted and starts over.
+- If another process reads a blob in the moment between the age check and the delete, that blob is compiled again on its next load.
+- `RamblerHelper.kill()` resolves its exit barrier to nothing, so routine stops don't keep a growing chain of results.

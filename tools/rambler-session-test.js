@@ -1310,12 +1310,12 @@ const regressions = {
             check(dictationLanguageSubtitle(current, locales) === expected,
                 `language subtitle for current=${current}, locales=${JSON.stringify(locales)}`);
         }
-        check(JSON.stringify(helperOptions('en')) === JSON.stringify({language: 'en', memoryHigh: '900M', memoryMax: '1600M'}),
+        check(JSON.stringify(helperOptions('en')) === JSON.stringify({language: 'en', memoryHigh: '900M', memoryMax: '1600M', stopSeconds: 330}),
             'English helper reserves 400M for playback');
-        check(JSON.stringify(helperOptions('xx')) === JSON.stringify({language: 'en', memoryHigh: '900M', memoryMax: '1600M'}),
+        check(JSON.stringify(helperOptions('xx')) === JSON.stringify({language: 'en', memoryHigh: '900M', memoryMax: '1600M', stopSeconds: 330}),
             'unknown language falls back to English options');
         for (const code of ['de', 'es', 'fr', 'it', 'nl', 'pt', 'ja', 'zh-hans', 'zh-hant']) {
-            check(JSON.stringify(helperOptions(code)) === JSON.stringify({language: code, memoryHigh: '2200M', memoryMax: '3000M'}),
+            check(JSON.stringify(helperOptions(code)) === JSON.stringify({language: code, memoryHigh: '2200M', memoryMax: '3000M', stopSeconds: 90}),
                 `${code} uses Turbo 2200M/3000M limits`);
         }
 

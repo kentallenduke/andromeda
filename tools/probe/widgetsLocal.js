@@ -78,7 +78,7 @@ export async function widgetsLocal(ext, check, {wait, paintFrame, poll, shot, pr
     const verify = (actor, name) => {
         const s = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const [x, y] = actor.get_transformed_position(), [w, h] = actor.get_transformed_size();
-        const headerActions = actor._header?.get_children().filter(child => child.visible && child instanceof St.Button)
+        const headerActions = actor._header?.get_children().filter(child => child.mapped && child instanceof St.Button)
             ?? (actor._choose ? [actor._choose] : []);
         for (const action of headerActions) {
             const [aw, ah] = action.get_transformed_size();
@@ -221,6 +221,24 @@ export async function widgetsLocal(ext, check, {wait, paintFrame, poll, shot, pr
             const favorites = put('contacts-favorites', 16, 16, 560, 80, s);
             await gallery('contacts', light, [[favorites, 'favorite contacts']]);
             check('widgets: Favorites uses four real fixture contacts', favorites._selected().length === 4);
+            // 32 Rev 48: empty contact cards read in full, with no scrollbar; collections can be removed.
+            s = makeBoard(592, 304, light);
+            const unchosen = put('contacts-favorites', 16, 16, 560, 80, s, {config: {contactIds: []}});
+            const person = put('contact', 16, 112, 176, 176, s);
+            const fewer = put('file-collections', 208, 112, 368, 176, s, {config: {hidden: ['documents', 'images']}});
+            await gallery('contacts-empty', light, [[unchosen, 'empty favorites'], [person, 'empty contact'], [fewer, 'fewer collections']]);
+            check('widgets: empty Favorites shows its message as the title, no scroll', !unchosen._scroll.visible &&
+                unchosen._title.visible && unchosen._title.text === 'Choose contacts to show here' &&
+                !unchosen._title.clutter_text.get_layout().is_ellipsized(), {text: unchosen._title.text});
+            const [, nameHeight] = person._personName.get_transformed_size();
+            check('widgets: empty contact prompt wraps instead of ellipsizing', person._personName.text === 'Choose a contact' &&
+                person._personName.maxLines === 3 && nameHeight > 0, {nameHeight});
+            check('widgets: hidden default collections stay out', fewer._groups.map(group => group.id).join() === 'pictures,downloads',
+                fewer._groups.map(group => group.id));
+            s = makeBoard(400, 208, light);
+            const mixer = put('volume-mixer', 16, 16, 368, 176, s, {preview: true, noteItem: {w: 4, h: 2}});
+            await gallery('mixer', light, [[mixer, 'volume mixer']]);
+            check('widgets: mixer has no +N chip', !mixer._more);
             s = makeBoard(592, 304, light);
             const photo = put('photos', 16, 16, 272, 272, s, {filesSource: () => photoSource});
             const memory = put('photos-on-this-day', 304, 16, 272, 272, s, {filesSource: () => photoSource});
@@ -251,6 +269,33 @@ export async function widgetsLocal(ext, check, {wait, paintFrame, poll, shot, pr
             check('widgets: Up next combines events, part A notes and local recents', dashboard._state.events.length === 1 &&
                 dashboard._store.notes.notes.length === 1 && dashboard._files.records.length === 4);
         }
+        // 32 Rev 48: the Choose toggles check sits centered on its row, at the row's right padding.
+        makeBoard(400, 208, false);
+        const toggles = put('quick-toggles', 16, 16, 368, 176, St.ThemeContext.get_for_stage(global.stage).scale_factor);
+        await paintFrame();
+        toggles.chooseToggles();
+        const chooser = toggles._chooser;
+        try {
+            await poll(() => chooser?.state === 0, 2000, 20); // ModalDialog.State.OPENED
+            await wait(300);
+            const boxes = [];
+            const find = actor => {
+                if (actor.has_style_class_name?.('check-box')) boxes.push(actor);
+                actor.get_children().forEach(find);
+            };
+            if (chooser) find(chooser.contentLayout);
+            const offsets = boxes.slice(0, 4).map(box => {
+                const row = box.get_parent(), bin = box._box;
+                const [, ry] = row.get_transformed_position(), [rw, rh] = row.get_transformed_size();
+                const [bx, by] = bin.get_transformed_position(), [bw, bh] = bin.get_transformed_size();
+                const [rx] = row.get_transformed_position();
+                return {dy: Math.round(by + bh / 2 - (ry + rh / 2)), right: Math.round(rx + rw - (bx + bw))};
+            });
+            const s = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            check('widgets: Choose toggles checks are centered at the row padding', offsets.length > 0 &&
+                offsets.every(({dy, right}) => Math.abs(dy) <= 1 && Math.abs(right - 16 * s) <= 1), offsets);
+            if (mode === 'shots') await shot('widgets-toggle-chooser', chooser.dialogLayout._dialog, 0);
+        } finally { chooser?.destroy(); }
     } finally {
         board?.destroy();
         feature._store.items = []; feature._changed();

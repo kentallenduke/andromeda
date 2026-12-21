@@ -1380,6 +1380,22 @@ class CacheTests(unittest.TestCase):
             self.assertFalse(old.exists())
             self.assertEqual(recent.read_bytes(), b'recent')
 
+    def test_prunes_files_unused_for_14_days_under_the_limit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary)
+            day = 24 * 3600
+            now = time.time()
+            stale, read, fresh = cache / 'stale.blob', cache / 'read.blob', cache / 'fresh.blob'
+            for path in (stale, read, fresh):
+                path.write_bytes(b'1')
+            os.utime(stale, (now - 15 * day, now - 20 * day))
+            os.utime(read, (now - day, now - 20 * day))
+            os.utime(fresh, (now - 13 * day, now - 13 * day))
+            rambler.prune_cache(cache)
+            self.assertFalse(stale.exists())
+            self.assertTrue(read.is_file())
+            self.assertTrue(fresh.is_file())
+
     def test_prunes_after_model_load_and_on_engine_drop(self):
         async def drop():
             helper = rambler.Rambler()
@@ -1406,9 +1422,10 @@ class CacheTests(unittest.TestCase):
             oldest = nested / 'old'
             middle = cache / 'middle'
             newest = nested / 'new'
+            recent = time.time() - 3600
             for timestamp, path in enumerate((oldest, middle, newest), start=1):
                 path.write_bytes(b'1234')
-                os.utime(path, (timestamp, timestamp))
+                os.utime(path, (recent + timestamp, recent + timestamp))
             outside = directory / 'outside'
             outside.write_bytes(b'do not prune')
             linked = cache / 'link'

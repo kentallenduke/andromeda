@@ -30,6 +30,18 @@ equal(clean.title, '﷽ <file>', 'controls and lone surrogate are removed and ma
 equal(Array.from(clean.cwd).length, 200, 'clip at a Unicode character boundary');
 equal(Object.hasOwn(clean, 'messages'), false, 'extra fields are discarded');
 
+{
+    const agy = new AgentSessions();
+    const {session: started} = agy.apply(parse({agent: 'agy'}), 1);
+    equal([started.key, started.state, sessionPlace(started)], ['agy:first', 'idle', 'Antigravity'], 'Antigravity report and name');
+    agy.apply(parse({agent: 'agy', event: 'UserPromptSubmit', at: 500001}), 2);
+    equal(agentChip(agy.ordered(), 2).agent, 'agy', 'working Antigravity chip');
+    agy.apply(parse({agent: 'agy', event: 'Stop', question: true, at: 500002}), 3);
+    equal(agentChip(agy.ordered(), 3).label, 'Antigravity needs you', 'Antigravity question label');
+    agy.apply(parse({agent: 'agy', event: 'Stop', at: 500003}), 4);
+    equal(agentChip(agy.ordered(), 4).label, 'Antigravity finished', 'Antigravity finish label');
+}
+
 const stat = (state, start) => `123 (a tricky ) command) ${state} ${Array(18).fill(1).join(' ')} ${start} 22 23\n`;
 equal(processStart(stat('S', 456789)), 456789, 'read field 22 after comm');
 equal(processStart(stat('Z', 456789)), null, 'dead process');
@@ -66,7 +78,7 @@ equal(session.state, 'working', 'tool use resumes a waiting session');
 equal(send('Notification'), null, 'paired notification cannot send a resumed session back to waiting');
 equal(send('Notification', {session: 'elsewhere'}).needsSound, true, 'notifications from another session are independent');
 send('SessionEnd', {session: 'elsewhere'});
-send('Stop', {background: true});
+equal(send('Stop', {background: true}).doneSound, false, 'background work is not a finish');
 equal([sessionStatus(session), sessionPlace(session, 'Desktop 2')], ['Working in the background', 'Claude Code, Desktop 2'], 'background status and place');
 equal(send('Stop', {background: true, question: true}).needsSound, true, 'a question asks for attention, background work or not');
 equal([session.state, sessionStatus(session)], ['waiting', 'Asked you a question'], 'question state and status');
@@ -85,8 +97,11 @@ equal(send('StopFailure').needsSound, true, 'failure asks for attention');
 equal([sessionStatus(session), sessionPlace(session)], ['Stopped with an error', 'Claude Code'], 'error status and place');
 send('Interrupt');
 equal(session.state, 'idle', 'interrupt returns to idle');
-send('Stop');
-equal(session.state, 'finished', 'stop finishes');
+{
+    const {needsSound, doneSound} = send('Stop');
+    equal([session.state, needsSound, doneSound], ['finished', false, true], 'stop finishes and plays the done sound');
+    equal(send('Stop').doneSound, false, 'a second stop is no news');
+}
 equal(sessionTime(session, session.changedAt + 59999), 'Just now', 'under a minute');
 equal(sessionTime(session, session.changedAt + 180000), '3 min ago', 'finished minutes');
 equal(sessionTime(session, session.changedAt + 7200000), '2 hr ago', 'finished hours');

@@ -14,6 +14,7 @@ import {liveAppIcon} from '../lib/appIdentity.js';
 import {settleChildStyles} from '../lib/childStyles.js';
 import {isLightShell, wantsLightClass, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier} from '../lib/easing.js';
+import {registerGlassProvider, unregisterGlassProvider} from '../lib/glassRegistration.js';
 import {RoundedClip} from '../lib/roundedClip.js';
 import {subtractBar, taskbarEdge, taskbarTable} from '../lib/taskbarGeometry.js';
 import {ShadowPreparation} from '../lib/shadowPreparation.js';
@@ -118,6 +119,10 @@ export class QuickSwitchFeature {
         this._timeline = null;
         this._cards = [];
         this._shadowPreparation = new ShadowPreparation(SHADOW_BLUR, SHADOW_RADIUS);
+        this._glass = registerGlassProvider(update => {
+            if (this._row)
+                this._registerGlass(update);
+        });
         this._stockHandler = Main.wm._startSwitcher.bind(Main.wm);
         // Retained callbacks must still work after the feature has been disabled.
         this._handler = (...args) => this._enabled ? this._startSwitcher(...args) : this._stockHandler(...args);
@@ -230,11 +235,18 @@ export class QuickSwitchFeature {
                 this._syncStyle();
                 this._select(this._selectedIndex);
                 Main.osdWindowManager.hideAll();
+                if (this._glass.update)
+                    this._registerGlass(this._glass.update);
                 this._panel.show();
                 this._animate(true);
             }
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    // The panel fades as a whole, so it is both the glass host and its source (spec 136 Rev 8).
+    _registerGlass(update) {
+        update(this._panel, () => ({flatten: true, sources: [{actor: this._panel}]}));
     }
 
     _modifierReleased() {
@@ -544,6 +556,7 @@ export class QuickSwitchFeature {
     disable() {
         this._enabled = false;
         this.close(false);
+        unregisterGlassProvider(this._glass);
         this._shadowPreparation.destroy();
         for (const name of BINDINGS)
             Main.wm.setCustomKeybindingHandler(name, Shell.ActionMode.NORMAL, this._stockHandler);

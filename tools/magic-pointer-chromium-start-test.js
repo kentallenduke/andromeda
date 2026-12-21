@@ -1,11 +1,14 @@
 // No display, browser or session bus: real scratch processes and the overlay's startup methods.
 import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 
 import {ASSISTANTS, WEB_ASSISTANTS} from '../lib/assistants.js';
-import {LOCAL_APPLICATION_ID, LOCAL_IMAGE_LIMIT} from '../lib/localModelHandoff.js';
+import {LOCAL_IMAGE_LIMIT} from '../lib/localModelHandoff.js';
+import {AssistantDesktopEntries, desktopEntryBrowser, ensureDesktopEntry} from '../lib/magicPointerDesktopEntry.js';
 import {chromiumProcessEntries, clearChromiumOrphan, hasChromiumProfile, hostPidFor} from '../lib/chromiumOrphan.js';
 import {FLATPAK_BROWSERS} from '../lib/compatibility.js';
+import {removeTempTree} from './temp-dir-test-utils.js';
 
 const assert = (condition, message) => {
     if (!condition)
@@ -13,6 +16,196 @@ const assert = (condition, message) => {
 };
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
+
+async function checkRegistration(entries, applications, brave) {
+    const tick = () => new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        resolve();
+        return GLib.SOURCE_REMOVE;
+    }));
+    let changed, app, lookup, waits = 0;
+    const system = {
+        lookup_startup_wmclass(value) { lookup = value; return app; },
+        lookup_app(value) { lookup = value; return app; },
+        connect(name, callback) {
+            assert(name === 'installed-changed' && !changed, 'Only one app cache listener while waiting');
+            changed = callback;
+            waits++;
+            return 1;
+        },
+        disconnect(id) {
+            assert(id === 1 && changed, 'Remove the app cache listener once');
+            changed = null;
+        },
+    };
+    const writes = [];
+    let browser = brave, resolutions = 0, finish;
+    const desktop = new AssistantDesktopEntries(system, (_cancellable, selected) => new Promise(resolve => {
+        writes.push(selected);
+        finish = resolve;
+    }), () => {
+        resolutions++;
+        return browser;
+    });
+    const registeredApp = ({id}) => {
+        const info = GioUnix.DesktopAppInfo.new_from_filename(`${applications}/${id}`);
+        return {get_id: () => id, get_name: () => info.get_name(), get_app_info: () => info};
+    };
+    const gemini = WEB_ASSISTANTS.find(item => item.id === 'gemini');
+    try {
+        desktop.queue();
+        for (const [engine, provider, key, logo] of [
+            ['chromium', 'gemini', 'brave-gemini.google.com__app-Default', 'assistants/gemini'],
+            ['chromium', 'chatgpt', 'brave-chatgpt.com__-Default', 'assistants/chatgpt-app'],
+            ['chromium', 'claude', 'brave-claude.ai__new-Default', 'assistants/claude'],
+            ['local', 'local', 'org.gnome.Andromeda.MagicPointer.Local.desktop', 'assistants/local'],
+            ['webkit', 'gemini', 'org.gnome.Andromeda.MagicPointer.Web.desktop', 'magic-pointer'],
+        ]) {
+            const assistant = ASSISTANTS.find(item => item.id === provider);
+            app = null;
+            let ready = false;
+            const launch = desktop.prepare(engine, assistant).then(() => { ready = true; });
+            await tick();
+            if (engine === 'chromium' && provider === 'gemini') {
+                assert(writes.length === 1 && writes[0] === brave && !changed && !ready,
+                    'Early launch waits for the queued write with the selected browser');
+                finish(entries);
+                await tick();
+            }
+            assert(!ready && lookup === key && changed, `${provider} waits for its Shell lookup after the file exists`);
+            const current = registeredApp(entries.get(engine === 'webkit' ? engine : provider));
+            assert(current.get_app_info().get_icon().to_string() === `${root.get_path()}/icons/${logo}.svg`, `${provider} bundled logo`);
+            app = {get_id: () => 'other.desktop'};
+            changed();
+            app = {...current, get_name: () => 'Old name'};
+            changed();
+            app = {...current, get_app_info: () => ({get_icon: () => Gio.icon_new_for_string('/old/icons/magic-pointer.svg')})};
+            changed();
+            await tick();
+            assert(!ready && changed, `${provider} ignores unrelated changes, stale names and the old Glint icon`);
+            app = current;
+            changed();
+            await launch;
+            assert(ready && !changed, `${provider} launches as soon as Shell acknowledges its identity`);
+            await desktop.prepare(engine, assistant);
+            assert(!changed && writes.length === 1, 'A warm launch needs no write or signal');
+        }
+        const chrome = {executable: '/usr/bin/chromium', name: 'Chromium'};
+        browser = chrome;
+        resolutions = 0;
+        const helper = {browser: brave};
+        app = registeredApp(entries.get('gemini'));
+        desktop.queue();
+        const reuse = desktop.prepare('chromium', gemini, helper);
+        await tick();
+        assert(writes.length === 2 && writes[1] === brave, 'A hand-off to the running helper writes for that helper’s browser');
+        finish(entries);
+        assert(await reuse === brave && !resolutions, 'A running helper ignores the changed default');
+
+        app = null;
+        const restart = desktop.prepare('chromium', gemini, helper);
+        await tick();
+        assert(changed && !resolutions, 'A running helper waits on its original class');
+        helper.exited = true;
+        app = registeredApp(entries.get('gemini'));
+        changed();
+        await tick();
+        assert(writes.length === 3 && writes[2] === chrome && !changed, 'A fresh helper rewrites the old browser class');
+        browser = brave;
+        const updated = await ensureDesktopEntry(root.get_path(), writes[2], null);
+        app = null;
+        finish(updated);
+        await tick();
+        assert(changed && lookup === 'chrome-gemini.google.com__app-Default', 'Wait for the new class after the rewrite');
+        app = registeredApp(updated.get('gemini'));
+        changed();
+        assert(await restart === chrome && resolutions === 1, 'The helper gets the same browser even if the default changes during registration');
+
+        browser = {executable: '/var/lib/flatpak/exports/bin/org.chromium.Chromium', flatpak: 'org.chromium.Chromium'};
+        const flatpak = desktop.prepare('chromium', gemini);
+        await tick();
+        assert(writes.length === 4 && writes[3] === browser, 'A Flatpak with the same class still needs its own desktop ID');
+        const sandboxed = await ensureDesktopEntry(root.get_path(), writes[3], null);
+        finish(sandboxed);
+        await tick();
+        assert(changed, 'The native desktop ID cannot satisfy the Flatpak registration');
+        app = registeredApp(sandboxed.get('gemini'));
+        changed();
+        assert(await flatpak === browser, 'The Flatpak launcher and app ID reach the helper together');
+
+        // The queued idle runs at low priority, so wait below it.
+        browser = brave;
+        resolutions = 0;
+        desktop.queue();
+        await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW + 1, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        }));
+        assert(writes.length === 5 && writes[4] === brave && resolutions === 1,
+            'A later icon update asks for the browser again: no launch leaves its choice behind');
+        finish(sandboxed);
+        const running = {browser: brave};
+        assert(desktopEntryBrowser('auto', running, () => chrome) === brave &&
+            desktopEntryBrowser('chromium', running, () => chrome) === brave,
+        'Icon updates follow the running Chromium helper, whichever Local or WebKit helper exits meanwhile');
+        assert(desktopEntryBrowser('auto', {browser: brave, exited: true}, () => chrome) === chrome &&
+            desktopEntryBrowser('auto', undefined, () => null) === null,
+        'Without a running Chromium helper the current default decides');
+        assert(desktopEntryBrowser('webkit', running, () => chrome) === null, 'WebKit only refreshes the icons of existing shortcuts');
+
+        browser = null;
+        assert(await desktop.prepare('chromium', gemini) === null, 'A missing browser bypasses the cached Chromium identity');
+        app = null;
+        const cancelled = desktop.prepare('webkit', gemini);
+        await tick();
+        assert(changed && lookup === 'org.gnome.Andromeda.MagicPointer.Web.desktop', 'The fallback waits for WebKit registration');
+        desktop.destroy();
+        await cancelled;
+        assert(!changed, 'Shutdown releases a pending launch and disconnects the listener');
+        desktop.queue();
+        assert(!desktop._idle, 'A late icon update cannot schedule an idle after shutdown');
+    } finally {
+        desktop.destroy();
+    }
+    // The real ten seconds, shortened: a second launch must not pay them again.
+    const impatient = new AssistantDesktopEntries(system, () => Promise.resolve(entries), () => brave, 20);
+    try {
+        const local = ASSISTANTS.find(item => item.id === 'local');
+        app = null;
+        waits = 0;
+        await impatient.prepare('local', local);
+        assert(waits === 1 && !changed, 'An entry Shell never registers releases the launch at the cap');
+        await impatient.prepare('local', local);
+        assert(waits === 1, 'The same unregistered entry does not delay the next launch');
+        const other = impatient.prepare('webkit', gemini);
+        await tick();
+        assert(waits === 2 && changed, 'Another entry still gets its own wait');
+        impatient.destroy();
+        await other;
+    } finally {
+        impatient.destroy();
+    }
+    print('Glint desktop registration: five identities, changed default, helper reuse, WebKit fallback, wait cap and shutdown PASS');
+}
+
+{
+    // Discovery would report not-found. A supplied browser reaches the forced
+    // startup failure without ever starting a real browser.
+    const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE});
+    launcher.setenv('ANDROMEDA_PRETEND', 'no-chromium', true);
+    launcher.setenv('ANDROMEDA_MAGIC_POINTER_WEB_TEST', 'local-fixtures', true);
+    launcher.setenv('ANDROMEDA_MAGIC_POINTER_CHROMIUM_FAIL_START', '1', true);
+    try {
+        for (const [browser, reason] of [[{executable: '/fixture/chromium'}, 'start-failed'], [null, 'not-found']]) {
+            const child = launcher.spawnv(['gjs', '-m', `${root.get_path()}/magic-pointer-chromium.js`,
+                'http://127.0.0.1', '--window-size=640,845', JSON.stringify(browser)]);
+            const [, output, errors] = child.communicate_utf8(null, null);
+            assert(child.get_successful() && JSON.parse(output).reason === reason, `Chromium helper uses Shell's choice: ${errors}`);
+        }
+    } finally {
+        launcher.close();
+    }
+    print('Chromium helper: explicit browser and missing browser PASS');
+}
 
 {
     const source = read('magic-pointer-chromium.js');
@@ -46,13 +239,7 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
         : `${applications}/org.gnome.Andromeda.MagicPointer.${name}.desktop`;
     const appIds = [undefined, ...FLATPAK_BROWSERS.map(([id]) => id)];
     const extensionPath = root.get_path();
-    const desktop = read('lib/magicPointerDesktopEntry.js');
-    let browser = null;
-    const ensureDesktopEntry = new Function('Gio', 'GLib', 'WEB_ASSISTANTS', 'findChromiumBrowser', 'magicPointerEngine', 'FLATPAK_BROWSERS', 'LOCAL_APPLICATION_ID',
-        desktop.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn ensureDesktopEntry;')(
-        Gio, Object.create(GLib, {get_user_data_dir: {value: () => dataDir}}), WEB_ASSISTANTS, () => browser,
-        choice => choice === 'webkit' ? {engine: 'webkit'} : browser && {engine: 'chromium'}, FLATPAK_BROWSERS, LOCAL_APPLICATION_ID);
-    const ensure = choice => ensureDesktopEntry(extensionPath, {get_string: () => choice}, null);
+    const ensure = browser => ensureDesktopEntry(extensionPath, browser, null);
     const exec = 'xdg-open https://gemini.google.com/app';
     const wmClass = 'brave-gemini.google.com__app-Default';
     const readEntry = (name, appId) => {
@@ -67,26 +254,32 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
                     `Only the selected browser's shortcut set should exist: ${shortcut(name, appId)}`);
     };
     try {
+        GLib.setenv('XDG_DATA_HOME', dataDir, true);
+        assert(GLib.get_user_data_dir() === dataDir, 'Desktop entries use the scratch data directory');
         GLib.mkdir_with_parents(cache, 0o700);
         GLib.mkdir_with_parents(applications, 0o700);
         GLib.file_set_contents(`${cache}/gemini.svg`, svg);
         GLib.file_set_contents(shortcut('Gemini'), '[Desktop Entry]\nType=Application\nName=Gemini\n' +
             `Icon=${cache}/gemini.svg\nExec=${exec}\nStartupWMClass=${wmClass}\nName[fr]=Gemini épinglé\n`);
-        await ensure('webkit');
-        assert(readEntry('Gemini')('Icon') === `${extensionPath}/icons/magic-pointer.svg`,
-            'WebKit refreshes an existing pinned shortcut to the bundled icon');
+        await ensure(null);
+        assert(readEntry('Web')('Name') === 'Glint' && readEntry('Web')('Icon') === `${extensionPath}/icons/magic-pointer.svg`,
+            'WebKit keeps the Glint name and icon');
+        assert(readEntry('Local')('Name') === 'Glint' && readEntry('Local')('Icon') === `${extensionPath}/icons/assistants/local.svg`,
+            'Local keeps the Glint name and uses the green chip');
+        assert(readEntry('Gemini')('Icon') === `${extensionPath}/icons/assistants/gemini.svg`,
+            'WebKit refreshes an existing pinned shortcut to the bundled Gemini logo');
         assert(!GLib.file_test(shortcut('Claude'), GLib.FileTest.EXISTS), 'WebKit leaves missing shortcuts absent');
 
         GLib.file_set_contents(`${cache}/gemini.png`, png);
-        await ensure('chromium');
+        await ensure(null);
         const pinned = readEntry('Gemini');
         assert(pinned('Icon') === `${cache}/gemini.png`, 'a missing Chromium browser still refreshes the shortcut to PNG');
         assert(pinned('Exec') === exec && pinned('StartupWMClass') === wmClass && pinned('Name[fr]') === 'Gemini épinglé',
             'the icon refresh preserves the other pinned shortcut fields');
         assert(!GLib.file_test(shortcut('Claude'), GLib.FileTest.EXISTS), 'missing Chromium leaves missing shortcuts absent');
 
-        browser = {executable: '/usr/bin/brave-browser'};
-        await ensure('chromium');
+        let browser = {executable: '/usr/bin/brave-browser'};
+        await ensure(browser);
         assert(readEntry('Claude')('StartupWMClass') === 'brave-claude.ai__new-Default', 'Chromium creates missing shortcuts');
         assertActive(undefined);
         print('Chromium site icons: bounded PNG and embedded ICO PNG, SVG rejection and pinned shortcut refresh PASS');
@@ -99,31 +292,23 @@ const read = path => new TextDecoder().decode(root.resolve_relative_path(path).l
             ['io.github.ungoogled_software.ungoogled_chromium', 'chrome'],
         ]) {
             browser = {executable: `/var/lib/flatpak/exports/bin/${appId}`, flatpak: appId};
-            await ensure('chromium');
+            await ensure(browser);
             assertActive(appId);
             assert(readEntry('Claude', appId)('StartupWMClass') === `${brand}-claude.ai__new-Default`, `WM class for ${appId}`);
             assert(readEntry('Gemini', appId)('Icon') === `${cache}/gemini.png`, `PNG icon for ${appId}`);
         }
         GLib.unlink(`${cache}/gemini.png`);
-        await ensure('webkit');
-        assert(readEntry('Gemini', browser.flatpak)('Icon') === `${extensionPath}/icons/magic-pointer.svg`,
-            'WebKit refreshes a retained Flatpak shortcut to the bundled icon');
-        browser = {executable: '/usr/bin/brave-browser'};
-        await ensure('chromium');
+        await ensure(null);
+        assert(readEntry('Gemini', browser.flatpak)('Icon') === `${extensionPath}/icons/assistants/gemini.svg`,
+            'WebKit refreshes a retained Flatpak shortcut to the bundled Gemini logo');
+        browser = {executable: '/usr/bin/brave-origin-stable'};
+        const entries = await ensure(browser);
         assertActive(undefined);
+        await checkRegistration(entries, applications, browser);
         assert(GLib.file_test(shortcut('Web'), GLib.FileTest.EXISTS), 'Switching browser families preserves the WebKit entry');
         print('Chromium desktop entries: native IDs, all Flatpak IDs, icon refresh and stale set removal PASS');
     } finally {
-        GLib.unlink(shortcut('Web'));
-        for (const appId of appIds)
-            for (const {name} of WEB_ASSISTANTS)
-                GLib.unlink(shortcut(name, appId));
-        GLib.rmdir(applications);
-        GLib.unlink(`${cache}/gemini.png`);
-        GLib.unlink(`${cache}/gemini.svg`);
-        GLib.rmdir(cache);
-        GLib.rmdir(`${dataDir}/andromeda`);
-        GLib.rmdir(dataDir);
+        removeTempTree(Gio.File.new_for_path(dataDir));
     }
 }
 
@@ -559,7 +744,8 @@ for (const engine of ['local', 'chromium']) {
 print('Glint placement reservations: stopping either helper preserves the other helper’s windows PASS');
 
 function fixture(webkitReady = true) {
-    const overlay = new AssistantWindows({path: root.get_path()}, {get_string: () => 'auto', get_boolean: () => false});
+    const overlay = new AssistantWindows({path: root.get_path()}, {get_string: () => 'auto', get_boolean: () => false},
+        {prepare() {}});
     const spawns = [];
     const writes = [];
     let response;

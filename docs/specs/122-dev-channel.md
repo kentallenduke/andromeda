@@ -217,3 +217,10 @@ User request: "none of the Dev options should exist." Publishing stays a manual 
 ## Rev 6 (2026-12-11): Public beta is on hold
 User 2026-12-11: only Dev for now, which is `master` and no other branch. Public beta is staged later and becomes the
 channel users are on. The channel code stays, and About hides the choice until then (spec 95 Rev 11).
+
+## Rev 7 (2026-12-21): Public Beta 1
+User 2026-12-21: version 63 becomes the public beta. Dev keeps `nightly-MMDDYYYY`; the public build gets its own
+version-name, starting with **Public Beta 1**, so Quick Settings shows no build label there (spec 01: only `nightly-` names
+get it). `tools/release-stable.sh --version-name "<name>"` writes the public commit with that name in `metadata.json` and on
+the What's New entry that carries the Dev name, so the update notice still finds its entry; Dev master is unchanged. The
+option refuses a `nightly-` name. The channel is labeled **Release** (spec 95 Rev 12), not "Public beta".

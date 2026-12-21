@@ -33,6 +33,8 @@ import {
 async function magicPointerSetupFlow(ext, check) {
     check('mp-setup: isolated settings', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     await magicPointerDesktop(ext, check, 'mp-setup');
+    const {chromiumInstallMethod} = await import(`file://${ext.path}/lib/chromiumInstall.js`);
+    const installMethod = chromiumInstallMethod();
     const settings = ext.stateObj._settings;
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const keys = ['magic-pointer-enabled', 'magic-pointer-setup-done', 'magic-pointer-wiggle',
@@ -419,6 +421,21 @@ async function magicPointerSetupFlow(ext, check) {
                 }
                 desktop.set_boolean('enable-animations', true);
                 await magicPointerUntil(check, `mp-setup ${tag}: animations restored`, () => St.Settings.get().enable_animations);
+                for (const [step, firstButton] of [['chromium', 'Continue anyway'], ['browser', 'Close']]) {
+                    setup._screen(step);
+                    await paintFrame();
+                    if (installMethod) {
+                        const children = walk(setup._content);
+                        const labels = children.filter(child => child instanceof St.Button).map(button => button.label);
+                        check(`mp-setup ${tag} ${step}: install button order`,
+                            labels.length === 2 && labels[0] === firstButton && labels[1] === 'Install Chromium', {labels});
+                        check(`mp-setup ${tag} ${step}: no Fedora install command`,
+                            !children.some(child => child instanceof St.Label && child.text.includes('sudo dnf')));
+                        const widths = children.slice(1).map(child => child.width);
+                        check(`mp-setup ${tag} ${step}: content fits the card`,
+                            widths.every(width => width <= setup._contentWidth), {widths, limit: setup._contentWidth});
+                    }
+                }
                 setup._screen(3);
                 const timeline = setup._banner._timeline;
                 let openedPrefs = 0;
