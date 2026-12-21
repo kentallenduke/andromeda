@@ -535,15 +535,30 @@
         "features/drawerDictionary.js", "lib/dictionary.js", "lib/iconPlate.js", "data/dictionary/oewn-2025.bin", "tools/gen-dictionary-data.py",
         "tools/dictionary-test.js", "tools/data/dictionary-normalization.json", "lib/styleWarmup.js", "tools/style-warmup-test.js",
         "lib/drawerRowPool.js", "tools/drawer-row-pool-test.js", "tools/probe/probe-ext/drawerSearchReuse.js",
-        "lib/windowSearch.js", "tools/window-search-test.js", "tools/web-suggestions-test.js"],
+        "lib/windowSearch.js", "tools/window-search-test.js", "tools/web-suggestions-test.js",
+        "icons/andromeda-microphone-symbolic.svg", "tools/probe/probe-ext/steps/drawer-voice.js",
+        "features/drawerScopes.js", "lib/drawerScopes.js", "tools/drawer-scopes-test.js"],
       "css": ["andromeda-drawer", "andromeda-app-drawer"],
       "steps": ["appDrawer", "styleWarmup", "drawerDictionary", "drawerWindows", "drawerSearchReuse", "drawerSortByName", "drawerRecentRow", "drawerDeskSwitch", "drawerBlocksAppGrid", "stockAppGrid", "drawerAlwaysOn", "drawerDragReorder", "drawerFolder",
-        "drawerOpenTrace", "drawerWheelScroll", "drawerFilletsUndimmed", "drawerMemory"],
+        "drawerOpenTrace", "drawerWheelScroll", "drawerFilletsUndimmed", "drawerMemory", "drawerMic"],
       "modes": [],
       "needs": ["iconHoverGrow"],
       "scaled": true,
       "secs": {"appDrawer": 65, "styleWarmup": 12, "drawerDictionary": 18, "drawerWindows": 24, "drawerSearchReuse": 15, "drawerSortByName": 14, "drawerRecentRow": 15, "drawerDeskSwitch": 15, "drawerBlocksAppGrid": 10, "stockAppGrid": 60, "drawerAlwaysOn": 20, "drawerDragReorder": 28,
-        "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 42, "drawerFilletsUndimmed": 22, "drawerMemory": 40}
+        "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 42, "drawerFilletsUndimmed": 22, "drawerMemory": 40, "drawerMic": 10}
+    },
+    "drawer-scopes": {
+      "globs": ["features/drawerCalculator.js", "lib/drawerCalculator.js",
+        "features/drawerScopes.js", "lib/drawerScopes.js",
+        "tools/drawer-calculator-test.js", "tools/drawer-scopes-test.js", "tools/probe/probe-ext/steps/drawer-scopes.js"],
+      "css": ["andromeda-drawer-calculator", "andromeda-drawer-dictionary", "andromeda-drawer-keycap",
+        "andromeda-drawer-result", "andromeda-drawer-fill-in"],
+      "steps": ["drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks"],
+      "modes": ["shots"],
+      "needs": [],
+      "scaled": true,
+      "lanes": ["s1", "s1667", "s2", "lt"],
+      "secs": {"drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",
@@ -1179,6 +1194,22 @@
       "scaled": true,
       "secs": {"dictationHold": 7, "dictationEscape": 3, "dictationTap": 5, "dictationNoIm": 5,
         "dictationDropIn": 7, "dictationDropInClick": 7, "dictationDropInOutside": 4}
+    },
+    "dictation-intro": {
+      "globs": ["features/dictationIntro.js", "features/rambler.js", "features/speechFeature.js",
+        "lib/ramblerSession.js", "lib/ramblerHelper.js", "lib/speechService.js", "lib/speechStatusRow.js",
+        "andromeda-rambler.py", "tools/rambler-helper-test.py", "tools/rambler-session-test.js",
+        "features/drawerTranslate.js", "lib/translateQuery.js", "icons/andromeda-translate-symbolic.svg",
+        "tools/translate-query-test.js", "lib/localModel.js",
+        "setup/setupDialog.js", "setup/illustrations.js", "icons/andromeda-microphone-symbolic.svg",
+        "tools/probe/probe-ext/steps/drawer-voice.js"],
+      "css": ["andromeda-setup", "andromeda-dictation-outline", "andromeda-drawer-translate", "andromeda-drawer-heard"],
+      "steps": ["dictationIntro", "drawerTranslate", "drawerMicDetect"],
+      "modes": ["shots"],
+      "needs": [],
+      "scaled": true,
+      "lanes": ["s1", "s1667", "s2", "lt"],
+      "secs": {"dictationIntro": 14, "drawerTranslate": 9, "drawerMicDetect": 8}
     },
     "glint-dictation": {
       "globs": ["features/rambler.js", "features/speechFeature.js", "features/magicPointerOverlay.js", "features/dynamicColor.js",

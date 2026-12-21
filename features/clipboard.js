@@ -160,9 +160,13 @@ export function getClipboardEntries() {
         recent: clipboardItems.filter(item => !item.sensitive && !hashes.has(item.hash)).map(entryCopy)};
 }
 
+function sensitiveHash(hash) {
+    const matches = item => item.sensitive && item.hash === hash;
+    return clipboardItems.some(matches) || clipboardPins.some(matches);
+}
+
 export function isClipboardSecret(text) {
-    const hash = `text:${text}`;
-    return secretOnClipboard || clipboardItems.some(item => item.sensitive && item.hash === hash);
+    return secretOnClipboard || sensitiveHash(`text:${text}`);
 }
 
 function textChecksum(text) {
@@ -402,7 +406,7 @@ export class ClipboardFeature {
 
     async _togglePin(item, remove = false) {
         await this._pinsLoaded;
-        if (!this._enabled || item.sensitive)
+        if (!this._enabled || item.sensitive && !remove)
             return;
         const index = this._pins.findIndex(pin => pin.hash === item.hash);
         if (index >= 0) {
@@ -538,7 +542,7 @@ export class ClipboardFeature {
         };
         const mimes = this._clipboard.get_mimetypes(CLIPBOARD) ?? [];
         const sensitive = mimes.some(isPasswordMarker);
-        secretOnClipboard = sensitive || this._items.some(entry => entry.sensitive && entry.hash === copiedHash);
+        secretOnClipboard = sensitive || sensitiveHash(copiedHash);
         const readText = () => this._clipboard.get_text(CLIPBOARD, (_clipboard, text) => {
             if (!valid())
                 return;
@@ -588,6 +592,11 @@ export class ClipboardFeature {
         const pinned = this._pins.find(pin => pin.hash === item.hash);
         if (pinned) {
             pinned.copiedAt = Date.now();
+            if (item.sensitive && !pinned.sensitive) {
+                // Keep the masked pin in the menu. The saved snapshot excludes passwords.
+                pinned.sensitive = true;
+                this._savePins();
+            }
             if (refresh)
                 this._refresh();
             return false;

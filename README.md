@@ -248,7 +248,7 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 | Drop-in | `Super` + `Q` |
 | Clipboard history | `Super` + `V` |
 | Calendar and notifications | `Super` + `C` or `Super` + `M` |
-| Dictation (Experimental, off by default; English, German, Spanish, French, Italian, Dutch, Portuguese, Japanese and Chinese) | Hold `Super` + `D`, or Dictate in Drop-in |
+| Dictation (Beta, off by default; English, German, Spanish, French, Italian, Dutch, Portuguese, Japanese and Chinese) | Tap the mic in app drawer search, hold `Super` + `D`, or pick Dictate in Drop-in |
 | Switch to the previous or next desk | `Super` + `Ctrl` + `[` or `]` |
 | Move the focused window to the previous or next desk | `Super` + `Shift` + `[` or `]` |
 

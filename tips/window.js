@@ -236,8 +236,8 @@ function detailPage(tip, {art, icon, readShortcut, settings, session, showTip, o
     const col = column(8, {valign: Gtk.Align.CENTER, hexpand: true});
     const heading = new Gtk.Box({spacing: 8});
     heading.append(label(tip.title, ['title-1']));
-    const experimental = label('Experimental', ['tips-new'], {valign: Gtk.Align.CENTER});
-    heading.append(experimental);
+    const beta = label('Beta', ['tips-new'], {valign: Gtk.Align.CENTER});
+    heading.append(beta);
     col.append(heading);
     const body = label('', ['dim-label']);
     col.append(body);
@@ -277,7 +277,7 @@ function detailPage(tip, {art, icon, readShortcut, settings, session, showTip, o
 
     const update = tips => {
         const state = tipDetail(tip, settings);
-        experimental.visible = state.experimental;
+        beta.visible = state.experimental;
         body.label = state.body;
         if (tryIt)
             tryIt.visible = session.available;

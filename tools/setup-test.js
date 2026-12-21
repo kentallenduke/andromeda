@@ -952,8 +952,8 @@ export async function setupTests() {
     const [mic, experimental] = dictationText.children[0].children;
     assert(mic.child.gicon instanceof Gio.FileIcon &&
         mic.child.gicon.get_file().equal(root.resolve_relative_path('icons/andromeda-microphone-symbolic.svg')) &&
-        experimental.style_class === 'andromeda-setup-beta' && experimental.text === 'Experimental',
-    'Dictation shows the Experimental pill beside the bundled microphone icon');
+        experimental.style_class === 'andromeda-setup-beta' && experimental.text === 'Beta',
+    'Dictation shows the Beta pill beside the bundled microphone icon');
 
     const pages = new Pages();
     const openPages = () => {

@@ -261,3 +261,13 @@ User, 2026-12-21: "make the changelog history 3 for beta, and 10 for Dev". The u
     published catalog and name; a different name, or no name, is refused.
   - `tools/update-notice-test.js`: a same-name public update stays quiet; a same-name nightly update notifies.
   - `tools/tips-catalog-test.js`: cap 10.
+
+## *Rev 9* Quiet update with new What's New items (2026-12-21)
+The user wants a quiet public update to still show its new items. `tools/release-stable.sh --quiet --add-items --version-name
+"Public Beta 1" "<summary>"` keeps public stable's own catalog and name, as Rev 8, but puts the items of Dev's newest entry at the
+top of public's newest entry (the "Public Beta 1" entry), before the items it already has. Other entries and the trim to 3 stay
+as in Rev 8; there is still no "Update installed" notice (same name). `--add-items` without `--quiet` is refused, and the script
+stops if either newest entry has no `items: [` block. Items the public entry already has are skipped, so a retried release
+adds nothing twice (and then stops at the same-tree check); a missing or empty Dev catalog stops it. Known limit: the item
+pattern reads hand-written entries only (`tools/promote.py`'s quoted `"items"` form is refused).
+- Tests: `tools/release-stable-test.py` `test_quiet_add_items_puts_dev_items_first_in_the_public_entry`, `test_add_items_needs_quiet`.

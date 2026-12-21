@@ -1,0 +1,496 @@
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {allocatedBounds, bouncerKeyboardDevice, featureReady, mode, motionPreferenceSettled,
+    paintFrame, poll, probeDesktop, probeScale, qsPointerDevice, shot, wait} from '../common.js';
+import {tapKey} from '../interactionPerf.js';
+
+const now = () => GLib.get_monotonic_time();
+
+async function clickAt(x, y) {
+    const pointer = qsPointerDevice();
+    for (let i = 0; i < 2; i++) {
+        pointer.notify_absolute_motion(now(), Math.round(x), Math.round(y));
+        await paintFrame();
+    }
+    pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+    pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    await paintFrame();
+}
+
+async function click(actor) {
+    await paintFrame();
+    const {x, y, width, height} = allocatedBounds(actor);
+    await clickAt(x + width / 2, y + height / 2);
+}
+
+async function withDrawer(ext, check, name, run) {
+    const fake = GLib.getenv('ANDROMEDA_RAMBLER_FAKE');
+    if (!fake || GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error('Drawer voice probes require the isolated Dictation fixture');
+    const settings = ext.stateObj._settings;
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const keys = ['rambler-enabled', 'rambler-shortcut', 'rambler-ready-notified', 'rambler-language', 'rambler-detect-language',
+        'drawer-web-suggestions', 'drawer-translate', 'local-model-ready', 'local-model-server', 'local-model-name', 'tips-used'];
+    const saved = keys.map(key => [settings, key, settings.get_user_value(key)]);
+    saved.push([iface, 'color-scheme', iface.get_user_value('color-scheme')]);
+    const [x, y] = global.get_pointer();
+    const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const textScale = Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
+    const until = async (message, predicate) => check(`${name}: ${message}`, await poll(predicate, 5000));
+    const keyboard = bouncerKeyboardDevice();
+    const drawer = await featureReady(ext, 'app-drawer');
+    const focused = () => drawer.isOpen && !drawer._grab.is_revoked() && drawer._entry.clutter_text.has_key_focus();
+    let restoreScale;
+    try {
+        await probeDesktop(ext, check, name);
+        if (scale !== 1)
+            restoreScale = await probeScale(check, scale, false, Number.isInteger(scale) ? 2 : null);
+        check(`${name}: requested display and text scales`, (scale === 1 || Math.abs(restoreScale?.scale - scale) < 0.01) &&
+            Math.abs(iface.get_double('text-scaling-factor') - textScale) < 0.01);
+        const monitor = Main.layoutManager.primaryMonitor;
+        const open = async (keepOverview = false) => {
+            drawer.open(null, monitor.index, {keepOverview});
+            await until('drawer opened with focus', () => focused() && !drawer.isAnimating &&
+                drawer._micIcon.mapped && drawer._micIcon.has_allocation());
+        };
+        const openIntro = async () => {
+            await open();
+            await click(drawer._micIcon);
+            await until('off mic closes drawer and opens intro on its monitor', () => {
+                const intro = drawer._dictationIntro;
+                return !drawer.isOpen && !drawer._actor.visible && intro?.mapped && intro.opacity === 255 &&
+                    intro._monitorConstraint.index === monitor.index && global.stage.get_grab_actor() === intro;
+            });
+            return drawer._dictationIntro;
+        };
+        tapKey(keyboard, Clutter.KEY_Shift_L);
+        settings.set_boolean('rambler-enabled', false);
+        settings.set_boolean('rambler-ready-notified', true);
+        settings.set_strv('rambler-shortcut', ['<Super>d']);
+        settings.set_string('rambler-language', 'en');
+        settings.set_boolean('rambler-detect-language', false);
+        settings.set_boolean('drawer-web-suggestions', false);
+        await run({settings, iface, drawer, keyboard, open, openIntro, focused, until, fake, monitor,
+            suffix: `s${scale}-text${textScale}`});
+    } finally {
+        drawer._dictationIntro?.close();
+        drawer.close(false);
+        Main.overview.hide();
+        await poll(() => !drawer._dictationIntro && !Main.overview.visible);
+        settings.set_boolean('rambler-enabled', false);
+        for (const [owner, key, value] of saved.reverse()) {
+            if (value)
+                owner.set_value(key, value);
+            else
+                owner.reset(key);
+        }
+        await ext.stateObj._features.get('dynamic-color')?.whenIdle();
+        await motionPreferenceSettled(ext);
+        await restoreScale?.();
+        qsPointerDevice().notify_absolute_motion(now(), x, y);
+    }
+}
+
+export async function drawerMic(ext, check) {
+    await withDrawer(ext, check, 'drawer mic', async ({drawer, keyboard, settings, until, open, openIntro, focused, fake, suffix}) => {
+        settings.set_boolean('rambler-enabled', true);
+        const rambler = await featureReady(ext, 'rambler');
+        await until('fake speech helper ready', () => rambler._modelStatus[0] === 'ready');
+        const mixer = rambler._mixer;
+        rambler._mixer = {get_default_source: () => ({is_muted: false})};
+        const mic = drawer._micIcon, clear = drawer._clearIcon, entry = drawer._entry;
+        const text = entry.clutter_text;
+        const key = symbol => tapKey(keyboard, symbol);
+        const listening = () => drawer.isOpen && drawer._grab.is_revoked() && rambler._pill.has_style_pseudo_class('live') &&
+            global.stage.get_grab_actor() === rambler._pill && mic.checked && mic.accessible_name === 'Stop dictating';
+        const slot = button => {
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const icon = allocatedBounds(button), field = allocatedBounds(text);
+            return button.child.icon_size === 24 && Math.abs(icon.width - 48 * scale) <= 1 &&
+                Math.abs(icon.height - 48 * scale) <= 1 && (field.right <= icon.x + 1 || field.x >= icon.right - 1);
+        };
+        try {
+            await open();
+            check('drawer mic: empty field has only the mic, clear of the text', mic.accessible_name === 'Dictate' &&
+                !clear.visible && slot(mic) && mic.child.gicon.get_file().get_basename() === 'andromeda-microphone-symbolic.svg');
+            key(Clutter.KEY_x);
+            await until('typing swaps in only the clear button', () => entry.get_text() === 'x' &&
+                !mic.visible && clear.mapped && clear.has_allocation() && slot(clear));
+            await click(clear);
+            await until('clear restores the mic', () => focused() && mic.mapped && !clear.visible && !entry.get_text());
+            await click(mic);
+            await until('mic starts a live pill above the open drawer', listening);
+            await wait(350);
+            check('drawer mic: drawer survives the grab revocation idle', listening());
+            if (mode === 'shots')
+                await shot(`drawer-mic-listening-${suffix}`, entry);
+            key(Clutter.KEY_Escape);
+            await until('Esc cancels only the pill and returns focus', () => focused() && !entry.get_text() &&
+                !mic.checked && mic.accessible_name === 'Dictate' && rambler._session.phase === 'idle');
+            key(Clutter.KEY_Escape);
+            await until('second Esc closes drawer and clears field', () => !drawer.isOpen && !rambler._field);
+
+            await open();
+            await click(mic);
+            await until('mic restarts', listening);
+            await wait(350);
+            key(Clutter.KEY_Return);
+            await until('Writing returns focus to the drawer', () => focused() && rambler._session.phase === 'writing');
+            let insertedWithFocus = false;
+            const changed = text.connect('text-changed', () => { insertedWithFocus = focused(); });
+            try {
+                // Like a bar menu, a drawer control can borrow the grab without closing the drawer.
+                const grab = Main.pushModal(drawer._panel);
+                try {
+                    await until('result waits while another modal owns focus', () =>
+                        rambler._session.phase === 'inserting' && drawer.isOpen && drawer._grab.is_revoked() &&
+                        drawer._panel.has_key_focus() && !entry.get_text());
+                } finally {
+                    Main.popModal(grab);
+                }
+                await until('transcript lands with focus and drives the normal search results', () =>
+                    insertedWithFocus && focused() && entry.get_text() === fake && drawer._renderedQuery === fake &&
+                    drawer._resultRows.get('web-query')?.mapped && clear.visible && !mic.visible);
+            } finally {
+                text.disconnect(changed);
+            }
+            drawer.close(false);
+
+            Main.overview.show();
+            await until('overview settled', () => Main.overview.visible && !Main.overview.animationInProgress);
+            await open(true);
+            entry.set_text('😀 Hello old tail');
+            text.set_selection(8, 11);
+            check('drawer mic: overview action mode and no visible mic', Main.actionMode === Shell.ActionMode.OVERVIEW && !mic.visible);
+            keyboard.notify_keyval(now(), Clutter.KEY_Super_L, Clutter.KeyState.PRESSED);
+            keyboard.notify_keyval(now(), Clutter.KEY_d, Clutter.KeyState.PRESSED);
+            try {
+                await until('Super+D starts with a nonempty query above overview', listening);
+                await wait(350);
+            } finally {
+                keyboard.notify_keyval(now(), Clutter.KEY_d, Clutter.KeyState.RELEASED);
+                keyboard.notify_keyval(now(), Clutter.KEY_Super_L, Clutter.KeyState.RELEASED);
+            }
+            const joined = fake.replace(/^\p{L}/u, letter => letter.toLowerCase());
+            await until('shortcut replaces the selection and leaves the caret after the transcript', () =>
+                focused() && entry.get_text() === `😀 Hello ${joined} tail` && text.cursor_position === 8 + [...joined].length);
+            drawer.close(false);
+            check('drawer mic: shortcut returns to normal mode', Main.wm._allowedKeybindings['rambler-shortcut'] === Shell.ActionMode.NORMAL);
+            await probeDesktop(ext, check, 'drawer mic');
+        } finally {
+            rambler._mixer = mixer;
+        }
+        settings.set_boolean('rambler-enabled', false);
+        await openIntro();
+        key(Clutter.KEY_Escape);
+        await until('Esc dismisses the intro', () => !drawer._dictationIntro && !Main.modalCount);
+    });
+}
+
+export async function dictationIntro(ext, check) {
+    const {RamblerFeature} = await import(`file://${ext.path}/features/rambler.js`);
+    const {DICTATION_LANGUAGE_CHOICES} = await import(`file://${ext.path}/lib/ramblerHelper.js`);
+    await withDrawer(ext, check, 'dictation intro', async ({settings, iface, drawer, openIntro, until, focused, monitor, suffix}) => {
+        const prepare = RamblerFeature.prototype._prepare;
+        let attempts = 0;
+        RamblerFeature.prototype._prepare = function () {
+            attempts++;
+            this._helperEvent({event: 'progress', stage: 'engine', value: 0.45});
+        };
+        const writes = [];
+        const signals = ['rambler-enabled', 'rambler-language'].map(key =>
+            settings.connect(`changed::${key}`, () => writes.push(key)));
+        const walk = actor => [actor, ...actor.get_children().flatMap(walk)];
+        const capture = async (intro, step) => {
+            for (const scheme of mode === 'shots' ? ['light', 'dark'] : ['current']) {
+                if (scheme !== 'current') {
+                    iface.set_string('color-scheme', `prefer-${scheme}`);
+                    await ext.stateObj._features.get('dynamic-color')?.whenIdle();
+                    await motionPreferenceSettled(ext);
+                    await until(`card matches ${scheme}`, () => intro._card.has_style_class_name('andromeda-setup-dark') === (scheme === 'dark'));
+                }
+                await paintFrame();
+                await until(`step ${step} allocated`, () => intro._card.has_allocation() && intro._step === step);
+                const labels = walk(intro._card).filter(actor => actor instanceof St.Label && actor.mapped);
+                check(`dictation intro: step ${step} labels fit and dots follow progress`,
+                    labels.every(actor => actor.height >= Math.floor(actor.get_preferred_height(actor.width)[1])) &&
+                    intro._dots.get_n_children() === 3 && intro._dots.accessible_name === `Step ${step} of 3`);
+                if (mode === 'shots')
+                    await shot(`dictation-intro-${step}-${scheme}-${suffix}`, intro._card);
+            }
+        };
+        try {
+            settings.set_strv('rambler-shortcut', ['<Control><Alt>k']);
+            let intro = await openIntro();
+            check('dictation intro: initial focus, custom shortcut, Beta and current language', intro._primary.has_key_focus() &&
+                intro._primary.label === 'Turn on' && intro._body.text.includes('Ctrl+Alt+K') && intro._tag.text === 'Beta' &&
+                intro._language === 'en');
+            const selectSpanish = async () => {
+                await click(intro._languageRow);
+                await until('language dropdown opens', () => intro._menu.isOpen);
+                const items = intro._menu._getMenuItems();
+                check('dictation intro: same languages in Settings order',
+                    items.map(item => item.label.text).join() === DICTATION_LANGUAGE_CHOICES.map(([, name]) => name).join());
+                items.find(item => item.label.text === 'Español').activate(null);
+                await until('Spanish selected locally', () => !intro._menu.actor.visible && intro._language === 'es');
+            };
+            await selectSpanish();
+            await click(intro._secondary);
+            await until('No thanks closes without writes', () => !drawer._dictationIntro && !writes.length);
+            settings.set_strv('rambler-shortcut', []);
+            intro = await openIntro();
+            check('dictation intro: no shortcut clause when unset', !intro._body.text.includes('hold'));
+            await clickAt(monitor.x + 10, monitor.y + 10);
+            await until('shade dismisses without writes', () => !drawer._dictationIntro && !writes.length);
+            settings.set_strv('rambler-shortcut', ['<Super>d']);
+            intro = await openIntro();
+            await capture(intro, 1);
+            await selectSpanish();
+            await click(intro._primary);
+            await until('Turn on enables Dictation', () => settings.get_boolean('rambler-enabled'));
+            const rambler = await featureReady(ext, 'rambler');
+            await until('Turn on commits language before enabling and renders 45%', () =>
+                writes.join() === 'rambler-language,rambler-enabled' && settings.get_string('rambler-language') === 'es' &&
+                rambler._modelStatus[0] === 'installing' && rambler._modelStatus[1] === 45 &&
+                intro._title.text === 'Getting Dictation ready' && intro._meter.progress === 0.45 && intro._progress.text === '45%' &&
+                intro._primary.label === 'Next' && !intro._primary.reactive);
+            await capture(intro, 2);
+            rambler._helperEvent({event: 'progress', stage: 'model', value: 0.5, bytes: 415_000_000, total: 830_000_000});
+            check('dictation intro: known sizes show megabytes', intro._meter.progress === 0.5 && intro._progress.text === '415 of 830 MB');
+            rambler._helperEvent({event: 'error', code: 'no-network'});
+            check('dictation intro: offline error offers retry', intro._title.text === "Couldn't get Dictation ready" &&
+                intro._body.text === 'No internet connection.' &&
+                intro._primary.label === 'Try again' && intro._primary.reactive);
+            await click(intro._primary);
+            await until('Try again repeats preparation', () => attempts === 2 && intro._meter.visible && intro._progress.text === '45%');
+            rambler._helperEvent({event: 'ready'});
+            check('dictation intro: ready title', intro._title.text === 'Try it');
+            await capture(intro, 3);
+            await click(intro._detectRow);
+            await until('step 3 enables detection and keeps Done available', () =>
+                settings.get_boolean('rambler-detect-language') && intro._step === 3 && intro._primary.reactive);
+            await click(intro._primary);
+            await until('Done restores the drawer on the same monitor with focus', () =>
+                !drawer._dictationIntro && focused() && drawer._monitorIndex === monitor.index && !drawer._entry.get_text());
+            drawer.close(false);
+            settings.set_boolean('rambler-enabled', false);
+            settings.set_boolean('rambler-ready-notified', false);
+            intro = await openIntro();
+            await click(intro._primary);
+            await until('download starts again', () => intro._step === 2 && intro._meter.visible);
+            const background = await featureReady(ext, 'rambler');
+            await click(intro._secondary);
+            await until('Close leaves Dictation enabled', () => !drawer._dictationIntro && settings.get_boolean('rambler-enabled'));
+            background._helperEvent({event: 'ready'});
+            check('dictation intro: background completion still posts the ready notice',
+                !!background._readySource && settings.get_boolean('rambler-ready-notified') && !drawer.isOpen);
+        } finally {
+            for (const id of signals)
+                settings.disconnect(id);
+            RamblerFeature.prototype._prepare = prepare;
+        }
+    });
+}
+
+function labels(actor) {
+    return actor instanceof St.Label ? [actor] : actor.get_children().flatMap(labels);
+}
+
+async function withTranslation(ext, settings, translate, run) {
+    const {DrawerTranslate} = await import(`file://${ext.path}/features/drawerTranslate.js`);
+    const original = DrawerTranslate.prototype._translate;
+    DrawerTranslate.prototype._translate = translate;
+    try {
+        settings.set_boolean('drawer-translate', true);
+        settings.set_string('local-model-server', '');
+        settings.set_string('local-model-name', '');
+        settings.set_boolean('local-model-ready', true);
+        await run();
+    } finally {
+        DrawerTranslate.prototype._translate = original;
+    }
+}
+
+export async function drawerTranslate(ext, check) {
+    await withDrawer(ext, check, 'drawer translate', async ({drawer, keyboard, settings, until, open, suffix}) => {
+        const clipboard = St.Clipboard.get_default();
+        const read = () => new Promise(resolve =>
+            clipboard.get_text(St.ClipboardType.CLIPBOARD, (_clipboard, text) => resolve(text)));
+        const saved = await read();
+        const current = () => drawer._resultRows.get('translate');
+        const has = text => current()?.mapped && labels(current()).some(label => label.text === text);
+        const query = 'translate good morning to spanish';
+        const type = text => drawer._entry.set_text(text);
+        let request, finish;
+        const model = cancellable => new Promise(resolve => {
+            request = cancellable;
+            finish = resolve;
+        });
+        try {
+            await withTranslation(ext, settings, model, async () => {
+                await open();
+                type(query);
+                check('drawer translate: pending card comes first', !request && has('Translating…') &&
+                    drawer._resultButtons[0] === current());
+                await until('model requested after debounce', () => !!request);
+                if (!request)
+                    return;
+                finish({translation: 'Buenos días', source: 'English'});
+                let conditions;
+                const translated = await poll(() => {
+                    const card = current();
+                    const values = card ? labels(card).map(label => label.text) : [];
+                    conditions = {
+                        mapped: !!card?.mapped, allocated: !!card?.has_allocation(),
+                        translation: values.includes('Buenos días'), languages: values.includes('English → Spanish'),
+                        original: values.includes('good morning'), copy: values.includes('Copy'),
+                        // St.Button.label creates a Clutter.Text child, which labels() skips.
+                        open: card?._drawerButtons?.[2]?.label === 'Open in Google Translate',
+                        footer: values.includes('Your local model · on this computer'),
+                    };
+                    return Object.values(conditions).every(Boolean);
+                }, 5000);
+                check('drawer translate: translated card', translated, conditions);
+                if (!translated)
+                    return;
+                const buttons = current()?._drawerButtons;
+                check('drawer translate: card and buttons in keyboard order',
+                    buttons?.length === 3 && buttons.every((button, i) => drawer._resultButtons[i] === button));
+                if (mode === 'shots')
+                    await shot(`drawer-translate-${suffix}`, drawer._panel);
+                tapKey(keyboard, Clutter.KEY_Return);
+                await until('Enter confirms Copy', () => has('Copied'));
+                check('drawer translate: copied only the translation', await read() === 'Buenos días' && drawer.isOpen);
+                tapKey(keyboard, Clutter.KEY_Down);
+                await until('Down focuses the card', () => current()?.has_key_focus());
+                tapKey(keyboard, Clutter.KEY_Down);
+                await until('Down focuses Copy', () => current()?._drawerButtons?.[1]?.has_key_focus());
+                drawer._entry.grab_key_focus();
+                await paintFrame();
+                request = null;
+                type('translate a paragraph to spanish');
+                await until('paragraph requested', () => !!request);
+                const paragraph = 'Buenos días, ¿cómo estás? '.repeat(30).trim();
+                finish({translation: paragraph, source: 'English'});
+                await until('long headline allocated', () => has(paragraph) && current().has_allocation());
+                const headline = current() && labels(current()).find(label => label.text === paragraph);
+                const layout = headline?.clutter_text.get_layout();
+                check('drawer translate: headline wraps up to six whole lines', layout?.get_line_count() === 6 &&
+                    layout.is_ellipsized() && headline.height >= headline.get_preferred_height(headline.width)[1]);
+                request = null;
+                type('translate a list to spanish');
+                await until('list requested', () => !!request);
+                const list = 'Uno\nDos\nTres\nCuatro\nCinco\nSeis\nSiete';
+                finish({translation: list, source: 'English'});
+                await until('ellipsis on the sixth line', () => has('Uno\nDos\nTres\nCuatro\nCinco\nSeis…') &&
+                    current().has_allocation());
+                current()?._drawerButtons?.[1]?._drawerActivate();
+                check('drawer translate: Copy keeps all seven lines', await read() === list);
+                request = null;
+                type('translate fail');
+                await until('failure fixture requested', () => !!request);
+                finish(null);
+                await until('failure gives browser row without setup note', () => drawer._resultSections.has('translate') &&
+                    has('Opens Google Translate in your browser') && !drawer._resultRows.has('translate-note'));
+                settings.set_boolean('local-model-ready', false);
+                type(query);
+                await until('browser row with setup note', () => has('Translate “good morning” to Spanish') &&
+                    drawer._resultButtons[0] === current() && drawer._resultRows.get('translate-note')?.mapped);
+                if (mode === 'shots')
+                    await shot(`drawer-translate-web-${suffix}`, drawer._panel);
+                let opened = false;
+                drawer._translate.open = () => { opened = true; };
+                tapKey(keyboard, Clutter.KEY_Return);
+                await until('row activation opens the browser and closes the drawer', () =>
+                    opened && !drawer.isOpen && !drawer._actor.visible);
+                await open();
+                settings.set_boolean('local-model-ready', true);
+                request = null;
+                type('translate stale');
+                await until('stale request started', () => !!request);
+                type('translate x to mars');
+                finish({translation: 'Late', source: 'English'});
+                await paintFrame();
+                check('drawer translate: invalid target cancels and drops both items',
+                    request.is_cancelled() && !current() && !drawer._resultSections.has('translate') &&
+                    !drawer._resultRows.has('translate-note'));
+                request = null;
+                type(query);
+                await until('last request started', () => !!request);
+                drawer.close(false);
+                finish(null);
+                check('drawer translate: close cancels the request', request.is_cancelled());
+            });
+        } finally {
+            clipboard.set_text(St.ClipboardType.CLIPBOARD, saved ?? '');
+        }
+    });
+}
+
+export async function drawerMicDetect(ext, check) {
+    await withDrawer(ext, check, 'drawer mic detect', async ({drawer, keyboard, settings, until, open, focused, suffix}) => {
+        settings.set_boolean('rambler-detect-language', true);
+        settings.set_boolean('rambler-enabled', true);
+        const rambler = await featureReady(ext, 'rambler');
+        await until('fake speech helper ready', () => rambler._modelStatus[0] === 'ready');
+        const mixer = rambler._mixer;
+        const send = rambler._helper.send;
+        const helperEvent = rambler._helperEvent.bind(rambler);
+        let result, detect;
+        rambler._mixer = {get_default_source: () => ({is_muted: false})};
+        rambler._helper.send = (command, id, fields) => {
+            if (command === 'start')
+                detect = fields?.detect;
+            return send(command, id, fields);
+        };
+        rambler._helperEvent = event => {
+            if (event.event === 'result')
+                event = {...event, ...result};
+            helperEvent(event);
+        };
+        const current = () => drawer._resultRows.get('translate');
+        const dictate = async (text, language) => {
+            result = {text, language};
+            detect = false;
+            await click(drawer._micIcon);
+            await until(`listening for ${language} with detection`, () =>
+                detect && rambler._pill.has_style_pseudo_class('live'));
+            await wait(350);
+            tapKey(keyboard, Clutter.KEY_Return);
+            await until(`${language} transcript in search`, () =>
+                focused() && drawer._entry.get_text() === text && drawer._renderedQuery === text);
+        };
+        try {
+            const model = async () => ({translation: 'Good morning', source: 'Italian'});
+            await withTranslation(ext, settings, model, async () => {
+                await open();
+                await dictate('buenos días', 'es');
+                await until('Spanish overrides the model source and targets English', () => {
+                    if (!current()?.mapped || !current().has_allocation())
+                        return false;
+                    const values = labels(current()).map(label => label.text);
+                    return drawer._resultButtons[0] === current() && values.includes('Spanish → English') &&
+                        values.includes('Good morning') && values.includes('Heard Spanish') && values.includes('buenos días');
+                });
+                if (mode === 'shots')
+                    await shot(`drawer-mic-detect-${suffix}`, drawer._panel);
+                tapKey(keyboard, Clutter.KEY_x);
+                await until('typing drops the detected language', () => drawer._entry.get_text().endsWith('x') && !current());
+                drawer._entry.set_text('');
+                await until('ready for another dictation', () => focused() && drawer._micIcon.mapped &&
+                    drawer._micIcon.has_allocation() && !drawer._searchTimeline);
+                await dictate('good morning', 'en');
+                check('drawer mic detect: UI language has no translation', !current() && !drawer._translate);
+            });
+        } finally {
+            delete rambler._helperEvent;
+            rambler._helper.send = send;
+            rambler._mixer = mixer;
+        }
+    });
+}

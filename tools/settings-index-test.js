@@ -1164,7 +1164,7 @@ try {
     assert(desktopLayout.children.map(row => row.title).join('|') ===
         'Layout picker|Window suggestions|Resize placeholder|Round window corners|Show tips while I work' &&
         appDrawerGroup.children.map(row => row.title).join('|') ===
-        'Web search engine|Web suggestions in search|Dictionary in search|Show recent apps',
+        'Web search engine|Web suggestions in search|Dictionary in search|Calculator in search|Clipboard, notes and downloads in search|Translate in search|Show recent apps',
     'Desktop layout and App drawer hold the expected rows in order');
     const themeColors = appearanceGroups.find(group => group.title === 'Theme colors');
     assert(themeColors.description === 'Theme the shell and apps with colors from the wallpaper or a color you choose' &&

@@ -129,6 +129,8 @@ import {
     untrustedLauncher,
 } from './steps/desktop.js';
 import {keepDisplayOn} from './steps/display-awake.js';
+import {drawerCalculator, drawerClipboardNotes, drawerDownloadsDesks, drawerShortcuts} from './steps/drawer-scopes.js';
+import {dictationIntro, drawerMic, drawerMicDetect, drawerTranslate} from './steps/drawer-voice.js';
 import {
     appDrawer,
     drawerAlwaysOn,
@@ -2094,6 +2096,20 @@ async function run() {
         await step('dictationDropIn', () => dictation('drop-in'));
         await step('dictationDropInClick', () => dictation('drop-in-click'));
         await step('dictationDropInOutside', () => dictation('drop-in-outside'));
+    }
+    if (!mode || mode === 'shots' || mode === 'app-drawer' || only.includes('drawerMic') ||
+        only.includes('drawerTranslate') || only.includes('drawerMicDetect') || only.includes('dictationIntro')) {
+        await step('drawerMic', () => drawerMic(ext, check));
+        await step('drawerTranslate', () => drawerTranslate(ext, check));
+        await step('drawerMicDetect', () => drawerMicDetect(ext, check));
+        await step('dictationIntro', () => dictationIntro(ext, check));
+    }
+    if (['', 'shots', 'app-drawer', 'drawer-search'].includes(mode) ||
+        only.some(name => ['drawerCalculator', 'drawerClipboardNotes', 'drawerShortcuts', 'drawerDownloadsDesks'].includes(name))) {
+        await step('drawerCalculator', () => drawerCalculator(ext, check));
+        await step('drawerClipboardNotes', () => drawerClipboardNotes(ext, check));
+        await step('drawerShortcuts', () => drawerShortcuts(ext, check));
+        await step('drawerDownloadsDesks', () => drawerDownloadsDesks(ext, check));
     }
     if (!mode || mode === 'shots' || mode === 'magic-pointer' || only.includes('glintDictation')) {
         await step('glintDictation', async () => {

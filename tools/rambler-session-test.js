@@ -639,6 +639,47 @@ const regressions = {
             check(inserted.join() === expected, `a field follows the joining rules for ${language}`);
         }
     },
+    async fieldDetectionIsPerCapture() {
+        const f = fixture();
+        let ready = true;
+        const inserted = [];
+        const field = {ready: () => ready, beforeCaret: () => 'Siehe', recording() {},
+            insert: (text, language) => inserted.push([text, language])};
+        for (const detect of [true, false]) {
+            f.session.press({...f.context, field, detect});
+            check(f.requests.at(-1).detect === (detect || undefined), 'only detection adds a flag to start');
+            await f.clock.advance(310);
+            f.keyUp();
+            ready = false;
+            await f.result('Haus', {language: 'de'});
+            ready = true;
+            check(f.session.fieldReady(field), 'queued field result resumes');
+        }
+        check(JSON.stringify(inserted) === JSON.stringify([[' Haus', 'de'], [' haus', null]]),
+            'detected language survives deferral and controls joining for just that capture');
+    },
+    async fieldDetectionDownload() {
+        for (const toggle of [true, false]) {
+            const f = fixture();
+            const inserted = [];
+            const field = {ready: () => true, beforeCaret: () => '', insert: text => inserted.push(text),
+                recording: active => { f.state.recording = active; }};
+            f.session.press({...f.context, field, detect: true, toggle, mask: toggle ? 0 : f.context.mask});
+            const {id, detect} = f.requests[0];
+            check(detect, 'both the drawer mic and shortcut request detection');
+            f.session.event({event: 'error', id, code: 'downloading', stage: 'model', progress: 0.43});
+            check(f.state.visible && f.state.title === 'Dictation is still downloading (43%)' &&
+                f.session.phase === 'idle' && !f.state.grabbed && !f.state.recording && !f.state.live,
+            'turbo progress leaves the drawer in control with its mic off');
+            await f.result('Wrong transcript.');
+            check(!inserted.length && !f.delivered.length, 'a blocked request cannot deliver text');
+            f.session.dropField(field);
+            check(!f.state.visible && !f.clock.timers.size, 'closing the drawer clears the download message');
+            f.press();
+            check(f.session.phase === 'holding' && !f.requests.at(-1).detect, 'ordinary Dictation can still start');
+            f.session.cancel();
+        }
+    },
     async fieldResultWhileHidden() {
         for (const drop of [false, true]) {
             const f = fixture();
@@ -1111,7 +1152,8 @@ const regressions = {
         const feature = new Feature({}, settings);
         feature._session = {event() {}};
         feature._helper = {send(command) { sent.push(command); return true; }};
-        prefs._switch = prefs._shortcut = () => ({title: 'Dictation shortcut'});
+        prefs._switch = (_settings, key, title) => ({key, title});
+        prefs._shortcut = () => ({title: 'Dictation shortcut'});
         prefs._group = (title, rows, description) => ({title, description, rows, enabledRow: rows[0], languageRow: rows[1], row: rows.at(-1)});
         for (const [event, title] of [
             [{event: 'progress', stage: 'engine', value: 0.25}, 'Installing speech engine…'],
@@ -1127,7 +1169,9 @@ const regressions = {
         const {rows, enabledRow, languageRow, row: readyStatus} = prefs._createDictationGroup(settings);
         const [readyBadge, toggle] = enabledRow.suffixes;
         const [readyIcon, readyLabel] = readyBadge.children;
-        check(rows.length === 4 && rows[1] === languageRow && rows[2].title === 'Dictation shortcut' &&
+        check(rows.length === 5 && rows[1] === languageRow && rows[2].key === 'rambler-detect-language' &&
+            bindings.some(b => b.widget === rows[2] && b.key === 'rambler-enabled' && b.prop === 'sensitive' && b.flags === 1) &&
+            rows[3].title === 'Dictation shortcut' &&
             languageRow.title === 'Language' &&
             languageRow.subtitle === 'Languages other than English download a larger model (about 830 MB)' &&
             languageRow.model.join() === 'English,Deutsch,Español,Français,Italiano,Nederlands,Português,日本語,简体中文,繁體中文' &&
@@ -1171,8 +1215,8 @@ const regressions = {
                 `${code} clears the pending setup`);
             const group = prefs._createDictationGroup(settings);
             check(group.title === 'Dictation' &&
-                group.description === 'Experimental. Speech is turned into text on this device.',
-            'Dictation is labeled Experimental');
+                group.description === 'Beta. Speech is turned into text on this device.',
+            'Dictation is labeled Beta');
             check(group.row.visible && group.row.title === title && group.row.retry.visible &&
                 !group.enabledRow.suffixes[0].visible, `${code} must show its status and Retry`);
             group.row.retry.click();
@@ -1314,6 +1358,11 @@ const regressions = {
             'English helper reserves 400M for playback');
         check(JSON.stringify(helperOptions('xx')) === JSON.stringify({language: 'en', memoryHigh: '900M', memoryMax: '1600M', stopSeconds: 330}),
             'unknown language falls back to English options');
+        const mixed = {code: 'en', prepareTurbo: true, usingTurbo: true};
+        check(JSON.stringify(helperOptions(mixed)) === JSON.stringify({language: 'en', memoryHigh: '2200M', memoryMax: '3000M', stopSeconds: 90}),
+            'English plus automatic detection reserves turbo memory and follows the turbo idle stop');
+        mixed.usingTurbo = false;
+        check(helperOptions(mixed).stopSeconds === 330, 'switching back to English restores its idle delay');
         for (const code of ['de', 'es', 'fr', 'it', 'nl', 'pt', 'ja', 'zh-hans', 'zh-hant']) {
             check(JSON.stringify(helperOptions(code)) === JSON.stringify({language: code, memoryHigh: '2200M', memoryMax: '3000M', stopSeconds: 90}),
                 `${code} uses Turbo 2200M/3000M limits`);

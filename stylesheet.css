@@ -4764,7 +4764,16 @@
 }
 .andromeda-drawer-search:focus { box-shadow: none; }
 .andromeda-drawer-search-icon { width: 48px; height: 48px; }
-.andromeda-drawer-clear { width: 48px; height: 48px; padding: 0; border: 0; background-color: transparent; }
+.andromeda-drawer-clear, .andromeda-drawer-mic {
+    width: 48px; height: 48px; padding: 0; border: 0; border-radius: 24px; background-color: transparent;
+}
+.andromeda-drawer-clear:hover, .andromeda-drawer-clear:focus,
+.andromeda-drawer-mic:hover, .andromeda-drawer-mic:focus { background-color: rgba(128, 128, 128, 0.16); }
+.andromeda-drawer-clear:active, .andromeda-drawer-mic:active { background-color: rgba(128, 128, 128, 0.24); }
+.andromeda-drawer-mic:checked { background-color: -st-accent-color; }
+.andromeda-app-drawer .andromeda-drawer-layout .andromeda-drawer-search .andromeda-drawer-mic:checked StIcon {
+    color: -st-accent-fg-color;
+}
 .andromeda-drawer-search StIcon { icon-size: 24px; color: #cac5ce; }
 .andromeda-drawer-search .hint-text { color: #cac5ce; margin-left: 0; }
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-search StIcon,
@@ -4877,6 +4886,14 @@
 .andromeda-drawer-result.andromeda-drawer-last { border-radius: 4px 4px 28px 28px; }
 .andromeda-drawer-result.andromeda-drawer-first.andromeda-drawer-last { border-radius: 28px; }
 .andromeda-drawer-result-content { spacing: 12px; }
+.andromeda-drawer-keycaps { spacing: 4px; }
+.andromeda-drawer-keycap {
+    padding: 3px 7px; border-radius: 7px; font-size: 10.5pt; font-weight: 500;
+    background-color: rgba(229, 225, 230, 0.12); border: 1px solid rgba(229, 225, 230, 0.18);
+}
+.andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-keycap {
+    background-color: rgba(34, 34, 38, 0.06); border-color: rgba(34, 34, 38, 0.18);
+}
 .andromeda-drawer-setting-switch {
     min-height: 40px; padding: 0; border: 0; background-color: transparent;
 }
@@ -4937,6 +4954,33 @@
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-dictionary-copy:hover,
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-dictionary-copy:focus { background-color: #d2d5b3; }
 .andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-dictionary-copy:active { background-color: #cacdab; }
+
+.andromeda-drawer-calculator-chips { spacing: 8px; }
+.andromeda-drawer-calculator-chip {
+    margin-top: 10px; padding: 6px 12px; border: 1px solid #948f99;
+    border-radius: 18px; font-size: 10.5pt; font-weight: 500;
+}
+.andromeda-app-drawer.andromeda-drawer-light .andromeda-drawer-calculator-chip { border-color: #79747e; }
+.andromeda-drawer-calculator-chip:hover, .andromeda-drawer-calculator-chip:focus { background-color: rgba(128, 128, 128, 0.16); }
+.andromeda-drawer-calculator-chip:active { background-color: rgba(128, 128, 128, 0.24); }
+.andromeda-drawer-calculator-chip:focus, .andromeda-drawer-fill-in:focus {
+    box-shadow: inset 0 0 0 2px -st-accent-color;
+}
+
+.andromeda-drawer-after-result { margin-top: 16px; }
+.andromeda-drawer-result.andromeda-drawer-translate-row { padding: 8px 16px; }
+.andromeda-drawer-translate-row StLabel { text-align: left; }
+.andromeda-drawer-translate-row StLabel:rtl { text-align: right; }
+.andromeda-drawer-translate-note { text-align: center; }
+.andromeda-drawer-heard { min-height: 0; padding: 4px 10px; font-size: 9pt; }
+.andromeda-drawer-translate-actions { margin-top: 16px; spacing: 10px; }
+.andromeda-drawer-translate-open {
+    border: 1px solid #948f99; border-radius: 20px; padding: 0 16px;
+    font-size: 10.5pt; font-weight: 500; color: -st-accent-color; background-color: transparent;
+}
+.andromeda-drawer-translate-open:hover, .andromeda-drawer-translate-open:focus { background-color: rgba(128, 128, 128, 0.16); }
+.andromeda-drawer-translate-open:active { background-color: rgba(128, 128, 128, 0.24); }
+.andromeda-drawer-translate-open:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
 
 .andromeda-drawer-web-prompt { spacing: 8px; }
 .andromeda-drawer-fill-in, .andromeda-drawer-prompt-button {
@@ -6825,6 +6869,13 @@
 .andromeda-setup-dialog.andromeda-setup-dark .andromeda-setup-button {
     background-color: #2c2c31;
     color: #e5e5ea;
+}
+
+.andromeda-setup-dialog .andromeda-setup-button.andromeda-dictation-outline {
+    background-color: transparent;
+    border: 1px solid rgba(128, 128, 128, 0.75);
+    min-height: 38px;
+    padding: 0 19px;
 }
 
 .andromeda-setup-dialog .andromeda-setup-button.andromeda-setup-text-button {

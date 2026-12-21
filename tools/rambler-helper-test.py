@@ -132,7 +132,8 @@ class ProtocolTests(unittest.TestCase):
                  b'{"cmd":"start","other":true}', b'{"cmd":"start"}', b'{"cmd":"start","id":true}',
                  b'{"cmd":"start","id":0}', b'{"cmd":"stop","id":1.0}', b'{"cmd":"status","id":1}',
                  b'{"cmd":"start","id":1,"other":true}', b'{"cmd":"start","id":1,"words":1}',
-                 b'{"cmd":"start","id":1,"finish":null}', b'{"cmd":"stop","id":1,"words":true}']
+                 b'{"cmd":"start","id":1,"finish":null}', b'{"cmd":"stop","id":1,"words":true}',
+                 b'{"cmd":"start","id":1,"detect":1}', b'{"cmd":"stop","id":1,"detect":true}']
         self.process.stdin.write(b'\n'.join(lines) + b'\n')
         for line in lines:
             with self.subTest(line=line):
@@ -446,6 +447,10 @@ def pipeline(directory, device, **options):
             raise RuntimeError('NPU compiler failed')
 
     def generate(pcm, **kwargs):
+        if kwargs == {'task': 'transcribe'}:
+            assert Path(directory).name == 'whisper-large-v3-turbo-int8-ov'
+            record('detect')
+            return SimpleNamespace(texts=['buenos   días'], languages=['<|es|>'])
         if kwargs:
             record(f"generate-{kwargs.get('language')}-{kwargs.get('task')}")
         if crash == 'transcription':
@@ -477,11 +482,12 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             await asyncio.wait_for(self.helper.prepare_task, 5)
         return [json.loads(line) for line in output.getvalue().splitlines()]
 
-    async def dictate(self):
+    async def dictate(self, detect=False):
         pcm = struct.pack('<h', 1000) * (SAMPLE_RATE * 42 // 10)
         with (patch.object(rambler, 'Capture', return_value=SimpleNamespace(close=lambda: pcm)),
               redirect_stdout(io.StringIO()) as output):
-            self.helper.start(1)
+            rambler.dispatch(self.helper, json.dumps(dict(cmd='start', id=1, detect=detect)).encode())
+            self.assertIsNotNone(self.helper.session, output.getvalue())
             self.helper.stop(1)
             await asyncio.wait_for(self.helper.session, 5)
         return json.loads(output.getvalue())
@@ -668,6 +674,72 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual([action for action, _, _ in commands if action.startswith(('load-', 'generate-'))],
                          ['load-CPU', 'generate-<|de|>-transcribe'])
 
+    async def test_turbo_download_blocks_detection_but_not_english(self):
+        self.assertEqual((await self.prepare())[-1]['event'], 'ready')
+        await self.helper.close()
+        self.helper = rambler.Rambler('en', prepare_turbo=True)
+        self.addAsyncCleanup(self.helper.close)
+        downloading = asyncio.Event()
+        resume = asyncio.Event()
+        worker = self.helper._worker
+
+        async def paused_worker(role, **options):
+            if role == 'model' and options['turbo']:
+                self.helper._prepare_progress(options['pass_fds'][0], 'model', 0.43)
+                downloading.set()
+                await resume.wait()
+            return await worker(role, **options)
+
+        with (patch.dict(os.environ, {'RAMBLER_TEST_MODEL': 'any'}),
+              patch.object(self.helper, '_worker', paused_worker), redirect_stdout(io.StringIO()) as output):
+            self.helper.prepare()
+            await asyncio.wait_for(downloading.wait(), 5)
+            with self.assertRaisesRegex(rambler.Failure, 'downloading'), rambler.shared_download_lock(rambler.model_path('auto')):
+                pass
+            with patch.object(rambler, 'Capture') as capture:
+                rambler.dispatch(self.helper, b'{"cmd":"start","id":42,"detect":true}')
+                capture.assert_not_called()
+            self.assertIsNone(self.helper.session)
+            self.assertEqual(json.loads(output.getvalue().splitlines()[-1]),
+                             {'event': 'error', 'id': 42, 'code': 'downloading', 'stage': 'model', 'progress': 0.43})
+            result = await self.dictate()
+            self.assertEqual(result['text'], 'First words.')
+            self.assertNotIn('language', result)
+            resume.set()
+            await asyncio.wait_for(self.helper.prepare_task, 5)
+            self.assertEqual(json.loads(output.getvalue().splitlines()[-1])['event'], 'ready')
+            self.assertEqual((await self.dictate(True))['language'], 'es')
+
+    async def test_detect_switches_models_and_preserves_chosen_language(self):
+        self.helper = rambler.Rambler('en', prepare_turbo=True)
+        self.addAsyncCleanup(self.helper.close)
+        with patch.dict(os.environ, {'RAMBLER_TEST_MODEL': 'any'}):
+            self.assertEqual((await self.prepare())[-1]['event'], 'ready')
+            self.assertTrue(rambler.model_available(rambler.model_path('en')))
+            self.assertTrue(rambler.model_available(rambler.model_path('auto')))
+            for detect in (True, True, False, True):
+                result = await self.dictate(detect)
+                self.assertEqual(result['event'], 'result')
+                if detect:
+                    self.assertEqual((result['language'], result['text']), ('es', 'buenos días'))
+                else:
+                    self.assertNotIn('language', result)
+                    self.assertEqual(result['text'], 'First words.')
+                remaining = self.helper.idle.when() - self.helper.loop.time()
+                self.assertAlmostEqual(remaining, 60 if detect else 300, delta=1)
+        self.assertEqual([action for action, _, _ in self.commands() if action.startswith(('load-', 'detect'))],
+                         ['load-CPU', 'detect', 'detect', 'load-NPU', 'load-CPU', 'load-CPU', 'detect'])
+
+    async def test_detect_reuses_turbo_without_forcing_prompt_or_language(self):
+        self.helper = rambler.Rambler('ja', prepare_turbo=True)
+        self.addAsyncCleanup(self.helper.close)
+        with patch.dict(os.environ, {'RAMBLER_TEST_MODEL': rambler.TURBO_MODEL}):
+            self.assertEqual((await self.prepare())[-1]['event'], 'ready')
+            self.assertEqual((await self.dictate(True))['language'], 'es')
+            self.assertNotIn('language', await self.dictate())
+        self.assertEqual([action for action, _, _ in self.commands() if action.startswith(('load-', 'generate-', 'detect'))],
+                         ['load-CPU', 'detect', 'generate-<|ja|>-transcribe'])
+
     async def test_cancelled_install_holds_engine_lock_until_cleanup_for_other_language(self):
         ready = self.command_log.with_name('shared-install-child')
         other = rambler.Rambler('de')
@@ -802,7 +874,7 @@ sys.path.insert(0, str(Path(sys.argv[1]).parent))
 worker = runpy.run_path(sys.argv[1])['speech_worker']
 def load_model(*args):
     time.sleep(1)
-    return (lambda pcm: 'First words.'), 'CPU'
+    return (lambda pcm, detect: ('First words.', 'en')), 'CPU'
 def device(*args):
     time.sleep(float(sys.argv[2]))
     return 'CPU'
@@ -987,7 +1059,7 @@ worker = runpy.run_path(sys.argv[1])['speech_worker']
 def load_model(*args):
     print('loading', file=sys.stderr, flush=True)
     assert sys.stdin.buffer.read(1) == b'!'
-    return (lambda pcm: 'result'), 'CPU'
+    return (lambda pcm, detect: ('result', 'en')), 'CPU'
 sys.modules['openvino_genai'] = SimpleNamespace(WhisperPipeline=object())
 worker.__globals__.update(openvino_device=lambda *_: 'CPU', load_model=load_model)
 worker()
@@ -1447,6 +1519,25 @@ class CacheTests(unittest.TestCase):
 
 
 class LanguageTests(unittest.IsolatedAsyncioTestCase):
+    def test_detect_maps_chinese_and_leaves_unsupported_languages_alone(self):
+        pcm = struct.pack('<h', 1000) * 160
+        load = rambler.FRAME_SIZE.pack(rambler.DETECT_FRAME)
+        frame = rambler.FRAME_SIZE.pack(rambler.DETECT_FRAME | len(pcm)) + pcm
+        replies = iter([SimpleNamespace(texts=['早 上 好!'], languages=['<|zh|>']),
+                        SimpleNamespace(texts=['goed   so'], languages=['<|af|>'])])
+        pipeline = SimpleNamespace(generate=lambda *_args, **_kwargs: next(replies))
+        genai = SimpleNamespace(WhisperPipeline=lambda *_args, **_kwargs: pipeline)
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.dict(os.environ, {'XDG_DATA_HOME': directory, 'XDG_CACHE_HOME': directory}),
+              patch.dict(sys.modules, {'openvino_genai': genai}),
+              patch.object(rambler, 'model_available', return_value=True),
+              patch.object(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(load + frame + frame))),
+              redirect_stdout(io.StringIO()) as output):
+            rambler.speech_worker('fr')
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([(event['language'], event['text']) for event in events if event['event'] == 'result'],
+                         [('zh-hans', '早上好！'), ('af', 'goed   so')])
+
     def test_model_folder_device_and_idle_per_language(self):
         self.assertEqual(rambler.LANGUAGES, ('en', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'ja', 'zh-hans', 'zh-hant'))
         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
@@ -1487,7 +1578,7 @@ class LanguageTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(rambler, 'emit'):
                     transcribe, device = rambler.load_model(factory, Path(temporary), 'CPU', language)
                 self.assertEqual(device, 'CPU')
-                self.assertEqual(transcribe(pcm), 'ok')
+                self.assertEqual(transcribe(pcm), ('ok', language))
                 expected_tokens = {
                     'en': {},
                     'ja': {'language': '<|ja|>', 'task': 'transcribe',

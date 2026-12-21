@@ -485,8 +485,9 @@ const prewarm = drawer._prewarmSearch();
 let prompt = drawer._resultRows.get('web-prompt');
 assert(prompt.children[0].children[1].text === 'What you type is sent to DuckDuckGo' &&
     drawer._resultRows.get('web').accessible_name === 'Search on DuckDuckGo', 'default rows must name DuckDuckGo');
-assert(prompt && drawer._resultButtons[2] === prompt._drawerButtons[0] &&
-    drawer._resultButtons[3] === prompt._drawerButtons[1], 'prompt buttons must follow the typed query in focus order');
+const typedIndex = drawer._resultButtons.indexOf(warmQuery);
+assert(typedIndex >= 0 && drawer._resultButtons[typedIndex + 1] === prompt._drawerButtons[0] &&
+    drawer._resultButtons[typedIndex + 2] === prompt._drawerButtons[1], 'prompt buttons must follow the typed query in focus order');
 prompt._drawerButtons[1].grab_key_focus();
 drawer._renderResults();
 assert(drawer._resultRows.get('web-prompt') === prompt && stage.key_focus === prompt._drawerButtons[1],

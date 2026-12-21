@@ -74,7 +74,7 @@ export function tipDetail(tip, settings) {
     const shake = tip.id === 'glint' && settings.get_boolean('cursor-shake-enabled');
     return {
         experimental,
-        body: experimental ? `${tip.body} It's Experimental and off until you turn it on in Settings.` : tip.body,
+        body: experimental ? `${tip.body} It's in Beta and off until you turn it on in Settings.` : tip.body,
         settingsLabel: experimental ? 'Turn on in Settings' : `${tip.title} settings`,
         steps: shake ? [{...tip.steps[0], text: GLINT_SHAKE_STEP}, ...tip.steps.slice(1)] : tip.steps,
     };

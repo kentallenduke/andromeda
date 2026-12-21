@@ -325,6 +325,9 @@ export class PreferencesPages {
             language.subtitle = dictationLanguageSubtitle(settings.get_string('rambler-language'));
         });
         settings.bind('rambler-enabled', language, 'sensitive', Gio.SettingsBindFlags.GET);
+        const detect = this._switch(settings, 'rambler-detect-language', 'Recognize other languages in search',
+            'The mic in the app drawer hears any Dictation language. Downloads a larger model (about 830 MB)');
+        settings.bind('rambler-enabled', detect, 'sensitive', Gio.SettingsBindFlags.GET);
         const shortcut = this._shortcut(settings, 'rambler-shortcut', 'Dictation shortcut', 'dictation-shortcut');
         const status = createSpeechStatusRow(settings, {
             key: 'rambler-enabled',
@@ -333,8 +336,8 @@ export class PreferencesPages {
                 ready.visible = isReady;
             },
         });
-        const group = this._group('Dictation', [enabled, language, shortcut, status.row],
-            'Experimental. Speech is turned into text on this device.');
+        const group = this._group('Dictation', [enabled, language, detect, shortcut, status.row],
+            'Beta. Speech is turned into text on this device.');
         this._dictationCleanup = () => {
             settings.disconnect(languageSubtitleSignal);
             status.destroy();
@@ -375,6 +378,12 @@ export class PreferencesPages {
             webSuggestions,
             this._switch(settings, 'drawer-dictionary', 'Dictionary in search',
                 'Shows definitions from a built-in dictionary. Nothing is sent online.'),
+            this._switch(settings, 'drawer-calculator', 'Calculator in search',
+                'Answers math and unit conversions. Nothing is sent online.'),
+            this._switch(settings, 'drawer-search-personal', 'Clipboard, notes and downloads in search',
+                'Shows matches from your clipboard history, notes and recent downloads'),
+            this._switch(settings, 'drawer-translate', 'Translate in search',
+                'Translates "translate … to …" with your local model, or opens Google Translate'),
             this._switch(settings, 'drawer-show-recent', 'Show recent apps'),
         ]));
         const restoreRow = this._choice(settings, 'session-restore-mode', 'Restore apps on sign-in',

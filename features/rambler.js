@@ -13,6 +13,7 @@ import {markUsed} from '../lib/tipsUsage.js';
 
 const SHORTCUT = 'rambler-shortcut';
 const LANGUAGE = 'rambler-language';
+const DETECT_LANGUAGE = 'rambler-detect-language';
 const READY_NOTIFIED = 'rambler-ready-notified';
 let activeRambler = null;
 
@@ -28,13 +29,18 @@ export function dictationAvailable() {
     return activeRambler !== null;
 }
 
+export function dictationHasGrab(field, actor) {
+    return activeRambler?._session.field === field && activeRambler._pill === actor;
+}
+
 export function setDictationField(field) {
     if (!activeRambler || activeRambler._field === field)
         return;
     if (activeRambler._field)
         activeRambler._session.dropField(activeRambler._field);
     activeRambler._field = field;
-    Main.wm.allowKeybinding(SHORTCUT, Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP);
+    Main.wm.allowKeybinding(SHORTCUT, Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP |
+        (field.overview ? Shell.ActionMode.OVERVIEW : 0));
 }
 
 export function clearDictationField(field) {
@@ -57,8 +63,8 @@ export function resumeFieldDictation(field) {
     activeRambler?._session.fieldReady(field);
 }
 
-export function dictationShortcutLabel() {
-    const accelerator = activeRambler?._settings.get_strv(SHORTCUT)[0] ?? '';
+export function dictationShortcutLabel(settings = activeRambler?._settings) {
+    const accelerator = settings?.get_strv(SHORTCUT)[0] ?? '';
     const match = /^((?:<[A-Za-z0-9_]+>)*)([A-Za-z0-9_]+)$/u.exec(accelerator);
     if (!match)
         return '';
@@ -90,10 +96,11 @@ export class RamblerFeature extends SpeechFeature {
     constructor(extension, settings) {
         super(extension, settings);
         this._field = null;
+        this._statusWatchers = new Set();
     }
 
     enable() {
-        super.enable(SHORTCUT, this._settings.get_string(LANGUAGE), {
+        super.enable(SHORTCUT, this._helperLanguage(), {
             listening: toggle => this._show('Listening', {listening: true,
                 subtitle: toggle ? 'Enter to type · Esc cancels' : 'Let go to type · Esc cancels'}),
             writing: () => this._show('Writing…', {working: true, icon: 'content-loading-symbolic'}),
@@ -112,7 +119,8 @@ export class RamblerFeature extends SpeechFeature {
                 language: () => this._settings.get_string(LANGUAGE),
             },
         });
-        this._settings.connectObject(`changed::${LANGUAGE}`, () => this._languageChanged(), this);
+        this._settings.connectObject(`changed::${LANGUAGE}`, () => this._languageChanged(),
+            `changed::${DETECT_LANGUAGE}`, () => this._languageChanged(), this);
         activeRambler = this;
 
         const feature = this;
@@ -147,7 +155,8 @@ export class RamblerFeature extends SpeechFeature {
         const field = this._field;
         this._monitor = field.monitor;
         if (field.ready()) {
-            this._session.press({field, terminal: false, hadImFocus: true, ...keys},
+            const detect = field.detectLanguage && this._settings.get_boolean(DETECT_LANGUAGE);
+            this._session.press({field, detect, terminal: false, hadImFocus: true, ...keys},
                 this._microphoneMessage());
         } else {
             this._session.press({field}, 'Select something first');
@@ -172,8 +181,15 @@ export class RamblerFeature extends SpeechFeature {
             this._setStatus(['engine-install-failed', 0]);
     }
 
-    _languageChanged() {
+    _helperLanguage() {
         const language = this._settings.get_string(LANGUAGE);
+        // Only English needs a second model. The port also uses this configuration to time idle stops.
+        return language === 'en' && this._settings.get_boolean(DETECT_LANGUAGE)
+            ? {code: language, prepareTurbo: true, usingTurbo: false} : language;
+    }
+
+    _languageChanged() {
+        const language = this._helperLanguage();
         if (language === this._helper.language)
             return;
         this._session.disable();
@@ -184,8 +200,15 @@ export class RamblerFeature extends SpeechFeature {
 
     _helperEvent(event) {
         const status = modelStatus(event);
-        if (status)
-            this._setStatus(status);
+        if (status) {
+            // The shared Settings conversion leaves the engine percentage at zero.
+            if (status[0] === 'installing') {
+                const value = event.event === 'progress' ? event.value : event.progress;
+                if (Number.isFinite(value))
+                    status[1] = Math.round(Math.max(0, Math.min(1, value)) * 100);
+            }
+            this._setStatus(status, event);
+        }
         if (event.code === 'transcription-failed')
             console.warn('Andromeda Dictation: transcription failed');
         else if (event.code === 'download-failed')
@@ -198,11 +221,20 @@ export class RamblerFeature extends SpeechFeature {
         this._session.helperFailed();
     }
 
-    _setStatus(status) {
+    watchModelStatus(callback) {
+        this._statusWatchers.add(callback);
+        callback(this._modelStatus, this._modelBytes);
+        return () => this._statusWatchers.delete(callback);
+    }
+
+    _setStatus(status, {bytes, total} = {}) {
         this._modelStatus = status;
+        this._modelBytes = {bytes, total};
         this._statusObject?.emit_property_changed('ModelStatus', new GLib.Variant('(si)', status));
         if (status[0] !== 'installing' && status[0] !== 'downloading')
             this._preparePending = false;
+        for (const callback of this._statusWatchers)
+            callback(status, this._modelBytes);
         if (status[0] === 'ready' && !this._settings.get_boolean(READY_NOTIFIED)) {
             this._settings.set_boolean(READY_NOTIFIED, true);
             const source = this._readySource = new MessageTray.Source({title: 'Dictation', iconName: MIC});
@@ -224,6 +256,7 @@ export class RamblerFeature extends SpeechFeature {
             this._clearField();
         }
         activeRambler = null;
+        this._statusWatchers.clear();
         const source = this._readySource;
         this._readySource = null;
         source?.disconnectObject(this);

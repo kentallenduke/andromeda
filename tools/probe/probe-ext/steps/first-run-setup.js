@@ -185,7 +185,7 @@ async function setupProbe(ext, check) {
             const labels = actors.filter(actor => actor instanceof St.Label);
             const tag = labels.find(actor => actor.has_style_class_name('andromeda-setup-beta'));
             const note = labels.find(actor => actor.has_style_class_name('andromeda-setup-note'));
-            check('setup: Dictation Experimental pill fits beside the icon', tag?.text === 'Experimental' &&
+            check('setup: Dictation Beta pill fits beside the icon', tag?.text === 'Beta' &&
                 tag.mapped && tag.width >= Math.floor(tag.get_preferred_width(-1)[1]));
             check('setup: Dictation note wraps without clipping', note?.mapped && note.clutter_text.line_wrap &&
                 note.height >= Math.floor(note.get_preferred_height(note.width)[1]));

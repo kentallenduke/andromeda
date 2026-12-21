@@ -1093,3 +1093,11 @@ stays as published, trimmed to three entries. What's New on Dev keeps five entri
 colors wait for the crossfade; slide colors wait for lock or blank), 82 Rev 11 (Set Background dialog), 122 Rev 8 (What's New 10 on
 Dev / 3 on public, quiet public updates), 08 Rev 12-21 (old Tote Files menu leftovers removed), 08 Rev 2026-12-21 password rows (KeePassXC
 passwords show as dots with an eye, memory only, no pins, cleared on lock).
+
+## *Rev 75* nightly-12212026-3, version 65 (2026-12-21)
+Dev: `"version": 65` (and `Release: 65` in `packaging/andromeda.spec`), `"version-name": "nightly-12212026-3"`. Public: the same tree
+as a quiet update that keeps the name "Public Beta 1" and, at the user's request, shows this release's four What's New items at
+the top of the public "Public Beta 1" entry: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta 1"`
+(spec 122 Rev 9). **In:** 155 (drawer mic with Dictation, Dictation intro card, translate in search, spoken-language detection,
+Dictation is Beta), 156 (calculator and unit conversion card; clipboard, notes, keyboard shortcuts, recent downloads and desks in
+drawer search), 122 Rev 9 (`--add-items`).

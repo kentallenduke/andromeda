@@ -1,0 +1,184 @@
+# 155 Drawer mic, Dictation intro and translate in search
+
+User, 2026-12-21: lifted the feature freeze for three items: a mic in the app drawer search box that dictates into it, translate in
+drawer search, and recognizing the spoken language at the drawer mic. Mockups approved as drawn ("do what you recommend"):
+https://claude.ai/artifact/HpDW7YaTMkJmKdEoRv4SYW. Match the look, not the mockup's pixel numbers; real sizes below.
+
+Googlebook reference (CL3B.260622.286.R2 launcher): the all-apps search bar has a mic (`mic_icon`, Voice search) at its end; on desktop
+the Lens button beside it is hidden. Its mic hands off to Google's voice search. Andromeda's mic runs Dictation (spec 103) into the box.
+
+Also in this spec (user, same day): Dictation is labeled **Beta**, not Experimental, everywhere (part D).
+
+Parts land as separate commits on one branch, in order A, B, C, D (D may ride with A). Each part gets its own review and probe.
+
+## A. The mic in the search box
+
+**Look.** A `St.Button`, style class `andromeda-drawer-mic`, in the search entry's secondary slot (the `St.Widget` with a `BinLayout`
+that holds `_clearIcon`, `features/appDrawer.js` around line 859). Same size, padding, radius and hover/active fills as
+`andromeda-drawer-clear`; icon `andromeda-microphone-symbolic`, `icon_size` 24 like the clear icon. `accessible_name` `Dictate`,
+`Stop dictating` while recording. While recording it is `checked`: background `-st-accent-color`, icon `-st-accent-fg-color`.
+The mic shows while the entry is empty; the ✕ shows once it holds text (the mic hides then). Never both.
+
+**When it shows.** Always while the drawer shows its search box, whether Dictation is on or off. Not on the lock or login screen
+(the drawer isn't there).
+
+**Clicking it with Dictation on** (`dictationAvailable()` true): it starts field dictation into the search box, as Glint's prompt
+mic does (`startFieldDictation`, `features/magicPointerOverlay.js` around lines 816-870 and 909). The drawer registers a dictation
+field while it is open (`setDictationField` on open, `clearDictationField` on close and in `disable()`):
+- `monitor`: the drawer's monitor; `finishActor`: the mic; `ready`: the drawer is open, not closing, and the entry is mapped.
+- `ownsGrab`: true while the drawer's own grab is the active one.
+- `beforeCaret` / `insert`: as Glint's (insert at the cursor, replacing a selection, cursor after the inserted text). The entry's
+  normal text-changed path then runs the search, so results follow the dictated words.
+- `recording(active)`: focuses the entry, sets `checked` and the accessible name.
+
+**The drawer stays open while Dictation listens.** Dictation's pill pushes its own modal (`features/speechFeature.js`
+`_grabPill`), which revokes the drawer's grab. `_onGrabRevoked` must not close the drawer while that pill grab is active; when the
+pill's grab is popped, the drawer's grab is active again and key focus returns to the entry. Esc while listening cancels the
+dictation only (the pill takes it); the drawer stays open with its text unchanged. The next Esc does what Esc does in the drawer today: it clears the text if there is any, else closes the drawer.
+
+**Shortcut.** The Dictation shortcut (Super+D by default) also dictates into the search box while the drawer is open, including
+when the drawer is open over the overview (allow the keybinding in `Shell.ActionMode.OVERVIEW` while the drawer's field is set,
+and restore the previous modes when it is cleared). With text in the box (no mic shown) the shortcut still works.
+
+**Clicking it with Dictation off** (`rambler-enabled` false, or Dictation not running): the drawer closes with its normal motion
+and the Dictation intro (A2) opens on the same monitor.
+
+## A2. Dictation intro card
+
+New module `features/dictationIntro.js`. It looks like first-run setup's Dictation page (`setup/setupDialog.js`, page `dictation`;
+its CSS and illustration): same card size, radius, padding, type sizes, icon circle (`andromeda-microphone-symbolic`), release tag,
+step dots at the top right, buttons, and the `dictation` scene from `setup/illustrations.js` running on the right. Reuse those
+classes and the scene; don't copy them. It opens centered on the monitor over a shade (setup's), takes a modal grab, and follows
+light/dark and accent like setup. One instance at a time; destroyed in `disable()`.
+
+Three steps (dots: 3):
+
+1. **Dictation** (tag `Beta`).
+   Body: `Talk instead of typing. Tap the mic in search, or hold Super+D in any text field, and clean text is typed for you.`
+   (use the real shortcut label from `dictationShortcutLabel()`; if it is empty, drop `, or hold … field,`).
+   A row `Language you speak` with a drop-down of Dictation's languages (same names and order as the Language row in Settings),
+   set to the current `rambler-language`.
+   Note: `Speech is turned into text on this computer and never sent anywhere. Turning it on downloads the speech engine, about 320 MB (about 830 MB for other languages).`
+   Buttons: `No thanks` (outlined) and `Turn on` (filled, initial focus).
+   Turn on: writes `rambler-language` if changed, then `rambler-enabled` true, and goes to step 2.
+2. **Getting Dictation ready.** Body `Downloading the speech engine.`, a progress bar from Dictation's model status
+   (`RamblerFeature._modelStatus`, `['installing', percent]`), and under it `<n> of <total> MB` when sizes are known, otherwise
+   `<percent>%`. Note: `You can close this. Dictation finishes in the background and tells you when it's ready.`
+   Buttons: `Close` (outlined) and `Next` (filled, insensitive until ready). When the status turns ready, go to step 3 by itself.
+   If it is already ready when step 2 would open, skip straight to step 3.
+   On failure: title `Couldn't get Dictation ready`, body the same message Settings shows for that status, buttons `Close` and
+   `Try again` (runs the same retry as Settings' status row).
+3. **Try it.** Body `Tap the mic in the search box and talk. Press Enter to type it, or Esc to cancel.` (Part C adds a switch row
+   here.) Button: `Done` (filled). Done closes the card and reopens the drawer on that monitor with the cursor in the search box.
+
+Esc, `No thanks`, `Close` and a click on the shade close the card. Closing during step 2 leaves the download running; Dictation's
+existing one-time "ready" notice still appears. Nothing is written before Turn on.
+
+## B. Translate in search
+
+**Pure module** `lib/translateQuery.js` (unit-tested in `tools/translate-query-test.js`, run by `tools/run-unit-tests.sh`):
+- `TRANSLATE_LANGUAGES`: `[code, English name, ...other names]` for: Arabic `ar`, Bengali `bn`, Chinese `zh-CN` (also
+  `Simplified Chinese`, `中文`), Traditional Chinese `zh-TW`, Czech `cs`, Danish `da`, Dutch `nl` (`Nederlands`), English `en`,
+  Finnish `fi`, French `fr` (`Français`, `Francais`), German `de` (`Deutsch`), Greek `el`, Hebrew `iw`, Hindi `hi`, Hungarian
+  `hu`, Indonesian `id`, Italian `it` (`Italiano`), Japanese `ja` (`日本語`), Korean `ko`, Norwegian `no`, Persian `fa`, Polish
+  `pl`, Portuguese `pt` (`Português`, `Portugues`), Romanian `ro`, Russian `ru`, Spanish `es` (`Español`, `Espanol`), Swedish `sv`,
+  Thai `th`, Turkish `tr`, Ukrainian `uk`, Vietnamese `vi`. Names match case-insensitively.
+- `parseTranslateQuery(query, {fallbackTarget})` → `{text, target: {code, name}}` or `null`. Accepts, after trimming and collapsing
+  spaces, `translate <text> to <language>`, `translate <text> into <language>` and `translate <text>` (target `fallbackTarget`).
+  `<text>` may be quoted with `"…"`, `“…”` or `'…'`; quotes are removed. `<language>` must be in the list, else the query is not a
+  translate query (`translate x to mars` → `null`). Empty text → `null`. Text longer than 500 characters → `null`.
+  `translate` alone or `translate to spanish` → `null`.
+- `uiTranslateTarget(languageNames = GLib.get_language_names())`: the first system language whose base code is in the list,
+  else English.
+- `googleTranslateUrl(text, target, source = 'auto')` →
+  `https://translate.google.com/?sl=<source>&tl=<target>&text=<encodeURIComponent(text)>&op=translate`.
+- `translateRequest(text, targetName)` → `{system, input, schema}` for `complete()` in `lib/localModel.js`. System:
+  `Translate the user's text into <targetName>. Reply with JSON only: {"translation": the translation, "source": the English name of the text's language}. Keep names, numbers and formatting. Never add notes.`
+  Schema: object with required string `translation` and string `source`.
+- `cleanTranslation(result)` → `{translation, source}` or `null`: trims, drops wrapping quotes, rejects empty answers and
+  answers over 2000 characters; `source` is mapped to a list name or `null`.
+
+**Key** `drawer-translate` (b, default true), row `Translate in search`, subtitle
+`Translates "translate … to …" with your local model, or opens Google Translate`, in Settings › App drawer after
+`Dictionary in search`.
+
+**In the drawer**, when the key is on and the query parses, results gain one translate item first, above the dictionary card and
+Web Search (same section spacing as the dictionary card):
+
+- **Card (local model ready).** When `loopbackModelReady(settings)`: wait 300 ms after the last keystroke, then ask the loopback
+  model with `complete()` (`seconds` 10, loopback only: never a remote server), cancelled on the next query change, on close and
+  in `disable()`. Model choice as in `features/glintActions.js` (`findServer` loopback only, `listModels`, `pickModel`).
+  While waiting, the card shows `Translating…` in the headline place, with the target line. The finished card has the
+  dictionary card's shape (`features/drawerDictionary.js` `DrawerDictionaryCard`): translate icon in the icon circle
+  (`andromeda-translate-symbolic`, new 16 px symbolic in `icons/`, drawn for Andromeda), the translation as headline (wraps, at
+  most 6 lines, then ellipsized), under it `<Source> → <Target>` (`Translation` alone when the source is unknown), then the
+  original text as the accent subheading, a `Copy` button (copies the translation; same behavior as the dictionary card's Copy),
+  an outlined `Open in Google Translate` button (opens `googleTranslateUrl` and closes the drawer), and the footer
+  `Your local model · on this computer`.
+- **Row (no local model, or the model failed or timed out).** A section titled `Translate` with one row: translate icon,
+  title `Translate “<text>” to <Target>` (text ellipsized at 40 characters), subtitle `Opens Google Translate in your browser`, an
+  open-arrow icon at the end. Activating it opens `googleTranslateUrl(text, target)` and closes the drawer. When no local model is
+  set up at all (not after a failure), a small centered note under the drawer's results:
+  `Set up a local model in Settings to see translations here`.
+- Nothing is sent anywhere while typing: the model is loopback only and the Google row only opens on activation.
+- Keyboard: the translate item takes part in arrow-key and Enter navigation like the dictionary card and rows. Enter on a query
+  whose first item is the card copies the translation (as the dictionary card's default action does).
+
+## C. Recognizing the spoken language at the drawer mic
+
+**Key** `rambler-detect-language` (b, default false). Settings › Dictation row under Language:
+title `Recognize other languages in search`, subtitle
+`The mic in the app drawer hears any Dictation language. Downloads a larger model (about 830 MB)`; insensitive while Dictation is
+off, like Language. The intro's step 3 gets the same switch as a row, subtitle
+`For translating: any Dictation language. Downloads a larger model (about 830 MB)`.
+
+**When on:** the multilingual model (`whisper-large-v3-turbo-int8-ov`) is downloaded if missing (progress in Settings' status row as
+today). Dictation started **from the drawer** (its mic or the shortcut while the drawer is open) transcribes with that model
+without a forced language; the helper returns the detected language with the text (`ASRDecodedResults.languages`, openvino_genai
+2026.5 in the Dictation venv). Cleanup uses the detected language's rules when Dictation has them, else none. Dictation anywhere
+else keeps the chosen language and model. With a non-English Dictation language the larger model is already there, so the switch
+only turns detection on. Idle stop and memory limits follow the multilingual model's (`lib/ramblerHelper.js` `helperOptions`).
+
+**In the drawer:** when the detected language is not the UI language (`uiTranslateTarget`) and is in `TRANSLATE_LANGUAGES`, the
+dictated text goes into the box as usual and the translate item shows without typing `translate`: target = UI language, source =
+the detected language, plus a chip `Heard <Language>` above the original text in the card (row: title
+`Translate “<text>” to <Target>`, as in B). Typing over the text drops it back to normal search. When the detected language is the
+UI language, nothing extra shows. Typed text is never language-detected.
+
+## D. Dictation is Beta
+
+Every user-facing `Experimental` that refers to Dictation becomes `Beta`: setup's Dictation release tag (`setup/setupDialog.js`),
+Settings' Dictation group text (`Beta. Speech is turned into text on this device.`), the Dictation tip's tag and body in `tips/`
+(`It's in Beta and off until you turn it on in Settings.`), README's feature table and FAQ if they say it. The add-on page's
+Experimental tag and its footnote stay (they are about add-ons).
+
+## Probe steps
+
+Add to `tools/probe/coverage.json` with the files they cover:
+- `drawerMic`: empty box shows the mic and no ✕; typing shows ✕ and hides the mic; with a fake Dictation field session (the
+  probe's existing dictation fixture), clicking the mic starts it, the drawer stays open while the pill holds its grab, inserted
+  text lands in the box and changes results, Esc cancels and leaves the drawer open with focus in the entry. With Dictation off,
+  clicking the mic closes the drawer and opens the intro.
+- `dictationIntro`: steps 1-3 with a stubbed model status (installing 45 → ready), No thanks writes nothing, Turn on writes the
+  keys, Done reopens the drawer with focus in the box. Screenshots light + dark in `PROBE_MODE=shots`.
+- `drawerTranslate`: `translate good morning to spanish` with a stubbed loopback model → card with translation and Copy; with the
+  model unavailable → the Google row; `translate x to mars` → neither.
+- `drawerMicDetect` (part C): a stubbed helper result `{text: 'buenos días', language: 'es'}` shows the translate item with
+  `Heard Spanish`; `language: 'en'` shows none.
+
+Every step at scale 1, 1.667 and 2 and with Large Text: the mic and ✕ never overlap the text, the intro card's text never clips
+(sizes from labels), translate headline wraps.
+
+## Known limits
+
+- The Googlebook's mic opens Google voice search; Andromeda's only dictates. There is no Lens button.
+- Translation quality is the local model's. Without one, the drawer only offers Google Translate in the browser.
+- Detection needs the 830 MB model and is drawer-only; a mixed sentence ("translate *buenos días* to English") is heard as one
+  language.
+- With English as the Dictation language, the first drawer dictation after other dictation loads the larger model (a few seconds
+  more); the helper never keeps both models in memory.
+- Like every drawer search, a translate query also goes to the GNOME search providers that are on (as typed text always has).
+- Holding the mouse on the Google Translate row while changing the query with the keyboard can open the old text on release.
+- A quoted target that is not a language (`translate "go to school" into "Mars"`) is read as part of the text.
+- Tapping the drawer mic while the multilingual model downloads (detection on) can shorten the idle stop of a warm English helper
+  once, so the next ordinary dictation reloads its model.

@@ -523,6 +523,18 @@
       <default>true</default>
       <summary>Show offline dictionary definitions in app drawer search</summary>
     </key>
+    <key name="drawer-calculator" type="b">
+      <default>true</default>
+      <summary>Answer math and unit conversions in app drawer search</summary>
+    </key>
+    <key name="drawer-search-personal" type="b">
+      <default>true</default>
+      <summary>Show clipboard history, notes and recent downloads in app drawer search</summary>
+    </key>
+    <key name="drawer-translate" type="b">
+      <default>true</default>
+      <summary>Translate in app drawer search</summary>
+    </key>
     <key name="taskbar-enabled" type="b">
       <default>true</default>
       <summary>No longer used: the taskbar is always on</summary>
@@ -671,6 +683,10 @@
         <choice value="ja"/><choice value="zh-hans"/><choice value="zh-hant"/>
       </choices>
       <summary>Dictation language</summary>
+    </key>
+    <key name="rambler-detect-language" type="b">
+      <default>false</default>
+      <summary>Recognize other languages in app drawer search</summary>
     </key>
     <key name="rambler-shortcut" type="as">
       <default>['&lt;Super&gt;d']</default>

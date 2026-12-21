@@ -7,18 +7,20 @@ die() {
 }
 
 usage() {
-    die 'Usage: tools/release-stable.sh [--dry-run] [--yes] [--quiet] [--version-name <name>] "<version-name>: <summary>"'
+    die 'Usage: tools/release-stable.sh [--dry-run] [--yes] [--quiet [--add-items]] [--version-name <name>] "<version-name>: <summary>"'
 }
 
 dry_run=false
 yes=false
 version_name=
 quiet=false
+add_items=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) dry_run=true ;;
         --yes) yes=true ;;
         --quiet) quiet=true ;;
+        --add-items) add_items=true ;;
         --version-name)
             [[ $# -ge 2 && -n $2 && $2 != nightly-* ]] || die 'A public --version-name must not start with nightly-.'
             [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9\ .+-]*$ ]] || die 'A public --version-name uses only letters, digits, spaces and . + -'
@@ -32,6 +34,8 @@ done
 [[ $# -eq 1 && -n $1 ]] || usage
 # --quiet ships a fix under the public build's current name (spec 122 Rev 8).
 ! $quiet || [[ -n $version_name ]] || die 'A --quiet release needs the current --version-name.'
+# --add-items puts Dev's newest What's New items at the top of public's newest entry (spec 122 Rev 9).
+! $add_items || $quiet || die '--add-items only goes with --quiet.'
 message=$1
 
 export GIT_TERMINAL_PROMPT=0
@@ -94,8 +98,13 @@ for path in metadata.json lib/whatsNew.js; do
         git cat-file -e "$parent:$path" 2>/dev/null || die "Public stable has no $path to keep."
         source=$parent rename_from= rename_to=
     fi
-    blob=$(git show "$source:$path" | python3 -c '
-import re, runpy, sys
+    dev_catalog=
+    if $add_items && [[ $path == lib/whatsNew.js ]]; then
+        dev_catalog=$(git show "$head:$path" 2>/dev/null) && [[ -n $dev_catalog ]] ||
+            die "--add-items needs Dev's $path."
+    fi
+    blob=$(git show "$source:$path" | DEV_CATALOG=$dev_catalog python3 -c '
+import os, re, runpy, sys
 dev, public, path, keep, helper = sys.argv[1:]
 text = sys.stdin.read()
 if path == "metadata.json":
@@ -112,6 +121,16 @@ else:
     if catalog is None:
         sys.exit(f"Could not read the release catalog in {path}")
     entries = re.findall(r"^    \{\n.*?^    \},\n", catalog[2], re.MULTILINE | re.DOTALL)
+    if os.environ.get("DEV_CATALOG"):
+        items = r"^        items: \[\n(.*?)^        \],\n"
+        newest = re.search(r"^    \{\n.*?^    \},\n", os.environ["DEV_CATALOG"], re.MULTILINE | re.DOTALL)
+        added = newest and re.search(items, newest[0], re.MULTILINE | re.DOTALL)
+        if not added or not entries or not re.search(items, entries[0], re.MULTILINE | re.DOTALL):
+            sys.exit(f"--add-items needs items in the newest entry of both catalogs in {path}")
+        # A retried release must not add the same items twice: skip any item the public entry already has.
+        new = [item for item in re.findall(r"^            \{\n.*?^            \},\n", added[1], re.MULTILINE | re.DOTALL)
+               if item not in entries[0]]
+        entries[0] = re.sub(r"^        items: \[\n", lambda m: m[0] + "".join(new), entries[0], count=1, flags=re.MULTILINE)
     kept = entries[:int(keep)]
     text = catalog[1] + "".join(kept) + catalog[3]
     # The update worker reads the catalog with its own parser; a count it disagrees with would publish the wrong list.

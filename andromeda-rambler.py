@@ -39,6 +39,8 @@ LEVEL_INTERVAL = 0.1
 MIC_TIMEOUT = 2
 INSTALL_TERM_TIMEOUT = 1
 FRAME_SIZE = struct.Struct('<I')
+# The top bit of a load or PCM frame requests multilingual decoding for this capture.
+DETECT_FRAME = 1 << 31
 ENGINE = 'ov-genai'
 DEFAULT_LANGUAGE = 'en'
 LANGUAGES = ('en', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'ja', 'zh-hans', 'zh-hant')
@@ -198,11 +200,16 @@ def load_model(factory, directory, device, language=DEFAULT_LANGUAGE):
         emit('loading', device=device)
         pipeline = factory(str(directory), device, CACHE_DIR=str(cache))
 
-    options = generate_options(language)
-
-    def transcribe(pcm):
+    def transcribe(pcm, detect=False):
         audio = [sample / 32768 for sample in pcm_samples(pcm)]
-        return ' '.join(pipeline.generate(audio, **options).texts).strip()
+        options = {'task': 'transcribe'} if detect else generate_options(language)
+        result = pipeline.generate(audio, **options)
+        raw = ' '.join(result.texts).strip()
+        if not detect:
+            return raw, language
+        token = result.languages[0] if result.languages else ''
+        code = token.removeprefix('<|').removesuffix('|>')
+        return raw, 'zh-hans' if code == 'zh' else code
 
     return transcribe, device
 
@@ -211,7 +218,7 @@ def speech_worker(language=DEFAULT_LANGUAGE):
     sys.modules['openvino_telemetry'] = None
     from openvino_genai import WhisperPipeline
 
-    directory = model_path(language)
+    directory = None
     device = openvino_device(language)
     emit('ready', engine=ENGINE, device=device)
     transcribe = None
@@ -221,16 +228,24 @@ def speech_worker(language=DEFAULT_LANGUAGE):
         if len(header) != FRAME_SIZE.size:
             return
         size, = FRAME_SIZE.unpack(header)
+        detect = bool(size & DETECT_FRAME)
+        size &= ~DETECT_FRAME
         if size > CAPTURE_BYTES:
             return
         if not size:
             try:
+                selected = 'auto' if detect else language
+                path = model_path(selected)
+                if directory != path:
+                    # Release the previous pipeline before constructing the other one.
+                    transcribe = None
+                    directory = path
                 if transcribe is None:
                     # Loading can outlast the hold and its lock.
                     with shared_download_lock(directory):
                         if not model_available(directory):
                             raise Failure('no-model')
-                        transcribe, device = load_model(WhisperPipeline, directory, openvino_device(language), language)
+                        transcribe, device = load_model(WhisperPipeline, directory, openvino_device(selected), language)
                     prune_cache(cache_root())
                 emit('loaded', device=device)
             except Failure as error:
@@ -243,10 +258,11 @@ def speech_worker(language=DEFAULT_LANGUAGE):
             return
         try:
             started = time.monotonic()
-            raw = transcribe(pcm)
-            text = clean(raw, language)
+            raw, spoken = transcribe(pcm, detect)
+            text = clean(raw, spoken) if spoken in LANGUAGES else raw
             emit('result', raw=raw, text=text, audio_ms=audio_ms(pcm),
-                 engine_ms=round((time.monotonic() - started) * 1000), device=device)
+                 engine_ms=round((time.monotonic() - started) * 1000), device=device,
+                 **({'language': spoken} if detect else {}))
         except Exception:
             emit('error', code='transcription-failed')
         finally:
@@ -625,8 +641,10 @@ class LiveSpeech:
 
 
 class Rambler:
-    def __init__(self, language=DEFAULT_LANGUAGE):
+    def __init__(self, language=DEFAULT_LANGUAGE, prepare_turbo=False):
         self.language = language
+        self.prepare_turbo = prepare_turbo and language == DEFAULT_LANGUAGE
+        self.detect = False
         self.loop = asyncio.get_running_loop()
         self.children = set()
         self.tasks = set()
@@ -673,9 +691,11 @@ class Rambler:
         self.loop.create_task(reap())
         return process
 
-    async def _worker(self, role, **options):
+    async def _worker(self, role, turbo=False, **options):
+        if role == 'speech':
+            turbo = self.prepare_turbo or self.detect
         command = [str(venv_python()), '-E', '-s', '-B', str(Path(__file__).resolve()),
-                   '--language', self.language, '--worker', role]
+                   *(['--prepare-turbo'] if turbo else []), '--language', self.language, '--worker', role]
         # OpenBLAS reserves memory for every CPU thread. With many threads that alone passes the worker's limit.
         options.setdefault('env', os.environ | {'OPENBLAS_NUM_THREADS': '1'})
         return await self._spawn(command, **options)
@@ -741,7 +761,13 @@ class Rambler:
     def _schedule_idle(self):
         if self.idle is not None:
             self.idle.cancel()
-        self.idle = self.loop.call_later(idle_seconds(self.language), self._drop_engine)
+        self.idle = self.loop.call_later(idle_seconds(self._model_language()), self._drop_engine)
+
+    def _model_language(self):
+        return 'auto' if self.detect else self.language
+
+    def _models(self):
+        return (self.language, 'auto') if self.prepare_turbo else (self.language,)
 
     def _check_prepare(self, **fields):
         if self.prepare_task is not None and not self.prepare_task.done():
@@ -752,10 +778,12 @@ class Rambler:
     async def _status(self):
         self.status_waiters += 1
         try:
-            path = model_path(self.language)
-            with shared_download_lock(path):
+            with ExitStack() as locks:
+                paths = [model_path(language) for language in self._models()]
+                for path in paths:
+                    locks.enter_context(shared_download_lock(path))
                 info = await self._engine_info()
-                if not model_available(path):
+                if not all(model_available(path) for path in paths):
                     raise Failure('no-model')
                 emit(**info)
         except Failure as error:
@@ -849,8 +877,11 @@ class Rambler:
     async def _prepare_model(self, lock, engine_fd, path):
         self._prepare_progress(lock, 'model', 0.0)
         if not model_available(path):
-            self._drop_engine()
-            process = await self._worker('model', stdin=asyncio.subprocess.DEVNULL, pass_fds=(lock, engine_fd))
+            optional = path != model_path(self.language)
+            if not optional:
+                self._drop_engine()
+            process = await self._worker('model', turbo=optional,
+                                         stdin=asyncio.subprocess.DEVNULL, pass_fds=(lock, engine_fd))
             try:
                 while line := await process.stdout.readline():
                     event = json.loads(line)
@@ -864,22 +895,25 @@ class Rambler:
                 await process.communicate()
 
     async def _prepare(self):
-        path = model_path(self.language)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with os.fdopen(os.open(download_lock(path), os.O_CREAT | os.O_RDWR, 0o600), 'rb+') as lock:
-                fd = lock.fileno()
-                await acquire_lock(fd)
-                self._prepare_progress(fd, 'engine', 0.0)
-                with os.fdopen(os.open(engine_lock(), os.O_CREAT | os.O_RDWR, 0o600), 'rb+') as shared_engine:
+            # Release English before waiting for turbo. Always take the model lock before the engine lock.
+            for language in self._models():
+                path = model_path(language)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with (os.fdopen(os.open(download_lock(path), os.O_CREAT | os.O_RDWR, 0o600), 'rb+') as lock,
+                      os.fdopen(os.open(engine_lock(), os.O_CREAT | os.O_RDWR, 0o600), 'rb+') as shared_engine):
+                    fd = lock.fileno()
                     engine_fd = shared_engine.fileno()
+                    await acquire_lock(fd)
+                    if language == self.language:
+                        self._prepare_progress(fd, 'engine', 0.0)
                     await acquire_lock(engine_fd)
-                    await self._install_engine(fd, engine_fd)
-                    self._prepare_progress(fd, 'engine', 1.0)
+                    if language == self.language:
+                        await self._install_engine(fd, engine_fd)
+                        self._prepare_progress(fd, 'engine', 1.0)
                     await self._prepare_model(fd, engine_fd, path)
                     self._prepare_progress(fd, 'model', 1.0)
-                info = await self._engine_info()
-            emit(**info)
+            await self._status()
         except Failure as error:
             emit_failure(error)
         except Exception:
@@ -899,7 +933,7 @@ class Rambler:
             process = self.engine
             # The pipe can close before drain sees a load announcement already on stdout.
             with suppress(ConnectionError):
-                process.stdin.write(FRAME_SIZE.pack(len(pcm)))
+                process.stdin.write(FRAME_SIZE.pack(len(pcm) | (DETECT_FRAME if self.detect else 0)))
                 process.stdin.write(pcm)
                 await process.stdin.drain()
             device = None
@@ -910,7 +944,7 @@ class Rambler:
                 if pcm:
                     raise
                 self._disconnect_engine()
-                if retry or self.language != DEFAULT_LANGUAGE or device != 'NPU':
+                if retry or self._model_language() != DEFAULT_LANGUAGE or device != 'NPU':
                     raise Failure('model-load-failed') from None
                 cpu_fallback().touch()
                 await self._engine_info()
@@ -922,7 +956,7 @@ class Rambler:
     async def _load(self):
         # Keep setup out between the crashed worker releasing its lock and the CPU retry.
         async with self.frame_lock:
-            with shared_download_lock(model_path(self.language)):
+            with shared_download_lock(model_path(self._model_language())):
                 return await self._frame(b'')
 
     def _loading(self):
@@ -987,16 +1021,20 @@ class Rambler:
                 self.transcribing = False
                 self._schedule_idle()
 
-    def start(self, session_id, words=False, finish=False):
-        if self.session is not None or self._check_prepare(id=session_id):
+    def start(self, session_id, words=False, finish=False, detect=False):
+        # English can record while turbo downloads. Detection must wait for turbo.
+        if self.session is not None or (self.stage == 'engine' and self._check_prepare(id=session_id)):
             return
-        path = model_path(self.language)
+        path = model_path('auto' if detect else self.language)
         release = self.loop.create_future()
         live = LiveSpeech(self, session_id, words, finish) if words or finish else None
         with ExitStack() as resources:
             try:
                 resources.enter_context(shared_download_lock(path))
                 if not model_available(path):
+                    # On first setup the English download can still be ahead of turbo.
+                    if detect and self._check_prepare(id=session_id):
+                        return
                     raise Failure('no-model')
                 try:
                     if live is None:
@@ -1015,6 +1053,9 @@ class Rambler:
         if self.idle is not None:
             self.idle.cancel()
             self.idle = None
+        if path != model_path(self._model_language()):
+            self.loading = None
+        self.detect = detect
         self.session_id = session_id
         self.release = release
         self.live = live
@@ -1095,7 +1136,7 @@ class FakeRambler:
         if remaining > 1:
             self.meter = self.loop.call_later(LEVEL_INTERVAL, self._level, remaining - 1)
 
-    def start(self, session_id, words=False, finish=False):
+    def start(self, session_id, words=False, finish=False, detect=False):
         if self.session_id is not None:
             return
         self.session_id = session_id
@@ -1162,7 +1203,7 @@ def dispatch(helper, line):
         if cmd in CAPTURE_COMMANDS:
             keys = {'cmd', 'id'}
             if cmd == 'start':
-                options = {key: request[key] for key in ('words', 'finish') if key in request}
+                options = {key: request[key] for key in ('words', 'finish', 'detect') if key in request}
                 if any(type(value) is not bool for value in options.values()):
                     raise ValueError
                 keys.update(options)
@@ -1179,13 +1220,13 @@ def dispatch(helper, line):
     getattr(helper, cmd.replace('-', '_'))(*args, **options)
 
 
-async def serve(language=DEFAULT_LANGUAGE):
+async def serve(language=DEFAULT_LANGUAGE, prepare_turbo=False):
     loop = asyncio.get_running_loop()
     done = loop.create_future()
     fake = os.environ.get('ANDROMEDA_RAMBLER_FAKE')
     if fake is None:
         prune_cache(cache_root())
-    helper = Rambler(language) if fake is None else FakeRambler(fake, language)
+    helper = Rambler(language, prepare_turbo) if fake is None else FakeRambler(fake, language)
     fd = sys.stdin.fileno()
     pending = bytearray()
 
@@ -1227,7 +1268,7 @@ async def serve(language=DEFAULT_LANGUAGE):
         await helper.close()
 
 
-def worker_main(role, language=DEFAULT_LANGUAGE):
+def worker_main(role, language=DEFAULT_LANGUAGE, prepare_turbo=False):
     # Keep native diagnostics or exceptions out of both protocol streams.
     protocol = os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8')
     with open(os.devnull, 'w') as sink:
@@ -1241,11 +1282,11 @@ def worker_main(role, language=DEFAULT_LANGUAGE):
     emit = reply
     try:
         if role == 'speech':
-            limit = (1200 if language == DEFAULT_LANGUAGE else 2600) * 1024 ** 2
+            limit = (2600 if prepare_turbo or language != DEFAULT_LANGUAGE else 1200) * 1024 ** 2
             resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
             speech_worker(language)
         else:
-            download_model(language)
+            download_model('auto' if prepare_turbo else language)
     except Failure as error:
         emit_failure(error)
     except Exception:
@@ -1255,6 +1296,7 @@ def worker_main(role, language=DEFAULT_LANGUAGE):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--language', choices=LANGUAGES, default=DEFAULT_LANGUAGE)
+    parser.add_argument('--prepare-turbo', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--worker', choices=('speech', 'model'), help=argparse.SUPPRESS)
     parser.add_argument('--remove-model', action='store_true')
     args = parser.parse_args()
@@ -1264,9 +1306,9 @@ def main():
         except OSError as error:
             sys.exit(f'Could not remove the speech model: {error.strerror}')
     elif args.worker:
-        worker_main(args.worker, args.language)
+        worker_main(args.worker, args.language, args.prepare_turbo)
     else:
-        asyncio.run(serve(args.language))
+        asyncio.run(serve(args.language, args.prepare_turbo))
 
 
 if __name__ == '__main__':

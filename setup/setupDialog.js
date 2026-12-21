@@ -56,7 +56,7 @@ const OPT_PAGES = {
         note: 'What you type is sent to your search engine. Apps and files are always searched on this computer.',
     },
     dictation: {
-        title: 'Dictation', icon: 'andromeda-microphone-symbolic', releaseTag: 'Experimental',
+        title: 'Dictation', icon: 'andromeda-microphone-symbolic', releaseTag: 'Beta',
         body: "Talk instead of typing. Hold Super+D, or pick Dictate in Drop-in, and clean text is typed where you're typing.",
         note: 'Speech is turned into text on this computer and never sent anywhere. Turning it on downloads the speech engine and its English model, about 600 MB.',
     },
@@ -460,21 +460,9 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._phoneOwners = {};
         this._shellSettings = new Gio.Settings({schema_id: 'org.gnome.shell'});
         this._packaged = GLib.file_test(GLib.build_filenamev([gate.path, 'paths.json']), GLib.FileTest.IS_REGULAR);
-        this.buttonLayout.hide();
-        this.contentLayout.can_focus = true;
-        this.contentLayout.add_accessible_state(Atk.StateType.HORIZONTAL);
-        this.buttonLayout.add_accessible_state(Atk.StateType.HORIZONTAL);
-        const card = this._card = this.dialogLayout._dialog;
         this._surfacePreviews = new Map();
-        card.add_accessible_state(Atk.StateType.HORIZONTAL);
-        card.set_offscreen_redirect(Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
-        this._stack = new St.Widget({style_class: 'andromeda-setup-stack', clip_to_allocation: true,
-            y_expand: true, layout_manager: new SetupCardLayout()});
-        this._stack.add_accessible_state(Atk.StateType.HORIZONTAL);
-        card.remove_child(this.contentLayout);
-        this._stack.add_child(this.contentLayout);
-        card.add_child(this._stack);
-        this._monitorConstraint.workArea = true;
+        this._card = this.dialogLayout._dialog;
+        this._stack = setupCardStack(this);
         this._theme = St.ThemeContext.get_for_stage(global.stage);
         this._shellStyle = St.Settings.get();
         const syncMotion = () => this._illustration?.setAnimationsEnabled(this._animationsEnabled());
@@ -520,13 +508,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._syncSurfacePreviews();
         const area = Main.layoutManager.primaryMonitor
             ? Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex) : global.stage;
-        const scale = this._theme.scale_factor;
-        const node = this._card.get_theme_node();
-        const width = Math.max(1, Math.min(720, Math.floor((area.width - node.get_horizontal_padding()) / scale) - 96));
-        this._card.set_style(`width: ${width}px; min-width: ${width}px; max-width: ${width}px;`);
-        this._stack.layout_manager.heightLimit = Math.max(0, Math.floor(area.height - 96 * scale - node.get_vertical_padding()));
-        this._stack.queue_relayout();
-        this._showIllustration = area.width >= 816 * scale;
+        this._showIllustration = sizeSetupCard(this._card, this._stack, area, this._theme.scale_factor);
         if (this._illustrationColumn) {
             this._illustrationColumn.visible = this._showIllustration;
             if (this._illustration.mapped)
@@ -1715,3 +1697,33 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._actions(['Later', () => this._later()], ['Try again', () => this._showPage('ready')]);
     }
 });
+
+export {column, label, SetupIllustration, SetupRowLayout, SquiggleMeter};
+export const DICTATION_PAGE = OPT_PAGES.dictation;
+
+export function setupCardStack(dialog) {
+    dialog.buttonLayout.hide();
+    dialog.contentLayout.can_focus = true;
+    dialog.contentLayout.add_accessible_state(Atk.StateType.HORIZONTAL);
+    dialog.buttonLayout.add_accessible_state(Atk.StateType.HORIZONTAL);
+    const card = dialog.dialogLayout._dialog;
+    card.add_accessible_state(Atk.StateType.HORIZONTAL);
+    card.set_offscreen_redirect(Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
+    const stack = new St.Widget({style_class: 'andromeda-setup-stack', clip_to_allocation: true,
+        y_expand: true, layout_manager: new SetupCardLayout()});
+    stack.add_accessible_state(Atk.StateType.HORIZONTAL);
+    card.remove_child(dialog.contentLayout);
+    stack.add_child(dialog.contentLayout);
+    card.add_child(stack);
+    dialog._monitorConstraint.workArea = true;
+    return stack;
+}
+
+export function sizeSetupCard(card, stack, area, scale) {
+    const node = card.get_theme_node();
+    const width = Math.max(1, Math.min(720, Math.floor((area.width - node.get_horizontal_padding()) / scale) - 96));
+    card.set_style(`width: ${width}px; min-width: ${width}px; max-width: ${width}px;`);
+    stack.layout_manager.heightLimit = Math.max(0, Math.floor(area.height - 96 * scale - node.get_vertical_padding()));
+    stack.queue_relayout();
+    return area.width >= 816 * scale;
+}

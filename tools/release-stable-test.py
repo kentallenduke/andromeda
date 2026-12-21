@@ -235,6 +235,40 @@ class ReleaseStableTest(unittest.TestCase):
         self.assertNotIn('nightly-12202026-2', published)
         self.assertIn("nightly-12222026", self.git("show", "HEAD:lib/whatsNew.js"))
 
+    def test_quiet_add_items_puts_dev_items_first_in_the_public_entry(self):
+        self._publish_public_beta()
+        item = lambda title: f"            {{\n                title: '{title}',\n            }},\n"
+        entry = lambda name, *titles: (f"    {{\n        version: '{name}',\n        items: [\n" + "".join(map(item, titles)) +
+                                       "        ],\n    },\n")
+        public = "export const RELEASES = [\n" + entry('Public Beta 1', 'Old one') + entry('nightly-12202026-4', 'Older') + "];\n"
+        (self.checkout / "lib" / "whatsNew.js").write_text(public)
+        (self.checkout / "metadata.json").write_text('{\n  "version": 63,\n  "version-name": "Public Beta 1"\n}\n')
+        self.git("commit", "-qam", "Public items")
+        beta = self.git("commit-tree", "HEAD^{tree}", "-p", self.tip(), "-m", "Public Beta 1 items")
+        self.git("--git-dir", self.public, "fetch", "-q", self.checkout, f"+{beta}:refs/heads/stable")
+        (self.checkout / "lib" / "whatsNew.js").write_text(
+            "export const RELEASES = [\n" + entry('nightly-12222026', 'New A', 'New B') + entry('nightly-12212026', 'Dev only') + "];\n")
+        (self.checkout / "metadata.json").write_text('{\n  "version": 64,\n  "version-name": "nightly-12222026"\n}\n')
+        self.git("commit", "-qam", "Version 64 items")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
+        self.release("--yes", "--quiet", "--add-items", "--version-name", "Public Beta 1")
+        whats_new = self.git("show", f"{self.tip()}:lib/whatsNew.js", cwd=self.public)
+        self.assertLess(whats_new.index("New A"), whats_new.index("New B"))
+        self.assertLess(whats_new.index("New B"), whats_new.index("Old one"))
+        self.assertLess(whats_new.index("Old one"), whats_new.index("nightly-12202026-4"))
+        self.assertNotIn("Dev only", whats_new)
+        self.assertNotIn("nightly-12222026", whats_new)
+        self.assertEqual(whats_new.count("version: "), 2)
+        before = self.tip()
+        result = self.release("--yes", "--quiet", "--add-items", "--version-name", "Public Beta 1", check=False)
+        self.assertIn("already has this tree", result.stdout + result.stderr)
+        self.assertEqual(self.tip(), before)
+
+    def test_add_items_needs_quiet(self):
+        self._publish_public_beta()
+        result = self.release("--yes", "--add-items", "--version-name", "Public Beta 1", check=False)
+        self.assertIn("--add-items only goes with --quiet", result.stderr)
+
     def test_quiet_refuses_a_new_public_name(self):
         self._publish_public_beta()
         before = self.tip()
