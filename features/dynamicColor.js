@@ -3,6 +3,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
 import {setDynamicShell, setShellVariant, stockStyleVariant, wantsLightShell} from '../lib/shellStyle.js';
@@ -12,6 +13,7 @@ import {buildScheme as createScheme, greeterPaletteData, knownScheme, GOOGLE_BLU
 import {exportGreeterBlur, LiveGreeterExport} from '../lib/greeterExport.js';
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
 import {watchStockSlideshow, unwatchStockSlideshow, isStockWallpaperUri} from '../lib/wallpaperSlides.js';
+import {ColorApplyHold} from '../lib/colorApplyHold.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
 import {hueDiff, quantizePixbuf, seedColors} from '../lib/widgets/imagePalette.js';
 import {pixbufFromImage, samplePixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
@@ -24,6 +26,8 @@ import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
 import {syncAppColorIcons} from '../lib/appColorIcons.js';
 import {rescanAppIconTheme} from '../lib/shellIconTheme.js';
 import {WINDOW_FILE, WINDOW_GLYPH_FILES, gtk4WindowCss, gtk3WindowCss, windowGlyphSvg} from '../lib/appWindowShape.js';
+import {PREVIEW_CSS_FILE, PREVIEW_STATUS_FILE, PREVIEW_TASKBAR_FILE, MAX_PREVIEW_APPS, MAX_PREVIEW_ICON_BYTES,
+    iconMime, previewCss, statusSvg, taskbarSvg, taskbarWidth} from '../lib/wallpaperPreview.js';
 import {browserTheme, publishBrowserTheme} from '../lib/browserTheme.js';
 import {buttonSide} from '../lib/buttonLayout.js';
 import {holdReducedMotion, releaseReducedMotion} from '../lib/reducedMotionHold.js';
@@ -63,10 +67,10 @@ const SHELL_SETTINGS = [
 const GENERATOR_FILES = [
     'features/dynamicColor.js', 'lib/accentPortal.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js',
     'lib/appColorIcons.js', 'lib/appColors.js',
-    'lib/appWindowShape.js', 'lib/browserTheme.js', 'lib/buttonLayout.js', 'lib/dconfStored.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/motionJournal.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
+    'lib/appWindowShape.js', 'lib/browserTheme.js', 'lib/buttonLayout.js', 'lib/colorApplyHold.js', 'lib/dconfStored.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/motionJournal.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/ownedFiles.js', 'lib/retiredWallpapers.js', 'lib/sessionMode.js', 'lib/shellStyle.js',
-    'lib/wallpaper.js', 'lib/wallpaperSlides.js',
+    'lib/wallpaper.js', 'lib/wallpaperPreview.js', 'lib/wallpaperSlides.js',
     'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePalette.js', 'lib/widgets/imagePixbuf.js',
     'lib/widgets/imageSizing.js',
     ...[
@@ -3049,6 +3053,9 @@ export class DynamicColorFeature {
         this._shellReload = null;
         this._setThemePatch = null;
         this._collectCancel = null;
+        this._favorites = null;
+        this._previewUpdate = null;
+        this._colorApplyHold = null;
     }
 
     enable() {
@@ -3068,6 +3075,8 @@ export class DynamicColorFeature {
             this._background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
             this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
             this._wmPreferences = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+            this._favorites = AppFavorites.getAppFavorites();
+            this._favorites.connectObject('changed', () => this._queueWallpaperPreview(), this);
             if (isUserSession(Main.sessionMode)) {
                 this._repairAppMotion();
                 this._prepareReloadIconTheme();
@@ -3107,22 +3116,30 @@ export class DynamicColorFeature {
             this._extract();
         this._queueApply();
         if (!this._greeter) {
-            const extract = () => this._extract();
+            const extract = () => this._extractPickedWallpaper();
             this._background.connectObject('changed::picture-uri', extract,
                 'changed::picture-uri-dark', extract, 'changed::picture-options', extract,
                 'changed::primary-color', extract, this);
             watchStockSlideshow(this, () => {
                 if (isStockWallpaperUri(this._wallpaperUri()))
-                    this._extract();
+                    this._extract(true);
             });
             this._loginManager = LoginManager.getLoginManager();
             this._loginManager.connectObject('prepare-for-sleep', (_manager, suspending) => {
                 if (!suspending && this._slideSource)
-                    this._extract();
+                    this._extract(true);
             }, this);
+            const shield = Main.screenShield;
+            if (shield) {
+                const shieldChanged = () => {
+                    if (this._colorApplyHold)
+                        this._colorApplyHold.shieldChanged(shield);
+                };
+                shield.connectObject('locked-changed', shieldChanged, 'active-changed', shieldChanged, this);
+            }
             this._interface.connectObject('changed::color-scheme', () => {
                 this._extract();
-                this._queueApply();
+                this._queueApply(true);
                 this._queueChromiumReload();
             }, 'changed::gtk-theme', () => this._queueApply(), this);
             this._wmPreferences.connectObject('changed::button-layout', () => this._queueApply(), this);
@@ -3149,7 +3166,7 @@ export class DynamicColorFeature {
         St.Settings.get().connectObject(
             'notify::color-scheme', () => {
                 this._colorScheme = Main.sessionMode.colorScheme;
-                this._queueApply();
+                this._queueApply(true);
             },
             'notify::high-contrast', () => this._onThemeChanged(true), this);
         this._stylesheetName = Main.sessionMode.stylesheetName;
@@ -3164,14 +3181,17 @@ export class DynamicColorFeature {
                     this._prepareReloadIconTheme();
                     this._resumeAppReload();
                     this._queueApply();
+                } else if (this._colorApplyHold) {
+                    this._colorApplyHold.endFade();
                 }
             }
             const {stylesheetName, colorScheme} = Main.sessionMode;
             if (stylesheetName === this._stylesheetName && colorScheme === this._colorScheme)
                 return;
+            const schemeChanged = colorScheme !== this._colorScheme;
             this._stylesheetName = stylesheetName;
             this._colorScheme = colorScheme;
-            this._queueApply();
+            this._queueApply(schemeChanged);
         }, this);
     }
 
@@ -3376,9 +3396,44 @@ export class DynamicColorFeature {
             this._background.get_string('picture-uri');
     }
 
-    _extract() {
+    _wallpaperApplyTiming() {
+        if (!this._colorApplyHold) {
+            this._colorApplyHold = new ColorApplyHold((ms, callback) => {
+                let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                    id = 0;
+                    callback();
+                    return GLib.SOURCE_REMOVE;
+                });
+                return () => {
+                    if (id)
+                        GLib.source_remove(id);
+                };
+            }, () => this._queueApply());
+        }
+        return this._colorApplyHold;
+    }
+
+    _extractPickedWallpaper() {
+        if (isUserSession(Main.sessionMode) && this._settings.get_string('dynamic-color-source') !== 'custom') {
+            const {layoutManager} = Main;
+            const manager = layoutManager._bgManagers[layoutManager.primaryIndex];
+            const work = this._wallpaperApplyTiming().startFade(callback => {
+                if (!manager)
+                    return null;
+                manager.connectObject('changed', callback, this);
+                return () => manager.disconnectObject(this);
+            });
+            this._trackWork(work);
+        }
+        this._extract();
+    }
+
+    _extract(background = false) {
         if (this._greeter)
             return;
+        const shield = Main.screenShield;
+        const timing = background && shield ? this._wallpaperApplyTiming() : this._colorApplyHold;
+        const deferred = timing && timing.beginExtraction(background, !!this._cancellable, shield);
         this._applyGeneration = {};
         this._cancelShellSlices();
         this._cancelPrepare();
@@ -3392,7 +3447,7 @@ export class DynamicColorFeature {
         cancelImage(this._cancellable);
         const cancellable = this._cancellable = new Gio.Cancellable();
         // A custom hue doesn't wait for the wallpaper; extraction goes on for a switch back.
-        if (this._settings.get_string('dynamic-color-source') === 'custom')
+        if (!deferred && this._settings.get_string('dynamic-color-source') === 'custom')
             this._queueApply();
         this._trackWork(this._extractSeed(uri, cancellable, true).catch(e => {
             if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
@@ -3406,7 +3461,8 @@ export class DynamicColorFeature {
             this._wallpaper = wallpaper;
             if (wallpaper)
                 this._wallpaperKey = wallpaper.map(([, key]) => key).join('|');
-            this._queueApply();
+            if (!timing || timing.finishExtraction())
+                this._queueApply();
         }));
     }
 
@@ -3415,7 +3471,7 @@ export class DynamicColorFeature {
         const file = await resolveWallpaper(original, cancellable, watch ? boundary => {
             this._slideSource = wallpaperSlideTimeout(boundary, () => {
                 this._slideSource = 0;
-                this._extract();
+                this._extract(true);
             });
         } : null);
         const files = !file || original.equal(file) ? [original] : [original, file];
@@ -3454,7 +3510,7 @@ export class DynamicColorFeature {
             const monitor = file.monitor_file(Gio.FileMonitorFlags.NONE, cancellable);
             const id = monitor.connect('changed', () => {
                 if (this._enabled)
-                    this._extract();
+                    this._extract(true);
             });
             this._wallpaperMonitors.push({monitor, id});
         }
@@ -3462,7 +3518,7 @@ export class DynamicColorFeature {
 
     // The interface setting, St.Settings and Main's theme reload can report the
     // same variant change. Coalesce their follow-up work into one apply.
-    _queueApply() {
+    _queueApply(bypassFade = false) {
         if (this._greeter) {
             this.queueGreeterTheme();
             return;
@@ -3472,6 +3528,9 @@ export class DynamicColorFeature {
         this._applyGeneration = {};
         this._cancelShellSlices();
         this._cancelPrepare();
+        if (this._colorApplyHold && !this._colorApplyHold.requestApply(bypassFade ||
+            !isUserSession(Main.sessionMode) || this._settings.get_string('dynamic-color-source') === 'custom'))
+            return;
         if (this._applyId || this._applyRetryId)
             return;
         this._scheduleApply();
@@ -3536,6 +3595,9 @@ export class DynamicColorFeature {
     }
 
     async _apply() {
+        // Work already on the write queue can reach the front during a new hold.
+        if (this._colorApplyHold && !this._colorApplyHold.requestApply())
+            return;
         // Every palette, cache key and stylesheet must describe the same inputs,
         // even when settings or wallpaper extraction change during file I/O.
         const shell = this._shellInputs();
@@ -4626,8 +4688,70 @@ export class DynamicColorFeature {
             Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_config_dir(), name])));
     }
 
+    async _readPreviewIcon(filename, maxBytes = Infinity) {
+        const mime = filename && iconMime(filename);
+        if (!mime)
+            return null;
+        const resource = filename.startsWith('/org/gnome/shell/icons/') || filename.startsWith('/org/gtk/libgtk/icons/');
+        const file = Gio.File.new_for_commandline_arg(resource ? `resource://${filename}` : filename);
+        try {
+            const info = await io(file, 'query_info_async', 'query_info_finish', 'standard::type,standard::size',
+                Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, null);
+            if (info.get_file_type() !== Gio.FileType.REGULAR || info.get_size() > maxBytes)
+                return null;
+            const [ok, bytes] = await io(file, 'load_contents_async', 'load_contents_finish', null);
+            return ok && bytes.length > 0 && bytes.length <= maxBytes ? {mime, bytes} : null;
+        } catch {
+            return null;
+        }
+    }
+
+    async _previewTaskbarFiles(theme) {
+        const icons = (await Promise.all(AppFavorites.getAppFavorites().getFavorites().slice(0, MAX_PREVIEW_APPS).map(app => {
+            const gicon = app.get_icon();
+            const info = gicon && theme.lookup_by_gicon(gicon, 48, 0);
+            return this._readPreviewIcon(info?.get_filename(), MAX_PREVIEW_ICON_BYTES);
+        }))).filter(Boolean);
+        return [
+            [PREVIEW_TASKBAR_FILE, taskbarSvg(icons)],
+            [PREVIEW_CSS_FILE, previewCss(taskbarWidth(icons.length))],
+        ];
+    }
+
+    async _previewStatusFile(theme) {
+        const icons = `${this._extension.path}/icons`;
+        const volume = theme.lookup_by_gicon(Gio.ThemedIcon.new('audio-volume-high-symbolic'), 48, 0);
+        const sources = await Promise.all([
+            this._readPreviewIcon(`${icons}/bell-symbolic.svg`),
+            this._readPreviewIcon(volume?.get_filename()),
+            this._readPreviewIcon(`${icons}/andromeda-wifi-full-symbolic.svg`),
+        ]);
+        return [PREVIEW_STATUS_FILE, statusSvg(sources)];
+    }
+
+    _queueWallpaperPreview() {
+        const update = this._previewUpdate = {};
+        const canWrite = () => this._enabled && !this._extension._shuttingDown &&
+            this._previewUpdate === update && this._settings.get_boolean('dynamic-color-apps');
+        if (!canWrite())
+            return;
+        this._trackWork(colorWrites.pending = colorWrites.pending.then(async () => {
+            if (!canWrite())
+                return;
+            const [gtk4] = this._gtkDirs();
+            const theme = St.IconTheme.new();
+            theme.add_resource_path('/org/gnome/shell/icons');
+            for (const [name, contents] of await this._previewTaskbarFiles(theme)) {
+                if (!canWrite())
+                    return;
+                await writeText(gtk4.get_child(name), contents);
+            }
+        }).catch(e => console.warn(`andromeda: can't update the wallpaper preview: ${e.message}`)));
+    }
+
     async _applyApps(light, dark, inputs) {
-        if (this._greeter || !this._current(inputs))
+        const canWrite = () => this._current(inputs) && !this._extension._shuttingDown;
+        if (this._greeter || !canWrite())
             return;
         publishBrowserTheme(inputs.highContrast ? '' :
             browserTheme(inputs.preferDark ? dark : light, inputs.preferDark));
@@ -4641,7 +4765,7 @@ export class DynamicColorFeature {
         let gtk4Changed = false;
         try {
             for (const [dir, css, windowCss] of styles) {
-                if (!this._current(inputs))
+                if (!canWrite())
                     return;
                 if (await writeText(dir.get_child(GTK_FILE), css) && dir === gtk4)
                     gtk4Changed = true;
@@ -4654,13 +4778,30 @@ export class DynamicColorFeature {
                     if (await writeText(windowFile, windowCss()) && dir === gtk4)
                         gtk4Changed = true;
                 }
+                if (dir === gtk4) {
+                    if (!canWrite())
+                        return;
+                    const theme = St.IconTheme.new();
+                    theme.add_resource_path('/org/gnome/shell/icons');
+                    const [status, taskbar] = await Promise.all([
+                        this._previewStatusFile(theme),
+                        this._previewTaskbarFiles(theme),
+                    ]);
+                    for (const [name, contents] of [status, ...taskbar]) {
+                        if (!canWrite())
+                            return;
+                        if (await writeText(dir.get_child(name), contents))
+                            gtk4Changed = true;
+                    }
+                }
                 const gtkCss = dir.get_child('gtk.css');
                 const {text, etag} = await readTextWithEtag(gtkCss);
-                if (!this._current(inputs))
+                if (!canWrite())
                     return;
                 const current = stripAppBlocks(text ?? '');
                 const windowImport = windowShape ? `@import url("${WINDOW_FILE}");\n` : '';
-                const block = `${GTK_BLOCK_START}\n@import url("${GTK_FILE}");\n${windowImport}${GTK_BLOCK_END}\n`;
+                const previewImport = dir === gtk4 ? `@import url("${PREVIEW_CSS_FILE}");\n` : '';
+                const block = `${GTK_BLOCK_START}\n@import url("${GTK_FILE}");\n${windowImport}${previewImport}${GTK_BLOCK_END}\n`;
                 // @import must come before any other rule.
                 const wanted = current ? `${block}\n${current}` : block;
                 if (wanted !== text && await writeText(gtkCss, wanted, etag) && dir === gtk4)
@@ -4983,10 +5124,12 @@ export class DynamicColorFeature {
                 .catch(e => console.warn(`andromeda: can't remove the accent portal files: ${e.message}`));
         await this._queueAppReach(null);
         const [gtk4, gtk3] = this._gtkDirs();
-        const appFiles = [GTK_FILE, WINDOW_FILE, ...WINDOW_GLYPH_FILES];
         let gtk4Changed = false;
         for (const dir of [gtk4, gtk3]) {
             try {
+                const appFiles = [GTK_FILE, WINDOW_FILE, ...WINDOW_GLYPH_FILES];
+                if (dir === gtk4)
+                    appFiles.push(PREVIEW_CSS_FILE, PREVIEW_STATUS_FILE, PREVIEW_TASKBAR_FILE);
                 const gtkCss = dir.get_child('gtk.css');
                 const {text: current, etag} = await readTextWithEtag(gtkCss);
                 const rest = stripAppBlocks(current ?? '');
@@ -5045,8 +5188,18 @@ export class DynamicColorFeature {
         const shuttingDown = this._extension._shuttingDown;
         const apps = this._settings.get_boolean('dynamic-color-apps');
         this._enabled = false;
-        if (!this._greeter)
+        this._previewUpdate = null;
+        if (this._favorites) {
+            this._favorites.disconnectObject(this);
+            this._favorites = null;
+        }
+        if (this._colorApplyHold)
+            this._colorApplyHold.cancel();
+        this._colorApplyHold = null;
+        if (!this._greeter) {
+            Main.screenShield?.disconnectObject(this);
             publishBrowserTheme('');
+        }
         this._stopAccentPortal();
         this._collectCancel?.();
         this._collectCancel = null;

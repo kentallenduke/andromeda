@@ -75,7 +75,7 @@ assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when
 enabledKeys.add('drawer-web-suggestions');
 assert(isTipVisible(webSuggestions, settings), 'Web suggestions are visible when enabled');
 
-assert(RELEASES.length <= 4, 'Drop the oldest entry from the catalog when adding a fifth release');
+assert(RELEASES.length <= 10, 'Drop the oldest entry from the catalog when adding an eleventh release (spec 122 Rev 8)');
 const versions = RELEASES.map(release => release.version);
 const compare = (a, b) => a.localeCompare(b, 'en', {numeric: true});
 assert(versions.every((version, index) => index === 0 || compare(versions[index - 1], version) > 0),

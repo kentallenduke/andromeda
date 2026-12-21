@@ -3,6 +3,7 @@ import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
 import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES as schemeRoles} from '../lib/greeterScheme.js';
 import {isUserSession} from '../lib/sessionMode.js';
 import {buttonSide} from '../lib/buttonLayout.js';
+import * as WallpaperPreview from '../lib/wallpaperPreview.js';
 
 /* global process */
 if (typeof process !== 'undefined' && process.versions?.node) {
@@ -65,7 +66,10 @@ const deps = {Gio, GLib, isUserSession, colorWrites, identitySync, io, parseShel
     browserTheme, publishBrowserTheme, buttonSide, gtk3WindowCss, gtk4WindowCss, windowGlyphSvg,
     deleteFile, readTextWithEtag, stripAppBlocks, writeText, hueDiff,
     ROLES: schemeRoles,
-    Main: {extensionManager: {lookup: () => ({stylesheet: ownSheet})}}, St: {Theme, Settings: {get: () => system}},
+    Main: {extensionManager: {lookup: () => ({stylesheet: ownSheet})}}, St: {Theme, Settings: {get: () => system},
+        IconTheme: {new: () => ({add_resource_path() {}, lookup_by_gicon: () => null})}},
+    AppFavorites: {getAppFavorites: () => ({connectObject() {}, disconnectObject() {}, getFavorites: () => []})},
+    ...WallpaperPreview,
     Config: {PACKAGE_VERSION: '51'}, global: {}, LoginManager: {}, LiveGreeterExport: class { disable() {} },
     AccentPortal: TestAccentPortal, installAccentPortalFiles() {}, removeAccentPortalFiles() {},
     syncAppColorIcons: async () => false, syncAdwaitaTint: async () => false,

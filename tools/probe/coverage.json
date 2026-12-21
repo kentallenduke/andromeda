@@ -852,16 +852,17 @@
       "secs": {"darkTheme": 6, "powerSaver": 4}
     },
     "color": {
-      "globs": ["features/dynamicColor.js", "lib/appColors.js", "lib/shellIconTheme.js", "lib/shellStyle.js", "tools/dynamic-color-test.js"],
+      "globs": ["features/dynamicColor.js", "lib/appColors.js", "lib/colorApplyHold.js", "lib/shellIconTheme.js", "lib/shellStyle.js",
+        "tools/color-apply-hold-test.js", "tools/dynamic-color-test.js", "tools/probe/probe-ext/steps/color.js"],
       "css": ["andromeda-menus-dark", "andromeda-menus-light"],
       "steps": ["dynamicColorPerformance", "shadowPerformance", "contrastStyles"],
       "modes": [],
       "needs": [],
       "scaled": false,
-      "secs": {"dynamicColorPerformance": 4, "shadowPerformance": 9, "contrastStyles": 6}
+      "secs": {"dynamicColorPerformance": 16, "shadowPerformance": 9, "contrastStyles": 6}
     },
     "app-window-shape": {
-      "globs": ["features/dynamicColor.js", "lib/appColors.js", "lib/appWindowShape.js", "lib/buttonLayout.js", "tools/probe/probe-ext/appWindowShape.js"],
+      "globs": ["features/dynamicColor.js", "lib/wallpaperPreview.js", "lib/appColors.js", "lib/appWindowShape.js", "lib/buttonLayout.js", "tools/probe/probe-ext/appWindowShape.js"],
       "css": [],
       "steps": ["appWindowShape"],
       "modes": [],
@@ -1112,11 +1113,11 @@
       "globs": ["features/clipboard.js", "lib/clipboardRows.js", "lib/clipboardShortcut.js", "lib/shellShortcuts.js", "lib/tipsCatalog.js",
         "tools/capture-clip-widgets-test.js", "tools/clipboard-rows-test.js", "tools/clipboard-shortcut-test.js"],
       "css": ["andromeda-clipboard", "andromeda-panel-card-scroll", "andromeda-round-pin"],
-      "steps": ["clipboard", "clipboardPins", "clipboardClosedRows", "clipboardSuperV"],
+      "steps": ["clipboard", "clipboardPins", "clipboardClosedRows", "clipboardSuperV", "clipboardPasswords"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"clipboard": 14, "clipboardPins": 1, "clipboardClosedRows": 12, "clipboardSuperV": 8}
+      "secs": {"clipboard": 14, "clipboardPins": 1, "clipboardClosedRows": 12, "clipboardSuperV": 8, "clipboardPasswords": 10}
     },
     "clipboard-empty-paste": {
       "globs": ["features/clipboard.js", "features/clipboardEmptyPaste.js", "lib/emptyPaste.js", "lib/nudgeCard.js",

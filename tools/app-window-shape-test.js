@@ -76,6 +76,17 @@ assert(ruleBody(gtk4Rules, gtk4NativeHeader, 'padding-top:') ===
     'padding-top: 0; padding-bottom: 0; border-top-width: 0; border-bottom-width: 0;',
     'GTK 4 native headerbars keep the vertical inset entirely on the inner box');
 const gtk4HeaderBox = `${gtk4NativeHeader} > windowhandle > box`;
+for (const [box, child, edge] of [
+    ['start:dir(ltr)', 'first', 'left'], ['end:dir(ltr)', 'last', 'right'],
+    ['start:dir(rtl)', 'first', 'right'], ['end:dir(rtl)', 'last', 'left'],
+]) {
+    // GtkHeaderBar and AdwHeaderBar (one more wrapper widget) share the rule.
+    const selectors = ['', ' > widget'].map(wrapper => `${gtk4HeaderBox}${wrapper} > box.${box} > button.text-button:${child}-child`);
+    const insets = gtk4Rules.filter(([list]) => list.includes(selectors[0]));
+    assert(insets.length === 1 && insets[0][0].length === 2 && selectors.every(selector => insets[0][0].includes(selector)) &&
+        insets[0][1] === `margin-${edge}: 5px;`,
+        `GTK 4 adds a 5 px outer margin to ${box}'s ${child} text button`);
+}
 const headerStep = ':not(popover):not(windowcontrols)';
 const gtk4HeaderChild = (child, depth) => `${gtk4HeaderBox}${` > ${headerStep}`.repeat(depth)} > ${child}`;
 const verticalMarginReset = 'margin-top: 0; margin-bottom: 0;';

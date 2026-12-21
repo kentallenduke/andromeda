@@ -1057,3 +1057,107 @@ restore that Shell's exit cuts short stays pending until one of those.
   can't tell that Yaru set from one the user picked, so it treats it as the user's from then on.
 - A theme of one of `accents`, picked by hand during a wait, can't be told from Settings' answer. A wait for a new
   accent also covers the earlier ones that were still due when it started.
+
+## Rev 20 (2026-12-21): wallpaper colors wait for the crossfade; slide changes wait for the screen to turn off
+
+User report 2026-12-21: "why is the wallpaper transition so laggy". Picking a wallpaper starts the stock
+1000 ms crossfade (`FADE_ANIMATION_TIME` in stock `ui/background.js`). A few hundred milliseconds in, the
+dynamic color apply lands: a new `St.Theme` parse (~46 ms, see `_installShell`), up to four full-Shell
+restyles (Rev 2026-12-01 budget), the icon-cache refresh, and the GTK and Chromium reloads. All of it runs on
+the main thread during the fade, so the fade drops frames.
+
+On Googlebook, new wallpaper colors apply at once only when the wallpaper was set from a foreground app (the
+picker). Color changes from background sources wait until the screen turns off.
+Andromeda can't split the restyle across processes the way Android does, so it moves the apply out of the
+fade instead.
+
+This revision changes only when an existing apply runs (performance, allowed under the feature freeze). It
+adds no settings key, prefs row or UI.
+
+### 1. A picked wallpaper: apply after the crossfade
+- **Triggers:** in the user session, a change to `org.gnome.desktop.background` `picture-uri`,
+  `picture-uri-dark`, `picture-options` or `primary-color`. These are the keys `_extract` already watches
+  (`features/dynamicColor.js`, `enable()`). Extraction (`_extract` → `_extractSeed`) still starts at once.
+  Only the apply waits.
+- **Hold start:** on each trigger, start (or restart) the *fade hold*. Every later trigger restarts it, so
+  GNOME Settings and the desktop menu writing the two URIs back to back still give one apply.
+- **Hold end:** the hold ends at the earlier of:
+  - `FADE_HOLD_MS = 1100` ms after the next `changed` emission of the primary monitor's stock
+    BackgroundManager (`Main.layoutManager._bgManagers[Main.layoutManager.primaryIndex]`). Stock emits
+    `changed` in `_swapBackgroundActor()`, when the new image is loaded and the 1000 ms fade starts. The
+    1100 ms is that fade plus 100 ms of margin. Read the manager at trigger time, because
+    `monitors-changed` replaces the managers. Connect to it once per hold and disconnect when the hold ends.
+  - `FADE_HOLD_CAP_MS = 3000` ms after the last trigger. This covers a manager that never emits `changed`:
+    same image, a solid color, a failed load, a nested or headless shell without managers, or
+    `primaryIndex` -1.
+- **During the hold:** `_queueApply()` records that an apply is pending and does not schedule it. That
+  includes applies from other causes, such as a style or contrast change in the same second; they also
+  wait, at most 3000 ms. When the hold ends, schedule exactly one apply through the existing
+  `_queueApply()` path if one is pending.
+- **Tracking:** the fade hold counts as pending work (`_trackWork` / `whenIdle()`), so `whenIdle()`, the
+  uninstall path and the probes wait for the hold and the apply after it.
+- **Not held:** a `color-scheme` change (stock restyles the whole Shell for it anyway), the greeter, the lock
+  screen session mode, the first apply in `enable()`, a `dynamic-color-source` of `custom`, and a disable.
+- **Cleanup:** `disable()` removes the hold timeout source and disconnects the BackgroundManager handler.
+  `_extract` cancellation keeps working as now.
+
+### 2. A slide or file change: wait for the screen to turn off
+- **Triggers (background changes):**
+  - the slideshow boundary timer (`_slideSource` from `wallpaperSlideTimeout` in `_extractSeed`),
+  - the stock slideshow watcher (`watchStockSlideshow` callback),
+  - the wallpaper file monitors (`_watchWallpaper`),
+  - the resume re-extract (`prepare-for-sleep` with `suspending` false).
+
+  These still extract at once and keep `_seed` and `_wallpaper` current. Their apply is *deferred*, like on
+  Googlebook. Spec 81's time-of-day wallpaper reaches us through these same slideshow paths, so it is
+  deferred too.
+- **Deferred:** while deferred, `_extract`'s completion doesn't call `_queueApply()`. Set a
+  `_deferredWallpaperApply` flag instead.
+- **Running the deferred apply:** the deferred apply runs through `_queueApply()` 1000 ms after the screen locks or
+  blanks. That is the first `Main.screenShield` `locked-changed` or `active-changed` emission with
+  `Main.screenShield.locked || Main.screenShield.active` true. The 1000 ms lets the shield's fade finish first.
+  - Both signals are needed because Andromeda's lock screen (`lib/lockBlank.js`) sets `active` only when it blanks,
+    15 s after a manual lock, while `locked` turns true at once.
+  - If the shield is already locked or active when a background change arrives (a resume onto the lock screen, or a
+    slide or file change while locked), there is no deferral: the apply queues at once.
+  - Connect both signals in `enable()` when `Main.screenShield` exists and disconnect them in `disable()`. If
+    `Main.screenShield` is null, background changes apply at once as before.
+- **When something else applies first:** an earlier apply from any cause uses the new seed and clears the
+  flag. That covers a picked wallpaper (section 1), a `color-scheme` switch (including the dark theme
+  schedule), and a style, contrast or source change. Nothing waits for the screen any more after that.
+- **Not tracked:** the deferral is not pending work. `whenIdle()` must not wait for the screen to turn off.
+- **What the user sees:** with a slideshow or time-of-day wallpaper, the picture changes on screen right
+  away, but the accent colors follow at the next screen blank or lock, or at the next light/dark switch.
+
+### 3. Checks
+- **Unit:** put the hold and deferral rules in a pure `lib/` module and test it with `tools/run-unit-tests.sh`.
+  Cover: back-to-back triggers give one apply; the cap ends the hold with no `changed`; a `color-scheme`
+  change is not held; a background change waits for `active-changed`; and an earlier apply clears the
+  deferral.
+- **Probe** `dynamicColorPerformance` (`tools/probe/probe-ext/steps/color.js`):
+  - `dynamic-color: wallpaper apply waits for the crossfade`: after a `picture-uri` change, no
+    `dynamicColorStats.themeSwaps` increase and no `St.ThemeContext::changed` emission until 1000 ms after
+    the primary manager's `changed`, or until the cap with no manager.
+  - `dynamic-color: one apply for both URIs`: writing `picture-uri` and then `picture-uri-dark` 500 ms
+    apart gives exactly one theme swap. The second write must also restart the hold: the 3000 ms cap counts from it,
+    not from the first write, so nothing swaps 2800 ms after the second write.
+  - `dynamic-color: slide change waits for the screen shield`: call the feature's slide path (the
+    `_slideSource` callback, or `_extract` with the background flag). Check that no theme swap happens
+    within 1500 ms. Then lock with `Main.screenShield.lock(false)` and check that nothing swaps in the first 900 ms
+    after `locked` turns true and that the swap happens within 4000 ms of it. Also check that a slide change while
+    already locked swaps within 2000 ms. Unlock afterwards
+    and restore every setting.
+  - Existing waits that expect an apply right after a wallpaper write must wait through `whenIdle()` (it
+    covers the hold), not with a shorter poll.
+  - Keep the existing restyle budget check (`perf: one wallpaper apply restyles the Shell at most three times`; the
+    four in the 2026-12-01 revision has since been tightened to three).
+- Add the new checks to the `dynamicColorPerformance` entry in `tools/probe/coverage.json` if it lists
+  check names.
+
+### 4. Known limits (review 2026-12-21)
+- On Ubuntu with GNOME Settings open, the accent write waits 1500 ms for Settings. If the user picks two wallpapers
+  within that window, the first pick's queued accent write can land during the second pick's crossfade: one restyle
+  mid-fade. This needs Settings open and back-to-back picks.
+- If a light/dark switch queues its apply and a wallpaper pick starts a hold before that apply reaches the front of
+  the write queue (a few milliseconds), the switch's colors wait for the hold, at most 3000 ms. The stock style
+  switch itself is not held.

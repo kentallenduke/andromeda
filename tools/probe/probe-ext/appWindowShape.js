@@ -16,13 +16,17 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
         await import(`file://${ext.path}/lib/appWindowShape.js`);
     const {buttonSides} = await import(`file://${ext.path}/lib/buttonLayout.js`);
     const {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, readText} = await import(`file://${ext.path}/lib/appColors.js`);
+    const {PREVIEW_CSS_FILE} = await import(`file://${ext.path}/lib/wallpaperPreview.js`);
     const read = path => readText(Gio.File.new_for_path(path));
     const stateFile = Gio.File.new_for_path(`${data}/andromeda/window-shape.json`);
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const toolkits = ['gtk-4.0', 'gtk-3.0'];
     const colorImport = `@import url("${GTK_FILE}");`;
     const windowImport = `@import url("${WINDOW_FILE}");`;
-    const block = shape => [GTK_BLOCK_START, colorImport, ...(shape ? [windowImport] : []), GTK_BLOCK_END].join('\n');
+    // GTK 4 also imports the Set Background preview (spec 82 Rev 11), whatever the window shape.
+    const previewImport = `@import url("${PREVIEW_CSS_FILE}");`;
+    const block = (shape, toolkit) => [GTK_BLOCK_START, colorImport, ...(shape ? [windowImport] : []),
+        ...(toolkit === 'gtk-4.0' ? [previewImport] : []), GTK_BLOCK_END].join('\n');
     const settings = ext.stateObj._settings;
     const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
     const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
@@ -86,7 +90,7 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
                 check(`app window shape: ${phase} ${toolkit} ${name} matches`,
                     await read(`${config}/${toolkit}/${name}`) === windowGlyphSvg(name));
             check(`app window shape: ${phase} ${toolkit} imports colors before windows`,
-                (await read(`${config}/${toolkit}/gtk.css`))?.includes(block(true)));
+                (await read(`${config}/${toolkit}/gtk.css`))?.includes(block(true, toolkit)));
         }
     };
 
@@ -102,7 +106,7 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
                 check(`app window shape: off removes ${toolkit} ${name}`, await read(`${config}/${toolkit}/${name}`) === null);
             const css = await read(`${config}/${toolkit}/gtk.css`);
             check(`app window shape: off keeps the ${toolkit} colors import`,
-                css?.includes(block(false)) && !css.includes(windowImport));
+                css?.includes(block(false, toolkit)) && !css.includes(windowImport));
         }
         await toggle(shapeKey, true);
         await checkStylesheets('back on');

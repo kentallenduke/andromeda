@@ -15,6 +15,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {isClipboardSecret} from './clipboard.js';
 import {AgentPermissions, AgentRequestQueue, BUSY, CALL_MS, CANNOT_ASK, CHANGED, CONTENT_NOTICE,
     DECLINED, DEFAULT_GRANTS, GRANT_OFF, GRANTS, PROMPT_MS, RECENT_LIMIT, TEXT_LIMIT, chooseCaller, cutList, cutText,
     fileAllowed, filePath, findApp, parseCall, pictureSize, plainName, promptAcceptsInput, promptDeadline,
@@ -712,7 +713,7 @@ export class AgentAccess {
                 return refuse(CHANGED);
             const bytes = stream.steal_as_bytes();
             const text = new TextDecoder().decode(bytes.get_data());
-            return text ? fromDesktop(text, bytes.get_size() === TEXT_BYTES) : refuse(NO_CLIPBOARD);
+            return text && !isClipboardSecret(text) ? fromDesktop(text, bytes.get_size() === TEXT_BYTES) : refuse(NO_CLIPBOARD);
         } catch {
             return refuse(version !== this._clipboardVersion ? CHANGED : NO_CLIPBOARD);
         } finally {

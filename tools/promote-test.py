@@ -189,7 +189,7 @@ class LocalPromotionTest(unittest.TestCase):
         self.assertEqual({name: self.git('--git-dir', self.root / f'{name}.git', 'show-ref', cwd=self.root)
                           for name in before}, before)
 
-    def test_prepare_tree_keeps_three_previous_releases(self):
+    def test_prepare_tree_keeps_nine_previous_releases(self):
         path = 'lib/whatsNew.js'
         header = 'export const RELEASES = [\n'
         entries = [f"""    {{
@@ -202,9 +202,9 @@ class LocalPromotionTest(unittest.TestCase):
             }},
         ],
     }},
-""" for day in ('1211', '1210', '1209', '1208')]
+""" for day in ('1211', '1210', '1209', '1208', '1207', '1206', '1205', '1204', '1203', '1202')]
         (self.checkout / path).write_text(header + ''.join(entries) + '];\n', encoding='utf-8')
-        base = self.commit('Add four release entries')
+        base = self.commit('Add ten release entries')
         with patch.dict(os.environ, self.env, clear=True):
             promotion = Promotion(test=self.root)
         version = 'nightly-12122026'
@@ -216,7 +216,7 @@ class LocalPromotionTest(unittest.TestCase):
         body = catalog[len(header):].lstrip()
         entry, end = json.JSONDecoder().raw_decode(body)
         self.assertEqual(entry, notes)
-        self.assertEqual(body[end:], ',\n' + ''.join(entries[:3]) + '];\n')
+        self.assertEqual(body[end:], ',\n' + ''.join(entries[:9]) + '];\n')
 
     def test_publish_ref_check_is_idempotent_and_never_overwrites(self):
         with patch.dict(os.environ, self.env, clear=True):

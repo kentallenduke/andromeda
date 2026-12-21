@@ -833,3 +833,112 @@ GTK 3, because the text sets it. Files at scale 1, 1.667 and 2, 900 and 380 px w
 
 Reviews 2026-12-15: Codex and the spec check found the banner gap (fixed) and the popover spacing (known limit above). The probe steps
 picked for this change pass at 1.667 and 2.
+
+## Rev 11 (2026-12-21): Set Background dialog (edge text buttons, Andromeda preview)
+User request 2026-12-21, from a screenshot of xdg-desktop-portal-gnome's **Set Background** dialog (Files › Set as Background).
+Polish of the existing app theming, not a new feature. Mockups, rendered offscreen from the portal's own `.ui` files with
+libadwaita and the real Andromeda GTK files: https://claude.ai/artifact/Fw5akAFbJeK2imjYQYfgjc. **User picks: header H1, preview B3.**
+
+Problem: the dialog is an `AdwWindow` with a `GtkHeaderBar` and no window controls, so its Cancel and Set pills sit 7 px from the
+window's sides and 3 px under its 16 px corners. Its preview is a fixed drawing of stock GNOME: black bar, workspace dots, centered
+clock, GNOME's volume/battery/Wi-Fi/power strip, square corners. The portal loads its own preview CSS at APPLICATION priority, so the
+user `gtk.css` (USER priority) wins.
+
+### 1. Edge text buttons (H1), in `gtk4WindowCss()` (`lib/appWindowShape.js`)
+A `button.text-button` that is the outermost child of a header's start or end box gets 5 px more on its outer side, so it sits
+**12 px** from the window edge. Height is unchanged (36 px bar). Both directions, like `GTK4_CONTROL_EDGES`:
+- `window:not(.chromium) headerbar > windowhandle > box > box.start:dir(ltr) > button.text-button:first-child { margin-left: 5px; }`
+- `… > box.end:dir(ltr) > button.text-button:last-child { margin-right: 5px; }`
+- `… > box.start:dir(rtl) > button.text-button:first-child { margin-right: 5px; }`
+- `… > box.end:dir(rtl) > button.text-button:last-child { margin-left: 5px; }`
+
+GTK's `:first-child`/`:last-child` skip hidden nodes, so an ordinary app whose title bar starts with a plain text button (window
+buttons on the other side) gets the 12 px too. That is intended. A vertical margin (the mocked H2, 42 px bar) was rejected for this
+reason: it would make those apps' title bars 42 px (measured: `:minimize,close` layout with a start "Open" button → 42 px).
+
+### 2. Preview (B3): new file `andromeda-wallpaper-preview.css` in `~/.config/gtk-4.0` only
+Written by the app-theme writer (`features/dynamicColor.js` `_applyApps`) on every apply, imported from the Andromeda block in
+`gtk-4.0/gtk.css` after `andromeda-colors.css` (and after the window file when that is on), independent of the window-shape
+setting. Never in `gtk-3.0`, never in the greeter. Two SVGs beside it: `andromeda-preview-status.svg` and
+`andromeda-preview-taskbar.svg`. Uninstall (`lib/uninstall.js`) removes all three. The CSS and SVG text come from a new pure module
+`lib/wallpaperPreview.js` with unit tests (`tools/wallpaper-preview-test.js`).
+
+CSS (exact; `TASKBAR_W` is the taskbar SVG's width in px, below):
+```css
+toolbarview > box > stack > box > overlay > widget + stack {
+  background-image:
+    radial-gradient(circle at 100% 100%, transparent 11.5px, @window_bg_color 12px),
+    radial-gradient(circle at 0 100%, transparent 11.5px, @window_bg_color 12px),
+    radial-gradient(circle at 100% 0, transparent 11.5px, @window_bg_color 12px),
+    radial-gradient(circle at 0 0, transparent 11.5px, @window_bg_color 12px),
+    url("andromeda-preview-taskbar.svg"),
+    linear-gradient(@window_bg_color, @window_bg_color),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.24), rgba(0, 0, 0, 0.04) 70%, transparent);
+  background-size: 12px 12px, 12px 12px, 12px 12px, 12px 12px, TASKBAR_Wpx 14px, 100% 14px, 100% 28px;
+  background-position: left top, right top, left bottom, right bottom, center bottom, center bottom, center top;
+  background-repeat: no-repeat; }
+box.desktop-preview {
+  background: none; padding: 2px 8px 0 8px;
+  background-image: url("andromeda-preview-status.svg"); background-origin: content-box;
+  background-size: 50px 8px; background-position: right center; background-repeat: no-repeat; }
+box.desktop-preview > box > picture { opacity: 0; }
+box.desktop-preview label { margin-left: -43px; margin-right: 320px; text-shadow: 0 0 2px rgba(0, 0, 0, 0.6); }
+```
+What each part is: 12 px rounded preview corners (masks in the dialog color over the wallpaper's square corners); a 14 px taskbar in
+the window color with the launcher pill and pinned apps; Andromeda's top-bar scrim (`statusBarFeature.js` `SCRIM_STOPS`, 70 px on
+screen → 28 px here); transparent bar; GNOME's workspace dots and status strip hidden; Andromeda's status icons painted at the right;
+the portal's live clock pulled to the left. The selector path was read from the real widget tree:
+`window > dialog-host > widget > widget > toolbarview > box > stack > box > overlay > stack` (the drawing area's CSS name is `widget`).
+
+**Status SVG** (`statusSvg(icons)`), 100×16 viewBox, drawn at 50×8 px. A `<g>` with
+`<filter id="s"><feDropShadow dx="0" dy="0" stdDeviation="0.8" flood-color="#000" flood-opacity="0.45"/></filter>` holds, left
+to right: three 16×16 `<image>`s at x = 0, 22, 44 (bell, volume, Wi-Fi) as `data:image/svg+xml;base64,` URIs with every `fill`
+color recolored to `#ffffff`, then the battery: `<rect x="66" y="1.5" width="24" height="13" rx="4" fill="#18cc47"/>`
+(`lib/batteryColors.js` charging fill) and the bolt path from `features/battery.js` `GLYPHS.bolt` at `translate(88.4,3.5)` in
+`#ffffff`. Sources: `icons/bell-symbolic.svg` and `icons/andromeda-wifi-full-symbolic.svg` from the extension, and
+`audio-volume-high-symbolic` looked up in the current icon theme (as the top bar shows it). A source that can't be read is left out
+(gap kept). The icons are fixed: the preview never shows live Wi-Fi, volume or battery state.
+
+**Taskbar SVG** (`taskbarSvg(icons)`), height 14, width `TASKBAR_W = 28 + 11 × (n − 1) + 7` for `n` ≥ 1 pinned icons, 24 for none:
+- launcher pill `<rect x="2" y="3" width="15" height="8" rx="4" fill="#808080" fill-opacity="0.28"/>` with four
+  `r="0.85"` `#808080` dots at (7.4, 5.6), (10.6, 5.6), (7.4, 8.4), (10.6, 8.4);
+- divider `<rect x="20.5" y="4" width="0.7" height="6" rx="0.35" fill="#808080" fill-opacity="0.6"/>`;
+- per app i (x = 28 + 11·i): plate `<circle cx=x cy="7" r="4.8" fill="#ffffff" stroke="#000" stroke-opacity="0.08"
+  stroke-width="0.4"/>` and the app icon as `<image x=x−3.3 y="3.7" width="6.6" height="6.6">`.
+Icons: the shell's favorites (`AppFavorites`), first **8**, each app's GIcon looked up at 48 px in `St.IconTheme`; the file is
+embedded as a data URI when it is `.svg` (`image/svg+xml`) or `.png` (`image/png`) and ≤ 256 KiB, else that app is skipped. Read
+files with async Gio calls. When the favorites change, rewrite the taskbar SVG and the CSS (its width may change) without forcing an
+app reload; running apps pick it up at the next theme reload or start. No favorites → launcher and divider only.
+
+### Known limits
+- **Clock position** is a fixed nudge (GTK CSS can't set a label's alignment). At the dialog's own size (406 px preview, as in the
+  user's screenshot) the clock starts 8 px from the left, matching the battery's 8 px on the right. Shrinking the dialog by hand to
+  its minimum hides about 3 px of the first digit; widening it lets the clock drift toward the middle (half the added width).
+- The clock keeps the portal's format (`01:21 AM`), with no date or weather.
+- RTL is not mirrored for the preview (Andromeda is English only).
+- The preview selector could match another app with exactly the same widget path (`AdwToolbarView` → box → stack → box → overlay
+  whose main child is a plain widget and whose overlay is a stack). None is known.
+- A favorites change shows in an already-open portal only after the next theme reload or the next login.
+
+### Checks
+- Unit: `tools/wallpaper-preview-test.js` (CSS width substitution, status and taskbar SVG layout, 0 / 1 / 8+ icons, recoloring,
+  skipping unreadable or oversized icons) plus the H1 selectors in `tools/app-window-shape-test.js`.
+- Manager: offscreen render of the real portal `.ui` with the written files, light and dark, at preview 384 / 406 / 572 px and Large
+  Text; header heights: dialog 36 px, `:minimize,close` app with a start text button 36 px.
+
+### Rev 11 reviews and measurements (2026-12-21)
+Built by Codex; reviewed by the spec check and `tools/review.sh`. Fixed in the same version:
+- `AdwHeaderBar` wraps its start/end boxes in one more `widget`, so section 1 also lists the wrapped selectors
+  (`… > windowhandle > box > widget > box.start…`).
+- Status glyphs are forced white by an SVG filter (`feFlood #ffffff` + `feComposite in SourceAlpha`) as well as the hex recolor, so
+  an icon theme with `rgb()` or missing fills still draws white.
+- The favorites refresh adds the Shell icon resource path, like the full apply; the taskbar reads `AppFavorites.getAppFavorites()`
+  directly.
+- `tools/dynamic-color-test.js`, `tools/performance-test.js` and the `appWindowShape` probe know about the preview files and import.
+
+Manager, offscreen render of the portal's real `.ui` files with the files the module writes (libadwaita 1.10, the user's 8
+favorites): matches mockup B3 with H1 in light and dark. Clock starts 7.5 px from the preview's left edge at 406 px, 0.5 px (about
+3 px of the first digit hidden) at the 384 px minimum with Large Text, 87.5 px at 572 px. Headers: dialog 36 px; `GtkHeaderBar` and
+`AdwHeaderBar` with a start "Open" button and window buttons on the right: 36 px, button moved 5 px inward.
+
+**Owed by the user, after signing out and in:** Files › Set as Background in light and dark.

@@ -38,6 +38,9 @@ import {shouldDisableCursorShake} from '../lib/cursorShake.js';
 import {getAppMotionSettings, repairMotionJournal} from '../lib/motionJournal.js';
 import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
 import {isUserSession, normalizeSessionMode} from '../lib/sessionMode.js';
+import * as WallpaperPreview from '../lib/wallpaperPreview.js';
+
+const testFavorites = {getAppFavorites: () => ({connectObject() {}, disconnectObject() {}, getFavorites: () => []})};
 
 // Shell's signalTracker installs these helpers on GObject.Object. Supply the
 // same ownership surface here while exercising actual Gio monitor signals.
@@ -831,6 +834,8 @@ function colorFixture(holdWrites = false) {
         LiveGreeterExport: class { disable() {} },
         AccentPortal: TestAccentPortal,
         installAccentPortalFiles: async () => false,
+        AppFavorites: testFavorites,
+        ...WallpaperPreview,
         St: {Theme, ThemeContext: {get_for_stage: () => ctx}, Settings: {get: () => system}},
         buildScheme(seed, isDark, style, contrast, wallpaper) {
             const marker = JSON.stringify([wallpaper, seed, style, contrast, isDark]);
@@ -2975,14 +2980,14 @@ const {ReachFeature, ReachIconThemeReload, syncReach: syncReachWith, endApplyWai
     'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
     'holdReducedMotion', 'releaseReducedMotion', 'getAppMotionSettings', 'repairMotionJournal', 'whenStored',
     'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME', 'Hct', 'AccentPortal', 'removeAccentPortalFiles',
-    'browserTheme', 'publishBrowserTheme',
+    'browserTheme', 'publishBrowserTheme', 'AppFavorites', ...Object.keys(WallpaperPreview),
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
     shellIconThemeSource + '\n' +
     colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
         .replace('export class', 'class') +
     '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload, syncReach: syncAppReach, endApplyWaits, expectSettingsAnswer, removeReachAlias: removeReloadIconTheme};')(isUserSession, reachGio, reachGLib, GObject,
-    {Theme: ReachTheme, Settings: {get: () => reachStSettings}, ThemeContext: {get_for_stage: () => reachThemeContext},
+    {Theme: ReachTheme, IconTheme: {new: () => ({add_resource_path() {}, lookup_by_gicon: () => null})}, Settings: {get: () => reachStSettings}, ThemeContext: {get_for_stage: () => reachThemeContext},
         TextureCache: {get_default: () => reachCache}},
     {sessionMode: reachSessionMode, getStyleVariant: () => 'dark', layoutManager: {disconnectObject() {}},
         extensionManager: {lookup: () => null}},
@@ -2993,7 +2998,7 @@ const {ReachFeature, ReachIconThemeReload, syncReach: syncReachWith, endApplyWai
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
     }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow,
     () => {}, () => {}, getAppMotionSettings, repairMotionJournal, reachWatch, parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME,
-    Hct, TestAccentPortal, async () => {}, browserTheme, publishBrowserTheme);
+    Hct, TestAccentPortal, async () => {}, browserTheme, publishBrowserTheme, testFavorites, ...Object.values(WallpaperPreview));
 const syncReach = (settings, accent, ...args) => syncReachWith(settings, accent, storeMarker, ...args);
 const deferred = () => {
     let resolve;

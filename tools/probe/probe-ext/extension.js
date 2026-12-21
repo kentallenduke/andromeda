@@ -101,7 +101,7 @@ import {bannerReplay} from './steps/banner-replay.js';
 import {fullscreenGuard} from './steps/bars.js';
 import {calendarResize} from './steps/calendar.js';
 import {clipboardEmptyPaste} from './steps/clipboard-empty-paste.js';
-import {clipboard, clipboardClosedRows, clipboardPins, clipboardSuperV} from './steps/clipboard.js';
+import {clipboard, clipboardClosedRows, clipboardPasswords, clipboardPins, clipboardSuperV} from './steps/clipboard.js';
 import {contrastStyles, dynamicColorPerformance, shadowPerformance} from './steps/color.js';
 import {cursorShake} from './steps/cursor-shake.js';
 import {deskAi} from './steps/desk-ai.js';
@@ -3009,6 +3009,7 @@ async function run() {
         await liveLockscreenProbe(ext, check, {featureReady, poll, probeScale, shellLogOffset, readShellLogSince});
     });
     await step('clipboardSuperV', () => clipboardSuperV(ext, check));
+    await step('clipboardPasswords', () => clipboardPasswords(ext, check));
     await step('clipboardClosedRows', () => clipboardClosedRows(ext, check));
     await step('clipboard', () => clipboard(ext, check));
     await step('tips', () => tips(ext, check));

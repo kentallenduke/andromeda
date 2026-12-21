@@ -318,3 +318,100 @@ schema or key is missing: then both functions do nothing), `uses` comes from `sh
     running sync may give V to the calendar before the other action saves it, so both hold Super+V.
   - Turning off another extension that loaded before Andromeda tears Andromeda down and up again: Super+V goes to
     the calendar and back (two extra dconf writes; the end state is right).
+
+## *Rev (2026-12-21)* Old standalone Tote files leave the Files menu (user request 2026-12-21)
+- The standalone Tote extension from before Andromeda left `~/.local/share/nautilus-python/extensions/tote.py` (a
+  "Pin to Tote" item in the Files menu) and the Files scripts "Pin to Tote" / "Unpin from Tote". They write
+  `~/.local/share/tote/pins.json`, which Stash never reads, so the item showed next to "Pin to Stash" and did nothing.
+- Every Files integration sync and uninstall removes them, along with tote.py's `__pycache__` bytecode, when their bytes
+  match the known standalone copies (SHA-256 in `LEGACY_CHECKSUMS`). Edited copies stay.
+- A matching standalone `tote.py` counts as a Stash opt-in, like the old Andromeda pin scripts, so "Pin to Stash"
+  takes the place of "Pin to Tote".
+- Test: `tools/uninstall-test.js` with the exact old files in `tools/fixtures/standalone-tote/`.
+- Known limit (Codex review 12-21): Files loads its Python providers at startup, so a Files window already open when
+  the cleanup runs keeps "Pin to Tote" until Files restarts. The cleanup runs when Andromeda starts at login, before
+  Files is open, so this needs Stash turned on mid-session with Files open, the same as "Pin to Stash" appearing.
+
+## *Rev (2026-12-21, password rows)* Password rows: dots, an eye to reveal (user lifted the freeze for this one item, 2026-12-21)
+The user lifted the v58 feature freeze for this one item, after a GNOME developer's clipboard design. Mockups A + B
+(user picked 2026-12-21; C, a separate "Current clipboard" section, and GNOME's edit pencil were not picked):
+https://claude.ai/artifact/PiNDkLR2i1B75iR5V9mt13. Before this rev nothing set `sensitive`, so a KeePassXC password
+showed in history as plain text.
+
+### What counts as a password
+- A copy whose MIME types include `x-kde-passwordManagerHint` (compared case-insensitively, the same check as
+  `features/agentAccess.js` `_readClipboard`) and that is read as text. Its presence is enough; the value isn't read.
+  KeePassXC sets it; other password managers may not. Nothing is guessed from the text.
+- `_readClipboard` marks the text item `sensitive: true`. If an entry with the same hash is already in recent history,
+  that entry becomes `sensitive: true` (and moves to the top as today). A pinned entry with the same hash is left as it
+  is (known limit). An image or file copy with the marker is handled as today.
+
+### Storage
+- Password entries live only in the in-memory recent list. They are never pinned, never written to `pins.json` and
+  never returned by `getClipboardEntries()` (both lists leave them out, so the desktop widget, Quick Insert and probes
+  never see them). `copyClipboardEntry()` keeps its `sensitive` refusal.
+- `disable()` (lock screen, logout, extension off, clipboard off) removes every sensitive entry from `clipboardItems`;
+  `newestClipboardHash` (it holds the text) is kept only when it names a pin or entry that survives, else `null`
+  (review 2: a removed password row's hash outlived the lock). `enable()` reads the clipboard once when it carries the
+  marker, so a password the password manager still holds after unlock comes back as a password row (review 1).
+- New export `isClipboardSecret(text)`: true when an in-memory sensitive entry has hash `text:${text}`, or while the
+  clipboard holds a password: a module flag set on each clipboard owner change (marked copy, or Andromeda copying a
+  sensitive entry back) and cleared by the next owner change, an empty clipboard, or turning clipboard history off.
+  It outlives the row and the lock screen (review 1). `features/agentAccess.js` `_readClipboard` refuses with
+  `NO_CLIPBOARD` when it returns true for the text it read, so a password Andromeda copied back (plain `set_text`,
+  no marker) is not handed to an agent either.
+
+### Row look (mockups A and B)
+- `clipboardRowText()` (`lib/clipboardRows.js`) gets `{revealed = false}`: for `item.sensitive` it returns
+  `{kind: 'secret', title: revealed ? <same text preview as a text row> : '●●●●●●●●' (eight U+25CF, always eight,
+  whatever the length), detail: 'Password'}`. Link detection is skipped for secrets.
+- `LEAD_ICONS.secret = 'dialog-password-symbolic'`, the same 32 px round lead as other rows.
+- Detail line: "Password" in the usual `andromeda-clipboard-detail` style. When the row is the newest, the "Ctrl+V"
+  tag sits on the same line, right of "Password", with 8 px between them (mockup A), not on a line of its own.
+- Eye button: an `St.Button` with style `andromeda-clipboard-action` (32 px round, the existing hover/focus/active
+  tints), a 16 px icon `view-reveal-symbolic` while hidden and `view-conceal-symbolic` while shown,
+  `accessible_name` and tooltip (the panel's `HoverTooltip`) "Show password" / "Hide password". It is always visible,
+  reactive and focusable: hover doesn't gate it. It goes in the actions strip between Remove and the end slot, so on
+  hover the strip reads Remove, Eye, keycap (LTR; mirrored in RTL).
+- No pin on password rows: the pin button isn't created, `view.pinEnabled` is false and `_togglePin` ignores a
+  sensitive item. The end slot holds only the keycap when the row has a number.
+- The copy area gets style class `andromeda-clipboard-secret-row`: padding-right 84px (LTR) / padding-left 84px (RTL),
+  in place of the 48px `andromeda-clipboard-numbered` padding, so text never runs under the eye or keycap.
+- Clicking the row, Enter or its number key copies and pastes the password exactly as for a text row, without
+  revealing it.
+
+### Reveal
+- Reveal is per row and per menu open: `content.shownSecrets`, a Set of hashes. The eye toggles the hash, then
+  updates that row's title, icon, accessible name and tooltip in place (no rebuild). A refresh while the menu is
+  open keeps the state; closing the menu (the panel menu or the Super+V popup) clears the Set.
+- Accessible name of the copy button: hidden → "Password, hidden. <number hint>"; shown → "<text>. Password.
+  <number hint>" (number hint as today).
+- Keyboard: Tab and Left/Right reach the eye like any row button (the Tab stops list takes Copy, Remove, Eye for
+  password rows; today it drops index 2 when `pinEnabled` is false, so it has to change). Space/Enter on the eye
+  toggles it.
+
+### Tests
+- `tools/clipboard-rows-test.js`: `clipboardRowText` for a sensitive item hidden (eight dots, detail "Password", kind
+  `secret`, not a link even for an `https://` text) and revealed (the text).
+- Probe step `clipboardPasswords` in `tools/probe/probe-ext/steps/clipboard.js` (listed under `clipboard` in
+  `tools/probe/coverage.json`, with `secs`): a `Meta.SelectionSource` subclass offering
+  `text/plain;charset=utf-8` and `x-kde-passwordManagerHint` (content `secret`) owns the clipboard; then the newest
+  history entry is sensitive; `getClipboardEntries()` doesn't contain it; the open menu's row title is eight dots and
+  no label in the menu contains the password; the row has no pin and its eye is visible without hover; clicking the
+  eye shows the text and clicking again hides it; closing and reopening the menu shows dots; `_togglePin` on it adds
+  no pin; `isClipboardSecret(password)` is true; the feature's disable/enable cycle leaves no sensitive entry. No JS
+  ERROR or CRITICAL. Run at scale 1, 1.667 and 2.
+
+### Known limits
+- Only password managers that set `x-kde-passwordManagerHint` (KeePassXC does) get password rows; others show as text.
+- Andromeda copies a password back as plain text (St can't add the marker), so the password manager's own clipboard
+  clear-out timer no longer applies to that copy; other clipboard managers may keep it.
+- A text that is already pinned stays a visible pin when the same text is later copied as a password.
+- Codex review 1 (2026-12-21), rare: a Quick Insert popup already open while the same text is copied from a password
+  manager keeps showing and pasting its cached plain row until its results refresh.
+- Codex review 2 (2026-12-21), rare:
+  - A password copied back from history whose row was then removed loses its secret flag when Quick Insert's
+    clipboard-fallback paste restores it (the restored owner reads as plain text), so an agent read could return it.
+    Needs that whole sequence plus an agent clipboard read.
+  - Owner changes while the feature is off (lock screen) aren't seen: if another program replaces the password
+    during lock, agents are refused the new text until the next copy. Refusal only, nothing leaks.

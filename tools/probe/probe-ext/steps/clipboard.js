@@ -22,6 +22,211 @@ import {
     windowMotionDone,
 } from '../common.js';
 
+const PASSWORD_TEXT_MIME = 'text/plain;charset=utf-8';
+const PASSWORD_MARKER = 'x-kde-passwordManagerHint';
+const PASSWORD_FIXTURE_TITLE = 'Andromeda Clipboard Password Fixture';
+// GJS cannot override Meta.SelectionSource.read_async because it takes a callback.
+// GTK gives Mutter a native Wayland selection source with both MIME types.
+const PASSWORD_FIXTURE = `
+import Gdk from 'gi://Gdk?version=4.0';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
+
+const app = new Gtk.Application({application_id: 'org.probe.ClipboardPassword', flags: Gio.ApplicationFlags.NON_UNIQUE});
+app.connect('activate', () => {
+    const button = new Gtk.Button({label: 'Copy password fixture'});
+    const window = new Gtk.ApplicationWindow({application: app, title: '${PASSWORD_FIXTURE_TITLE}', child: button});
+    button.connect('clicked', () => {
+        const provider = (mime, text) => Gdk.ContentProvider.new_for_bytes(mime,
+            new GLib.Bytes(new TextEncoder().encode(text)));
+        button.get_clipboard().set_content(Gdk.ContentProvider.new_union([
+            provider('${PASSWORD_TEXT_MIME}', ARGV[0]), provider('${PASSWORD_MARKER}', 'secret'),
+        ]));
+    });
+    window.set_focus(button);
+    window.present();
+});
+app.run([]);
+`;
+
+async function clipboardPasswords(ext, check) {
+    let feature = await featureReady(ext, 'clipboard');
+    await feature._pinsLoaded;
+    const Feature = feature.constructor;
+    const {copyClipboardEntry, copyPrivateText, getClipboardEntries, isClipboardSecret} =
+        await import(`file://${ext.path}/features/clipboard.js`);
+    const {pressKey} = await import(`file://${ext.path}/lib/insertText.js`);
+    const systemClipboard = St.Clipboard.get_default();
+    const clipboardType = St.ClipboardType.CLIPBOARD;
+    const clipboardText = () => new Promise(resolve =>
+        systemClipboard.get_text(clipboardType, (_clipboard, value) => resolve(value)));
+    const savedClipboard = await clipboardText();
+    const saved = {recent: [...feature._items], pins: [...feature._pins], newest: feature._newestHash};
+    const password = 'clipboard-password-fixture';
+    const item = feature._text(password);
+    const ordinary = feature._text('Ordinary clipboard fixture');
+    const popup = feature._popup;
+    const content = feature._scrollViews.get(popup);
+    const row = () => content.rows.find(view => view.item === item);
+    const labelsIn = actor => actor instanceof St.Label ? [actor] : actor.get_children().flatMap(labelsIn);
+    const title = () => labelsIn(row().buttons[0]).find(label => label.has_style_class_name('andromeda-clipboard-title')).text;
+    const eye = () => row().buttons[2];
+    const masked = () => title() === '●●●●●●●●' && !labelsIn(popup.box).some(label => label.text.includes(password));
+    const until = (name, predicate) => waitForCheck(`clipboard passwords: ${name}`, predicate, check);
+    const keyboard = bouncerKeyboardDevice();
+    const pointer = globalThis._probePointer;
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const move = (x, y) => pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
+    const clickEye = async () => {
+        await until('eye has an allocation', () => eye().has_allocation());
+        const {x, y, width, height} = allocatedBounds(eye());
+        move(x + width / 2, y + height / 2);
+        await paintFrame();
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    };
+    const offset = shellLogOffset();
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    let restoreScale, fixture, client;
+    try {
+        await probeDesktop(ext, check, 'clipboard passwords');
+        if (requested !== 1)
+            restoreScale = await probeScale(check, requested, false, Number.isInteger(requested) ? 2 : null);
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        const anchor = [area.x + area.width / 4, area.y + area.height / 4];
+        const open = async () => {
+            move(...anchor);
+            await paintFrame();
+            feature._togglePopup();
+            await until('popup opens on the password', () => popup.isOpen && popup.actor.mapped &&
+                popup._boxPointer.opacity === 255 && content.selected?.item === item);
+        };
+        feature._remember(item);
+        feature._remember(ordinary);
+        const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+        const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
+        launcher.setenv('GDK_BACKEND', 'wayland', true);
+        if (display)
+            launcher.setenv('WAYLAND_DISPLAY', display, true);
+        launcher.unsetenv('DISPLAY');
+        let stream;
+        [fixture, stream] = Gio.File.new_tmp('andromeda-clipboard-probe-XXXXXX');
+        try {
+            stream.get_output_stream().write_all(new TextEncoder().encode(PASSWORD_FIXTURE), null);
+        } finally {
+            stream.close(null);
+        }
+        client = launcher.spawnv(['gjs', '-m', fixture.get_path(), password]);
+        await until('GTK clipboard owner is focused', () => global.display.focus_window?.get_title() === PASSWORD_FIXTURE_TITLE);
+        await paintFrame();
+        pressKey(keyboard, Clutter.KEY_space);
+        await until('marked clipboard copy promotes the existing item to newest and sensitive', () =>
+            systemClipboard.get_mimetypes(clipboardType).includes(PASSWORD_MARKER) &&
+            feature._items[0] === item && item.sensitive && feature._newestHash === item.hash);
+        const {pinned, recent} = getClipboardEntries();
+        check('clipboard passwords: shared history omits the password', ![...pinned, ...recent].some(entry => entry.hash === item.hash));
+        check('clipboard passwords: shared history refuses to copy the password', !copyClipboardEntry({hash: item.hash}));
+        check('clipboard passwords: the password is recognized in memory', isClipboardSecret(password));
+
+        await open();
+        check('clipboard passwords: the initial row and menu mask the password', masked() &&
+            row().buttons[0].accessible_name === 'Password, hidden. Ctrl+V pastes this');
+        const labels = labelsIn(row().buttons[0]);
+        const detail = labels.find(label => label.text === 'Password');
+        const tag = labels.find(label => label.text === 'Ctrl+V');
+        check('clipboard passwords: the newest hint shares the detail line', detail && tag && detail.get_parent() === tag.get_parent());
+        const actions = () => row().strip.get_last_child().get_children();
+        check('clipboard passwords: eye is available without hover and there is no pin',
+            !row().actor.hover && !row().pinEnabled && actions().length === 2 &&
+            actions()[0] === row().buttons[1] && actions()[1] === eye() &&
+            eye().visible && eye().reactive && eye().can_focus && eye().child.icon_name === 'view-reveal-symbolic' &&
+            eye().accessible_name === 'Show password');
+        await feature._togglePin(item);
+        check('clipboard passwords: toggle pin leaves the password in Recent', feature._items.includes(item) &&
+            !feature._pins.some(pin => pin.hash === item.hash));
+
+        const openingRow = row();
+        await clickEye();
+        await until('click reveals the password on the same row', () => row() === openingRow && title() === password &&
+            eye().child.icon_name === 'view-conceal-symbolic' && eye().accessible_name === 'Hide password' &&
+            row().buttons[0].accessible_name === `${password}. Password. Ctrl+V pastes this`);
+        feature._remember(ordinary);
+        const [remove, toggle, end] = actions();
+        check('clipboard passwords: refresh keeps the revealed row and its numbered shortcut',
+            title() === password && content.numbers[1] === row() && remove === row().buttons[1] && toggle === eye() &&
+            end?.get_n_children() === 1 && end.get_first_child().has_style_class_name('andromeda-clipboard-number'));
+        await clickEye();
+        await until('second click masks the password again', masked);
+
+        feature._remember(item);
+        row().buttons[0].grab_key_focus();
+        const towardEye = popup.actor.get_text_direction() === Clutter.TextDirection.RTL ? Clutter.KEY_Left : Clutter.KEY_Right;
+        pressKey(keyboard, towardEye);
+        await until('arrow focuses Remove', () => global.stage.key_focus === row().buttons[1]);
+        pressKey(keyboard, towardEye);
+        await until('arrow reaches the eye', () => global.stage.key_focus === eye());
+        pressKey(keyboard, towardEye === Clutter.KEY_Left ? Clutter.KEY_Right : Clutter.KEY_Left);
+        await until('arrow returns to Remove', () => global.stage.key_focus === row().buttons[1]);
+        pressKey(keyboard, Clutter.KEY_Tab);
+        await until('Tab reaches the eye', () => global.stage.key_focus === eye());
+        pressKey(keyboard, Clutter.KEY_space);
+        await until('Space reveals the password', () => title() === password);
+        pressKey(keyboard, Clutter.KEY_Return);
+        await until('Enter hides the password', masked);
+        pressKey(keyboard, Clutter.KEY_space);
+        await until('the password is revealed before close', () => title() === password);
+        popup.close({animate: false});
+        await until('popup releases its menu grab', () => !popup.actor.visible && Main.modalCount === 0);
+        await open();
+        check('clipboard passwords: reopening resets the eye and masks the password', masked() &&
+            !content.shownSecrets.size && eye().accessible_name === 'Show password');
+        popup.close({animate: false});
+
+        const recreate = async () => {
+            feature.disable();
+            feature = new Feature(ext.stateObj, ext.stateObj.getSettings());
+            ext.stateObj._features.set('clipboard', feature);
+            feature.enable();
+            await feature._pinsLoaded;
+        };
+        await recreate();
+        await until('re-enable reads a marked copy that still owns the clipboard', () =>
+            feature._items[0]?.hash === item.hash && feature._items[0].sensitive && feature._newestHash === item.hash);
+
+        feature._copyEntry(item);
+        check('clipboard passwords: a plain clipboard copy retains its sensitive history entry', await clipboardText() === password &&
+            !systemClipboard.get_mimetypes(clipboardType).includes(PASSWORD_MARKER) && isClipboardSecret(password));
+        feature._removeEntry(feature._items.find(entry => entry.hash === item.hash));
+        check('clipboard passwords: a copied-back password stays secret after its row is removed', isClipboardSecret(password));
+        await recreate();
+        check('clipboard passwords: re-enable retains ordinary history, drops secrets, still knows the clipboard is secret',
+            feature._items.includes(ordinary) && !feature._items.some(entry => entry.sensitive) &&
+            isClipboardSecret(password) && feature._newestHash === null);
+        copyPrivateText('');
+        await until('a new clipboard owner clears the secret', () => !isClipboardSecret(password));
+    } finally {
+        feature._popup.close({animate: false});
+        copyPrivateText(savedClipboard ?? '');
+        client?.force_exit();
+        fixture?.delete(null);
+        feature._items.splice(0, feature._items.length, ...saved.recent);
+        if (feature._pins.some(pin => pin.hash === item.hash)) {
+            feature._pins.splice(0, feature._pins.length, ...saved.pins);
+            await feature._savePins();
+        }
+        feature._newestHash = saved.newest;
+        feature._refresh();
+        try {
+            await restoreScale?.();
+        } finally {
+            move(...savedPointer);
+        }
+    }
+    const errors = shellErrorsSince(offset, /JS ERROR|CRITICAL/);
+    check('clipboard passwords: no Shell errors', !errors.length, errors);
+}
+
 async function clipboardSuperV(ext, check) {
     const isolated = GLib.getenv('GSETTINGS_BACKEND') === 'keyfile';
     check('clipboard Super+V: isolated settings backend', isolated);
@@ -613,4 +818,4 @@ async function clipboardPins(ext, check) {
     }
 }
 
-export {clipboard, clipboardClosedRows, clipboardPins, clipboardSuperV};
+export {clipboard, clipboardClosedRows, clipboardPasswords, clipboardPins, clipboardSuperV};

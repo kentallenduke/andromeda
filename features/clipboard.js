@@ -42,7 +42,8 @@ const PREVIEW_HEIGHT = 44;
 const PREVIEW_RADIUS = 14;
 const PREVIEW_DECODE_EDGE = 8192;
 const LEAD_ICONS = {text: 'format-justify-left-symbolic', link: 'andromeda-link-symbolic.svg',
-    file: 'text-x-generic-symbolic', files: 'edit-copy-symbolic', image: 'image-x-generic-symbolic'};
+    file: 'text-x-generic-symbolic', files: 'edit-copy-symbolic', image: 'image-x-generic-symbolic',
+    secret: 'dialog-password-symbolic'};
 const CLIPBOARD = St.ClipboardType.CLIPBOARD;
 const ACTIVATE_KEYS = [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_ISO_Enter, Clutter.KEY_space];
 const OWNER_COPY_TIMEOUT = 10000;
@@ -58,6 +59,9 @@ const restoredOwners = new WeakSet();
 const entryWatchers = new Map();
 let entryWatchId = 0;
 let activeClipboard = null;
+// The clipboard holds a password until its owner changes, also after the row is gone.
+let secretOnClipboard = false;
+const isPasswordMarker = mime => mime.toLowerCase() === 'x-kde-passwordmanagerhint';
 
 const ClipboardTitle = GObject.registerClass(
 class ClipboardTitle extends St.Label {
@@ -150,9 +154,15 @@ function entryCopy(item) {
 }
 
 export function getClipboardEntries() {
-    const hashes = new Set(clipboardPins.map(item => item.hash));
-    return {pinned: clipboardPins.map(entryCopy),
-        recent: clipboardItems.filter(item => !hashes.has(item.hash)).map(entryCopy)};
+    const pinned = clipboardPins.filter(item => !item.sensitive);
+    const hashes = new Set(pinned.map(item => item.hash));
+    return {pinned: pinned.map(entryCopy),
+        recent: clipboardItems.filter(item => !item.sensitive && !hashes.has(item.hash)).map(entryCopy)};
+}
+
+export function isClipboardSecret(text) {
+    const hash = `text:${text}`;
+    return secretOnClipboard || clipboardItems.some(item => item.sensitive && item.hash === hash);
 }
 
 function textChecksum(text) {
@@ -305,6 +315,10 @@ export class ClipboardFeature {
         this._emptyPaste = new ClipboardEmptyPaste(() => this._togglePopup());
         this._emptyPaste.enable();
         this._refresh();
+        // disable() drops password rows, so read a marked copy that still owns the clipboard. Its owner
+        // isn't known here, but a marked copy is never one of Andromeda's private or restored owners.
+        if ((this._clipboard.get_mimetypes(CLIPBOARD) ?? []).some(isPasswordMarker))
+            this._readClipboard({});
         this._pinsLoaded = this._loadPins();
     }
 
@@ -319,6 +333,8 @@ export class ClipboardFeature {
                 throw new Error('Invalid pins manifest');
             const pins = [];
             for (const entry of entries) {
+                if (entry.sensitive)
+                    continue;
                 if (!['text', 'image', 'files'].includes(entry.type) ||
                     typeof entry.hash !== 'string' || !Number.isFinite(entry.pinnedAt) ||
                     (entry.type === 'text' && typeof entry.text !== 'string') ||
@@ -352,7 +368,7 @@ export class ClipboardFeature {
     }
 
     _savePins(removed = null) {
-        const snapshot = this._pins.map(entryCopy);
+        const snapshot = this._pins.filter(item => !item.sensitive).map(entryCopy);
         pinWrites = pinWrites.then(async () => {
             const directory = pinsDirectory();
             GLib.mkdir_with_parents(directory.get_path(), 0o700);
@@ -386,7 +402,7 @@ export class ClipboardFeature {
 
     async _togglePin(item, remove = false) {
         await this._pinsLoaded;
-        if (!this._enabled)
+        if (!this._enabled || item.sensitive)
             return;
         const index = this._pins.findIndex(pin => pin.hash === item.hash);
         if (index >= 0) {
@@ -503,6 +519,7 @@ export class ClipboardFeature {
         const ignoredTextHash = this._takeIgnoredOwnerCopy();
         const copiedHash = this._copyingHash;
         if (!owner || privateOwners.has(owner)) {
+            secretOnClipboard = false;
             this._setNewestHash(null);
             return;
         }
@@ -519,11 +536,18 @@ export class ClipboardFeature {
             if (this._remember(item))
                 this._extension?._features?.get('nudges')?.recordClipboardCopy();
         };
-        const readText = () => this._clipboard.get_text(CLIPBOARD, (_clipboard, text) => {
-            if (valid())
-                remember(text?.trim() && (!ignoredTextHash || textChecksum(text) !== ignoredTextHash) ? this._text(text) : null);
-        });
         const mimes = this._clipboard.get_mimetypes(CLIPBOARD) ?? [];
+        const sensitive = mimes.some(isPasswordMarker);
+        secretOnClipboard = sensitive || this._items.some(entry => entry.sensitive && entry.hash === copiedHash);
+        const readText = () => this._clipboard.get_text(CLIPBOARD, (_clipboard, text) => {
+            if (!valid())
+                return;
+            const item = text && (sensitive || text.trim()) &&
+                (!ignoredTextHash || textChecksum(text) !== ignoredTextHash) ? this._text(text) : null;
+            if (item && sensitive)
+                item.sensitive = true;
+            remember(item);
+        });
         const image = mimes.includes('image/png') ? 'image/png'
             : mimes.find(mime => mime.startsWith('image/'));
         if (image) {
@@ -570,6 +594,8 @@ export class ClipboardFeature {
         }
         const index = this._items.findIndex(entry => entry.hash === item.hash);
         if (index >= 0) {
+            if (item.sensitive)
+                this._items[index].sensitive = true;
             [item] = this._items.splice(index, 1);
         } else if (this._items.length === MAX_ITEMS) {
             this._items.pop();
@@ -758,7 +784,7 @@ export class ClipboardFeature {
         menu.addMenuItem(list);
         const content = {panel, clear, settings, list: list.box, scrollView, rows: [], stops: new Map(),
             numbers: [], initial: null, selected: null, contextRow: null, keyboardActions: false,
-            opening: false, keyboardOpen: false, layoutId: 0, reveal: null, generation: 0};
+            opening: false, keyboardOpen: false, layoutId: 0, reveal: null, generation: 0, shownSecrets: new Set()};
         this._scrollViews.set(menu, content);
 
         const keys = new Clutter.KeyController();
@@ -773,6 +799,13 @@ export class ClipboardFeature {
             content.generation++;
             this._tooltip.hide();
             if (!open) {
+                if (content.shownSecrets.size) {
+                    for (const row of content.rows) {
+                        if (content.shownSecrets.delete(row.item.hash))
+                            row.syncText();
+                    }
+                    content.shownSecrets.clear();
+                }
                 content.opening = false;
                 content.keyboardActions = false;
                 content.contextRow = null;
@@ -984,7 +1017,8 @@ export class ClipboardFeature {
             buttons[buttons.indexOf(focus) + ((key === Clutter.KEY_Right) !== rtl ? 1 : -1)]?.grab_key_focus();
         } else {
             const headers = [content.clear, content.settings].filter(button => button.visible);
-            const stops = [...headers, ...rows.flatMap(view => view.pinEnabled ? view.buttons : view.buttons.slice(0, 2))];
+            const stops = [...headers, ...rows.flatMap(view =>
+                view.pinEnabled || view.item.sensitive ? view.buttons : view.buttons.slice(0, 2))];
             if (stops.length) {
                 const back = key === Clutter.KEY_ISO_Left_Tab || (state & Clutter.ModifierType.SHIFT_MASK);
                 const index = stops.indexOf(focus);
@@ -1092,13 +1126,26 @@ export class ClipboardFeature {
         setLabelLayoutAttributes(title, attrs => attrs.change(Pango.attr_insert_hyphens_new(false)));
         const detail = new St.Label({style_class: 'andromeda-clipboard-detail'});
         text.add_child(title);
-        text.add_child(detail);
-        if (newest)
-            text.add_child(new St.Label({text: 'Ctrl+V', style_class: 'andromeda-clipboard-newest',
-                x_align: Clutter.ActorAlign.START}));
+        const tag = newest ? new St.Label({text: 'Ctrl+V', style_class: 'andromeda-clipboard-newest',
+            x_align: Clutter.ActorAlign.START}) : null;
+        if (tag && item.sensitive) {
+            const details = new St.BoxLayout({style: 'spacing: 8px;'});
+            details.add_accessible_state(Atk.StateType.HORIZONTAL);
+            detail.y_align = tag.y_align = Clutter.ActorAlign.CENTER;
+            tag.style = 'margin-top: 0;';
+            details.add_child(detail);
+            details.add_child(tag);
+            text.add_child(details);
+        } else {
+            text.add_child(detail);
+            if (tag)
+                text.add_child(tag);
+        }
         const body = new TextRow({style_class: 'andromeda-clipboard-copy-content', x_expand: true});
         body.add_accessible_state(Atk.StateType.HORIZONTAL);
-        if (pinned || number)
+        if (item.sensitive)
+            body.add_style_class_name('andromeda-clipboard-secret-row');
+        else if (pinned || number)
             body.add_style_class_name('andromeda-clipboard-numbered');
         const copy = new St.Button({style_class: 'andromeda-clipboard-copy', child: body,
             x_expand: true, y_expand: true, can_focus: true, reactive: true});
@@ -1115,14 +1162,25 @@ export class ClipboardFeature {
         body.add_child(text);
         let size = item.imageSize ?? null;
         let missing = false;
+        const eye = item.sensitive ? new St.Button({style_class: 'andromeda-clipboard-action',
+            y_align: Clutter.ActorAlign.CENTER, reactive: true, can_focus: true, track_hover: true,
+            child: new St.Icon({icon_size: 16})}) : null;
         const syncText = () => {
-            const description = clipboardRowText(item, {size, missing, textPreview: text => this._textPreview(text)});
+            const revealed = content.shownSecrets.has(item.hash);
+            const description = clipboardRowText(item, {size, missing, revealed, textPreview: text => this._textPreview(text)});
             title.text = description.title;
             // A size or address may have no letter to set its direction, so a right-to-left label could reorder it.
             const mark = ['image', 'link'].includes(description.kind) ? '\u200e' : '';
             detail.text = description.detail ? `${mark}${description.detail}` : ' ';
             detail.visible = !!description.detail || item.type === 'image';
-            copy.accessible_name = [description.title, description.detail, numberHint].filter(Boolean).join('. ');
+            if (eye) {
+                const name = revealed ? `${item.text}. Password` : 'Password, hidden';
+                copy.accessible_name = numberHint ? `${name}. ${numberHint}` : name;
+                eye.child.icon_name = revealed ? 'view-conceal-symbolic' : 'view-reveal-symbolic';
+                eye.accessible_name = revealed ? 'Hide password' : 'Show password';
+            } else {
+                copy.accessible_name = [description.title, description.detail, numberHint].filter(Boolean).join('. ');
+            }
             return description.kind;
         };
         const kind = syncText();
@@ -1160,31 +1218,38 @@ export class ClipboardFeature {
         const remove = new St.Button({style_class: 'andromeda-clipboard-action', reactive: false, opacity: 0,
             y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Remove item',
             child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 16})});
-        const pin = new St.Button({style_class: pinned ? 'andromeda-clipboard-pin andromeda-round-pin'
+        const pin = item.sensitive ? null : new St.Button({style_class: pinned ? 'andromeda-clipboard-pin andromeda-round-pin'
             : 'andromeda-clipboard-action', reactive: false, opacity: pinned ? 255 : 0,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
             accessible_name: pinned ? 'Unpin' : 'Pin',
             child: new St.Icon({gicon: panelFileIcon(pinned ? 'andromeda-pin-filled-symbolic.svg'
                 : 'andromeda-pin-symbolic.svg'), icon_size: 16})});
-        const pinEnabled = pinned || this._pins.length < MAX_PINS;
-        if (!pinEnabled)
+        const pinEnabled = !item.sensitive && (pinned || this._pins.length < MAX_PINS);
+        if (pin && !pinEnabled)
             pin.get_accessible().set_description('25 pins at most');
-        const end = new St.Widget({style_class: 'andromeda-clipboard-end',
-            layout_manager: new Clutter.BinLayout(), y_align: Clutter.ActorAlign.CENTER});
-        end.add_accessible_state(Atk.StateType.HORIZONTAL);
         const keycap = number ? new St.Bin({style_class: 'andromeda-clipboard-number',
             child: new St.Label({text: number, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}),
             x_expand: true, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}) : null;
-        if (keycap)
-            end.add_child(keycap);
-        end.add_child(pin);
         actions.add_child(remove);
-        actions.add_child(end);
+        if (eye) {
+            actions.add_child(eye);
+            this._tooltip.add(eye, () => eye.accessible_name);
+        }
+        if (pin || keycap) {
+            const end = new St.Widget({style_class: 'andromeda-clipboard-end',
+                layout_manager: new Clutter.BinLayout(), y_align: Clutter.ActorAlign.CENTER});
+            end.add_accessible_state(Atk.StateType.HORIZONTAL);
+            if (keycap)
+                end.add_child(keycap);
+            if (pin)
+                end.add_child(pin);
+            actions.add_child(end);
+        }
         strip.add_child(fade);
         strip.add_child(actions);
         row.add_child(strip);
 
-        const view = {actor: row, item, buttons: [copy, remove, pin], strip, pinEnabled, paintPreview: null};
+        const view = {actor: row, item, buttons: [copy, remove, eye || pin], strip, pinEnabled, syncText, paintPreview: null};
         view.syncActions = () => {
             const selected = content.selected === view;
             const tint = selected && (content.keyboardActions || content.contextRow === view);
@@ -1197,10 +1262,12 @@ export class ClipboardFeature {
             }
             fade.opacity = remove.opacity = show ? 255 : 0;
             remove.can_focus = remove.reactive = show;
-            pin.can_focus = pin.reactive = show && pinEnabled;
-            pin.opacity = pinned || show ? (pinEnabled ? 255 : 102) : 0;
-            if (keycap)
-                keycap.opacity = show ? 0 : 255;
+            if (pin) {
+                pin.can_focus = pin.reactive = show && pinEnabled;
+                pin.opacity = pinned || show ? (pinEnabled ? 255 : 102) : 0;
+                if (keycap)
+                    keycap.opacity = show ? 0 : 255;
+            }
         };
         row.connect('notify::hover', view.syncActions);
         copy.connect('notify::pseudo-class', () => {
@@ -1301,10 +1368,22 @@ export class ClipboardFeature {
             if (!cancellable.is_cancelled())
                 view.remove();
         });
-        pin.connect('clicked', () => {
-            showActions(2);
-            this._togglePin(item);
-        });
+        if (eye) {
+            eye.connect('clicked', () => {
+                if (!menu.isOpen)
+                    return;
+                showActions(2);
+                if (!content.shownSecrets.delete(item.hash))
+                    content.shownSecrets.add(item.hash);
+                syncText();
+                this._queueMenuLayout(menu, content);
+            });
+        } else {
+            pin.connect('clicked', () => {
+                showActions(2);
+                this._togglePin(item);
+            });
+        }
         const rightClick = new Clutter.ClickGesture({required_button: Clutter.BUTTON_SECONDARY, recognize_on_press: true});
         const longPress = new Clutter.LongPressGesture({required_button: Clutter.BUTTON_PRIMARY,
             cancel_threshold: St.Settings.get().drag_threshold});
@@ -1408,8 +1487,18 @@ export class ClipboardFeature {
         if (!this._settings.get_boolean('clipboard-enabled') || this._extension.disablingExtension) {
             clipboardItems.length = 0;
             newestClipboardHash = null;
+            secretOnClipboard = false;
         } else {
             newestClipboardHash = this._newestHash;
+            for (let index = clipboardItems.length - 1; index >= 0; index--) {
+                const item = clipboardItems[index];
+                if (!item.sensitive)
+                    continue;
+                clipboardItems.splice(index, 1);
+            }
+            // The hash holds the text, so keep it only for an entry that survives (a removed password's would not).
+            if (![...clipboardPins, ...clipboardItems].some(item => item.hash === newestClipboardHash))
+                newestClipboardHash = null;
         }
         this._items = null;
         this._clipboard = null;

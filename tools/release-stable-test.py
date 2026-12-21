@@ -186,8 +186,9 @@ class ReleaseStableTest(unittest.TestCase):
             '{\n  "version": 63,\n  "version-name": "nightly-12212026",\n  "uuid": "andromeda@kent"\n}\n')
         (self.checkout / "lib").mkdir()
         (self.checkout / "lib" / "whatsNew.js").write_text(
-            "export const RELEASES = [\n    {\n        version: 'nightly-12212026',\n    },\n"
-            "    {\n        version: 'nightly-12202026',\n    },\n];\n")
+            "export const RELEASES = [\n" + "".join(f"    {{\n        version: '{name}',\n    }},\n" for name in
+            ('nightly-12212026', 'nightly-12202026', 'nightly-12192026', 'nightly-12182026', 'nightly-12172026')) +
+            "];\n")
         self.git("add", ".")
         self.git("commit", "-qm", "Version 63")
         self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
@@ -199,9 +200,62 @@ class ReleaseStableTest(unittest.TestCase):
         whats_new = self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public)
         self.assertIn("version: 'Public Beta 1'", whats_new)
         self.assertIn("version: 'nightly-12202026'", whats_new)
+        self.assertIn("version: 'nightly-12192026'", whats_new)
+        self.assertNotIn("nightly-12182026", whats_new)
+        self.assertEqual(whats_new.count("version: "), 3)
+        self.assertIn("nightly-12172026", self.git("show", "HEAD:lib/whatsNew.js"))
         self.assertEqual(self.git("show", f"{new}:tracked.txt", cwd=self.public), "Next version")
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), master_tree)
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def _publish_public_beta(self):
+        (self.checkout / "metadata.json").write_text('{\n  "version": 63,\n  "version-name": "Public Beta 1"\n}\n')
+        (self.checkout / "lib").mkdir()
+        published = "export const RELEASES = [\n" + "".join(f"    {{\n        version: '{name}',\n    }},\n" for name in
+            ('Public Beta 1', 'nightly-12202026-4', 'nightly-12202026-3')) + "];\n"
+        (self.checkout / "lib" / "whatsNew.js").write_text(published.replace("];\n", "    {\n        version: 'nightly-12202026-2',\n    },\n];\n"))
+        self.git("add", ".")
+        self.git("commit", "-qm", "Public Beta 1 tree")
+        beta = self.git("commit-tree", "HEAD^{tree}", "-p", self.old, "-m", "Public Beta 1")
+        self.git("--git-dir", self.public, "fetch", "-q", self.checkout, f"+{beta}:refs/heads/stable")
+        (self.checkout / "metadata.json").write_text('{\n  "version": 64,\n  "version-name": "nightly-12222026"\n}\n')
+        (self.checkout / "lib" / "whatsNew.js").write_text(
+            "export const RELEASES = [\n    {\n        version: 'nightly-12222026',\n    },\n"
+            "    {\n        version: 'nightly-12212026',\n    },\n];\n")
+        self.git("commit", "-qam", "Version 64")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
+        return published
+
+    def test_quiet_keeps_the_public_name_and_whats_new(self):
+        published = self._publish_public_beta()
+        self.release("--yes", "--quiet", "--version-name", "Public Beta 1")
+        new = self.tip()
+        self.assertIn('"version-name": "Public Beta 1"', self.git("show", f"{new}:metadata.json", cwd=self.public))
+        self.assertEqual(self.git("show", f"{new}:lib/whatsNew.js", cwd=self.public), published.rstrip("\n"))
+        self.assertNotIn('nightly-12202026-2', published)
+        self.assertIn("nightly-12222026", self.git("show", "HEAD:lib/whatsNew.js"))
+
+    def test_quiet_refuses_a_new_public_name(self):
+        self._publish_public_beta()
+        before = self.tip()
+        result = self.release("--yes", "--quiet", "--version-name", "Public Beta 2", check=False)
+        self.assertIn("keeps the public name Public Beta 1", result.stderr)
+        self.assertEqual(self.tip(), before)
+        result = self.release("--yes", "--quiet", check=False)
+        self.assertIn("needs the current --version-name", result.stderr)
+
+    def test_refuses_a_catalog_the_worker_reads_differently(self):
+        (self.checkout / "metadata.json").write_text('{\n  "version": 63,\n  "version-name": "nightly-12212026"\n}\n')
+        (self.checkout / "lib").mkdir()
+        entries = "".join(f"    {{\n        version: '{name}',\n    }}, // note\n" for name in
+            ('nightly-12212026', 'nightly-12202026', 'nightly-12192026', 'nightly-12182026'))
+        (self.checkout / "lib" / "whatsNew.js").write_text(f"export const RELEASES = [\n{entries}    {{\n        version: 'x',\n    }},\n];\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Version 63")
+        self.git("--git-dir", self.private, "fetch", "-q", self.checkout, "+HEAD:refs/heads/master")
+        result = self.release("--yes", "--version-name", "Public Beta 1", check=False)
+        self.assertIn("reads lib/whatsNew.js differently", result.stderr)
+        self.assertEqual(self.tip(), self.old)
 
     def test_refuses_a_nightly_public_build(self):
         (self.checkout / "metadata.json").write_text('{"version": 63, "version-name": "nightly-12212026"}\n')

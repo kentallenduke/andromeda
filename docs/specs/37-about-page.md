@@ -1085,3 +1085,11 @@ published with `tools/release-stable.sh --version-name "Public Beta 1"` (spec 12
 (nightly-12202026 dropped). **In:** specs 153 and 154 (screenshot to a note, delete a note with Undo), 139 and 32 Revs 46-49 (Glint
 Save to note, Notes list), 140 Rev 14 + 58 Rev 25 (agent done sound), 32 Rev 48 + 61 Rev 4 (widget polish), 136 Rev 8 (Alt+Tab glass),
 145 Rev 4 (tiles keep round corners), 29 Rev 23 (setup distribution row), 95 Rev 12 + 37 Rev 72 (Release channel, Beta pill), README tour.
+
+## *Rev 74* nightly-12212026-2, version 64 (2026-12-21)
+Dev: `"version": 64` (and `Release: 64` in `packaging/andromeda.spec`), `"version-name": "nightly-12212026-2"`. Public: the same tree
+published as a quiet update with `tools/release-stable.sh --quiet --version-name "Public Beta 1"` (spec 122 Rev 8): public What's New
+stays as published, trimmed to three entries. What's New on Dev keeps five entries (the cap is now 10). **In:** 20 Rev 20 (wallpaper
+colors wait for the crossfade; slide colors wait for lock or blank), 82 Rev 11 (Set Background dialog), 122 Rev 8 (What's New 10 on
+Dev / 3 on public, quiet public updates), 08 Rev 12-21 (old Tote Files menu leftovers removed), 08 Rev 2026-12-21 password rows (KeePassXC
+passwords show as dots with an eye, memory only, no pins, cleared on lock).

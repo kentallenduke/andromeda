@@ -224,3 +224,40 @@ version-name, starting with **Public Beta 1**, so Quick Settings shows no build 
 get it). `tools/release-stable.sh --version-name "<name>"` writes the public commit with that name in `metadata.json` and on
 the What's New entry that carries the Dev name, so the update notice still finds its entry; Dev master is unchanged. The
 option refuses a `nightly-` name. The channel is labeled **Release** (spec 95 Rev 12), not "Public beta".
+
+## Rev 8 (2026-12-21): What's New history and the next public name
+
+User, 2026-12-21: "make the changelog history 3 for beta, and 10 for Dev". The user first asked for the public name
+1.0.1, then corrected it the same day: "no it should be Public Beta 1, we need to somehow push the update silently".
+
+- **Dev:** the catalog keeps the newest 10 What's New entries (was 4). `tools/tips-catalog-test.js` enforces 10, and a
+  hand-made release entry drops what falls past 10. `tools/promote.py` (manual since Rev 5) uses `MAX_RELEASES = 10`.
+- **Public:** `tools/release-stable.sh` keeps the newest 3 entries in the public tree's `lib/whatsNew.js`
+  (`PUBLIC_RELEASES=3`). It trims on every public release, with or without `--version-name`; Dev's tree is
+  never touched. The `--version-name` rename of the newest entry happens before the trim.
+- **Public name:** the public build stays "Public Beta 1". Updates ship as new commits under that same name
+  (spec 95 Rev 12).
+- **Quiet public update** (user picked "Pill only", 2026-12-21): `tools/release-stable.sh --quiet --version-name "Public Beta 1"
+  "<summary>"`.
+  - The public tree takes Dev's code but keeps public stable's own `lib/whatsNew.js`: no new items and no relabeled entries.
+    It is trimmed to its newest 3 entries; the published Public Beta 1 list has 4, so the first quiet update drops the
+    oldest one.
+  - `--quiet` needs `--version-name`, and the name must equal the current public stable's `version-name`; otherwise the
+    script stops before committing.
+  - The "Update Andromeda" pill still offers the update, because nothing installs without it (spec 95: no automatic
+    installs).
+- **No "Update installed" notice for a quiet update** (amends spec 95 Rev 12): `updateNotice()` in `lib/updateNotice.js`
+  remembers the new build silently when the saved build has a commit, the version name is the same, and the name doesn't
+  start with `nightly-`. Dev's same-name nightly updates still notify as in Rev 12.
+- **Catalog check:** `tools/release-stable.sh` finds entries with a pattern, so a comment after an entry's closing `},`
+  could make two entries count as one. After trimming, it reads the result with the update worker's `parse_releases`
+  (`helper/andromeda-update`). If the counts differ, it stops without committing, as `tools/promote.py` already does.
+- **Known limit:** `tools/promote.sh publish` still pushes Dev's tree to public stable unchanged: all 10 entries and the
+  nightly name. It has been a manual tool since Rev 5 and isn't part of the release routine; public releases go through
+  `tools/release-stable.sh` only.
+- **Tests:**
+  - `tools/promote-test.py`: ten entries in, nine kept plus the new one.
+  - `tools/release-stable-test.py`: five entries in, three published, and Dev keeps all five. A quiet release keeps the
+    published catalog and name; a different name, or no name, is refused.
+  - `tools/update-notice-test.js`: a same-name public update stays quiet; a same-name nightly update notifies.
+  - `tools/tips-catalog-test.js`: cap 10.

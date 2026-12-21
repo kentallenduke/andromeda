@@ -454,6 +454,26 @@ for (const name of oldScripts.keys()) {
     assert(read(scriptPath(name)) === unrelatedScript, `Migration preserves an unrelated script at ${name}`);
     removeFixture(scriptPath(name));
 }
+const standaloneTote = [
+    ['tote.py', pythonPath('tote.py')],
+    ['pin-to-tote.py', scriptPath('Pin to Tote')],
+    ['unpin-from-tote.py', scriptPath('Unpin from Tote')],
+].map(([fixture, path]) => [path, read(`${source.get_path()}/tools/fixtures/standalone-tote/${fixture}`)]);
+const toteBytecode = `${pythonPath('__pycache__')}/tote.cpython-314.pyc`;
+for (const [path, contents] of standaloneTote)
+    write(path, contents);
+write(toteBytecode, 'bytecode');
+assert(stashInstalled() && refreshStash(worktree, true) && standaloneTote.every(([path]) => !exists(path)) &&
+    !exists(toteBytecode) && read(stashProvider) === read(`${worktree}/nautilus/andromeda-stash.py`),
+'Standalone Tote files are removed and their Files pinning carries over to Stash');
+uninstallStash();
+for (const [path, contents] of standaloneTote)
+    write(path, `${contents}# Customized by the user\n`);
+uninstallLegacyScripts();
+assert(!stashInstalled() && standaloneTote.every(([path, contents]) => read(path) === `${contents}# Customized by the user\n`),
+    'Edited standalone Tote files survive and never opt into Stash');
+for (const [path] of standaloneTote)
+    removeFixture(path);
 print('PASS: owned legacy scripts and checksums migrate on every path; user scripts and the Stash opt-in survive');
 
 const callerScript = `${root}/legacy-script.sh`;

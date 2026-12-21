@@ -72,6 +72,16 @@ for (const [address, redacted] of [
 for (const text of ['See https://user:secret@example.org', 'https://user:secret@example.org is the address'])
     equal(clipboardRowText({type: 'text', text}), {kind: 'text', title: text, detail: ''}, 'keep prose containing an address');
 
+for (const text of ['secret', 'https://user:password@example.com/read']) {
+    const item = {type: 'text', text, sensitive: true};
+    equal(clipboardRowText(item, {textPreview: () => { throw new Error('Hidden password was previewed'); }}),
+        {kind: 'secret', title: '●●●●●●●●', detail: 'Password'}, 'sensitive text is masked');
+    equal(clipboardRowText(item, {revealed: true}),
+        {kind: 'secret', title: text, detail: 'Password'}, 'revealed sensitive text keeps its contents');
+    equal(clipboardRowText(item, {revealed: true, textPreview: value => value.slice(0, 3)}),
+        {kind: 'secret', title: text.slice(0, 3), detail: 'Password'}, 'revealed sensitive text uses the preview');
+}
+
 const image = {type: 'image', mime: 'image/png'};
 equal(clipboardRowText(image), {kind: 'image', title: 'Image', detail: ''}, 'image size pending');
 equal(clipboardRowText(image, {size: {width: 1600, height: 1000}}),

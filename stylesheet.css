@@ -364,6 +364,8 @@
 .andromeda-clipboard-copy-content.andromeda-clipboard-picture-row:rtl { padding: 6px 6px 6px 14px; }
 .andromeda-clipboard-copy-content.andromeda-clipboard-numbered:ltr { padding-right: 48px; }
 .andromeda-clipboard-copy-content.andromeda-clipboard-numbered:rtl { padding-left: 48px; }
+.andromeda-clipboard-copy-content.andromeda-clipboard-secret-row:ltr { padding-right: 84px; }
+.andromeda-clipboard-copy-content.andromeda-clipboard-secret-row:rtl { padding-left: 84px; }
 
 .andromeda-clipboard-lead {
     width: 32px;

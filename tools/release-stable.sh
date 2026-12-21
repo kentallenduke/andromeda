@@ -7,16 +7,18 @@ die() {
 }
 
 usage() {
-    die 'Usage: tools/release-stable.sh [--dry-run] [--yes] [--version-name <name>] "<version-name>: <summary>"'
+    die 'Usage: tools/release-stable.sh [--dry-run] [--yes] [--quiet] [--version-name <name>] "<version-name>: <summary>"'
 }
 
 dry_run=false
 yes=false
 version_name=
+quiet=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) dry_run=true ;;
         --yes) yes=true ;;
+        --quiet) quiet=true ;;
         --version-name)
             [[ $# -ge 2 && -n $2 && $2 != nightly-* ]] || die 'A public --version-name must not start with nightly-.'
             [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9\ .+-]*$ ]] || die 'A public --version-name uses only letters, digits, spaces and . + -'
@@ -28,6 +30,8 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 [[ $# -eq 1 && -n $1 ]] || usage
+# --quiet ships a fix under the public build's current name (spec 122 Rev 8).
+! $quiet || [[ -n $version_name ]] || die 'A --quiet release needs the current --version-name.'
 message=$1
 
 export GIT_TERMINAL_PROMPT=0
@@ -71,29 +75,65 @@ parent=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
 tree=$(git rev-parse --verify "$head^{tree}")
 # A public release gets its own version-name (spec 122: never nightly-, which marks Dev builds in Quick Settings).
 # Rename it in metadata.json and on the matching What's New entry; Dev keeps the nightly name.
+# Public What's New keeps the newest PUBLIC_RELEASES entries (spec 122 Rev 8); Dev keeps 10 (tools/tips-catalog-test.js).
+PUBLIC_RELEASES=3
+helper=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../helper/andromeda-update
+index=$(mktemp "$(git rev-parse --absolute-git-dir)/release-index.XXXXXX")
+trap 'rm -f "$index"' EXIT
+GIT_INDEX_FILE=$index git read-tree "$tree"
+dev_name=
 if [[ -n $version_name ]]; then
-    index=$(mktemp "$(git rev-parse --absolute-git-dir)/release-index.XXXXXX")
-    trap 'rm -f "$index"' EXIT
-    GIT_INDEX_FILE=$index git read-tree "$tree"
     dev_name=$(git show "$head:metadata.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version-name"])')
-    for path in metadata.json lib/whatsNew.js; do
-        git cat-file -e "$head:$path" 2>/dev/null || continue
-        blob=$(git show "$head:$path" | python3 -c '
-import re, sys
-dev, public, path = sys.argv[1:]
+fi
+for path in metadata.json lib/whatsNew.js; do
+    git cat-file -e "$head:$path" 2>/dev/null || continue
+    [[ -n $version_name || $path == lib/whatsNew.js ]] || continue
+    # --quiet keeps public stable's own What's New (no new items, no relabeled entries), trimmed to PUBLIC_RELEASES.
+    source=$head rename_from=$dev_name rename_to=$version_name
+    if $quiet && [[ $path == lib/whatsNew.js ]]; then
+        git cat-file -e "$parent:$path" 2>/dev/null || die "Public stable has no $path to keep."
+        source=$parent rename_from= rename_to=
+    fi
+    blob=$(git show "$source:$path" | python3 -c '
+import re, runpy, sys
+dev, public, path, keep, helper = sys.argv[1:]
 text = sys.stdin.read()
 if path == "metadata.json":
     text, count = re.subn(r"(\"version-name\": )\"[^\"]*\"", lambda m: m.group(1) + "\"" + public + "\"", text, count=1)
+    if not count:
+        sys.exit(f"No {dev} in {path}")
 else:
-    text, count = re.subn(r"version: \x27" + re.escape(dev) + r"\x27", lambda m: "version: \x27" + public + "\x27", text, count=1)
-if not count:
-    sys.exit(f"No {dev} in {path}")
-sys.stdout.write(text)' "$dev_name" "$version_name" "$path" | git hash-object -w --stdin) || die "Could not rename $dev_name in $path."
-        mode=$(git ls-tree "$head" -- "$path" | cut -d' ' -f1)
-        GIT_INDEX_FILE=$index git update-index --cacheinfo "$mode,$blob,$path"
-    done
-    tree=$(GIT_INDEX_FILE=$index git write-tree)
+    if public:
+        # Hand-written entries use version: 'name'; tools/promote.py writes "version": "name".
+        text, count = re.subn(r"(version: \x27|\"version\": \")" + re.escape(dev) + r"([\x27\"])", lambda m: m.group(1) + public + m.group(2), text, count=1)
+        if not count:
+            sys.exit(f"No {dev} in {path}")
+    catalog = re.fullmatch(r"(export const RELEASES = \[\n)((?:    \{\n.*?^    \},\n)*)(\];\n)", text, re.MULTILINE | re.DOTALL)
+    if catalog is None:
+        sys.exit(f"Could not read the release catalog in {path}")
+    entries = re.findall(r"^    \{\n.*?^    \},\n", catalog[2], re.MULTILINE | re.DOTALL)
+    kept = entries[:int(keep)]
+    text = catalog[1] + "".join(kept) + catalog[3]
+    # The update worker reads the catalog with its own parser; a count it disagrees with would publish the wrong list.
+    try:
+        valid = len(runpy.run_path(helper)["parse_releases"](text)) == len(kept)
+    except ValueError:
+        valid = False
+    if not valid:
+        sys.exit(f"The update worker reads {path} differently")
+sys.stdout.write(text)' "$rename_from" "$rename_to" "$path" "$PUBLIC_RELEASES" "$helper" | git hash-object -w --stdin) ||
+        die "Could not prepare $path for the public release."
+    mode=$(git ls-tree "$head" -- "$path" | cut -d' ' -f1)
+    GIT_INDEX_FILE=$index git update-index --cacheinfo "$mode,$blob,$path"
+done
+tree=$(GIT_INDEX_FILE=$index git write-tree)
+if [[ -n $version_name ]]; then
     printf 'Public version-name: %s (Dev: %s)\n' "$version_name" "$dev_name"
+fi
+if $quiet; then
+    current=$(git cat-file -p "$parent:metadata.json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("version-name", ""))') ||
+        die 'The public metadata.json does not parse.'
+    [[ $current == "$version_name" ]] || die "A --quiet release keeps the public name $current; pass --version-name \"$current\"."
 fi
 # Never publish a nightly- name: it would show the Dev build label in Quick Settings (spec 122 Rev 7).
 if git cat-file -e "$tree:metadata.json" 2>/dev/null; then
