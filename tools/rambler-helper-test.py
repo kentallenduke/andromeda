@@ -450,7 +450,7 @@ def pipeline(directory, device, **options):
         if kwargs == {'task': 'transcribe'}:
             assert Path(directory).name == 'whisper-large-v3-turbo-int8-ov'
             record('detect')
-            return SimpleNamespace(texts=['buenos   días'], languages=['<|es|>'])
+            return SimpleNamespace(texts=['buenos   días'], language='es')
         if kwargs:
             record(f"generate-{kwargs.get('language')}-{kwargs.get('task')}")
         if crash == 'transcription':
@@ -1523,8 +1523,8 @@ class LanguageTests(unittest.IsolatedAsyncioTestCase):
         pcm = struct.pack('<h', 1000) * 160
         load = rambler.FRAME_SIZE.pack(rambler.DETECT_FRAME)
         frame = rambler.FRAME_SIZE.pack(rambler.DETECT_FRAME | len(pcm)) + pcm
-        replies = iter([SimpleNamespace(texts=['早 上 好!'], languages=['<|zh|>']),
-                        SimpleNamespace(texts=['goed   so'], languages=['<|af|>'])])
+        replies = iter([SimpleNamespace(texts=['早 上 好!'], language='zh'),
+                        SimpleNamespace(texts=['goed   so'], language='af')])
         pipeline = SimpleNamespace(generate=lambda *_args, **_kwargs: next(replies))
         genai = SimpleNamespace(WhisperPipeline=lambda *_args, **_kwargs: pipeline)
         with (tempfile.TemporaryDirectory() as directory,

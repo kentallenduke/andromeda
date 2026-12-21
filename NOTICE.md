@@ -233,6 +233,7 @@ The vendored weight 400 source SVGs are in
 | `icons/andromeda-tile-left-symbolic.svg` | `outlined/splitscreen_left-fill.svg` |
 | `icons/andromeda-tile-right-symbolic.svg` | `outlined/splitscreen_right-fill.svg` |
 | `icons/andromeda-trash-symbolic.svg` | `outlined/delete-fill.svg` |
+| `icons/andromeda-translate-symbolic.svg` | `outlined/translate.svg` |
 | `icons/andromeda-unpin-symbolic.svg` | `outlined/keep_off-fill.svg` |
 | `icons/andromeda-upcoming-symbolic.svg` | `outlined/event_upcoming-fill.svg` |
 | `icons/andromeda-visibility-symbolic.svg` | `outlined/visibility-fill.svg` |

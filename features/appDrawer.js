@@ -3559,7 +3559,8 @@ export class AppDrawerFeature {
         this._resetSearchScroll = true;
         if (this._terms.length) {
             const enabled = this._settings.get_boolean('drawer-translate');
-            const command = this._terms[0].toLowerCase() === 'translate';
+            // "translate …" or a quoted phrase such as "'van' in chinese" (spec 155 B).
+            const command = this._terms[0].toLowerCase() === 'translate' || /^["“']/u.test(this._terms[0]);
             if (enabled && (this._heard || command)) {
                 const search = new DrawerTranslate(this._settings, this._extension.path);
                 if (search.search(query, this._heard, () => this._queueResultsRender()))

@@ -1111,3 +1111,10 @@ preview fades out on a windowless app and on card click), 109 (top bar tooltips 
 114 (the Shell no longer aborts at exit after Andromeda Settings closed mid-launch: `shell_app_dispose`), probe fixes (window-corner
 steps apply PROBE_SCALE; shutdown check that no app is left starting). Known: `frostedGlass` "two idle seconds do no glass work"
 fails at scale 1 on version 65 too (pre-existing, open).
+
+## *Rev 77* nightly-12212026-5, version 67 (2026-12-21)
+Dev: `"version": 67` (and `Release: 67` in `packaging/andromeda.spec`), `"version-name": "nightly-12212026-5"`. Public: the same tree
+as a quiet update that keeps the name "Public Beta 1" and puts this release's two What's New items at the top of the public
+"Public Beta 1" entry, as in Rev 76: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta 1"`. **In:** 155 Rev
+2026-12-21 (drawer translate accepts ` in <language>` and quoted phrases without `translate`; filled Material translate icon) and
+155 C (drawer dictation with Recognize other languages works again: the helper reads `WhisperDecodedResults.language`).

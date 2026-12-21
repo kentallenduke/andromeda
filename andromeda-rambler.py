@@ -207,8 +207,8 @@ def load_model(factory, directory, device, language=DEFAULT_LANGUAGE):
         raw = ' '.join(result.texts).strip()
         if not detect:
             return raw, language
-        token = result.languages[0] if result.languages else ''
-        code = token.removeprefix('<|').removesuffix('|>')
+        # WhisperDecodedResults has one bare code such as 'en'; only ASRDecodedResults has a languages list.
+        code = result.language
         return raw, 'zh-hans' if code == 'zh' else code
 
     return transcribe, device

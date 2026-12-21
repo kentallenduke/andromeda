@@ -420,6 +420,14 @@ export async function drawerTranslate(ext, check) {
                     request.is_cancelled() && !current() && !drawer._resultSections.has('translate') &&
                     !drawer._resultRows.has('translate-note'));
                 request = null;
+                type("'van' in chi");
+                await paintFrame();
+                check('drawer translate: half-typed quoted phrase shows no card and skips web suggestions',
+                    !current() && drawer._skipWebSuggestions);
+                type("'van' in chinese");
+                await until('quoted phrase without translate requests a translation', () => !!request);
+                check('drawer translate: quoted phrase shows the card', !!current());
+                request = null;
                 type(query);
                 await until('last request started', () => !!request);
                 drawer.close(false);

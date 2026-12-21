@@ -84,10 +84,20 @@ existing one-time "ready" notice still appears. Nothing is written before Turn o
   `pl`, Portuguese `pt` (`Português`, `Portugues`), Romanian `ro`, Russian `ru`, Spanish `es` (`Español`, `Espanol`), Swedish `sv`,
   Thai `th`, Turkish `tr`, Ukrainian `uk`, Vietnamese `vi`. Names match case-insensitively.
 - `parseTranslateQuery(query, {fallbackTarget})` → `{text, target: {code, name}}` or `null`. Accepts, after trimming and collapsing
-  spaces, `translate <text> to <language>`, `translate <text> into <language>` and `translate <text>` (target `fallbackTarget`).
-  `<text>` may be quoted with `"…"`, `“…”` or `'…'`; quotes are removed. `<language>` must be in the list, else the query is not a
-  translate query (`translate x to mars` → `null`). Empty text → `null`. Text longer than 500 characters → `null`.
-  `translate` alone or `translate to spanish` → `null`.
+  spaces, `translate <text> to <language>`, `translate <text> into <language>`, `translate <text> in <language>` and
+  `translate <text>` (target `fallbackTarget`).
+  `<text>` may be quoted with `"…"`, `“…”` or `'…'`; quotes are removed. After `to`/`into`, `<language>` must be in the list, else
+  the query is not a translate query (`translate x to mars` → `null`), unless a later ` in <language>` names one
+  (`translate the book to read in french`). ` in ` counts only when a listed language follows, so `translate I live in Paris`
+  translates the whole text (Rev 2026-12-21, user report: `translate van in chinese` came back English → English).
+  Empty text → `null`. Text longer than 500 characters → `null`. `translate` alone, `translate to spanish` or
+  `translate in spanish` → `null`.
+  Without `translate`, a quoted text followed by ` in `, ` to ` or ` into ` and a listed language is a translate query too
+  (`'van' in chinese`, `"good morning" to Spanish`; Rev 2026-12-21, user). Unquoted (`made in japan`) or an unknown language stays
+  an ordinary search. With translate on, a query that starts with `"`, `“` or `'` skips online suggestions, like an incomplete
+  `translate …`, so a half-typed `'van' in chi` is never sent.
+  The card and row icon is `icons/andromeda-translate-symbolic.svg`, filled Material Symbols `outlined/translate` (Rev 2026-12-21:
+  the hand-drawn stroke glyph rendered faint and broken).
 - `uiTranslateTarget(languageNames = GLib.get_language_names())`: the first system language whose base code is in the list,
   else English.
 - `googleTranslateUrl(text, target, source = 'auto')` →
@@ -110,7 +120,7 @@ Web Search (same section spacing as the dictionary card):
   in `disable()`. Model choice as in `features/glintActions.js` (`findServer` loopback only, `listModels`, `pickModel`).
   While waiting, the card shows `Translating…` in the headline place, with the target line. The finished card has the
   dictionary card's shape (`features/drawerDictionary.js` `DrawerDictionaryCard`): translate icon in the icon circle
-  (`andromeda-translate-symbolic`, new 16 px symbolic in `icons/`, drawn for Andromeda), the translation as headline (wraps, at
+  (`andromeda-translate-symbolic` in `icons/`, Material Symbols `outlined/translate` like the other Andromeda glyphs), the translation as headline (wraps, at
   most 6 lines, then ellipsized), under it `<Source> → <Target>` (`Translation` alone when the source is unknown), then the
   original text as the accent subheading, a `Copy` button (copies the translation; same behavior as the dictionary card's Copy),
   an outlined `Open in Google Translate` button (opens `googleTranslateUrl` and closes the drawer), and the footer
@@ -134,7 +144,7 @@ off, like Language. The intro's step 3 gets the same switch as a row, subtitle
 
 **When on:** the multilingual model (`whisper-large-v3-turbo-int8-ov`) is downloaded if missing (progress in Settings' status row as
 today). Dictation started **from the drawer** (its mic or the shortcut while the drawer is open) transcribes with that model
-without a forced language; the helper returns the detected language with the text (`ASRDecodedResults.languages`, openvino_genai
+without a forced language; the helper returns the detected language with the text (`WhisperDecodedResults.language`, one bare code, openvino_genai
 2026.5 in the Dictation venv). Cleanup uses the detected language's rules when Dictation has them, else none. Dictation anywhere
 else keeps the chosen language and model. With a non-English Dictation language the larger model is already there, so the switch
 only turns detection on. Idle stop and memory limits follow the multilingual model's (`lib/ramblerHelper.js` `helperOptions`).
