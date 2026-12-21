@@ -21,12 +21,14 @@ import {bindCardScrollbar} from '../lib/cardScrollbar.js';
 import {settleChildStyles} from '../lib/childStyles.js';
 import {clipboardInitialItem, clipboardNumberKey, clipboardNumbers,
     clipboardRowText, clipboardSelectionAfter} from '../lib/clipboardRows.js';
+import {clipboardImageExtension, clipboardShareable, shareClipboardItem} from '../lib/clipboardShare.js';
 import {giveBack, syncShortcut} from '../lib/clipboardShortcut.js';
 import {addCompactButton} from '../lib/compactCircle.js';
 import {HoverTooltip} from '../lib/hoverTooltip.js';
 import {isTerminal, pressKey} from '../lib/insertText.js';
 import {addMenuPanel, panelFileIcon} from '../lib/menuPanel.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
+import {quickShareAvailable} from '../lib/quickShareEntry.js';
 import {normalizeSessionMode} from '../lib/sessionMode.js';
 import {MESSAGE_TRAY_KEY, shellShortcuts} from '../lib/shellShortcuts.js';
 import {setLabelLayoutAttributes, TextRow} from '../lib/textLayout.js';
@@ -380,10 +382,7 @@ export class ClipboardFeature {
             const entries = [];
             for (const item of snapshot) {
                 if (item.bytes) {
-                    const ext = {'image/jpeg': 'jpg', 'image/svg+xml': 'svg',
-                        'image/x-icon': 'ico'}[item.mime] ??
-                        item.mime.split('/')[1].replace(/[^a-z0-9]/gu, '');
-                    item.file = `${item.hash}.${ext || 'img'}`;
+                    item.file = `${item.hash}.${clipboardImageExtension(item.mime)}`;
                     await directory.get_child(item.file).replace_contents_bytes_async(item.bytes,
                         null, false, Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
                     delete item.bytes;
@@ -394,10 +393,7 @@ export class ClipboardFeature {
                 new TextEncoder().encode(JSON.stringify(entries)), null, false,
                 Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
             if (removed?.bytes && !snapshot.some(item => item.hash === removed.hash)) {
-                const ext = {'image/jpeg': 'jpg', 'image/svg+xml': 'svg',
-                    'image/x-icon': 'ico'}[removed.mime] ??
-                    removed.mime.split('/')[1].replace(/[^a-z0-9]/gu, '');
-                await directory.get_child(`${removed.hash}.${ext || 'img'}`)
+                await directory.get_child(`${removed.hash}.${clipboardImageExtension(removed.mime)}`)
                     .delete_async(GLib.PRIORITY_DEFAULT, null);
             }
         }).catch(pinsError);
@@ -1027,7 +1023,7 @@ export class ClipboardFeature {
         } else {
             const headers = [content.clear, content.settings].filter(button => button.visible);
             const stops = [...headers, ...rows.flatMap(view =>
-                view.pinEnabled || view.item.sensitive ? view.buttons : view.buttons.slice(0, 2))];
+                view.buttons.filter(button => button !== view.pin || view.pinEnabled))];
             if (stops.length) {
                 const back = key === Clutter.KEY_ISO_Left_Tab || (state & Clutter.ModifierType.SHIFT_MASK);
                 const index = stops.indexOf(focus);
@@ -1105,7 +1101,10 @@ export class ClipboardFeature {
             if (replacement) {
                 if (carryActions)
                     content.contextRow = replacement;
-                this._focusRow(menu, content, replacement, hash === focused.item.hash ? focused.buttons.indexOf(focus) : 0);
+                // Swoop Share and Pin come and go, so match the button itself and not its place.
+                const name = ['removeButton', 'share', 'eye', 'pin'].find(key => focused[key] === focus);
+                const stop = hash === focused.item.hash && name ? replacement.buttons.indexOf(replacement[name]) : 0;
+                this._focusRow(menu, content, replacement, Math.max(stop, 0));
             } else {
                 content.panel.header.grab_key_focus();
             }
@@ -1227,6 +1226,10 @@ export class ClipboardFeature {
         const remove = new St.Button({style_class: 'andromeda-clipboard-action', reactive: false, opacity: 0,
             y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Remove item',
             child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 16})});
+        const share = quickShareAvailable() && clipboardShareable(item) ? new St.Button({
+            style_class: 'andromeda-clipboard-action', reactive: false, opacity: 0,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Send with Swoop Share',
+            child: new St.Icon({gicon: panelFileIcon('andromeda-quick-share-symbolic.svg'), icon_size: 16})}) : null;
         const pin = item.sensitive ? null : new St.Button({style_class: pinned ? 'andromeda-clipboard-pin andromeda-round-pin'
             : 'andromeda-clipboard-action', reactive: false, opacity: pinned ? 255 : 0,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
@@ -1244,6 +1247,10 @@ export class ClipboardFeature {
             actions.add_child(eye);
             this._tooltip.add(eye, () => eye.accessible_name);
         }
+        if (share) {
+            actions.add_child(share);
+            this._tooltip.add(share, share.accessible_name);
+        }
         if (pin || keycap) {
             const end = new St.Widget({style_class: 'andromeda-clipboard-end',
                 layout_manager: new Clutter.BinLayout(), y_align: Clutter.ActorAlign.CENTER});
@@ -1258,7 +1265,7 @@ export class ClipboardFeature {
         strip.add_child(actions);
         row.add_child(strip);
 
-        const view = {actor: row, item, buttons: [copy, remove, eye || pin], strip, pinEnabled, syncText, paintPreview: null};
+        const view = {actor: row, item, buttons: [copy, remove, share, eye || pin].filter(Boolean), removeButton: remove, share, eye, pin, strip, pinEnabled, syncText, paintPreview: null};
         view.syncActions = () => {
             const selected = content.selected === view;
             const tint = selected && (content.keyboardActions || content.contextRow === view);
@@ -1271,6 +1278,10 @@ export class ClipboardFeature {
             }
             fade.opacity = remove.opacity = show ? 255 : 0;
             remove.can_focus = remove.reactive = show;
+            if (share) {
+                share.opacity = show ? 255 : 0;
+                share.can_focus = share.reactive = show;
+            }
             if (pin) {
                 pin.can_focus = pin.reactive = show && pinEnabled;
                 pin.opacity = pinned || show ? (pinEnabled ? 255 : 102) : 0;
@@ -1389,10 +1400,22 @@ export class ClipboardFeature {
             });
         } else {
             pin.connect('clicked', () => {
-                showActions(2);
+                showActions(view.buttons.indexOf(pin));
                 this._togglePin(item);
             });
         }
+        share?.connect('clicked', async () => {
+            const keyboard = [Clutter.EventType.KEY_PRESS, Clutter.EventType.KEY_RELEASE]
+                .includes(Clutter.get_current_event()?.type());
+            const generation = content.generation;
+            showActions(view.buttons.indexOf(share));
+            if (item.uris && await checkFiles())
+                return;
+            if (cancellable.is_cancelled() || !menu.isOpen || generation !== content.generation)
+                return;
+            menu.close({animate: false});
+            shareClipboardItem(item, {keyboard});
+        });
         const rightClick = new Clutter.ClickGesture({required_button: Clutter.BUTTON_SECONDARY, recognize_on_press: true});
         const longPress = new Clutter.LongPressGesture({required_button: Clutter.BUTTON_PRIMARY,
             cancel_threshold: St.Settings.get().drag_threshold});

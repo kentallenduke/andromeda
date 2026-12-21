@@ -740,6 +740,30 @@ gets no button. The user also asked (same day) that **clicking the card** opens 
 10. **Out of scope.** Opening the phone app's own target (needs the intent, which the protocol doesn't carry); bare
     domains and link shorteners without `www.`; links in computer notifications; showing a chooser when there are several links.
 
+## Q. Send tile on the connected card (Rev 2026-12-21, user lifted the feature freeze for this item)
+
+Section L.3 left room for **Send** until the daemon could send files. It can (spec 60, Phone Link file sending), so the
+connected card gets the tile. No daemon, schema or settings change.
+
+1. **Tile:** after Files and before Silent: label **Send**, accessible name **Send files to phone**, `document-send-symbolic`.
+   Shown while the phone is connected and the Swoop Share feature is running, which owns the chooser and send panel. With
+   Locate, Files and Silent the row is four quarter-width tiles (80 px).
+2. **Click:** the card closes and the Swoop Share file chooser opens on the card's monitor. Choosing files opens the
+   send panel, which starts sending to that phone over Phone Link at once: no device list, no "found" sound, no PIN.
+   Progress, cancel, results and errors are the send panel's own. Canceling the chooser does nothing.
+3. **Phone gone while choosing:** the send panel opens with its normal device list instead.
+4. **A send already running:** its panel opens, as from the Swoop Share tile.
+5. **Files tile labels:** "Opening…" and "Can’t open" fit the narrower tile. The accessible names keep "Opening Files…"
+   and "Files unavailable".
+6. **Tests:** `tools/quick-share-test.js` (direct send, the chosen one of two phones, fallback to the list); probe
+   `phoneLink` (tile order, sizes, unclipped labels, the click).
+
+**Known limits:**
+- With a chooser already open from Quick Settings, Send does not open a second one.
+- The send waits for the panel's nearby discovery to start, as picking the linked row does. If Connect is slow to answer, so is the send.
+- If the phone disconnects in the moment between the chooser closing and the send starting, the panel says it couldn't send.
+- Turning Swoop Share off while the card is open leaves the tile until the card's next update; clicking it only closes the card.
+
 ## Out of scope
 
 - Phase 3 (separate spec if wanted): phone apps in a window (scrcpy `--new-display

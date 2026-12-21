@@ -195,7 +195,7 @@ export class QuickShareFeature {
                 this._queueReceive(!wasInUserSession);
             }
         }, this);
-        setQuickShareEntry({busy: () => this._sendBusy(), share: selection => this._showSendPanel(selection)});
+        setQuickShareEntry({busy: () => this._sendBusy(), share: (selection, keyboard) => this._showSendPanel(selection, keyboard)});
         this._dbus = Gio.DBusExportedObject.wrapJSObject(INTERFACE, {
             ShareAsync: async ([uris], invocation) => {
                 const opened = this._enabled && await shareQuickShareUris(uris);
@@ -356,12 +356,22 @@ export class QuickShareFeature {
         return this._chooseFiles();
     }
 
-    _sendOrigin() {
+    get canSendToPhone() {
+        return Boolean(this._enabled && this._tile);
+    }
+
+    // source is the actor the user started from; the chooser and panel open on its monitor.
+    sendToPhone(phoneId, source) {
+        return this._chooseFiles(phoneId, source);
+    }
+
+    _sendOrigin(source = null) {
         const event = Clutter.get_current_event();
         const keyboard = [Clutter.EventType.KEY_PRESS, Clutter.EventType.KEY_RELEASE].includes(event?.type());
         const menu = Main.panel.statusArea.quickSettings.menu;
         const layout = Main.layoutManager;
-        const monitor = (menu.sourceActor && layout.findMonitorForActor(menu.sourceActor)) || layout.primaryMonitor;
+        const origin = source ?? menu.sourceActor;
+        const monitor = (origin && layout.findMonitorForActor(origin)) || layout.primaryMonitor;
         // Shell rebuilds its monitor objects and can renumber them on hotplug.
         const connectors = global.backend.get_monitor_manager().get_logical_monitors()
             ?.find(output => output.get_number() === monitor?.index)
@@ -390,10 +400,10 @@ export class QuickShareFeature {
         });
     }
 
-    _chooseFiles() {
+    _chooseFiles(phoneId = null, source = null) {
         if (!this._enabled || !this._tile)
             return false;
-        const {menu, keyboard, connectors} = this._sendOrigin();
+        const {menu, keyboard, connectors} = this._sendOrigin(source);
         if (this._sendBusy(keyboard, connectors))
             return this._chooserOpened ?? false;
         menu.close();
@@ -436,7 +446,7 @@ export class QuickShareFeature {
                         return;
                     const selection = quickShareSelection(stdout);
                     if (selection)
-                        this._showSendPanel(selection, keyboard, connectors);
+                        this._showSendPanel(selection, keyboard, connectors, phoneId);
                 } catch {
                     // Chooser errors can contain private file names.
                 }
@@ -479,7 +489,7 @@ export class QuickShareFeature {
         return Boolean(this._chooser || this._sendSource);
     }
 
-    _showSendPanel(selection, keyboard = false, connectors) {
+    _showSendPanel(selection, keyboard = false, connectors, phoneId = null) {
         if (!this._enabled || this._rightBoxGone || this._sendBusy(keyboard, connectors))
             return false;
         const quickSettings = Main.panel.statusArea.quickSettings;
@@ -516,7 +526,7 @@ export class QuickShareFeature {
                 if (result)
                     this._notify({}, {title: result, body: '', actions: []});
             }, this._phones, () => this._receivePanel?.hide(false), keys => this._syncTargets(keys), output,
-            () => this._playSound('quick-share-failed', 'dialog-warning', {feedback: true}));
+            () => this._playSound('quick-share-failed', 'dialog-warning', {feedback: true}), phoneId);
             panel.attach();
             this._sendPanel = panel;
             panel.actor.connectObject('notify::visible', () => this._queueReceive(), panel.actor);

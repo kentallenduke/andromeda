@@ -285,10 +285,8 @@ export class ScreenCaptureFeature {
                 this._themeActor(this._chip);
                 this._themeActor(this._chip.menu.actor);
             }
-            if (this._shelf) {
+            if (this._shelf)
                 this._themeActor(this._shelf);
-                this._themeActor(this._shelf._chooser);
-            }
         }, this);
         this._later = 0;
         this._glintPending = false;

@@ -83,13 +83,27 @@ equal(googleTranslateUrl('good morning & more', 'es'),
     'https://translate.google.com/?sl=auto&tl=es&text=good%20morning%20%26%20more&op=translate', 'url');
 equal(googleTranslateUrl('hola', 'en', 'es'), 'https://translate.google.com/?sl=es&tl=en&text=hola&op=translate', 'url source');
 
-const request = translateRequest('good morning', 'Spanish');
+const request = translateRequest('good morning', es);
 equal(request.input, 'good morning', 'request input');
 equal(request.system.startsWith("Translate the user's text into Spanish."), true, 'request system');
 equal(request.schema.required, ['translation', 'source'], 'request schema');
+equal(request.system.includes('reading'), false, 'no reading for a Latin-script language');
+const chinese = translateRequest('van', findLanguage('Chinese'));
+equal(chinese.schema.required, ['translation', 'source', 'reading'], 'reading required for Chinese');
+equal(chinese.schema.properties.reading, {type: 'string'}, 'reading schema');
+equal(chinese.system.includes('"reading": the whole translation written in Latin letters'), true, 'reading instruction');
 
-equal(cleanTranslation({translation: ' "Buenos días" ', source: 'English'}), {translation: 'Buenos días', source: en}, 'clean');
-equal(cleanTranslation({translation: 'Hola', source: 'Martian'}), {translation: 'Hola', source: null}, 'clean unknown source');
+equal(cleanTranslation({translation: ' "Buenos días" ', source: 'English'}), {translation: 'Buenos días', source: en, reading: null}, 'clean');
+equal(cleanTranslation({translation: 'Hola', source: 'Martian'}), {translation: 'Hola', source: null, reading: null},
+    'clean unknown source');
+equal(cleanTranslation({translation: '面包车', source: 'English', reading: ' miàn bāo chē '}),
+    {translation: '面包车', source: en, reading: 'miàn bāo chē'}, 'clean reading');
+equal(cleanTranslation({translation: 'العربية', reading: 'ʾal-ʿarabi\u0304yah 2.'})?.reading,
+    'ʾal-ʿarabi\u0304yah 2.', 'reading accepts modifier letters, combining marks, digits and punctuation');
+for (const reading of ['面包车', '面包车 (miànbāochē)', 'miàn бāo', 'ʾʿ 2.', '', 7, 'x'.repeat(2001)]) {
+    equal(cleanTranslation({translation: '面包车', source: 'English', reading}),
+        {translation: '面包车', source: en, reading: null}, 'useless reading keeps the translation');
+}
 equal(cleanTranslation({translation: '  ', source: 'English'}), null, 'clean empty');
 equal(cleanTranslation({translation: 'x'.repeat(2001), source: 'English'}), null, 'clean too long');
 equal(cleanTranslation({source: 'English'}), null, 'clean missing');

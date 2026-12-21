@@ -683,6 +683,7 @@ const dictationPaths = [
 ];
 for (const [directory, file] of dictationPaths)
     write(`${directory}/${file}`, 'dictation data');
+write(`${data}/andromeda/voices/supertonic/voice.bin`, 'translation voice');
 write(`${stateDir}/andromeda/session.json`, 'previous session');
 const promotionFiles = [`${config}/andromeda/promote-hold`, `${stateDir}/andromeda/installs.jsonl`,
     `${stateDir}/andromeda/sweeps/commit.json`, `${stateDir}/andromeda/promotion.json`,
@@ -853,6 +854,7 @@ assert(read(scriptPath('Pin to Tote')) === unrelatedScript && !exists(scriptPath
     'Legacy script ownership check failed');
 assert(read(`${config}/autostart/libcanberra-login-sound.desktop`) === '[Desktop Entry]\nHidden=true\n', 'Unmanaged autostart entry was touched');
 assert(dictationPaths.every(([directory]) => !exists(directory)), 'Uninstall removes the Dictation venv, models and cache');
+assert(!exists(`${data}/andromeda/voices`), 'Uninstall removes translation voices');
 for (const path of [`${data}/andromeda`, `${data}/tote`, `${cache}/andromeda`, `${runtime}/andromeda`, `${stateDir}/andromeda`,
     `${GLib.get_home_dir()}/.cache/andromeda`,
     ...['andromeda', 'chromeos-gnome', 'tonal'].map(theme => `${data}/sounds/${theme}`),

@@ -337,9 +337,37 @@ export async function drawerTranslate(ext, check) {
                 type(query);
                 check('drawer translate: pending card comes first', !request && has('Translating…') &&
                     drawer._resultButtons[0] === current());
+                const spinner = () => current()?.child.get_first_child().get_last_child();
+                await until('pending card spins', () => spinner()?.content instanceof St.SpinnerContent &&
+                    spinner().mapped && spinner().opacity === 255 && spinner().width > 0);
+                check('drawer translate: pending card offers Google Translate, not Copy',
+                    current()?._drawerButtons.length === 2 &&
+                    current()._drawerButtons[1].label === 'Open in Google Translate' &&
+                    drawer._resultButtons[1] === current()._drawerButtons[1]);
+                await until('pending card settled', () => drawer._searchProgress === 0 && !drawer._searchTimeline &&
+                    !drawer._searchStarting && drawer._results.visible);
+                if (mode === 'shots')
+                    await shot(`drawer-translate-pending-${suffix}`, drawer._panel);
                 await until('model requested after debounce', () => !!request);
                 if (!request)
                     return;
+                const pending = current();
+                const started = request;
+                drawer._queryChanged();
+                await paintFrame();
+                check('drawer translate: the same query keeps its running translation',
+                    current() === pending && request === started && !started.is_cancelled());
+                await click(labels(pending).find(label => label.text === 'Translating…'));
+                await click(labels(pending).find(label => label.text === 'Copy'));
+                check('drawer translate: pending clicks do not queue a copy', !drawer._translate.copyWhenReady);
+                drawer._entry.grab_key_focus();
+                tapKey(keyboard, Clutter.KEY_Return);
+                await until('Enter in the entry queues a copy', () => drawer._translate.copyWhenReady);
+                drawer._translate.copyWhenReady = false;
+                pending.grab_key_focus();
+                tapKey(keyboard, Clutter.KEY_Return);
+                await until('Enter on the card queues a copy', () => drawer._translate.copyWhenReady);
+                pending._drawerButtons[1].grab_key_focus();
                 finish({translation: 'Buenos días', source: 'English'});
                 let conditions;
                 const translated = await poll(() => {
@@ -350,7 +378,7 @@ export async function drawerTranslate(ext, check) {
                         translation: values.includes('Buenos días'), languages: values.includes('English → Spanish'),
                         original: values.includes('good morning'), copy: values.includes('Copy'),
                         // St.Button.label creates a Clutter.Text child, which labels() skips.
-                        open: card?._drawerButtons?.[2]?.label === 'Open in Google Translate',
+                        open: card?._drawerButtons?.[3]?.label === 'Open in Google Translate',
                         footer: values.includes('Your local model · on this computer'),
                     };
                     return Object.values(conditions).every(Boolean);
@@ -360,7 +388,10 @@ export async function drawerTranslate(ext, check) {
                     return;
                 const buttons = current()?._drawerButtons;
                 check('drawer translate: card and buttons in keyboard order',
-                    buttons?.length === 3 && buttons.every((button, i) => drawer._resultButtons[i] === button));
+                    buttons?.length === 4 && buttons.every((button, i) => drawer._resultButtons[i] === button));
+                check('drawer translate: focus stays on Open when the pending card is replaced', buttons[3].has_key_focus());
+                check('drawer translate: pending Enter copied the translation', await read() === 'Buenos días');
+                drawer._entry.grab_key_focus();
                 if (mode === 'shots')
                     await shot(`drawer-translate-${suffix}`, drawer._panel);
                 tapKey(keyboard, Clutter.KEY_Return);
@@ -369,7 +400,9 @@ export async function drawerTranslate(ext, check) {
                 tapKey(keyboard, Clutter.KEY_Down);
                 await until('Down focuses the card', () => current()?.has_key_focus());
                 tapKey(keyboard, Clutter.KEY_Down);
-                await until('Down focuses Copy', () => current()?._drawerButtons?.[1]?.has_key_focus());
+                await until('Down focuses Listen', () => current()?._drawerButtons?.[1]?.has_key_focus());
+                tapKey(keyboard, Clutter.KEY_Down);
+                await until('Down focuses Copy', () => current()?._drawerButtons?.[2]?.has_key_focus());
                 drawer._entry.grab_key_focus();
                 await paintFrame();
                 request = null;
@@ -389,7 +422,7 @@ export async function drawerTranslate(ext, check) {
                 finish({translation: list, source: 'English'});
                 await until('ellipsis on the sixth line', () => has('Uno\nDos\nTres\nCuatro\nCinco\nSeis…') &&
                     current().has_allocation());
-                current()?._drawerButtons?.[1]?._drawerActivate();
+                current()?._drawerButtons?.[2]?._drawerActivate();
                 check('drawer translate: Copy keeps all seven lines', await read() === list);
                 request = null;
                 type('translate fail');
@@ -427,6 +460,23 @@ export async function drawerTranslate(ext, check) {
                 type("'van' in chinese");
                 await until('quoted phrase without translate requests a translation', () => !!request);
                 check('drawer translate: quoted phrase shows the card', !!current());
+                finish({translation: '面包车', source: 'English', reading: 'miànbāochē'});
+                await until('reading under the translation', () => has('面包车') && has('miànbāochē') &&
+                    current().has_allocation());
+                check('drawer translate: finished card stops spinning', !!current() &&
+                    !(current().child.get_first_child().get_last_child().content instanceof St.SpinnerContent));
+                if (mode === 'shots')
+                    await shot(`drawer-translate-reading-${suffix}`, drawer._panel);
+                current()?._drawerButtons[2]._drawerActivate();
+                check('drawer translate: Copy leaves out the reading', await read() === '面包车');
+                request = null;
+                type('translate wait to spanish');
+                await until('waiting request started', () => !!request);
+                let left = false;
+                drawer._translate.open = () => { left = true; };
+                current()._drawerButtons[1]._drawerActivate();
+                await until('browser button works while waiting', () => left && !drawer.isOpen && request.is_cancelled());
+                await open();
                 request = null;
                 type(query);
                 await until('last request started', () => !!request);
@@ -499,6 +549,145 @@ export async function drawerMicDetect(ext, check) {
             delete rambler._helperEvent;
             rambler._helper.send = send;
             rambler._mixer = mixer;
+        }
+    });
+}
+
+const VOICE_FIXTURE = `
+import json, signal, sys, time
+from pathlib import Path
+
+root, command, pack = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields)), flush=True)
+
+def stop(*args):
+    (root / f'stopped-{command}-{pack}').touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+if command == 'prepare':
+    emit('progress', value=0.45)
+    gate = root / f'finish-{pack}'
+    while not gate.exists():
+        time.sleep(0.02)
+    gate.unlink()
+    fail = root / f'fail-{pack}'
+    if fail.exists():
+        fail.unlink()
+        emit('error', code='no-network')
+    else:
+        (root / 'engine').mkdir(exist_ok=True)
+        (root / pack).mkdir(exist_ok=True)
+        emit('ready')
+else:
+    for line in sys.stdin:
+        request = json.loads(line)
+        (root / f'spoken-{pack}').write_text(request['text'], encoding='utf-8')
+        emit('playing', id=request['id'])
+`;
+
+export async function drawerTranslateVoice(ext, check) {
+    await withDrawer(ext, check, 'drawer translate voice', async ({drawer, keyboard, settings, until, open, suffix}) => {
+        const {TranslationVoice} = await import(`file://${ext.path}/lib/translationVoice.js`);
+        const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-probe-voices-XXXXXX'));
+        const path = directory.get_path();
+        const mark = name => GLib.file_set_contents(directory.get_child(name).get_path(), '');
+        const exists = name => directory.get_child(name).query_exists(null);
+        const saved = drawer._translationVoice;
+        const fixture = new TranslationVoice(path, directory);
+        fixture._argv = (command, pack) => ['python3', '-I', '-B', `${path}/andromeda-voice.py`, path, command, pack];
+        const translations = {es: 'Buenos días', 'zh-TW': '早安', th: 'สวัสดี'};
+        const model = function () {
+            return {translation: translations[this.query.target.code], source: 'English'};
+        };
+        const card = () => drawer._resultRows.get('translate');
+        const button = name => card()?._drawerButtons.find(item => item._drawerActionName === name);
+        const listen = () => button('listen');
+        const action = () => button('voice-action');
+        const has = text => card()?.mapped && labels(card()).some(label => label.mapped && label.text === text);
+        const snapshot = async name => {
+            if (mode === 'shots')
+                await shot(`drawer-translate-voice-${name}-${suffix}`, drawer._panel);
+        };
+        const query = async (language, code) => {
+            drawer._entry.set_text(`translate good morning to ${language}`);
+            await until(`${language} card is ready`, () => has(translations[code]) && card().has_allocation());
+        };
+        try {
+            GLib.file_set_contents(`${path}/andromeda-voice.py`, VOICE_FIXTURE);
+            drawer._translationVoice = fixture;
+            await withTranslation(ext, settings, model, async () => {
+                await open();
+                await query('Spanish', 'es');
+                await click(listen());
+                await until('first offer shows 146 MB and focuses Download', () =>
+                    has('Listening needs a voice for Spanish, about 146 MB. It stays on this computer.') &&
+                    action()?.label === 'Download' && action().has_key_focus());
+                await snapshot('offer');
+                tapKey(keyboard, Clutter.KEY_Return);
+                await until('download progress and Cancel', () => has('Downloading the voice… 45%') &&
+                    action()?.label === 'Cancel');
+                await snapshot('progress');
+                mark('finish-supertonic');
+                await until('ready closes the row and plays the translation', () =>
+                    listen()?.checked && listen().accessible_name === 'Stop' && !action() && exists('spoken-supertonic'));
+                const [, spoken] = directory.get_child('spoken-supertonic').load_contents(null);
+                check('drawer translate voice: only the translation reaches playback',
+                    new TextDecoder().decode(spoken) === 'Buenos días');
+                const speaker = listen().child.get_first_child();
+                const colors = [speaker.get_theme_node().get_foreground_color(), listen().get_theme_node().get_background_color()]
+                    .map(color => color.to_string());
+                check('drawer translate voice: the speaker icon stands out while playing',
+                    speaker.mapped && speaker.opacity === 255 && colors[0] !== colors[1], {colors, mapped: speaker.mapped});
+                // The icon reloads in its new color after the button turns on.
+                await poll(() => false, 400);
+                await snapshot('playing');
+                listen().grab_key_focus();
+                tapKey(keyboard, Clutter.KEY_space);
+                await until('Space stops playback and leaves the drawer open', () => drawer.isOpen &&
+                    !listen()?.checked && listen()?.accessible_name === 'Listen' && exists('stopped-speak-supertonic'));
+
+                await query('Thai', 'th');
+                check('drawer translate voice: Thai has no Listen action', !listen() && card()._drawerButtons.length === 3);
+
+                await query('Traditional Chinese', 'zh-TW');
+                await click(listen());
+                await until('Traditional Chinese shares a 147 MB pack', () =>
+                    has('Listening needs a voice for Chinese, about 147 MB. It stays on this computer.'));
+                mark('fail-kokoro');
+                mark('finish-kokoro');
+                await click(action());
+                await until('download failure offers Try again', () =>
+                    has("Couldn't download the voice. Check your connection and try again.") &&
+                    action()?.label === 'Try again');
+                await snapshot('error');
+                await click(action());
+                await until('Try again restarts the download', () => has('Downloading the voice… 45%'));
+
+                await query('Spanish', 'es');
+                listen().grab_key_focus();
+                tapKey(keyboard, Clutter.KEY_Return);
+                await until('Enter listens while a different pack downloads', () => listen()?.checked);
+                directory.get_child('stopped-speak-supertonic').delete(null);
+                drawer.close(false);
+                await until('closing the drawer stops playback and leaves prepare running', () =>
+                    exists('stopped-speak-supertonic') && !exists('stopped-prepare-kokoro') && fixture.progress('kokoro') === 0.45);
+                mark('finish-kokoro');
+                await until('prepare finishes while the drawer is closed', () =>
+                    fixture.installed('kokoro') && fixture.progress('kokoro') === null && !exists('spoken-kokoro'));
+            });
+        } finally {
+            drawer.close(false);
+            fixture.destroy();
+            await Promise.all(Object.values(fixture._exiting));
+            drawer._translationVoice = saved;
+            const files = directory.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            for (let file; (file = files.next_file(null)); )
+                directory.get_child(file.get_name()).delete(null);
+            files.close(null);
+            directory.delete(null);
         }
     });
 }

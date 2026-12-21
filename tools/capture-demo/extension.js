@@ -455,21 +455,8 @@ export default class CaptureDemo extends Extension {
                 this._releaseEntryHold();
             }
         });
-        // Launching an app dismisses the shelf. Exercise Share and the swipe on
-        // the first capture, then use a fresh capture for Edit.
-        await this._step('09-share-chooser', async () => {
-            const shelf = feature._shelf;
-            if (!shelf)
-                throw new Error('First capture has no shelf');
-            try {
-                shelf._shareButton.emit('clicked', Clutter.BUTTON_PRIMARY);
-                await this._until('Share chooser visible', () => shelf._chooser.visible);
-                await this._shot('09-share-chooser');
-            } finally {
-                if (shelf._live)
-                    shelf._closeShare();
-            }
-        });
+        // Launching an app dismisses the shelf. Swipe the first capture away,
+        // then use a fresh capture for Edit.
         await this._step('10-shelf-swipe', async () => {
             const thumbnail = feature._shelf?._thumbnail;
             if (!thumbnail)
@@ -587,7 +574,7 @@ export default class CaptureDemo extends Extension {
         for (const name of ['00-partial-drawing-pill', '01-toolbar-partial', '01a-toolbar-tooltip', '01b-partial-resizing-pill',
             '02-window', '03-fullscreen', '04-record-mode', '05-settings-menu', '06-region-before-capture',
             '07a-shelf-entry-000', '07b-shelf-entry-120', '07c-shelf-entry-234', '07d-shelf-entry-400', '07e-shelf-entry-600',
-            '08-shelf-actions', '09-share-chooser', '09b-edit-opened', '10-shelf-swipe', '11-shelf-dismissed',
+            '08-shelf-actions', '09b-edit-opened', '10-shelf-swipe', '11-shelf-dismissed',
             '11a-area-before-recording',
             '12-area-recording', '13-area-stop-popup', '14-fullscreen-recording', '15-fullscreen-stop-popup']) {
             if (!this._completedShots.has(name))

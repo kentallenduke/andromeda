@@ -102,10 +102,14 @@ existing one-time "ready" notice still appears. Nothing is written before Turn o
   else English.
 - `googleTranslateUrl(text, target, source = 'auto')` →
   `https://translate.google.com/?sl=<source>&tl=<target>&text=<encodeURIComponent(text)>&op=translate`.
-- `translateRequest(text, targetName)` → `{system, input, schema}` for `complete()` in `lib/localModel.js`. System:
+- `translateRequest(text, target)` → `{system, input, schema}` for `complete()` in `lib/localModel.js`. System:
   `Translate the user's text into <targetName>. Reply with JSON only: {"translation": the translation, "source": the English name of the text's language}. Keep names, numbers and formatting. Never add notes.`
   Schema: object with required string `translation` and string `source`.
-- `cleanTranslation(result)` → `{translation, source}` or `null`: trims, drops wrapping quotes, rejects empty answers and
+  For a target not written in Latin letters (Arabic, Bengali, both Chinese, Greek, Hebrew, Hindi, Japanese, Korean, Persian,
+  Russian, Thai, Ukrainian) the prompt and schema also ask for `reading`: the translation in Latin letters, as pronounced
+  (Rev 2026-12-21 b, user report: `translate van into chinese` showed only glyphs).
+- `cleanTranslation(result)` → `{translation, source, reading}` or `null` (`reading` is `null` when missing, not in Latin letters,
+  the same as the translation or over 2000 characters; that never drops the translation): trims, drops wrapping quotes, rejects empty answers and
   answers over 2000 characters; `source` is mapped to a list name or `null`.
 
 **Key** `drawer-translate` (b, default true), row `Translate in search`, subtitle
@@ -116,9 +120,12 @@ existing one-time "ready" notice still appears. Nothing is written before Turn o
 Web Search (same section spacing as the dictionary card):
 
 - **Card (local model ready).** When `loopbackModelReady(settings)`: wait 300 ms after the last keystroke, then ask the loopback
-  model with `complete()` (`seconds` 10, loopback only: never a remote server), cancelled on the next query change, on close and
+  model with `complete()` (`seconds` 60: a cold load took 9.1 s on the user's laptop; loopback only: never a remote server), cancelled when the query changes (a repeat of the same query keeps it running), on close and
   in `disable()`. Model choice as in `features/glintActions.js` (`findServer` loopback only, `listModels`, `pickModel`).
-  While waiting, the card shows `Translating…` in the headline place, with the target line. The finished card has the
+  While waiting, the card shows `Translating…` in the headline place, with the target line, a 24 px stock spinner at the end of
+  the header, and the buttons: `Copy` dimmed and inactive, `Open in Google Translate` active, so a slow model load never
+  blocks the user (Rev 2026-12-21 b, user). Enter while waiting still queues a copy. A `reading` shows between the headline and
+  the languages (12 pt, at most 6 lines); Copy never includes it. The finished card has the
   dictionary card's shape (`features/drawerDictionary.js` `DrawerDictionaryCard`): translate icon in the icon circle
   (`andromeda-translate-symbolic` in `icons/`, Material Symbols `outlined/translate` like the other Andromeda glyphs), the translation as headline (wraps, at
   most 6 lines, then ellipsized), under it `<Source> → <Target>` (`Translation` alone when the source is unknown), then the
@@ -162,6 +169,67 @@ Settings' Dictation group text (`Beta. Speech is turned into text on this device
 (`It's in Beta and off until you turn it on in Settings.`), README's feature table and FAQ if they say it. The add-on page's
 Experimental tag and its footnote stay (they are about add-ons).
 
+## E. Hear the translation (user, 2026-12-21: lifted the freeze for this one item, "yes, natural voices")
+
+A speaker button on the finished translate **card** says the translation aloud with a natural voice that runs on this computer.
+Nothing is downloaded before the user presses Download, and no text leaves the computer. Not on the Google row, not elsewhere.
+
+**Voices.** Engine `sherpa-onnx` + `sherpa-onnx-core` 2.0.4 from PyPI (Apache-2.0), hash-pinned, installed with
+`pip install --no-deps --target`; no venv, no numpy. Packs, from the k2-fsa/sherpa-onnx `tts-models` GitHub release:
+
+| Pack | Languages (codes in `TRANSLATE_LANGUAGES`) | Archive, bytes, SHA-256 | Synthesis |
+|---|---|---|---|
+| `supertonic` | ar cs da nl en fi fr de el hi hu id it ja ko pl pt ro ru es sv tr uk vi | `sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2`, 128774318, `82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427` | `GenerationConfig` sid 1, num_steps 8, speed 0.9, `extra` assigned whole as `{'lang': code}` (setting one key is lost: the binding returns a copy, and every language is then read as English) |
+| `kokoro` | zh-CN zh-TW | `kokoro-int8-multi-lang-v1_1.tar.bz2`, 147052523, `259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c` | sid 3, speed 0.9, lexicon `lexicon-us-en.txt,lexicon-zh.txt`, data_dir `espeak-ng-data` |
+
+Both: `num_threads` = min(4, CPU count), provider `cpu`. No voice exists for bn, iw, no, fa and th: those cards have no button.
+Supertonic 3's weights are OpenRAIL-M and Kokoro's Apache-2.0; both are downloaded by the user, never shipped. `NOTICE.md` names
+all three with their licenses.
+
+**On disk** `$XDG_DATA_HOME/andromeda/voices/`: `engine/`, `supertonic/`, `kokoro/`, `.lock`, and `.partial-*` staging. A folder
+exists under its final name only when complete (staging, then rename). Uninstall removes `andromeda/voices`.
+
+**Helper** `andromeda-voice.py` (system `python3 -I -B`; stdout is JSON lines only; adds `engine/` to `sys.path`):
+- `prepare <pack>`: takes `.lock` (non-blocking; held → error `busy`), checks free space (600 MB, else `no-space`), installs the
+  engine when a child `python3` can't import it (so a system Python upgrade repairs itself), then downloads the pack: size and
+  SHA-256 checked before `tarfile` extraction with `filter='data'`, archive deleted after. Emits
+  `{"event":"progress","value":0..1}` (at most 10 per second; engine = first 10 %, download to 97 %, extraction the rest), then
+  `{"event":"ready"}` or `{"event":"error","code":…}` with `no-network`, `no-space`, `busy` or `download-failed`. SIGTERM and every
+  failure remove the staging folder; stale `.partial-*` are removed once the lock is held.
+- `speak <pack>`: loads the model, then reads JSON lines `{"id":n,"text":…,"lang":…}` until EOF. Text is split after
+  `. ! ? …` before a space, `。 ！ ？` and newlines (`3.14` stays whole), each piece synthesized in turn and played through GStreamer
+  (`appsrc ! audioconvert ! audioresample ! pipewiresink`, S16LE mono at the model's rate, `application.name` `Andromeda`), so sound
+  starts after the first piece. Emits `playing` (id) when sound starts, `done` (id) when it ends, `error` (id, `voice-failed`), or
+  `error` `not-installed` when the engine or pack can't load. The last text's audio is kept, so a replay starts at once.
+  EOF or SIGTERM ends it at once.
+
+**Shell** `lib/translationVoice.js`: pure `voicePack(code)` (pack or `null`), `voiceDownloadSize(...)`, message strings, and the
+`TranslationVoice` class the drawer feature owns (created in `enable()`, destroyed in `disable()`). It owns at most one `prepare`
+and one `speak` process. A download keeps going when the query changes or the drawer closes; `disable()` stops it. The `speak`
+process ends when the card's search is cancelled (query change, drawer close) and in `disable()`.
+
+**Button** in the card header's end slot (where the spinner was): 40 x 40, radius 20, icon `audio-volume-high-symbolic` 20 px,
+hover/focus/active fills like `andromeda-drawer-translate-open`, `accessible_name` `Listen`. It is the first button after the card
+in keyboard order and Space/Enter work on it.
+- Press with the voice there: an 18 px stock spinner replaces the icon until `playing`; while playing the button is `checked`
+  (background `-st-accent-color`, icon `-st-accent-fg-color`, name `Stop`); pressing again stops. The drawer stays open.
+- Press without the voice: a row opens between the original text and the buttons. Text
+  `Listening needs a voice for ${language}, about ${size} MB. It stays on this computer.` and a filled `Download` button that takes
+  focus. Size is what is missing: engine 17, supertonic 129, kokoro 147. Pressing the speaker again closes the row.
+- While downloading: `Downloading the voice… ${percent}%` and a `Cancel` button. When ready the row closes and, if this card is
+  still showing, the translation plays.
+- Errors: `Couldn't download the voice. Check your connection and try again.` (`no-network`, `download-failed`),
+  `There isn't enough free space for the voice.` (`no-space`), `Another download is running. Try again in a moment.` (`busy`), each with
+  `Try again`. `voice-failed`: `Couldn't play the translation.`, no button. `not-installed` shows the download row.
+- The Traditional Chinese row says `Chinese`, since both use one voice.
+
+**Settings › App drawer**, after `Translate in search`: row `Translation voices`, subtitle `Downloaded voices use ${size} MB`, suffix
+button `Remove` (no confirmation: they can be downloaded again). Shown only when `voices/` holds a pack. Removing takes `.lock`
+first and deletes `voices/` contents. In `lib/settingsIndex.js` too.
+
+**Measured 2026-12-21 on the user's laptop:** a word is ready in about 0.25 s (Chinese 0.5 s) after a 0.3 s (Chinese 1.2 s) load; Whisper
+read back 98.8 % of 16 short words and phrases in 10 languages correctly (90 % while the language was not reaching the voice).
+
 ## Probe steps
 
 Add to `tools/probe/coverage.json` with the files they cover:
@@ -175,12 +243,18 @@ Add to `tools/probe/coverage.json` with the files they cover:
   model unavailable → the Google row; `translate x to mars` → neither.
 - `drawerMicDetect` (part C): a stubbed helper result `{text: 'buenos días', language: 'es'}` shows the translate item with
   `Heard Spanish`; `language: 'en'` shows none.
+- `drawerTranslateVoice` (part E) with a fake helper script, never a download or sound: no voice → row and size; Download → percent →
+  ready → playing (`checked`) → stop; error text and Try again; a Thai card has no button; closing the drawer ends `speak` but not
+  `prepare`.
 
 Every step at scale 1, 1.667 and 2 and with Large Text: the mic and ✕ never overlap the text, the intro card's text never clips
 (sizes from labels), translate headline wraps.
 
 ## Known limits
 
+- A voice whose files are damaged on disk can't be repaired from the card: remove the voices in Settings, then download again.
+- Locking the screen can stop a voice download if the drawer is disabled there; it starts over from Download.
+- No voice for Bengali, Hebrew, Norwegian, Persian and Thai. A single short word can sound clipped or slightly off.
 - The Googlebook's mic opens Google voice search; Andromeda's only dictates. There is no Lens button.
 - Translation quality is the local model's. Without one, the drawer only offers Google Translate in the browser.
 - Detection needs the 830 MB model and is drawer-only; a mixed sentence ("translate *buenos días* to English") is heard as one

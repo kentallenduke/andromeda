@@ -75,6 +75,8 @@ LANES = {
     's2': ('2', '2560x1600', '1'),
     'lt': ('1.6666667', '2560x1600', '1.25'),
 }
+# Only with --scales, never in a plan or sweep: 1.5 needs a 3840x2160 output.
+EXTRA_LANES = {'s15': ('1.5', '3840x2160', '1')}
 
 
 def git(*args, quiet=False):
@@ -642,8 +644,8 @@ def step_closure(roots, steps):
 
 
 def step_supported(area, lane):
-    return (lane in area.get('lanes', LANES) and
-            ('text_scale' not in area or area['text_scale'] == float(LANES[lane][2])))
+    return (lane in area.get('lanes', {**LANES, **EXTRA_LANES}) and
+            ('text_scale' not in area or area['text_scale'] == float({**LANES, **EXTRA_LANES}[lane][2])))
 
 
 def run_steps(mode, roots, steps):

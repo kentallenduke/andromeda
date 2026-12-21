@@ -45,6 +45,9 @@ async function phoneLink(ext, check) {
     ]);
     let original;
     let fixture;
+    let quickShare;
+    let shareStub;
+    const sends = [];
     const snapshots = [];
     const checks = {available: true, missing: [], soft: []};
     const running = {state: 'running', checks, conflict: null, error: null};
@@ -109,6 +112,9 @@ async function phoneLink(ext, check) {
             }};
         fixture._panel = new PhonePanel(fixture);
         extension._features.set('phone', fixture);
+        quickShare = extension._features.get('quick-share');
+        shareStub = {canSendToPhone: true, sendToPhone: (id, source) => sends.push([id, source, fixture.panelOpen])};
+        extension._features.set('quick-share', shareStub);
         for (const scale of [1, 1.667]) {
             const restoreScale = await probeScale(check, scale);
             try {
@@ -128,6 +134,9 @@ async function phoneLink(ext, check) {
                     ['connected', running, [pixel, {...pixel, id: 'probe-other', name: 'Other phone', connected: false}], null, 'Connected'],
                     ['connected', running, [{...pixel, mounted: false, mountUri: null}], null, 'Connected'],
                     ['connected', {...running, checks: {...checks, soft: ['sshfs']}}, [pixel], null, 'Connected'],
+                    ['connected', running, [{...pixel, actions: {ring: true, mount: true}}], null, 'Files'],
+                    ['connected', running, [{...pixel, actions: {ring: true, mount: true}, mounting: true}], null, 'Opening…'],
+                    ['connected', running, [{...pixel, actions: {ring: true, mount: true}, mountError: true}], null, 'Can’t open'],
                 ];
                 for (const [index, [state, status, phones, pairing, expected]] of cases.entries()) {
                     fixture.close(false);
@@ -197,10 +206,12 @@ async function phoneLink(ext, check) {
                         const grid = fixture._panel._content.get_children().find(child => child.has_style_class_name('andromeda-phone-grid'));
                         const tiles = grid ? grid.get_children().flatMap(row => row.get_children()
                             .filter(child => child instanceof St.Button)) : [];
-                        check('phone-link: tiles are 72px tall, half the row wide, with 8px grid gaps', tiles.length &&
-                            tiles.every(tile => Math.abs(tile.height / factor - 72) <= 1 &&
-                                Math.abs(tile.width / factor - 168) <= 1) &&
-                            Math.abs(grid.height / factor - 72) <= 1,
+                        const files = phones[0].actions.mount;
+                        const tileWidth = Math.floor((344 - 8 * (tiles.length - 1)) / tiles.length);
+                        const tall = height => textScale === 1 ? Math.abs(height / factor - 72) <= 1 : height / factor >= 71;
+                        check('phone-link: tiles are 72px tall and share one row with 8px gaps', tiles.length === (files ? 4 : 3) &&
+                            grid.get_n_children() === 1 && tiles.every(tile => tall(tile.height) &&
+                                Math.abs(tile.width / factor - tileWidth) <= 1) && tall(grid.height),
                         {tiles: tiles.map(tile => [tile.width / factor, tile.height / factor,
                             tile.child.get_children().map(child => [child.constructor.name, child.width / factor, child.height / factor])]),
                         grid: grid?.height / factor});
@@ -209,10 +220,16 @@ async function phoneLink(ext, check) {
                                 tile.child.get_children().every(child => Math.abs(child.x + child.width / 2 -
                                     tile.child.width / 2) <= 1)) &&
                             text(grid).includes('Locate') && !text(grid).includes('Locate phone') &&
-                            controls.get('ring').accessible_name === 'Locate phone');
+                            controls.get('ring').accessible_name === 'Locate phone',
+                        tiles.map(tile => [tile.child.width, ...tile.child.get_children().map(child => [child.x, child.width])]));
+                        check('phone-link: Send follows Files and precedes Silent', JSON.stringify(tiles.map(tile => tile._phoneFocusKey)) ===
+                            JSON.stringify(['ring', ...files ? ['mount'] : [], 'send', 'silent']) &&
+                            controls.get('send').accessible_name === 'Send files to phone', tiles.map(tile => tile._phoneFocusKey));
+                        check('phone-link: tile labels are not cut off', tiles.every(tile =>
+                            !tile.child.get_last_child().clutter_text.get_layout().is_ellipsized()));
                         check('phone-link: header status says Connected', text(header).includes('Connected'));
                         check('phone-link: Locate and Silent are available before phone files', controls.has('ring') && controls.has('silent') &&
-                            !controls.has('messages') && !controls.has('mount') && !controls.has('clipboardPush'));
+                            !controls.has('messages') && controls.has('mount') === files && !controls.has('clipboardPush'));
                     }
                     if (state === 'pairing')
                         check('phone-link: pairing instructions and grouped key',
@@ -225,6 +242,14 @@ async function phoneLink(ext, check) {
                     const closed = await poll(() => !fixture.panelOpen);
                     check('phone-link: Escape closes without canceling pairing', closed && fixture.pairing === pairing);
                 }
+                const card = (await ready()).phone;
+                fixture._service.status = running;
+                devices = [{...pixel}];
+                fixture.open(card);
+                fixture._panel._focusTargets.get('send').emit('clicked', Clutter.BUTTON_PRIMARY);
+                const [sent] = sends.splice(0);
+                check('phone-link: Send closes the card and starts from its pill', sent?.[0] === pixel.id && sent[1] === card &&
+                    !sent[2] && !fixture.panelOpen);
                 fixture._pairing.cancel();
                 fixture._service.status = running;
                 devices = [{...pixel, paired: false}];
@@ -316,6 +341,12 @@ async function phoneLink(ext, check) {
             fixture._enabled = false;
             fixture._panel.destroy();
             fixture._notificationSource?.destroy();
+        }
+        if (shareStub && extension._features.get('quick-share') === shareStub) {
+            if (quickShare)
+                extension._features.set('quick-share', quickShare);
+            else
+                extension._features.delete('quick-share');
         }
         if (original) {
             extension._features.set('phone', original);

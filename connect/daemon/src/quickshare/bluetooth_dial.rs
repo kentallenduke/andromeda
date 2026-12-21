@@ -236,12 +236,25 @@ mod tests {
         }
     }
 
+    // A paused clock jumps to the next timer when the runtime is idle, before socket data
+    // arrives. Polling again at once keeps the runtime busy, with a limit in real time.
+    async fn real_time<T>(future: impl std::future::Future<Output = T>) -> T {
+        let start = std::time::Instant::now();
+        let mut future = std::pin::pin!(future);
+        std::future::poll_fn(|cx| {
+            let poll = future.as_mut().poll(cx);
+            if poll.is_pending() {
+                assert!(start.elapsed() < Duration::from_secs(2), "no socket data");
+                cx.waker().wake_by_ref();
+            }
+            poll
+        })
+        .await
+    }
+
     async fn request_from(socket: &AsyncFd<Socket>) -> Vec<u8> {
         let mut request = [0; 64];
-        let len = tokio::time::timeout(Duration::from_secs(2), read_packet(socket, &mut request))
-            .await
-            .unwrap()
-            .unwrap();
+        let len = real_time(read_packet(socket, &mut request)).await.unwrap();
         request[..len].to_vec()
     }
 
@@ -317,7 +330,7 @@ mod tests {
                 // A new deadline for the connect phase would exceed the dial budget.
                 tokio::time::sleep_until(start + Duration::from_secs(15)).await;
                 respond(&sdp_server, 1, sdp::tests::ATTRIBUTES, &[]).await;
-                let server = connecting.await.unwrap();
+                let server = real_time(connecting).await.unwrap();
                 assert!(request_from(&sdp_server).await.is_empty());
                 server
             } else {

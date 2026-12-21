@@ -227,6 +227,169 @@ async function clipboardPasswords(ext, check) {
     check('clipboard passwords: no Shell errors', !errors.length, errors);
 }
 
+async function clipboardShare(ext, check) {
+    const feature = await featureReady(ext, 'clipboard');
+    await feature._pinsLoaded;
+    const {setQuickShareEntry} = await import(`file://${ext.path}/lib/quickShareEntry.js`);
+    const {clipboardShareDirectory} = await import(`file://${ext.path}/lib/clipboardShare.js`);
+    const {pressKey} = await import(`file://${ext.path}/lib/insertText.js`);
+    const saved = {recent: [...feature._items], pins: [...feature._pins], newest: feature._newestHash};
+    const popup = feature._popup;
+    const content = feature._scrollViews.get(popup);
+    const link = feature._text('https://example.com/shared');
+    const password = {...feature._text('clipboard-share-password'), sensitive: true};
+    const pixel = GLib.base64_decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+    const image = feature._image(new GLib.Bytes(pixel), 'image/png');
+    const [fixture, stream] = Gio.File.new_tmp('andromeda clipboard share XXXXXX');
+    stream.close(null);
+    const file = feature._files(fixture.get_uri(), 'text/uri-list');
+    const missing = feature._files('file:///nonexistent/clipboard-share', 'text/uri-list');
+    const view = item => content.rows.find(row => row.item === item);
+    const until = (name, predicate) => waitForCheck(`clipboard share: ${name}`, predicate, check);
+    const keyboard = bouncerKeyboardDevice();
+    const pointer = globalThis._probePointer;
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const move = (x, y) => pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
+    const shares = [];
+    let busy = false;
+    const offset = shellLogOffset();
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    let restoreScale;
+    try {
+        await probeDesktop(ext, check, 'clipboard share');
+        if (requested !== 1)
+            restoreScale = await probeScale(check, requested, false, Number.isInteger(requested) ? 2 : null);
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        feature._pins.splice(0);
+        feature._items.splice(0, feature._items.length, link, password, image, file, missing);
+        feature._newestHash = link.hash;
+        const open = async () => {
+            move(area.x + area.width / 4, area.y + area.height / 4);
+            await paintFrame();
+            feature._togglePopup();
+            await until('popup opens', () => popup.isOpen && popup.actor.mapped && popup._boxPointer.opacity === 255);
+        };
+        const close = async () => {
+            popup.close({animate: false});
+            await until('popup closes', () => !popup.actor.visible && Main.modalCount === 0);
+        };
+        const click = async item => {
+            await until('row has an allocation', () => view(item).share.has_allocation());
+            const row = allocatedBounds(view(item).actor);
+            move(row.x + row.width / 3, row.y + row.height / 2);
+            await until('hover reveals the button', () => view(item).share.reactive && view(item).share.opacity === 255);
+            const {x, y, width, height} = allocatedBounds(view(item).share);
+            move(x + width / 2, y + height / 2);
+            await paintFrame();
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        };
+
+        setQuickShareEntry(null);
+        feature._refresh();
+        await open();
+        check('clipboard share: no button while Swoop Share is off', content.rows.length === 5 && content.rows.every(row => !row.share));
+        await close();
+
+        // A fake entry, so no daemon or nearby device is involved.
+        setQuickShareEntry({busy: () => busy, share: (selection, keys) => {
+            shares.push({selection, keys, open: popup.isOpen});
+            return true;
+        }});
+        feature._refresh();
+        await open();
+        check('clipboard share: every row but the password has the button', content.rows.every(row =>
+            row.item === password ? !row.share : row.share.accessible_name === 'Send with Swoop Share' && !row.share.reactive));
+        feature._focusRow(popup, content, view(link), 0);
+        content.keyboardActions = true;
+        feature._focusRow(popup, content, view(link), view(link).buttons.indexOf(view(link).pin));
+        const available = {busy: () => busy, share: (selection, keys) => {
+            shares.push({selection, keys, open: popup.isOpen});
+            return true;
+        }};
+        setQuickShareEntry(null);
+        feature._refresh();
+        const without = !view(link).share && global.stage.key_focus === view(link).pin;
+        setQuickShareEntry(available);
+        feature._refresh();
+        check('clipboard share: a list update keeps the focus on Pin when the button goes and returns',
+            without && view(link).share && global.stage.key_focus === view(link).pin);
+        const row = view(link);
+        await until('rebuilt rows have an allocation', () => row.share.has_allocation() && row.actor.has_allocation());
+        await paintFrame();
+        const tile = allocatedBounds(row.actor);
+        move(tile.x + tile.width / 3, tile.y + tile.height / 2);
+        await until('hover shows the strip', () => row.share.reactive);
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const [remove, share, pin] = [row.buttons[1], row.share, row.pin].map(allocatedBounds);
+        const strip = allocatedBounds(row.strip);
+        const rtl = popup.actor.get_text_direction() === Clutter.TextDirection.RTL;
+        const order = rtl ? [pin, share, remove] : [remove, share, pin];
+        check('clipboard share: Remove, Swoop Share and Pin sit in order inside the row',
+            order[0].right <= order[1].x + 1 && order[1].right <= order[2].x + 1 &&
+            Math.abs(share.width - 32 * scale) <= 1 && Math.abs(share.height - 32 * scale) <= 1 &&
+            strip.x >= tile.x && strip.right <= tile.right - 2 * scale + 1, {remove, share, pin, tile, strip});
+        if (mode === 'shots')
+            await shot('clipboard-share', popup._boxPointer);
+
+        await click(link);
+        await until('a link is handed over after the menu closes', () => shares.length === 1);
+        check('clipboard share: the link goes out by pointer', shares[0].selection.text === link.text &&
+            shares[0].selection.isUrl && !shares[0].keys && !shares[0].open, shares[0]);
+
+        await until('menu is released', () => !popup.actor.visible && Main.modalCount === 0);
+        await open();
+        await click(image);
+        await until('an image is handed over', () => shares.length === 2);
+        const [path] = shares[1].selection.paths;
+        const written = Gio.File.new_for_path(path);
+        check('clipboard share: the image goes out as a private PNG file', /\/Copied image [^/]+\.png$/.test(path) &&
+            written.get_parent().equal(clipboardShareDirectory()) && shares[1].selection.size === pixel.length &&
+            (written.query_info('unix::mode', 0, null).get_attribute_uint32('unix::mode') & 0o777) === 0o600, shares[1]);
+
+        await until('menu is released again', () => !popup.actor.visible && Main.modalCount === 0);
+        await open();
+        view(file).buttons[0].grab_key_focus();
+        const toward = rtl ? Clutter.KEY_Left : Clutter.KEY_Right;
+        pressKey(keyboard, toward);
+        await until('arrow focuses Remove', () => global.stage.key_focus === view(file).buttons[1]);
+        pressKey(keyboard, Clutter.KEY_Tab);
+        await until('Tab focuses Swoop Share', () => global.stage.key_focus === view(file).share);
+        pressKey(keyboard, Clutter.KEY_Return);
+        await until('a file is handed over', () => shares.length === 3);
+        check('clipboard share: the file goes out by keyboard', shares[2].keys &&
+            shares[2].selection.paths.join() === fixture.get_path(), shares[2]);
+
+        await until('menu is released after the file', () => !popup.actor.visible && Main.modalCount === 0);
+        await open();
+        await click(missing);
+        await wait(300);
+        check('clipboard share: a missing file keeps the menu open and sends nothing', popup.isOpen && shares.length === 3);
+        busy = true;
+        await click(link);
+        await until('menu closes when another send is open', () => !popup.isOpen);
+        check('clipboard share: another open send refuses this one', shares.length === 3);
+    } finally {
+        popup.close({animate: false});
+        const quickShare = ext.stateObj._features.get('quick-share');
+        setQuickShareEntry(quickShare ? {busy: () => quickShare._sendBusy(),
+            share: (selection, keys) => quickShare._showSendPanel(selection, keys)} : null);
+        fixture.delete(null);
+        feature._items.splice(0, feature._items.length, ...saved.recent);
+        feature._pins.splice(0, feature._pins.length, ...saved.pins);
+        feature._newestHash = saved.newest;
+        feature._refresh();
+        try {
+            await restoreScale?.();
+        } finally {
+            move(...savedPointer);
+        }
+    }
+    const errors = shellErrorsSince(offset, /JS ERROR|CRITICAL/);
+    check('clipboard share: no Shell errors', !errors.length, errors);
+}
+
 async function clipboardSuperV(ext, check) {
     const isolated = GLib.getenv('GSETTINGS_BACKEND') === 'keyfile';
     check('clipboard Super+V: isolated settings backend', isolated);
@@ -782,11 +945,15 @@ async function clipboardPins(ext, check) {
         pressKey(keyboard, towardPin);
         await until('arrow focuses Remove', () => global.stage.key_focus === content.selected?.buttons[1]);
         pressKey(keyboard, towardPin);
-        await until('arrow focuses Unpin', () => global.stage.key_focus === content.selected?.buttons[2]);
+        if (content.selected.share) {
+            await until('arrow focuses Swoop Share', () => global.stage.key_focus === content.selected?.share);
+            pressKey(keyboard, towardPin);
+        }
+        await until('arrow focuses Unpin', () => global.stage.key_focus === content.selected?.pin);
         await feature._togglePin(loadedImage);
         check('clipboard-pins: unpin preserves the selected image and its focused button', popup.isOpen &&
-            content.selected?.item === loadedImage && global.stage.key_focus === content.selected.buttons[2] &&
-            content.selected.buttons[2].accessible_name === 'Pin');
+            content.selected?.item === loadedImage && global.stage.key_focus === content.selected.pin &&
+            content.selected.pin.accessible_name === 'Pin');
         popup.close({animate: false});
         check('clipboard-pins: unpin deletes image', !imageFile.query_exists(null));
         check('clipboard-pins: unpin returns image to Recent', feature._items[0] === loadedImage &&
@@ -818,4 +985,4 @@ async function clipboardPins(ext, check) {
     }
 }
 
-export {clipboard, clipboardClosedRows, clipboardPasswords, clipboardPins, clipboardSuperV};
+export {clipboard, clipboardClosedRows, clipboardPasswords, clipboardPins, clipboardShare, clipboardSuperV};

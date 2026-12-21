@@ -84,8 +84,10 @@ function sampleCorners(view, readPixels, targets, record) {
     }
 }
 
-function shadowRise(view, read, frame, index, radius, backdropRed) {
-    const [right] = CORNERS[index];
+// How dark it gets outside the arc, and how much a scan outward gets darker again. The fixture's green is far from the
+// backdrop's, its red close: red shows the shadow alone.
+function outsideArc(view, read, frame, index, radius, backdrop, channel = 1) {
+    const [right, bottom] = CORNERS[index];
     const [cornerX, cornerY] = atCorner(frame, index, 0);
     const {scale, layout} = view;
     // Walk physical pixel centers from the arc center toward the outside of the frame.
@@ -100,7 +102,7 @@ function shadowRise(view, read, frame, index, radius, backdropRed) {
             return {stage, outward: (stage - origin) * sign};
         });
     }
-    const xs = axis(cornerX, right ? 1 : -1, layout.x), ys = axis(cornerY, 1, layout.y);
+    const xs = axis(cornerX, right ? 1 : -1, layout.x), ys = axis(cornerY, bottom ? 1 : -1, layout.y);
     const middle = xs[Math.floor(xs.length / 2)].stage;
     // Center each readback block horizontally so it spans the entire row at the tested scales.
     const pixels = read(ys.flatMap(y => [[middle, y.stage], ...xs.map(x => [x.stage, y.stage])]));
@@ -108,8 +110,8 @@ function shadowRise(view, read, frame, index, radius, backdropRed) {
         return null;
     const darkening = ys.map((y, row) => xs.map((x, col) =>
         Math.hypot(x.outward + radius, y.outward + radius) >= radius + 1.5 ?
-            1 - pixels[row * (xs.length + 1) + col + 1][0] / backdropRed : null));
-    let rise = 0;
+            1 - pixels[row * (xs.length + 1) + col + 1][channel] / backdrop[channel] : null));
+    let rise = 0, darkest = 0;
     function scan(line) {
         let minimum = Infinity;
         for (const value of line) {
@@ -117,6 +119,7 @@ function shadowRise(view, read, frame, index, radius, backdropRed) {
                 continue;
             minimum = Math.min(minimum, value);
             rise = Math.max(rise, value - minimum);
+            darkest = Math.max(darkest, value);
         }
     }
     xs.forEach((x, col) => {
@@ -127,7 +130,7 @@ function shadowRise(view, read, frame, index, radius, backdropRed) {
         if (y.outward <= 6)
             scan(darkening[row]);
     });
-    return rise;
+    return {rise, darkest};
 }
 
 async function captureCorners(window, stats, capture = paint => paint()) {
@@ -455,6 +458,8 @@ export async function windowCornersLookProbe(ext, check, helpers) {
         });
         if (!backdrop || backdrop[0] < 180 || !matches(backdrop.slice(0, 3), Array(3).fill(backdrop[0]), 2))
             throw new Error(`Window corners shadow probe needs a light, uniform backdrop, got ${backdrop}`);
+        // 1.5 has a recorded 0.0625 on the focused wide shadow (spec 145, Known limits).
+        const riseLimit = GLib.getenv('PROBE_SCALE') === '1.5' ? 0.07 : 0.03;
         for (const kind of ['tight-shadow', 'wide-shadow']) {
             await toggle(false);
             const window = await openFixture(kind, kind);
@@ -484,7 +489,7 @@ export async function windowCornersLookProbe(ext, check, helpers) {
                             return;
                         const read = viewPixels(view, readPixels);
                         const frame = window.get_frame_rect();
-                        const corners = [2, 3].map(index => shadowRise(view, read, frame, index, radius, backdrop[0]));
+                        const corners = [2, 3].map(index => outsideArc(view, read, frame, index, radius, backdrop, 0)?.rise ?? null);
                         const edge = read([2, 5, 30].map(offset =>
                             [frame.x + frame.width / 2, frame.y + frame.height + offset]));
                         numbers = {rise: corners.includes(null) ? null : Math.max(...corners), corners,
@@ -494,7 +499,7 @@ export async function windowCornersLookProbe(ext, check, helpers) {
                     if (on) {
                         const [near, at5, at30] = numbers.darkening;
                         const extent = kind === 'tight-shadow' ? at5 !== null && Math.abs(at5) <= 0.01 : at30 > 0.01;
-                        checked(`shadow rise ${label}`, numbers.rise !== null && numbers.rise <= 0.03 &&
+                        checked(`shadow rise ${label}`, numbers.rise !== null && numbers.rise <= riseLimit &&
                             near > 0.03 && extent, numbers);
                     } else {
                         log(`windowCornersLook: shadow rise ${label} ${JSON.stringify(numbers)}`);
@@ -504,6 +509,99 @@ export async function windowCornersLookProbe(ext, check, helpers) {
             await closeFixture(kind);
         }
         activate(subject);
+    }
+
+    // A shadowless window whose edge falls inside a physical px must not keep that px as a square outline.
+    // Picture-in-Picture gets a shadow of ours, which has to run smoothly around the curve (spec 145 Rev 8).
+    async function shadowlessEdges(id, title, shadowed) {
+        const {appWindowRadius} = await import(`file://${ext.path}/lib/appWindowShape.js`);
+        const radius = appWindowRadius(settings);
+        await toggle(true, [subject]);
+        // Clear of the fixture's scans at every scale: its corners must land on the bare backdrop.
+        const aside = {...floating, x: floating.x + 200};
+        geometry(subject, aside);
+        await until('look fixture aside', () => subject.get_frame_rect().x === aside.x && wmSettled(actorFor(subject)));
+        const [cursorX, cursorY] = global.get_pointer();
+        log(`windowCornersLook: ${id} pointer was at ${cursorX},${cursorY}`);
+        movePointer(monitor.x + monitor.width * 0.9, monitor.y + monitor.height * 0.15);
+        // A widget under the fixture would pass for the backdrop on a small desktop.
+        const widgets = features.get('desktop')._layer;
+        widgets.opacity = 0;
+        const window = await openFixture(id, shadowed ? 'pip' : 'square');
+        activate(window);
+        const base = {x: area.x + Math.round(area.width * 0.1), y: area.y + area.height - 300};
+        const results = [];
+        for (const grow of [0, 1]) {
+            for (const shift of [0, 1, 2]) {
+                const frame = {x: base.x + shift, y: base.y + shift, width: 360 + grow, height: 240 + grow};
+                geometry(window, frame);
+                await until('shadowless fixture in position', () => {
+                    const actual = window.get_frame_rect();
+                    return Object.keys(frame).every(key => actual[key] === frame[key]) && wmSettled(actorFor(window));
+                });
+                await until('shadowless fixture rounded', () => {
+                    const entry = cornerFeature()._windows.get(window);
+                    return !entry.requested && !cornerFeature()._activeCheck && enabled(entry.actor);
+                });
+                await wait(100);
+                await recordFrames(view => {
+                    if (view.layout.x !== monitor.x || view.layout.y !== monitor.y)
+                        return;
+                    const read = viewPixels(view, readPixels);
+                    const middle = [frame.x + frame.width / 2, frame.y + frame.height / 2];
+                    const [backdrop, ...near] = read([[frame.x - 60, frame.y + 100],
+                        [middle[0], frame.y - 3], [middle[0], frame.y + frame.height + 3],
+                        [frame.x - 3, middle[1]], [frame.x + frame.width + 3, middle[1]]]);
+                    results.push({grow, shift, backdrop: backdrop[1],
+                        sides: near.map(pixel => 1 - pixel[1] / backdrop[1]), corners: CORNERS.map((_, index) =>
+                            outsideArc(view, read, frame, index, radius, backdrop))});
+                });
+            }
+        }
+        checked(shadowed ? 'Picture in picture shadow' : 'shadowless edges leave no outline', results.length >= 6 &&
+            results.every(({backdrop, corners, sides}) => backdrop >= 180 &&
+                corners.every(corner => corner && corner.rise <= 0.03 && corner.darkest <= (shadowed ? 0.5 : 0.03)) &&
+                sides.every(dark => shadowed ? dark > 0.05 && dark < 0.5 : Math.abs(dark) <= 0.01)), results);
+        const actor = actorFor(window), attached = !!actor.get_effect('andromeda-soft-shadow');
+        if (shadowed) {
+            // The lamp redirects the window: both our effects have to be inside it, or the shadow stays behind.
+            settings.set_string('minimize-effect', 'magic-lamp');
+            await until('lamp minimize handler', () => taskbar._lampSelected);
+            await until('PiP taskbar icon geometry', () => window.get_icon_geometry()[0]);
+            const orders = [];
+            await recordFrames(() => {
+                if (taskbar._minimizeTransitions.get(actor)?.lamp)
+                    orders.push(actor.get_effects().map(effect => effect.get_name()).slice(-2).join());
+            }, async () => {
+                window.minimize();
+                await until('PiP minimized', () => window.minimized && !actor.mapped && wmSettled(actor));
+            });
+            window.unminimize();
+            activate(window);
+            await until('PiP restored', () => actor.mapped && wmSettled(actor) && !taskbar._minimizeTransitions.get(actor));
+            checked('Picture in picture shadow follows the lamp', orders.length > 1 &&
+                orders.slice(1).every(order => order === `andromeda-soft-shadow,${NAME}`),
+            {frames: orders.length, orders: [...new Set(orders)]});
+        }
+        await toggle(false);
+        if (shadowed)
+            checked('Picture in picture shadow removed', attached && !actor.get_effect('andromeda-soft-shadow'), {attached});
+        const square = [];
+        await recordFrames(view => {
+            if (view.layout.x === monitor.x && view.layout.y === monitor.y) {
+                const read = viewPixels(view, readPixels), frame = window.get_frame_rect();
+                const [backdrop] = read([[frame.x - 60, frame.y + 100]]);
+                square.splice(0, 4, ...CORNERS.map((_, index) => outsideArc(view, read, frame, index, radius, backdrop)));
+            }
+        });
+        checked(`the outline check sees square corners ${id}`, square.length === 4 &&
+            square.every(corner => corner?.darkest > 0.5), square);
+        await toggle(true, [subject]);
+        await closeFixture(id, title);
+        widgets.opacity = 255;
+        geometry(subject, floating);
+        activate(subject);
+        await until('look fixture back', () => subject.get_frame_rect().x === floating.x && wmSettled(actorFor(subject)));
     }
 
     async function coveredRule(window) {
@@ -777,6 +875,8 @@ export async function windowCornersLookProbe(ext, check, helpers) {
         await toggle(true, [subject]);
         await cloneSurfaces(subject);
         await shadowProfiles();
+        await shadowlessEdges('bare', windowTitle('bare'), false);
+        await shadowlessEdges('pip', 'Picture in picture', true);
         await acrossMonitors(subject);
     } finally {
         try {

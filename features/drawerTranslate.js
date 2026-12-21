@@ -5,9 +5,12 @@ import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {Spinner} from 'resource:///org/gnome/shell/ui/animation.js';
+
 import {stableTree} from '../lib/a11y.js';
 import {complete, findServer, listModels, loopbackModelReady, pickModel} from '../lib/localModel.js';
 import {wholeLineHeight} from '../lib/textLayout.js';
+import {voiceDownloadMessage, voicePack, voiceProgressMessage, VOICE_ERRORS} from '../lib/translationVoice.js';
 import {cleanTranslation, dictatedTranslation, googleTranslateUrl, parseTranslateQuery, translateRequest,
     uiTranslateTarget} from '../lib/translateQuery.js';
 import {previewText} from '../lib/widgets/localWidget.js';
@@ -26,9 +29,10 @@ class TranslateButton extends St.Button {
 });
 
 export class DrawerTranslate {
-    constructor(settings, path) {
+    constructor(settings, path, voice) {
         this._settings = settings;
         this._path = path;
+        this.voice = voice;
         this._timeoutId = 0;
         this._cancellable = null;
         this.answer = null;
@@ -36,6 +40,7 @@ export class DrawerTranslate {
     }
 
     search(query, heard, render) {
+        this.heard = heard;
         const dictated = heard && dictatedTranslation(heard.text, heard.language);
         const parsed = dictated || parseTranslateQuery(query, {fallbackTarget: uiTranslateTarget()});
         if (!parsed)
@@ -75,8 +80,8 @@ export class DrawerTranslate {
         const models = await listModels(server, cancellable);
         const model = pickModel(models, {name: this._settings.get_string('local-model-name')});
         const {text, target} = this.query;
-        return complete({server, model, ...translateRequest(text, target.name),
-            seconds: 10, cancellable, onlineAllowed: () => false});
+        return complete({server, model, ...translateRequest(text, target),
+            seconds: 60, cancellable, onlineAllowed: () => false});
     }
 
     cancel() {
@@ -85,6 +90,7 @@ export class DrawerTranslate {
         this._timeoutId = 0;
         this._cancellable?.cancel();
         this._cancellable = null;
+        this.voice.cancelSearch();
     }
 
     icon() {
@@ -139,8 +145,8 @@ function wrapped(text, styleClass) {
 
 const TranslationHeadline = GObject.registerClass(
 class TranslationHeadline extends St.Label {
-    _init(text) {
-        super._init({text, style_class: 'andromeda-drawer-dictionary-word'});
+    _init(text, styleClass = 'andromeda-drawer-dictionary-word') {
+        super._init({text, style_class: styleClass});
         const label = this.clutter_text;
         label.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR, ellipsize: Pango.EllipsizeMode.END});
         if (!/[\r\n\u2028\u2029]/u.test(text))
@@ -179,7 +185,7 @@ class TranslationHeadline extends St.Label {
 
 export const DrawerTranslateCard = GObject.registerClass(
 class DrawerTranslateCard extends TranslateButton {
-    _init(search, wireButton, current) {
+    _init(search, wireButton, current, changed) {
         const {text, target} = search.query;
         const {answer} = search;
         const headline = answer ? answer.translation : 'Translating…';
@@ -190,7 +196,7 @@ class DrawerTranslateCard extends TranslateButton {
             reactive: true, can_focus: true, track_hover: true, x_expand: true,
             request_mode: Clutter.RequestMode.HEIGHT_FOR_WIDTH,
             offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY,
-            accessible_name: `${headline}, ${languages}`,
+            accessible_name: answer?.reading ? `${headline}, ${answer.reading}, ${languages}` : `${headline}, ${languages}`,
         });
         this._copyTimeoutId = 0;
         const content = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
@@ -200,8 +206,16 @@ class DrawerTranslateCard extends TranslateButton {
         const title = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true,
             y_align: Clutter.ActorAlign.CENTER});
         title.add_child(new TranslationHeadline(headline));
+        if (answer?.reading)
+            title.add_child(new TranslationHeadline(answer.reading, 'andromeda-drawer-translate-reading'));
         title.add_child(wrapped(languages, 'andromeda-drawer-dictionary-ipa'));
         header.add_child(title);
+        if (!answer) {
+            const spinner = new Spinner(24);
+            spinner.y_align = Clutter.ActorAlign.CENTER;
+            header.add_child(spinner);
+            spinner.play();
+        }
         content.add_child(header);
 
         const body = new St.BoxLayout({style_class: 'andromeda-drawer-dictionary-part', orientation: Clutter.Orientation.VERTICAL});
@@ -211,22 +225,31 @@ class DrawerTranslateCard extends TranslateButton {
         }
         body.add_child(wrapped(text, 'andromeda-drawer-dictionary-pos'));
         content.add_child(body);
-        this._drawerButtons = [this];
+        const buttons = new St.BoxLayout({style_class: 'andromeda-drawer-translate-actions'});
+        const copyContent = new St.BoxLayout({style_class: 'andromeda-drawer-dictionary-copy-content'});
+        copyContent.add_child(new St.Icon({icon_name: 'edit-copy-symbolic', icon_size: 18,
+            y_align: Clutter.ActorAlign.CENTER}));
+        const copyLabel = new St.Label({text: 'Copy', y_align: Clutter.ActorAlign.CENTER});
+        copyContent.add_child(copyLabel);
+        // Copy keeps its place while waiting, so the browser button doesn't move when the answer arrives.
+        const ready = Boolean(answer);
+        const copyButton = new St.Button({style_class: 'andromeda-drawer-dictionary-copy',
+            reactive: ready, can_focus: ready, track_hover: ready, opacity: ready ? 255 : 97,
+            accessible_name: 'Copy translation', child: copyContent});
+        const open = new St.Button({style_class: 'andromeda-drawer-translate-open', reactive: true,
+            can_focus: true, track_hover: true, label: 'Open in Google Translate'});
+        buttons.add_child(copyButton);
+        buttons.add_child(open);
+        content.add_child(buttons);
+        this._drawerActionName = 'copy-default';
+        copyButton._drawerActionName = 'copy';
+        open._drawerActionName = 'open';
+        this._drawerButtons = ready ? [this, copyButton, open] : [this, open];
+        const pack = answer && voicePack(target.code);
+        if (pack)
+            this._addVoice({voice: search.voice, pack, search, current, changed, wireButton, header, content, buttons});
+        wireButton(open, () => search.open());
         if (answer) {
-            const buttons = new St.BoxLayout({style_class: 'andromeda-drawer-translate-actions'});
-            const copyContent = new St.BoxLayout({style_class: 'andromeda-drawer-dictionary-copy-content'});
-            copyContent.add_child(new St.Icon({icon_name: 'edit-copy-symbolic', icon_size: 18,
-                y_align: Clutter.ActorAlign.CENTER}));
-            const copyLabel = new St.Label({text: 'Copy', y_align: Clutter.ActorAlign.CENTER});
-            copyContent.add_child(copyLabel);
-            const copyButton = new St.Button({style_class: 'andromeda-drawer-dictionary-copy',
-                reactive: true, can_focus: true, track_hover: true, accessible_name: 'Copy translation', child: copyContent});
-            const open = new St.Button({style_class: 'andromeda-drawer-translate-open', reactive: true,
-                can_focus: true, track_hover: true, label: 'Open in Google Translate'});
-            buttons.add_child(copyButton);
-            buttons.add_child(open);
-            content.add_child(buttons);
-            this._drawerButtons.push(copyButton, open);
             const copy = () => {
                 if (!current())
                     return;
@@ -241,14 +264,156 @@ class DrawerTranslateCard extends TranslateButton {
             };
             wireButton(this, copy, false);
             wireButton(copyButton, copy, false);
-            wireButton(open, () => search.open());
             this.connect('destroy', () => this._cancelCopyTimeout());
         } else {
-            // Enter while waiting asks for a copy, never a browser launch if the model fails.
+            // Enter while waiting asks for a copy; clicks on the card or the dimmed Copy do nothing.
+            this._drawerEnterOnly = true;
             wireButton(this, () => { search.copyWhenReady = true; }, false);
         }
         content.add_child(wrapped('Your local model · on this computer', 'andromeda-drawer-dictionary-footer'));
         this.set_child(stableTree(content));
+    }
+
+    _addVoice({voice, pack, search, current, changed, wireButton, header, content, buttons}) {
+        const {translation} = search.answer;
+        const {target} = search.query;
+        const icon = new St.Icon({icon_name: 'audio-volume-high-symbolic', icon_size: 20});
+        const spinner = new Spinner(18, {hideOnStop: true});
+        spinner.hide();
+        const slot = new St.Widget({layout_manager: new Clutter.BinLayout()});
+        for (const actor of [icon, spinner]) {
+            actor.x_align = actor.y_align = Clutter.ActorAlign.CENTER;
+            slot.add_child(actor);
+        }
+        const listen = new St.Button({style_class: 'andromeda-drawer-translate-listen',
+            reactive: true, can_focus: true, track_hover: true, y_align: Clutter.ActorAlign.CENTER,
+            accessible_name: 'Listen', child: slot});
+        listen._drawerActionName = 'listen';
+        header.add_child(listen);
+        this._drawerButtons.splice(1, 0, listen);
+
+        const panel = new St.BoxLayout({style_class: 'andromeda-drawer-translate-voice-panel'});
+        panel.hide();
+        const message = wrapped('', 'andromeda-drawer-translate-voice-message');
+        message.x_expand = true;
+        message.y_align = Clutter.ActorAlign.CENTER;
+        panel.add_child(message);
+        const button = new St.Button({style_class: 'andromeda-drawer-translate-voice-action',
+            reactive: true, can_focus: true, track_hover: true, y_align: Clutter.ActorAlign.CENTER});
+        button._drawerActionName = 'voice-action';
+        panel.add_child(button);
+        content.insert_child_below(panel, buttons);
+
+        let state = null;
+        let missing = null;
+        let action = null;
+        const showPanel = (text, label, callback, focus = false) => {
+            const appeared = !panel.visible;
+            action = callback;
+            message.text = text;
+            if (callback)
+                button.label = label;
+            if (!callback && button.has_key_focus())
+                listen.grab_key_focus();
+            button.visible = Boolean(callback);
+            panel.show();
+            const index = this._drawerButtons.indexOf(button);
+            if (callback && index < 0) {
+                this._drawerButtons.splice(2, 0, button);
+            } else if (!callback && index >= 0) {
+                this._drawerButtons.splice(index, 1);
+            }
+            if (focus)
+                button.grab_key_focus();
+            if (appeared || Boolean(callback) !== (index >= 0))
+                changed(focus ? button : null);
+        };
+        const closePanel = () => {
+            if (!panel.visible)
+                return;
+            if (button.has_key_focus())
+                listen.grab_key_focus();
+            panel.hide();
+            const index = this._drawerButtons.indexOf(button);
+            if (index >= 0)
+                this._drawerButtons.splice(index, 1);
+            changed();
+        };
+        const setState = next => {
+            if (state === 'loading')
+                spinner.stop();
+            state = next;
+            icon.visible = state !== 'loading';
+            if (state === 'loading')
+                spinner.play();
+            listen.checked = state === 'playing';
+            listen.accessible_name = state ? 'Stop' : 'Listen';
+        };
+        const progress = value => showPanel(voiceProgressMessage(value), 'Cancel', () => {
+            voice.cancelDownload(pack);
+            closePanel();
+        });
+        const error = code => showPanel(VOICE_ERRORS[code] ?? VOICE_ERRORS['download-failed'], 'Try again', download);
+        const download = () => {
+            if (current() && voice.prepare(pack, search))
+                progress(0);
+            else
+                error('busy');
+        };
+        const offer = () => showPanel(voiceDownloadMessage(target, voice.downloadSize(pack, missing)), 'Download', download, true);
+        const play = () => {
+            closePanel();
+            setState('loading');
+            voice.speak(pack, translation, target.code, event => {
+                if (!current())
+                    return;
+                if (event.event === 'playing') {
+                    setState('playing');
+                    return;
+                }
+                setState(null);
+                if (event.code === 'not-installed') {
+                    missing = event.component;
+                    offer();
+                } else if (event.event === 'error') {
+                    showPanel(VOICE_ERRORS['voice-failed'], null, null);
+                }
+            });
+        };
+        wireButton(listen, () => {
+            if (!current())
+                return;
+            if (state) {
+                voice.stopSpeaking();
+                setState(null);
+            } else if (panel.visible) {
+                closePanel();
+            } else if (voice.progress(pack) !== null) {
+                progress(voice.progress(pack));
+            } else if (!missing && voice.installed(pack)) {
+                play();
+            } else {
+                offer();
+            }
+        }, false);
+        wireButton(button, () => action(), false);
+        const unwatch = voice.watch((downloaded, owner, event) => {
+            if (downloaded !== pack || !current())
+                return;
+            if (event.event === 'ready') {
+                missing = null;
+                if (owner === search)
+                    play();
+                else
+                    closePanel();
+            } else if (panel.visible) {
+                if (event.event === 'progress')
+                    progress(event.value);
+                else
+                    error(event.code);
+            }
+        });
+        this.connect('destroy', unwatch);
     }
 
     _cancelCopyTimeout() {

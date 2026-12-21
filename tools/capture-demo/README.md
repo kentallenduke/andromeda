@@ -15,8 +15,8 @@ and 300 ms hover, then shelf entry frames `07a`–`07e` at approximately
 0/120/234/400/600 source ms. It holds the first painted entry frame for `07a`
 before releasing the clocks; later samples use absolute deadlines stretched by
 MOTION_SCALE and Shell slowdown. With reduced motion it saves the settled shelf
-for all five samples. It also saves Share/Edit/Delete
-chips, the Share chooser grid, a thumbnail drag left and its dismissal on the first
+for all five samples. It also saves the action
+chips, a thumbnail drag left and its dismissal on the first
 capture. It waits for reopening to finish, explicitly sets the second region and
 presses the visible shutter using the virtual pointer after checking its actual
 hit target. A new saved-file signal and stock close must both arrive; the shelf

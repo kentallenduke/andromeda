@@ -60,10 +60,12 @@ import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
 import {smoothWheelScroll} from '../lib/smoothScroll.js';
 import {TouchSwipe} from '../lib/touchSwipe.js';
 import {calculate} from '../lib/drawerCalculator.js';
+import {commandEnter} from '../lib/drawerCommands.js';
 import {DrawerCalculatorCard} from './drawerCalculator.js';
 import {DrawerDictionary, DrawerDictionaryCard} from './drawerDictionary.js';
-import {ClipboardScope, DesksScope, DownloadsScope, NotesScope, ShortcutsScope} from './drawerScopes.js';
+import {ClipboardScope, CommandScope, DesksScope, DownloadsScope, NotesScope, ShortcutsScope} from './drawerScopes.js';
 import {DrawerTranslate, DrawerTranslateCard} from './drawerTranslate.js';
+import {TranslationVoice} from '../lib/translationVoice.js';
 import {clearDictationField, dictationAvailable, dictationHasGrab, resumeFieldDictation,
     setDictationField, startFieldDictation} from './rambler.js';
 import {parseDictionaryQuery} from '../lib/dictionary.js';
@@ -810,6 +812,7 @@ export class AppDrawerFeature {
         const options = {settings: this._settings, changed: () => this._queueResultsRender(),
             openSetting: entry => this._openSetting(entry)};
         this._scopes = [
+            {after: 'applications', key: 'command', title: 'Command', source: new CommandScope(options)},
             {after: 'applications', key: 'desks', title: 'Desks', source: new DesksScope(options)},
             {after: 'settings', key: 'shortcuts', title: 'Keyboard shortcuts', source: new ShortcutsScope(options)},
             {after: 'web', key: 'clipboard', title: 'Clipboard', source: new ClipboardScope(options)},
@@ -819,6 +822,7 @@ export class AppDrawerFeature {
         for (const {source} of this._scopes)
             source.enable();
         this._translate = null;
+        this._translationVoice = new TranslationVoice(this._extension.path);
         this._heard = null;
         this._appSystem = Shell.AppSystem.get_default();
         this._parentalControls = ParentalControlsManager.getDefault();
@@ -3527,6 +3531,11 @@ export class AppDrawerFeature {
         const textChanged = query !== this._queryText;
         const recentVisibilityChanged = Boolean(query) !== Boolean(this._queryText);
         this._queryText = query;
+        // A provider coming or going repeats the same query. Keep its translation: a cold model takes seconds to answer.
+        const translate = !textChanged && this.isOpen && this._settings.get_boolean('drawer-translate') &&
+            this._translate?.card && this._translate.heard === this._heard ? this._translate : null;
+        if (translate)
+            this._translate = null;
         this._cancelSearch();
         if (textChanged)
             this._dictionaryQueryEnabled = this._settings.get_boolean('drawer-dictionary');
@@ -3561,13 +3570,15 @@ export class AppDrawerFeature {
             const enabled = this._settings.get_boolean('drawer-translate');
             // "translate …" or a quoted phrase such as "'van' in chinese" (spec 155 B).
             const command = this._terms[0].toLowerCase() === 'translate' || /^["“']/u.test(this._terms[0]);
-            if (enabled && (this._heard || command)) {
-                const search = new DrawerTranslate(this._settings, this._extension.path);
+            if (translate) {
+                this._translate = translate;
+            } else if (enabled && (this._heard || command)) {
+                const search = new DrawerTranslate(this._settings, this._extension.path, this._translationVoice);
                 if (search.search(query, this._heard, () => this._queueResultsRender()))
                     this._translate = search;
             }
-            // Keep even incomplete translation commands out of online suggestions.
-            this._skipWebSuggestions = enabled && (command || this._translate !== null);
+            // Keep even incomplete translation commands and "> …" terminal commands out of online suggestions.
+            this._skipWebSuggestions = enabled && (command || this._translate !== null) || query.trimStart().startsWith('>');
             if (!this._translate && this._settings.get_boolean('drawer-calculator'))
                 this._calculation = calculate(query);
             if (this._skipWebSuggestions || this._calculation)
@@ -4021,7 +4032,9 @@ export class AppDrawerFeature {
             [tile.panel, `gnome-${tile.panel}-panel.desktop`].includes(meta.id) &&
             meta.name.toLowerCase() === tile.title.toLowerCase()));
         const rank = meta => meta.quickSetting ? 0 : meta.andromeda ? 1 : 2;
-        return matchIndex([...this._tileIndex, ...this._settingsIndex, ...native], query, 3,
+        const settings = this._settingsIndex.filter(({item: {andromeda}}) =>
+            !andromeda.available || andromeda.available());
+        return matchIndex([...this._tileIndex, ...settings, ...native], query, 3,
             (a, b) => rank(a) - rank(b) ||
             compareNames(a.name, b.name, a.id, b.id));
     }
@@ -4406,7 +4419,9 @@ export class AppDrawerFeature {
             return;
         }
         this._ensureSearchData();
-        const focused = this._resultButtons.find(button => button === global.stage.key_focus);
+        // The translate card can add a focused button before this render lists it.
+        const focused = [...this._resultButtons, ...this._resultRows.get('translate')?._drawerButtons ?? []]
+            .find(button => button === global.stage.key_focus);
         let wasVisible = false;
         if (focused) {
             const {top, bottom} = this._buttonScrollBounds(focused);
@@ -4415,6 +4430,7 @@ export class AppDrawerFeature {
         }
         const focusKey = [...this._resultRows].find(([, row]) => row === focused || focused && row.contains(focused))?.[0];
         const focusIndex = this._resultRows.get(focusKey)?._drawerButtons?.indexOf(focused);
+        const focusAction = focused?._drawerActionName;
         this._resultButtons = [];
         const used = new Set();
         const removeRow = (key, row, park = true) => {
@@ -4463,7 +4479,13 @@ export class AppDrawerFeature {
             const wire = (button, action, close) => this._wireButton(button, action, close);
             if (translate.card) {
                 const card = reuse('translate', translate.answer, () =>
-                    new DrawerTranslateCard(translate, wire, () => this._translate === translate), translate);
+                    new DrawerTranslateCard(translate, wire, () => this._translate === translate,
+                        focus => {
+                            // A new button has no allocation yet; the render reveals it.
+                            if (focus)
+                                this._resultRevealButton = focus;
+                            this._queueResultsRender();
+                        }), translate);
                 sections.push({row: card});
                 this._resultButtons.push(...card._drawerButtons);
                 if (translate.answer && translate.copyWhenReady) {
@@ -4611,7 +4633,8 @@ export class AppDrawerFeature {
         }
         this._syncResultSections(sections, used);
         const focusRow = this._resultRows.get(focusKey);
-        const focusButton = focusRow?._drawerButtons?.[focusIndex] ?? focusRow;
+        const focusButton = (focusAction ? focusRow?._drawerButtons?.find(button => button._drawerActionName === focusAction)
+            : focusRow?._drawerButtons?.[focusIndex]) ?? focusRow;
         if (focusButton?.can_focus && focusButton !== global.stage.key_focus)
             focusButton.grab_key_focus();
         this._searchLayout = this._resultChildren(this._results).map(actor => ({actor,
@@ -5069,7 +5092,7 @@ export class AppDrawerFeature {
             }
         };
         button.connectObject('clicked', (_button, which) => {
-            if (which === Clutter.BUTTON_PRIMARY && !this._menuButton && !button._dragging)
+            if (which === Clutter.BUTTON_PRIMARY && !button._drawerEnterOnly && !this._menuButton && !button._dragging)
                 button._drawerActivate();
         },
             'notify::pressed', () => {
@@ -5238,6 +5261,10 @@ export class AppDrawerFeature {
     }
 
     _firstSearchResult() {
+        const command = this._resultRows.get('command');
+        const enter = command && commandEnter(this._renderedQuery);
+        if (enter === 'always')
+            return command;
         if (this._resultRows.has('translate'))
             return this._resultRows.get('translate');
         if (this._resultRows.has('calculator'))
@@ -5246,10 +5273,12 @@ export class AppDrawerFeature {
         const app = this._appResults.find(result => fold(result.get_name()).startsWith(query));
         if (app)
             return this._resultRows.get(`applications:${app.get_id()}`);
+        if (enter === 'no-apps' && !this._appResults.length)
+            return command;
         const {header, group} = this._resultSections.get('web') ?? {};
         const launchers = this._resultSections.get('launchers')?.group;
         return this._resultButtons.find(button =>
-            button !== header && !group?.contains(button) && !launchers?.contains(button));
+            button !== command && button !== header && !group?.contains(button) && !launchers?.contains(button));
     }
 
     async _activateFirst() {
@@ -5288,7 +5317,8 @@ export class AppDrawerFeature {
             if (this._resultsRenderId)
                 this._flushResults();
             if (this._renderedGeneration === generation)
-                (this._firstSearchResult() ?? this._resultButtons[0])?._drawerActivate();
+                (this._firstSearchResult() ??
+                    this._resultButtons.find(button => button !== this._resultRows.get('command')))?._drawerActivate();
         }
     }
 
@@ -5454,6 +5484,9 @@ export class AppDrawerFeature {
         if (!tab && focus && snackbar?.contains(focus))
             return Clutter.EVENT_PROPAGATE;
         if ([Clutter.KEY_Return, Clutter.KEY_KP_Enter].includes(key)) {
+            // Listen moves focus to Download, and a failed model leaves Google Translate: both need a fresh press.
+            if (this._translate && event.get_flags() & Clutter.EventFlags.FLAG_REPEATED)
+                return Clutter.EVENT_STOP;
             if (focus === this._micIcon) {
                 this._dictate();
             } else if (focus === this._clearIcon) {
@@ -5480,7 +5513,7 @@ export class AppDrawerFeature {
                 this._resultRows.get('translate')?._drawerButtons?.includes(focus) ||
                 this._resultRows.get('calculator')?._drawerButtons.includes(focus) ||
                 this._resultRows.get('dictionary')?._drawerButtons.includes(focus))) {
-            if (!(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
+            if (!focus._drawerEnterOnly && !(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
                 focus._drawerActivate();
             return Clutter.EVENT_STOP;
         }
@@ -5609,6 +5642,8 @@ export class AppDrawerFeature {
         this._rowWarmup.remove();
         this._rowWarmup = null;
         this.close(false);
+        this._translationVoice.destroy();
+        this._translationVoice = null;
         this._destroyParkedResults();
         this._windowSearchNames = null;
         this._destroyClosingFolder();

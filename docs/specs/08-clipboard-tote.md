@@ -415,3 +415,27 @@ showed in history as plain text.
     Needs that whole sequence plus an agent clipboard read.
   - Owner changes while the feature is off (lock screen) aren't seen: if another program replaces the password
     during lock, agents are refused the new text until the next copy. Refusal only, nothing leaks.
+
+## *Rev (2026-12-21, Swoop Share)* Send a history row with Swoop Share (user lifted the freeze for this one item, 2026-12-21)
+Until now Swoop Share could only send the current clipboard text, from Quick Settings (spec 59).
+
+- **Button:** `andromeda-clipboard-action` (32 px round) with the 16 px `andromeda-quick-share-symbolic` icon, accessible name and
+  tooltip "Send with Swoop Share". It sits between Remove and the end slot (Remove, Swoop Share, Pin; mirrored in RTL) and shows
+  with Remove, on hover or keyboard selection. Left/Right and Tab reach it in that order.
+- **Which rows:** text and links, images, and files when every URI is a local `file://` one with a UTF-8 name and there are at most 1000.
+  A link to a file sends that file. Password rows
+  and whitespace-only text have no button. No row has one while the Swoop Share feature is off (`quickShareAvailable()`).
+- **Click:** a row whose file is missing does nothing, as when copying it. Otherwise the menu closes and the usual send panel opens
+  with the item; it takes the key focus when the button was pressed from the keyboard. The clipboard and history don't change.
+  A refusal (another send open, fullscreen, overview) is silent, as for Stash; an open send panel comes to the front.
+- **What is sent** (`lib/clipboardShare.js`): text unchanged through `SendText`; files by path; an image as
+  `Copied image <date> <time>.<ext>`, written 0600 to `$XDG_RUNTIME_DIR/andromeda/clipboard-share/`. The next shared image
+  replaces it. Nothing is written when another send is already open.
+- **Tests:** `tools/clipboard-share-test.js` and probe step `clipboardShare` (scales 1, 1.667 and 2).
+
+### Known limits
+- The send panel opens on the primary monitor, also when the history popup is on another one (as for Stash and the desktop).
+- Turning Swoop Share on or off while the menu is open changes the buttons at the next list update.
+- The last shared image (20 MB at most) stays in the runtime folder until the next one, or until the user's last login session ends.
+- Codex review (2026-12-21), rare: if another send opens in the moment an image is being written, this send is refused after
+  the new image has replaced the last one. A send already prepared isn't affected.

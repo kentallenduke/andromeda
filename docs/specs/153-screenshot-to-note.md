@@ -6,7 +6,8 @@ text only (spec 139). Nothing else about notes changes: no note app, no pasting 
 way to delete a note.
 
 ## Shelf button
-- `features/screenCaptureShelf.js`: a fourth icon-only chip in the action pill, order **Share → Edit → Save to note → Delete**.
+- `features/screenCaptureShelf.js`: a fourth icon-only chip in the action pill, order **Share → Edit → Save to note → Delete**
+  (Copy and Swoop Share replaced Share on 2026-12-21, spec 36).
   Icon `andromeda-quick-note-symbolic` (the Glint note chip's icon), accessible name and tooltip **"Save to note"**, built with
   the same `action()` helper as the other chips, so size, focus ring, scroll and Large Text behave the same.
 - Shown only in the unlocked user session (`isUserSession(Main.sessionMode) && !Main.sessionMode.isLocked`); elsewhere the

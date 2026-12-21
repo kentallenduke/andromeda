@@ -1,4 +1,5 @@
-import {CORNERS, cornerCandidate, cornerClip, coversWindow, mutterProfile, mutterShadow, placeCorners,
+import {CORNERS, cornerCandidate, cornerClip, coversWindow, isPictureInPicture, mutterProfile, mutterShadow,
+    placeCorners,
     readCorner} from '../lib/windowCornerGeometry.js';
 
 function assert(value, message) {
@@ -272,10 +273,26 @@ assert(!coversWindow({...frame, y: 30}, {...cover, frame: {...workArea, width: 9
             const name = `${buffer === padded ? 'padded' : 'unpadded'} ${index}`;
             equal([video.side, video.end], [[0, 0, 0, 0], [0, 0, 0, 0]], `no edge line with nothing past the frame, ${name}`);
             assert(video.square, `the video corner is still square, ${name}`);
+            assert(video.bare, `nothing past the frame on both sides, ${name}`);
+            assert(video.shade.every(value => value === 0), `no shade around the curve either, ${name}`);
         }
     }
 }
 
+{
+    // A shadowless buffer whose edges fall inside a device px (1.5: 10.5 to 370.5 and 13.5 to 253.5) paints both whole px.
+    const video = {x: 0, y: 0, width: 240, height: 160};
+    const points = CORNERS.map(([right, bottom]) => [10.5 + right * 360, 13.5 + bottom * 240]);
+    const {tiles} = placeCorners(video, video, points, 16, true);
+    equal([tiles[0].box.x, tiles[0].box.y, tiles[3].box.x + tiles[3].box.width, tiles[3].box.y + tiles[3].box.height],
+        [9, 12, 372, 255], 'the tiles take in the partly covered device px and one more');
+    tiles.forEach(({box, blit}, i) => equal(blit, box, `the blit matches the snapped box ${i}`));
+}
+
+for (const title of ['Picture in picture', 'Picture-in-Picture'])
+    assert(isPictureInPicture(title), `${title} gets a shadow`);
+for (const title of [null, '', 'About Picture in picture', 'Picture-in picture', 'Picture in-picture'])
+    assert(!isPictureInPicture(title), `${title} gets none`);
 
 // Mutter's own X11 shadow (Rev 6).
 {
@@ -308,6 +325,7 @@ assert(!coversWindow({...frame, y: 30}, {...cover, frame: {...workArea, width: 9
     const bare = readCorner(capture, clip, captureFrame, 2, radius);
     const shaded = readCorner({...capture, shadow: focused}, clip, captureFrame, 2, radius);
     assert(bare.square && shaded.square && shaded.settled, 'still square and settled');
+    assert(bare.bare && !shaded.bare, 'a window Mutter shadows is not bare');
     assert(!bare.reach && shaded.reach, 'only the modeled corner reaches past the buffer');
     const size = shaded.size, texel = (qx, qy) => Math.floor(qy * 2) * size + Math.floor(qx * 2);
     // 2 logical px outside the arc, on the diagonal.

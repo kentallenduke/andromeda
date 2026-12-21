@@ -79,6 +79,8 @@ def verify(root, stream=None):
     # Login refresh can also verify an installed copy from before Dictation shipped.
     if (root / 'features/rambler.js').is_file():
         required_files += ('andromeda-rambler.py', 'rambler_cleanup.py', 'data/rambler-requirements.txt')
+    if (root / 'lib/translationVoice.js').is_file():
+        required_files += ('andromeda-voice.py', 'data/voice-requirements.txt')
     if (root / 'magic-pointer-local.js').is_file():
         required_files += tuple(f'local-answer/{name}.js' for name in ('answer', 'view', 'style', 'inputPrivacy'))
     for required in required_files:

@@ -441,3 +441,7 @@ in one frame.
 
 Seed those pseudo-classes on the chip before it joins the status area and on the panel before it maps.
 A panel reopened during its close fade is still mapped and skips seeding.
+
+## Rev 2026-12-21 — Send from clipboard history
+Each clipboard history row can open the send panel with its item (spec 08, Rev 2026-12-21 Swoop Share).
+`lib/quickShareEntry.js` gains `shareTextWithQuickShare()`, and callers can say that the send came from the keyboard.

@@ -98,6 +98,14 @@ The speech engines are installed separately.
 | `openvino-genai` | Apache-2.0, [upstream license](https://github.com/openvinotoolkit/openvino.genai/blob/master/LICENSE) |
 | `faster-whisper` | MIT, [upstream license](https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE) |
 
+### Translation voices (downloaded at runtime)
+
+| Component | Source | License |
+|---|---|---|
+| sherpa-onnx and sherpa-onnx-core 2.0.4 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Apache-2.0 |
+| Supertonic 3 int8 weights | [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) | OpenRAIL-M |
+| Kokoro int8 multilingual v1.1 weights | [sherpa-onnx TTS models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) | Apache-2.0 |
+
 ### Princeton WordNet notices
 
 The Open English WordNet 2025 release includes the following

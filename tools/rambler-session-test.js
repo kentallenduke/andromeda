@@ -1503,7 +1503,7 @@ const regressions = {
             'Main', 'MessageTray', 'getMixerControl', 'copyPrivateText', 'bottomOsdPosition', 'stable',
             'hasImFocus', 'insertText', 'isTerminal', 'easeActor', 'STANDARD_ACCELERATE', 'STANDARD_DECELERATE',
             'exportRamblerStatus', 'modelStatus', 'openSpeechPort', 'RamblerSession', 'markUsed', 'global', 'console',
-            `${ramblerSource()}\nreturn RamblerFeature;`);
+            'openAudioDuck', `${ramblerSource()}\nreturn RamblerFeature;`);
         const service = new SpeechService(FakeHelper);
         const Feature = build(
             {Role: {}, StateType: {HORIZONTAL: 1}},
@@ -1523,7 +1523,8 @@ const regressions = {
             async (text, {onInserted}) => { state.committed.push(['commit', text]); onInserted(); return true; },
             () => false, () => {}, {}, {},
             () => ({emit_property_changed() {}, unexport() {}}),
-            modelStatus, options => service.openPort(options), RamblerSession, () => {}, globalObj, {warn() {}});
+            modelStatus, options => service.openPort(options), RamblerSession, () => {}, globalObj, {warn() {}},
+            () => ({duck() {}, release() {}, disable() {}}));
         const feature = new Feature({path: '/ext'}, settings);
         feature.enable();
         check(helperInstance.language === 'en' && feature._preparePending === true &&

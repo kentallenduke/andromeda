@@ -471,7 +471,7 @@ Large-screen actions are icon-only. The thumbnail reads “Edit screenshot”, o
 | Border / background reveal | Fade the preview border and optional badge in from **0** after preview motion, with platform defaults. Keep the action surface visible during the rise. |
 | Optional flash | Fullscreen white alpha 0→1 **133 ms**, then 1→0 **217 ms**; preview hidden during flash-in, preview/actions start together with flash-out. Hide flash at flash-out end. |
 
-**Rev 3 desktop adaptations.** Main chips are icon-only **Share → Edit → Delete**,
+**Rev 3 desktop adaptations.** (*Rev 2026-12-21* below replaces Share and its sheet.) Main chips are icon-only **Share → Edit → Delete**,
 using the requested desktop editor. Share
 opens an owned rounded **28 dp** sheet above the shelf, clamped to the capture
 monitor work area: up to four columns of **80 dp** app targets, **40 dp** icons,
@@ -1117,3 +1117,24 @@ Screenshots only: there is no Markup for Record or Text.
 - `Clutter.PanGesture.get_velocity_abs()` returns a `Graphene.Vec2`, which has no `.x` in GJS. The thumbnail's release speed was `undefined`, so a flick shorter
   than 80 dp sprang back, and a longer swipe got a dismissal that never finished. It now reads `get_x()`, in px/ms like stock's swipe tracker.
 - `tools/screen-capture-test.js` mocks the vector the way GJS returns it.
+
+## *Rev 2026-12-21* Copy and Swoop Share replace Share screenshot
+User request 2026-12-21. The user lifted the feature freeze for the Swoop Share button only; Copy, the tooltips and the removal are polish.
+- The shelf pill holds **Copy → Swoop Share → Edit → Save to note → Delete**, all icon-only chips from the same `action()` helper.
+- Share screenshot and its sheet are gone, with the sheet's app list and Show in Files (user's choice).
+- **Copy** (`edit-copy-symbolic`, "Copy screenshot") puts the PNG on the clipboard, dismisses the shelf and shows "Screenshot copied".
+- **Swoop Share** (`andromeda-quick-share-symbolic`, "Send with Swoop Share") hands the file to `shareWithQuickShare()`, as Stash and the desktop
+  do. It shows only in the unlocked user session while Swoop Share is on and the primary monitor isn't in fullscreen. The shelf dismisses once the send panel is on its way. When Swoop Share
+  refuses (overview, another send open), the shelf stays and the snackbar says "Swoop Share can't send this right now".
+- Every chip has a tooltip with its accessible name, above the chip. Moving between chips morphs it, as in the top bar.
+- Probe `screenCapture`: order with and without Swoop Share, each tooltip's text and place, the clipboard bytes, the file Swoop Share gets
+  (through a fake entry) and the refusal.
+
+- Both snackbars hide over fullscreen (`trackFullscreen: true`).
+
+Known limits:
+- The send panel opens on the primary monitor, also for a screenshot taken on another one.
+- On a work area around 1024 px wide the refusal snackbar can cover Delete until it times out.
+- Dismissing the shelf in the instant after clicking Swoop Share doesn't stop the panel from opening.
+- Turning Swoop Share off while a shelf is open leaves the button until the shelf closes; clicking it shows the refusal.
+- Another monitor entering or leaving fullscreen while a shelf is open doesn't update the Swoop Share button until the next shelf; clicking it over fullscreen shows the refusal.

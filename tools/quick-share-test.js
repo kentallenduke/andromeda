@@ -2900,6 +2900,32 @@ secondService.devices = [device];
     linkedPhones.update([]);
     secondService.devices = [device];
 }
+{
+    const linkedPhones = feature._phones;
+    const otherPhone = {...pairedPhone, id: 'other', name: 'Other phone', path: '/device/other'};
+    const openForPhone = async id => {
+        secondService.states.clear();
+        assert(feature._showSendPanel(selection, false, undefined, id), 'a phone card share is queued');
+        advance(50);
+        await flush();
+        return feature._sendPanel;
+    };
+    linkedPhones.update([otherPhone, pairedPhone]);
+    linkedPhones.calls.length = 0;
+    soundCalls.length = 0;
+    let panel = await openForPhone(pairedPhone.id);
+    same(linkedPhones.calls.splice(0), [['send', pairedPhone.id, selection.paths]], 'a phone card share goes to that phone, not the first one');
+    assert(panel.isOpen && panel._sendState === 'connecting' && !panel._scroll.visible && !panel._deviceRows.size &&
+        panel._message.text === 'Sending to <Pixel>…' && !soundCalls.length, 'the device list and its sound are skipped');
+    secondService.emit('transfer', 'linked-id', 'done', {linked: true});
+    panel._doneButton.emit('clicked');
+    linkedPhones.update([otherPhone, {...pairedPhone, connected: false}]);
+    panel = await openForPhone(pairedPhone.id);
+    assert(!linkedPhones.calls.length && panel._sendState === 'discovering' && panel._deviceRows.has(otherPhone.path),
+        'a phone that left while choosing falls back to the device list');
+    panel.destroy();
+    linkedPhones.update([]);
+}
 for (const hide of [
     () => press(null),
     panel => assert(panel._keyPress(key(clutter.KEY_Escape)) === clutter.EVENT_STOP, 'Escape is consumed'),

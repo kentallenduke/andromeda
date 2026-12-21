@@ -248,7 +248,7 @@ export class PhonePanel {
         }
         this._syncPairingDeadline(this._pairingFailure || pairing?.incoming ? null : pairing);
         const facts = {view, status: feature.status, pairing: this._pairingFailure ? null : pairing, failedPhone,
-            computerName: feature.computerName, chooser: this._chooserOpen,
+            computerName: feature.computerName, chooser: this._chooserOpen, canSend: feature.canSendFiles,
             searching: !!this._refreshTimeout, refreshTimedOut: this._refreshTimedOut};
         const signature = JSON.stringify(facts);
         if (signature === this._signature)
@@ -445,7 +445,7 @@ export class PhonePanel {
         this._content.add_child(group);
     }
 
-    _render({view, status, pairing, computerName, searching, refreshTimedOut, failedPhone}) {
+    _render({view, status, pairing, computerName, searching, refreshTimedOut, failedPhone, canSend}) {
         const feature = this._feature;
         const {device} = view;
         const state = view.state === 'pairing' && !pairing ? 'discover' : view.state;
@@ -454,6 +454,8 @@ export class PhonePanel {
         if (state === 'connected') {
             const settings = feature._settings;
             this._connected({...view, localTiles: [
+                ...canSend ? [['send', 'Send', 'Send files to phone', 'document-send-symbolic',
+                    () => feature.sendFiles(device.id)]] : [],
                 ['silent', 'Silent', 'Silence phone notifications', 'notifications-disabled-symbolic',
                     () => settings.set_boolean('phone-silent', !settings.get_boolean('phone-silent'))],
             ]});
@@ -637,10 +639,12 @@ export class PhonePanel {
         this._header(device.name, 'phone-symbolic', paired, status);
         this._chooserRows(view);
         // [action, visible label, accessible name, glyph, callback]
-        const filesText = device.mountError ? 'Files unavailable' : device.mounting ? 'Opening Files…' : 'Files';
+        // The visible labels fit a quarter-width tile.
+        const [filesText, filesName] = device.mountError ? ['Can’t open', 'Files unavailable']
+            : device.mounting ? ['Opening…', 'Opening Files…'] : ['Files', 'Files'];
         const tiles = [
             ['ring', 'Locate', 'Locate phone', 'phone-locate-symbolic', () => feature.devices.ring(device.id)],
-            ['mount', filesText, filesText, 'folder-remote-symbolic', () => feature.browseFiles(device.id)],
+            ['mount', filesText, filesName, 'folder-remote-symbolic', () => feature.browseFiles(device.id)],
         ].filter(([action]) => device.actions[action]);
         tiles.push(...localTiles);
         const grid = tiles.length ? box({orientation: vertical, style_class: 'andromeda-phone-grid'}) : null;

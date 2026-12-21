@@ -20,7 +20,7 @@ from tempfile import TemporaryFile, mkdtemp
 import time
 
 from probe_logs import results, timings
-from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, QUARTER_WORK_AREA_MODE,
+from probe_plan import (COVERAGE, EXTRA_LANES, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, QUARTER_WORK_AREA_MODE,
                         ROOT, git, plan, probe_metadata, run_steps, step_closure, step_supported, unscheduled,
                         write_coverage)
 
@@ -55,21 +55,21 @@ interrupt = Interrupt()
 
 
 def parse_scales(value):
-    aliases = {'1': 's1', '1.667': 's1667', '1.6666667': 's1667', '2': 's2'}
+    aliases = {'1': 's1', '1.667': 's1667', '1.6666667': 's1667', '1.5': 's15', '2': 's2'}
     lanes = [aliases.get(part, part) for part in value.replace(',', ' ').split()]
-    if not lanes or any(lane not in LANES for lane in lanes):
-        raise argparse.ArgumentTypeError('use a comma-separated list of s1, s1667, s2, lt')
+    if not lanes or any(lane not in LANES and lane not in EXTRA_LANES for lane in lanes):
+        raise argparse.ArgumentTypeError('use a comma-separated list of s1, s15, s1667, s2, lt')
     return list(dict.fromkeys(lanes))
 
 
 def environment(lane, mode, steps):
-    scale, monitor, text = LANES[lane]
+    scale, monitor, text = {**LANES, **EXTRA_LANES}[lane]
     gdm = mode in GDM_MODES
     env = dict(PROBE_CONTINUE='1', PROBE_SCALE=scale, MONITOR=monitor, PROBE_TEXT_SCALE=text,
                PROBE_STEPS=','.join(steps), PROBE_MODE='' if mode == 'gdm' else mode,
                SESSION_MODE='gdm' if gdm else 'user')
     if {'secondaryTopBar', 'secondaryDesks', 'windowCornersLook'}.intersection(steps) or mode == 'secondary-top-bar':
-        env.update(MONITOR=os.getenv('MONITOR') or '2560x1600', MONITOR2='1920x1080')
+        env.update(MONITOR=os.getenv('MONITOR') or (monitor if lane in EXTRA_LANES else '2560x1600'), MONITOR2='1920x1080')
     if 'quarterWorkArea' in steps or mode == QUARTER_WORK_AREA_MODE:
         env['MONITOR2'] = '1920x1080'
     if mode == 'gdm-card':
@@ -582,7 +582,7 @@ def main():
         parser.add_argument('base', help='base commit or explicit revision range')
         parser.add_argument('--run', action='store_true', help='execute the planned lanes')
         parser.add_argument('--scales', metavar='LIST', type=parse_scales,
-                            help='override automatic lanes with s1,s1667,s2,lt or a subset')
+                            help='override automatic lanes with s1,s15,s1667,s2,lt or a subset')
         parser.add_argument('--steps', metavar='LIST', type=parse_steps,
                             help='run exactly these probe steps instead of the planned set, without the time budget')
     elif action == 'sweep':

@@ -625,3 +625,38 @@ Known limits:
 - A model download left half-finished in the cache's `hub`/`xet` folders for 14 days is deleted and starts over.
 - If another process reads a blob in the moment between the age check and the delete, that blob is compiled again on its next load.
 - `RamblerHelper.kill()` resolves its exit barrier to nothing, so routine stops don't keep a growing chain of results.
+
+## Rev 7 (2026-12-21): Other audio gets quieter while Dictation listens (user lifted the freeze for this one item)
+Audio from the speakers reached the microphone and could end up in the text. While Dictation listens, the volume of each playing app drops, then comes back.
+
+Values (`lib/audioDuck.js`):
+- Ducked volume: 0.4 x the app's own volume on the slider scale (cubic, about -24 dB). Set in one step when the session enters `holding`.
+- Restore: 4 steps, 50 ms apart, when the session leaves `holding` (stop, tap, Escape, error, helper failure, lock). `disable()` restores at once.
+- App streams only (`appVolumeStream`), never the output's own volume, so the volume slider and OSD don't move. Muted and silent streams are left alone.
+
+Nothing is ducked when:
+- the default output is headphones or a headset (`headphoneKind` in `lib/audioIcons.js`), or
+- another app is recording audio: that is a call or a recording.
+
+Always restore:
+- A stream whose volume is no longer the ducked one (within 1% of it) was changed by the user. It keeps the user's volume.
+- WirePlumber remembers volume per app, so a stream that ends while ducked would start quiet the next time. Its original volume stays owed,
+  by app id or name, and is applied 500 ms after that app's next stream appears (WirePlumber may set the saved volume just after the stream is announced).
+- The owed volumes are in `~/.local/state/andromeda/dictation-duck.json` from duck to restore, so they survive a Shell crash or a logout.
+- A stream that starts while Dictation listens is ducked after the same 500 ms.
+
+No settings row or key.
+
+Tests: `tools/audio-duck-test.js`; a real Gvc run against a private PipeWire and WirePlumber.
+
+Known limits:
+- Wired headphones on a USB sound card or amplifier that doesn't report itself as headphones are treated as speakers.
+- An app that records all the time (OBS, a sound visualizer) counts as a recording, so nothing is ducked while it runs.
+- An app that plays to another output than the default one follows the default output's rule.
+- Headphones and other recordings are checked when the hold starts. Connecting a headset or joining a call during it leaves the audio quiet until the release.
+- A Shell crash in the few ms before the volumes are saved, or in the 200 ms restore, leaves the app at the volume it had then.
+- One volume is remembered per app: if several streams of an app with different volumes end while ducked, the last one's volume is used.
+- If Dictation is turned off or the screen locks within 500 ms of an app's next track starting quiet, that track can stay quiet.
+- An app whose old stream ends during the 200 ms restore while its next one starts can keep the volume it had at that moment.
+- Volumes are compared with at least 2 units (of 65536) of slack, so at almost silent levels a tiny change by the user is undone.
+- Turning an app's volume to within 1% of its ducked volume while dictating is undone by the restore.

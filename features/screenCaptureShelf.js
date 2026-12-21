@@ -12,18 +12,17 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 
 import {isUserSession} from '../lib/sessionMode.js';
-import {appIcon} from '../lib/appIconOverrides.js';
-import {watchAppIdentity} from '../lib/appIdentity.js';
 import {stableTree} from '../lib/a11y.js';
 import {desktopStore, io} from '../lib/desktopStore.js';
 import {cubicBezier} from '../lib/easing.js';
 import {HoverTooltip} from '../lib/hoverTooltip.js';
 import {AnimationClock, easeActor, motionTime} from '../lib/motion.js';
 import {GRADIA_STORE_URI, launchInfo} from '../lib/gradia.js';
+import {quickShareAvailable, shareWithQuickShare} from '../lib/quickShareEntry.js';
 import {RoundedClip} from '../lib/roundedClip.js';
 import {CaptureDragSurface} from '../lib/screenCaptureDrag.js';
 import {addSoftShadow} from '../lib/softShadow.js';
-import {captureWorkArea, clampPosition, preferredEditor, SHELF_MOTION, SHELF_TIMEOUT, shelfActionTranslation,
+import {captureWorkArea, preferredEditor, SHELF_MOTION, SHELF_TIMEOUT, shelfActionTranslation,
     shelfAdjustedVelocity, shelfDismissalDistance, shelfDismissalFrame, shelfDismissDirection, shelfDismisses,
     shelfPreviewFrame, shelfScrollTravel, shelfSwipeTranslation, viewerOnly} from '../lib/screenCapture.js';
 import {widgetDefinition} from '../lib/widgetDefinitions.js';
@@ -122,19 +121,20 @@ class CaptureShelf extends St.BoxLayout {
         this._previewGroup.layout_manager.badge = this._close;
         this.add_child(this._previewGroup);
         this._actions = inert(new St.BoxLayout({style_class: 'andromeda-capture-actions'}));
-        this._shareButton = action('document-send-symbolic', 'Share screenshot', () => this._share());
-        this._actions.add_child(this._shareButton);
-        this._actions.add_child(action('document-edit-symbolic', 'Edit screenshot', () => this._edit()));
-        this._noteTooltip = null;
-        if (unlocked()) {
-            const noteIcon = new Gio.FileIcon({file: ICON_DIR.get_child('andromeda-quick-note-symbolic.svg')});
-            const save = action(noteIcon, 'Save to note', () => this._saveToNote());
-            this._actions.add_child(save);
-            this._noteTooltip = new ShelfTooltip({allow: actor => actor.allocation.is_initialized(), warm: false});
-            this._noteTooltip.enable();
-            this._noteTooltip.add(save, save.accessible_name);
-        }
-        this._actions.add_child(action('user-trash-symbolic', 'Delete screenshot', () => this._delete()));
+        const add = (glyph, label, callback) => this._actions.add_child(action(glyph, label, callback));
+        const ownIcon = name => new Gio.FileIcon({file: ICON_DIR.get_child(`${name}.svg`)});
+        add('edit-copy-symbolic', 'Copy screenshot', () => this._copy());
+        // The send panel opens on the primary monitor, never over a fullscreen window.
+        if (unlocked() && quickShareAvailable() && !Main.layoutManager.primaryMonitor?.inFullscreen)
+            add(ownIcon('andromeda-quick-share-symbolic'), 'Send with Swoop Share', () => this._swoopShare());
+        add('document-edit-symbolic', 'Edit screenshot', () => this._edit());
+        if (unlocked())
+            add(ownIcon('andromeda-quick-note-symbolic'), 'Save to note', () => this._saveToNote());
+        add('user-trash-symbolic', 'Delete screenshot', () => this._delete());
+        this._tooltip = new ShelfTooltip({allow: actor => actor.allocation.is_initialized()});
+        this._tooltip.enable();
+        for (const button of this._actions.get_children())
+            this._tooltip.add(button, button.accessible_name);
         this._scroll = inert(new St.ScrollView({style_class: 'andromeda-capture-action-scroll',
             hscrollbar_policy: St.PolicyType.EXTERNAL, vscrollbar_policy: St.PolicyType.NEVER,
             overlay_scrollbars: true}));
@@ -142,11 +142,6 @@ class CaptureShelf extends St.BoxLayout {
         shadow(this._scroll, 'capsule');
         this.add_child(this._scroll);
         this._setInteractive(false);
-        this._chooser = inert(new St.BoxLayout({style_class: 'andromeda-capture-share',
-            orientation: Clutter.Orientation.VERTICAL, visible: false, reactive: true, track_hover: true}));
-        shadow(this._chooser, 28);
-        Main.layoutManager.addChrome(this._chooser); // GNOME 51: chrome always affects input
-        this._chooser.connectObject('notify::hover', () => this._resetTimeout(), this);
         this.connect('notify::hover', () => {
             if (!this._live)
                 return;
@@ -160,7 +155,6 @@ class CaptureShelf extends St.BoxLayout {
             this._resetTimeout();
             return event.type() === Clutter.EventType.SCROLL ? this._scrollEvent(event) : this._key(event);
         });
-        this._chooser.connectObject('captured-event', (_actor, event) => this._key(event), this);
         // Only the thumbnail owns pointer pans. Trackpad swipes can start anywhere on the shelf.
         this._pan = new Clutter.PanGesture({required_button: Clutter.BUTTON_PRIMARY});
         this._pan.connect('may-recognize', () => this._canBeginSwipe());
@@ -190,28 +184,16 @@ class CaptureShelf extends St.BoxLayout {
         this.connect('destroy', () => {
             this._live = false;
             this._cancellable.cancel();
-            this._noteTooltip?.disable();
+            this._tooltip.disable();
             this._clearSwipe();
             this._dragSurface?.disable();
             this._dragSurface = null;
         });
         global.focus_manager.add_group(this);
-        global.focus_manager.add_group(this._chooser);
-        this._filter = Clutter.Event.add_filter(null, event => {
-            if (!this._chooser.visible || ![Clutter.EventType.BUTTON_PRESS, Clutter.EventType.TOUCH_BEGIN].includes(event.type()))
-                return Clutter.EVENT_PROPAGATE;
-            const [x, y] = event.get_coords();
-            const hit = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
-            if (!hit || !this._chooser.contains(hit) && !this._shareButton.contains(hit))
-                this._closeShare();
-            return Clutter.EVENT_PROPAGATE;
-        });
         this._position();
         this._load();
         feature._themeActor(this);
-        feature._themeActor(this._chooser);
         stableTree(this);
-        stableTree(this._chooser);
     }
 
     _shelfCentres() {
@@ -220,7 +202,7 @@ class CaptureShelf extends St.BoxLayout {
     }
 
     _canSwipe() {
-        return this._live && !this._entering && !this._dismissing && !this._chooser.visible;
+        return this._live && !this._entering && !this._dismissing;
     }
 
     get _paused() {
@@ -385,10 +367,7 @@ class CaptureShelf extends St.BoxLayout {
     _key(event) {
         if (event.type() !== Clutter.EventType.KEY_PRESS || event.get_key_symbol() !== Clutter.KEY_Escape)
             return Clutter.EVENT_PROPAGATE;
-        if (this._chooser.visible)
-            this._closeShare(true);
-        else
-            this.dismiss();
+        this.dismiss();
         return Clutter.EVENT_STOP;
     }
 
@@ -413,7 +392,7 @@ class CaptureShelf extends St.BoxLayout {
         this._timeout = 0;
         const focus = global.stage.key_focus;
         if (this._dismissing || this._entering || this._paused || this.hover || this._dragSurface?.hovered ||
-            this._chooser.visible || focus && this.contains(focus))
+            focus && this.contains(focus))
             return;
         this._timeout = this._after(SHELF_TIMEOUT, () => { this._timeout = 0; this.dismiss(); });
     }
@@ -473,12 +452,6 @@ class CaptureShelf extends St.BoxLayout {
             }
         }
         this.set_position(this._destination.x, this._destination.y);
-        if (this._chooser.visible && this._chooser.get_stage()) {
-            const chooser = chromeSize(this._chooser);
-            const p = clampPosition({x: this._destination.x, y: this._destination.y - chooser.height - 8 * s},
-                chooser, this._area, 12 * s);
-            this._chooser.set_position(p.x, p.y);
-        }
     }
 
     _load() {
@@ -714,84 +687,26 @@ class CaptureShelf extends St.BoxLayout {
         });
     }
 
-    _share() {
-        if (!this._live || !this._chooser.get_stage())
-            return;
-        if (this._chooser.visible) {
-            this._closeShare();
-            return;
-        }
-        this._endSwipe(0, true);
-        this._chooser.destroy_all_children();
-        const header = new St.BoxLayout({style_class: 'andromeda-capture-share-header'});
-        header.add_child(new St.Label({text: 'Share screenshot', x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
-        header.add_child(action('window-close-symbolic', 'Close share chooser', () => this._closeShare(true), 'andromeda-capture-share-close'));
-        this._chooser.add_child(header);
-        const grid = inert(new St.Widget({layout_manager: new Clutter.GridLayout(), style_class: 'andromeda-capture-share-grid'}));
-        const columns = Math.max(1, Math.min(4, Math.floor((this._area.width / scale() - 48) / 88)));
-        const entries = [
-            ...Gio.AppInfo.get_all_for_type('image/png').filter(app => app.should_show()).map(app => ({
-                app, name: app.get_name(), image: new St.Icon({gicon: appIcon(app), icon_size: 40}),
-                run: () => this._run(() => this._launch(app)),
-            })),
-            {name: 'Copy', image: icon('edit-copy-symbolic'), run: () => this._copy()},
-            {name: 'Show in Files', image: icon('folder-open-symbolic'), run: () => this._files()},
-        ];
-        entries.forEach((entry, i) => {
-            const box = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, style_class: 'andromeda-capture-share-target-content'});
-            box.add_child(entry.image);
-            const label = new St.Label({text: entry.name, x_align: Clutter.ActorAlign.CENTER});
-            box.add_child(label);
-            const target = new St.Button({style_class: 'andromeda-capture-share-target', child: box,
-                accessible_name: entry.name, can_focus: true, reactive: true});
-            watchAppIdentity(target, entry.app, ({name, icon}) => {
-                label.text = target.accessible_name = name;
-                entry.image.gicon = icon;
-            }, {initial: true});
-            target.connect('clicked', entry.run);
-            grid.layout_manager.attach(target, i % columns, Math.floor(i / columns), 1, 1);
-        });
-        const scroll = new St.ScrollView({hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC});
-        scroll.set_style(`max-height: ${Math.max(48, this._area.height / scale() - 100)}px;`);
-        const gridBox = inert(new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL}));
-        gridBox.add_child(grid);
-        scroll.set_child(gridBox);
-        this._chooser.add_child(scroll);
-        this._chooser.show();
-        this._dragSurface?.disarm();
-        this._position();
-        stableTree(this._chooser);
-        grid.get_first_child()?.grab_key_focus();
-        this._resetTimeout();
-    }
-
-    _closeShare(focus = false) {
-        if (!this._live)
-            return;
-        this._chooser.hide();
-        this._dragSurface?._queuePointer();
-        if (focus)
-            this._shareButton.grab_key_focus();
-        this._resetTimeout();
-    }
-
     _copy() {
         this._run(async () => {
             const [, bytes] = await io(this.file, 'load_contents_async', 'load_contents_finish', this._cancellable);
-            if (this._live) {
+            if (this._live && !this._dismissing) {
                 St.Clipboard.get_default().set_content(St.ClipboardType.CLIPBOARD, 'image/png', new GLib.Bytes(bytes));
-                this._closeShare(true);
+                showCaptureSnackbar(this._feature, 'Screenshot copied', this._area, null, {trackFullscreen: true});
+                this.dismiss();
             }
         });
     }
 
-    _files() {
+    _swoopShare() {
         this._run(async () => {
-            await io(Gio.DBus.session, 'call', 'call_finish', 'org.freedesktop.FileManager1',
-                '/org/freedesktop/FileManager1', 'org.freedesktop.FileManager1', 'ShowItems',
-                new GLib.Variant('(ass)', [[this.file.get_uri()], '']), null, Gio.DBusCallFlags.NONE, -1, this._cancellable);
-            if (this._live)
+            const opened = await shareWithQuickShare([this.file.get_path()]);
+            if (!this._live || this._dismissing)
+                return;
+            if (opened)
                 this.dismiss();
+            else
+                showCaptureSnackbar(this._feature, "Swoop Share can't send this right now", this._area, null, {trackFullscreen: true});
         });
     }
 
@@ -883,7 +798,6 @@ class CaptureShelf extends St.BoxLayout {
         this._dragSurface = null;
         this._resetTimeout();
         this._setInteractive(false);
-        this._chooser.hide();
         if (distance * dir <= 0) {
             this.opacity = 0;
             this.dispose();
@@ -915,7 +829,7 @@ class CaptureShelf extends St.BoxLayout {
         this._dragSurface?.disable();
         this._dragSurface = null;
         this._cancellable.cancel();
-        this._noteTooltip?.disable();
+        this._tooltip.disable();
         for (const timeline of this._timelines) {
             timeline.disconnectObject(this);
             timeline.stop();
@@ -924,34 +838,29 @@ class CaptureShelf extends St.BoxLayout {
         if (this._entryPaint)
             global.stage.disconnect(this._entryPaint);
         this._entryPaint = 0;
-        Clutter.Event.remove_filter(this._filter);
         for (const id of this._sources)
             GLib.source_remove(id);
         this._sources.clear();
         this._taskbar?.disconnectObject(this);
         this._taskbar = null;
         global.stage.disconnectObject(this);
-        this._chooser.disconnectObject(this);
-        // Clear focus and unmap while still on stage. Destroying focused chooser
+        // Clear focus and unmap while still on stage. Destroying focused
         // children after removeChrome() can make St key navigation allocate it
         // without a stage. LayoutManager untracks chrome on destroy itself.
         const focus = global.stage.key_focus;
-        if (focus && (this._chooser.contains(focus) || this.contains(focus)))
+        if (focus && this.contains(focus))
             global.stage.set_key_focus(null);
-        this._chooser.hide();
         this.hide();
         this.remove_all_transitions();
         this._thumbnail.remove_all_transitions();
-        global.focus_manager.remove_group(this._chooser);
         global.focus_manager.remove_group(this);
         stableTree(this);
-        // Showing either actor can queue a shallow relayout before the first
-        // frame. Flush the stage's queue while both actors are still attached.
+        // Showing the shelf can queue a shallow relayout before the first
+        // frame. Flush the stage's queue while it is still attached.
         this.queue_relayout();
         this.get_allocation_box();
         this._flash?.destroy();
         this._flying?.destroy();
-        this._chooser.destroy();
         if (this._feature._shelf === this)
             this._feature._shelf = null;
         this.destroy();

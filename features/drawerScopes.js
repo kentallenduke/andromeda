@@ -9,6 +9,7 @@ import {clipboardHistoryEnabled, copyClipboardEntry, getClipboardEntries, isClip
     unwatchClipboardEntries, watchClipboardEntries} from './clipboard.js';
 import {deskName} from '../lib/desksSettings.js';
 import {desktopStore, io} from '../lib/desktopStore.js';
+import {appCommandLine, commandQuery, shellArgv, terminalPrefix} from '../lib/drawerCommands.js';
 import {clipboardMatches, deskMatches, downloadMatches, downloadSubtitle, noteMatches, relativeTime,
     scopeQuery, shortcutMatches} from '../lib/drawerScopes.js';
 import {ANDROMEDA, SHORTCUT_GROUPS} from '../lib/shortcutCatalog.js';
@@ -252,6 +253,44 @@ export class DownloadsScope extends PersonalScope {
             if (parent && !cancellable.is_cancelled())
                 this._open(parent.get_uri());
         }
+    }
+}
+
+export class CommandScope {
+    constructor({settings, changed}) {
+        this._settings = settings;
+        this._changed = changed;
+    }
+
+    enable() {
+        this._lockdown = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});
+        this._terminal = new Gio.Settings({schema_id: 'org.gnome.desktop.default-applications.terminal'});
+        this._settings.connectObject('changed::drawer-commands', this._changed, this);
+        this._lockdown.connectObject('changed::disable-command-line', this._changed, this);
+    }
+
+    disable() {
+        this._settings.disconnectObject(this);
+        this._lockdown.disconnectObject(this);
+    }
+
+    match(query) {
+        if (!Main.sessionMode.hasRunDialog || !this._settings.get_boolean('drawer-commands') ||
+            this._lockdown.get_boolean('disable-command-line'))
+            return [];
+        const match = commandQuery(query);
+        const terminal = match && terminalPrefix(this._terminal.get_string('exec'), this._terminal.get_string('exec-arg'));
+        if (!terminal)
+            return [];
+        return [{key: 'command', title: `Run ${match.command}`, subtitle: 'Opens in a terminal',
+            icon: 'utilities-terminal-symbolic', activate: () => this._run(terminal, match.command)}];
+    }
+
+    _run(terminal, command) {
+        const argv = [...terminal, ...shellArgv(command, GLib.getenv('SHELL') || '/bin/sh')];
+        const app = Gio.AppInfo.create_from_commandline(appCommandLine(argv), null,
+            Gio.AppInfoCreateFlags.SUPPORTS_STARTUP_NOTIFICATION);
+        app.launch([], global.create_app_launch_context(global.get_current_time(), -1));
     }
 }
 

@@ -549,16 +549,16 @@
     },
     "drawer-scopes": {
       "globs": ["features/drawerCalculator.js", "lib/drawerCalculator.js",
-        "features/drawerScopes.js", "lib/drawerScopes.js",
+        "features/drawerScopes.js", "lib/drawerScopes.js", "lib/drawerCommands.js", "tools/drawer-commands-test.js",
         "tools/drawer-calculator-test.js", "tools/drawer-scopes-test.js", "tools/probe/probe-ext/steps/drawer-scopes.js"],
       "css": ["andromeda-drawer-calculator", "andromeda-drawer-dictionary", "andromeda-drawer-keycap",
         "andromeda-drawer-result", "andromeda-drawer-fill-in"],
-      "steps": ["drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks"],
+      "steps": ["drawerCalculator", "drawerClipboardNotes", "drawerShortcuts", "drawerDownloadsDesks", "drawerCommands"],
       "modes": ["shots"],
       "needs": [],
       "scaled": true,
       "lanes": ["s1", "s1667", "s2", "lt"],
-      "secs": {"drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15}
+      "secs": {"drawerCalculator": 8, "drawerClipboardNotes": 10, "drawerShortcuts": 7, "drawerDownloadsDesks": 15, "drawerCommands": 8}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",
@@ -1127,14 +1127,14 @@
       "secs": {"media": 12, "mediaScroll": 4}
     },
     "clipboard": {
-      "globs": ["features/clipboard.js", "lib/clipboardRows.js", "lib/clipboardShortcut.js", "lib/shellShortcuts.js", "lib/tipsCatalog.js",
-        "tools/capture-clip-widgets-test.js", "tools/clipboard-rows-test.js", "tools/clipboard-shortcut-test.js"],
+      "globs": ["features/clipboard.js", "lib/clipboardRows.js", "lib/clipboardShare.js", "lib/clipboardShortcut.js", "lib/shellShortcuts.js", "lib/tipsCatalog.js",
+        "tools/capture-clip-widgets-test.js", "tools/clipboard-rows-test.js", "tools/clipboard-share-test.js", "tools/clipboard-shortcut-test.js"],
       "css": ["andromeda-clipboard", "andromeda-panel-card-scroll", "andromeda-round-pin"],
-      "steps": ["clipboard", "clipboardPins", "clipboardClosedRows", "clipboardSuperV", "clipboardPasswords"],
+      "steps": ["clipboard", "clipboardPins", "clipboardClosedRows", "clipboardSuperV", "clipboardPasswords", "clipboardShare"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"clipboard": 14, "clipboardPins": 1, "clipboardClosedRows": 12, "clipboardSuperV": 8, "clipboardPasswords": 10}
+      "secs": {"clipboard": 14, "clipboardPins": 1, "clipboardClosedRows": 12, "clipboardSuperV": 8, "clipboardPasswords": 10, "clipboardShare": 10}
     },
     "clipboard-empty-paste": {
       "globs": ["features/clipboard.js", "features/clipboardEmptyPaste.js", "lib/emptyPaste.js", "lib/nudgeCard.js",
@@ -1185,6 +1185,7 @@
     },
     "dictation": {
       "globs": ["features/rambler.js", "features/speechFeature.js", "features/clipboard.js",
+        "lib/audioDuck.js", "lib/audioDuckStore.js",
         "lib/speechService.js", "lib/ramblerHelper.js", "lib/ramblerSession.js", "lib/insertText.js",
         "andromeda-rambler.py", "rambler_cleanup.py", "tools/rambler-session-test.js", "tools/rambler-helper-test.py",
         "tools/probe/dictation.js", "tools/probe/dictation-entry.js", "data/rambler-requirements.txt"],
@@ -1203,15 +1204,18 @@
         "andromeda-rambler.py", "tools/rambler-helper-test.py", "tools/rambler-session-test.js",
         "features/drawerTranslate.js", "lib/translateQuery.js", "icons/andromeda-translate-symbolic.svg",
         "tools/translate-query-test.js", "lib/localModel.js",
+        "lib/translationVoice.js", "andromeda-voice.py", "data/voice-requirements.txt", "andromeda_pip.py",
+        "tools/voice-helper-test.py", "tools/translation-voice-test.js",
         "setup/setupDialog.js", "setup/illustrations.js", "icons/andromeda-microphone-symbolic.svg",
         "tools/probe/probe-ext/steps/drawer-voice.js"],
-      "css": ["andromeda-setup", "andromeda-dictation-outline", "andromeda-drawer-translate", "andromeda-drawer-heard"],
-      "steps": ["dictationIntro", "drawerTranslate", "drawerMicDetect"],
+      "css": ["andromeda-setup", "andromeda-dictation-outline", "andromeda-drawer-translate", "andromeda-drawer-heard",
+        "andromeda-drawer-translate-listen", "andromeda-drawer-translate-voice"],
+      "steps": ["dictationIntro", "drawerTranslate", "drawerMicDetect", "drawerTranslateVoice"],
       "modes": ["shots"],
       "needs": [],
       "scaled": true,
       "lanes": ["s1", "s1667", "s2", "lt"],
-      "secs": {"dictationIntro": 14, "drawerTranslate": 9, "drawerMicDetect": 8}
+      "secs": {"dictationIntro": 14, "drawerTranslate": 9, "drawerMicDetect": 8, "drawerTranslateVoice": 12}
     },
     "glint-dictation": {
       "globs": ["features/rambler.js", "features/speechFeature.js", "features/magicPointerOverlay.js", "features/dynamicColor.js",

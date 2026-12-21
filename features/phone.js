@@ -242,6 +242,16 @@ export const PhoneFeature = GObject.registerClass({
         this._extension.openPreferences();
     }
 
+    get canSendFiles() {
+        return this._extension._features.get('quick-share')?.canSendToPhone ?? false;
+    }
+
+    sendFiles(id) {
+        const source = this._panel.button;
+        this.close();
+        this._extension._features.get('quick-share')?.sendToPhone(id, source);
+    }
+
     async browseFiles(id) {
         const devices = this.devices;
         if (devices?.list.find(device => device.id === id)?.mounting)

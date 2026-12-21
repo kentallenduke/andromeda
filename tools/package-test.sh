@@ -137,6 +137,7 @@ for name in ('AGENTS.md', 'meson.build', 'meson.options', 'cursors', 'build', 't
 hidden = list(extension.rglob('.*'))
 assert not hidden, hidden
 for name in ('README.md', 'LICENSE', 'NOTICE.md', 'gdm-install.sh', 'andromeda-rambler.py', 'rambler_cleanup.py',
+             'andromeda-voice.py', 'data/voice-requirements.txt', 'lib/translationVoice.js',
              'data/rambler-requirements.txt', 'magic-pointer-local.js', 'local-answer/answer.js', 'local-answer/view.js',
              'local-answer/style.js', 'local-answer/inputPrivacy.js',
              'lib/rewrite.js', 'lib/selectedText.js', 'lib/quickInsertRewrite.js',
@@ -144,6 +145,7 @@ for name in ('README.md', 'LICENSE', 'NOTICE.md', 'gdm-install.sh', 'andromeda-r
              'lib/clipboardPaste.js'):
     assert (extension / name).is_file(), name
 assert (extension / 'data/rambler-requirements.txt').read_bytes() == (source / 'data/rambler-requirements.txt').read_bytes()
+assert (extension / 'data/voice-requirements.txt').read_bytes() == (source / 'data/voice-requirements.txt').read_bytes()
 theme = staged(datadir / 'icons/Andromeda')
 if options['cursors'] == 'enabled' or theme.exists():
     for name in ('index.theme', 'cursor.theme'):

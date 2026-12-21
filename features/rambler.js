@@ -6,7 +6,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {copyPrivateText} from './clipboard.js';
-import {MIC, shortcutLabel, SpeechFeature} from './speechFeature.js';
+import {clock, MIC, shortcutLabel, SpeechFeature} from './speechFeature.js';
+import {openAudioDuck} from '../lib/audioDuckStore.js';
 import {hasImFocus, insertText, isTerminal} from '../lib/insertText.js';
 import {exportRamblerStatus, modelStatus} from '../lib/ramblerHelper.js';
 import {markUsed} from '../lib/tipsUsage.js';
@@ -105,6 +106,12 @@ export class RamblerFeature extends SpeechFeature {
                 subtitle: toggle ? 'Enter to type · Esc cancels' : 'Let go to type · Esc cancels'}),
             writing: () => this._show('Writing…', {working: true, icon: 'content-loading-symbolic'}),
             target: {
+                phaseChanged: phase => {
+                    if (phase === 'holding')
+                        this._duck.duck();
+                    else
+                        this._duck.release();
+                },
                 isFocused: ({window}) => !!window && global.display.focus_window === window,
                 insert: (text, {window}, onInserted, inputDeadline) => {
                     this._insertion = new Gio.Cancellable();
@@ -121,6 +128,7 @@ export class RamblerFeature extends SpeechFeature {
         });
         this._settings.connectObject(`changed::${LANGUAGE}`, () => this._languageChanged(),
             `changed::${DETECT_LANGUAGE}`, () => this._languageChanged(), this);
+        this._duck = openAudioDuck(this._mixer, clock.after);
         activeRambler = this;
 
         const feature = this;
@@ -265,5 +273,7 @@ export class RamblerFeature extends SpeechFeature {
         this._statusObject = null;
         this._preparePending = false;
         super.disable();
+        this._duck?.disable();
+        this._duck = null;
     }
 }

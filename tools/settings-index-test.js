@@ -20,6 +20,7 @@ import {quickShareWifiOnlyNotice} from '../lib/quickShare.js';
 import {DICTATION_LANGUAGE_CHOICES, dictationLanguageSubtitle, RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH} from '../lib/ramblerHelper.js';
 import {OS_UPDATES_ENABLED, OS_UPDATES_SWITCH_SUBTITLE, osNames, osUpdatesSwitchTitle} from '../lib/osUpdates.js';
 import {updateAboutRows} from '../lib/updateView.js';
+import {removeVoices, voiceDirectory, voiceDiskSize, VOICE_ERRORS, VOICES_TITLE} from '../lib/translationVoice.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {hexFromArgb} from '../lib/material-color-utilities/utils/string_utils.js';
 import {installModelArgv, SETUP_TERMINAL_STATES} from '../lib/modelServer.js';
@@ -530,6 +531,7 @@ try {
         'buttonSide', 'moveButtons', 'createUninstallProgress', 'uninstall', 'bootAnimationStatus', 'setupAdminStatus',
         'firewallStatus', 'FIREWALL_FEATURES', 'DICTATION_LANGUAGE_CHOICES', 'dictationLanguageSubtitle',
         'RAMBLER_OBJECT_PATH', 'ANDROMEDA', 'createSpeechStatusRow', 'glintAssistant', 'carryAssistantIntoGlint',
+        'hasVoicePacks', 'removeVoices', 'voiceDirectory', 'voiceDiskSize', 'VOICE_ERRORS', 'VOICES_TITLE',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
         Adw, gdk, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, ADDONS, loadAddon, () => 'Andromeda Nightly', () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
@@ -551,7 +553,8 @@ try {
         }, () => ({available: false}), async () => ({gdmFilesInstalled: false, gdmConfigured: false}),
         () => ({active: false, allowed: new Set()}), {phone: 'Phone Link', share: 'Swoop Share'},
         DICTATION_LANGUAGE_CHOICES, current => dictationLanguageSubtitle(current, ['en_US.UTF-8', 'C']),
-        RAMBLER_OBJECT_PATH, ShortcutCatalog.ANDROMEDA, createSpeechStatusRow, glintAssistant, carryAssistantIntoGlint);
+        RAMBLER_OBJECT_PATH, ShortcutCatalog.ANDROMEDA, createSpeechStatusRow, glintAssistant, carryAssistantIntoGlint,
+        () => false, removeVoices, voiceDirectory, voiceDiskSize, VOICE_ERRORS, VOICES_TITLE);
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     const build = () => {
         const pages = new Pages({path: temporary.get_path(), uuid: metadata.uuid, metadata, assistants: ASSISTANTS});
@@ -1164,7 +1167,7 @@ try {
     assert(desktopLayout.children.map(row => row.title).join('|') ===
         'Layout picker|Window suggestions|Resize placeholder|Round window corners|Show tips while I work' &&
         appDrawerGroup.children.map(row => row.title).join('|') ===
-        'Web search engine|Web suggestions in search|Dictionary in search|Calculator in search|Clipboard, notes and downloads in search|Translate in search|Show recent apps',
+        'Web search engine|Web suggestions in search|Dictionary in search|Calculator in search|Clipboard, notes and downloads in search|Translate in search|Translation voices|Commands in search|Show recent apps',
     'Desktop layout and App drawer hold the expected rows in order');
     const themeColors = appearanceGroups.find(group => group.title === 'Theme colors');
     assert(themeColors.description === 'Theme the shell and apps with colors from the wallpaper or a color you choose' &&

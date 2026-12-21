@@ -17,12 +17,13 @@ const center = Clutter.ActorAlign.CENTER;
 
 export class QuickSharePanel extends QuickSharePanelBase {
     constructor(service, selection, gicon, tile, onEnd, phones = null, onShow = null, onTargetsChanged = null,
-        monitor = null, onSendEnded = null) {
+        monitor = null, onSendEnded = null, phoneId = null) {
         super(gicon, 'Sending', onShow, monitor);
         this._buildOrDestroy(() => {
             this._service = service;
             this._phones = 'text' in selection ? null : phones;
             this._selection = selection;
+            this._phoneId = phoneId;
             this._onEnd = onEnd;
             this._onSendEnded = onSendEnded;
             this._onTargetsChanged = onTargetsChanged;
@@ -128,8 +129,14 @@ export class QuickSharePanel extends QuickSharePanelBase {
             },
             'changed', () => this._syncService(), this.actor);
         this._discoveryRequest = this._service.startDiscovery();
-        this._renderDevices();
+        // Started from a phone's card: skip the device list while that phone is linked.
+        const phone = this._service.state.connected && this._phoneId !== null &&
+            this._phones?.list.find(device => device.id === this._phoneId && device.paired && device.connected);
+        if (!phone)
+            this._renderDevices();
         this.show(false, keyboard);
+        if (phone)
+            this._send({...phone, linked: true});
         this._discoveryRequest.then(ok => {
             if (this._closed || this._ownerGeneration !== this._service.ownerGeneration)
                 return;

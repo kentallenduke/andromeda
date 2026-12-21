@@ -151,6 +151,8 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 
 [Spec 156](156-drawer-search-scopes.md) (2026-12-21, user lifted the freeze for these six) adds a calculator and unit conversion answer card, clipboard history (never passwords), notes, keyboard shortcuts, recent downloads and desks by name to app drawer search.
 
+[Spec 157](157-drawer-run-command.md) (2026-12-21, user lifted the freeze for this one) runs a terminal command typed in app drawer search, such as `claude`, in a terminal window; `>` in front always runs it.
+
 ## Workflow (per spec)
 
 When a feature is removed for good, move its spec to `archive/`. Its number stays taken.

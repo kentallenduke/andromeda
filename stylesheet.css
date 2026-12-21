@@ -4975,15 +4975,38 @@
 .andromeda-drawer-translate-row StLabel { text-align: left; }
 .andromeda-drawer-translate-row StLabel:rtl { text-align: right; }
 .andromeda-drawer-translate-note { text-align: center; }
+.andromeda-drawer-translate-reading { font-size: 12pt; text-align: left; }
+.andromeda-drawer-translate-reading:rtl { text-align: right; }
 .andromeda-drawer-heard { min-height: 0; padding: 4px 10px; font-size: 9pt; }
 .andromeda-drawer-translate-actions { margin-top: 16px; spacing: 10px; }
 .andromeda-drawer-translate-open {
     border: 1px solid #948f99; border-radius: 20px; padding: 0 16px;
     font-size: 10.5pt; font-weight: 500; color: -st-accent-color; background-color: transparent;
 }
-.andromeda-drawer-translate-open:hover, .andromeda-drawer-translate-open:focus { background-color: rgba(128, 128, 128, 0.16); }
-.andromeda-drawer-translate-open:active { background-color: rgba(128, 128, 128, 0.24); }
-.andromeda-drawer-translate-open:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
+.andromeda-drawer-translate-listen {
+    width: 40px; height: 40px; border-radius: 20px; padding: 0;
+    background-color: transparent; color: -st-accent-color;
+}
+.andromeda-drawer-translate-open:hover, .andromeda-drawer-translate-open:focus,
+.andromeda-drawer-translate-listen:hover, .andromeda-drawer-translate-listen:focus {
+    background-color: rgba(128, 128, 128, 0.16);
+}
+.andromeda-drawer-translate-open:active, .andromeda-drawer-translate-listen:active {
+    background-color: rgba(128, 128, 128, 0.24);
+}
+.andromeda-drawer-translate-listen:checked, .andromeda-drawer-translate-voice-action {
+    background-color: -st-accent-color; color: -st-accent-fg-color;
+}
+.andromeda-drawer-translate-open:focus, .andromeda-drawer-translate-listen:focus,
+.andromeda-drawer-translate-voice-action:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
+.andromeda-drawer-translate-listen StIcon { color: -st-accent-color; }
+.andromeda-drawer-translate-listen:checked StIcon { color: -st-accent-fg-color; }
+.andromeda-drawer-translate-listen:checked:focus, .andromeda-drawer-translate-voice-action:focus {
+    box-shadow: inset 0 0 0 2px -st-accent-fg-color;
+}
+.andromeda-drawer-translate-voice-panel { margin-top: 10px; spacing: 10px; }
+.andromeda-drawer-translate-voice-message { font-size: 10.5pt; }
+.andromeda-drawer-translate-voice-action { border-radius: 20px; padding: 8px 16px; font-size: 10.5pt; font-weight: 500; }
 
 .andromeda-drawer-web-prompt { spacing: 8px; }
 .andromeda-drawer-fill-in, .andromeda-drawer-prompt-button {
@@ -7956,33 +7979,15 @@
 .andromeda-capture-actions { spacing: 12px; padding: 8px; border-radius: 1000px; box-shadow: none; }
 .andromeda-capture-action { padding: 12px; border-radius: 1000px; box-shadow: none; }
 .andromeda-capture-action StIcon { icon-size: 24px; }
-.andromeda-capture-shelf-close, .andromeda-capture-share-close { width: 24px; height: 24px; padding: 4px; border-radius: 16px; }
-.andromeda-capture-shelf-close StIcon, .andromeda-capture-share-close StIcon { icon-size: 16px; }
-.andromeda-capture-share { padding: 16px; spacing: 16px; border-radius: 28px; }
-.andromeda-capture-share-header { spacing: 16px; font-size: 12pt; font-weight: 500; }
-.andromeda-capture-share-grid { spacing-rows: 8px; spacing-columns: 8px; }
-.andromeda-capture-share-target { width: 80px; padding: 8px 0; border-radius: 20px; }
-.andromeda-capture-share-target-content { spacing: 8px; }
-.andromeda-capture-share-target StIcon { width: 40px; height: 40px; }
-.andromeda-capture-share-target StLabel { width: 80px; text-align: center; font-size: 9pt; }
-.andromeda-capture-preview-border, .andromeda-capture-actions, .andromeda-capture-share,
-.andromeda-capture-shelf-close, .andromeda-capture-share-close { background-color: #373737; color: #eeeeee; }
+.andromeda-capture-shelf-close { width: 24px; height: 24px; padding: 4px; border-radius: 16px; }
+.andromeda-capture-shelf-close StIcon { icon-size: 16px; }
+.andromeda-capture-preview-border, .andromeda-capture-actions, .andromeda-capture-shelf-close { background-color: #373737; color: #eeeeee; }
 .andromeda-capture-action { background-color: #b6c9df; color: #203245; }
-.andromeda-capture-share-target { color: #eeeeee; }
-.andromeda-capture-share-target:hover, .andromeda-capture-share-target:focus { background-color: rgba(238,238,238,0.08); }
-.andromeda-capture-share-target:active { background-color: rgba(238,238,238,0.12); }
-.andromeda-capture-light .andromeda-capture-preview-border, .andromeda-capture-light .andromeda-capture-actions,
-.andromeda-capture-share.andromeda-capture-light, .andromeda-capture-light .andromeda-capture-shelf-close,
-.andromeda-capture-light .andromeda-capture-share-close { background-color: #fafafa; color: #1b1b1b; }
+.andromeda-capture-light .andromeda-capture-preview-border, .andromeda-capture-light .andromeda-capture-actions, .andromeda-capture-light .andromeda-capture-shelf-close { background-color: #fafafa; color: #1b1b1b; }
 .andromeda-capture-light .andromeda-capture-action { background-color: #4e6075; color: #ffffff; }
-.andromeda-capture-light .andromeda-capture-share-target { color: #1b1b1b; }
-.andromeda-capture-light .andromeda-capture-share-target:hover, .andromeda-capture-light .andromeda-capture-share-target:focus { background-color: rgba(27,27,27,0.08); }
-.andromeda-capture-light .andromeda-capture-share-target:active { background-color: rgba(27,27,27,0.12); }
-.andromeda-capture-action:hover, .andromeda-capture-preview:hover, .andromeda-capture-shelf-close:hover,
-.andromeda-capture-share-close:hover { background-image: linear-gradient(to bottom, rgba(127,127,127,0.08), rgba(127,127,127,0.08)); }
+.andromeda-capture-action:hover, .andromeda-capture-preview:hover, .andromeda-capture-shelf-close:hover { background-image: linear-gradient(to bottom, rgba(127,127,127,0.08), rgba(127,127,127,0.08)); }
 .andromeda-capture-action:active, .andromeda-capture-preview:active { background-image: linear-gradient(to bottom, rgba(127,127,127,0.12), rgba(127,127,127,0.12)); }
-.andromeda-capture-action:focus, .andromeda-capture-preview:focus,
-.andromeda-capture-shelf-close:focus, .andromeda-capture-share-close:focus { box-shadow: inset 0 0 0 2px #b6c9df; }
+.andromeda-capture-action:focus, .andromeda-capture-preview:focus, .andromeda-capture-shelf-close:focus { box-shadow: inset 0 0 0 2px #b6c9df; }
 .andromeda-capture-flash { background-color: white; }
 
 .andromeda-widget-control { padding: 0; border-radius: 99px; background-color: #e8def8; color: #625b71; }

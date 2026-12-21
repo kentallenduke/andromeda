@@ -102,7 +102,7 @@ import {bannerReplay} from './steps/banner-replay.js';
 import {fullscreenGuard} from './steps/bars.js';
 import {calendarResize} from './steps/calendar.js';
 import {clipboardEmptyPaste} from './steps/clipboard-empty-paste.js';
-import {clipboard, clipboardClosedRows, clipboardPasswords, clipboardPins, clipboardSuperV} from './steps/clipboard.js';
+import {clipboard, clipboardClosedRows, clipboardPasswords, clipboardPins, clipboardShare, clipboardSuperV} from './steps/clipboard.js';
 import {contrastStyles, dynamicColorPerformance, shadowPerformance} from './steps/color.js';
 import {cursorShake} from './steps/cursor-shake.js';
 import {deskAi} from './steps/desk-ai.js';
@@ -130,8 +130,8 @@ import {
     untrustedLauncher,
 } from './steps/desktop.js';
 import {keepDisplayOn} from './steps/display-awake.js';
-import {drawerCalculator, drawerClipboardNotes, drawerDownloadsDesks, drawerShortcuts} from './steps/drawer-scopes.js';
-import {dictationIntro, drawerMic, drawerMicDetect, drawerTranslate} from './steps/drawer-voice.js';
+import {drawerCalculator, drawerClipboardNotes, drawerCommands, drawerDownloadsDesks, drawerShortcuts} from './steps/drawer-scopes.js';
+import {dictationIntro, drawerMic, drawerMicDetect, drawerTranslate, drawerTranslateVoice} from './steps/drawer-voice.js';
 import {
     appDrawer,
     drawerAlwaysOn,
@@ -2115,18 +2115,22 @@ async function run() {
         await step('dictationDropInOutside', () => dictation('drop-in-outside'));
     }
     if (!mode || mode === 'shots' || mode === 'app-drawer' || only.includes('drawerMic') ||
-        only.includes('drawerTranslate') || only.includes('drawerMicDetect') || only.includes('dictationIntro')) {
+        only.includes('drawerTranslate') || only.includes('drawerTranslateVoice') ||
+        only.includes('drawerMicDetect') || only.includes('dictationIntro')) {
         await step('drawerMic', () => drawerMic(ext, check));
         await step('drawerTranslate', () => drawerTranslate(ext, check));
+        await step('drawerTranslateVoice', () => drawerTranslateVoice(ext, check));
         await step('drawerMicDetect', () => drawerMicDetect(ext, check));
         await step('dictationIntro', () => dictationIntro(ext, check));
     }
     if (['', 'shots', 'app-drawer', 'drawer-search'].includes(mode) ||
-        only.some(name => ['drawerCalculator', 'drawerClipboardNotes', 'drawerShortcuts', 'drawerDownloadsDesks'].includes(name))) {
+        only.some(name => ['drawerCalculator', 'drawerClipboardNotes', 'drawerShortcuts', 'drawerDownloadsDesks',
+            'drawerCommands'].includes(name))) {
         await step('drawerCalculator', () => drawerCalculator(ext, check));
         await step('drawerClipboardNotes', () => drawerClipboardNotes(ext, check));
         await step('drawerShortcuts', () => drawerShortcuts(ext, check));
         await step('drawerDownloadsDesks', () => drawerDownloadsDesks(ext, check));
+        await step('drawerCommands', () => drawerCommands(ext, check));
     }
     if (!mode || mode === 'shots' || mode === 'magic-pointer' || only.includes('glintDictation')) {
         await step('glintDictation', async () => {
@@ -3043,6 +3047,7 @@ async function run() {
     });
     await step('clipboardSuperV', () => clipboardSuperV(ext, check));
     await step('clipboardPasswords', () => clipboardPasswords(ext, check));
+    await step('clipboardShare', () => clipboardShare(ext, check));
     await step('clipboardClosedRows', () => clipboardClosedRows(ext, check));
     await step('clipboard', () => clipboard(ext, check));
     await step('tips', () => tips(ext, check));

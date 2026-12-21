@@ -1118,3 +1118,13 @@ as a quiet update that keeps the name "Public Beta 1" and puts this release's tw
 "Public Beta 1" entry, as in Rev 76: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta 1"`. **In:** 155 Rev
 2026-12-21 (drawer translate accepts ` in <language>` and quoted phrases without `translate`; filled Material translate icon) and
 155 C (drawer dictation with Recognize other languages works again: the helper reads `WhisperDecodedResults.language`).
+
+## *Rev 78* nightly-12212026-6, version 68 (2026-12-21)
+Dev: `"version": 68` (and `Release: 68` in `packaging/andromeda.spec`), `"version-name": "nightly-12212026-6"`. Public: the same tree
+as a quiet update that keeps the name "Public Beta 1" and puts this release's seven What's New items at the top of the public
+"Public Beta 1" entry, as in Rev 77: `tools/release-stable.sh --quiet --add-items --version-name "Public Beta 1"`. **In:** 155 Rev
+2026-12-21 b and part E (translate card: spinner, Google Translate while waiting, reading in Latin letters, natural voices), 157 (run a
+terminal command from drawer search), 36 Rev 2026-12-21 (Copy, Swoop Share and tooltips on the screenshot toolbar), 08 Rev 2026-12-21
+(Swoop Share on clipboard history rows), 39 Q (Send tile on the Phone Link card), 103 Rev 7 (other audio gets quieter while dictating),
+145 Rev 7 and 8 (no line at Picture-in-Picture corners, soft shadow). The user lifted the feature freeze for each new feature.
+Checked with targeted probes; no full sweep (user's choice). Known: `drawerDictionary` can log "Can't update stage views" (pre-existing).

@@ -21,7 +21,7 @@ import {RamblerSession} from '../lib/ramblerSession.js';
 export const MIC = 'audio-input-microphone-symbolic';
 const FINISH_KEYS = [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_ISO_Enter, Clutter.KEY_space];
 export const now = () => GLib.get_monotonic_time() / 1000;
-const clock = {
+export const clock = {
     now,
     after(ms, callback) {
         const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.ceil(ms), () => {

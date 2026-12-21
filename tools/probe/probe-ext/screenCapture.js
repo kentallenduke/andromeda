@@ -42,7 +42,7 @@ async function screenshotNoteProbe(ext, feature, check, {until, paintFrame, shot
     const {constructor: DesktopItem} = desktop._actors.values().next().value;
     const before = new Set(store.notes.notes.map(note => note.id));
     const {file, _actions: actions} = feature._shelf;
-    const save = actions.get_children()[2];
+    const save = actions.get_children().find(actor => actor.accessible_name === 'Save to note');
     const noteIcon = save.child.gicon;
     check('screen-capture: Save to note uses the bundled icon', noteIcon instanceof Gio.FileIcon &&
         noteIcon.get_file().equal(ext.dir.resolve_relative_path('icons/andromeda-quick-note-symbolic.svg')));
@@ -534,8 +534,11 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
         await shot('capture-shelf-entry', global.stage, 0);
         await until('shelf entry settles', () => feature._shelf && !feature._shelf._entering);
         check('screen-capture: screenshot shelf exact saved file', feature._shelf.file.equal(files[0]));
-        check('screen-capture: Share/Edit/Save to note/Delete order', feature._shelf._actions.get_children()
-            .map(actor => actor.accessible_name).join('/') === 'Share screenshot/Edit screenshot/Save to note/Delete screenshot');
+        const {quickShareAvailable, setQuickShareEntry} = await import(`file://${ext.path}/lib/quickShareEntry.js`);
+        const shelfNames = () => feature._shelf._actions.get_children().map(actor => actor.accessible_name).join('/');
+        const swoop = () => quickShareAvailable() ? 'Send with Swoop Share/' : '';
+        check('screen-capture: Copy/Swoop Share/Edit/Save to note/Delete order',
+            shelfNames() === `Copy screenshot/${swoop()}Edit screenshot/Save to note/Delete screenshot`, shelfNames());
         const preview = feature._shelf;
         const [ix, iy] = preview._image.get_transformed_position();
         const [iw, ih] = preview._image.get_transformed_size();
@@ -546,11 +549,18 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
             [ix - bx, iy - by, bx + bw - ix - iw, by + bh - iy - ih].every(inset => Math.abs(inset - border) <= 1),
         {image: [ix, iy, iw, ih], frame: [bx, by, bw, bh], border});
         await shot('capture-shelf-actions', global.stage, 0);
-        feature._shelf._share();
-        check('screen-capture: share chooser visible and pauses dismissal', feature._shelf._chooser.visible && !feature._shelf._timeout);
-        await paintFrame();
-        await shot('capture-share-chooser', global.stage, 0);
-        feature._shelf._closeShare();
+        const tip = preview._tooltip;
+        for (const button of preview._actions.get_children()) {
+            const [x, y] = button.get_transformed_position(), [w, h] = button.get_transformed_size();
+            await move(x + w / 2, y + h / 2);
+            await until(`${button.accessible_name} tooltip`, () => tip._container.visible && tip._shownTarget?.actor === button &&
+                !tip._morphIncoming && tip._container.opacity === 255 && !tip._container.get_transition('x'));
+            const {x: left, y: top, width, height} = tip._container;
+            check(`screen-capture: ${button.accessible_name} tooltip sits above its button, on screen`,
+                tip._label.text === button.accessible_name && top + height <= y && left >= monitor.x &&
+                left + width <= monitor.x + monitor.width, {left, top, width, height, y});
+            await shot(`capture-shelf-tooltip-${button.accessible_name.toLowerCase().replaceAll(' ', '-')}`, global.stage, 0);
+        }
         const {offerGradia} = await import(`${ext.dir.get_uri()}/features/screenCaptureShelf.js`);
         // Logical sizes: the Pango layout itself is measured in physical pixels.
         const textRoom = bar => {
@@ -638,7 +648,11 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
         };
         const readOpened = fake => GLib.file_test(fake.opened, GLib.FileTest.EXISTS)
             ? new TextDecoder().decode(GLib.file_get_contents(fake.opened)[1]) : null;
-        const clickEdit = async label => {
+        // A reused PROBE_HOME keeps its own Gradia entry and default apps.
+        const kept = [GLib.build_filenamev([applications, 'be.alexandervanhee.gradia.desktop']),
+            GLib.build_filenamev([GLib.get_user_config_dir(), 'mimeapps.list'])]
+            .map(path => [path, GLib.file_test(path, GLib.FileTest.EXISTS) ? GLib.file_get_contents(path)[1] : null]);
+        const clickAction = async (name, label, beforeClick = () => {}) => {
             await open();
             ui._shotButton.checked = true;
             ui._selectionButton.checked = true;
@@ -646,16 +660,67 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
             await until(`${label} shelf visible`, () => feature._shelf?.opacity === 255 && !feature._shelf._entering);
             // GLib hands local files to %U as paths.
             const path = feature._shelf.file.get_path();
-            const edit = feature._shelf._actions.get_children().find(actor => actor.accessible_name === 'Edit screenshot');
-            const [ex, ey] = edit.get_transformed_position(), [ew, eh] = edit.get_transformed_size();
-            const x = Math.round(ex + ew / 2), y = Math.round(ey + eh / 2);
+            const target = feature._shelf._actions.get_children().find(actor => actor.accessible_name === name);
+            const [ax, ay] = target.get_transformed_position(), [aw, ah] = target.get_transformed_size();
+            const x = Math.round(ax + aw / 2), y = Math.round(ay + ah / 2);
+            beforeClick();
             await drag(x, y, x, y);
             return path;
         };
-        // A reused PROBE_HOME keeps its own Gradia entry and default apps.
-        const kept = [GLib.build_filenamev([applications, 'be.alexandervanhee.gradia.desktop']),
-            GLib.build_filenamev([GLib.get_user_config_dir(), 'mimeapps.list'])]
-            .map(path => [path, GLib.file_test(path, GLib.FileTest.EXISTS) ? GLib.file_get_contents(path)[1] : null]);
+        const clickEdit = label => clickAction('Edit screenshot', label);
+        // Stock copies the capture too, so replace that copy before the click.
+        const copied = await clickAction('Copy screenshot', 'Copy',
+            () => St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, 'before'));
+        await until('Copy dismisses the shelf', () => !feature._shelf && feature._snackbar);
+        const clip = await new Promise(resolve => St.Clipboard.get_default().get_content(St.ClipboardType.CLIPBOARD,
+            'image/png', (_clipboard, bytes) => resolve(bytes?.get_data() ?? null)));
+        const copiedFile = GLib.file_get_contents(copied)[1];
+        check('screen-capture: Copy puts the saved PNG on the clipboard', clip?.length === copiedFile.length &&
+            clip.every((byte, i) => byte === copiedFile[i]));
+        check('screen-capture: Copy confirms', feature._snackbar.get_first_child().text === 'Screenshot copied');
+
+        // Hand the entry a fake, so no daemon or nearby device is involved.
+        const share = ext.stateObj._features.get('quick-share');
+        const selections = [];
+        let accept = true;
+        setQuickShareEntry({busy: () => !accept, share: selection => { selections.push(selection); return true; }});
+        try {
+            const shared = await clickAction('Send with Swoop Share', 'Swoop Share');
+            await until('Swoop Share dismisses the shelf', () => !feature._shelf);
+            check('screen-capture: Swoop Share gets the saved screenshot', selections.length === 1 &&
+                selections[0].paths.join() === shared, {selections, shared});
+            accept = false;
+            await clickAction('Send with Swoop Share', 'busy Swoop Share');
+            await until('busy Swoop Share explains itself', () => feature._snackbar);
+            check('screen-capture: busy Swoop Share keeps the shelf', !!feature._shelf && selections.length === 1 &&
+                feature._snackbar.get_first_child().text === "Swoop Share can't send this right now");
+            setQuickShareEntry(null);
+            feature._shelf.dismiss();
+            await until('busy shelf gone', () => !feature._shelf);
+            await open();
+            await ui._onCaptureButtonClicked();
+            await until('shelf without Swoop Share visible', () => feature._shelf?.opacity === 255);
+            check('screen-capture: no Swoop Share button while it is off',
+                shelfNames() === 'Copy screenshot/Edit screenshot/Save to note/Delete screenshot', shelfNames());
+            feature._shelf.dismiss();
+            await until('shelf without Swoop Share gone', () => !feature._shelf);
+            setQuickShareEntry({busy: () => false, share: () => true});
+            const {primaryMonitor} = Main.layoutManager;
+            await open();
+            Object.defineProperty(primaryMonitor, 'inFullscreen', {configurable: true, value: true});
+            try {
+                await ui._onCaptureButtonClicked();
+                await until('fullscreen shelf visible', () => feature._shelf?.opacity === 255);
+                check('screen-capture: no Swoop Share button over fullscreen', !shelfNames().includes('Swoop Share'), shelfNames());
+            } finally {
+                delete primaryMonitor.inFullscreen;
+            }
+            feature._shelf.dismiss();
+            await until('fullscreen shelf gone', () => !feature._shelf);
+        } finally {
+            setQuickShareEntry(share ? {busy: () => share._sendBusy(), share: selection => share._showSendPanel(selection)} : null);
+        }
+
         const viewer = fakeApp('org.example.ProbeViewer', 'Categories=Graphics;Viewer;');
         const newAppInfo = GioUnix.DesktopAppInfo.new;
         let gradia = null;
@@ -819,23 +884,14 @@ export async function screenCaptureProbe(ext, check, {wait, poll, paintFrame, sh
             glint.toggle();
             await until('Glint closed again', () => !glint.active && Main.modalCount === 0);
         }
-        for (const state of ['closed', 'open', 'menu', 'recording', 'shelf', 'share']) {
-            if (['open', 'menu', 'shelf', 'share'].includes(state))
+        for (const state of ['closed', 'open', 'menu', 'recording', 'shelf']) {
+            if (['open', 'menu', 'shelf'].includes(state))
                 await open();
-            if (state === 'shelf' || state === 'share') {
+            if (state === 'shelf') {
                 ui._shotButton.checked = true;
                 ui._selectionButton.checked = true;
                 await ui._onCaptureButtonClicked();
                 await until('lifetime shelf visible', () => feature._shelf?.opacity === 255);
-                if (state === 'share') {
-                    await until('lifetime shelf settled', () => !feature._shelf._entering);
-                    feature._shelf._share();
-                    // Like the other states, disable a shown chooser, not one still waiting
-                    // for its first allocation. uiGroup is NO_LAYOUT, so the stage queues
-                    // the new chooser itself and would allocate it after a same-turn destroy.
-                    await until('lifetime chooser allocated', () => feature._shelf._chooser.has_allocation());
-                    await paintFrame();
-                }
             }
             if (state === 'menu')
                 feature._menuOpen(true);

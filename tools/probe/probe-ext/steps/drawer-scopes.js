@@ -311,6 +311,72 @@ export async function drawerShortcuts(ext, check) {
     });
 }
 
+export async function drawerCommands(ext, check) {
+    await withSearch(ext, check, 'drawerCommands', async ({drawer, settings, save, search, rows, shots, until}) => {
+        const terminal = new Gio.Settings({schema_id: 'org.gnome.desktop.default-applications.terminal'});
+        const lockdown = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});
+        save(settings, 'drawer-commands');
+        save(terminal, 'exec', 'exec-arg');
+        save(lockdown, 'disable-command-line');
+        // Enter waits for every provider before it searches the web, and a cold one can take longer than the poll.
+        save(drawer._searchSettings, 'disable-external');
+        drawer._searchSettings.set_boolean('disable-external', true);
+        const folder = GLib.dir_make_tmp('andromeda-command-XXXXXX');
+        const script = `${folder}/fake-terminal`;
+        const output = Gio.File.new_for_path(`${folder}/output`);
+        const row = () => rows('command')[0];
+        try {
+            GLib.file_set_contents(script, `#!/bin/sh\nprintf '%s\\n' "$@" > "${folder}/part"\nmv "${folder}/part" "${folder}/output"\n`);
+            GLib.chmod(script, 0o755);
+            terminal.set_string('exec', script);
+            terminal.set_string('exec-arg', '-x');
+            await search('mktemp --help');
+            check('drawerCommands: one row for a program', rows('command').length === 1 &&
+                row()._drawerTitleLabel.text === 'Run mktemp --help');
+            check('drawerCommands: Enter picks it when no app matches', !drawer._appResults.length &&
+                drawer._firstSearchResult() === row());
+            await shots('command', row);
+            await search('mktemp president');
+            check('drawerCommands: Enter leaves ordinary words alone', !!row() && drawer._firstSearchResult() !== row());
+            const searchWeb = drawer._searchWeb;
+            let searched = '';
+            try {
+                drawer._searchWeb = query => { searched = query; };
+                tapKey(bouncerKeyboardDevice(), Clutter.KEY_Return);
+                check('drawerCommands: Enter searches the web for ordinary words',
+                    await poll(() => searched === 'mktemp president', 6000, 20),
+                    {searched, open: drawer.isOpen, providers: drawer._providers.map(({id}) => id)});
+                check('drawerCommands: ordinary words launch nothing', !output.query_exists(null));
+            } finally {
+                drawer._searchWeb = searchWeb;
+            }
+            await search('nosuchprogramhere');
+            check('drawerCommands: no row for an unknown word', !row());
+            await search('mktemp');
+            settings.set_boolean('drawer-commands', false);
+            await until('the setting hides the row', () => !row());
+            settings.set_boolean('drawer-commands', true);
+            await until('the setting shows the row', () => !!row());
+            lockdown.set_boolean('disable-command-line', true);
+            await until('lockdown hides the row', () => !row());
+            lockdown.set_boolean('disable-command-line', false);
+            await until('lockdown off shows the row', () => !!row());
+            await search("> echo 'a b' | cat; printf 100%");
+            check('drawerCommands: > skips web suggestions', drawer._skipWebSuggestions);
+            tapKey(bouncerKeyboardDevice(), Clutter.KEY_Return);
+            await until('Enter launches the terminal', () => output.query_exists(null));
+            const [, bytes] = output.load_contents(null);
+            const args = new TextDecoder().decode(bytes);
+            check('drawerCommands: the command arrives intact', !drawer.isOpen && args.startsWith('-x\n') &&
+                args.endsWith("\necho 'a b' | cat; printf 100%\n"));
+        } finally {
+            for (const name of ['fake-terminal', 'part', 'output'])
+                GLib.unlink(`${folder}/${name}`);
+            GLib.rmdir(folder);
+        }
+    });
+}
+
 export async function drawerDownloadsDesks(ext, check) {
     const busName = 'org.freedesktop.FileManager1';
     const shown = [];

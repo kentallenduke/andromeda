@@ -27,7 +27,7 @@ PYTHON_TESTS = (
     'motion/analyze-test.py', 'probe/runner-test.py', 'probe-sweep-test.py', 'stash-sandbox-host-test.py',
     'update-worker-test.py', 'admin-install-update-test.py', 'publish-dev-test.py',
     'release-stable-test.py', 'promote-test.py', 'stock-check-test.py',
-    'agents-report-test.py', 'agents-mcp-test.py', 'rambler-cleanup-test.py', 'rambler-helper-test.py',
+    'agents-report-test.py', 'agents-mcp-test.py', 'rambler-cleanup-test.py', 'rambler-helper-test.py', 'voice-helper-test.py',
     'model-server-helper-test.py', 'install-test.py', 'vm-kit-test.py', 'nautilus-menu-test.py',
 )
 # The helper and packaging tests stage installs without root. They ran only by hand and rotted twice

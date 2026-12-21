@@ -1732,7 +1732,7 @@ function screenCaptureRules(c, scheme) {
             paint(selector.split(', ').map(item => `${item}:${state}`).join(', '),
                 {'background-color': layer(c[bg], overlay, alpha), 'color': hex(c[fg]), 'background-image': 'none'});
     };
-    surface('.andromeda-capture-toolbar, .andromeda-capture-dimensions, .andromeda-capture-preview-border, .andromeda-capture-actions, .andromeda-capture-share, .andromeda-capture-shelf-close, .andromeda-capture-share-close', 'surfaceBright', 'onSurface');
+    surface('.andromeda-capture-toolbar, .andromeda-capture-dimensions, .andromeda-capture-preview-border, .andromeda-capture-actions, .andromeda-capture-shelf-close', 'surfaceBright', 'onSurface');
     surface('.andromeda-capture-settings', 'surfaceContainer', 'onSurface');
     surface('.andromeda-capture-toggle', 'secondaryContainer', 'onSecondaryContainer', toggleLayer(c.secondaryContainer, c.onSecondaryContainer));
     surface('.andromeda-capture-toggle:checked', 'secondary', 'onSecondary', toggleLayer(c.secondary, c.onSecondary));
@@ -1742,10 +1742,9 @@ function screenCaptureRules(c, scheme) {
     surface('.andromeda-capture-tooltip', 'tertiaryFixed', 'onTertiaryFixed');
     surface('.andromeda-capture-stop', 'error', 'onError');
     surface('.andromeda-capture-stop-popup .popup-menu-content', 'surfaceContainerHigh', 'onSurface');
-    paint('.andromeda-capture-share-target', {'color': hex(c.onSurface)});
     paint('.andromeda-capture-icon-button', {'color': hex(c.onSurface)});
     for (const [state, alpha] of states) {
-        paint(`.andromeda-capture-icon-button:${state}, .andromeda-capture-menu-row:${state}, .andromeda-capture-share-target:${state}`,
+        paint(`.andromeda-capture-icon-button:${state}, .andromeda-capture-menu-row:${state}`,
             {'background-color': rgba(c.onSurface, alpha), 'background-image': 'none'});
     }
     paint('.andromeda-screen-capture .screenshot-ui-area-indicator-shade, .andromeda-capture-recording-shade, .andromeda-screen-capture .screenshot-ui-window-selector', {'background-color': rgba(c.surface, 0.54)});

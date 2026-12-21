@@ -28,6 +28,7 @@ helper_dir = libexecdir / 'andromeda'
 wifi_direct_dir = '/usr/libexec/andromeda'
 
 foreach runtime_file : ['andromeda-rambler.py', 'rambler_cleanup.py', 'andromeda_pip.py', 'data/rambler-requirements.txt',
+                        'andromeda-voice.py', 'data/voice-requirements.txt', 'lib/translationVoice.js',
                         'andromeda-model-server.py', 'data/model-server.json', 'lib/modelServer.js',
                         'magic-pointer-local.js', 'local-answer/answer.js', 'local-answer/view.js',
                         'local-answer/style.js', 'local-answer/inputPrivacy.js']

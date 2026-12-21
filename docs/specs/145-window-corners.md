@@ -145,6 +145,31 @@ So the corner check read no shadow and the corners put back the bare backdrop. F
   border (inset box-shadow) the border continues around the curve and the extra darkening 0.5 px outside the frame is at most 0.004.
   Steam itself: owed.
 
+**Rev 7 (2026-12-21, user report on Brave Picture-in-Picture at 1.5):** a hairline of the video stayed along the square outline of each
+rounded corner. When a shadowless window's edge falls inside a device px, the window still paints that whole px, but the corner tile was
+clipped to the exact buffer edge and missed it. A window with its own shadow never showed this: its buffer ends far from the curve.
+- In copy mode the buffer bounds that clip the tiles are rounded outward to whole device px, plus one more on every side: Mutter moves a
+  buffer painted 1:1 onto whole device px, up to a px past its exact edge. A px the window doesn't paint is backdrop copied over itself.
+- Reproduced at 1.5 on 3840x2160 (lane `s15`, only with `--scales`): a 0.81 dark line at an odd position and 0.20 at an odd size without the fix.
+- A side with nothing past the frame (the Rev 5 test) has no shade at all, so the faint rim recorded in Rev 5 is gone.
+- Check: `windowCornersLook: shadowless edges leave no outline` moves a shadowless window over odd positions and sizes and allows a
+  largest darkening rise of 0.03 outside all four curves.
+
+**Rev 8 (2026-12-21, user report on Brave; the user lifted the feature freeze for this one item):** Picture-in-Picture gets a drop shadow,
+since browsers draw none.
+- **Which windows:** the title is "Picture in picture" or "Picture-in-Picture" (any case), the window's corners are being rounded, and all four
+  corners have nothing past the frame on either side (the Rev 5 test, `bare`); native round corners don't matter. A PiP window with its own or Mutter's shadow keeps it.
+- **Shadow:** `BANNER_SHADOW` (0 8 24 at 0.3 and 0 2 6 at 0.2, logical px) around the frame rect with the corner radius, the same focused and
+  unfocused. None in high contrast, like every soft shadow.
+- **How:** `addSoftShadow()` on the window actor, outside the corner effect, so it paints first and the corners copy a backdrop that already holds
+  it. `keepCornersInnermost()` moves both inside a later effect such as the lamp. It is disabled with the corner effect (covered windows are
+  culled), and paints only on a view where the corners may. It grows the paint volume; `invalidate_paint_volume()` follows every change. It paints only when the corner effect is enabled
+  and in copy mode, so the corner check, window screenshots and offscreen paints never contain it.
+- **Known limits:** no shadow in overview previews and while the magic lamp runs (transparent mode). A browser in another language names the
+  window differently and gets no shadow. A PiP window at a monitor seam whose frame is covered by a fullscreen window loses its shadow on the
+  other monitor too. An XWayland PiP window that turns opaque in place, so that Mutter starts shadowing it, keeps ours as well (Codex review 2).
+- Checks: `windowCornersLook: Picture in picture shadow` (darker on all four sides, rise at most 0.03 around each curve) and `... removed`.
+
 ## The effect (`lib/windowCorners.js`)
 - Radius: `appWindowRadius(settings)` (16, or 15 without Googlebook windows), in logical px, times the paint scale.
 - Where the corners land comes from the target framebuffer's modelview and projection matrices and viewport at paint time, so the overview, desk
@@ -275,8 +300,6 @@ the covered rule.
 - A recording or screenshot of an HDR monitor, which doesn't check colors, may show slightly wrong colors in the corners.
 - Windows on a rotated or HDR monitor keep their square corners.
 - A window with no shadow but a border outside its frame gets no edge line around the curve (Rev 5).
-- At a fractional scale, filtering can carry up to half a logical px of a shadowless window's alpha (Picture-in-Picture video) past
-  the frame; the shade map continues that around the curve as a faint rim, about 5% darker than the backdrop (Codex review 3, recorded).
 - A full screenshot's framebuffer (16 MB at 2560x1600) stays in memory until the next collection.
 - While a window leaves maximized, the shell's fading picture of its old size has square corners, as it does for native GTK apps.
 - When focus changes, the shadow inside the curve switches at once, while GTK apps fade theirs over 0.2 s.
@@ -294,6 +317,7 @@ the covered rule.
 - Edge line (Rev 2 review, recorded instead of another round):
   - At a fractional scale, a fully opaque light 1 px border can fade toward one end of the arc at some window sizes, because the filtered
     capture's second px is read. Chromium's translucent border is not affected this much.
+  - At 1.5, the shadow around the probe's focused wide-shadow window rises by up to 0.0625 at the curve (0.14 with the key off), also before Rev 7.
   - A border exactly collinear with the content and the shadow (black outline on pure black content) reads as the shadow, so it fades around the arc.
   - A client that crops its buffer with a viewport source rectangle can get the wrong buffer px per capture px, and with it a faint content-colored line.
   - Reading the buffer size wraps the window's texture in GJS, which can keep one old client buffer alive until the next collection after a

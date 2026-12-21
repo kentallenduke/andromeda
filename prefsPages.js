@@ -41,6 +41,7 @@ import {PublishPreferences} from './lib/publishPreferences.js';
 import {DICTATION_LANGUAGE_CHOICES, RAMBLER_OBJECT_PATH,
     dictationLanguageSubtitle} from './lib/ramblerHelper.js';
 import {createSpeechStatusRow} from './lib/speechStatusRow.js';
+import {hasVoicePacks, removeVoices, voiceDirectory, voiceDiskSize, VOICE_ERRORS, VOICES_TITLE} from './lib/translationVoice.js';
 import {createClockPicker} from './lib/prefsClockPicker.js';
 import {createSurfacePicker} from './lib/prefsSurfacePicker.js';
 import {resetAndromedaSettings} from './lib/settingsReset.js';
@@ -384,6 +385,9 @@ export class PreferencesPages {
                 'Shows matches from your clipboard history, notes and recent downloads'),
             this._switch(settings, 'drawer-translate', 'Translate in search',
                 'Translates "translate … to …" with your local model, or opens Google Translate'),
+            this._createTranslationVoicesRow(page),
+            this._switch(settings, 'drawer-commands', 'Commands in search',
+                'Runs terminal commands you type, such as "htop". Start with > to always run.'),
             this._switch(settings, 'drawer-show-recent', 'Show recent apps'),
         ]));
         const restoreRow = this._choice(settings, 'session-restore-mode', 'Restore apps on sign-in',
@@ -396,6 +400,65 @@ export class PreferencesPages {
         ]));
         page.add(this._group('Display', [this._createPixelShiftRow(settings)]));
         return page;
+    }
+
+    _createTranslationVoicesRow(page) {
+        const directory = voiceDirectory();
+        const row = new Adw.ActionRow({name: 'translation-voices', title: VOICES_TITLE, visible: hasVoicePacks(directory)});
+        const remove = new Gtk.Button({label: 'Remove', valign: Gtk.Align.CENTER});
+        row.add_suffix(remove);
+        row.activatable_widget = remove;
+
+        let scan = null;
+        let monitors = [];
+        const refresh = async () => {
+            scan?.cancel();
+            const request = scan = new Gio.Cancellable();
+            row.visible = hasVoicePacks(directory);
+            if (!row.visible)
+                return;
+            const size = await voiceDiskSize(directory, request).catch(() => null);
+            if (!request.is_cancelled() && size !== null)
+                row.subtitle = `Downloaded voices use ${size} MB`;
+        };
+        page.connect('map', () => {
+            for (const dir of [directory, directory.get_parent()]) {
+                try {
+                    const monitor = dir.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
+                    monitors.push(monitor);
+                    monitor.connect('changed', (_monitor, file, other) => {
+                        if ([file, other].some(item => item && ['voices', 'engine', 'supertonic', 'kokoro']
+                            .includes(item.get_basename())))
+                            void refresh();
+                    });
+                } catch {
+                    // The directory may not exist until the first download.
+                }
+            }
+            void refresh();
+        });
+        page.connect('unmap', () => {
+            scan?.cancel();
+            for (const monitor of monitors)
+                monitor.cancel();
+            monitors = [];
+        });
+        remove.connect('clicked', async () => {
+            remove.sensitive = false;
+            let error;
+            try {
+                error = await removeVoices(this.path);
+            } catch {
+                error = 'remove-failed';
+            }
+            const window = row.get_root();
+            if (error && window)
+                window.add_toast(new Adw.Toast({title: error === 'busy' ? VOICE_ERRORS.busy : "Couldn't remove the voices."}));
+            remove.sensitive = true;
+            if (page.get_mapped())
+                void refresh();
+        });
+        return row;
     }
 
     _createPixelShiftRow(settings) {

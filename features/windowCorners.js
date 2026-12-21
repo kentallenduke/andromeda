@@ -10,8 +10,8 @@ import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js
 import {appWindowRadius} from '../lib/appWindowShape.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {retainPaintInputs} from '../lib/softShadow.js';
-import {attachWindowCorners, cornerCandidate, cornerClip, coversWindow, detachWindowCorners, keepCornersInnermost,
-    mutterShadow, readCorner, WindowCornersEffect, windowCornerViews, withoutWindowCorners} from '../lib/windowCorners.js';
+import {attachWindowCorners, cornerCandidate, cornerClip, coversWindow, detachWindowCorners, isPictureInPicture,
+    keepCornersInnermost, mutterShadow, readCorner, WindowCornersEffect, windowCornerViews, withoutWindowCorners} from '../lib/windowCorners.js';
 
 const DELAY = 300;
 const UNSETTLED_READS = 5;
@@ -160,7 +160,7 @@ export class WindowCornersFeature {
         }, 'position-changed', sync, 'workspace-changed', sync,
         'notify::fullscreen', sync, 'notify::maximized-horizontally', sync,
         'notify::maximized-vertically', sync, 'notify::minimized', sync,
-        'notify::window-type', sync, 'notify::wm-class', sync, 'notify::appears-focused', () => {
+        'notify::window-type', sync, 'notify::wm-class', sync, 'notify::title', sync, 'notify::appears-focused', () => {
             state.focus = window.appears_focused;
             state.revision++;
             state.unsettled = 0;
@@ -296,6 +296,8 @@ export class WindowCornersFeature {
                 state.effect.enabled = enabled;
             }
             state.effect.setCovered(round && state.covered);
+            state.effect.setShadow(round && isPictureInPicture(state.window.get_title()) &&
+                state.look.every(corner => corner?.bare));
         }
     }
 
@@ -386,7 +388,8 @@ export class WindowCornersFeature {
             return;
         }
         const check = this._activeCheck = {};
-        const shadow = mutterShadowed(window, actor, frame) ? mutterShadow(focus) : null;
+        // Our own shadow grows the paint box too, and it is only there when Mutter draws none.
+        const shadow = !state.effect?.shadow && mutterShadowed(window, actor, frame) ? mutterShadow(focus) : null;
         inspectCorners(actor, frame, window.get_buffer_rect(), this._radius, shadow).then(look => {
             if (this._activeCheck !== check || this._windows.get(window) !== state || state.revision !== revision ||
                 candidate !== this._candidate(window, window.get_frame_rect()))

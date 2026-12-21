@@ -2,7 +2,7 @@
 Name:           andromeda
 Version:        1
 # Keep this in sync with metadata.json's version.
-Release:        67%{?dist}
+Release:        68%{?dist}
 Summary:        Andromeda desktop extension
 License:        GPL-3.0-only AND Apache-2.0 AND MIT AND BSD-3-Clause AND CC-BY-4.0 AND ISC AND LGPL-2.1-or-later AND Unicode-3.0
 Source0:        %{name}-%{version}.tar.gz
@@ -76,12 +76,15 @@ tar --zstd -xf %{SOURCE1} -C connect
 %meson_install
 install -Dm0644 /dev/null "%{buildroot}%{_datadir}/andromeda/packaged-rpm"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/andromeda-rambler.py"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/andromeda-voice.py"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/rambler_cleanup.py"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/andromeda_pip.py"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/andromeda-model-server.py"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/data/model-server.json"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/modelServer.js"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/data/rambler-requirements.txt"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/data/voice-requirements.txt"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/translationVoice.js"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/rewrite.js"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/selectedText.js"
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/lib/quickInsertRewrite.js"
