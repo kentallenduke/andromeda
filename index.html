@@ -91,6 +91,11 @@ h1 { max-width: 920px; font-family: Sora, sans-serif; font-size: clamp(44px, 7vw
 .feature.rev { flex-wrap: wrap-reverse; }
 .feature .txt { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .feature .txt p { font-size: 17px; line-height: 1.6; color: var(--body); }
+.bar { display: flex; flex-direction: column; gap: 28px; }
+.bar .txt { flex: 1 1 420px; max-width: 640px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.bar .txt p { font-size: 17px; line-height: 1.6; color: var(--body); }
+.bar .seg { background: #FFF; }
+#barnote { text-align: center; }
 .shot { border-radius: 24px; box-shadow: 0 24px 70px rgba(43, 47, 119, 0.2); min-width: 0; width: 100%; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px; }
 .cards figure { padding: 12px; border-radius: 28px; background: #FFF; display: flex; flex-direction: column; gap: 16px; }
@@ -143,6 +148,7 @@ footer nav a { padding: 10px 0; }
   .links a.cta { display: none; }
   .walls img { width: 96px; height: 60px; }
   .seg button { padding: 0 12px; font-size: 13px; }
+  #bar { aspect-ratio: 1; object-position: left bottom; }
   .galaxy { right: -190px; bottom: -230px; opacity: 0.5; }
 }
 </style>
@@ -229,6 +235,23 @@ footer nav a { padding: 10px 0; }
 <p class="eyebrow">Redesigned shell</p>
 <h2>A desktop you already know how to use</h2>
 <p class="lede">GNOME's shell is redesigned from the top bar to the lock screen, and you can turn almost any part of it off.</p>
+</div>
+
+<div class="bar">
+<div class="split">
+<div class="txt">
+<h3 class="big">A taskbar that works your way</h3>
+<p>Coming from Windows? Line your apps up on the left and give every window its own button, with its title. Prefer a dock or a shelf? Center it, or move it to the side.</p>
+</div>
+<div class="seg" id="bars" role="group" aria-label="Choose a taskbar layout">
+<button type="button" data-id="titles" aria-pressed="true">Window titles</button>
+<button type="button" data-id="left" aria-pressed="false">Left</button>
+<button type="button" data-id="center" aria-pressed="false">Centered</button>
+<button type="button" data-id="side" aria-pressed="false">Side</button>
+</div>
+</div>
+<img class="shot wide" id="bar" src="media/taskbar-titles.webp" width="1920" height="1200" loading="lazy" alt="">
+<p class="small" id="barnote" aria-live="polite"></p>
 </div>
 
 <div class="feature">
@@ -374,6 +397,20 @@ choose('walls', (id, button) => {
   $('wall').src = `media/${id}.webp`;
   $('wall').alt = `Quick Settings and the Up next widget tinted ${button.dataset.tint} to match the ${button.textContent.trim()} wallpaper`;
 });
+
+const bars = {
+  titles: ['Apps on the left, with one button and title per window', 'Every window gets its own button with its title, even when an app has several open.'],
+  left: ['Apps lined up on the left', 'Apps start at the left edge, one icon per app.'],
+  center: ['Apps in the center', 'The default: apps in the center, one icon per app.'],
+  side: ['The taskbar on the left edge of the screen', 'Put the taskbar on the left or right edge to leave more height for your windows.'],
+};
+function showBar(id) {
+  $('bar').src = `media/taskbar-${id}.webp`;
+  $('bar').alt = `The taskbar with Files, Text Editor and Calculator open. ${bars[id][0]}.`;
+  $('barnote').textContent = bars[id][1];
+}
+showBar('titles');
+choose('bars', showBar);
 
 const labels = {
   glint: 'Glint demo: pressing Super and G, dragging across the Up next widget, then typing a question about it',
