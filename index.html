@@ -78,7 +78,7 @@ h1 { max-width: 920px; font-family: Sora, sans-serif; font-size: clamp(44px, 7vw
 
 .split { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 20px 48px; }
 .split .head { flex: 1 1 420px; min-width: 0; max-width: none; }
-.split .lede { flex: 1 1 340px; min-width: 0; }
+.split > .lede { flex: 1 1 340px; min-width: 0; }
 #wall { border-radius: 24px; box-shadow: 0 30px 80px rgba(13, 17, 41, 0.18); }
 .walls { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
 .walls button { padding: 4px; border-radius: 18px; border: 3px solid transparent; background: transparent; display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--nav); font-size: 13px; font-weight: 500; }
@@ -86,6 +86,12 @@ h1 { max-width: 920px; font-family: Sora, sans-serif; font-size: clamp(44px, 7vw
 .walls img { width: 136px; height: 85px; object-fit: cover; border-radius: 13px; }
 .walls span { padding: 0 4px 4px; }
 
+#glassshot { border-radius: 24px; }
+#glass .seg { background: #1F2450; }
+#glass .seg button { color: var(--on-dark); }
+#glass .seg button[aria-pressed=true] { background: #FFF; color: var(--ink); }
+#glass .walls button { color: var(--on-dark); }
+#glass .walls button[aria-pressed=true] { border-color: var(--amber); }
 #desktop { background: var(--lilac); }
 .feature { display: flex; flex-wrap: wrap; align-items: center; gap: 48px 64px; }
 .feature.rev { flex-wrap: wrap-reverse; }
@@ -144,10 +150,11 @@ footer nav a { padding: 10px 0; }
 @media (max-width: 640px) {
   .wrap { padding: 72px 20px; }
   .hero { padding: 64px 20px 0; }
-  .links { margin-left: 0; gap: 0 20px; }
+  .links { margin-left: 0; gap: 0 12px; font-size: 14px; }
   .links a.cta { display: none; }
   .walls img { width: 96px; height: 60px; }
   .seg button { padding: 0 12px; font-size: 13px; }
+  #glassshot { aspect-ratio: 1; }
   #bar { aspect-ratio: 1; object-position: left bottom; }
   .galaxy { right: -190px; bottom: -230px; opacity: 0.5; }
 }
@@ -161,6 +168,7 @@ footer nav a { padding: 10px 0; }
 <div class="links">
 <a href="#tools">Tools</a>
 <a href="#colors">Colors</a>
+<a href="#glass">Glass</a>
 <a href="#desktop">Desktop</a>
 <a href="#phone">Phone</a>
 <a href="#updates">Updates</a>
@@ -225,6 +233,29 @@ footer nav a { padding: 10px 0; }
 <button type="button" data-id="color-m31" data-tint="amber" aria-pressed="false"><img src="media/thumb-m31.webp" alt=""><span>Galaxy</span></button>
 <button type="button" data-id="color-earth" data-tint="ocean blue" aria-pressed="false"><img src="media/thumb-earth.webp" alt=""><span>Earth</span></button>
 <button type="button" data-id="color-palouse" data-tint="teal" aria-pressed="false"><img src="media/thumb-palouse.webp" alt=""><span>Palouse</span></button>
+</div>
+</div>
+</section>
+
+<section id="glass" class="dark">
+<div class="wrap" style="gap: 36px">
+<div class="split">
+<div class="head">
+<p class="eyebrow">Frosted glass</p>
+<h2>Clear on any background</h2>
+<p class="lede">Menus, panels and the taskbar can blur whatever is behind them, and text stays readable over the busiest photo or a pile of windows. Turn it on in Settings, under Appearance.</p>
+</div>
+<div class="seg" id="glassmode" role="group" aria-label="Choose a surface">
+<button type="button" data-id="glass" aria-pressed="true">Frosted glass</button>
+<button type="button" data-id="solid" aria-pressed="false">Solid</button>
+</div>
+</div>
+<img class="wide" id="glassshot" src="media/glass-qs-glass.webp" width="1920" height="1200" loading="lazy" alt="">
+<div class="walls" id="scenes" role="group" aria-label="Choose a scene">
+<button type="button" data-id="qs" aria-pressed="true"><img src="media/thumb-glass-qs.webp" alt="" loading="lazy"><span>Quick Settings</span></button>
+<button type="button" data-id="drawer" aria-pressed="false"><img src="media/thumb-glass-drawer.webp" alt="" loading="lazy"><span>App drawer</span></button>
+<button type="button" data-id="calendar" aria-pressed="false"><img src="media/thumb-glass-calendar.webp" alt="" loading="lazy"><span>Calendar</span></button>
+<button type="button" data-id="windows" aria-pressed="false"><img src="media/thumb-glass-windows.webp" alt="" loading="lazy"><span>Over windows</span></button>
 </div>
 </div>
 </section>
@@ -359,7 +390,7 @@ footer nav a { padding: 10px 0; }
 <a href="https://github.com/kentallenduke/andromeda#keyboard-shortcuts">Shortcuts</a>
 <a href="https://github.com/kentallenduke/andromeda#privacy">Privacy</a>
 </nav>
-<p class="credits">Photos: Palouse hills by <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0), Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>.</p>
+<p class="credits">Photos: Palouse hills by <a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0), Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>, the <a href="https://commons.wikimedia.org/wiki/File:Pillars_of_Creation_(NIRCam_Image).jpg">Pillars of Creation</a> and the <a href="https://commons.wikimedia.org/wiki/File:NASA%E2%80%99s_Webb_Reveals_Cosmic_Cliffs,_Glittering_Landscape_of_Star_Birth.jpg">Cosmic Cliffs</a> by NASA, ESA, CSA and STScI.</p>
 </div>
 </footer>
 
@@ -397,6 +428,22 @@ choose('walls', (id, button) => {
   $('wall').src = `media/${id}.webp`;
   $('wall').alt = `Quick Settings and the Up next widget tinted ${button.dataset.tint} to match the ${button.textContent.trim()} wallpaper`;
 });
+
+const scenes = {
+  qs: ['Quick Settings over a photo of the Pillars of Creation, full of stars', 'right'],
+  drawer: ['The app drawer over a photo of rolling fields', 'center'],
+  calendar: ['The calendar over a photo of the Cosmic Cliffs nebula', 'left'],
+  windows: ['Quick Settings over a photo in Image Viewer, with Files and Calculator open', 'right'],
+};
+let scene = 'qs', surface = 'glass';
+function showGlass() {
+  $('glassshot').src = `media/glass-${scene}-${surface}.webp`;
+  $('glassshot').alt = `${scenes[scene][0]}, ${surface === 'glass' ? 'with frosted glass' : 'with solid panels'}`;
+  $('glassshot').style.objectPosition = `${scenes[scene][1]} top`;
+}
+showGlass();
+choose('scenes', id => { scene = id; showGlass(); });
+choose('glassmode', id => { surface = id; showGlass(); });
 
 const bars = {
   titles: ['Apps on the left, with one button and title per window', 'Every window gets its own button with its title, even when an app has several open.'],
